@@ -450,6 +450,10 @@ enum Commands {
         /// (issue #2495). Sent by the bundled Pi extension.
         #[arg(long = "agent-session", allow_hyphen_values = true)]
         agent_session: Option<String>,
+        /// The turn ended because the person interrupted it (with `--type
+        /// finished`). Sent by the bundled Pi extension (issue #2944).
+        #[arg(long)]
+        interrupted: bool,
     },
     /// Report a question an agent is asking, and hold the connection open
     /// while it is asked (PRD #1631, PRD #2875). Run by the deck's OpenCode
@@ -3316,6 +3320,7 @@ fn main() -> ExitCode {
             turn_reply_stdin,
             _turn_reply_failed,
             agent_session,
+            interrupted,
         }) => {
             let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {
                 Ok(id) => id,
@@ -3365,6 +3370,7 @@ fn main() -> ExitCode {
                     tool_name,
                     tool_detail,
                     agent_session,
+                    interrupted,
                 },
             );
             // Issue #318: present this pane's hook capability token.

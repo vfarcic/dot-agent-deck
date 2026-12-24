@@ -29,7 +29,9 @@
 //!   whichever of the two reaches the deck first. A watch whose
 //!   `task_complete` does not come is retired, delivering nothing (re-audit
 //!   R3), by whichever comes first of:
-//!   - the watched turn's `turn_aborted` record (an interrupted turn);
+//!   - the watched turn's `turn_aborted` record: a turn the person interrupted
+//!     (`reason` `interrupted`) is reported as such (issue #2944,
+//!     [`CodexRolloutTailers::take_interrupted`]), any other is not;
 //!   - [`DRAIN_AFTER_STOP`] after a `Stop` naming the watched turn
 //!     ([`ArmCommand::Stopped`]): the turn is no longer running, so only its
 //!     `task_complete` is still awaited. A turn with no `Stop` yet is never
@@ -267,6 +269,17 @@ pub struct CodexTurnFailure {
     pub message: Option<String>,
 }
 
+/// Issue #2944: a turn a rollout records the person interrupting. Codex's
+/// `Interrupt` hook reports it too, when Codex runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexTurnInterrupted {
+    pub pane_id: String,
+    pub agent_id: String,
+    pub session_id: String,
+    /// As [`CodexTurnFailure::turn_id`].
+    pub turn_id: String,
+}
+
 /// The queue between the hook loop and the monitor task.
 #[derive(Debug, Default)]
 pub struct CodexRolloutArms {
@@ -432,6 +445,8 @@ pub struct CodexRolloutTailers {
     refused_bytes: usize,
     /// Each agent's recently ended turns (re-audit R3.2).
     ended: HashMap<String, EndedTurns>,
+    /// Issue #2944: see [`Self::take_interrupted`].
+    interrupted: Vec<CodexTurnInterrupted>,
 }
 
 /// Record that `agent_id`'s `turn_id` ended as `end`. A turn already `Over`
@@ -560,6 +575,12 @@ impl CodexRolloutTailers {
         }
     }
 
+    /// Issue #2944: the interrupted turns the ticks since the last call
+    /// found.
+    pub fn take_interrupted(&mut self) -> Vec<CodexTurnInterrupted> {
+        std::mem::take(&mut self.interrupted)
+    }
+
     /// Whether `agent_id` has a turn armed. For tests and diagnostics.
     pub fn is_armed(&self, agent_id: &str) -> bool {
         self.tailers
@@ -649,15 +670,22 @@ impl CodexRolloutTailers {
                 .as_ref()
                 .map_or_else(String::new, |w| w.turn_id().to_owned());
             let found = read_tailer(tailer);
-            if let Some((outcome, message)) = found {
-                failures.push(CodexTurnFailure {
+            match found {
+                Some(Found::Failed(outcome, message)) => failures.push(CodexTurnFailure {
                     pane_id: tailer.pane_id.clone(),
                     agent_id: agent_id.clone(),
                     session_id: tailer.session_id.clone(),
                     turn_id: turn_id.clone(),
                     outcome,
                     message,
-                });
+                }),
+                Some(Found::Interrupted) => self.interrupted.push(CodexTurnInterrupted {
+                    pane_id: tailer.pane_id.clone(),
+                    agent_id: agent_id.clone(),
+                    session_id: tailer.session_id.clone(),
+                    turn_id: turn_id.clone(),
+                }),
+                None => {}
             }
             if tailer.watch.is_none() {
                 // The read reached the turn's own task_complete or
@@ -726,7 +754,12 @@ impl CodexRolloutTailers {
     }
 }
 
-type FoundFailure = (FailureOutcome, Option<String>);
+/// What a read found the watched turn ended on, when the daemon has to be told.
+enum Found {
+    Failed(FailureOutcome, Option<String>),
+    /// Issue #2944: the person interrupted it.
+    Interrupted,
+}
 
 /// Whether a read starting at `start` begins part-way through a line, so its
 /// first segment is the tail of a record and must be dropped. False at the
@@ -746,8 +779,9 @@ fn opens_mid_record(file: &File, start: u64) -> bool {
 }
 
 /// Read what `tailer`'s rollout gained since its last read, feeding each
-/// complete line to its watch. Returns the failure the watch found, if any.
-fn read_tailer(tailer: &mut Tailer) -> Option<FoundFailure> {
+/// complete line to its watch. Returns the failure or the interrupt the watch
+/// found, if any.
+fn read_tailer(tailer: &mut Tailer) -> Option<Found> {
     let open = tailer.open.as_mut()?;
     let len = match open.file.metadata() {
         Ok(meta) => meta.len(),
@@ -835,9 +869,15 @@ fn read_tailer(tailer: &mut Tailer) -> Option<FoundFailure> {
         };
         match outcome {
             CodexLineOutcome::Nothing => {}
-            CodexLineOutcome::TurnEnded | CodexLineOutcome::TurnAborted => ended = true,
+            CodexLineOutcome::TurnEnded | CodexLineOutcome::TurnAborted { by_person: false } => {
+                ended = true;
+            }
+            CodexLineOutcome::TurnAborted { by_person: true } => {
+                found = Some(Found::Interrupted);
+                ended = true;
+            }
             CodexLineOutcome::Failed { outcome, message } => {
-                found = Some((outcome, message));
+                found = Some(Found::Failed(outcome, message));
                 ended = true;
             }
         }
@@ -1445,9 +1485,16 @@ mod tests {
         append(&rollout, aborted("turn-other").as_bytes());
         assert!(tailers.tick(live).is_empty());
         assert!(tailers.is_armed("a"), "another turn's abort is not ours");
+        assert!(tailers.take_interrupted().is_empty());
 
         append(&rollout, aborted("turn-1").as_bytes());
         assert!(tailers.tick(live).is_empty(), "an abort is no failure");
+        // Issue #2944: the person's interrupt is reported, once.
+        let interrupted = tailers.take_interrupted();
+        assert_eq!(interrupted.len(), 1, "{interrupted:?}");
+        assert_eq!(interrupted[0].agent_id, "a");
+        assert_eq!(interrupted[0].turn_id, "turn-1");
+        assert!(tailers.take_interrupted().is_empty());
         assert!(!tailers.is_armed("a"));
         assert!(!tailers.holds_file("a"));
 
@@ -1459,6 +1506,19 @@ mod tests {
         assert!(tailers.tick(live).is_empty());
         assert!(!tailers.is_armed("a"));
         assert!(!tailers.holds_file("a"));
+        assert_eq!(tailers.take_interrupted().len(), 1);
+
+        // Issue #2944: a turn Codex itself ended is no interrupt.
+        tailers.apply(arm("a", &rollout, Some("turn-3")));
+        append(
+            &rollout,
+            aborted("turn-3")
+                .replace("interrupted", "replaced")
+                .as_bytes(),
+        );
+        assert!(tailers.tick(live).is_empty());
+        assert!(!tailers.is_armed("a"));
+        assert!(tailers.take_interrupted().is_empty());
     }
 
     /// Re-audit R3: a watched rollout that is unlinked, or whose path

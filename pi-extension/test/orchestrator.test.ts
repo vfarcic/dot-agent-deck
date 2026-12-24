@@ -43,9 +43,11 @@ import {
 	piEventToAgentState,
 	piToolDetail,
 	REPORT_LEVELS,
+	replyInterrupted,
 	reportArgvAt,
 	resolveDeckBin,
 	isAbsoluteOverride,
+	settledInterrupted,
 	spawnFailureMessage,
 	STATUS_EVENTS,
 } from "../src/orchestrator.ts";
@@ -628,6 +630,62 @@ describe("report levels for decks of every age", () => {
 		await reporter.send(lifecycle);
 		assert.equal(reporter.level(), "detail");
 		assert.equal(calls.length, 2);
+	});
+});
+
+describe("issue #2944: a turn the person interrupted reaches the deck as one", () => {
+	const settled = { type: "finished" as const, detail: { cwd: "/w" }, interrupted: true };
+
+	test("only the agent's own aborted reply counts", () => {
+		const end = (message: unknown) => ({ type: "message_end", message });
+		assert.equal(replyInterrupted(end({ role: "assistant", stopReason: "aborted" })), true);
+		assert.equal(replyInterrupted(end({ role: "assistant", stopReason: "stop" })), false);
+		assert.equal(replyInterrupted(end({ role: "assistant", stopReason: "error" })), false);
+		assert.equal(replyInterrupted(end({ role: "toolResult", stopReason: "aborted" })), undefined);
+		assert.equal(replyInterrupted(undefined), undefined);
+	});
+
+	test("Pi's own word on the settled run wins over its latest reply", () => {
+		assert.equal(settledInterrupted({ type: "agent_settled", aborted: true }, false), true);
+		assert.equal(settledInterrupted({ type: "agent_settled", aborted: false }, true), false);
+		assert.equal(settledInterrupted({ type: "agent_settled" }, true), true, "an older Pi");
+		assert.equal(settledInterrupted({ type: "agent_settled" }, false), false);
+	});
+
+	test("the flag goes on a turn's end and on nothing else", () => {
+		assert.deepEqual(reportArgvAt(settled, "detail", false, true), [
+			"agent-event",
+			"--type",
+			"finished",
+			"--cwd=/w",
+			"--interrupted",
+		]);
+		assert.deepEqual(reportArgvAt({ ...settled, type: "running" }, "detail", false, true), [
+			"agent-event",
+			"--type",
+			"running",
+			"--cwd=/w",
+		]);
+	});
+
+	test("a deck that predates the flag still gets the turn's end, session id and all", async () => {
+		const ID = "01a232be-71af-7657-adc2-22b8a848f425";
+		const calls: string[][] = [];
+		const reporter = createReporter(async (argv) => {
+			calls.push(argv);
+			if (argv.includes("--interrupted")) {
+				throw new DeckExecError("refused", {
+					code: 2,
+					stderr: "error: unexpected argument '--interrupted' found\n",
+				});
+			}
+		});
+		await reporter.send({ ...settled, session: ID });
+		await reporter.send({ ...settled, session: ID });
+		const plain = ["agent-event", "--type", "finished", "--cwd=/w", `--agent-session=${ID}`];
+		assert.deepEqual(calls, [[...plain, "--interrupted"], plain, plain]);
+		assert.equal(reporter.sessions(), true);
+		assert.equal(reporter.level(), "detail");
 	});
 });
 

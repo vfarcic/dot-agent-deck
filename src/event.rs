@@ -1257,6 +1257,17 @@ pub const PROMPT_NOT_TAKEN_METADATA_KEY: &str = "prompt_not_taken";
 /// report a daemon advertises in [`InboxWaitReply::prompt_not_taken`].
 pub const PROMPT_NOT_TAKEN_REPORTS: u32 = 1;
 
+/// Issue #2944: on an `Idle`, that the turn ended because the person
+/// interrupted it rather than by itself. Sent by the hook CLI where the agent
+/// says so (Codex's `Interrupt` hook, OpenCode's aborted message, Pi's aborted
+/// reply), and by the daemon where it read the interrupt in the agent's
+/// session log. The deck then holds the agent's waiting messages back for a
+/// while (`crate::inbox_hub::InboxHub::note_interrupt`).
+pub const TURN_INTERRUPTED_METADATA_KEY: &str = "turn_interrupted";
+
+/// The value of [`TURN_INTERRUPTED_METADATA_KEY`]; only the key is read.
+pub const TURN_INTERRUPTED_METADATA_VALUE: &str = "1";
+
 /// Where a permission prompt stands, on the events the OpenCode hook builds
 /// from one: `pending` on the ask, [`PERMISSION_STATE_REPLIED`] on the answer.
 /// PRD #1631: a question form's answer or dismissal is marked replied too.
@@ -1506,6 +1517,26 @@ impl AgentEvent {
     /// behaviour.
     pub fn is_from_subagent(&self) -> bool {
         self.metadata.contains_key(SUBAGENT_ID_METADATA_KEY)
+    }
+
+    /// Issue #2944: whether this is the agent's own turn ending because the
+    /// person interrupted it ([`TURN_INTERRUPTED_METADATA_KEY`]).
+    pub fn is_turn_interrupted(&self) -> bool {
+        self.event_type == EventType::Idle
+            && !self.is_from_subagent()
+            && self.metadata.contains_key(TURN_INTERRUPTED_METADATA_KEY)
+    }
+
+    /// Issue #2944: whether this is a prompt the person sent: not a deck
+    /// message, nor one the agent's own harness submitted.
+    pub fn is_person_prompt(&self) -> bool {
+        self.event_type == EventType::Thinking
+            && self.user_prompt.is_some()
+            && !self.is_from_subagent()
+            && !self.is_daemon_synthetic()
+            && !self.is_wrapper_output_classified()
+            && !crate::injected_prompt::opens_deck_message_turn(self)
+            && !crate::injected_prompt::opens_harness_turn(self)
     }
 
     /// Issue #2347: the nonce of the Claude Code prompt this witness `Idle`

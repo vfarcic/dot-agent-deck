@@ -188,9 +188,9 @@ pub(crate) use reports::{AfterSection, RecordView, Registration, ReplacementOutc
 #[path = "inbox_engine_tests.rs"]
 mod engine_tests;
 pub use engine::{
-    ARM_DEADLINE, ENV_ARM_DEADLINE_MS, ENV_NOT_STARTED_MS, ENV_PROBE_DEADLINE_MS, PROBE_DEADLINE,
-    ProbeVerdict, arm_deadline_from_env, not_started_after_from_env, probe_cli,
-    probe_deadline_from_env,
+    ARM_DEADLINE, ENV_ARM_DEADLINE_MS, ENV_INTERRUPT_HOLD_MS, ENV_NOT_STARTED_MS,
+    ENV_PROBE_DEADLINE_MS, INTERRUPT_HOLD, PROBE_DEADLINE, ProbeVerdict, arm_deadline_from_env,
+    not_started_after_from_env, probe_cli, probe_deadline_from_env,
 };
 
 /// PRD #1666 §6.6: the subject of the notice an orchestrator gets when a
@@ -459,6 +459,9 @@ pub struct DoorbellFacts {
     /// PRD #1666 §11: the generation's integration is incompatible, so its
     /// doorbell stays silent: no fetch could hand it anything.
     pub blocked: bool,
+    /// Issue #2944: the person interrupted the agent, and its messages are
+    /// held back until then.
+    pub interrupt_hold_until: Option<Instant>,
 }
 
 /// PRD #1666 S5: how a delegated task's message ended, for the worker's
@@ -3111,6 +3114,7 @@ impl InboxHub {
                 .map(|a| a.at)
                 .max(st.waiter_spent.get(&key).copied()),
             blocked: st.receipts.blocked(&key),
+            interrupt_hold_until: st.receipts.interrupt_hold_until(&key),
         }
     }
 
@@ -3773,6 +3777,27 @@ impl InboxHub {
         engine::broadcast_notices(&mut st, &key, now);
         drop(st);
         self.changed.notify_one();
+    }
+
+    /// Issue #2944: the person interrupted generation `agent_id`'s turn in
+    /// `pane_id`. Its waiting messages are handed over no earlier than
+    /// [`INTERRUPT_HOLD`] from `now`, or once the person prompts it
+    /// ([`Self::lift_interrupt_hold`]). What an agent fetches itself, and
+    /// what the user presses, is not held.
+    pub fn note_interrupt(&self, pane_id: &str, agent_id: &str, now: Instant) {
+        let mut st = self.lock();
+        engine::note_interrupt(&mut st, &(pane_id.to_string(), agent_id.to_string()), now);
+        drop(st);
+        self.changed.notify_one();
+    }
+
+    /// Issue #2944: the person prompted `agent_id` in `pane_id`, so an
+    /// interrupt no longer holds its messages: they follow that turn as usual.
+    pub fn lift_interrupt_hold(&self, pane_id: &str, agent_id: &str) {
+        self.lock()
+            .receipts
+            .interrupts
+            .remove(&(pane_id.to_string(), agent_id.to_string()));
     }
 
     /// PRD #1666 G3 (R2-05): a spawn reserved as `agent_id` in `pane_id`

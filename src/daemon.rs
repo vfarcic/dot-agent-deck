@@ -1302,6 +1302,17 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         })
     };
 
+    // Issue #2944: unconditional for the same reason; a Claude Code turn the
+    // person interrupted says so only in its transcript.
+    let claude_interrupt_handle = {
+        let registry = pty_registry.clone();
+        let monitor_state = state.clone();
+        let monitor_event_tx = event_tx.clone();
+        tokio::spawn(async move {
+            run_claude_interrupt_monitor(registry, monitor_state, monitor_event_tx).await;
+        })
+    };
+
     // PRD #211: unconditional; it waits on the reader threads' channel and
     // runs no timer unless a sign-in signal is being held back.
     let status_osc_handle = {
@@ -1443,6 +1454,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     shell_activity_handle.abort();
     compaction_handle.abort();
     codex_rollout_handle.abort();
+    claude_interrupt_handle.abort();
     status_osc_handle.abort();
     input_held_handle.abort();
     opencode_mode_handle.abort();
@@ -2682,6 +2694,23 @@ where
     {
         registry.note_wrapper_child_exit(pane_id, generation, ended);
     }
+    // Issue #2944: a turn the person interrupted holds the agent's waiting
+    // messages back, and a prompt the person sends lifts that. Told to the
+    // inbox before the turn edge below, whose Idle lets it hand mail over.
+    if !unproven
+        && let Some(pane_id) = event.pane_id.as_deref()
+        && let Some(generation) = event.agent_id.as_deref().or(attested_agent)
+    {
+        if event.is_turn_interrupted() {
+            if registry.is_live_owner(pane_id, generation) {
+                registry
+                    .inbox()
+                    .note_interrupt(pane_id, generation, std::time::Instant::now());
+            }
+        } else if event.is_person_prompt() {
+            registry.inbox().lift_interrupt_hold(pane_id, generation);
+        }
+    }
     if !unproven
         && let Some(edge) = turn_edge
         && !event.is_daemon_synthetic()
@@ -3628,6 +3657,19 @@ fn admit_producer_event(event: &mut AgentEvent) {
             event.metadata.remove(key);
         }
     }
+    // Issue #2944: the transcript the interrupt monitor reads, from Claude
+    // Code's own main-session events only.
+    if event.agent_type != crate::event::AgentType::ClaudeCode
+        || event.is_from_subagent()
+        || event
+            .metadata
+            .get(crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY)
+            .is_some_and(|p| !crate::claude_interrupt::admissible_path(p))
+    {
+        event
+            .metadata
+            .remove(crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY);
+    }
     let codex_rollout_event = event.agent_type == crate::event::AgentType::Codex
         && !event.is_from_subagent()
         && matches!(
@@ -3766,6 +3808,160 @@ fn queue_codex_rollout_arm(registry: &AgentPtyRegistry, event: &AgentEvent) {
     registry.codex_rollout_arms().push(command);
 }
 
+/// Issue #2944: note a Claude Code hook event for the interrupt monitor
+/// (`crate::claude_interrupt`), before it is applied. Only from the pane's
+/// live owner, as [`queue_codex_rollout_arm`] does.
+fn note_claude_turn(registry: &AgentPtyRegistry, event: &AgentEvent) {
+    if event.agent_type == crate::event::AgentType::ClaudeCode
+        && let (Some(pane_id), Some(agent_id)) =
+            (event.pane_id.as_deref(), event.agent_id.as_deref())
+        && registry.is_live_owner(pane_id, agent_id)
+    {
+        registry.claude_turns().note(event);
+    }
+}
+
+/// Issue #2944: the daemon half of Claude Code interrupt detection
+/// (`crate::claude_interrupt`). Reads transcripts on a blocking thread, and
+/// only of turns under way whose pane took a person's input lately; with none
+/// it does no I/O. Torn down by `.abort()` like the Codex monitor.
+async fn run_claude_interrupt_monitor(
+    registry: Arc<AgentPtyRegistry>,
+    state: SharedState,
+    event_tx: broadcast::Sender<BroadcastMsg>,
+) {
+    let mut watcher = crate::claude_interrupt::InterruptWatcher::default();
+    loop {
+        tokio::time::sleep(crate::claude_interrupt::POLL_INTERVAL).await;
+        let interrupted;
+        (watcher, interrupted) = poll_claude_interrupts(&registry, watcher).await;
+        for turn in interrupted {
+            report_claude_interrupt(&state, &event_tx, &registry, turn).await;
+        }
+    }
+}
+
+/// One look of `watcher`, handing it back with the interrupted turns found. A
+/// look that panicked loses what the watcher remembered, not the monitor.
+async fn poll_claude_interrupts(
+    registry: &Arc<AgentPtyRegistry>,
+    mut watcher: crate::claude_interrupt::InterruptWatcher,
+) -> (
+    crate::claude_interrupt::InterruptWatcher,
+    Vec<crate::claude_interrupt::RunningTurn>,
+) {
+    let running = registry
+        .claude_turns()
+        .running(|pane_id, agent_id| registry.is_live_owner(pane_id, agent_id));
+    let due = watcher.due(running, std::time::Instant::now(), |pane_id| {
+        registry.person_input_seq(pane_id)
+    });
+    if due.is_empty() {
+        return (watcher, Vec::new());
+    }
+    tokio::task::spawn_blocking(move || {
+        let interrupted = watcher.read(due);
+        (watcher, interrupted)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        warn!(error = %e, "claude interrupt: a look at a transcript failed; the watch was reset");
+        Default::default()
+    })
+}
+
+/// Issue #2944: report a Claude Code turn its transcript records as
+/// interrupted, unless the agent has moved on since it was read. The hook
+/// loop notes an event before it applies it, so a turn still noted as under
+/// way while the state lock is held is the one the card shows.
+async fn report_claude_interrupt(
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    registry: &Arc<AgentPtyRegistry>,
+    turn: crate::claude_interrupt::RunningTurn,
+) {
+    let event = turn_interrupted_event(
+        crate::event::AgentType::ClaudeCode,
+        turn.session_id.clone(),
+        turn.pane_id.clone(),
+        turn.agent_id.clone(),
+    );
+    let stale = |_: &mut crate::state::AppState| {
+        !registry.is_live_owner(&turn.pane_id, &turn.agent_id)
+            || !registry.claude_turns().still_running(&turn)
+    };
+    if ingest_event_unless(state, event_tx, registry, event, false, None, stale).await {
+        registry.claude_turns().ended(&turn);
+        tracing::info!(
+            pane_id = %escape_id_for_log(&turn.pane_id),
+            agent_id = %escape_id_for_log(&turn.agent_id),
+            "the Claude Code session log records an interrupted turn; marked Idle"
+        );
+    }
+}
+
+/// Issue #2944: report a Codex turn its rollout records as interrupted, with
+/// [`report_codex_rollout_failure`]'s guard against a newer turn. Codex's
+/// `Interrupt` hook usually got there first; the report then repeats an Idle.
+async fn report_codex_interrupt(
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    registry: &Arc<AgentPtyRegistry>,
+    turn: crate::codex_rollout_tail::CodexTurnInterrupted,
+) {
+    let event = turn_interrupted_event(
+        crate::event::AgentType::Codex,
+        turn.session_id,
+        turn.pane_id.clone(),
+        turn.agent_id.clone(),
+    );
+    let superseded = |_: &mut crate::state::AppState| {
+        !registry.is_live_owner(&turn.pane_id, &turn.agent_id)
+            || registry
+                .codex_rollout_arms()
+                .supersedes(&turn.agent_id, &turn.turn_id)
+    };
+    if ingest_event_unless(state, event_tx, registry, event, false, None, superseded).await {
+        tracing::info!(
+            pane_id = %escape_id_for_log(&turn.pane_id),
+            agent_id = %escape_id_for_log(&turn.agent_id),
+            "the Codex session log records an interrupted turn; marked Idle"
+        );
+    }
+}
+
+/// Issue #2944: the event the daemon reports for a turn an agent's session
+/// log records the person interrupting: the agent's own `Idle`, marked
+/// [`crate::event::TURN_INTERRUPTED_METADATA_KEY`].
+fn turn_interrupted_event(
+    agent_type: crate::event::AgentType,
+    session_id: String,
+    pane_id: String,
+    agent_id: String,
+) -> AgentEvent {
+    AgentEvent {
+        session_id,
+        agent_type,
+        event_type: crate::event::EventType::Idle,
+        tool_name: None,
+        tool_detail: None,
+        cwd: None,
+        timestamp: chrono::Utc::now(),
+        user_prompt: None,
+        metadata: std::collections::HashMap::from([(
+            crate::event::TURN_INTERRUPTED_METADATA_KEY.to_string(),
+            crate::event::TURN_INTERRUPTED_METADATA_VALUE.to_string(),
+        )]),
+        pane_id: Some(pane_id),
+        agent_id: Some(agent_id),
+        agent_version: None,
+        schema_version: None,
+        live_target: None,
+        background: None,
+        background_revision: None,
+    }
+}
+
 /// Issues #714 and #1359: the daemon half of Codex failed-turn detection
 /// (`crate::codex_rollout_tail`).
 ///
@@ -3797,6 +3993,9 @@ async fn run_codex_rollout_monitor(
         (tailers, failures) = poll_codex_rollouts(&registry, tailers).await;
         for failure in failures {
             report_codex_rollout_failure(&state, &event_tx, &registry, failure).await;
+        }
+        for turn in tailers.take_interrupted() {
+            report_codex_interrupt(&state, &event_tx, &registry, turn).await;
         }
     }
 }
@@ -10044,6 +10243,7 @@ async fn run_hook_loop_with_limits(
                             // tail; the arm is for panes it spawned.
                             if !unproven {
                                 queue_codex_rollout_arm(&pty_registry, &event);
+                                note_claude_turn(&pty_registry, &event);
                             }
                             // Persist the agent type this hook revealed into
                             // the PTY registry (keyed by pane id), so a later
@@ -11445,6 +11645,100 @@ mod hook_ingestion_tests {
         registry.codex_rollout_arms().drain();
         report_codex_rollout_failure(&state, &event_tx, &registry, failure()).await;
         assert_eq!(status().await, crate::state::SessionStatus::Error);
+        registry.shutdown_all();
+    }
+
+    /// Issue #2944: a Claude Code turn whose transcript records the person's
+    /// interrupt puts the card on Idle and holds the agent's mail. An
+    /// interrupt found just as the person's next prompt landed changes
+    /// nothing, and neither does one recorded before the turn.
+    #[tokio::test]
+    async fn a_claude_interrupt_in_the_transcript_ends_only_the_turn_it_is_about() {
+        use std::io::Write as _;
+        const PANE: &str = "claude-esc";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let owner = registry
+            .spawn_agent(SpawnOptions {
+                command: Some("/bin/cat"),
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                    DOT_AGENT_DECK_PANE_ID.to_string(),
+                    PANE.to_string(),
+                )]),
+                agent_type: Some(AgentType::ClaudeCode),
+                ..SpawnOptions::default()
+            })
+            .expect("spawn stand-in");
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        state.write().await.register_pane(PANE.to_string());
+        let (event_tx, _rx) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("s.jsonl");
+        let interrupt = || {
+            let record = serde_json::json!({
+                "type": "user", "isSidechain": false,
+                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "message": {"role": "user", "content":
+                    [{"type": "text", "text": "[Request interrupted by user]"}]},
+            });
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .unwrap();
+            writeln!(file, "{record}").unwrap();
+        };
+        // The hook loop's order: note the event, then apply it.
+        let submit = || {
+            let mut event =
+                super::quota_admission_tests::quota_frame(crate::event::EventType::Thinking);
+            event.pane_id = Some(PANE.to_string());
+            event.agent_id = Some(owner.clone());
+            event.user_prompt = Some("do it".to_string());
+            event.metadata.insert(
+                crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY.to_string(),
+                log.to_string_lossy().into_owned(),
+            );
+            note_claude_turn(&registry, &event);
+            ingest_event(&state, &event_tx, &registry, event)
+        };
+        let status = || async { state.read().await.sessions["s"].status.clone() };
+        let held = || {
+            registry
+                .inbox()
+                .doorbell_facts(PANE, &owner)
+                .interrupt_hold_until
+                .is_some()
+        };
+        use crate::state::SessionStatus::{Idle, Thinking};
+
+        // An interrupt from before the turn, as a resumed session copies it.
+        interrupt();
+        submit().await;
+        let watcher = Default::default();
+        let (watcher, found) = poll_claude_interrupts(&registry, watcher).await;
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(status().await, Thinking);
+
+        // This turn's.
+        interrupt();
+        let (watcher, found) = poll_claude_interrupts(&registry, watcher).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        report_claude_interrupt(&state, &event_tx, &registry, found[0].clone()).await;
+        assert_eq!(status().await, Idle);
+        assert!(held(), "the interrupt holds the agent's mail");
+        let (watcher, again) = poll_claude_interrupts(&registry, watcher).await;
+        assert!(again.is_empty(), "reported once");
+
+        // The person's next prompt, which also lifts the hold; the older
+        // report arriving after it is stale.
+        submit().await;
+        assert!(!held(), "the person's prompt lifts the hold");
+        report_claude_interrupt(&state, &event_tx, &registry, found[0].clone()).await;
+        assert_eq!(status().await, Thinking, "a newer turn is not ended");
+        assert!(!held());
+        let (_, found) = poll_claude_interrupts(&registry, watcher).await;
+        assert!(found.is_empty(), "nor by the older record: {found:?}");
         registry.shutdown_all();
     }
 

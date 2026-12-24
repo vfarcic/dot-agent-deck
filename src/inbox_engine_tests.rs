@@ -6270,3 +6270,78 @@ async fn typed_delivery_a_released_native_press_is_uncertain_and_never_repeated(
     assert!(attempt(&repeat[0]).repeat);
     peer.close().await;
 }
+
+/// Issue #2944: an interrupt holds what a stream would otherwise be pushed,
+/// except a press of the user's own; the clock wakes for the hold's end and
+/// hands the rest over then. A second report of the same interrupt does not
+/// lengthen the hold, one of a later turn does, and the person's prompt or
+/// the generation's exit ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupt_holds_pushed_mail_until_the_hold_ends_or_the_person_prompts() {
+    use crate::agent_pty::TurnEdge::{Ended, Started};
+    let hub = hub_with(Duration::from_secs(30), Duration::from_secs(60));
+    let hold = hub.lock().receipts.interrupt_hold;
+    assert_eq!(hold, Duration::from_secs(60), "the decided default");
+    let verbatim = ReceiptArm {
+        verbatim: true,
+        ..INTEGRATION
+    };
+    let mut peer = Peer::open(&hub, "p", "a", InboxComponent::PiExtension, verbatim).await;
+    assert!(peer.next().await.registered.is_some());
+    let until = || hub.doorbell_facts("p", "a").interrupt_hold_until;
+    assert_eq!(until(), None);
+
+    // All but 400 ms of the hold is already over.
+    let early = Instant::now()
+        .checked_sub(hold - Duration::from_millis(400))
+        .unwrap();
+    let started = early.checked_sub(Duration::from_secs(1)).unwrap();
+    hub.note_turn("p", "a", turn(1, Started), started);
+    hub.note_interrupt("p", "a", early);
+    hub.note_turn("p", "a", turn(2, Ended), early);
+    hub.note_interrupt("p", "a", early + Duration::from_secs(2));
+    assert_eq!(until(), Some(early + hold), "the same interrupt again");
+
+    let held = hub
+        .post_direct(Recipient::bound("p", "a"), content("held"))
+        .unwrap();
+    let press = hub
+        .post_verbatim_where(Recipient::bound("p", "a"), content("pressed"), &|| true)
+        .unwrap();
+    let handed = peer.handout().await;
+    assert_eq!(handed.len(), 1);
+    assert_eq!(
+        handed[0].id,
+        press.as_str(),
+        "the user's own press is not held"
+    );
+    hub.tick();
+    assert_eq!(state_of(&hub, "p", held.as_str()), StateName::Queued);
+    let due = hub.lock().receipts.next_deadline(Instant::now());
+    assert!(
+        due.is_some_and(|due| due <= early + hold),
+        "the clock wakes when the hold ends: {due:?}"
+    );
+    tokio::time::sleep((early + hold).saturating_duration_since(Instant::now())).await;
+    hub.tick();
+    assert_eq!(peer.handout().await[0].id, held.as_str());
+
+    // A later turn's interrupt starts a hold of its own.
+    let again = Instant::now();
+    hub.note_turn("p", "a", turn(3, Started), again);
+    hub.note_interrupt("p", "a", again + Duration::from_millis(1));
+    assert_eq!(until(), Some(again + Duration::from_millis(1) + hold));
+    hub.lift_interrupt_hold("p", "a");
+    assert_eq!(until(), None);
+    let after = hub
+        .post_direct(Recipient::bound("p", "a"), content("after"))
+        .unwrap();
+    assert_eq!(peer.handout().await[0].id, after.as_str());
+
+    hub.note_interrupt("p", "a", again);
+    engine::forget_turns(&mut hub.lock(), &("p".into(), "a".into()));
+    assert_eq!(until(), None, "nothing outlives the generation");
+    hub.note_interrupt("p", "a", again);
+    assert_eq!(until(), None, "nor does a late report bring it back");
+    peer.close().await;
+}

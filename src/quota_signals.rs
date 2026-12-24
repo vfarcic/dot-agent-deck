@@ -315,8 +315,10 @@ pub enum CodexLineOutcome {
     /// The watched turn completed without an error; stop watching.
     TurnEnded,
     /// Re-audit R3: the watched turn was interrupted (a `turn_aborted`
-    /// record); stop watching.
-    TurnAborted,
+    /// record); stop watching. `by_person` (issue #2944) is whether its
+    /// `reason` is `interrupted`, the person's doing, rather than one of
+    /// Codex's own, such as `replaced`.
+    TurnAborted { by_person: bool },
     /// The watched turn ended on an error: `Blocked` for the provider's usage
     /// limit, `Error` for anything else (issue #1359).
     Failed {
@@ -425,7 +427,9 @@ impl CodexTurnWatch {
                 CodexLineOutcome::Nothing
             }
             Some("turn_aborted") if turn == Some(self.turn_id.as_str()) => {
-                CodexLineOutcome::TurnAborted
+                CodexLineOutcome::TurnAborted {
+                    by_person: payload.get("reason").and_then(Value::as_str) == Some("interrupted"),
+                }
             }
             Some("task_complete") if turn == Some(self.turn_id.as_str()) => {
                 let Some(error) = payload.get("error").filter(|e| e.is_object()) else {
