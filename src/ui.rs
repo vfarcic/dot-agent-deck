@@ -25257,12 +25257,14 @@ fn rows_above(area: Rect, y: u16) -> Rect {
 /// changes nothing: both stay where they are. One that covered the first of
 /// several rows would leave an end that can say the opposite ("approved." of
 /// "nothing was approved."), so it is laid out above the message
-/// ([`overlay_area`]), where the whole of it can be read. A dialog that would
-/// lose a row, a choice or a button there, and cannot scroll to it, keeps the
-/// whole frame, and the message is cut to its beginning, on the bar's last
-/// row. With another row below the bar (the experimental label, a hook
-/// notice), a tall dialog can cover that row too, as it can any one-row
-/// message.
+/// ([`overlay_area`]), where the whole of it can be read. The trust prompt and
+/// the directory picker go there even when that shows fewer of the rows they
+/// scroll, given the heights below. Otherwise a dialog that would lose a row, a
+/// choice or a button there keeps the whole frame, and the message is cut to
+/// its beginning, on the bar's last row; that includes the other dialogs that
+/// scroll (the restart notice's list, Upgrade, Upgrade all, Interrupted work).
+/// With another row below the bar (the experimental label, a hook notice), a
+/// tall dialog can cover that row too, as it can any one-row message.
 fn message_bar_area(frame: &mut Frame, ui: &mut UiState, area: Rect) -> Rect {
     ui.status_message_area = None;
     let Some((message, _)) = &ui.status_message else {
@@ -25306,6 +25308,13 @@ fn message_bar_area(frame: &mut Frame, ui: &mut UiState, area: Rect) -> Rect {
 /// ([`UiState::confirm_drawing`]) and the review's scroll limit and place it
 /// writes are temporary, overwritten by the final draw that always follows in
 /// [`render_overlays`].
+///
+/// Two more writes are kept, and neither gives a wrong result. Interrupted
+/// work's `question_seen` is reset when its question's rows change: drawing
+/// only marks rows as not seen, and a row counts as seen from what the flushed
+/// screen shows. The quit dialog's forecast is taken from its slot once read
+/// ([`follow_quit_forecast`]): it is stored on `ui`, where the final draw finds
+/// it.
 fn draw_modal_to_scratch(
     frame: &mut Frame,
     area: Rect,
@@ -55040,8 +55049,8 @@ mod tests {
     /// Scenario: A two-row status message is up while a dialog that ends above
     /// it is open: the restart notice's list at 80x24, the directory picker at
     /// 60x16, and the short star prompt at 80x24. The whole message can be read
-    /// and every row above it is as it was before the message appeared, so the
-    /// dialog neither moves nor shrinks.
+    /// and the dialog's own cells are as they were before the message appeared,
+    /// so the dialog neither moves nor shrinks.
     #[spec("dashboard/status-message/012")]
     #[test]
     fn status_message_012_a_dialog_clear_of_the_message_changes_nothing() {
