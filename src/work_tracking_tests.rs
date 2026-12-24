@@ -2715,11 +2715,17 @@ async fn a_restore_waits_until_its_confirmed_session_is_on_disk() {
     fill_the_journal(tracker, &gate);
 
     let bound = Duration::from_millis(100);
+    let dropped = tracker.journal().unwrap().dropped_events();
     assert!(
         !registry
             .session_confirmed("7", "s-back", &codex, bound)
             .await,
         "nothing took it"
+    );
+    assert_eq!(
+        tracker.journal().unwrap().dropped_events(),
+        dropped,
+        "waiting for room drops nothing"
     );
     let opened = async {
         tokio::time::sleep(Duration::from_millis(200)).await;

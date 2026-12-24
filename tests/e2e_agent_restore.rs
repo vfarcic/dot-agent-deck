@@ -10888,6 +10888,40 @@ fn journal_restore_297_a_restored_codex_keeps_its_conversation_through_a_second_
     assert_eq!(resumed, 2, "both restores resume it: {starts:?}");
 }
 
+/// Scenario: Start a scripted Codex and restart the daemon into one whose journal has no room for a conversation. Restoring the Codex brings it back in its conversation, but that cannot be written, so the restore is refused not-recorded, the Codex is stopped again and the item stays listed. After another restart into an ordinary daemon the same restore works.
+#[spec("journal/restore/299")]
+#[test]
+fn journal_restore_299_a_restore_whose_conversation_was_not_kept_is_stopped_again() {
+    let mut decks = Decks::start();
+    decks.install_codex();
+    let first = decks.start_codex("restore-codex-299", "exec codex-launcher");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS", "full")]);
+    let id = string(&decks.item_for(&first), "id");
+    let reply = final_reply(&decks, restore_request(&id, &first));
+    assert_refused(&reply, &first, "not-recorded");
+    let starts = decks.starts();
+    assert_eq!(starts.len(), 2, "premise: it came back: {starts:?}");
+    let resumed = string(&starts[1], "agent");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+            !common::agent_records_on(&decks.live.attach_socket)
+                .iter()
+                .any(|r| r.id == resumed)
+        }),
+        "an agent whose conversation was not kept is stopped again"
+    );
+    assert!(
+        journal::find(&journal::lines(&decks.state), "attempt_restored", |_| true).is_none(),
+        "nothing says it was restored"
+    );
+    assert_eq!(decks.item_for(&first)["id"], id, "the item stays listed");
+
+    decks.restart();
+    let id = string(&decks.item_for(&first), "id");
+    let reply = final_reply(&decks, restore_request(&id, &first));
+    assert_eq!(restored_count(&reply), 1, "it can be tried again: {reply}");
+}
+
 // #2629: a synthetic `agy`. Like `agy` 1.5.21, a resumed one sends no hook
 // before a prompt, and writes to the file `--log-file` names (made empty
 // first, as `agy` does) `Resuming conversation <id>` for a conversation it

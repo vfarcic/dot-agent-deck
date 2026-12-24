@@ -9689,10 +9689,12 @@ fn run_now_message(
 /// Show what became of a Run now, once per frame, and read the open Schedules
 /// manager's list again.
 fn drain_run_now(ui: &mut UiState) {
-    let Some(message) = ui.run_now.1.try_iter().last() else {
+    // All of them: a refusal must not hide behind another schedule's answer.
+    let answers: Vec<String> = ui.run_now.1.try_iter().collect();
+    if answers.is_empty() {
         return;
-    };
-    ui.status_message = Some((message, std::time::Instant::now()));
+    }
+    ui.status_message = Some((answers.join("; "), std::time::Instant::now()));
     if ui.mode == UiMode::ScheduledTasks {
         ui.scheduled_live_names = live_schedule_names();
         reload_schedule_refusals(ui);
@@ -53445,6 +53447,16 @@ mod tests {
         assert_eq!(
             status(&ui),
             "Schedule 'nightly' not started: a disk without file permissions"
+        );
+
+        // Two answers in one frame are both shown.
+        for answer in ["Schedule 'a' not started: no folder", "Ran schedule 'b'"] {
+            ui.run_now.0.send(answer.to_string()).unwrap();
+        }
+        drain_run_now(&mut ui);
+        assert_eq!(
+            status(&ui),
+            "Schedule 'a' not started: no folder; Ran schedule 'b'"
         );
     }
 

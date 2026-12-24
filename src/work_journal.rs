@@ -866,15 +866,25 @@ pub(crate) enum Handoff {
     Withheld,
 }
 
+/// See [`sessions_withheld_for_test`].
+#[cfg_attr(not(feature = "e2e"), allow(dead_code))]
+enum WithheldForTest {
+    Quota,
+    Full,
+}
+
 /// In an e2e build only: `DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS=1` admits no
 /// session event, as a full session quota would, so lane 1 can hold a
-/// restored agent's own report back (audit B1).
-fn sessions_withheld_for_test() -> bool {
+/// restored agent's own report back (audit B1). `full` also leaves no room for
+/// the conversation a restore confirmed ([`Handoff::Full`]).
+fn sessions_withheld_for_test() -> Option<WithheldForTest> {
     #[cfg(feature = "e2e")]
-    if std::env::var("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS").as_deref() == Ok("1") {
-        return true;
+    match std::env::var("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS").as_deref() {
+        Ok("1") => return Some(WithheldForTest::Quota),
+        Ok("full") => return Some(WithheldForTest::Full),
+        _ => {}
     }
-    false
+    None
 }
 
 /// PRD #1790: the session `attempt` is in, as its latest `attempt_session`
@@ -2704,14 +2714,19 @@ impl WorkJournal {
 
     /// An `attempt_session` that must not be lost, outside the session quota:
     /// the conversation a restore confirmed, and the one an attempt held when
-    /// it ended. Never blocks; [`Handoff::Full`] leaves it with the caller.
+    /// it ended. Never blocks; [`Handoff::Full`] leaves it with the caller, who
+    /// asks again or drops it ([`Self::note_dropped`]), so it counts none.
     pub(crate) fn hand_over_session(&self, event: Event) -> Handoff {
         let Some(store) = &self.shared.store else {
             return Handoff::Settled;
         };
-        if sessions_withheld_for_test() {
-            store.note_drop();
-            return Handoff::Withheld;
+        match sessions_withheld_for_test() {
+            Some(WithheldForTest::Quota) => {
+                store.note_drop();
+                return Handoff::Withheld;
+            }
+            Some(WithheldForTest::Full) => return Handoff::Full,
+            None => {}
         }
         let Some(tx) = store.tx() else {
             return Handoff::Settled;
@@ -2725,10 +2740,15 @@ impl WorkJournal {
         }) {
             Ok(()) => Handoff::Queued(written),
             Err(TrySendError::Disconnected(_)) => Handoff::Settled,
-            Err(TrySendError::Full(_)) => {
-                store.note_drop();
-                Handoff::Full
-            }
+            Err(TrySendError::Full(_)) => Handoff::Full,
+        }
+    }
+
+    /// Count a session line dropped after [`Self::hand_over_session`] had no
+    /// room for it.
+    pub(crate) fn note_dropped(&self) {
+        if let Some(store) = &self.shared.store {
+            store.note_drop();
         }
     }
 
@@ -2742,7 +2762,7 @@ impl WorkJournal {
         let Some(store) = &self.shared.store else {
             return false;
         };
-        if sessions_withheld_for_test() {
+        if sessions_withheld_for_test().is_some() {
             store.note_drop();
             return false;
         }

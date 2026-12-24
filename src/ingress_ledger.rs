@@ -30,9 +30,9 @@
 //!
 //! One kind of ticket leaves both as they were: a terminal's own report that
 //! types nothing (focus, a query's reply, the pointer moving, the wheel),
-//! written by a ring while it waits for the agent ([`TicketGuard::typed_nothing`]). The watermark
-//! moves back for it and its job does not move the job mark, so the ring
-//! still reads "nothing was typed".
+//! written by a ring while it waits for the agent
+//! ([`TicketGuard::typed_nothing`]). The watermark moves back for it and its
+//! job does not move the job mark, so the ring still reads "nothing was typed".
 //!
 //! The ledger belongs to one generation (agent id). When the generation is
 //! retired its ledger is closed: what was outstanding leaves the outstanding

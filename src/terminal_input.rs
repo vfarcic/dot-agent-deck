@@ -122,6 +122,11 @@ mod gather {
     /// whole line. A line break with more behind it would send half of it, so
     /// such a burst is a paste however short.
     pub fn pasted_text(burst: &[Event], min_keys: usize) -> Option<String> {
+        pasted_keys(burst, min_keys, min_keys.max(PASTED_LINE_KEYS))
+    }
+
+    /// [`pasted_text`], with `min_line_keys` for one line and an Enter after it.
+    fn pasted_keys(burst: &[Event], min_keys: usize, min_line_keys: usize) -> Option<String> {
         let mut text = String::new();
         let mut keys = 0;
         let mut stray_releases = 0;
@@ -141,11 +146,7 @@ mod gather {
         let says_something = text.chars().any(|c| !line_break(c));
         let line = text.trim_end_matches(line_break);
         let one_line = line.len() < text.len() && !line.contains(line_break);
-        let enough = if one_line {
-            min_keys.max(PASTED_LINE_KEYS)
-        } else {
-            min_keys
-        };
+        let enough = if one_line { min_line_keys } else { min_keys };
         (keys >= enough && says_something && stray_releases <= 1 && !holds_a_key(burst))
             .then_some(text)
     }
@@ -193,6 +194,16 @@ mod gather {
     /// unless the end mark is lost.
     const MARKED_GAP: Duration = Duration::from_secs(5);
 
+    /// The longest a marked paste stays open however its keys keep coming:
+    /// with its end mark lost, it would take in what a person types for as
+    /// long as they type. A paste that takes longer is handed on in parts.
+    const MARKED_MAX: Duration = Duration::from_secs(30);
+
+    /// How long the rest of a paste that was cut short is still expected. Until
+    /// then fewer keys make a paste, so a typed line and its Enter that arrive
+    /// together can wait for another Enter.
+    const REST_MAX: Duration = Duration::from_secs(60);
+
     /// The marks a terminal puts around a paste, where they arrive as key
     /// events.
     #[derive(Default)]
@@ -204,11 +215,30 @@ mod gather {
         text: Option<String>,
         /// When the last of either arrived.
         last: Option<Instant>,
+        /// When the start mark arrived.
+        opened: Option<Instant>,
+        /// When a paste was handed on without its end mark. Cleared by the
+        /// next mark, and after [`REST_MAX`].
+        cut_short: Option<Instant>,
     }
 
     impl Marks {
         fn is_active(&self) -> bool {
             self.begun.is_some() || self.text.is_some()
+        }
+
+        /// When what is open is given up: its mark or its text stopped coming,
+        /// or it has been open too long. A mark being read is waited for even
+        /// then, so that no part of it is taken for text.
+        fn given_up_after(&self) -> Option<Instant> {
+            if !self.is_active() {
+                return None;
+            }
+            let quiet = self.last? + MARKED_GAP;
+            match self.opened {
+                Some(opened) if self.begun.is_none() => Some(quiet.min(opened + MARKED_MAX)),
+                _ => Some(quiet),
+            }
         }
     }
 
@@ -246,8 +276,9 @@ mod gather {
             match &event {
                 Event::Key(key) if key.code == MARK_ESCAPE => {
                     if key.kind != KeyEventKind::Release {
+                        // The keys held stay held: before an end mark they
+                        // are the end of a paste.
                         self.give_up_mark(at);
-                        self.release_held();
                         self.marks.begun = Some(Vec::new());
                         self.marks.last = Some(at);
                     }
@@ -273,11 +304,18 @@ mod gather {
                 .collect();
             match so_far.as_deref() {
                 Some(PASTE_START) => {
+                    self.release_held();
                     self.marks.begun = None;
+                    self.marks.cut_short = None;
+                    self.marks.opened.get_or_insert(at);
                     self.marks.text.get_or_insert_default();
                 }
                 Some(PASTE_END) => {
                     self.marks.begun = None;
+                    self.marks.cut_short = None;
+                    if self.marks.text.is_none() {
+                        self.marks.text = Some(self.take_held_as_text());
+                    }
                     self.end_marked_paste();
                 }
                 Some(part) if PASTE_START.starts_with(part) || PASTE_END.starts_with(part) => {}
@@ -288,13 +326,33 @@ mod gather {
         /// What followed the escape character is no mark: handle it as if that
         /// character had not been there.
         fn give_up_mark(&mut self, at: Instant) {
-            for event in self.marks.begun.take().into_iter().flatten() {
+            let Some(begun) = self.marks.begun.take() else {
+                return;
+            };
+            self.release_held();
+            for event in begun {
                 self.push_unmarked(event, at);
             }
         }
 
+        /// The text of the keys held, which an end mark follows: the end of a
+        /// paste, whatever [`pasted_text`] makes of them.
+        fn take_held_as_text(&mut self) -> String {
+            let text = self
+                .held
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => pasted_char(key),
+                    _ => None,
+                })
+                .collect();
+            self.forget_held();
+            text
+        }
+
         fn end_marked_paste(&mut self) {
             self.marks.last = None;
+            self.marks.opened = None;
             if let Some(text) = self.marks.text.take()
                 && !text.is_empty()
             {
@@ -352,50 +410,72 @@ mod gather {
         /// measured. This is the one place that decides what becomes of them.
         fn is_inside_a_paste(&mut self, at: Instant) -> bool {
             let close = |last| at.saturating_duration_since(last) <= KEY_GAP;
-            self.drops_controls = self.last.is_some_and(close)
-                && (self.drops_controls || pasted_text(&self.held, self.min_keys).is_some());
+            self.drops_controls =
+                self.last.is_some_and(close) && (self.drops_controls || self.held_text().is_some());
             self.drops_controls
         }
 
         /// End the burst being held when nothing has joined it for long enough.
         pub fn settle(&mut self, now: Instant) {
-            if self.marks.is_active()
-                && let Some(last) = self.marks.last
-                && now.saturating_duration_since(last) > MARKED_GAP
-            {
-                // The rest is not coming. What is here goes on as a paste, so
+            if self.marks.given_up_after().is_some_and(|due| now > due) {
+                // The rest is late or lost. What is here goes on as a paste, so
                 // that no line of it is submitted.
-                self.give_up_mark(last);
+                self.give_up_mark(now);
+                if self.marks.text.is_some() {
+                    self.marks.cut_short = Some(now);
+                }
                 self.end_marked_paste();
+            }
+            let over = |cut| now.saturating_duration_since(cut) > REST_MAX;
+            if self.marks.cut_short.is_some_and(over) {
+                self.marks.cut_short = None;
+            }
+            if self.marks.begun.is_some() {
+                return;
             }
             let Some(last) = self.last else { return };
             let quiet = now.saturating_duration_since(last);
             if quiet <= KEY_GAP {
                 return;
             }
-            let paste = *self
-                .paste
-                .get_or_insert_with(|| pasted_text(&self.held, self.min_keys).is_some());
+            let paste = self.paste.unwrap_or_else(|| self.held_text().is_some());
+            self.paste = Some(paste);
             if !paste || quiet > PASTE_GAP {
                 self.release_held();
             }
         }
 
+        /// The text of the keys held, when they are a paste. While the rest of
+        /// a paste that was cut short is expected, as few keys make one as at
+        /// a local keyboard, one line and its Enter included: that Enter would
+        /// submit the part already handed on.
+        fn held_text(&self) -> Option<String> {
+            if self.marks.cut_short.is_some() {
+                pasted_keys(&self.held, LOCAL_PASTE_KEYS, LOCAL_PASTE_KEYS)
+            } else {
+                pasted_text(&self.held, self.min_keys)
+            }
+        }
+
         fn release_held(&mut self) {
-            let held = std::mem::take(&mut self.held);
+            match self.held_text() {
+                Some(text) => self.ready.push_back(Event::Paste(text)),
+                None => self.ready.extend(self.held.drain(..)),
+            }
+            self.forget_held();
+        }
+
+        fn forget_held(&mut self) {
+            self.held.clear();
             self.last = None;
             self.paste = None;
             self.drops_controls = false;
-            match pasted_text(&held, self.min_keys) {
-                Some(text) => self.ready.push_back(Event::Paste(text)),
-                None => self.ready.extend(held),
-            }
         }
 
         /// How long after `now` [`Self::settle`] has something to decide.
         pub fn settles_in(&self, now: Instant) -> Option<Duration> {
-            if self.marks.is_active() {
-                let due = self.marks.last? + MARKED_GAP + Duration::from_millis(1);
+            if let Some(due) = self.marks.given_up_after() {
+                let due = due + Duration::from_millis(1);
                 return Some(due.saturating_duration_since(now));
             }
             let gap = match self.paste {
@@ -420,10 +500,7 @@ mod gather {
             if let Some(text) = &mut self.marks.text {
                 text.clear();
             }
-            self.held.clear();
-            self.last = None;
-            self.paste = None;
-            self.drops_controls = false;
+            self.forget_held();
         }
     }
 }

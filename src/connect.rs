@@ -1241,9 +1241,9 @@ fn end_session(
 }
 
 /// Put the local terminal back after a session that may have ended without the
-/// remote TUI's own teardown: first the sequences, to `out` when it is a terminal,
-/// then the settings. The old Windows console prints sequences as text once
-/// its settings are back (PRD #2828).
+/// remote TUI's own teardown: first the sequences, to `out` when it is a
+/// terminal, then the settings. The old Windows console prints sequences as
+/// text once its settings are back (PRD #2828).
 fn take_back_terminal(out: Option<&mut impl Write>, restore_settings: impl FnOnce()) {
     if let Some(out) = out {
         restore_local_terminal(out);

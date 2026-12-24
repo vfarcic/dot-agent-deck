@@ -340,6 +340,89 @@ fn half_a_marked_paste_is_still_a_paste() {
     assert_eq!(keyboard.batch(console_paste("\x1b[201~")).at_rest(), []);
 }
 
+/// A session over ssh into which half a marked paste came before it stalled;
+/// the half was handed on.
+fn cut_short_after(half: &str) -> Keyboard {
+    let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+    keyboard.batch(console_paste(&format!("\x1b[200~{half}")));
+    assert_eq!(keyboard.wait(6_000).handed_on(), paste(half));
+    keyboard
+}
+
+/// PR #2945 review: the rest of a paste the connection stalled in presses no
+/// Enter behind the half already handed on, with its end mark or before it.
+#[test]
+fn the_rest_of_a_stalled_marked_paste_submits_nothing() {
+    for rest in ["\rtwo", "\r", "o\r", "two\r"] {
+        let end = console_paste(&format!("{rest}\x1b[201~"));
+        assert_eq!(
+            cut_short_after("one").batch(end).at_rest(),
+            paste(rest),
+            "{rest:?} with its end mark"
+        );
+    }
+    for rest in ["\rtwo", "two\r"] {
+        let mut keyboard = cut_short_after("one");
+        let got = keyboard.wait(3_000).batch(console_paste(rest)).at_rest();
+        assert_eq!(got, paste(rest), "{rest:?} before its end mark");
+        assert_eq!(keyboard.batch(console_paste("\x1b[201~")).at_rest(), []);
+    }
+}
+
+/// Once the end mark has come, or none has for a minute, a delayed packet of
+/// typed keys is typing again.
+#[test]
+fn a_stalled_marked_paste_does_not_change_typing_for_good() {
+    let typed = pressed("ls\r");
+    let mut ended = cut_short_after("one");
+    ended.batch(console_paste("\x1b[201~"));
+    assert_eq!(ended.batch(console_paste("ls\r")).at_rest(), typed);
+
+    let mut given_up = cut_short_after("one");
+    given_up.wait(61_000);
+    assert_eq!(given_up.batch(console_paste("ls\r")).at_rest(), typed);
+}
+
+/// The keys right before an end mark are a paste even when no start mark was
+/// seen, and right before a start mark they are typing.
+#[test]
+fn an_end_mark_makes_a_paste_of_the_keys_before_it() {
+    let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+    let end = console_paste("a\rb\x1b[201~");
+    assert_eq!(keyboard.batch(end).at_rest(), paste("a\rb"));
+
+    // The mark's own characters can come late.
+    let end = console_paste("a\rb\x1b[201~");
+    let (begun, rest) = end.split_at(8);
+    keyboard.batch(begun.to_vec());
+    assert_eq!(keyboard.wait(300).handed_on(), []);
+    assert_eq!(keyboard.batch(rest.to_vec()).at_rest(), paste("a\rb"));
+
+    let mut expected = pressed("a\rb");
+    expected.extend(paste("x"));
+    let start = console_paste("a\rb\x1b[200~x\x1b[201~");
+    assert_eq!(keyboard.batch(start).at_rest(), expected);
+}
+
+/// With its end mark lost, a marked paste does not take in what is typed for as
+/// long as someone types.
+#[test]
+fn a_lost_end_mark_does_not_swallow_typing_for_ever() {
+    let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+    keyboard.batch(console_paste("\x1b[200~one"));
+    let escape = key(KeyCode::Esc, PRESS);
+    let mut seconds = 0;
+    while keyboard.handed_on().is_empty() {
+        seconds += 1;
+        assert!(seconds <= 31, "still swallowed after {seconds} s of typing");
+        assert!(keyboard.gatherer.settles_in(keyboard.now).is_some());
+        keyboard.wait(1_000).event(key(KeyCode::Char('x'), PRESS));
+    }
+    keyboard.at_rest();
+    keyboard.event(escape.clone());
+    assert_eq!(keyboard.handed_on(), [escape]);
+}
+
 /// Thrown away in the middle, the rest of it is still no typing.
 #[test]
 fn a_marked_paste_thrown_away_does_not_go_on_as_keys() {

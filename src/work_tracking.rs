@@ -987,6 +987,7 @@ impl WorkTracker {
             if book.ended_sessions.len() < MAX_EARLY_ENDS {
                 book.ended_sessions.insert(agent_id.to_string(), event);
             } else {
+                journal.note_dropped();
                 tracing::warn!(
                     %attempt,
                     "work journal: too many ended attempts wait for the journal; this one's \

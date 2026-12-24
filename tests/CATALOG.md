@@ -2820,6 +2820,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a program that starts and then fails, a restore an older build recorded as failed, or a real agent.
 - **Platform coverage:** mac+linux (Unix); the L1 tests as their modules.
 
+##### journal/restore/299 — A restore whose conversation could not be written stops the agent again and says so.
+
+- **Layer:** L2 headless `daemon serve`, restarted twice, lane 1 (`tests/e2e_agent_restore.rs`); the e2e-only `DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS=full` (the journal's queue has no room for a conversation). Fast (`src/work_tracking_tests.rs`): `a_restore_waits_until_its_confirmed_session_is_on_disk`.
+- **Agent:** the 046 stand-in: resumed, it sends no hook, as a real Codex sends none before its first prompt.
+- **Asserts:** the resumed Codex is refused `not-recorded` once the ten seconds for the queue have passed, is stopped again, no `attempt_restored` is written and the item stays listed; an ordinary daemon then restores it. Fails when the restore ignores that the conversation was not kept. The fast test: the wait for room ends with "not kept", counts no dropped event, and with room answers only once the line is on disk.
+- **Does not assert:** a writer that refuses the line, a queue filled by real events, or a real Codex.
+- **Platform coverage:** mac+linux (Unix); the fast test all.
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
@@ -13352,6 +13360,13 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Asserts:** with one `enabled = true` fixture task, pressing `t` in the manager writes `enabled = false` to the global `schedules.toml`; `name`, `cron` and `prompt` all survive that write; the row re-renders as `disabled` without reopening the dialog; and a second `t` returns it to `enabled = true`.
 - **Why it exists:** the dialog RENDERED `disabled` (and `—` for next-fire) long before it could produce that state — `schedule_cli::set_enabled` was reachable only from `main.rs`, never from `ui.rs`, so the one management action with no button was pausing, which is the one you want when a schedule is misbehaving. The definition-survives half is the point of the feature rather than a detail: `[Delete d]` discards prompt, cron and directory, so "pause" and "delete" are not interchangeable and a test that only checked the flag would not catch a toggle implemented as delete-and-recreate. The second `t` pins reversibility, which is the justification for having no confirmation step.
 - **Does not assert:** that a paused task stops firing on its cron (the loader's `enabled` gate owns that, and the scheduler's `reload_apply` tests cover registration); the daemon-side reload round trip; `[Run now r]` behaviour against a paused task.
+- **Platform coverage:** mac+linux.
+
+##### scheduler/manager/019 — Run now keeps the manager usable while the daemon has not answered, and then shows the answer.
+- **Layer:** L2 (PTY + vt100 `TuiDeck`), lane 1. Fast (`src/ui.rs`): `run_now_waits_for_the_daemon_off_the_input_thread`.
+- **Agent:** none (the schedule it runs is refused; the daemon the deck started is halted with SIGSTOP and let go with SIGCONT).
+- **Asserts:** with the daemon halted, `r` shows `Starting schedule 'alpha'…` and `j` still moves the selection; once the daemon goes on, the status line shows `Schedule 'alpha' not started: ` with the reason. Fails when the action waits for the daemon itself, and when the main loop does not read the answers. The fast test: two answers that arrive in one frame are both shown.
+- **Does not assert:** a run that starts (`scheduler/manager/004`), one that is skipped, or a daemon that never answers.
 - **Platform coverage:** mac+linux.
 
 ##### scheduler/manager/010 — A blank/unset `default_command` falls back to `claude` (`DEFAULT_AUTHORING_COMMAND`) for the authoring agent, NOT a bare `$SHELL` (PRD #170 R1 fallback, via the unified Add flow).

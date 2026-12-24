@@ -4189,6 +4189,10 @@ const SESSION_HANDOFF: Duration = Duration::from_secs(10);
 
 /// How long after an applied request the shim may still say that the system
 /// refused to start the program. It says so right after the failed start.
+///
+/// The limit: Windows can take longer than this to refuse, for example while an
+/// antivirus program scans the file. The start over is then reported as done
+/// although nothing runs.
 const START_REFUSED_WITHIN: Duration = Duration::from_secs(1);
 
 /// Why [`confirm_fresh`] gave up: the refusal to answer, and the

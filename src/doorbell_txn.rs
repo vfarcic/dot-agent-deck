@@ -1480,9 +1480,9 @@ impl<'c> Txn<'c> {
     }
 
     /// Whether the caller may write a terminal's own report (focus, a query's
-    /// reply, the pointer moving, the wheel) now: the transaction waits for the agent and has no
-    /// job with the writer. Not between a seam's wait and its job, which act
-    /// on the screen as it was read.
+    /// reply, the pointer moving, the wheel) now: the transaction waits for
+    /// the agent and has no job with the writer. Not between a seam's wait and
+    /// its job, which act on the screen as it was read.
     pub fn takes_reports(&self) -> bool {
         self.wrote
             && self.job == Owned::Idle
