@@ -180,9 +180,13 @@ pub fn replay(capture: &Capture, owned_at: impl Fn(usize) -> Vec<String>) -> Vec
     out
 }
 
+/// The composer shows a start of `line`, wherever the cursor is: Codex can
+/// draw the line up to one of its spaces, with the cursor behind the space and
+/// the composer's text ending before it (0.178.0, 2026-12-24). The
+/// transaction goes on waiting for the exact echo on such a frame.
 fn holds_prefix(frame: &Frame, line: &str) -> bool {
     frame.composer.as_ref().is_some_and(|c| {
-        !c.placeholder && !c.hidden && c.cursor_at_end && line.starts_with(c.text.as_str())
+        !c.placeholder && !c.hidden && !c.selection && line.starts_with(c.text.as_str())
     })
 }
 
