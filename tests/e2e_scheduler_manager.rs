@@ -503,21 +503,22 @@ fn manager_019_run_now_keeps_the_manager_usable_and_shows_the_answer() {
     deck.wait_for_string("Starting schedule 'alpha'…");
     deck.send_keys(b"j");
     deck.wait_for_string("▶ bravo");
+    // On a starved machine the halt can outlast the request's own limit (5 s a
+    // step), and the answer is then that failure.
+    let gave_up = "Run-now failed:";
+    let grid = deck.snapshot_grid();
     assert!(
-        deck.snapshot_grid().contains("Starting schedule 'alpha'…"),
-        "the manager moved on while the daemon had not answered.\nGrid:\n{}",
-        deck.snapshot_grid()
+        grid.contains("Starting schedule 'alpha'…") || grid.contains(gave_up),
+        "the manager moved on while the daemon had not answered.\nGrid:\n{grid}"
     );
     drop(halted);
     let answered = "Schedule 'alpha' not started: failed to create working_dir";
-    // On a starved machine the halt can outlast the request's own limit (5 s a
-    // step), and the answer is then that failure. The daemon answers now, so
-    // the schedule is run once more.
-    let gave_up = "Run-now failed:";
     deck.wait_until_grid("the schedule's answer", |grid| {
         grid.contains(answered) || grid.contains(gave_up)
     });
     if deck.snapshot_grid().contains(gave_up) {
+        // The daemon answers now, so the schedule is run once more.
+        eprintln!("manager_019: the request gave up while the daemon was halted; running it again");
         deck.send_keys(b"k");
         deck.wait_for_string("▶ alpha");
         deck.send_keys(b"r");

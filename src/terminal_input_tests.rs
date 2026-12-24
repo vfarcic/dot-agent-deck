@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+};
 
 use super::gather::{Gatherer, LOCAL_PASTE_KEYS, REMOTE_PASTE_KEYS, WaitClock, pasted_text};
 
@@ -378,6 +380,17 @@ fn a_held_enter_is_no_rest_of_a_stalled_paste() {
     let mut keyboard = cut_short_after("one");
     assert_eq!(keyboard.batch(held.clone()).at_rest(), held);
 
+    // Over ssh each repeat can come with a release. The time between two
+    // repeats then tells it from a paste.
+    let mut keyboard = cut_short_after("one");
+    let mut got = Vec::new();
+    for _ in 0..4 {
+        keyboard.wait(30).batch(console_paste("\r"));
+        got.extend(keyboard.wait(10).handed_on());
+    }
+    got.extend(keyboard.at_rest());
+    assert_eq!(got, held);
+
     let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
     let alone = keyboard.batch(console_paste(&"\r".repeat(30))).at_rest();
     assert_eq!(alone, pressed(&"\r".repeat(30)));
@@ -432,7 +445,8 @@ fn a_reader_that_runs_late_splits_no_paste() {
     };
     for event in console_paste("a\rb") {
         let wait = wait(&gatherer, &clock);
-        gatherer.push(event, clock.event(wait, Duration::from_millis(80)));
+        let at = clock.event(&event, wait, Duration::from_millis(80));
+        gatherer.push(event, at);
         assert!(!gatherer.is_ready(), "a key was handed on alone");
     }
     for _ in 0..3 {
@@ -444,7 +458,48 @@ fn a_reader_that_runs_late_splits_no_paste() {
     let mut clock = WaitClock::new();
     let began = clock.now();
     let took = Duration::from_millis(3);
-    assert_eq!(clock.event(Duration::from_millis(50), took), began + took);
+    let typed = key(code('a'), PRESS);
+    let at = clock.event(&typed, Duration::from_millis(50), took);
+    assert_eq!(at, began + took);
+}
+
+/// PR #2945 review: a mouse that moves the whole time does not hold what is
+/// typed, so an Enter after it is one.
+#[test]
+fn a_moving_mouse_holds_no_typed_key() {
+    let moved = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: 1,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    });
+    let step = Duration::from_micros(500);
+    let mut clock = WaitClock::new();
+    let mut gatherer = Gatherer::new(LOCAL_PASTE_KEYS);
+    let mut arrives = |gatherer: &mut Gatherer, event: Event| {
+        let idle = Duration::from_millis(50);
+        let due = gatherer.settles_in(clock.now());
+        let wait = due.map_or(idle, |due| due.min(idle));
+        let at = if wait < step {
+            // Nothing had come when the wait was over.
+            gatherer.settle(clock.silence(wait));
+            clock.event(&event, idle, step - wait)
+        } else {
+            clock.event(&event, wait, step)
+        };
+        gatherer.push(event, at);
+    };
+    for typed in pressed("fix the bug\r") {
+        arrives(&mut gatherer, typed.clone());
+        // 7 ms of movement.
+        for _ in 0..14 {
+            arrives(&mut gatherer, moved.clone());
+        }
+        let keys: Vec<_> = std::iter::from_fn(|| gatherer.next())
+            .filter(|event| *event != moved)
+            .collect();
+        assert_eq!(keys, [typed]);
+    }
 }
 
 /// Once the end mark has come, or none has for a minute, a delayed packet of

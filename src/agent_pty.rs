@@ -2735,21 +2735,17 @@ fn spawn_with_dir(
     if let Some(hook) = BEFORE_SPAWN_COMMAND.with(|hook| hook.borrow_mut().take()) {
         hook();
     }
-    // PRD #163 M3: the OS grouping the child's teardown will use, made before the
-    // child and joined right after it was started. This is a no-op on Unix
-    // (`portable-pty` already `setsid`'d the child into its own process group,
-    // which `killpg` addresses by pid) and the agent's Job Object on Windows. It
-    // cannot wait until the teardown: job membership is inherited forward only, so
-    // a job joined later would not contain what the child had already started.
-    // Infallible by contract — a Windows job quirk degrades teardown to a
-    // single-process kill (logged) instead of failing an otherwise-healthy spawn.
-    let process_group = crate::platform::proc::AgentProcessGroup::ready();
-    let child = pair
-        .slave
-        .spawn_command(cmd)
+    // PRD #163 M3: the OS grouping the child's teardown will use, which the child
+    // starts in. This is a no-op on Unix (`portable-pty` already `setsid`'d the
+    // child into its own process group, which `killpg` addresses by pid) and the
+    // agent's Job Object on Windows. It cannot wait until the child runs: job
+    // membership is inherited forward only, so a job joined later need not contain
+    // what the child had already started. A Windows job quirk does not fail an
+    // otherwise-healthy spawn: it degrades teardown (logged).
+    let (child, process_group) = crate::platform::proc::AgentProcessGroup::ready()
+        .start(&*pair.slave, cmd)
         .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
     let child_pid = child.process_id();
-    let process_group = process_group.adopting(child_pid);
     if let Some(forked) = forked {
         forked.set(true);
     }

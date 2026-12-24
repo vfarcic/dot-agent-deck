@@ -423,6 +423,69 @@ mod tests {
         parent.wait().unwrap();
     }
 
+    /// A pseudoconsole that hands a program over only once it has ended, as a
+    /// computer busy enough would. It refuses the first `refuses` programs.
+    struct Late {
+        slave: Box<dyn portable_pty::SlavePty + Send>,
+        refuses: std::cell::Cell<u32>,
+    }
+
+    impl portable_pty::SlavePty for Late {
+        fn spawn_command(
+            &self,
+            cmd: portable_pty::CommandBuilder,
+        ) -> anyhow::Result<Box<dyn portable_pty::Child + Send + Sync>> {
+            if let Some(left) = self.refuses.get().checked_sub(1) {
+                self.refuses.set(left);
+                anyhow::bail!("not in this job");
+            }
+            let mut child = self.slave.spawn_command(cmd)?;
+            let deadline = Instant::now() + SOON;
+            while child.try_wait()?.is_none() {
+                assert!(Instant::now() < deadline, "the program does not end");
+                std::thread::sleep(POLL);
+            }
+            Ok(child)
+        }
+    }
+
+    /// `cmd.exe /d /c <args>` on [`Late`], in a group of its own.
+    fn starts_late(refuses: u32, args: &[&str]) -> (portable_pty::PtyPair, AgentProcessGroup) {
+        let system = portable_pty::native_pty_system();
+        let mut pane = system.openpty(portable_pty::PtySize::default()).unwrap();
+        let unused = system.openpty(portable_pty::PtySize::default()).unwrap();
+        let late = Late {
+            slave: std::mem::replace(&mut pane.slave, unused.slave),
+            refuses: std::cell::Cell::new(refuses),
+        };
+        let mut command = portable_pty::CommandBuilder::new("cmd.exe");
+        command.args(["/d", "/c"]);
+        command.args(args);
+        let (_child, group) = AgentProcessGroup::ready().start(&late, command).unwrap();
+        assert_eq!(late.refuses.get(), 0);
+        (pane, group)
+    }
+
+    /// An agent that starts a helper and ends before the deck gets to run again
+    /// leaves nothing that connects the helper to it. The helper is in the job
+    /// all the same, since the agent was from its first moment, and ends with it.
+    #[test]
+    fn a_helper_of_an_agent_that_ended_at_once_is_in_its_job() {
+        let (_pane, group) = starts_late(0, &["start", "/b", "ping.exe", "-n", "31", "127.0.0.1"]);
+        let name = group.held_by().expect("it holds them all").to_string();
+        assert_eq!(job_state(&name, None, NOW), JobState::Running);
+        drop(group);
+        assert_eq!(job_state(&name, None, SOON), JobState::Gone);
+    }
+
+    /// Refused inside its job, an agent starts all the same, and its group no
+    /// longer promises that the job holds all of it.
+    #[test]
+    fn an_agent_refused_inside_its_job_starts_without_the_promise() {
+        let (_pane, group) = starts_late(1, &["exit", "0"]);
+        assert_eq!(group.held_by(), None);
+    }
+
     /// A process that was put in the job can end before its children are asked
     /// for. Its number stays its own until then, so they are not another
     /// program's.

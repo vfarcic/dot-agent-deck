@@ -251,7 +251,8 @@ mod windows {
             }
             // The read below blocks when there is nothing to read, and the
             // event that ended the wait may be gone: a stand-in blocked there
-            // takes no more orders.
+            // takes no more orders. Another program on this console can still
+            // take it between this look and the read.
             let mut waiting = 0;
             // SAFETY: the handle is open, and an out-parameter.
             let asked =

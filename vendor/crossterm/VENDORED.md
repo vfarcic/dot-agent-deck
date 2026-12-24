@@ -49,14 +49,14 @@ The deck-level check is `resize/sigwinch/004` (`tests/e2e_resize_input.rs`), whi
 
 While this copy exists, two checks stand in for what the registry crate got for free:
 
-- **That the patch applies.** `[patch.crates-io]` applies only while this copy's version satisfies what the dependents ask for. When it does not, after a crossterm bump for example, cargo uses the registry crate and only prints a warning. `tests/vendored_crossterm.rs` (in `cargo test-fast`) fails when `Cargo.lock`'s crossterm entry is not this copy, so a Renovate bump PR goes red until the patch is re-applied to the new version or dropped.
+- **That the patch applies.** `[patch.crates-io]` applies only while this copy's version satisfies what the dependents ask for. When it does not, after a crossterm bump for example, cargo uses the registry crate and only prints a warning. `tests/vendored_crates.rs` (in `cargo test-fast`) fails when `Cargo.lock`'s crossterm entry is not this copy, so a Renovate bump PR goes red until the patch is re-applied to the new version or dropped.
 - **Advisories for the upstream version.** `cargo audit` skips lock entries without a crates.io source (checked in cargo-audit 0.22.2, which CI installed when this was written), so the ordinary scan no longer covers crossterm. `scripts/audit-vendored-upstream.sh`, which CI runs next to `cargo audit` (a step in the `security` job), audits a copy of `Cargo.lock` that gives this crate its crates.io source back. That checks RustSec's advisories against upstream crossterm 0.29.0. It does not authenticate this copy, and an advisory it reports has to be read against the patch: fix it here, take the upstream release and re-apply or drop the patch, or record why it does not apply.
 
 The obligation that goes with the copy: when crossterm publishes a release or an advisory, read it against this directory, as nothing updates the copy on its own.
 
 ## Dropping it
 
-When a crossterm release handles the whole readiness batch, delete this directory, the `[patch.crates-io]` entry, `tests/vendored_crossterm.rs`, `scripts/audit-vendored-upstream.sh` and the CI steps that run the script and this crate's test, and keep `resize/sigwinch/004`. Before any crossterm bump, read the root `Cargo.toml` comment on the `crossterm` pin.
+When a crossterm release handles the whole readiness batch, delete this directory, the `[patch.crates-io]` entry, its entry in `tests/vendored_crates.rs` and the CI step that runs this crate's test, and keep `resize/sigwinch/004`. Before any crossterm bump, read the root `Cargo.toml` comment on the `crossterm` pin.
 
 ## License
 

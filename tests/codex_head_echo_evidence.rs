@@ -158,7 +158,8 @@ fn doorbell_036_codex_164_head_echo_staged_captures() {
         // to the first ring's Enter was Clean, and a doorbell waiting for
         // one never admitted a fresh Codex at 24 × 80.
         assert!(trials.iter().all(|t| t.clean), "{stem}: {trials:?}");
-        assert!(trials.iter().all(|t| t.unread == 0), "{stem}: {trials:?}");
+        let read_whole = |t: &head_echo::Trial| t.unread == 0 && t.cursor_elsewhere == 0;
+        assert!(trials.iter().all(read_whole), "{stem}: {trials:?}");
         if cols == 80 {
             let reads = head_echo::replay(&capture, |_| Vec::new());
             let first_trial = capture.point("mark:trial-1");

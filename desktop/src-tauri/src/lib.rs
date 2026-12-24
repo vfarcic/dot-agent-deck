@@ -963,7 +963,12 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
                     failure.indeterminate,
                 )
                 .await;
-                (safe_message(failure.message), uncertain)
+                // PRD #2828: the deck's sentence alone, as the TUI shows it
+                // (CLAUDE.md rule 22). The dialog strips a label only at the
+                // front of a message, and this one goes into the middle.
+                let message = dot_agent_deck::daemon_client::start_refusal_words(&failure.message)
+                    .unwrap_or(&failure.message);
+                (safe_message(message), uncertain)
             }
         };
         let rollback = rollback_orchestration_agents(daemon, &started).await;
@@ -8284,6 +8289,34 @@ command = "configured-planner"
                 })
             )),
             "an empty Name sends no title, so the tab falls back to the orchestration's name"
+        );
+    }
+
+    /// Scenario: the deck refuses a team's second role with a request's name
+    /// and a code in front of its sentence. The error the dialog shows names the
+    /// role and has the sentence alone, as the TUI does (PRD #2828).
+    #[tokio::test]
+    async fn a_refused_role_is_told_in_the_decks_sentence() {
+        let daemon = FakeOrchestrationDaemon::new([], Ok(()));
+        daemon.start_results.lock().unwrap().extend([
+            Ok("agent-0".to_string()),
+            refused("daemon returned error: start-prepared-agent: busy: No room for it."),
+        ]);
+        let failure = launch_configured_orchestration(
+            &daemon,
+            "loop",
+            Some("run"),
+            &prepared_orchestration(),
+            32,
+            120,
+            "orchestration-refused",
+        )
+        .await
+        .expect_err("a refused role fails the launch");
+        assert_eq!(
+            failure.message,
+            "failed to start orchestration role builder: No room for it.; roles already started: \
+             planner; stopped 1 already-started role(s)"
         );
     }
 

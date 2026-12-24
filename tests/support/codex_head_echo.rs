@@ -185,10 +185,9 @@ pub fn replay(capture: &Capture, owned_at: impl Fn(usize) -> Vec<String>) -> Vec
 /// Codex can draw the line up to one of its spaces, with the cursor behind the
 /// space and the composer's text ending before it (0.178.0, 2026-12-24).
 fn holds_prefix(frame: &Frame, line: &str) -> bool {
-    frame
-        .composer
-        .as_ref()
-        .is_some_and(|c| !c.placeholder && !c.hidden && line.starts_with(c.text.as_str()))
+    frame.composer.as_ref().is_some_and(|c| {
+        !c.placeholder && !c.hidden && !c.selection && line.starts_with(c.text.as_str())
+    })
 }
 
 /// The composer is drawn and shows its placeholder or a prefix of `text`.
@@ -235,6 +234,9 @@ pub struct Trial {
     /// themselves; the echo is still due within `ECHO_WAIT`. Codex 0.178.0
     /// drew one for 16 ms (2026-12-24).
     pub unread: usize,
+    /// Frames after the rest with the cursor somewhere else than behind the
+    /// composer's text ([`holds_prefix`]).
+    pub cursor_elsewhere: usize,
     /// The deck's evidence state was Clean from admission to the Enter.
     pub clean: bool,
 }
@@ -312,6 +314,7 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
 
         // The rest: only prefixes of the line until it is held exactly.
         let mut line_echo = None;
+        let mut cursor_elsewhere = 0;
         for r in between(&reads, at_rest, at_cr) {
             let Some(f) = &r.frame else { continue };
             assert!(f.dialog.is_none(), "{who}: a dialog after the rest: {f:?}");
@@ -326,6 +329,7 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
                 "{who}: {:?} after the rest",
                 f.composer
             );
+            cursor_elsewhere += usize::from(!f.composer.as_ref().unwrap().cursor_at_end);
             if line_echo.is_none() && f.holds_exactly(line) {
                 line_echo = Some(r.t);
             }
@@ -377,6 +381,7 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
             transcript_ms: (submitted.t - cr_sent) as f64 / 1e6,
             first_submit: n == 1,
             unread,
+            cursor_elsewhere,
             clean,
         });
     }

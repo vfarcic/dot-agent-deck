@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ProjectTrustDialog } from "../components/ProjectTrustDialog";
@@ -80,6 +80,17 @@ afterEach(() => {
 });
 
 describe("useProjectTrustReview (PRD #1885 review)", () => {
+
+  /** Scenario: the deck refuses the approval check with a code in front of its sentence. The reason shows the sentence alone, as the TUI's refusals do (PRD #2828). */
+  it("tells a refused check in the deck's sentence", async () => {
+    const runtime = runtimeWith(new Map(), async () => { throw new Error("not asked"); });
+    runtime.projectTrustState.mockRejectedValue(new Error("daemon returned error: invalid-path: /work/a does not exist"));
+    const { result } = renderHook(() => useProjectTrustReview(runtime));
+    await expect(result.current.check(TARGET_A, () => {})).resolves.toEqual({
+      kind: "refused",
+      reason: "Nothing was started: the orchestration's approval could not be checked (/work/a does not exist).",
+    });
+  });
 
   /**
    * Reviewer 2. Scenario: Approve and start is pressed against a slow deck;

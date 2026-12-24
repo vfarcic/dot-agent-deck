@@ -93,11 +93,19 @@ mod gather {
             self.0
         }
 
-        /// An event ended a wait of at most `wait` that took `took`. A reader
+        /// `event` ended a wait of at most `wait` that took `took`. A reader
         /// that wakes late sees more time pass than the wait had: the event
         /// came before that was over.
-        pub fn event(&mut self, wait: Duration, took: Duration) -> Instant {
-            self.0 += took.min(wait.saturating_sub(SETTLE_SLACK));
+        ///
+        /// So a key never uses the wait up. Anything else does, since it says
+        /// nothing about the keys: a mouse that moves would otherwise stop the
+        /// clock, and keys typed meanwhile would be held and join one burst.
+        pub fn event(&mut self, event: &Event, wait: Duration, took: Duration) -> Instant {
+            let longest = match event {
+                Event::Key(_) => wait.saturating_sub(SETTLE_SLACK),
+                _ => wait,
+            };
+            self.0 += took.min(longest);
             self.0
         }
 
@@ -686,10 +694,10 @@ mod reader {
                 Ok(true) => event::read(),
                 Err(e) => Err(e),
             };
-            let at = clock.event(wait, took);
             let mut arrivals = shared.lock();
             match event {
                 Ok(event) => {
+                    let at = clock.event(&event, wait, took);
                     arrivals.gatherer.push(event, at);
                     if arrivals.gatherer.is_ready() {
                         shared.arrived.notify_all();

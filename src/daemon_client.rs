@@ -72,7 +72,7 @@ const START_REFUSAL_LABELS: &[&str] = {
 /// A failed start's `error`, a [`ClientError`]'s words, as a person reads it:
 /// the daemon's sentence without [`SERVER_ERROR`] and the labels in front of
 /// it. `None` when the error is not a daemon's answer.
-pub(crate) fn start_refusal_words(error: &str) -> Option<&str> {
+pub fn start_refusal_words(error: &str) -> Option<&str> {
     let mut words = error.strip_prefix(SERVER_ERROR)?;
     while let Some(rest) = START_REFUSAL_LABELS
         .iter()
