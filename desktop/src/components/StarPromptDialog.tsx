@@ -3,6 +3,7 @@ import { Star } from "lucide-react";
 import { OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
 import { useStartupTurn } from "../hooks/useStartupTurn";
+import type { Click } from "../lib/pressStarts";
 import {
   DONT_ASK_AGAIN,
   LATER,
@@ -53,7 +54,7 @@ export function StarPromptDialog({ onChoose }: { onChoose: (choice: StarChoice) 
   const keys = useReminderKeys(ref, KEYS, STAR_KEYS_ARM_MS, onChoose);
 
   /** A button's choice; a click before the dialog is armed, or carried over from the one before it, chooses nothing. */
-  const here = (choice: StarChoice, event: { detail: number }) => () => {
+  const here = (choice: StarChoice, event: Click) => () => {
     if (keys.pressed(event)) onChoose(choice);
     return undefined;
   };

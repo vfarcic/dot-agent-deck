@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
+import { pressStarts, type Click } from "../lib/pressStarts";
 import { overlayAbove } from "./useInertBackground";
 
 /**
@@ -33,7 +34,9 @@ import { overlayAbove } from "./useInertBackground";
  * A pointer waits too ({@link freshPress}): one of these dialogs can be drawn
  * under it, as when the first click of a double click closes the prompt
  * before it, and that click must not choose. The buttons say they are
- * unavailable meanwhile ({@link ReminderKeys.button}).
+ * unavailable meanwhile ({@link ReminderKeys.button}). A press that began
+ * before the dialog was armed and is let go after it chooses nothing either
+ * ({@link pressStarts}).
  *
  * Left alone: every key while another overlay is drawn over the dialog,
  * which owns them then.
@@ -41,8 +44,8 @@ import { overlayAbove } from "./useInertBackground";
 export type ReminderKeys = {
   /** Whether the dialog takes an answer yet. */
   ready: boolean;
-  /** Whether a button's `click` may choose: {@link freshPress}, once armed. One made before that starts the wait again. */
-  pressed: (event: { detail: number }) => boolean;
+  /** Whether a button's `click` may choose: {@link freshPress}, once armed, from a press begun since. One made before that starts the wait again. */
+  pressed: (event: Click) => boolean;
   /** Props for each of the dialog's buttons: {@link unavailableUntil} it is armed. */
   button: { "aria-disabled"?: true };
   /**
@@ -77,6 +80,9 @@ export function unavailableUntil(armed: boolean): { "aria-disabled"?: true } {
 export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Readonly<Record<string, C>>, armMs: number, onChoose: (choice: C) => void): ReminderKeys {
   const [ready, setReady] = useState(false);
   const armed = useRef(false);
+  /* Which arming this is: a press from before a `rearm` is not one of this one. */
+  const arming = useRef(0);
+  const [presses] = useState(() => pressStarts(() => (armed.current ? arming.current : undefined)));
   const choose = useRef(onChoose);
   choose.current = onChoose;
   /* Starts, or restarts, the wait before the keys arm. */
@@ -89,6 +95,7 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         armed.current = true;
+        arming.current += 1;
         setReady(true);
       }, armMs);
     };
@@ -107,6 +114,7 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
     };
     const activates = (event: KeyboardEvent) => event.key === "Enter" || event.key === " ";
     const onKeyDown = (event: KeyboardEvent) => {
+      presses.keyDown(event);
       if (!owns()) return;
       event.stopImmediatePropagation();
       if (!armed.current || event.repeat) {
@@ -120,17 +128,24 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
     };
     /* A `Space` presses a button on its release, so the release is held back too. */
     const onKeyUp = (event: KeyboardEvent) => {
+      presses.keyUp(event);
       if (!owns()) return;
       event.stopImmediatePropagation();
       if (!armed.current && activates(event)) event.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("pointerdown", presses.pointerDown, true);
+    window.addEventListener("pointerup", presses.pointerEnd, true);
+    window.addEventListener("pointercancel", presses.pointerEnd, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("pointerdown", presses.pointerDown, true);
+      window.removeEventListener("pointerup", presses.pointerEnd, true);
+      window.removeEventListener("pointercancel", presses.pointerEnd, true);
     };
-  }, [keys, ref]);
+  }, [keys, presses, ref]);
 
   const rearm = useCallback(() => {
     armed.current = false;
@@ -138,9 +153,10 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
     startWait.current();
   }, []);
 
-  const pressed = (event: { detail: number }) => {
+  const pressed = (event: Click) => {
+    const meant = presses.beganArmed(event);
     startWait.current();
-    return freshPress(armed.current, event);
+    return meant && freshPress(armed.current, event);
   };
 
   return { ready, pressed, button: unavailableUntil(ready), rearm };

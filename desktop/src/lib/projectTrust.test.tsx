@@ -372,6 +372,34 @@ describe("a review of changed text (issue #2936)", () => {
     });
   });
 
+  /**
+   * Scenario: one pointer goes down on Approve before the review takes an
+   * answer, and a second one after it does, while the first is still down.
+   * Letting the first go approves nothing; letting the second go approves.
+   */
+  it("tells apart two pointers held at once", () => {
+    vi.useFakeTimers();
+    try {
+      const onApprove = vi.fn();
+      render(<ProjectTrustDialog review={{ id: 1, target: TARGET_A, start: vi.fn(), view: changedReview() as ProjectTrustView, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={vi.fn()} />);
+      const button = screen.getByRole("button", { name: "Approve" });
+      const send = (type: string, pointerId: number) => fireEvent(button, new PointerEvent(type, { bubbles: true, cancelable: true, pointerId, detail: type === "click" ? 1 : 0 }));
+
+      send("pointerdown", 1);
+      act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS); });
+      expect(button).not.toHaveAttribute("aria-disabled");
+      send("pointerdown", 2);
+      send("pointerup", 1);
+      send("click", 1);
+      expect(onApprove).not.toHaveBeenCalled();
+      send("pointerup", 2);
+      send("click", 2);
+      expect(onApprove).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** Scenario: only the roles' order moved. The review says so and shows both orders. */
   it("says an order-only change", async () => {
     const { shown } = await openReview(changedReview({

@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState, type ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentPermissionDialog } from "../components/AgentPermissionDialog";
 import { AntigravityNoticeDialog } from "../components/AntigravityNoticeDialog";
 import { StarPromptDialog } from "../components/StarPromptDialog";
 import { WHATS_NEW_KEYS_ARM_MS, WhatsNewDialog } from "../components/WhatsNewDialog";
 import { NOTICE_KEYS_ARM_MS } from "../lib/antigravityNotice";
+import { AGENT_PERMISSION_KEYS_ARM_MS } from "../lib/agentPermissions";
 import { STAR_KEYS_ARM_MS } from "../lib/starPrompt";
 import { OVERLAY_LAYER, useInertBackground } from "./useInertBackground";
 
@@ -14,6 +16,9 @@ import { OVERLAY_LAYER, useInertBackground } from "./useInertBackground";
  * (an overlay drawn over the reminder), and that
  * reminders shown one after another leave no window listener behind.
  */
+
+/** An agent asking to stop the deck. */
+const STOP_REQUEST = { requestId: "0a".repeat(16), key: "stop-deck", paneId: "p-1", paneName: "coder", folder: "/srv/app", askedAt: "2026-12-08T00:00:00Z" };
 
 /** Wait until a reminder's keys choose. */
 async function keysReady(dialog: HTMLElement): Promise<void> {
@@ -87,6 +92,42 @@ describe("a reminder's keyboard", () => {
       expect(onChoose).not.toHaveBeenCalled();
       act(() => { vi.advanceTimersByTime(armMs); });
       fireEvent.click(button, { detail: 1 });
+      expect(onChoose).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe("a press held while it arms", () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    const dialogs: [string, (onChoose: () => void) => ReactElement, number][] = [
+      ["the star reminder", (onChoose) => <StarPromptDialog onChoose={onChoose} />, STAR_KEYS_ARM_MS],
+      ["the Antigravity notice", (onChoose) => <AntigravityNoticeDialog onChoose={onChoose} />, NOTICE_KEYS_ARM_MS],
+      ["What's new", (onChoose) => <WhatsNewDialog notes={{ running: "0.52.0", since: "0.51.0", releases: [] }} onDismiss={onChoose} />, WHATS_NEW_KEYS_ARM_MS],
+      ["the stop question", (onChoose) => <AgentPermissionDialog request={STOP_REQUEST} onAnswer={onChoose} onDismiss={onChoose} />, AGENT_PERMISSION_KEYS_ARM_MS],
+    ];
+    const cases = dialogs.flatMap(([name, dialogOf, armMs]) => (["Space", "pointer"] as const).map((how) => [name, how, dialogOf, armMs] as const));
+
+    /** Scenario: Space, or the mouse button, goes down on the dialog's last button before it takes an answer and is let go after it does: nothing is chosen. The same press begun after that chooses at once. */
+    it.each(cases)("%s: %s let go after it arms chooses nothing", (_name, how, dialogOf, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      const button = screen.getAllByRole("button").at(-1)!;
+      const hold = () => (how === "Space" ? fireEvent.keyDown(button, { key: " " }) : fireEvent.pointerDown(button));
+      const release = () => {
+        if (how === "Space") fireEvent.keyUp(button, { key: " " });
+        else fireEvent.pointerUp(button);
+        fireEvent.click(button, { detail: how === "Space" ? 0 : 1 });
+      };
+      hold();
+      act(() => { vi.advanceTimersByTime(armMs); });
+      expect(button).not.toHaveAttribute("aria-disabled");
+      release();
+      expect(onChoose).not.toHaveBeenCalled();
+
+      act(() => { vi.advanceTimersByTime(50); });
+      hold();
+      release();
       expect(onChoose).toHaveBeenCalledOnce();
     });
   });

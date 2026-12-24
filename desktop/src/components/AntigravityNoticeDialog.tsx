@@ -3,6 +3,7 @@ import { FlaskConical } from "lucide-react";
 import { OVERLAY_LAYER, useInertBackground, useNoOverlayAbove } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
 import { useStartupTurn } from "../hooks/useStartupTurn";
+import type { Click } from "../lib/pressStarts";
 import {
   DONT_SHOW_AGAIN,
   NOTICE_BODY,
@@ -55,7 +56,7 @@ export function AntigravityNoticeDialog({ onChoose }: { onChoose: (choice: Notic
   const keys = useReminderKeys(ref, KEYS, NOTICE_KEYS_ARM_MS, onChoose);
 
   /** A button's choice; a click before the dialog is armed, or carried over from the one before it, chooses nothing. */
-  const here = (choice: NoticeChoice, event: { detail: number }) => () => {
+  const here = (choice: NoticeChoice, event: Click) => () => {
     if (keys.pressed(event)) onChoose(choice);
     return undefined;
   };

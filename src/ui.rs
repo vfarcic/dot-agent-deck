@@ -2633,8 +2633,9 @@ struct UiState {
     /// takes an answer at once.
     reminder_opened_at: Option<std::time::Instant>,
     /// The last key that reached [`handle_key_event`], and since when it has
-    /// been held: a trust prompt ignores one first pressed before it took
-    /// answers ([`trust_prompt_ignores_held_key`]).
+    /// been held: a trust prompt, the star reminder and the Antigravity notice
+    /// ignore one first pressed before they took answers
+    /// ([`key_held_since_before_arming`]).
     key_press: Option<KeyPress>,
     /// PRD #211: this process's session over the notice's state file, shared
     /// with the desktop app ([`config::antigravity_notice_path`]). It holds
@@ -9888,17 +9889,25 @@ fn observe_key_press(ui: &mut UiState, key: &KeyEvent, now: std::time::Instant) 
     }
 }
 
-/// Whether the key being handled was first pressed before the open trust
-/// prompt took answers, so what arrives now is its repeat and not an answer.
-/// Restarts the wait, as every ignored key does. Clicks need no such check: a
-/// label is clicked by the button's press, never by its release.
+/// Whether the key being handled was first pressed before a dialog waiting
+/// since `opened_at` took answers, so what arrives now is its repeat and not
+/// an answer. Clicks need no such check: a label is clicked by the button's
+/// press, never by its release.
+fn key_held_since_before_arming(ui: &UiState, opened_at: std::time::Instant) -> bool {
+    ui.key_press
+        .as_ref()
+        .is_some_and(|press| press.began < opened_at + crate::trust_prompt::REQUEST_KEYS_ARM)
+}
+
+/// Whether the open trust prompt ignores the key being handled as one held
+/// since before it took answers ([`key_held_since_before_arming`]). Restarts
+/// the wait, as every ignored key does.
 fn trust_prompt_ignores_held_key(ui: &mut UiState) -> bool {
-    let Some(began) = ui.key_press.as_ref().map(|press| press.began) else {
-        return false;
-    };
-    let Some(prompt) = ui.trust_prompt.as_mut().filter(|prompt| {
-        prompt.waits && began < prompt.opened_at + crate::trust_prompt::REQUEST_KEYS_ARM
-    }) else {
+    let held = ui
+        .trust_prompt
+        .as_ref()
+        .is_some_and(|prompt| prompt.waits && key_held_since_before_arming(ui, prompt.opened_at));
+    let Some(prompt) = ui.trust_prompt.as_mut().filter(|_| held) else {
         return false;
     };
     prompt.opened_at = std::time::Instant::now();
@@ -9975,6 +9984,18 @@ fn reminder_ignores_input(ui: &mut UiState) -> bool {
     }
 }
 
+/// [`trust_prompt_ignores_held_key`] for the star reminder and the Antigravity
+/// notice.
+fn reminder_ignores_held_key(ui: &mut UiState) -> bool {
+    let held = ui
+        .reminder_opened_at
+        .is_some_and(|at| key_held_since_before_arming(ui, at));
+    if held {
+        ui.reminder_opened_at = Some(std::time::Instant::now());
+    }
+    held
+}
+
 /// Open the star reminder, which answers nothing for its first moment.
 fn open_star_prompt(ui: &mut UiState) {
     ui.mode = UiMode::StarPrompt;
@@ -9982,7 +10003,7 @@ fn open_star_prompt(ui: &mut UiState) {
 }
 
 fn handle_star_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
-    if reminder_ignores_input(ui) {
+    if reminder_ignores_input(ui) || reminder_ignores_held_key(ui) {
         return Action::Continue;
     }
     match key.code {
@@ -10100,7 +10121,7 @@ fn choose_antigravity_notice(ui: &mut UiState, choice: Action) {
 }
 
 fn handle_antigravity_notice_key(key: KeyEvent, ui: &mut UiState) -> Action {
-    if reminder_ignores_input(ui) {
+    if reminder_ignores_input(ui) || reminder_ignores_held_key(ui) {
         return Action::Continue;
     }
     // A key with Ctrl, Alt or a platform modifier held chooses nothing, as in
@@ -54743,6 +54764,59 @@ mod tests {
             UiMode::AntigravityNotice,
             "after a pause `l` answers"
         );
+    }
+
+    /// Scenario: `l` is held down as a reminder opens over the pane, on a
+    /// keyboard that waits longer before its first repeat than the reminder
+    /// does before it takes an answer. Neither that repeat nor the ones after
+    /// it answer the star reminder, or the Antigravity notice; once the key
+    /// has been let go, pressing it does.
+    #[test]
+    fn reminders_005_the_first_repeat_of_a_held_key_answers_no_reminder() {
+        let ms = std::time::Duration::from_millis;
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let snapshot = AppState::default();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        for mode in [UiMode::StarPrompt, UiMode::AntigravityNotice] {
+            let dir = tempdir().expect("tempdir");
+            let mut ui = open_reminder(dir.path(), mode);
+            draw_sized(&mut ui, 120, 40);
+            let mut press = |ui: &mut UiState| {
+                let _ = handle_key_event(
+                    KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+                    ui,
+                    pc.as_ref(),
+                    &state,
+                    &mut tm,
+                    &snapshot,
+                    &[],
+                    Rect::new(0, 0, 120, 40),
+                );
+            };
+            // Let time pass, as far as the reminder and the key can tell.
+            let pass = |ui: &mut UiState, by: std::time::Duration| {
+                *ui.reminder_opened_at.as_mut().expect("a reminder") -= by;
+                let key = ui.key_press.as_mut().expect("a key arrived");
+                key.began -= by;
+                key.last -= by;
+            };
+
+            press(&mut ui);
+            pass(&mut ui, ms(600));
+            press(&mut ui);
+            for _ in 0..30 {
+                assert_eq!(ui.mode, mode, "a held `l` answered it");
+                pass(&mut ui, ms(33));
+                press(&mut ui);
+            }
+
+            pass(&mut ui, crate::trust_prompt::HELD_KEY_GAP);
+            press(&mut ui);
+            assert_ne!(ui.mode, mode, "`l` pressed anew answers");
+        }
     }
 
     /// Click `choice` on the Antigravity notice the moment it is drawn, then

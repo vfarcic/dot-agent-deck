@@ -140,7 +140,7 @@ pub const REQUEST_KEYS_ARM: std::time::Duration = std::time::Duration::from_mill
 /// key being held. A terminal sends a held key's repeats as ordinary presses
 /// and no release, and the first repeat comes after the keyboard's own delay,
 /// commonly 500 to 660 ms, which outlasts [`REQUEST_KEYS_ARM`]. A keyboard set
-/// to a delay longer than this is not recognised as holding the key.
+/// to a delay this long or longer is not recognised as holding the key.
 pub const HELD_KEY_GAP: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// Issue #2511: the footer badge saying how many requests wait while a dialog

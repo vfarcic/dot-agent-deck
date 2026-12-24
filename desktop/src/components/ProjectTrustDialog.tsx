@@ -3,6 +3,7 @@ import { ShieldAlert } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import { freshPress, unavailableUntil } from "../hooks/useReminderKeys";
+import { pressStarts, type Click, type PressStarts } from "../lib/pressStarts";
 import {
   APPROVAL_IN_FLIGHT_NOTE,
   APPROVE,
@@ -127,20 +128,20 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
   const beganArmed = usePressStart(keysReady ? token : undefined);
 
   /* The button waits as the others do. It answers nothing, so a second click only switches back. */
-  const toggleHere = (event: { detail: number }) => {
+  const toggleHere = (event: Click) => {
     const meant = beganArmed(event);
     if (!keysReady) ignore();
     else if (meant) toggleText();
   };
 
   /* The button is disabled while an approval is under way. */
-  const approveHere = (event: { detail: number }) => {
+  const approveHere = (event: Click) => {
     const meant = beganArmed(event);
     if (!keysReady) ignore();
     if (meant && freshPress(keysReady, event)) onApprove(token);
   };
   /* Deny is remembered by the deck until it restarts, so it waits as Approve does; Cancel changes nothing, but waits with it, as in the TUI. */
-  const cancelHere = (event: { detail: number }) => {
+  const cancelHere = (event: Click) => {
     const meant = beganArmed(event);
     if (!keysReady) ignore();
     if (!waits || (meant && freshPress(keysReady, event))) onCancel();
@@ -263,56 +264,31 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
 }
 
 /**
- * Whether the press behind a button's `click` began while the review took
- * answers for the text it shows now. A button clicks when `Space` or the
- * pointer is let go, so a press held while the review armed would otherwise
- * answer it unread. `answering` is the token of the review that takes an
- * answer now, `undefined` while none does.
- *
- * Each press is remembered by what `answering` was when it began. A click with
- * no press behind it, as assistive technology makes, counts as begun now. A
- * repeated `Space` whose first press was never seen began before the dialog.
+ * {@link PressStarts.beganArmed} for a dialog's clicks, fed by the window's
+ * presses. `answering` is the token of the review that takes an answer now,
+ * `undefined` while none does.
  */
-function usePressStart(answering: string | undefined): (click: { detail: number }) => boolean {
+function usePressStart(answering: string | undefined): (click: Click) => boolean {
   const now = useRef(answering);
   now.current = answering;
-  const presses = useRef<{ key?: { began?: string }; pointer?: { began?: string } }>({});
+  const [presses] = useState(() => pressStarts(() => now.current));
 
   useEffect(() => {
-    let released: number | undefined;
-    const activates = (event: globalThis.KeyboardEvent) => event.key === " " || event.key === "Enter";
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (!activates(event)) return;
-      window.clearTimeout(released);
-      if (!event.repeat) presses.current.key = { began: now.current };
-      else presses.current.key ??= {};
-    };
-    /* The click `Space` makes follows its release in the same task. */
-    const onKeyUp = (event: globalThis.KeyboardEvent) => {
-      if (!activates(event)) return;
-      window.clearTimeout(released);
-      released = window.setTimeout(() => { presses.current.key = undefined; }, 0);
-    };
-    /* Kept past the release: a touch's click can come in a later task. */
-    const onPointerDown = () => { presses.current.pointer = { began: now.current }; };
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", presses.keyDown, true);
+    window.addEventListener("keyup", presses.keyUp, true);
+    window.addEventListener("pointerdown", presses.pointerDown, true);
+    window.addEventListener("pointerup", presses.pointerEnd, true);
+    window.addEventListener("pointercancel", presses.pointerEnd, true);
     return () => {
-      window.clearTimeout(released);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", presses.keyDown, true);
+      window.removeEventListener("keyup", presses.keyUp, true);
+      window.removeEventListener("pointerdown", presses.pointerDown, true);
+      window.removeEventListener("pointerup", presses.pointerEnd, true);
+      window.removeEventListener("pointercancel", presses.pointerEnd, true);
     };
-  }, []);
+  }, [presses]);
 
-  return (click) => {
-    /* A key's click has no click count; a pointer's has. */
-    const by = click.detail === 0 ? "key" : "pointer";
-    const press = presses.current[by];
-    presses.current[by] = undefined;
-    return press === undefined || (press.began !== undefined && press.began === now.current);
-  };
+  return presses.beganArmed;
 }
 
 /** What marks each row, so colour is never the only sign. The TUI's markers. */

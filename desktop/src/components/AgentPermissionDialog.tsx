@@ -3,6 +3,7 @@ import { ShieldQuestion } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
+import type { Click } from "../lib/pressStarts";
 import {
   AGENT_PERMISSION_ALLOW,
   AGENT_PERMISSION_BODY,
@@ -275,7 +276,7 @@ export function AgentPermissionDialog({ request, deck, onAnswer, onDismiss }: { 
   const folder = folderParts(folderLabel(request.folder));
 
   /** A button's answer; a click before the dialog is armed or carried over from another one, or one a key made while the question is not all in view, answers nothing. */
-  const here = (allow: boolean, event: { detail: number }) => () => {
+  const here = (allow: boolean, event: Click) => () => {
     if (keys.pressed(event) && (event.detail > 0 || answerable())) onAnswer(allow);
     return undefined;
   };

@@ -4,6 +4,7 @@ import { ChevronDown, MessageSquare, Sparkles } from "lucide-react";
 import { OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
 import { useStartupTurn } from "../hooks/useStartupTurn";
+import type { Click } from "../lib/pressStarts";
 import { hasEntries, nothingNew, WHATS_NEW_ASK_LABEL, WHATS_NEW_TITLE, type WhatsNewEntry, type WhatsNewNotes } from "../lib/whatsNew";
 
 /**
@@ -91,7 +92,7 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNot
   const list = useMoreBelow(notes);
 
   /** A click before the dialog is armed, or carried over from the one before it, does nothing. */
-  const pressed = (event: { detail: number }, act: () => void) => {
+  const pressed = (event: Click, act: () => void) => {
     if (keys.pressed(event)) act();
   };
 
