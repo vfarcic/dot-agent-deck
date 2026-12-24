@@ -24206,8 +24206,8 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/056 — The desktop app's backend removes an installed cluster deck.
 - **Layer:** desktop crate unit test that runs only with the KinD cluster (`desktop/src-tauri/src/cluster_kind_tests.rs`), set up as `substrate/kind/032` is; self-skips as it does.
 - **Agent:** shell stand-in in the deck's agent image; dummy git credential only.
-- **Asserts:** with one agent running, Upgrade says the deck already runs this version; Remove deck's question counts the agent; the removal shows its four steps done, leaves no agent's sandbox in the atespace, uninstalls the deck and takes it off this computer's list.
-- **Does not assert:** the webview, the Tauri commands' webview and agent-pane checks, or an upgrade that changes the version (`substrate/kind/051`).
+- **Asserts:** with one agent running, Remove deck's question counts the agent; the removal shows its four steps done, leaves no agent's sandbox in the atespace, uninstalls the deck and takes it off this computer's list.
+- **Does not assert:** the webview, the Tauri commands' webview and agent-pane checks, or Upgrade, which installs a published chart (`substrate/kind/051` upgrades from the checkout's).
 - **Platform coverage:** Linux with KinD.
 
 ##### substrate/kind/032 — The desktop app's backend opens an installed cluster deck through its own lease and starts and stops an agent with its actions.

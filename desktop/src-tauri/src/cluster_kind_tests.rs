@@ -366,7 +366,7 @@ fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
     outcome.unwrap_or_else(|why| panic!("{why}\n{}", install.deck_log()));
 }
 
-/// Scenario: Install a deck on KinD as a person does, register it and start an agent on it through the desktop's backend. Upgrade, asked and confirmed as the app does, says the deck already runs this version. Remove deck's question counts the agent; confirmed, it shows each step done, leaves no sandbox in the deck's atespace, uninstalls the deck and takes it off this computer's list.
+/// Scenario: Install a deck on KinD as a person does, register it and start an agent on it through the desktop's backend. Remove deck's question counts the agent; confirmed, it shows each step done, leaves no sandbox in the deck's atespace, uninstalls the deck and takes it off this computer's list.
 #[spec::spec("substrate/kind/056")]
 #[test]
 fn kind_056_the_desktop_backend_removes_a_cluster_deck() {
@@ -414,14 +414,6 @@ fn kind_056_the_desktop_backend_removes_a_cluster_deck() {
         .unwrap_or_else(|why| panic!("{why}\n{}", install.deck_log()));
         (lines, done)
     };
-
-    let (_, upgraded) = run(ManageRequest::Upgrade {
-        selections: vec![wire.clone()],
-    });
-    assert!(
-        upgraded.ok && upgraded.lines.concat().contains("already runs"),
-        "{upgraded:?}"
-    );
 
     let remove = || ManageRequest::Remove {
         selection: wire.clone(),
