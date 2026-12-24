@@ -8,6 +8,7 @@
 const START_REFUSAL_LABELS = [
   "start-agent",
   "start-prepared-agent",
+  "deny-trust-request",
   "invalid-path",
   "task-rejected",
   "unimplemented",

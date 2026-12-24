@@ -201,6 +201,19 @@ describe("an in-deck approval request", () => {
     expect(runtime.approveProjectTrust).not.toHaveBeenCalled();
   });
 
+  /** Scenario: the user clicks Deny and the deck refuses to record it. The app says why in the deck's sentence, without the request's name in front, as the TUI does. */
+  it("tells a refused decline in the deck's sentence", async () => {
+    const runtime = runtimeOf({
+      denyTrustRequest: vi.fn(async () => {
+        throw new Error("daemon returned error: deny-trust-request: this daemon raises no approval requests");
+      }),
+    });
+    const onNotice = vi.fn();
+    render(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1)])]} onNotice={onNotice} />);
+    fireEvent.click(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "this daemon raises no approval requests" }));
+  });
+
   /** Scenario: the review opens while the user is typing, and the next key is Esc, then a held Esc repeats. Neither declines it; once it has been on screen a moment, Esc does. Enter never approves. */
   it("ignores Esc as it opens and a held key's repeats, then Esc denies", async () => {
     const runtime = runtimeOf();

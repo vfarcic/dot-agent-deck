@@ -3929,6 +3929,13 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Does not assert:** the desktop app's dialog and message (`desktop/src/lib/projectTrust.test.tsx`), or the re-arm's refusal (`trust_prompt` unit tests).
 - **Platform coverage:** mac+linux+windows.
 
+##### dashboard/status-message/012 — An open dialog leaves a wrapped message readable, never only its end (PRD #2828).
+- **Layer:** L1 (in-module `src/ui.rs` tests: draw the full frame with `render_frame` into an 80x24 ratatui `TestBackend`, with a trust prompt opened again by a mock `PaneController` that answers the text changed, and with the directory picker and the New Agent form).
+- **Agent:** none.
+- **Asserts:** a review longer than the screen is laid out above the two-row message, which says "nothing was approved" in full, keeps its approve label and scrolls to its end; the picker is laid out above a message it has room for; a dialog that has none keeps its buttons, and the message is cut to its beginning on the last row.
+- **Does not assert:** the other dialogs, which take the form's path, or the restart notice's rows (`lifecycle/handshake/013`).
+- **Platform coverage:** mac+linux+windows.
+
 #### dashboard/rename
 
 ##### dashboard/rename/001 — `r` on the selected card opens a rename input pre-filled with the current name.

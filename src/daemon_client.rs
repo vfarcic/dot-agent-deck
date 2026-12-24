@@ -48,6 +48,7 @@ const START_REFUSAL_LABELS: &[&str] = {
     &[
         "start-agent",
         "start-prepared-agent",
+        "deny-trust-request",
         PROJECT_ERR_INVALID_PATH,
         PROJECT_ERR_TASK_REJECTED,
         PROJECT_ERR_UNIMPLEMENTED,

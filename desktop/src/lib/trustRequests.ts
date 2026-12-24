@@ -12,6 +12,7 @@ import {
   useProjectTrustReview,
   type ProjectTrustRuntime,
 } from "./projectTrust";
+import { startRefusalWords } from "./startRefusal";
 
 /**
  * Issue #2330 — the desktop half of the deck asking for an approval.
@@ -204,7 +205,7 @@ export function useTrustRequests(runtime: TrustRequestRuntime, fleet: DeckFleet,
       (cause: unknown) => {
         /* Not declined, so it may open again once nothing is open. */
         handled.current.delete(asked.key);
-        report({ message: cause instanceof Error ? cause.message : String(cause) });
+        report({ message: startRefusalWords(cause instanceof Error ? cause.message : String(cause)) });
       },
     );
   }, [cancel, report, runtime.denyTrustRequest, shown]);

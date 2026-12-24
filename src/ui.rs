@@ -2237,6 +2237,9 @@ struct UiState {
     /// rows, if it drew them ([`render_bottom_bar`]), so a modal overlay is
     /// laid out above them rather than over them ([`overlay_area`]).
     restart_notice_area: Option<Rect>,
+    /// PRD #2828: where this frame drew a status message of more than one row
+    /// that the open dialog is laid out above ([`message_bar_area`]).
+    status_message_area: Option<Rect>,
     /// PRD #1666 part 2 (G-fix7f): which of the open confirmation's choices
     /// the last frame showed, with the mode it drew them for; G-fix7i: read
     /// back from that frame as it was flushed to the terminal
@@ -3168,6 +3171,7 @@ impl UiState {
             trust_request_denials: Vec::new(),
             trust_requests_held: 0,
             restart_notice_area: None,
+            status_message_area: None,
             confirm_choices_drawn: None,
             confirm_drawing: None,
             last_pane_input_target: None,
@@ -19342,7 +19346,8 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
                 ui.trust_request_retry_at =
                     Some(std::time::Instant::now() + TRUST_REQUEST_RETRY_AFTER);
                 crate::untrusted_text::escape_control_and_bidi(&format!(
-                    "Orchestration '{orchestration}': the deck did not record the decline: {e}"
+                    "Orchestration '{orchestration}': the deck did not record the decline: {}",
+                    crate::daemon_client::without_refusal_labels(&e)
                 ))
             }
         };
@@ -25213,13 +25218,17 @@ fn render_frame(
 /// button to the notice's rows is laid out over the whole frame as before the
 /// notice existed, covering the notice while it is open; the notice is still
 /// held, and is back once the modal closes.
+///
+/// PRD #2828: a status message of more than one row is not covered either
+/// ([`message_bar_area`]), so without room above the notice the dialog goes
+/// above the message.
 fn overlay_area(frame: &mut Frame, ui: &mut UiState) -> Rect {
-    let full = frame.area();
+    let full = match ui.status_message_area {
+        Some(message) => rows_above(frame.area(), message.y),
+        None => frame.area(),
+    };
     let above = match ui.restart_notice_area {
-        Some(notice) if notice.y > full.y => Rect {
-            height: notice.y - full.y,
-            ..full
-        },
+        Some(notice) if notice.y > full.y => rows_above(full, notice.y),
         _ => return full,
     };
     // Nothing to lay out: no modal is open, or it is the notice's own list,
@@ -25234,10 +25243,59 @@ fn overlay_area(frame: &mut Frame, ui: &mut UiState) -> Rect {
     }
 }
 
+/// The rows of `area` above row `y`.
+fn rows_above(area: Rect, y: u16) -> Rect {
+    Rect {
+        height: y.saturating_sub(area.y).min(area.height),
+        ..area
+    }
+}
+
+/// PRD #2828: the part of the bottom bar's `area` its status message is drawn
+/// in. A dialog that covered the first of several rows would leave an end that
+/// can say the opposite ("approved." of "nothing was approved."), so the
+/// dialog is laid out above the message ([`overlay_area`]), where the whole of
+/// it can be read. A dialog that would lose a row, a choice or a button there,
+/// and cannot scroll to it, keeps the whole frame, and the message is cut to
+/// its beginning, on the last row.
+fn message_bar_area(frame: &mut Frame, ui: &mut UiState, area: Rect) -> Rect {
+    ui.status_message_area = None;
+    let Some((message, _)) = &ui.status_message else {
+        return area;
+    };
+    let (_, width) = mode_chip_bar_split(ui.mode, area.width);
+    if !overlay_blocks_mouse(&ui.mode)
+        || ui.mode == UiMode::CopyMode
+        || status_message_lines(message, width, area.height).len() < 2
+    {
+        return area;
+    }
+    let full = frame.area();
+    let above = rows_above(full, area.y);
+    let fits = match ui.mode {
+        // Drawn over the whole frame ([`render_overlays`]).
+        UiMode::RestartNotice => false,
+        // These two scroll, and keep their buttons and a few rows of what
+        // they scroll at these heights.
+        UiMode::TrustPrompt if above.height >= 12 => true,
+        UiMode::DirPicker if above.height >= 16 => true,
+        _ => modal_drawing(frame, above, ui) == modal_drawing(frame, full, ui),
+    };
+    if fits {
+        ui.status_message_area = Some(area);
+        return area;
+    }
+    Rect {
+        y: area.bottom() - 1,
+        height: 1,
+        ..area
+    }
+}
+
 /// What the open modal shows when laid out in `area`: each visible symbol with
 /// its column, row by row from the first row showing one. Drawn into a blank
-/// scratch buffer, so nothing reaches the screen. The directory picker's scroll
-/// and what the upgrade dialog counts as seen are restored afterwards; the
+/// scratch buffer, so nothing reaches the screen. The directory picker's and the
+/// trust prompt's scroll and what the upgrade dialog counts as seen are restored afterwards; the
 /// click targets and the confirmation drawing ([`UiState::confirm_drawing`])
 /// it writes are temporary, overwritten by the final draw that always follows
 /// in [`render_overlays`]. Two areas whose drawings are equal show
@@ -25249,8 +25307,12 @@ fn modal_drawing(frame: &mut Frame, area: Rect, ui: &mut UiState) -> Vec<Vec<(u1
     std::mem::swap(frame.buffer_mut(), &mut scratch);
     let picker = ui.dir_picker.clone();
     let upgrade = ui.upgrade_dialog.clone();
+    let review_scroll = ui.trust_prompt.as_ref().map(|prompt| prompt.scroll);
     draw_modal(frame, area, ui);
     ui.dir_picker = picker;
+    if let Some((prompt, scroll)) = ui.trust_prompt.as_mut().zip(review_scroll) {
+        prompt.scroll = scroll;
+    }
     ui.upgrade_dialog = upgrade;
     std::mem::swap(frame.buffer_mut(), &mut scratch);
     let drawn = scratch.area;
@@ -27136,7 +27198,7 @@ fn status_message_lines(message: &str, width: u16, rows: u16) -> Vec<String> {
     let mut used = 0;
     for word in message.split_whitespace() {
         if used > 0 {
-            if used + 1 + word.width() <= width {
+            if used + 1 + word.width() <= width || lines.len() == rows {
                 lines.last_mut().expect("never empty").push(' ');
                 used += 1;
             } else {
@@ -27146,17 +27208,13 @@ fn status_message_lines(message: &str, width: u16, rows: u16) -> Vec<String> {
         }
         for c in word.chars() {
             let cells = c.width().unwrap_or(0);
-            if used > 0 && used + cells > width {
+            if used > 0 && used + cells > width && lines.len() < rows {
                 lines.push(String::new());
                 used = 0;
             }
             lines.last_mut().expect("never empty").push(c);
             used += cells;
         }
-    }
-    if lines.len() > rows {
-        let rest = lines.split_off(rows - 1).join(" ");
-        lines.push(rest);
     }
     lines
 }
@@ -27313,6 +27371,7 @@ fn render_bottom_bar_below_notice(
     // The single-row branches take the chip-shortened rect; the wrapping button
     // bar keeps the FULL rect and indents only its row 0, so a wrapped bar does
     // not pay the chip's ~10 cells on every row (see `layout_button_bar`).
+    let area = message_bar_area(frame, ui, area);
     let full_area = area;
     let (chip_band, _) = mode_chip_bar_split(ui.mode, area.width);
     let area = render_mode_chip(frame, ui.mode, area);
@@ -53679,6 +53738,8 @@ mod tests {
         >,
         /// Issue #2330: every request id declined through it.
         denials: std::sync::Mutex<Vec<u64>>,
+        /// When set, what declining a request is refused with.
+        deny_error: std::sync::Mutex<Option<String>>,
         /// Issue #2330: when set, what reading the trust state answers.
         read_error: std::sync::Mutex<Option<String>>,
         inner: CapturingPaneController,
@@ -53698,6 +53759,7 @@ mod tests {
                 approvals: std::sync::Mutex::new(Vec::new()),
                 approve_answer: std::sync::Mutex::new(None),
                 denials: std::sync::Mutex::new(Vec::new()),
+                deny_error: std::sync::Mutex::new(None),
                 read_error: std::sync::Mutex::new(None),
                 inner: CapturingPaneController::new(),
             }
@@ -53786,6 +53848,9 @@ mod tests {
             String,
         > {
             self.denials.lock().unwrap().push(id);
+            if let Some(e) = self.deny_error.lock().unwrap().clone() {
+                return Err(e);
+            }
             Ok(crate::daemon_client::GatedQuery::Answered(
                 Default::default(),
             ))
@@ -54234,6 +54299,32 @@ mod tests {
             "got {status:?}"
         );
         assert!(ui.trust_prompt.is_none(), "no second review for it");
+    }
+
+    /// Scenario: `Esc` declines a request, and the daemon refuses to record
+    /// it. The status line says so in the daemon's sentence, without the
+    /// request's name the daemon puts in front.
+    #[test]
+    fn request_tui_002_a_refused_decline_is_told_in_the_daemons_sentence() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        *pc.deny_error.lock().unwrap() =
+            Some("deny-trust-request: this daemon raises no approval requests".to_string());
+        let mut ui = default_ui();
+        let snapshot = requesting(&pc.view, 3, 1);
+
+        poll_trust_requests(&mut ui, &snapshot, pc.as_ref());
+        arm(&mut ui);
+        handle_trust_prompt_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut ui);
+        poll_trust_requests(&mut ui, &snapshot, pc.as_ref());
+        assert_eq!(
+            glossary_status_text(&ui),
+            Some(
+                "Orchestration 'review': the deck did not record the decline: this daemon raises \
+                 no approval requests"
+            )
+        );
     }
 
     /// Scenario: The review of a request is open when the daemon's list stops
@@ -54791,6 +54882,116 @@ mod tests {
                  read or written"
             )
         );
+    }
+
+    /// Scenario: In an 80x24 terminal, approve an orchestration with a long
+    /// review whose text changed while it was shown. The review opens again
+    /// above the message, which can be read whole, "nothing was approved"
+    /// included, and the review still scrolls to its end.
+    #[spec("dashboard/status-message/012")]
+    #[test]
+    fn status_message_012_a_dialog_does_not_cover_a_wrapped_message() {
+        let tmp = tempdir().expect("tempdir");
+        let mut config = make_orchestration("review");
+        let long: Vec<String> = (1..=60).map(|n| format!("line {n}")).collect();
+        config.roles[0].prompt_template = Some(long.join("\n"));
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        dispatch_against(
+            open_request(tmp.path(), &config),
+            &mut ui,
+            pc.as_ref(),
+            &mut tm,
+        );
+        *pc.approve_answer.lock().unwrap() = Some(Err(format!(
+            "{}: changed",
+            crate::daemon_protocol::PROJECT_ERR_TRUST_TEXT_CHANGED
+        )));
+        dispatch_against(Action::ApproveProjectTrust, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(ui.mode, UiMode::TrustPrompt, "the new text is shown");
+
+        let message = |rows: &[String]| {
+            rows[22..]
+                .iter()
+                .map(|row| row.trim())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for end in [false, true] {
+            if end {
+                handle_trust_prompt_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &mut ui);
+            }
+            let rows = draw_sized(&mut ui, 80, 24);
+            let shown = rows.join("\n");
+            assert!(
+                message(&rows).ends_with(
+                    "Orchestration 'review' changed while it was shown, so nothing was approved. \
+                     Review the new text."
+                ),
+                "{shown}"
+            );
+            assert!(
+                shown.contains(crate::trust_prompt::PromptAction::Start.approve_label()),
+                "{shown}"
+            );
+            let prompt = ui.trust_prompt.as_ref().unwrap();
+            assert!(prompt.max_scroll > 0, "precondition: a long review");
+            assert_eq!(prompt.scroll, if end { prompt.max_scroll } else { 0 });
+        }
+    }
+
+    /// Scenario: In an 80x24 terminal, a status message of several rows is up
+    /// while the directory picker or the New Agent form is open. The picker is
+    /// laid out above it. The form is too where all of it fits, and otherwise
+    /// keeps every row while the message is cut to its beginning: neither ever
+    /// leaves only a message's end.
+    #[spec("dashboard/status-message/012")]
+    #[test]
+    fn status_message_012_the_picker_and_the_form_leave_a_message_readable() {
+        let tmp = tempdir().expect("tempdir");
+        for n in 0..30 {
+            std::fs::create_dir(tmp.path().join(format!("dir{n:02}"))).unwrap();
+        }
+        // Up to the six rows the picker gives way to, and beyond.
+        for repeats in [15, 45, 70] {
+            for mode in [UiMode::DirPicker, UiMode::NewPaneForm] {
+                let mut ui = default_ui();
+                ui.dir_picker = Some(DirPickerState::new(tmp.path().to_path_buf()));
+                ui.new_pane_form = Some(NewPaneFormState::new(
+                    tmp.path().to_path_buf(),
+                    "agent".to_string(),
+                    "claude".to_string(),
+                    vec![make_orchestration("review")],
+                ));
+                ui.mode = mode;
+                let alone = draw_sized(&mut ui, 80, 24).join("\n");
+                let text = format!("Not started: {}until then.", "waiting ".repeat(repeats));
+                ui.status_message = Some((text.clone(), std::time::Instant::now()));
+                let rows = draw_sized(&mut ui, 80, 24);
+                let shown = rows.join("\n");
+                let label = format!("{mode:?}, {repeats}:\n{shown}");
+                assert!(shown.contains("Not started: waiting"), "{label}");
+                if let Some(message) = ui.status_message_area {
+                    let words: Vec<&str> = rows[usize::from(message.y)..]
+                        .iter()
+                        .flat_map(|row| row.split_whitespace())
+                        .collect();
+                    assert!(words.join(" ").ends_with(&text), "{label}");
+                } else {
+                    assert!(rows[23].contains("Not started: waiting"), "{label}");
+                    assert!(!shown.contains("until then."), "{label}");
+                }
+                let whole = ui.status_message_area.is_some();
+                match mode {
+                    UiMode::DirPicker => assert_eq!(whole, repeats < 70, "{label}"),
+                    _ => assert!(whole || repeats > 15, "{label}"),
+                }
+                for button in ["[Confirm", "[Submit", "[Cancel"] {
+                    assert_eq!(shown.contains(button), alone.contains(button), "{label}");
+                }
+            }
+        }
     }
 
     /// Scenario: approve, with `a`, an orchestration whose config name
@@ -61515,6 +61716,15 @@ mod tests {
         assert_eq!(status_message_lines("日本語 x", 4, 9), ["日本", "語 x"]);
         assert_eq!(status_message_lines("ab cd ef", 3, 2), ["ab", "cd ef"]);
         assert_eq!(status_message_lines("ab cd ef", 3, 1), ["ab cd ef"]);
+        // A word broken across rows gets no space where the rows run out.
+        assert_eq!(
+            status_message_lines("ab /12345678 c", 5, 2),
+            ["ab", "/12345678 c"]
+        );
+        assert_eq!(
+            status_message_lines("/12345678901 c", 5, 2),
+            ["/1234", "5678901 c"]
+        );
         // 289 characters in a 40-column, 24-row terminal are shown to the end.
         let mut ui = default_ui();
         let long = format!("{}and wait.", "refused ".repeat(35));

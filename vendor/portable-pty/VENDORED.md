@@ -1,6 +1,6 @@
 # portable-pty 0.8.1, patched
 
-This directory is portable-pty 0.8.1 as published on crates.io (upstream commit `4afedd626dadd15d9c2929bab0e2063b54f61393` of `wez/wezterm`, directory `pty`), with one option added on Windows. The root `Cargo.toml` puts it in place of the registry crate with `[patch.crates-io]`. It is excluded from the workspace, so the workspace's fmt and clippy gates do not run on it. Unix builds compile the same code as before.
+This directory is portable-pty 0.8.1 as published on crates.io (upstream commit `4afedd626dadd15d9c2929bab0e2063b54f61393` of `wez/wezterm`, directory `pty`), with two changes on Windows: one option added, and the cause of a failed start kept in its error. The root `Cargo.toml` puts it in place of the registry crate with `[patch.crates-io]`. It is excluded from the workspace, so the workspace's fmt and clippy gates do not run on it. Unix builds compile the same code as before.
 
 ## What the patch adds
 
@@ -14,7 +14,7 @@ The error of a failed `CreateProcessW` also carries the `std::io::Error` behind 
 
 ## Checking it
 
-`git diff --no-index` against the registry copy (`~/.cargo/registry/src/*/portable-pty-0.8.1`) shows the whole change: the places marked "Patched" in `src/cmdbuilder.rs`, `src/win/procthreadattr.rs` and `src/win/psuedocon.rs`, with the field's `job: None` in the three constructors and an import; two `cfg_attr(feature = "cargo-clippy", …)` lines removed from `src/unix.rs`, which current rustc warns about in a path crate and which had no effect; an empty `[workspace]` table in `Cargo.toml`; and the examples, `Cargo.lock`, `Cargo.toml.orig`, `.cargo_vcs_info.json` and cargo's own `.cargo-ok` not copied.
+`git diff --no-index` against the registry copy (`~/.cargo/registry/src/*/portable-pty-0.8.1`) shows the whole change: the places marked "Patched" in `src/cmdbuilder.rs`, `src/win/procthreadattr.rs` and `src/win/psuedocon.rs`, with the field's `job: None` in the three constructors, `HANDLE` imported in `procthreadattr.rs` and `bail` no longer imported in `psuedocon.rs`; two `cfg_attr(feature = "cargo-clippy", …)` lines removed from `src/unix.rs`, which current rustc warns about in a path crate and which had no effect; an empty `[workspace]` table in `Cargo.toml`; and the examples, `Cargo.lock`, `Cargo.toml.orig`, `.cargo_vcs_info.json` and cargo's own `.cargo-ok` not copied.
 
 `a_helper_of_an_agent_that_ended_at_once_is_in_its_job` (`src/platform/proc/windows/agent_job.rs`) covers it through a real pseudoconsole, in CI's `build-windows`. `tests/vendored_crates.rs` fails when `Cargo.lock` does not resolve to this copy, and `scripts/audit-vendored-upstream.sh` checks RustSec's advisories against the upstream version, as `vendor/crossterm/VENDORED.md` describes.
 
