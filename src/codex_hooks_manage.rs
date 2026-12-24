@@ -2910,7 +2910,7 @@ mod tests {
             assert!(why.contains("Codex may not run them"), "{why}");
             let attempt = crate::hooks_refresh::InstallAttempt::of::<()>(Some(Err(why)));
             assert!(
-                matches!(attempt, crate::hooks_refresh::InstallAttempt::Ran { ref failed } if failed.len() == 1),
+                matches!(attempt, crate::hooks_refresh::InstallAttempt::Ran { ref failed, .. } if failed.len() == 1),
                 "{attempt:?}"
             );
         }

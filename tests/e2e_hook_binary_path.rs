@@ -750,3 +750,50 @@ fn install_022_the_tui_says_why_it_left_a_malformed_settings_file_alone() {
         "the malformed settings file must be left byte for byte as it was"
     );
 }
+
+/// Scenario: Launch the real deck into a HOME that holds the deck's full set of Claude Code hooks, with a `claude` on `PATH` whose `--version` never answers in time. The status line says Claude Code's version could not be checked, the settings are left byte for byte, and quitting the deck prints the whole note in the terminal.
+#[spec("hooks/install/037")]
+#[test]
+fn install_037_the_tui_says_when_it_could_not_check_claude_codes_version() {
+    use dot_agent_deck::hooks_manage::{ClaudeHookGates, install_to_with_gates};
+    const NOTE: &str = "Claude Code's version could not be checked";
+    let sandbox = harness_tempdir().expect("harness tempdir for the isolated HOME");
+    let home = sandbox.path().join("home");
+    let path_value = seed_claude_only_home(&home);
+    let settings = home.join(".claude").join("settings.json");
+    install_to_with_gates(
+        &settings,
+        home.join(".local/bin/dot-agent-deck").to_str().unwrap(),
+        ClaudeHookGates::for_version(Some((2, 1, 353))),
+    )
+    .expect("seed the full set of hooks");
+    let before = std::fs::read(&settings).unwrap();
+    let agents = sandbox.path().join("agents");
+    write_executable(&agents.join("claude"), "#!/bin/sh\nexec /bin/sleep 30\n");
+
+    let mut deck = launch_wide_with_home(&home, &format!("{}:{path_value}", agents.display()));
+    deck.wait_for_string(NOTE);
+    assert_eq!(
+        std::fs::read(&settings).unwrap(),
+        before,
+        "hooks that were installed and working must be left as they were"
+    );
+
+    deck.send_keys(b"\x03");
+    deck.wait_for_in_grid("Quit dot-agent-deck?");
+    deck.send_keys(b"\r");
+    assert_eq!(
+        deck.wait_for_exit_within(common::child_boot_budget()),
+        Some(true),
+        "the deck did not exit after Quit"
+    );
+    let printed = deck.stream_text();
+    let after_quit = printed
+        .rsplit("Quit dot-agent-deck?")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        after_quit.contains(NOTE) && after_quit.contains("were left as they were"),
+        "the note must be printed on exit: {after_quit:?}"
+    );
+}
