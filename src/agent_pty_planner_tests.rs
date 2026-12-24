@@ -1661,3 +1661,62 @@ async fn doorbell_058_a_cut_paste_is_finished_before_anything_else_is_written() 
         }
     }
 }
+
+/// Scenario: Type a Fleet press's text, a two-byte character in it, into a PTY that takes only its first bytes, for every number of them, and then fails once, twice or three times before it recovers; then a person types until a key goes in. Whatever was cut, the paste's end marker reaches the PTY before that key and none of the text not yet taken follows it, so the key lands after the paste and not inside it. The press still reads as cut, never as written.
+#[spec("fleet-view/typed/030")]
+#[tokio::test(flavor = "multi_thread")]
+async fn typed_030_a_cut_press_is_finished_before_the_persons_next_key() {
+    use super::doorbell_ring::{BeforeFirstByte, TypedJob};
+    use crate::composer_probe::epoch::DeckJobId;
+    use crate::doorbell_txn::paste_closing;
+    let registry = AgentPtyRegistry::new();
+    let whole = press_paste("caf\u{e9}: merge it.").expect("a press");
+    let holds: TypedAdmissionCheck = Arc::new(|| TypedAdmission::Holds);
+    for cut in 0..whole.len() {
+        for failures in 1..=3 {
+            let label = format!("cut at {cut}, {failures} failures");
+            let rig = Rig::scripted(
+                true,
+                Script {
+                    budget: Some(cut),
+                    failures: Some(failures),
+                    ..Script::default()
+                },
+            );
+            let chunks = Arc::clone(&rig.chunks);
+            let ledger = Arc::clone(&rig.ledger);
+            let guard = Arc::new(tokio::sync::Mutex::new(rig.writer))
+                .lock_owned()
+                .await;
+            let job = registry
+                .typed_job(
+                    &guard,
+                    whole.clone(),
+                    DeckJobId::ring(1),
+                    &holds,
+                    Some(BeforeFirstByte {
+                        ledger: &ledger,
+                        watermark: ledger.marks().watermark,
+                        composer: None,
+                    }),
+                    Instant::now() + Duration::from_secs(5),
+                )
+                .await;
+            assert_eq!(job, TypedJob::Partial, "{label}");
+            let mut tries = 0;
+            while guard.write_user(b"k").await.is_err() {
+                tries += 1;
+                assert!(tries <= failures, "{label}: the PTY recovered");
+            }
+            let mut expected = whole[..cut].to_vec();
+            expected.extend(paste_closing(&whole, cut));
+            expected.push(b'k');
+            assert_eq!(
+                String::from_utf8_lossy(&chunks.lock().unwrap().concat()),
+                String::from_utf8_lossy(&expected),
+                "{label}"
+            );
+            assert_eq!(guard.physical_boundary(), Boundary::Ground, "{label}");
+        }
+    }
+}

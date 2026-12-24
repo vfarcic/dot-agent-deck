@@ -6877,6 +6877,26 @@ impl PaneWriter {
         )
     }
 
+    /// [`Self::queue_typed_job`] for the press's bracketed paste `bytes`,
+    /// which the writer finishes when the PTY takes only part of it, as
+    /// [`Self::queue_ring_paste`]'s is ([`OwedPaste`]): the person's next key
+    /// would otherwise go into the open paste.
+    pub(crate) fn queue_typed_paste(
+        &self,
+        bytes: Vec<u8>,
+        claim: Arc<crate::doorbell_txn::JobClaim>,
+        ring: crate::composer_probe::epoch::DeckJobId,
+        admitted: TypedAdmissionCheck,
+    ) -> Option<DeckJob> {
+        self.queue_deck_job_as(
+            bytes,
+            claim,
+            ByteSource::Ring(ring),
+            Some(admitted),
+            Acceptance::NowPaste,
+        )
+    }
+
     /// PRD #2905: queue the deck's answer to the agent's OSC 7501 support
     /// query. It starts under a deck line's conditions, and is not typing: it
     /// moves neither the input epoch nor the pane's input record.
@@ -32491,6 +32511,75 @@ mod spawn_tests {
         let report = ring_codex(&registry, "pane-codex-harmless-binding", &id).await;
         assert!(report.attempt.is_some(), "{report:?}");
         assert!(!std::fs::read(&typed).unwrap().is_empty());
+        registry.shutdown_all();
+    }
+
+    /// A PTY writer that takes `left` bytes, fails one write, and then takes
+    /// everything, keeping what it took.
+    #[cfg(unix)]
+    struct CutOnce {
+        left: Option<usize>,
+        taken: Arc<Mutex<Vec<u8>>>,
+    }
+
+    #[cfg(unix)]
+    impl std::io::Write for CutOnce {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let n = match &mut self.left {
+                Some(0) => {
+                    self.left = None;
+                    return Err(std::io::ErrorKind::BrokenPipe.into());
+                }
+                Some(left) => {
+                    let n = (*left).min(buf.len());
+                    *left -= n;
+                    n
+                }
+                None => buf.len(),
+            };
+            self.taken.lock().unwrap().extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Scenario: Type a user's Fleet press into recorded Codex 0.164.0's empty composer, whose terminal takes only the start of the text and then fails one write. The press ends left in the input box, its paste is ended, no Enter is sent, and the key the user types next lands after the paste.
+    #[cfg(unix)]
+    #[spec("fleet-view/typed/030")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn typed_030_a_cut_press_is_left_in_the_box_with_its_paste_ended() {
+        const PANE: &str = "pane-codex-cut-press";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, _typed, _dir) = codex_empty_composer(&registry, PANE);
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let _displaced = registry
+            .replace_agent_writer_for_test(
+                &id,
+                Box::new(CutOnce {
+                    left: Some(10),
+                    taken: Arc::clone(&taken),
+                }),
+            )
+            .await;
+        let outcome = registry
+            .type_press(
+                PANE,
+                &id,
+                "delivery-cut",
+                "Merge it.",
+                true,
+                Arc::new(|| TypedAdmission::Holds),
+            )
+            .await;
+        assert_eq!(outcome, TypeOutcome::LeftInInput);
+        let writer = registry.agent_writer(&id).unwrap();
+        writer.lock().await.write_user(b"k").await.expect("typed");
+        assert_eq!(
+            String::from_utf8_lossy(&taken.lock().unwrap()),
+            "\u{1b}[200~Merg\u{1b}[201~k"
+        );
         registry.shutdown_all();
     }
 

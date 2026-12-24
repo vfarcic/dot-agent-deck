@@ -21260,6 +21260,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** the production 120-second wait, the desktop's or CLI's wording of the inbox reason, a probe whose checks keep failing, or a real agent.
 - **Platform coverage:** linux.
 
+##### fleet-view/typed/030 — A press the terminal takes only part of leaves no open paste.
+- **Layer:** fast: the real pane writer over a scripted PTY writer (`src/agent_pty_planner_tests.rs`, `typed_030_a_cut_press_is_finished_before_the_persons_next_key`), and a press typed into recorded Codex 0.164.0's empty composer over a writer that fails once (`src/agent_pty.rs`, `typed_030_a_cut_press_is_left_in_the_box_with_its_paste_ended`).
+- **Agent:** none; the second replays a recorded screen.
+- **Asserts:** with the paste cut at every byte, and one to three failed writes, the end marker is written before the person's next key and none of the text not yet taken follows it, and the press's job reads as partly written. The whole press, cut inside its text, ends left in the input box with no Enter sent.
+- **Does not assert:** a real terminal failing a write, or what a real agent shows for the cut text.
+- **Platform coverage:** mac+linux.
+
 ##### fleet-view/typed/020 — Check again's status lookup reads a press and never sends it.
 - **Layer:** L2 native composer, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_press_status.rs`).
 - **Agent:** synthetic Claude Code dispatcher.

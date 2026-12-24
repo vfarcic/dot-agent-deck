@@ -2531,7 +2531,12 @@ impl AgentPtyRegistry {
             None => Arc::clone(admitted),
         };
         let claim = Arc::new(txn::JobClaim::default());
-        let queued = guard.queue_typed_job(bytes, Arc::clone(&claim), ring, admitted);
+        // The first job of a press is its paste; the other is its Enter.
+        let queued = if first_byte.is_some() {
+            guard.queue_typed_paste(bytes, Arc::clone(&claim), ring, admitted)
+        } else {
+            guard.queue_typed_job(bytes, Arc::clone(&claim), ring, admitted)
+        };
         drop(hold);
         let Some(mut job) = queued else {
             tracing::debug!(target: "doorbell", "typed press job not queued");
