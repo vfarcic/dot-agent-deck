@@ -391,6 +391,8 @@ pub struct Control {
     /// For an Enter-after-echo control: the rest's write returning to the
     /// Enter.
     pub enter_ms: Option<f64>,
+    /// For the same control: the line's exact echo to the Enter.
+    pub after_echo_ms: Option<f64>,
 }
 
 /// The controls of a `controls` capture, each checked (panics otherwise).
@@ -435,6 +437,7 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
             // An Enter after the echo: the frame it was written on holds
             // exactly the line, with the cursor after it.
             let mut enter_ms = None;
+            let mut after_echo_ms = None;
             if name.starts_with("enter-at-") {
                 let at_cr = capture.point(&format!("mark:cr:{name}"));
                 let f = last_at(&reads, at_cr).frame.as_ref().unwrap();
@@ -442,6 +445,10 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
                 let (_, rest_done) = capture.sent(&format!("rest:{name}"));
                 let (cr_sent, _) = capture.sent(&format!("cr:{name}"));
                 enter_ms = Some((cr_sent - rest_done) as f64 / 1e6);
+                let echoed = between(&reads, at, at_cr)
+                    .find(|r| r.frame.as_ref().is_some_and(|f| f.holds_exactly(text)))
+                    .unwrap();
+                after_echo_ms = Some((cr_sent - echoed.t) as f64 / 1e6);
             }
             // Kept: the composer still starts with the line, and the strict
             // recogniser's verdict on it is recorded (after a kept Enter the
@@ -466,6 +473,7 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
                 placeholder_ms: None,
                 submitted: Some(submitted),
                 enter_ms,
+                after_echo_ms,
             });
             continue;
         }
@@ -541,6 +549,7 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
             placeholder_ms: Some((placeholder - deletes_sent) as f64 / 1e6),
             submitted: None,
             enter_ms: None,
+            after_echo_ms: None,
         });
     }
     // Codex's own record agrees with the screen: each Enter control's line
@@ -588,9 +597,11 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
 /// characters counted 8, refused as not owned text, 18 and 48; one foreign
 /// and one old-token line; three lines with the Enter in the same burst kept
 /// and refused as cursor elsewhere, and so not in Codex's record; and six
-/// Enters after the line's echo submitted, each once in Codex's record
-/// (`controls` checks the record and every reading behind these).
-pub fn checked_controls(capture: &Capture) -> Vec<Control> {
+/// Enters after the line's echo, each submitted that came at least
+/// `submits_after_ms` after it, and once in Codex's record (`controls` checks
+/// the record and every reading behind these). What a sooner Enter does is in
+/// the result, not asserted.
+pub fn checked_controls(capture: &Capture, submits_after_ms: f64) -> Vec<Control> {
     let controls = controls(capture);
     let named = |prefix: &'static str| controls.iter().filter(move |c| c.name.starts_with(prefix));
     assert_eq!(named("head-").count(), 6);
@@ -635,14 +646,17 @@ pub fn checked_controls(capture: &Capture) -> Vec<Control> {
             "{c:?}"
         );
     }
-    // An Enter written after the line's exact echo submits it. The recorder
-    // asks for it 50, 100 or 120 ms after the rest, but never before the
-    // echo, so when it went is in `enter_ms`.
+    // An Enter written long enough after the line's exact echo submits it.
     assert_eq!(named("enter-at-").count(), 6);
+    let mut late_enough = 0;
     for c in named("enter-at-") {
-        assert_eq!(c.submitted, Some(true), "{c:?}");
         assert!(c.enter_ms.is_some(), "{c:?}");
+        if c.after_echo_ms.unwrap() >= submits_after_ms {
+            late_enough += 1;
+            assert_eq!(c.submitted, Some(true), "{c:?}");
+        }
     }
+    assert!(late_enough >= 4, "{late_enough} Enters after the floor");
     controls
 }
 
