@@ -16,6 +16,7 @@ import { EndedCardPane } from "./components/EndedCardPane";
 import { createPaneCardsChannel, usePaneCards, type PaneCardsChannel } from "./lib/paneCards";
 import { ConfirmDialog, type ConfirmAction, type ConfirmChoice, type ConfirmState } from "./components/ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./components/UpgradeDialog";
+import { ClusterManageDialog, ClusterManageOpener, type ClusterManageOpening } from "./components/ClusterManageDialog";
 import { AddDeckDialog, AddDeckOpener, type AddDeckOpening, type AddDeckStarted } from "./components/AddDeck";
 import { chooseDeckSelection } from "./components/DeckSelector";
 import { CLUSTER_SETUP_WORDS, type AddedDeck } from "./lib/clusterSetup";
@@ -338,6 +339,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     setAddDeckOpening(opening);
     setOverlay("addDaemon", true);
   }, [setOverlay]);
+  /** PRD #2662 M9e — the change to a deck in a cluster being asked about or running. */
+  const [clusterManage, setClusterManage] = useState<ClusterManageOpening | undefined>(undefined);
   const closeAddDaemon = useCallback(() => setOverlay("addDaemon", false), [setOverlay]);
   /* Reported 2026-12-07 — once the agent Add a deck started is running, its
      pane opens over the screen the dialog was on, with the keyboard in its
@@ -1063,11 +1066,13 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     <OpenCardReference.Provider value={pullRequestContext.openCheckedReference}>
     <OpenFleetReference.Provider value={pullRequestContext.openCheckedFleetReference}>
       <AddDeckOpener.Provider value={openAddDaemon}>
+      <ClusterManageOpener.Provider value={runtime.clusterSetup ? setClusterManage : undefined}>
         <NavigationRail screen={screen} overlays={overlaysOpen} context={railContext} connection={runtime.snapshot.connection} update={<SelfUpgradeRailButton check={selfUpgrade} onOpen={openSelfUpgrade} />} />
         {screenNode}
         {agentStopConfirm && <ConfirmDialog state={agentStopConfirm} onClose={() => setAgentStopConfirm(undefined)} />}
         {selfUpgradeDaemon && selfUpgrade && selfUpgradeApi && <LocalUpgradeFlow entry="notice" copies={{ check: selfUpgrade, api: selfUpgradeApi }} daemon={selfUpgradeDaemon.daemon} runtime={runtime} onClose={() => { setSelfUpgradeDaemon(undefined); recheckSelfUpgrade(); }} />}
         <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay("settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} addDeckOpening={addDeckOpening} onCloseAddDaemon={closeAddDaemon} onAddDeckStarted={openAddDeckAgent} />
+        {clusterManage && runtime.clusterSetup && <ClusterManageDialog api={runtime.clusterSetup} opening={clusterManage} onClose={() => setClusterManage(undefined)} />}
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
         {/* PRD #211: one reminder at a time — the star reminder waits while the Antigravity notice is due, and the notice waits behind the star reminder on screen (it is drawn above the pane). */}
         <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due} onChoose={star.choose} />
@@ -1091,6 +1096,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
             onClosedByPage={() => forgetPrBrowser(prBrowser.opened)}
           />
         )}
+      </ClusterManageOpener.Provider>
       </AddDeckOpener.Provider>
     </OpenFleetReference.Provider>
     </OpenCardReference.Provider>

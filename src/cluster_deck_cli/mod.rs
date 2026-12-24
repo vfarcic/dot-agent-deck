@@ -94,6 +94,21 @@ pub struct Target {
     pub name: String,
 }
 
+/// A part of a shown command: [`HIDDEN_CREDENTIAL`] when the deck list hides
+/// it, and otherwise escaped and whole.
+pub fn shown_value(value: &str) -> String {
+    if hide_credentials(value) == value {
+        crate::untrusted_text::escape_control_and_bidi(value)
+    } else {
+        HIDDEN_CREDENTIAL.to_string()
+    }
+}
+
+/// What a person does with a shown command that hides something.
+pub(crate) fn hidden_words() -> String {
+    format!("Where a command says {HIDDEN_CREDENTIAL}, put in the value you saved for this deck.")
+}
+
 impl Target {
     /// Each part checked through [`field`]. A refusal never repeats the
     /// value: a value typed into the wrong field may be a credential.
@@ -114,13 +129,7 @@ impl Target {
     /// direction characters are escaped. For display only: what runs, and
     /// what looks a deck up, takes the target itself.
     pub fn shown(&self) -> Self {
-        let shown = |value: &str| {
-            if hide_credentials(value) == value {
-                crate::untrusted_text::escape_control_and_bidi(value)
-            } else {
-                HIDDEN_CREDENTIAL.to_string()
-            }
-        };
+        let shown = shown_value;
         Self {
             kubeconfig: self
                 .kubeconfig
@@ -140,11 +149,7 @@ impl Target {
             .iter()
             .any(|part| *part == HIDDEN_CREDENTIAL)
             || shown.kubeconfig.as_deref() == Some(Path::new(HIDDEN_CREDENTIAL));
-        hidden.then(|| {
-            format!(
-                "Where a command says {HIDDEN_CREDENTIAL}, put in the value you saved for this deck."
-            )
-        })
+        hidden.then(hidden_words)
     }
 
     /// The options that point a shown command at this target's cluster:

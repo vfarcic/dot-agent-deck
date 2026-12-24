@@ -528,6 +528,10 @@ pub struct DesktopConnection {
     /// has a Substrate section for it. Always on the wire, like
     /// [`Self::listing_options`].
     pub cluster_deck: bool,
+    /// PRD #2662 M9e: whether this computer's list of decks in clusters holds
+    /// the deck, so it can be upgraded and removed through its cluster. True
+    /// whether or not the deck answers, unlike [`Self::cluster_deck`].
+    pub cluster_entry: bool,
     /// Whether to offer **Upgrade** for this deck (PRD #1487 D8), from
     /// `daemon_upgrade::upgrade_offer` over the handshake's daemon version —
     /// the one place the newer-only rule lives, so the webview never compares
@@ -4353,6 +4357,7 @@ pub(crate) fn disconnected_snapshot(
             listing_options: false,
             fleet_view: false,
             cluster_deck: false,
+            cluster_entry: matches!(endpoint, Endpoint::Cluster(_)),
             upgrade_offer: dot_agent_deck::daemon_upgrade::UpgradeOffer::Unknown,
             disconnected_reason: None,
             hook_binary_notices: Vec::new(),

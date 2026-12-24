@@ -34,6 +34,22 @@ pub const UPGRADE: &str = "Upgrade";
 /// The button that applies a changed credentials list.
 pub const APPLY: &str = "Apply";
 
+/// The button that opens the credentials list to change, in both clients.
+pub const CHANGE_CREDENTIALS: &str = "Change credentials";
+
+/// What the credentials list says above its rows.
+pub const CREDENTIALS_LEAD: &str = "The deck gives its agents these credentials. Each row names a Kubernetes Secret, never a value. Apply replaces the deck's pod; running agents keep the credentials they started with until they are restarted.";
+
+/// Upgrade for every deck in a cluster on this computer's list.
+pub const UPGRADE_ALL: &str = "Upgrade decks in a cluster";
+
+/// Said in place of a question whose warning the window cannot show whole:
+/// nothing can be confirmed then.
+pub const TOO_SMALL: &str = "Make this window bigger: it cannot show the whole warning.";
+
+/// Said while a change runs.
+pub const RUNNING: &str = "Running; each step is shown as it runs";
+
 /// What a removal never deletes, said at its end.
 pub const NOT_DELETED: &str =
     "Not deleted: your credential Secrets, the namespace, and branches on the remote.";
@@ -701,6 +717,199 @@ pub fn agent_count(entry: &ClusterDeckEntry) -> Option<usize> {
         .build()
         .ok()?
         .block_on(run)
+}
+
+/// What a person asks a client to do to a deck in a cluster: the question it
+/// asks once, and the work once it is confirmed. Both clients show what this
+/// answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// **Remove deck**.
+    Remove(ClusterDeckEntry),
+    /// **Upgrade**, of one deck or of several.
+    Upgrade(Vec<ClusterDeckEntry>),
+    /// **Apply** a credentials list: what each is for, and its Secret.
+    Credentials(ClusterDeckEntry, Vec<(String, String)>),
+}
+
+/// How an [`Action`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finished {
+    /// What a person reads.
+    pub text: String,
+    pub ok: bool,
+    /// Whether the deck is gone from this computer.
+    pub forgotten: bool,
+}
+
+impl Finished {
+    fn failed(text: String) -> Self {
+        Self {
+            text,
+            ok: false,
+            forgotten: false,
+        }
+    }
+}
+
+/// The credentials list `rows` make, or why it is refused.
+pub fn credential_list(rows: &[(String, String)]) -> Result<CredentialList, String> {
+    let flags: Vec<String> = rows.iter().map(|(p, s)| format!("{p}={s}")).collect();
+    CredentialList::from_flags(&flags)
+}
+
+/// A part of a credential's row as it is shown: never one that looks like a
+/// credential itself.
+pub fn shown_credential(value: &str) -> String {
+    if crate::substrate::repository::holds_credential(value) {
+        crate::deck_list::HIDDEN_CREDENTIAL.to_string()
+    } else {
+        crate::untrusted_text::escape_control_and_bidi(value)
+    }
+}
+
+impl Action {
+    /// The dialog's title.
+    pub fn title(&self) -> String {
+        match self {
+            Self::Remove(entry) => format!("{REMOVE_DECK} {}", shown_field(&entry.name)),
+            Self::Upgrade(entries) => match entries.as_slice() {
+                [entry] => format!("{UPGRADE} {}", shown_field(&entry.name)),
+                _ => UPGRADE_ALL.to_string(),
+            },
+            Self::Credentials(entry, _) => format!("Credentials of {}", shown_field(&entry.name)),
+        }
+    }
+
+    /// What must be read before confirming; `agents` is how many agents a
+    /// deck to remove has, when known.
+    pub fn warning(&self, agents: Option<usize>) -> String {
+        match self {
+            Self::Remove(entry) => remove_confirmation(&entry.name, agents),
+            Self::Upgrade(_) => UPGRADE_WARNING.to_string(),
+            Self::Credentials(..) => CHANGE_WARNING.to_string(),
+        }
+    }
+
+    /// What is said below the warning: what the action does, or leaves.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Remove(_) => NOT_DELETED.to_string(),
+            Self::Upgrade(entries) => {
+                let names: Vec<String> = entries.iter().map(|e| shown_field(&e.name)).collect();
+                format!(
+                    "This runs helm upgrade to this client's version, {}, keeping each deck's values, for: {}.",
+                    client_version(),
+                    names.join(", ")
+                )
+            }
+            Self::Credentials(entry, rows) => {
+                let listed: Vec<String> = rows
+                    .iter()
+                    .map(|(p, s)| format!("{} from {}", shown_credential(p), shown_credential(s)))
+                    .collect();
+                format!(
+                    "This replaces {}'s credentials list with {}. Its pod is replaced; running agents keep the credentials they started with until they are restarted.",
+                    shown_field(&entry.name),
+                    if listed.is_empty() {
+                        "nothing".to_string()
+                    } else {
+                        listed.join("; ")
+                    }
+                )
+            }
+        }
+    }
+
+    /// The button that confirms it.
+    pub fn confirm(&self) -> &'static str {
+        match self {
+            Self::Remove(_) => REMOVE_DECK,
+            Self::Upgrade(_) => UPGRADE,
+            Self::Credentials(..) => APPLY,
+        }
+    }
+
+    /// Do it, once a person confirmed it; it blocks until it is done. It is
+    /// refused, as the CLI's commands are, when `caller_is_agent` says that
+    /// an agent in a deck pane asks. Each step's line goes to `line`;
+    /// `ask_deck` is [`remove`]'s.
+    pub fn run(
+        &self,
+        caller_is_agent: fn() -> bool,
+        programs: &Programs,
+        remotes: &Path,
+        ask_deck: AskDeck<'_>,
+        line: &mut dyn FnMut(String),
+    ) -> Finished {
+        if caller_is_agent() {
+            return Finished::failed(
+                crate::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT.to_string(),
+            );
+        }
+        match self {
+            Self::Remove(entry) => {
+                let outcome = remove(programs, entry, remotes, ask_deck, &mut |p| {
+                    line(match &p.done {
+                        Ok(what) => format!("✓ {}: {what}", p.step.label()),
+                        Err(why) => format!("✗ {}: {why}", p.step.label()),
+                    })
+                });
+                match outcome {
+                    Ok(outcome) => Finished {
+                        text: outcome.render(),
+                        ok: outcome.forgotten(),
+                        forgotten: outcome.forgotten(),
+                    },
+                    Err(why) => Finished::failed(why),
+                }
+            }
+            Self::Upgrade(entries) => {
+                let mut text = Vec::new();
+                let mut ok = true;
+                for entry in entries {
+                    let request = ChangeRequest {
+                        entry: entry.clone(),
+                        change: Change::Upgrade,
+                        chart: None,
+                    };
+                    let name = shown_field(&entry.name);
+                    match change(programs, &request, &mut |note| {
+                        line(format!("{name}: {note}"))
+                    }) {
+                        Ok(done) => text.push(done),
+                        Err(why) => {
+                            ok &= why.contains("already runs");
+                            text.push(format!("{name}: {why}"));
+                        }
+                    }
+                }
+                Finished {
+                    text: text.join("\n"),
+                    ok,
+                    forgotten: false,
+                }
+            }
+            Self::Credentials(entry, rows) => {
+                let done = credential_list(rows).and_then(|list| {
+                    let request = ChangeRequest {
+                        entry: entry.clone(),
+                        change: Change::Credentials(list),
+                        chart: None,
+                    };
+                    change(programs, &request, line)
+                });
+                match done {
+                    Ok(text) => Finished {
+                        text,
+                        ok: true,
+                        forgotten: false,
+                    },
+                    Err(why) => Finished::failed(why),
+                }
+            }
+        }
+    }
 }
 
 /// A change made through `helm upgrade`: a new version, or a new credentials

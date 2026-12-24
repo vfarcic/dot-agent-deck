@@ -30,6 +30,8 @@ import { NewAgentDialog, type NewAgentRuntime } from "./NewAgentDialog";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
 import { DeckSelector } from "./DeckSelector";
 import { AddDeckOpener } from "./AddDeck";
+import { ClusterManageOpener } from "./ClusterManageDialog";
+import { CLUSTER_SETUP_WORDS } from "../lib/clusterSetup";
 import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
 import { PullRequestBadge } from "./PullRequestBadge";
 import { OpenCardReference, OpenFleetReference, OpenPullRequest } from "../lib/prBrowser";
@@ -1729,6 +1731,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     machine. The Daemon selector's Add a deck… entry opens the same flow.
   */
   const openAddDeck = useContext(AddDeckOpener);
+  /** PRD #2662 M9e — Remove deck and Upgrade of a deck in a cluster. */
+  const openClusterManage = useContext(ClusterManageOpener);
   /**
    * `Ctrl+N` / `Cmd+N`, the TUI's `Ctrl+n` (PRD #1223 M4) — on this screen only,
    * because it is the screen the flow lives on.
@@ -2033,6 +2037,14 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         { key: "move-down", label: "Move down", testId: "daemon-move-down", title: "Move this daemon one place down the dashboard", disabled: at === movableDeckIds.length - 1, onSelect: () => void (deckMoveContext.moveDeck(deckId || undefined, "down")) },
       );
     }
+    /* PRD #2662 M9e — the TUI's u, U and D on a deck in a cluster. */
+    if (openClusterManage && deck.snapshot.connection.clusterEntry === true) {
+      items.push(
+        { key: "cluster-upgrade", label: CLUSTER_SETUP_WORDS.upgrade, testId: "daemon-cluster-upgrade", title: "Upgrade this deck in its cluster to this app's version", onSelect: () => openClusterManage({ request: { kind: "upgrade", selections: [deckId] } }) },
+        { key: "cluster-upgrade-all", label: CLUSTER_SETUP_WORDS.upgradeAll, testId: "daemon-cluster-upgrade-all", title: "Upgrade every deck in a cluster on this computer's list to this app's version", onSelect: () => openClusterManage({ request: { kind: "upgrade", selections: [] } }) },
+        { key: "cluster-remove", label: CLUSTER_SETUP_WORDS.removeDeck, testId: "daemon-cluster-remove", title: "Delete this deck and its agents from its cluster, and remove it from this computer", onSelect: () => openClusterManage({ request: { kind: "remove", selection: deckId } }) },
+      );
+    }
     return items.length ? items : undefined;
   };
   /*
@@ -2123,6 +2135,12 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
    * and tooltip name what is behind.
    */
   const deckUpgrade = (connection: ConnectionView): { onUpgrade?: () => void; upgradeLabel?: string; upgradeTitle?: string } => {
+    /* PRD #2662 M9e: a deck in a cluster is upgraded through helm, never over ssh. */
+    if (connection.clusterEntry) {
+      const { deckId, upgradeOffer } = connection;
+      if (!openClusterManage || deckId === undefined || upgradeOffer?.kind !== "offered") return {};
+      return { onUpgrade: () => openClusterManage({ request: { kind: "upgrade", selections: [deckId] } }), upgradeLabel: `Upgrade ${deckName(connection)}`, upgradeTitle: `It runs ${upgradeOffer.from}; this app is ${upgradeOffer.to}.` };
+    }
     const daemon: UpgradeTarget | undefined = runtime.upgradeDaemon && upgradeOffered(connection) && connection.deckId !== undefined
       ? { deckId: connection.deckId, deckName: deckName(connection), kind: upgradeKindOf(connection), offer: connection.upgradeOffer }
       : undefined;

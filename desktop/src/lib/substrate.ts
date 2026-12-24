@@ -37,6 +37,8 @@ export interface SubstrateSettingsView {
   entries: SubstrateEntry[];
   /** Stored values the daemon refuses, as `key: reason`. */
   problems: string[];
+  /** Whether the deck is being removed: it starts no agent. */
+  beingRemoved?: boolean;
 }
 
 type SubstratePieceState = "pass" | "fail" | "skipped" | "info" | "warn";
@@ -124,12 +126,18 @@ function entryOf(value: unknown): SubstrateEntry | undefined {
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
 
+/** The credentials list among `entries`, as the deck holds it: what each is for, and its Secret. */
+export function credentialRows(entries: readonly SubstrateEntry[]): { purpose: string; secret: string }[] {
+  const prefix = "credentials.";
+  return entries.filter((entry) => entry.key.startsWith(prefix)).map((entry) => ({ purpose: entry.key.slice(prefix.length), secret: entry.value ?? "" }));
+}
+
 /** A settings view from the wire, or a throw naming what was wrong with it. */
 export function normalizeSettingsView(value: unknown): SubstrateSettingsView {
   if (!isRecord(value) || !Array.isArray(value.entries)) throw new Error("the deck answered no Substrate settings");
   const entries = value.entries.map(entryOf).filter((e): e is SubstrateEntry => e !== undefined);
   const problems = strings(value.problems);
-  return { file: str(value.file), entries, problems };
+  return { file: str(value.file), entries, problems, ...(value.being_removed === true ? { beingRemoved: true } : {}) };
 }
 
 function pieceOf(value: unknown): SubstratePiece | undefined {
@@ -466,6 +474,7 @@ export function fixtureSubstrateApi(
     unsentSaves?: ReadonlySet<string>;
     unreadableAfterUnconfirmed?: boolean;
     problems?: readonly string[];
+    beingRemoved?: boolean;
   } = {},
 ): SubstrateApi {
   const stored = new Map<string, Map<string, string>>();
@@ -479,6 +488,7 @@ export function fixtureSubstrateApi(
   const view = (deckId: string): SubstrateSettingsView => ({
     file,
     problems: [...(options.problems ?? [])],
+    ...(options.beingRemoved ? { beingRemoved: true } : {}),
     entries: [...FIXTURE_INSTALL.map(([key, value, description]): SubstrateEntry => ({ key, value, source: "installed", description })), ...FIXTURE_KEYS.map(([key, fallback, description]): SubstrateEntry => {
       const value = of(deckId).get(key);
       if (value !== undefined) return { key, value, source: "set", description };

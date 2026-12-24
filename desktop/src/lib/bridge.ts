@@ -129,6 +129,8 @@ export interface DesktopSnapshotDto {
     fleetView?: boolean;
     /** PRD #2662: the deck advertises `cluster-deck`. */
     clusterDeck?: boolean;
+    /** PRD #2662 M9e: this computer's list of decks in clusters holds the deck. */
+    clusterEntry?: boolean;
     error?: string;
     /** The technical half of `error` — break names, protocol numbers, builds — for a disclosure, never the sentence. */
     errorDetail?: string;
@@ -2600,6 +2602,7 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
          older daemon reads exactly as before. */
       ...(dto.connection.fleetView === true ? { fleetView: true } : {}),
       ...(dto.connection.clusterDeck === true ? { clusterDeck: true } : {}),
+      ...(dto.connection.clusterEntry === true ? { clusterEntry: true } : {}),
       ...(dto.connection.upgradeOffer === undefined ? {} : { upgradeOffer: dto.connection.upgradeOffer }),
       ...(dto.connection.disconnectedReason === undefined ? {} : { disconnectedReason: dto.connection.disconnectedReason }),
       // Issue #1637: without this the live app never shows a notice, whatever
@@ -2666,6 +2669,7 @@ function clusterSetupFixtureOptions(search: string): Parameters<typeof fixtureCl
     ...(params.get("cluster-substrate") === "unread" ? { substrate: "unread" as const } : {}),
     deckReady: params.get("cluster-readiness") !== "owner",
     addedReady: params.get("cluster-added") === "ready",
+    ...(params.get("cluster-removal") === "incomplete" || params.get("cluster-removal") === "repository" ? { removal: params.get("cluster-removal") as "incomplete" | "repository" } : {}),
   };
 }
 
@@ -2682,6 +2686,7 @@ function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubst
     unsentSaves: unsent ? new Set([unsent]) : undefined,
     unreadableAfterUnconfirmed: params.get("substrate-unreadable") === "1",
     problems: FIXTURE_SUBSTRATE_PROBLEMS[params.get("substrate-problem") ?? ""],
+    beingRemoved: params.get("substrate-removing") === "1",
   };
 }
 
@@ -2704,7 +2709,8 @@ class FixtureDeckBridge implements DeckBridge {
    * command, `cluster-substrate=unread` makes the check's Substrate line a
    * warning, `cluster-readiness=owner` makes every cluster deck's section wait for the
    * Substrate owner's step, and `cluster-added=ready` makes a deck added by
-   * hand ready at once.
+   * hand ready at once. PRD #2662 M9e: `cluster-removal=incomplete` or
+   * `repository` ends Remove deck that way.
    */
   readonly clusterSetup = fixtureClusterSetupApi(clusterSetupFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
   /**

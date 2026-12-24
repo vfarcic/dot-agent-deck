@@ -13,15 +13,23 @@
 //! looks like a credential is refused by those checks, never repeated in a
 //! refusal, and named in [`Review::hidden`] so the webview stops showing it.
 //! No kubeconfig path reaches the webview that the user did not type.
+//!
+//! PRD #2662 M9e: **Remove deck**, **Upgrade** and **Change credentials** of
+//! a deck in a cluster ([`dot_agent_deck::cluster_setup::manage`]): the
+//! question a person confirms, and the work once they did. The webview names
+//! a deck by its selection, never by a name or an address.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dot_agent_deck::cluster_deck_cli::Report;
 use dot_agent_deck::cluster_link::registry::{ClusterDeckEntry, ClusterDecksFile, default_path};
-use dot_agent_deck::cluster_setup::form::{self, Contexts, Field, Refusal, SetupForm};
+use dot_agent_deck::cluster_setup::form::{
+    self, Contexts, CredentialInput, Field, Refusal, SetupForm,
+};
 use dot_agent_deck::cluster_setup::install::{
     self, InstallButton, InstallRequest, Outcome, Progress, ShownCommand,
 };
+use dot_agent_deck::cluster_setup::manage;
 use dot_agent_deck::cluster_setup::readiness::{self, Readiness};
 use dot_agent_deck::cluster_setup::tools::{Tool, ToolState};
 use dot_agent_deck::cluster_setup::{self as setup, FoundDeck};
@@ -30,7 +38,7 @@ use dot_agent_deck::deck_list::shown_field;
 use dot_agent_deck::substrate::check::PieceState;
 use dot_agent_deck::substrate::repository::holds_credential;
 use dot_agent_deck::untrusted_text::escape_control_and_bidi;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::Webview;
 use tauri::ipc::Channel;
 
@@ -286,6 +294,9 @@ pub(crate) struct ShownDto {
     pub values: String,
     pub add: String,
     pub owner: String,
+    /// What to do with what the commands hide, when they hide something.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<String>,
 }
 
 impl From<ShownCommand> for ShownDto {
@@ -294,7 +305,9 @@ impl From<ShownCommand> for ShownDto {
     fn from(shown: ShownCommand) -> Self {
         Self {
             helm: escape_control_and_bidi(&shown.helm),
-            values_file: escape_control_and_bidi(&shown.values_file.display().to_string()),
+            values_file: dot_agent_deck::cluster_deck_cli::shown_value(
+                &shown.values_file.to_string_lossy(),
+            ),
             values: shown
                 .values
                 .lines()
@@ -303,6 +316,7 @@ impl From<ShownCommand> for ShownDto {
                 .join("\n"),
             add: escape_control_and_bidi(&shown.add),
             owner: escape_control_and_bidi(&shown.owner),
+            hidden: shown.hidden,
         }
     }
 }
@@ -362,12 +376,19 @@ pub(crate) fn readiness_dto(
     }
 }
 
+/// The decks in clusters on this computer's list.
+fn registered_decks() -> Result<Vec<ClusterDeckEntry>, String> {
+    ClusterDecksFile::load(&default_path())
+        .map(|file| file.decks)
+        .map_err(|e| format!("the list of decks in clusters could not be read: {e}"))
+}
+
+/// Why a selection that names no registered deck is refused.
+const NOT_ON_THIS_COMPUTER: &str = "That deck is not on this computer.";
+
 /// The registered deck `selection` names ([`AddedDeck`]).
 fn registered(selection: &str) -> Result<ClusterDeckEntry, String> {
-    let decks = ClusterDecksFile::load(&default_path())
-        .map_err(|e| format!("the list of decks in clusters could not be read: {e}"))?
-        .decks;
-    selected(decks, selection).ok_or_else(|| "That deck is not on this computer.".to_string())
+    selected(registered_decks()?, selection).ok_or_else(|| NOT_ON_THIS_COMPUTER.to_string())
 }
 
 /// The one of `decks` that `selection` names.
@@ -584,6 +605,212 @@ pub async fn cluster_setup_readiness(
     let entry = registered(&selection)?;
     let readiness = readiness::check(&entry).await;
     Ok(readiness_dto(&readiness, Some(&entry)))
+}
+
+/// What the webview asks to do to a deck in a cluster.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ManageRequest {
+    Remove {
+        selection: String,
+    },
+    /// The decks named, or, for the question, every one on this computer's
+    /// list when none is.
+    Upgrade {
+        selections: Vec<String>,
+    },
+    Credentials {
+        selection: String,
+        rows: Vec<CredentialInput>,
+    },
+}
+
+/// The question before a change, as the webview shows it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuestionDto {
+    pub title: String,
+    /// What must be read whole before confirming.
+    pub warning: String,
+    pub detail: String,
+    /// The confirming button's label.
+    pub confirm: &'static str,
+    /// The decks it is about, which the run names.
+    pub selections: Vec<String>,
+}
+
+/// How a change ended, as the webview shows it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagedDto {
+    /// What a person reads, a line of text each.
+    pub lines: Vec<String>,
+    pub ok: bool,
+    /// Whether the deck is gone from this computer.
+    pub forgotten: bool,
+}
+
+impl From<manage::Finished> for ManagedDto {
+    fn from(done: manage::Finished) -> Self {
+        Self {
+            // Escaped line by line: the line breaks are the result's own.
+            lines: done.text.lines().map(escape_control_and_bidi).collect(),
+            ok: done.ok,
+            forgotten: done.forgotten,
+        }
+    }
+}
+
+/// The one of `decks` the webview names: by its selection, as the Daemon
+/// selector does, or by its connection's id, as its section and the settings
+/// do.
+fn named(decks: &[ClusterDeckEntry], name: &str) -> Result<ClusterDeckEntry, String> {
+    selected(decks.to_vec(), name)
+        .or_else(|| {
+            decks
+                .iter()
+                .find(|deck| {
+                    crate::dto::deck_wire_id(&dot_agent_deck::daemon_client::Endpoint::Cluster(
+                        (*deck).clone(),
+                    )) == name
+                })
+                .cloned()
+        })
+        .ok_or_else(|| NOT_ON_THIS_COMPUTER.to_string())
+}
+
+/// `request` on the decks of `decks` it names.
+fn action_of(request: ManageRequest, decks: &[ClusterDeckEntry]) -> Result<manage::Action, String> {
+    let deck = |name: &str| named(decks, name);
+    Ok(match request {
+        ManageRequest::Remove { selection } => manage::Action::Remove(deck(&selection)?),
+        ManageRequest::Upgrade { selections } => manage::Action::Upgrade(
+            selections
+                .iter()
+                .map(|selection| deck(selection))
+                .collect::<Result<_, _>>()?,
+        ),
+        ManageRequest::Credentials { selection, rows } => {
+            let rows: Vec<(String, String)> = rows
+                .into_iter()
+                .map(|row| (row.purpose.trim().into(), row.secret.trim().into()))
+                .collect();
+            manage::credential_list(&rows).map_err(|why| escape_control_and_bidi(&why))?;
+            manage::Action::Credentials(deck(&selection)?, rows)
+        }
+    })
+}
+
+/// The question for `request`; `agents` is how many agents a deck to remove
+/// has, when known.
+pub(crate) fn question_of(
+    request: ManageRequest,
+    decks: &[ClusterDeckEntry],
+    count: impl FnOnce(&ClusterDeckEntry) -> Option<usize>,
+) -> Result<QuestionDto, String> {
+    let request = match request {
+        ManageRequest::Upgrade { selections } if selections.is_empty() => ManageRequest::Upgrade {
+            selections: decks.iter().map(|deck| added(deck).selection).collect(),
+        },
+        request => request,
+    };
+    let action = action_of(request, decks)?;
+    let (about, agents) = match &action {
+        manage::Action::Remove(entry) => (vec![entry], count(entry)),
+        manage::Action::Upgrade(entries) => (entries.iter().collect(), None),
+        manage::Action::Credentials(entry, _) => (vec![entry], None),
+    };
+    Ok(QuestionDto {
+        title: action.title(),
+        warning: action.warning(agents),
+        detail: action.detail(),
+        confirm: action.confirm(),
+        selections: about
+            .into_iter()
+            .map(|entry| added(entry).selection)
+            .collect(),
+    })
+}
+
+/// Do what `request` asks of the decks of `decks`, through `programs`; each
+/// step's line goes to `line`, escaped.
+pub(crate) fn manage_now(
+    request: ManageRequest,
+    decks: &[ClusterDeckEntry],
+    caller_is_agent: fn() -> bool,
+    programs: &manage::Programs,
+    remotes: &std::path::Path,
+    ask_deck: manage::AskDeck<'_>,
+    line: &mut dyn FnMut(String),
+) -> Result<ManagedDto, String> {
+    let action = action_of(request, decks)?;
+    Ok(action
+        .run(caller_is_agent, programs, remotes, ask_deck, &mut |text| {
+            line(escape_control_and_bidi(&text))
+        })
+        .into())
+}
+
+/// Set while a change runs: the app runs one at a time.
+static MANAGING: AtomicBool = AtomicBool::new(false);
+
+/// The webview's words while another change runs.
+const ALREADY_MANAGING: &str = "Another change to a deck in a cluster is still running: wait for it to finish, then try again.";
+
+/// The question a person confirms before `request`. With `count_agents`, a
+/// deck to remove is asked how many agents it has first, which can take
+/// seconds; without, the question says all of them.
+#[tauri::command]
+pub async fn cluster_manage_question(
+    webview: Webview,
+    request: ManageRequest,
+    count_agents: bool,
+) -> Result<QuestionDto, String> {
+    crate::ensure_main_webview(&webview)?;
+    blocking(move || {
+        question_of(request, &registered_decks()?, |entry| {
+            count_agents.then(|| manage::agent_count(entry)).flatten()
+        })
+    })
+    .await?
+}
+
+/// Do `request`, which a person confirmed; each step's line goes to
+/// `on_line` as it happens.
+#[tauri::command]
+pub async fn cluster_manage_run(
+    webview: Webview,
+    request: ManageRequest,
+    on_line: Channel<String>,
+) -> Result<ManagedDto, String> {
+    crate::ensure_main_webview(&webview)?;
+    if MANAGING.swap(true, Ordering::SeqCst) {
+        return Err(ALREADY_MANAGING.into());
+    }
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            MANAGING.store(false, Ordering::SeqCst);
+        }
+    }
+    let release = Release;
+    blocking(move || {
+        let _release = release;
+        manage_now(
+            request,
+            &registered_decks()?,
+            manage::caller_is_agent,
+            &manage::Programs::this_computer(),
+            &dot_agent_deck::remote::default_remotes_path(),
+            // An agent was refused before this.
+            &mut |entry| manage::ask_deck(entry, false),
+            &mut |line| {
+                // A window that went away hears nothing; the change goes on.
+                let _ = on_line.send(line);
+            },
+        )
+    })
+    .await?
 }
 
 /// Why the daemon would refuse to start the setup agent with `command`,
@@ -824,6 +1051,7 @@ mod tests {
             values: "deck:\n  name: \u{1b}[2Jteam\n".into(),
             add: "remote add --context kind\u{202e}dot".into(),
             owner: "owner-commands --context kind\u{202e}dot".into(),
+            hidden: None,
         });
         let text = serde_json::to_string(&dto).unwrap();
         assert!(
@@ -848,5 +1076,173 @@ mod tests {
         let dto = FoundDto::from(&row);
         assert!(dto.addable);
         assert!(!serde_json::to_string(&dto).unwrap().contains(".kube"));
+    }
+
+    fn deck(name: &str, id: &str) -> ClusterDeckEntry {
+        ClusterDeckEntry {
+            name: name.into(),
+            id: id.into(),
+            kubeconfig: None,
+            context: "kind-dot".into(),
+            namespace: "team-a".into(),
+        }
+    }
+
+    /// The question names the deck by its selection or its connection's id,
+    /// carries the TUI's words, and an upgrade that names no deck asks about
+    /// every one on the list.
+    #[test]
+    fn a_change_is_asked_about_in_the_shared_words() {
+        let decks = [deck("team-deck", "k7m2q4xa"), deck("review", "bcdefghi")];
+        let wire = crate::dto::deck_wire_id(&dot_agent_deck::daemon_client::Endpoint::Cluster(
+            decks[0].clone(),
+        ));
+        for name in ["cluster:k7m2q4xa", wire.as_str()] {
+            let question = question_of(
+                ManageRequest::Remove {
+                    selection: name.into(),
+                },
+                &decks,
+                |_| Some(2),
+            )
+            .unwrap();
+            assert_eq!(question.title, "Remove deck team-deck");
+            assert_eq!(
+                question.warning,
+                manage::remove_confirmation("team-deck", Some(2))
+            );
+            assert_eq!(question.detail, manage::NOT_DELETED);
+            assert_eq!(question.confirm, manage::REMOVE_DECK);
+            assert_eq!(question.selections, ["cluster:k7m2q4xa"]);
+        }
+        let every = question_of(
+            ManageRequest::Upgrade { selections: vec![] },
+            &decks,
+            |_| panic!("an upgrade counts no agents"),
+        )
+        .unwrap();
+        assert_eq!(every.title, manage::UPGRADE_ALL);
+        assert_eq!(every.warning, manage::UPGRADE_WARNING);
+        assert!(every.detail.contains("team-deck, review"), "{every:?}");
+        assert_eq!(every.selections, ["cluster:k7m2q4xa", "cluster:bcdefghi"]);
+        assert_eq!(
+            question_of(
+                ManageRequest::Remove {
+                    selection: "cluster:zzzzzzzz".into()
+                },
+                &decks,
+                |_| None
+            )
+            .unwrap_err(),
+            NOT_ON_THIS_COMPUTER
+        );
+    }
+
+    /// A credentials list is checked before it is asked about, and a key in
+    /// it is refused without repeating it.
+    #[test]
+    fn a_credentials_list_is_checked_before_it_is_asked_about() {
+        let decks = [deck("team-deck", "k7m2q4xa")];
+        let ask = |purpose: &str, secret: &str| {
+            question_of(
+                ManageRequest::Credentials {
+                    selection: "cluster:k7m2q4xa".into(),
+                    rows: vec![CredentialInput {
+                        purpose: purpose.into(),
+                        secret: secret.into(),
+                    }],
+                },
+                &decks,
+                |_| None,
+            )
+        };
+        let question = ask("anthropic", "agent-secrets/anthropic/api-key").unwrap();
+        assert_eq!(question.title, "Credentials of team-deck");
+        assert_eq!(question.warning, manage::CHANGE_WARNING);
+        assert!(
+            question
+                .detail
+                .contains("anthropic from agent-secrets/anthropic/api-key"),
+            "{question:?}"
+        );
+        let refused = ask("anthropic", TOKEN).unwrap_err();
+        assert!(!refused.contains(TOKEN), "{refused}");
+    }
+
+    /// The webview's requests, as it sends them.
+    #[test]
+    fn the_webview_s_requests_are_read() {
+        for request in [
+            serde_json::json!({"kind": "remove", "selection": "cluster:k7m2q4xa"}),
+            serde_json::json!({"kind": "upgrade", "selections": []}),
+            serde_json::json!({"kind": "credentials", "selection": "cluster:k7m2q4xa", "rows": [{"purpose": "anthropic", "secret": "a/b/c"}]}),
+        ] {
+            serde_json::from_value::<ManageRequest>(request.clone())
+                .unwrap_or_else(|e| panic!("{request}: {e}"));
+        }
+    }
+
+    /// An agent's app changes nothing, and a removal the deck never got or
+    /// never answered says which, with the commands to run by hand, and
+    /// keeps the deck on the list.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_ends_as_the_tui_s_does() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let remotes = dir.path().join("remotes.toml");
+        let kubectl = dir.path().join("kubectl");
+        std::fs::write(
+            &kubectl,
+            "#!/bin/sh\ncase \" $* \" in\n  *' get statefulset '*) echo '{\"metadata\":{\"labels\":{\"app.kubernetes.io/managed-by\":\"Helm\"},\"annotations\":{\"meta.helm.sh/release-name\":\"team-deck\"}}}' ;;\n  *' get secrets '*) echo '{\"items\":[{}]}' ;;\n  *' auth can-i '*) echo yes ;;\n  *) exit 2 ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let programs = manage::Programs {
+            kubectl: kubectl.into(),
+            helm: dir.path().join("no-helm").into(),
+        };
+        let decks = [deck("team-deck", "k7m2q4xa")];
+        let remove = |agent: fn() -> bool, failed: Option<manage::AskFailed>| {
+            let mut lines = Vec::new();
+            let done = manage_now(
+                ManageRequest::Remove {
+                    selection: "cluster:k7m2q4xa".into(),
+                },
+                &decks,
+                agent,
+                &programs,
+                &remotes,
+                &mut |_| Err(failed.clone().expect("the deck is not asked")),
+                &mut |line| lines.push(line),
+            )
+            .unwrap();
+            assert!(!done.ok && !done.forgotten, "{done:?}");
+            (lines, done.lines.join("\n"))
+        };
+        let (lines, refused) = remove(|| true, None);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(
+            refused,
+            dot_agent_deck::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT
+        );
+        let (lines, not_sent) =
+            remove(|| false, Some(manage::AskFailed::NotSent("no link".into())));
+        assert!(lines[0].starts_with("✓ Check your access"), "{lines:?}");
+        assert!(lines[1].starts_with("✗ Delete the agents"), "{lines:?}");
+        assert!(
+            not_sent.starts_with("Nothing was removed: no link"),
+            "{not_sent}"
+        );
+        assert!(not_sent.contains("helm uninstall team-deck"), "{not_sent}");
+        let (_, lost) = remove(
+            || false,
+            Some(manage::AskFailed::Unknown("it went away".into())),
+        );
+        assert!(
+            lost.contains("its answer was lost (it went away)"),
+            "{lost}"
+        );
+        assert!(lost.contains("Nothing was uninstalled"), "{lost}");
     }
 }

@@ -154,6 +154,8 @@ In the TUI, quitting with **Stop** stops its daemon ([Session Management](../ses
 
 When a remote daemon runs an older release than the app, the app offers **Upgrade**: it installs the app's version on that machine and restarts the daemon onto it. It is the same upgrade as `dot-agent-deck remote upgrade <name>` ([Upgrading a Remote → Upgrade one remote](../remote-upgrade.md#upgrade-one-remote)), with the same question and results.
 
+For a deck in a cluster, see [Upgrade a deck in a cluster](../remote-kubernetes.md#upgrade-a-deck-in-a-cluster).
+
 **Upgrade** appears on the daemon's section header while it is connected (hovering it shows both versions), and in the **Incompatible daemon** note when the app refused an older daemon. It does not appear when the daemon runs the app's release or a newer one (then [upgrade the app](index.md#upgrade-the-app)). The daemon on this machine is covered in [Upgrade the CLI and the daemon on this machine](#upgrade-the-cli-and-the-daemon-on-this-machine).
 
 1. A dialog says what it will do, such as `This installs 0.45.0 on build-box (its daemon runs 0.44.0 now) and restarts the daemon onto it.` Press **Upgrade**, or **Cancel**.
@@ -177,7 +179,7 @@ When a remote daemon runs an older release than the app, the app offers **Upgrad
 | **Upgrade failed** | The dialog says which step failed and why, and whether the new version is installed. The old daemon keeps running unless it says `may have stopped`. | Fix what it names and press **Upgrade** again. `dot-agent-deck remote doctor <name>` diagnoses the ssh setup and the install of a host. |
 | **Upgrade stopped unexpectedly** | The upgrade could not report how far it got. Panes on that daemon's agents close. | Press **Reconnect**, then **Upgrade** again if it still runs the old version. |
 
-In **Upgrade failed**, `was replaced` means the new binary failed its version check (the dialog names what is installed now), and `may have stopped` means the old daemon no longer answers: press **Reconnect**.
+In **Upgrade failed**, `was replaced` means the new binary failed its version check, and `may have stopped` means the old daemon no longer answers: press **Reconnect**.
 
 **Check it worked:** the daemon's section shows its agents (or **No agents are running yet**) and no longer offers **Upgrade**.
 
@@ -229,15 +231,17 @@ The dialog ends with one of the titles in the [Upgrade a remote daemon](#upgrade
 
 In the TUI, `dot-agent-deck` restarts a daemon from a different build when it starts; with agents running it prints `Daemon version mismatch` and the agents a restart would stop. Press `S` to restart, or any other key to attach to the current daemon ([Upgrading](../upgrading.md)).
 
-**Check it worked:** the **Local daemon** section lists its agents and no longer offers **Upgrade**. If it still does, hover it: what it names is still behind, such as a CLI Homebrew does not offer the new release for yet.
+**Check it worked:** the **Local daemon** section lists its agents and no longer offers **Upgrade**. If it still does, hover it to see what is still behind.
 
 ## Rename a remote daemon
 
-In **Settings → Daemons**, choose the daemon, change **Daemon name**, and press **Rename**. The name is saved to `remotes.toml`, so `dot-agent-deck connect <new name>` works straight away. If the daemon was changed or removed elsewhere since the app showed it, nothing is renamed and the app shows the current list.
+In **Settings → Daemons**, choose the daemon, change **Daemon name**, and press **Rename**. `dot-agent-deck connect <new name>` works straight away. If the daemon was changed elsewhere meanwhile, nothing is renamed and the app shows the current list.
 
 ## Remove a remote daemon
 
-In **Settings → Daemons**, press the trash icon beside the daemon. This removes its `remotes.toml` entry, as `dot-agent-deck remote remove <name>` does, so `dot-agent-deck connect` and `remote list` forget it too. Nothing changes on the host: the binary, the hooks and a running daemon stay. If another program changed the same entry since the app loaded the list, the app refuses the save and shows the current list.
+For a deck in a cluster, see [Remove a deck in a cluster](../remote-kubernetes.md#remove-a-deck-in-a-cluster).
+
+In **Settings → Daemons**, press the trash icon beside the daemon. This removes its `remotes.toml` entry, as `dot-agent-deck remote remove <name>` does. Nothing changes on the host: the binary, the hooks and a running daemon stay. If the entry changed elsewhere meanwhile, the app shows the current list instead.
 
 ## Limits
 

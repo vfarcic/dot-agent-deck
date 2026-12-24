@@ -704,7 +704,7 @@ export const FIXTURE_SSH_DECK = { id: "ssh-build-box", name: "build-box", host: 
 /** The cluster deck of the `cluster=<scene>` scenes, as the Dashboard holds it once it is chosen. */
 export function clusterDeckFleet(scene: FixtureClusterScene): DeckSnapshot[] {
   const docs = createFixtureSnapshot("docs");
-  const at = { deckId: "deck-9f2c7a41b0d35e68", socketPath: FIXTURE_CLUSTER_DECK.name, deckKind: "remote" as const, localOnlyReason: "Replace daemon acts on a process on this machine." };
+  const at = { deckId: "deck-9f2c7a41b0d35e68", socketPath: FIXTURE_CLUSTER_DECK.name, deckKind: "remote" as const, clusterEntry: true, localOnlyReason: "Replace daemon acts on a process on this machine." };
   if (scene !== "open") {
     const message = FIXTURE_CLUSTER_PROBLEMS[scene];
     return [{
@@ -2129,7 +2129,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
   if (state === "fleet" || state === "docs-fleet" || state === "docs-hero" || state === "docs-added" || state === "crowded-new-agent" || state === "upgrade" || state === "upgrade-error" || state === "hook-notice") return createFixtureFleet(state)[0];
   const connected = state === "connected" || state === "crowded" || state === "empty" || state === "docs" || state === "docs-question" || state === "docs-restart";
   const connection = connected
-    ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(fixtureClusterDeck() ? { clusterDeck: true } : {}), ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}), ...(sceneParam("stop-question", "ask") ? { agentPermissions: docsStopQuestion } : sceneParam("stop-question", "long") ? { agentPermissions: longStopQuestion } : {}) }
+    ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(fixtureClusterDeck() ? { clusterDeck: true, clusterEntry: true } : {}), ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}), ...(sceneParam("stop-question", "ask") ? { agentPermissions: docsStopQuestion } : sceneParam("stop-question", "long") ? { agentPermissions: longStopQuestion } : {}) }
     : state === "error"
       ? { status: "error" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, daemonDetected: true, message: "This daemon is older than this app, and the two cannot work together. Update the daemon to this app's version.", detail: "The app speaks protocol 6; the daemon reports protocol 5." }
       : { status: "disconnected" as const, message: "No daemon is listening on the configured socket." };

@@ -58,12 +58,16 @@ pub struct PrepareOptions {
 pub struct Prepared {
     pub id: String,
     pub done: Vec<String>,
-    /// The `helm` command, as a person runs it.
+    /// The `helm` command, as it is shown: a part the deck list hides is
+    /// hidden in it ([`super::shown_value`]).
     pub helm: String,
     /// The same command's arguments after `helm`, each one value, for a
     /// client that runs it.
     pub helm_args: Vec<String>,
     pub owner: String,
+    /// What to do with what the shown commands hide; `None` when they hide
+    /// nothing.
+    pub hidden: Option<String>,
 }
 
 impl Prepared {
@@ -81,6 +85,11 @@ impl Prepared {
         );
         text.push_str(&self.owner);
         text.push('\n');
+        if let Some(note) = &self.hidden {
+            text.push('\n');
+            text.push_str(note);
+            text.push('\n');
+        }
         text
     }
 }
@@ -257,7 +266,7 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
     })?;
     prepared.done.push(format!(
         "Wrote the values file {}.",
-        options.values_file.display()
+        super::shown_value(&options.values_file.to_string_lossy())
     ));
     for row in credentials.rows() {
         prepared
@@ -281,13 +290,24 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         "--values".into(),
         options.values_file.to_string_lossy().into_owned(),
     ]);
-    prepared.helm = std::iter::once("helm".to_string())
-        .chain(args.iter().map(|arg| shell_quote(arg)))
-        .collect::<Vec<_>>()
-        .join(" ");
+    (prepared.helm, prepared.hidden) = shown_helm(&args);
     prepared.helm_args = args;
     prepared.owner = target.owner_command();
     Ok(prepared)
+}
+
+/// The `helm` command with `args` as it is shown, and what to do with what it
+/// hides, when it hides something.
+fn shown_helm(args: &[String]) -> (String, Option<String>) {
+    let shown: Vec<String> = args.iter().map(|arg| super::shown_value(arg)).collect();
+    let hides = shown
+        .iter()
+        .any(|arg| arg == crate::deck_list::HIDDEN_CREDENTIAL);
+    let command = std::iter::once("helm".to_string())
+        .chain(shown.iter().map(|arg| shell_quote(arg)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (command, hides.then(super::hidden_words))
 }
 
 /// A StorageClass name: a Kubernetes subdomain name.
@@ -355,6 +375,33 @@ fn write_values(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// The shown `helm` command hides what the deck list hides, says to put
+    /// in the saved value, and is the command itself when it hides nothing.
+    #[test]
+    fn the_shown_helm_command_hides_what_the_deck_list_hides() {
+        let args = |context: &str| -> Vec<String> {
+            ["upgrade", "--install", "team", "--kube-context", context]
+                .map(String::from)
+                .to_vec()
+        };
+        let (command, note) = shown_helm(&args("prod:glpat-aaaaaaaaaaaaaaaaaaaa"));
+        assert_eq!(
+            command,
+            "helm upgrade --install team --kube-context '(hidden: it looks like a credential)'"
+        );
+        assert!(
+            note.unwrap()
+                .contains("put in the value you saved for this deck")
+        );
+        assert_eq!(
+            shown_helm(&args("kind-dot")),
+            (
+                "helm upgrade --install team --kube-context kind-dot".to_string(),
+                None
+            )
+        );
+    }
     use spec::spec;
 
     /// Scenario: plant symlinks, pointing at a file of the user's, at the temporary names a values-file write could use in its folder, then write the values file. The user's file is unchanged and the values file holds the deck's values: the write follows no planted link.

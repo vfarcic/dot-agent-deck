@@ -2287,13 +2287,11 @@ async fn cluster_setup_deck_readiness(
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    let entry = crate::cluster_decks::ClusterDeckId::parse(&deck_id).and_then(|id| {
-        match crate::cluster_decks::find(&id) {
-            Some(dot_agent_deck::daemon_client::Endpoint::Cluster(entry)) => Some(entry),
-            _ => None,
-        }
-    });
-    Ok(crate::cluster_setup::deck_readiness(&daemon.client, entry.as_ref()).await)
+    let entry = match scope.endpoint() {
+        dot_agent_deck::daemon_client::Endpoint::Cluster(entry) => Some(entry),
+        _ => None,
+    };
+    Ok(crate::cluster_setup::deck_readiness(&daemon.client, entry).await)
 }
 
 /// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
@@ -6490,6 +6488,8 @@ pub fn run() {
             cluster_setup::cluster_setup_show_command_writes,
             cluster_setup::cluster_setup_readiness,
             cluster_setup::cluster_setup_blanket_approval,
+            cluster_setup::cluster_manage_question,
+            cluster_setup::cluster_manage_run,
             interrupted_work_show,
             interrupted_work_reclaim,
             interrupted_work_dismiss,

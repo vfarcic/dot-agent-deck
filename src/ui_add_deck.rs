@@ -1415,7 +1415,7 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 &setup::words::fill(
                     setup::words::SHOWN_VALUES_FILE,
                     "path",
-                    &shown.values_file.display().to_string(),
+                    &crate::cluster_deck_cli::shown_value(&shown.values_file.to_string_lossy()),
                 ),
                 text_primary(),
             );
@@ -1454,6 +1454,10 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 &escape_control_and_bidi(&shown.owner),
                 bold,
             );
+            if let Some(note) = &shown.hidden {
+                lines.push(Line::from(""));
+                wrap(&mut lines, "  ", "  ", note, text_primary());
+            }
         }
         Screen::Added(entry) => {
             wrap(
@@ -2055,6 +2059,7 @@ mod tests {
             values: "deck:\n  id: k7m2q4xa\nsize:\n  cpu: \"2\"\n  memory: 4Gi\n".into(),
             add: "dot-agent-deck remote add team-deck --kubernetes --context kind-dot --namespace dot-agent-deck".into(),
             owner: "dot-agent-deck cluster-deck owner-commands --context kind-dot --namespace dot-agent-deck --name team-deck".into(),
+            hidden: None,
         });
         let (text, _) = drawn(&ui, 100, 40);
         insta::assert_snapshot!("add_deck_shown", text);
@@ -2217,6 +2222,7 @@ mod tests {
             values: "deck:\n  name: \u{1b}[2Jteam\n".into(),
             add: "dot-agent-deck remote add team-deck --context kind\u{202e}dot".into(),
             owner: "dot-agent-deck cluster-deck owner-commands --context kind\u{202e}dot".into(),
+            hidden: None,
         });
         let (text, _) = drawn(&ui, 100, 40);
         assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");

@@ -332,6 +332,8 @@ pub struct ShownCommand {
     pub add: String,
     /// The command that prints the Substrate owner's step.
     pub owner: String,
+    /// What to do with what the commands hide, when they hide something.
+    pub hidden: Option<String>,
 }
 
 /// How an install ended.
@@ -435,6 +437,7 @@ pub fn install(
             values,
             add: target.add_command(),
             owner: prepared.owner,
+            hidden: prepared.hidden,
         }));
     }
     report(Step::Helm, StepUpdate::Running);

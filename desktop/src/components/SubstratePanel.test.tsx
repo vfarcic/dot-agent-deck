@@ -4,9 +4,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 import { SettingsBridgeProvider, type SettingsBridge } from "../lib/settingsBridge";
-import { fixtureSubstrateApi, ONLY_IN_A_CLUSTER, WITHHELD_VALUE, type SubstrateApi, type SubstrateDeckChoice } from "../lib/substrate";
+import { fixtureSubstrateApi, normalizeSettingsView, ONLY_IN_A_CLUSTER, WITHHELD_VALUE, type SubstrateApi, type SubstrateDeckChoice } from "../lib/substrate";
 import { CLUSTER_SETUP_WORDS } from "../lib/clusterSetup";
 import { AddDeckOpener } from "./AddDeck";
+import { ClusterManageOpener, type ClusterManageOpening } from "./ClusterManageDialog";
 import { SubstratePanel } from "./SubstratePanel";
 
 const LOCAL: SubstrateDeckChoice = { id: "deck-local", label: "Local daemon" };
@@ -457,6 +458,42 @@ describe("Settings → Substrate (PRD #2662)", () => {
     }
     fireEvent.keyDown(screen.getByTestId("substrate-install-back"), { key: "a" });
     expect(opener).toHaveBeenCalledWith({ where: "cluster", intro: CLUSTER_SETUP_WORDS.askAgentHere });
+  });
+
+  /** Scenario: in Change install settings, press Change credentials, then c: each opens the credentials list with the deck's own rows; after it is applied, the settings are read again. */
+  it("desktop/cluster-setup/015: Change credentials opens the deck's list from Change install settings", async () => {
+    const opener = vi.fn<(opening: ClusterManageOpening) => void>();
+    const api = fixtureSubstrateApi();
+    const settings = vi.spyOn(api, "settings");
+    await act(async () => {
+      render(
+        <ClusterManageOpener.Provider value={opener}>
+          <SettingsBridgeProvider value={bridge(api)}>
+            <SubstratePanel settings={DEFAULT_DESKTOP_SETTINGS} onSave={vi.fn()} mode="live" />
+          </SettingsBridgeProvider>
+        </ClusterManageOpener.Provider>,
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Change install settings: router" }));
+    fireEvent.click(screen.getByRole("button", { name: CLUSTER_SETUP_WORDS.changeCredentials }));
+    const rows = [{ purpose: "anthropic", secret: "agent-secrets/anthropic/api-key" }, { purpose: "git:github.com", secret: "agent-secrets/github" }];
+    expect(opener.mock.calls[0][0].request).toEqual({ kind: "credentials", selection: "deck-local", rows });
+    fireEvent.keyDown(screen.getByTestId("substrate-install-back"), { key: "c" });
+    expect(opener).toHaveBeenCalledTimes(2);
+    expect(settings).toHaveBeenCalledTimes(1);
+    await act(async () => opener.mock.calls[0][0].onDone?.({ ok: true, forgotten: false, lines: [] }));
+    expect(settings).toHaveBeenCalledTimes(2);
+  });
+
+  /** Scenario: the deck's daemon says it is being removed. The panel says Being removed and what that means, as the TUI's settings do, above the settings and in Change install settings alike. */
+  it("desktop/cluster-setup/016: a deck that is being removed says so above its settings", async () => {
+    await renderPanel(bridge(fixtureSubstrateApi({ beingRemoved: true })));
+    const words = `${CLUSTER_SETUP_WORDS.beingRemovedState}: ${CLUSTER_SETUP_WORDS.beingRemoved}`;
+    expect(screen.getByTestId("substrate-being-removed")).toHaveTextContent(words);
+    fireEvent.click(screen.getByRole("button", { name: "Change install settings: router" }));
+    expect(screen.getByTestId("substrate-being-removed")).toHaveTextContent(words);
+    expect(normalizeSettingsView({ file: "f", entries: [], problems: [], being_removed: true }).beingRemoved).toBe(true);
+    expect(normalizeSettingsView({ file: "f", entries: [], problems: [] }).beingRemoved).toBeUndefined();
   });
 
   /** Scenario: with no Add a deck around the panel, Ask an agent shows the command to run on this computer and what to tell the agent. */

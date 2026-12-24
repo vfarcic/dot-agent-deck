@@ -124,6 +124,21 @@ pub struct Words {
     pub ask_agent_elsewhere: &'static str,
     pub ask_agent_here: &'static str,
     pub waiting_for_owner: &'static str,
+    /// What a client does to a deck in a cluster ([`super::manage`]).
+    pub remove_deck: &'static str,
+    pub upgrade: &'static str,
+    pub upgrade_all: &'static str,
+    pub change_credentials: &'static str,
+    pub credentials_lead: &'static str,
+    pub apply: &'static str,
+    pub upgrade_warning: &'static str,
+    pub change_warning: &'static str,
+    pub not_deleted: &'static str,
+    pub warning_too_small: &'static str,
+    pub running: &'static str,
+    /// A deck being removed: its state, and what it means.
+    pub being_removed_state: &'static str,
+    pub being_removed: &'static str,
     /// Each field's label and placeholder, in the screen's order.
     pub fields: Vec<FieldWords>,
     /// Each install step's label, in order.
@@ -205,6 +220,19 @@ pub fn words() -> Words {
         ask_agent_elsewhere: ASK_AGENT_ELSEWHERE,
         ask_agent_here: ASK_AGENT_HERE,
         waiting_for_owner: super::readiness::WAITING_FOR_OWNER,
+        remove_deck: super::manage::REMOVE_DECK,
+        upgrade: super::manage::UPGRADE,
+        upgrade_all: super::manage::UPGRADE_ALL,
+        change_credentials: super::manage::CHANGE_CREDENTIALS,
+        credentials_lead: super::manage::CREDENTIALS_LEAD,
+        apply: super::manage::APPLY,
+        upgrade_warning: super::manage::UPGRADE_WARNING,
+        change_warning: super::manage::CHANGE_WARNING,
+        not_deleted: super::manage::NOT_DELETED,
+        warning_too_small: super::manage::TOO_SMALL,
+        running: super::manage::RUNNING,
+        being_removed_state: crate::substrate::removal::BEING_REMOVED_STATE,
+        being_removed: crate::substrate::removal::BEING_REMOVED,
         fields: Field::ALL
             .into_iter()
             .map(|field| FieldWords {

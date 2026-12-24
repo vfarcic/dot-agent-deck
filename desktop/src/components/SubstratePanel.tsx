@@ -38,16 +38,19 @@
  * choice, which starts the setup agent there; where no shell is around the
  * panel to open it, it shows the command to run on this computer instead, as
  * the TUI (attached to the cluster deck, with no way to reach this computer's
- * deck) always does.
+ * deck) always does. **Change credentials** (PRD #2662 M9e, `c` as in the
+ * TUI) opens the credentials list to change and apply. A deck being removed
+ * says so above its settings.
  */
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowLeft, Bot, Pencil, PlugZap, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Bot, KeyRound, Pencil, PlugZap, SlidersHorizontal } from "lucide-react";
 import { CLUSTER_SETUP_WORDS as WORDS } from "../lib/clusterSetup";
 import { AddDeckOpener } from "./AddDeck";
+import { ClusterManageOpener } from "./ClusterManageDialog";
 import type { SettingsPanelProps } from "../lib/settingsContract";
 import { useSettingsBridge } from "../lib/settingsBridge";
 import type { SubstrateEntry, SubstrateReport, SubstrateSettingsView } from "../lib/substrate";
-import { sourceWord, WITHHELD_VALUE } from "../lib/substrate";
+import { credentialRows, sourceWord, WITHHELD_VALUE } from "../lib/substrate";
 
 type Loaded =
   | { state: "loading" }
@@ -86,6 +89,13 @@ export function SubstratePanel(_props: SettingsPanelProps) {
     if (openAddDeck) openAddDeck({ where: "cluster", intro: WORDS.askAgentHere });
     else setAskedAgent(true);
   };
+  const openClusterManage = useContext(ClusterManageOpener);
+  /** Counts the changes applied to the deck, after which its settings are read again. */
+  const [applied, setApplied] = useState(0);
+  const changeCredentials = () => {
+    if (!openClusterManage || !shownDeck || loaded.state !== "ready" || edit !== undefined) return;
+    openClusterManage({ request: { kind: "credentials", selection: shownDeck, rows: credentialRows(loaded.view.entries) }, onDone: (done) => { if (done.ok) setApplied((count) => count + 1); } });
+  };
   /** Counts the deck choices, so an answer for an earlier deck is dropped. */
   const generation = useRef(0);
   /** Counts the saves sent, so a save's answer changes only the edit that sent it. */
@@ -117,7 +127,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
         if (asked === generation.current) setLoaded({ state: "failed", reason: reasonOf(error) });
       },
     );
-  }, [api, shownDeck]);
+  }, [api, shownDeck, applied]);
 
   const runTest = useCallback(() => {
     if (!api || !shownDeck) return;
@@ -250,17 +260,25 @@ export function SubstratePanel(_props: SettingsPanelProps) {
         </p>
       )}
 
+      {loaded.state === "ready" && loaded.view.beingRemoved && (
+        <p className="settings-error" role="alert" data-testid="substrate-being-removed">
+          <AlertTriangle size={13} />
+          <span><strong>{`${WORDS.beingRemovedState}:`}</strong> {WORDS.beingRemoved}</span>
+        </p>
+      )}
+
       {loaded.state === "ready" && installView && (
         <div
           className="substrate-install-settings"
           data-testid="substrate-install-settings"
           onKeyDown={(event) => {
-            /* `a` asks an agent, as in the TUI's Change install settings; a letter typed into a field is typing. */
-            if (event.key !== "a" || event.altKey || event.ctrlKey || event.metaKey || edit !== undefined) return;
+            /* `a` asks an agent and `c` changes the credentials, as in the TUI's Change install settings; a letter typed into a field is typing. */
+            if ((event.key !== "a" && event.key !== "c") || event.altKey || event.ctrlKey || event.metaKey || edit !== undefined) return;
             const target = event.target;
             if (target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName))) return;
             event.preventDefault();
-            askAgent();
+            if (event.key === "a") askAgent();
+            else changeCredentials();
           }}
         >
           <h3>{WORDS.changeInstallSettings}</h3>
@@ -355,6 +373,11 @@ export function SubstratePanel(_props: SettingsPanelProps) {
             >
               <Bot size={13} aria-hidden="true" /> {WORDS.askAnAgent}
             </button>
+            {openClusterManage && (
+              <button type="button" className="button secondary" data-testid="substrate-change-credentials" disabled={edit !== undefined} onClick={changeCredentials}>
+                <KeyRound size={13} aria-hidden="true" /> {WORDS.changeCredentials}
+              </button>
+            )}
           </div>
         </div>
       )}

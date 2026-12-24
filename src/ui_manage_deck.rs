@@ -5,13 +5,11 @@
 //! a person reads: what is left, what an owner runs, or the reason it
 //! stopped.
 
-use crate::deck_list::shown_field;
 use std::sync::mpsc;
 
 use super::*;
 use crate::cluster_link::registry::ClusterDeckEntry;
-use crate::cluster_setup::manage::{self, Change, ChangeRequest, RemoveOutcome};
-use crate::substrate::credential_list::CredentialList;
+use crate::cluster_setup::manage::{self, Finished, shown_credential as shown};
 use crate::untrusted_text::escape_control_and_bidi;
 
 /// The widest the overlay grows.
@@ -68,6 +66,19 @@ pub(super) enum Kind {
     },
 }
 
+impl Kind {
+    /// What it asks and runs, the shared library's.
+    fn action(&self) -> manage::Action {
+        match self {
+            Self::Remove { entry, .. } => manage::Action::Remove(entry.clone()),
+            Self::Upgrade { entries } => manage::Action::Upgrade(entries.clone()),
+            Self::Credentials { entry, rows, .. } => {
+                manage::Action::Credentials(entry.clone(), rows.clone())
+            }
+        }
+    }
+}
+
 /// Where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Stage {
@@ -85,11 +96,7 @@ pub(super) enum Stage {
 enum Message {
     Agents(Option<usize>),
     Line(String),
-    Finished {
-        text: String,
-        ok: bool,
-        forgotten: bool,
-    },
+    Finished(Finished),
 }
 
 /// The overlay's state.
@@ -156,23 +163,6 @@ impl ManageDeck {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         std::thread::spawn(move || work(tx));
-    }
-
-    /// [`Self::spawn`] for what changes the deck: refused, as the CLI's
-    /// commands are, when an agent in a deck pane asks for it.
-    fn spawn_for_person(&mut self, work: impl FnOnce(mpsc::Sender<Message>) + Send + 'static) {
-        let caller_is_agent = self.caller_is_agent;
-        self.spawn(move |tx| {
-            if caller_is_agent() {
-                let _ = tx.send(Message::Finished {
-                    text: crate::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT.to_string(),
-                    ok: false,
-                    forgotten: false,
-                });
-                return;
-            }
-            work(tx);
-        });
     }
 }
 
@@ -257,11 +247,11 @@ pub(super) fn drain(ui: &mut UiState) {
                 }
             }
             Message::Line(line) => deck.lines.push(escape_control_and_bidi(&line)),
-            Message::Finished {
+            Message::Finished(Finished {
                 text,
                 ok,
                 forgotten,
-            } => {
+            }) => {
                 // Escaped line by line: the result's line breaks are its
                 // own, and an escaped one would show as `\n`.
                 deck.result = Some(
@@ -456,7 +446,7 @@ fn choose(deck: &mut ManageDeck, press: Press) {
             rows.remove(*row);
             *row = row.saturating_sub(1);
         }
-        Press::Apply => match list_of(rows) {
+        Press::Apply => match manage::credential_list(rows) {
             Ok(_) => {
                 deck.stage = Stage::Confirm;
                 deck.confirmable.set(false);
@@ -467,131 +457,25 @@ fn choose(deck: &mut ManageDeck, press: Press) {
     }
 }
 
-/// The list `rows` make, or why it is refused.
-fn list_of(rows: &[(String, String)]) -> Result<CredentialList, String> {
-    let flags: Vec<String> = rows.iter().map(|(p, s)| format!("{p}={s}")).collect();
-    CredentialList::from_flags(&flags)
-}
-
 /// Run what was confirmed, off the UI thread.
 fn run(deck: &mut ManageDeck) {
     deck.stage = Stage::Running;
     deck.lines.clear();
-    match deck.kind.clone() {
-        Kind::Remove { entry, .. } => deck.spawn_for_person(move |tx| {
-            let remotes = crate::remote::default_remotes_path();
-            let line = tx.clone();
-            let outcome = manage::remove(
-                &manage::Programs::this_computer(),
-                &entry,
-                &remotes,
-                // An agent was refused before this.
-                &mut |entry| manage::ask_deck(entry, false),
-                &mut |p| {
-                    let text = match &p.done {
-                        Ok(what) => format!("✓ {}: {what}", p.step.label()),
-                        Err(why) => format!("✗ {}: {why}", p.step.label()),
-                    };
-                    let _ = line.send(Message::Line(text));
-                },
-            );
-            let _ = tx.send(match outcome {
-                Ok(outcome) => Message::Finished {
-                    text: outcome.render(),
-                    ok: matches!(
-                        outcome,
-                        RemoveOutcome::Removed { .. } | RemoveOutcome::NotInCluster { .. }
-                    ),
-                    forgotten: outcome.forgotten(),
-                },
-                Err(why) => Message::Finished {
-                    text: why,
-                    ok: false,
-                    forgotten: false,
-                },
-            });
-        }),
-        Kind::Upgrade { entries } => deck.spawn_for_person(move |tx| {
-            let mut text = Vec::new();
-            let mut ok = true;
-            for entry in entries {
-                let request = ChangeRequest {
-                    entry: entry.clone(),
-                    change: Change::Upgrade,
-                    chart: None,
-                };
-                let line = tx.clone();
-                let name = shown_field(&entry.name);
-                match manage::change(&manage::Programs::this_computer(), &request, &mut |note| {
-                    let _ = line.send(Message::Line(format!("{name}: {note}")));
-                }) {
-                    Ok(done) => text.push(done),
-                    Err(why) => {
-                        ok &= why.contains("already runs");
-                        text.push(format!("{}: {why}", shown_field(&entry.name)));
-                    }
-                }
-            }
-            let _ = tx.send(Message::Finished {
-                text: text.join("\n"),
-                ok,
-                forgotten: false,
-            });
-        }),
-        Kind::Credentials { entry, rows, .. } => {
-            let Ok(list) = list_of(&rows) else {
-                deck.stage = Stage::Choose;
-                return;
-            };
-            deck.spawn_for_person(move |tx| {
-                let request = ChangeRequest {
-                    entry,
-                    change: Change::Credentials(list),
-                    chart: None,
-                };
-                let line = tx.clone();
-                let done =
-                    manage::change(&manage::Programs::this_computer(), &request, &mut |note| {
-                        let _ = line.send(Message::Line(note));
-                    });
-                let _ = tx.send(match done {
-                    Ok(text) => Message::Finished {
-                        text,
-                        ok: true,
-                        forgotten: false,
-                    },
-                    Err(text) => Message::Finished {
-                        text,
-                        ok: false,
-                        forgotten: false,
-                    },
-                });
-            });
-        }
-    }
-}
-
-/// A value shown in the list: never one that looks like a credential.
-fn shown(value: &str) -> String {
-    if crate::substrate::repository::holds_credential(value) {
-        crate::deck_list::HIDDEN_CREDENTIAL.to_string()
-    } else {
-        escape_control_and_bidi(value)
-    }
-}
-
-fn title(deck: &ManageDeck) -> String {
-    let words = match &deck.kind {
-        Kind::Remove { entry, .. } => {
-            format!("{} {}", manage::REMOVE_DECK, shown_field(&entry.name))
-        }
-        Kind::Upgrade { entries } if entries.len() == 1 => {
-            format!("{} {}", manage::UPGRADE, shown_field(&entries[0].name))
-        }
-        Kind::Upgrade { .. } => "Upgrade decks in a cluster".to_string(),
-        Kind::Credentials { entry, .. } => format!("Credentials of {}", shown_field(&entry.name)),
-    };
-    format!(" {words} ")
+    let action = deck.kind.action();
+    let caller_is_agent = deck.caller_is_agent;
+    deck.spawn(move |tx| {
+        let finished = action.run(
+            caller_is_agent,
+            &manage::Programs::this_computer(),
+            &crate::remote::default_remotes_path(),
+            // An agent was refused before this.
+            &mut |entry| manage::ask_deck(entry, false),
+            &mut |line| {
+                let _ = tx.send(Message::Line(line));
+            },
+        );
+        let _ = tx.send(Message::Finished(finished));
+    });
 }
 
 /// `s` wrapped to `width`, each line in `style`; an empty `s` is one blank
@@ -621,20 +505,17 @@ fn body(deck: &ManageDeck, width: usize) -> Body {
         .add_modifier(Modifier::BOLD);
     let mut pinned: Vec<Line<'static>> = Vec::new();
     let mut selected = None;
-    match (&deck.kind, &deck.stage) {
-        (Kind::Remove { entry, agents }, Stage::Confirm) => add(
+    if deck.stage == Stage::Confirm {
+        let (agents, style) = match &deck.kind {
+            Kind::Remove { agents, .. } => (*agents, Style::default().add_modifier(Modifier::BOLD)),
+            _ => (None, warning),
+        };
+        add(
             &mut pinned,
             width,
-            &manage::remove_confirmation(&entry.name, *agents),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        (Kind::Upgrade { .. }, Stage::Confirm) => {
-            add(&mut pinned, width, manage::UPGRADE_WARNING, warning)
-        }
-        (Kind::Credentials { .. }, Stage::Confirm) => {
-            add(&mut pinned, width, manage::CHANGE_WARNING, warning)
-        }
-        _ => {}
+            &deck.kind.action().warning(agents),
+            style,
+        );
     }
     if !pinned.is_empty() {
         add(&mut pinned, width, "", Style::default());
@@ -650,21 +531,12 @@ fn body(deck: &ManageDeck, width: usize) -> Body {
 fn body_lines(deck: &ManageDeck, width: usize, selected: &mut Option<usize>) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     match (&deck.kind, &deck.stage) {
-        (Kind::Remove { .. }, Stage::Confirm) => {
-            add(&mut lines, width, manage::NOT_DELETED, text_dim());
-        }
-        (Kind::Upgrade { entries }, Stage::Confirm) => {
-            let names: Vec<String> = entries.iter().map(|e| shown_field(&e.name)).collect();
-            add(
-                &mut lines,
-                width,
-                &format!(
-                    "This runs helm upgrade to this client's version, {}, keeping each deck's values, for: {}.",
-                    manage::client_version(),
-                    names.join(", ")
-                ),
-                Style::default(),
-            );
+        (kind, Stage::Confirm) => {
+            let style = match kind {
+                Kind::Remove { .. } => text_dim(),
+                _ => Style::default(),
+            };
+            add(&mut lines, width, &kind.action().detail(), style);
         }
         (
             Kind::Credentials {
@@ -676,12 +548,7 @@ fn body_lines(deck: &ManageDeck, width: usize, selected: &mut Option<usize>) -> 
             },
             Stage::Choose,
         ) => {
-            add(
-                &mut lines,
-                width,
-                "The deck gives its agents these credentials. Each row names a Kubernetes Secret, never a value. Apply replaces the deck's pod; running agents keep the credentials they started with until they are restarted.",
-                text_dim(),
-            );
+            add(&mut lines, width, manage::CREDENTIALS_LEAD, text_dim());
             add(&mut lines, width, "", Style::default());
             if rows.is_empty() {
                 add(
@@ -736,26 +603,6 @@ fn body_lines(deck: &ManageDeck, width: usize, selected: &mut Option<usize>) -> 
                 );
             }
         }
-        (Kind::Credentials { entry, rows, .. }, Stage::Confirm) => {
-            let listed: Vec<String> = rows
-                .iter()
-                .map(|(p, s)| format!("{} from {}", shown(p), shown(s)))
-                .collect();
-            add(
-                &mut lines,
-                width,
-                &format!(
-                    "This replaces {}'s credentials list with {}. Its pod is replaced; running agents keep the credentials they started with until they are restarted.",
-                    shown_field(&entry.name),
-                    if listed.is_empty() {
-                        "nothing".to_string()
-                    } else {
-                        listed.join("; ")
-                    }
-                ),
-                Style::default(),
-            );
-        }
         (_, Stage::Running | Stage::Done { .. }) => {
             for line in &deck.lines {
                 add(&mut lines, width, line, Style::default());
@@ -779,10 +626,6 @@ fn body_lines(deck: &ManageDeck, width: usize, selected: &mut Option<usize>) -> 
     }
     lines
 }
-
-/// What the overlay says at its top when the window is too small for the
-/// whole of a warning: nothing can be confirmed then.
-const TOO_SMALL: &str = "Make this window bigger: it cannot show the whole warning.";
 
 fn footer(deck: &ManageDeck) -> (&'static str, Vec<Button>) {
     let confirmable = deck.confirmable.get();
@@ -864,7 +707,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, deck: &ManageDeck) -> Vec<(A
     frame.render_widget(Clear, popup_area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(title(deck))
+        .title(format!(" {} ", deck.kind.action().title()))
         .border_style(Style::default().fg(Color::Cyan));
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
@@ -881,7 +724,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, deck: &ManageDeck) -> Vec<(A
             add(
                 &mut pinned,
                 text_width,
-                TOO_SMALL,
+                manage::TOO_SMALL,
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
@@ -1487,7 +1330,7 @@ mod tests {
             crate::substrate::removal::sweep(&mut listed, "dot-agent-deck-k7m2q4xa", &[]).await
         });
         assert!(!removal.complete(), "{removal:?}");
-        let outcome = RemoveOutcome::Incomplete(removal);
+        let outcome = manage::RemoveOutcome::Incomplete(removal);
         let mut ui = opened(
             Kind::Remove {
                 entry: entry(),
@@ -1497,11 +1340,11 @@ mod tests {
         );
         let (tx, rx) = mpsc::channel();
         ui.manage_deck.as_mut().unwrap().rx = Some(rx);
-        tx.send(Message::Finished {
+        tx.send(Message::Finished(Finished {
             text: outcome.render(),
             ok: false,
             forgotten: outcome.forgotten(),
-        })
+        }))
         .unwrap();
         drain(&mut ui);
         let (text, _) = drawn(&ui, 100, 24);

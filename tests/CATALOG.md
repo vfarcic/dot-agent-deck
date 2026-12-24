@@ -24170,6 +24170,46 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** after Prepare and show the command is pressed twice and the second list's confirmation is confirmed, the first list arriving during the install opens no confirmation, the progress stays on screen and the dialog stays busy.
 - **Platform coverage:** jsdom on Node.
 
+##### desktop/cluster-setup/012 — Remove deck asks in the TUI's words, runs and shows each step.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`, `desktop/src/components/AgentOverviewUpgrade.test.tsx`), and Rust units in `desktop/src-tauri/src/cluster_setup.rs` for the commands.
+- **Agent:** none; the cluster setup fixture.
+- **Asserts:** the ⋯ menu of a deck in a cluster offers Upgrade, Upgrade decks in a cluster and Remove deck, whether or not the deck answers; the question names the deck, its agents once counted and what is not deleted; nothing runs before Remove deck is pressed; each step shows, and a removal that did not finish shows what is left with its command; the dialog stays open while it runs. The units: the question carries the shared words, an agent's app is refused, and a removal the deck never got and one whose answer was lost say which.
+- **Does not assert:** a real cluster (`substrate/kind/056`).
+- **Platform coverage:** jsdom on Node; the units on each platform, the last on Unix.
+
+##### desktop/cluster-setup/013 — Upgrade of a deck in a cluster goes through its cluster, after the GitOps warning.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`, `desktop/src/components/AgentOverviewUpgrade.test.tsx`).
+- **Agent:** none; the cluster setup fixture.
+- **Asserts:** the section's Upgrade opens the cluster upgrade and never the ssh one, and the top bar's Upgrade all does not count the deck; the question shows the warning and names the decks, and exactly those are upgraded.
+- **Does not assert:** `helm upgrade` itself (`substrate/kind/051`).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/014 — A warning the window cuts off cannot be confirmed.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`), with the dialog's height stood in for, and the browser tier (`desktop/e2e/cluster-manage.spec.ts`) with a real layout.
+- **Agent:** none; the cluster setup fixture.
+- **Asserts:** while the dialog is taller than the window shows, its confirming button is off and it says to make the window bigger; made bigger, the button works.
+- **Platform coverage:** jsdom on Node; Chromium and WebKit.
+
+##### desktop/cluster-setup/015 — Change credentials edits the deck's list, confirms it and applies it.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`, `desktop/src/components/SubstratePanel.test.tsx`), and a Rust unit in `desktop/src-tauri/src/cluster_setup.rs`.
+- **Agent:** none; the cluster setup and Substrate fixtures; a made-up key.
+- **Asserts:** the button and `c` in Change install settings open the list with the deck's own rows; Apply confirms the new list after the GitOps warning, Back keeps the edit, and confirming sends it, after which the settings are read again; a key typed into the list is refused and shown nowhere.
+- **Does not assert:** the change through Helm (`substrate/kind/055`).
+- **Platform coverage:** jsdom on Node; the unit on each platform.
+
+##### desktop/cluster-setup/016 — A deck that is being removed says so above its settings.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/SubstratePanel.test.tsx`).
+- **Agent:** none; the Substrate fixture.
+- **Asserts:** with the daemon's `being_removed`, the panel shows Being removed and what it means, in the TUI's words, above the settings and in Change install settings; without it, nothing.
+- **Platform coverage:** jsdom on Node.
+
+##### substrate/kind/056 — The desktop app's backend removes an installed cluster deck.
+- **Layer:** desktop crate unit test that runs only with the KinD cluster (`desktop/src-tauri/src/cluster_kind_tests.rs`), set up as `substrate/kind/032` is; self-skips as it does.
+- **Agent:** shell stand-in in the deck's agent image; dummy git credential only.
+- **Asserts:** with one agent running, Upgrade says the deck already runs this version; Remove deck's question counts the agent; the removal shows its four steps done, leaves no agent's sandbox in the atespace, uninstalls the deck and takes it off this computer's list.
+- **Does not assert:** the webview, the Tauri commands' webview and agent-pane checks, or an upgrade that changes the version (`substrate/kind/051`).
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/032 — The desktop app's backend opens an installed cluster deck through its own lease and starts and stops an agent with its actions.
 - **Layer:** desktop crate unit test that runs only with the KinD cluster (`desktop/src-tauri/src/cluster_kind_tests.rs`); installs a deck as `substrate/kind/031` does, through `tests/support/cluster_install.rs` included by path, using the root crate's `target/debug/dot-agent-deck` for the client commands; self-skips without the cluster, its fixtures or that binary, and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 - **Agent:** shell stand-in in the deck's agent image; dummy git credential only.

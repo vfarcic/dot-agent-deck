@@ -175,13 +175,13 @@ It works for decks in clusters. For a deck on a server you reach over ssh, run t
 
 Removing a deck deletes every one of its agents and their sandboxes, uninstalls the deck and deletes its keys and this computer's entry for it, after one confirmation. Nothing is saved first. Your credential Secrets, the namespace and branches on the remote are not deleted.
 
-- **Desktop app:** not offered yet. Removing a deck from the app's list of decks only takes it off the list; the deck keeps running in the cluster. Use the TUI or the command line.
-- **TUI:** attached to the deck, press `D` (**Remove deck**). The confirmation names the deck and how many agents it has; `Enter` removes it, and each step is shown as it runs: checking your access, deleting the agents, uninstalling the deck, deleting its keys and this entry. Once the deck is gone, `Enter` closes the TUI.
+- **Desktop app:** on the Dashboard, open the deck's **⋯** menu and choose **Remove deck**. The dialog names the deck and how many agents it has; **Remove deck** removes it, and each step is shown as it runs: checking your access, deleting the agents, uninstalling the deck, deleting its keys and this entry. The deck then leaves the Dashboard within a few seconds.
+- **TUI:** attached to the deck, press `D` (**Remove deck**). The confirmation names the same things, `Enter` removes it, and the same steps are shown. Once the deck is gone, `Enter` closes the TUI.
 - **Command line:** `dot-agent-deck remote remove <name> --uninstall` asks the same question on the terminal; add `--yes` to skip it. It exits 0 when the deck is removed, 1 when it refused, failed or got no answer, and 4 when the removal is incomplete or waits for you to remove the deck from its repository.
 
-From an agent's pane, `remote remove --uninstall`, `remote upgrade` of a deck in a cluster and `cluster-deck credentials` are refused, and so are **Remove deck**, **Upgrade** and **Apply** in a TUI started there, with a message asking the agent to ask you to do it.
+From an agent's pane, `remote remove --uninstall`, `remote upgrade` of a deck in a cluster and `cluster-deck credentials` are refused, and so are **Remove deck**, **Upgrade** and **Apply** in a TUI or a desktop app started there, with a message asking the agent to ask you to do it.
 
-Once you confirm, the deck starts no more agents or dispatches, and in the TUI its settings read **Being removed**. It waits, up to a minute, for sandboxes Substrate is still deleting. When it ends, the deck prints the commands a Substrate owner runs to finish: delete the deck's atespace, which succeeds only when it is empty, and take the deck out of the router's allow-list and the credentials grant. `dot-agent-deck cluster-deck owner-commands --remove` prints them again only while the deck's workload or its link keys are still in the cluster, since it reads the deck's id from them; once Remove has deleted both, use the commands Remove printed.
+Once you confirm, the deck starts no more agents or dispatches, and its Substrate settings read **Being removed** in both clients. It waits, up to a minute, for sandboxes Substrate is still deleting. When it ends, the deck prints the commands a Substrate owner runs to finish: delete the deck's atespace, which succeeds only when it is empty, and take the deck out of the router's allow-list and the credentials grant. `dot-agent-deck cluster-deck owner-commands --remove` prints them again only while the deck's workload or its link keys are still in the cluster, since it reads the deck's id from them; once Remove has deleted both, use the commands Remove printed.
 
 When something stops it, nothing after that step runs, and running Remove again carries on from where it stopped:
 
@@ -195,9 +195,11 @@ When something stops it, nothing after that step runs, and running Remove again 
 
 **If the deck is managed another way, for example through GitOps with Argo CD or Flux, do not upgrade it here: upgrade it through that tool.** Upgrade runs `helm upgrade` with your Kubernetes access, keeping the deck's values, to this client's version, and waits until the new pod has replaced the old one and the deck runs.
 
-- **Desktop app:** not offered yet for a deck in a cluster; use the TUI or the command line.
+- **Desktop app:** press **Upgrade** on the deck's section of the Dashboard, shown when the deck is older than the app, or choose **Upgrade** in its **⋯** menu. **Upgrade decks in a cluster**, in the same menu, upgrades every deck in a cluster on this computer's list. Each shows the warning once first.
 - **TUI:** attached to the deck, `u` upgrades it and `U` upgrades every deck in a cluster on this computer's list, each after the warning. The warning stays at the top while `↑`/`↓` and `PgUp`/`PgDn` scroll a long list of decks or a long result.
 - **Command line:** `dot-agent-deck remote upgrade <name>` asks first, and `--yes` skips the question. `remote upgrade --all` includes decks in clusters; with `--json`, which asks nothing, each one is listed as skipped, saying to upgrade it by name, and the command exits non-zero. `remote upgrade <name> --json` for a deck in a cluster is refused before anything runs.
+
+In both clients, a window too small to show the whole warning says so, and nothing can be confirmed until it is bigger.
 
 A deck that already runs this version is left as it is, and one that runs a newer version is not downgraded. Running agents come back after the pod is replaced, as they do after any restart.
 
@@ -207,7 +209,7 @@ If a field of the deck's workload was changed with `kubectl`, for example with `
 
 The deck's credentials are one list, fixed at install. Changing it replaces the deck's pod through Helm, with the same warning as Upgrade about decks managed another way. Agents started afterwards get the new list; a running agent keeps the credentials it started with until it is restarted.
 
-- **Desktop app:** not offered yet; use the TUI or the command line.
+- **Desktop app:** under **Settings** → **Substrate**, open **Change install settings** with the button beside a setting marked **set at install**, then press **Change credentials** (or `c`). Edit, add and remove rows; **Apply** asks once with the new list before it runs.
 - **TUI:** in **Change install settings**, press `c` (**Change credentials**). `↑`/`↓` choose a row, `Enter` edits its Secret, `p` what it is for, `n` adds one, `d` deletes one, and `a` (**Apply**) asks once with the new list before it runs.
 - **Command line:** `dot-agent-deck cluster-deck credentials --context <context> --namespace <namespace> --name <name> --credential anthropic=agent-secrets/anthropic/api-key …` with the whole new list, or `--none` for no credentials. It asks first; `--yes` skips the question.
 

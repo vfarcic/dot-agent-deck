@@ -1523,6 +1523,7 @@ fn connection_from_handshake(endpoint: &Endpoint, handshake: HandshakeInfo) -> D
         listing_options: handshake.listing_options,
         fleet_view: handshake.fleet_view,
         cluster_deck: handshake.cluster_deck,
+        cluster_entry: matches!(endpoint, Endpoint::Cluster(_)),
         // PRD #1487 D8: computed here, from the version the daemon reported,
         // so no client compares versions on its own.
         upgrade_offer: dot_agent_deck::daemon_upgrade::upgrade_offer(

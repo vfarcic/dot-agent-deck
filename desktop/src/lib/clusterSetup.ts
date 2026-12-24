@@ -138,6 +138,8 @@ export interface ShownCommand {
   values: string;
   add: string;
   owner: string;
+  /** What to do with what the commands hide, when they hide something. */
+  hidden?: string;
 }
 
 export type Installed = { outcome: "added"; deck: AddedDeck } | { outcome: "shown"; shown: ShownCommand };
@@ -161,6 +163,37 @@ export interface Readiness {
   owner?: string;
 }
 
+/**
+ * PRD #2662 M9e — what is asked of a deck in a cluster (`ManageRequest` in
+ * `src-tauri/src/cluster_setup.rs`). A deck is named by its connection's id,
+ * or by its selection; Upgrade with none named asks about every one on this
+ * computer's list.
+ */
+export type ManageRequest =
+  | { kind: "remove"; selection: string }
+  | { kind: "upgrade"; selections: string[] }
+  | { kind: "credentials"; selection: string; rows: CredentialInput[] };
+
+/** The question before a change, in the TUI's words. */
+export interface ManageQuestion {
+  title: string;
+  /** What must be shown whole before the change can be confirmed. */
+  warning: string;
+  detail: string;
+  /** The confirming button's label. */
+  confirm: string;
+  /** The decks it is about, which the run names. */
+  selections: string[];
+}
+
+/** How a change ended. */
+export interface Managed {
+  lines: string[];
+  ok: boolean;
+  /** Whether the deck is gone from this computer. */
+  forgotten: boolean;
+}
+
 /** What the screens ask of this computer and of a deck. A failure rejects with words to show. */
 export interface ClusterSetupApi {
   tools(): Promise<Tools>;
@@ -178,6 +211,10 @@ export interface ClusterSetupApi {
   deckReadiness(deckId: string): Promise<Readiness>;
   /** Why the setup agent would refuse `command`, before it is started; undefined when it would not. */
   blanketApproval(command: string): Promise<string | undefined>;
+  /** The question before `request`; with `countAgents`, a deck to remove is asked how many agents it has first, which can take seconds. */
+  manageQuestion(request: ManageRequest, countAgents: boolean): Promise<ManageQuestion>;
+  /** Do `request`, which a person confirmed; each step's line is handed over as it happens. */
+  manage(request: ManageRequest, onLine: (line: string) => void): Promise<Managed>;
 }
 
 /** The step's label, the shared one. */
@@ -228,9 +265,22 @@ export function tauriClusterSetupApi(invoke: () => Promise<Invoke>): ClusterSetu
     async blanketApproval(command) {
       return (await call<string | null>("cluster_setup_blanket_approval", { command })) ?? undefined;
     },
+    manageQuestion: (request, countAgents) => call<ManageQuestion>("cluster_manage_question", { request, countAgents }),
+    async manage(request, onLine) {
+      const { Channel } = await import("@tauri-apps/api/core");
+      const channel = new Channel<string>();
+      channel.onmessage = onLine;
+      return call<Managed>("cluster_manage_run", { request, onLine: channel });
+    },
   };
 }
 
+/** The deck the preview's changes are about. */
+const FIXTURE_DECK_NAME = "team-deck";
+/** The preview's removal that left an agent, with the command that deletes it. */
+const FIXTURE_INCOMPLETE = ["Removal is incomplete: the deck could not delete everything it made. The deck stays installed until nothing is left.", "actor a-1: the deck may not delete actors here", "kubectl ate delete actor a-1 -a deck-k7m2q4xa"];
+/** The preview's removal of a deck a repository installs. */
+const FIXTURE_FROM_REPOSITORY = ["team-deck was installed by Argo CD, so nothing was changed: remove it from the repository that installs it."];
 /** The fixture's two contexts, the TUI capture's. */
 const FIXTURE_CONTEXTS: Contexts = { names: ["kind-dot", "prod-eu"], current: "kind-dot" };
 /** The deck the fixture cluster already holds, the TUI capture's. */
@@ -308,7 +358,7 @@ function fixtureCheckLines(form: SetupForm): CheckLine[] {
  * button says anyway; `deckReady` makes every cluster deck's section ready
  * (the default), and `false` waits for the Substrate owner's step.
  */
-export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; substrate?: "unread"; deckReady?: boolean; addedReady?: boolean } = {}): ClusterSetupApi {
+export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; substrate?: "unread"; deckReady?: boolean; addedReady?: boolean; removal?: "incomplete" | "repository" } = {}): ClusterSetupApi {
   const helmFound = options.helm !== "missing";
   const label = (button: InstallButtonKind) => WORDS.buttons.find((entry) => entry.button === button)?.label ?? button;
   const buttonFor = (checked: boolean): InstallButtonView => {
@@ -348,6 +398,38 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
     const order = WORDS.fields.map((entry) => entry.field);
     install.sort((a, b) => order.indexOf(a.field) - order.indexOf(b.field));
     return { check, install, hidden };
+  };
+  /** The question a request asks, for the preview's one deck. */
+  const question = (request: ManageRequest, agents?: number): ManageQuestion => {
+    const name = FIXTURE_DECK_NAME;
+    if (request.kind === "remove") {
+      return {
+        title: `${WORDS.removeDeck} ${name}`,
+        warning: `This deletes ${name} and ${agents === undefined ? "all its agents" : `its ${agents} agents`}. Every agent's sandbox and everything in it will be deleted. Nothing is saved first.`,
+        detail: WORDS.notDeleted,
+        confirm: WORDS.removeDeck,
+        selections: [request.selection],
+      };
+    }
+    if (request.kind === "upgrade") {
+      return {
+        title: request.selections.length === 1 ? `${WORDS.upgrade} ${name}` : WORDS.upgradeAll,
+        warning: WORDS.upgradeWarning,
+        detail: `This runs helm upgrade to this client's version, 0.41.0, keeping each deck's values, for: ${request.selections.length === 1 ? name : `${name}, review`}.`,
+        confirm: WORDS.upgrade,
+        selections: request.selections.length ? request.selections : ["cluster:k7m2q4xa", "cluster:r3v13wdk"],
+      };
+    }
+    if (request.rows.some((row) => FIXTURE_TOKEN.test(row.purpose) || FIXTURE_TOKEN.test(row.secret))) throw new Error("it looks like a credential, which is never typed here");
+    const incomplete = request.rows.find((row) => !row.purpose.trim() || !row.secret.includes("/"));
+    if (incomplete) throw new Error("a credential names what it is for and its Secret: purpose=namespace/name/key");
+    return {
+      title: `Credentials of ${name}`,
+      warning: WORDS.changeWarning,
+      detail: `This replaces ${name}'s credentials list with ${request.rows.map((row) => `${row.purpose} from ${row.secret}`).join("; ") || "nothing"}. Its pod is replaced; running agents keep the credentials they started with until they are restarted.`,
+      confirm: WORDS.apply,
+      selections: [request.selection],
+    };
   };
   let found: FoundDeck[] = [{ ...FIXTURE_FOUND }];
   /** The decks added here, by what names them. */
@@ -443,6 +525,28 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
       if (!fixtureStartsKnownAgent(command)) return WORDS.setupAgentUnplaced;
       const option = FIXTURE_BLANKET.exec(command)?.[1];
       return option ? `the agent that sets up a deck in a cluster is not started with an option that lets it run commands without asking: start it with a command without ${option}` : undefined;
+    },
+    async manageQuestion(request, countAgents) {
+      return question(request, countAgents ? 2 : undefined);
+    },
+    async manage(request, onLine) {
+      const name = FIXTURE_DECK_NAME;
+      if (request.kind === "remove") {
+        if (options.removal === "repository") return { ok: false, forgotten: false, lines: FIXTURE_FROM_REPOSITORY };
+        if (options.removal === "incomplete") {
+          onLine("✗ Delete the agents: 1 of 2 could not be deleted");
+          return { ok: false, forgotten: false, lines: FIXTURE_INCOMPLETE };
+        }
+        for (const line of ["✓ Check your access: you may uninstall it", "✓ Delete the agents: 2 deleted", `✓ Uninstall the deck: release ${name} uninstalled`, `✓ Delete its keys and this entry: ${name} is no longer on this computer`]) onLine(line);
+        return { ok: true, forgotten: true, lines: [WORDS.notDeleted, "A Substrate owner now deletes its atespace and access."] };
+      }
+      if (request.kind === "upgrade") {
+        const names = request.selections.length === 1 ? [name] : [name, "review"];
+        for (const each of names) onLine(`${each}: helm upgrade runs`);
+        return { ok: true, forgotten: false, lines: names.map((each) => `${each} runs 0.41.0.`) };
+      }
+      onLine("helm upgrade runs");
+      return { ok: true, forgotten: false, lines: [`${name}'s credentials list is applied.`] };
     },
   };
 }

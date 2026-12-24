@@ -1112,6 +1112,17 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .cluster-setup-command, .cluster-setup-values { margin: 0; padding: 6px 8px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); white-space: pre-wrap; word-break: break-all; }
 .cluster-setup-values { max-height: 12em; color: var(--muted); }
 .cluster-setup-added-lead { color: var(--green); }
+/* PRD #2662 M9e — Remove deck, Upgrade and Change credentials. The warning keeps its height, the text below it and a run's lines scroll, and a dialog that still does not fit scrolls as a whole, which turns its confirming button off. */
+.confirm-dialog.cluster-manage-dialog { width: min(560px, 100%); display: flex; flex-direction: column; }
+.confirm-dialog.cluster-manage-dialog > * { flex-shrink: 0; }
+.confirm-dialog.cluster-manage-dialog p { max-width: none; }
+.confirm-dialog.cluster-manage-dialog .cluster-manage-warning { color: var(--ink); }
+.confirm-dialog.cluster-manage-dialog > .cluster-manage-detail { min-height: 3em; flex-shrink: 1; overflow-y: auto; }
+.cluster-manage-credentials { margin-bottom: 14px; text-align: left; }
+.confirm-dialog.cluster-manage-dialog > .cluster-manage-log { min-height: 3em; max-height: 45vh; margin-bottom: 14px; flex-shrink: 1; overflow-y: auto; text-align: left; }
+.confirm-dialog.cluster-manage-dialog .cluster-manage-log p { margin: 0 0 4px; color: var(--ink); white-space: pre-wrap; user-select: text; }
+.cluster-manage-result { margin-top: 8px; }
+.confirm-dialog.cluster-manage-dialog .cluster-manage-result.is-failed p { color: var(--red-ink); }
 .cluster-readiness { display: flex; flex-direction: column; gap: 5px; }
 .cluster-readiness p { margin: 0; }
 .cluster-readiness.is-ready .cluster-readiness-headline { color: var(--green); }

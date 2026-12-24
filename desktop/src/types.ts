@@ -324,6 +324,8 @@ export interface ConnectionView {
   fleetView?: boolean;
   /** PRD #2662 — the deck is installed in a cluster and runs its agents in Substrate (its daemon advertises `cluster-deck`). */
   clusterDeck?: boolean;
+  /** PRD #2662 M9e — this computer's list of decks in clusters holds the deck, whether or not it answers, so it is upgraded and removed through its cluster. */
+  clusterEntry?: boolean;
   /** True when a daemon answered Hello but failed protocol/build compatibility. */
   daemonDetected?: boolean;
   /** Honest count reported by Hello; undefined when the daemon could not report it. */

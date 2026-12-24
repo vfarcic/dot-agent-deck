@@ -87,9 +87,6 @@ enum Status {
     Ready,
 }
 
-/// PRD #2662 M9e: the button that opens the credentials list to change.
-pub(super) const CHANGE_CREDENTIALS: &str = "Change credentials";
-
 /// A daemon answer, tagged with the opening it was asked for.
 enum Answer {
     /// The settings, read when save number `round` was the latest sent.
@@ -1280,7 +1277,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
                 true,
             ),
             Button::new(
-                CHANGE_CREDENTIALS,
+                crate::cluster_setup::manage::CHANGE_CREDENTIALS,
                 "c",
                 Action::Substrate(Press::Credentials),
                 crate::cluster_link::connection::attached().is_some(),

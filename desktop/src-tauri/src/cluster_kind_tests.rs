@@ -3,13 +3,14 @@
 //! the cluster-deck list read from the registry as the app reads it at
 //! start, the selection, [`crate::endpoint_tunnels::EndpointTunnels`]'
 //! lease (its supervised `kubectl port-forward`), `DaemonLinks`' trusted
-//! link, the Substrate settings action and the start and stop actions.
+//! link, the Substrate settings action and the start and stop actions. And
+//! PRD #2662 M9e, `substrate/kind/056`: the app removing such a deck.
 //!
 //! The deck is installed as a person installs one, by the root crate's
 //! `tests/support/cluster_install.rs`, included here by path beside
 //! [`common`] and [`substrate_kind`], which stand in for the root test
-//! harness's. The test runs only where `DAD_SUBSTRATE_KIND_KUBECONFIG` names
-//! the cluster (`scripts/substrate-kind.sh up`); elsewhere it prints `SKIP:`
+//! harness's. The tests run only where `DAD_SUBSTRATE_KIND_KUBECONFIG` names
+//! the cluster (`scripts/substrate-kind.sh up`); elsewhere each prints `SKIP:`
 //! and returns, unless `DOT_AGENT_DECK_REQUIRE_REAL_E2E` asks for a failure.
 //! Its client commands are the root crate's built binary,
 //! `target/debug/dot-agent-deck`.
@@ -166,71 +167,125 @@ fn answering(ready: &str) -> String {
     )
 }
 
+/// This process's directory for the test's files, removed when it goes.
+struct TempRoot;
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        if substrate_kind::kind_cluster().is_some() {
+            let _ = std::fs::remove_dir_all(common::harness_temp_root());
+        }
+    }
+}
+
+/// A deck installed on KinD and registered with `remote add --kubernetes`,
+/// listed and selected by the app as it does at start. The install goes
+/// first, before the directory its own directories are in.
+struct Opened {
+    install: Install,
+    deck: dot_agent_deck::cluster_link::registry::ClusterDeckEntry,
+    runtime: tokio::runtime::Runtime,
+    _root: TempRoot,
+    _decks: std::sync::MutexGuard<'static, ()>,
+    _selection: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl Opened {
+    /// `None`, having said so, where the cluster or the built binary is not
+    /// there. The process environment is set before the runtime starts its
+    /// threads: by the install, and for the registry here.
+    fn new(tag: &str) -> Option<Self> {
+        let selection = crate::dto::SELECTION_LOCK.blocking_lock();
+        let decks = crate::cluster_decks::tests::LIST
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = TempRoot;
+        if substrate_kind::kind_cluster().is_some() && !common::contained_deck_binary().is_file() {
+            skip(&format!(
+                "{} is not built (cargo build --bin dot-agent-deck)",
+                common::contained_deck_binary().display()
+            ));
+            return None;
+        }
+        let install = Install::first(tag, None)?;
+        // SAFETY: set before this test starts a thread of its own (the
+        // runtime is built after it), in a test nextest runs alone in its
+        // process.
+        unsafe { std::env::set_var("DOT_AGENT_DECK_REMOTES", install.remotes()) };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let added = install.remote_add();
+        assert!(
+            added.status.success(),
+            "remote add --kubernetes: {}\n{}",
+            text(&added),
+            install.deck_log()
+        );
+
+        // The app's own reading of the registry, and its selection.
+        crate::cluster_decks::load_at_start();
+        let deck = crate::cluster_decks::current()
+            .into_iter()
+            .find(|deck| deck.name == install.name)
+            .expect("the desktop lists the registered deck");
+        assert_eq!(deck.id, install.id);
+        let id = crate::cluster_decks::ClusterDeckId::of(&deck);
+        crate::dto::apply_settings_selection(&crate::settings::DesktopSettings {
+            endpoints: Some(crate::settings::EndpointSettings {
+                remote: Vec::new(),
+                selection: crate::settings::Selection::Cluster(id),
+            }),
+            ..crate::settings::DesktopSettings::default()
+        });
+        Some(Self {
+            install,
+            deck,
+            runtime,
+            _root: root,
+            _decks: decks,
+            _selection: selection,
+        })
+    }
+
+    fn close(&self, state: &crate::terminal::DesktopState) {
+        self.runtime.block_on(state.tunnels.close_all());
+        crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
+        crate::cluster_decks::set(Vec::new());
+    }
+}
+
+/// The New agent dialog's request for a stand-in agent that says `ready`.
+fn start_request(name: &str, ready: &str) -> crate::StartAgentRequest {
+    crate::StartAgentRequest {
+        command: Some(format!("env sh -c {}", quote(&answering(ready)))),
+        cwd: None,
+        display_name: Some(name.into()),
+        rows: Some(40),
+        cols: Some(160),
+        authoring_kind: None,
+        repository: Some(RepositorySource {
+            url: REPOSITORY.into(),
+            branch: Some("main".into()),
+            subdirectory: None,
+        }),
+        size: Some(SizeSettings {
+            cpu: Some("500m".into()),
+            memory: Some("1Gi".into()),
+        }),
+    }
+}
+
 /// Scenario: Install a deck on KinD as a person does and register it with `remote add --kubernetes`. The desktop's backend reads the registry as the app does at start, selects the deck, and through its own lease on the deck and its own actions saves a default size and starts an agent from the stub repository, whose output shows the cloned file and answers a typed line through the same lease. The stop action then stops it, and the deck lists no agent.
 #[spec::spec("substrate/kind/032")]
 #[test]
-#[allow(
-    clippy::await_holding_lock,
-    reason = "the cluster-deck list's test lock only keeps tests in one process from sharing the list; nothing this test awaits takes it"
-)]
 fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
-    // The process environment is set before the runtime below starts its
-    // threads: by the install, and for the registry here.
-    let _selection = crate::dto::SELECTION_LOCK.blocking_lock();
-    let _decks = crate::cluster_decks::tests::LIST
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    // Declared before the install, so it goes after the install's own
-    // directories: this process's directory for the test's files.
-    struct TempRoot;
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            if substrate_kind::kind_cluster().is_some() {
-                let _ = std::fs::remove_dir_all(common::harness_temp_root());
-            }
-        }
-    }
-    let _root = TempRoot;
-    if substrate_kind::kind_cluster().is_some() && !common::contained_deck_binary().is_file() {
-        return skip(&format!(
-            "{} is not built (cargo build --bin dot-agent-deck)",
-            common::contained_deck_binary().display()
-        ));
-    }
-    let Some(install) = Install::first("kind032", None) else {
+    let Some(opened) = Opened::new("kind032") else {
         return;
     };
-    // SAFETY: set before this test starts a thread of its own (the runtime
-    // is built after it), in a test nextest runs alone in its process.
-    unsafe { std::env::set_var("DOT_AGENT_DECK_REMOTES", install.remotes()) };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let added = install.remote_add();
-    assert!(
-        added.status.success(),
-        "remote add --kubernetes: {}\n{}",
-        text(&added),
-        install.deck_log()
-    );
-
-    // The app's own reading of the registry, and its selection.
-    crate::cluster_decks::load_at_start();
-    let deck = crate::cluster_decks::current()
-        .into_iter()
-        .find(|deck| deck.name == install.name)
-        .expect("the desktop lists the registered deck");
-    assert_eq!(deck.id, install.id);
-    let id = crate::cluster_decks::ClusterDeckId::of(&deck);
-    crate::dto::apply_settings_selection(&crate::settings::DesktopSettings {
-        endpoints: Some(crate::settings::EndpointSettings {
-            remote: Vec::new(),
-            selection: crate::settings::Selection::Cluster(id),
-        }),
-        ..crate::settings::DesktopSettings::default()
-    });
-    let endpoint = Endpoint::Cluster(deck);
+    let install = &opened.install;
+    let runtime = &opened.runtime;
+    let endpoint = Endpoint::Cluster(opened.deck.clone());
     let wire = crate::dto::deck_wire_id(&endpoint);
     let state = crate::terminal::DesktopState::default();
 
@@ -246,28 +301,9 @@ fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
         drop(daemon);
 
         // The New agent dialog's start.
-        let started = crate::start_agent_action(
-            &state,
-            &wire,
-            crate::StartAgentRequest {
-                command: Some(format!("env sh -c {}", quote(&answering("KIND032-READY")))),
-                cwd: None,
-                display_name: Some("kind032".into()),
-                rows: Some(40),
-                cols: Some(160),
-                authoring_kind: None,
-                repository: Some(RepositorySource {
-                    url: REPOSITORY.into(),
-                    branch: Some("main".into()),
-                    subdirectory: None,
-                }),
-                size: Some(SizeSettings {
-                    cpu: Some("500m".into()),
-                    memory: Some("1Gi".into()),
-                }),
-            },
-        )
-        .await?;
+        let started =
+            crate::start_agent_action(&state, &wire, start_request("kind032", "KIND032-READY"))
+                .await?;
         if started.scope.identity() != endpoint.identity() {
             return Err("the start landed on another deck".into());
         }
@@ -326,8 +362,92 @@ fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
         }
         Ok::<_, String>(())
     });
-    runtime.block_on(state.tunnels.close_all());
-    crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
-    crate::cluster_decks::set(Vec::new());
+    opened.close(&state);
     outcome.unwrap_or_else(|why| panic!("{why}\n{}", install.deck_log()));
+}
+
+/// Scenario: Install a deck on KinD as a person does, register it and start an agent on it through the desktop's backend. Upgrade, asked and confirmed as the app does, says the deck already runs this version. Remove deck's question counts the agent; confirmed, it shows each step done, leaves no sandbox in the deck's atespace, uninstalls the deck and takes it off this computer's list.
+#[spec::spec("substrate/kind/056")]
+#[test]
+fn kind_056_the_desktop_backend_removes_a_cluster_deck() {
+    use crate::cluster_setup::{ManageRequest, manage_now, question_of};
+    use dot_agent_deck::cluster_link::registry::{ClusterDecksFile, default_path};
+    use dot_agent_deck::cluster_setup::manage;
+
+    let Some(opened) = Opened::new("kind056") else {
+        return;
+    };
+    let install = &opened.install;
+    let wire = crate::dto::deck_wire_id(&Endpoint::Cluster(opened.deck.clone()));
+    let state = crate::terminal::DesktopState::default();
+    let started = opened.runtime.block_on(crate::start_agent_action(
+        &state,
+        &wire,
+        start_request("kind056", "KIND056-READY"),
+    ));
+    opened.close(&state);
+    if let Err(why) = started {
+        panic!("{why}\n{}", install.deck_log());
+    }
+
+    let programs = manage::Programs {
+        helm: substrate_kind::kind_cluster()
+            .and_then(|cluster| Some(cluster.kubeconfig.parent()?.join("bin/helm")))
+            .expect("the cluster is still there")
+            .into(),
+        ..manage::Programs::this_computer()
+    };
+    let decks = || ClusterDecksFile::load(&default_path()).unwrap().decks;
+    // The commands' own work, less the webview check and the question
+    // whether an agent's pane asks, which this test may run in.
+    let run = |request: ManageRequest| {
+        let mut lines = Vec::new();
+        let done = manage_now(
+            request,
+            &decks(),
+            || false,
+            &programs,
+            &install.remotes(),
+            &mut |entry| manage::ask_deck(entry, false),
+            &mut |line| lines.push(line),
+        )
+        .unwrap_or_else(|why| panic!("{why}\n{}", install.deck_log()));
+        (lines, done)
+    };
+
+    let (_, upgraded) = run(ManageRequest::Upgrade {
+        selections: vec![wire.clone()],
+    });
+    assert!(
+        upgraded.ok && upgraded.lines.concat().contains("already runs"),
+        "{upgraded:?}"
+    );
+
+    let remove = || ManageRequest::Remove {
+        selection: wire.clone(),
+    };
+    let question = question_of(remove(), &decks(), manage::agent_count).unwrap();
+    assert_eq!(
+        question.warning,
+        manage::remove_confirmation(&install.name, Some(1))
+    );
+    let (lines, removed) = run(remove());
+    assert!(
+        removed.ok && removed.forgotten,
+        "{lines:?} {removed:?}\n{}",
+        install.deck_log()
+    );
+    assert_eq!(lines.len(), 4, "each step is shown: {lines:?}");
+    assert!(lines.iter().all(|line| line.starts_with("✓ ")), "{lines:?}");
+    let left = install.ate(&["get", "actors", "-a", &install.atespace()]);
+    assert!(!left.contains("kind056"), "no sandbox is left: {left}");
+    let workload = install.kubectl(&[
+        "-n",
+        &install.namespace,
+        "get",
+        "statefulset",
+        &install.workload(),
+    ]);
+    assert!(!workload.status.success(), "the deck is uninstalled");
+    assert!(decks().is_empty(), "the deck is off this computer's list");
 }
