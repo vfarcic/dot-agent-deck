@@ -28,9 +28,44 @@
 # shows every entry.
 
 [[release]]
-version = "unreleased"
+version = "0.52.5"
 
 [[release.entry]]
 kind = "removed"
 text = "Voice control is removed from the desktop app, with its Voice button and Settings → Voice."
 page = "desktop/settings"
+
+[[release.entry]]
+kind = "new"
+text = "After an upgrade, DOT Deck lists what changed since the version you ran before, and Ask your agent explains it."
+page = "whats-new"
+
+[[release.entry]]
+kind = "changed"
+text = "Creating an agent offers dispatcher first, and selects it when the directory is in a git repository."
+page = "desktop/new-agent"
+
+[[release.entry]]
+kind = "new"
+text = "A dispatcher is told when a unit it started is waiting for your answer, so the question does not sit unseen."
+page = "dispatcher-mode"
+
+[[release.entry]]
+kind = "changed"
+text = "Review project commands opens on what changed since you approved it, and f shows the full text."
+page = "project-trust"
+
+[[release.entry]]
+kind = "new"
+text = "Orchestrators are reminded about idle on-demand agents, and a deck restart no longer brings idle workers back."
+page = "orchestration-on-demand"
+
+[[release.entry]]
+kind = "changed"
+text = "An agent started inside another agent now gets its own telemetry run, linked to the run that started it."
+page = "telemetry-reference"
+
+[[release.entry]]
+kind = "changed"
+text = "The experimental Fleet view in the desktop app updates its page in place and asks for a fresh view when you open it."
+page = "fleet-view"
