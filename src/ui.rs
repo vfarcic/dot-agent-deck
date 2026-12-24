@@ -2633,8 +2633,8 @@ struct UiState {
     /// takes an answer at once.
     reminder_opened_at: Option<std::time::Instant>,
     /// The last key that reached [`handle_key_event`], and since when it has
-    /// been held: a trust prompt, the star reminder and the Antigravity notice
-    /// ignore one first pressed before they took answers
+    /// been held: a trust prompt, the star reminder, the Antigravity notice and
+    /// the stop question ignore one first pressed before they took answers
     /// ([`key_held_since_before_arming`]).
     key_press: Option<KeyPress>,
     /// PRD #211: this process's session over the notice's state file, shared
@@ -19629,11 +19629,15 @@ fn dismiss_agent_permission_prompt(ui: &mut UiState) {
 /// person, `a` lets agents do it, `Esc` decides later; `Tab`, `←`, `→` move
 /// the focus and `Enter` answers with the focused choice.
 fn handle_agent_permission_key(key: KeyEvent, ui: &mut UiState) -> Action {
+    let held = ui
+        .agent_permission_prompt
+        .as_ref()
+        .is_some_and(|prompt| key_held_since_before_arming(ui, prompt.opened_at));
     let Some(prompt) = ui.agent_permission_prompt.as_mut() else {
         ui.mode = UiMode::Normal;
         return Action::Continue;
     };
-    if prompt.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM {
+    if held || prompt.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM {
         // Each ignored key restarts the wait.
         prompt.opened_at = std::time::Instant::now();
         return Action::Continue;
@@ -53893,6 +53897,65 @@ mod tests {
         assert_eq!(
             ui.agent_permission_answer,
             Some(("req-1".to_string(), true))
+        );
+    }
+
+    /// Scenario: `a` is held down as "Let agents stop the deck?" opens over
+    /// the pane, on a keyboard that waits longer before its first repeat than
+    /// the question does before it takes an answer. Neither that repeat nor
+    /// the ones after it let agents stop the deck; once the key has been let
+    /// go, pressing it does.
+    #[test]
+    fn agent_permission_the_first_repeat_of_a_held_key_does_not_answer() {
+        let ms = std::time::Duration::from_millis;
+        let pc = Arc::new(AnsweringPaneController::new());
+        let mut tm = TabManager::new(pc.clone());
+        let snapshot = AppState::default();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let mut ui = default_ui();
+        ui.mode = UiMode::PaneInput;
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 3), pc.as_ref());
+        assert_eq!(ui.mode, UiMode::AgentPermissionPrompt);
+        draw_agent_permission(&mut ui, 100, 30);
+        let mut press = |ui: &mut UiState| {
+            let _ = handle_key_event(
+                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+                ui,
+                pc.as_ref(),
+                &state,
+                &mut tm,
+                &snapshot,
+                &[],
+                Rect::new(0, 0, 100, 30),
+            );
+        };
+        // Let time pass, as far as the question and the key can tell.
+        let pass = |ui: &mut UiState, by: std::time::Duration| {
+            let prompt = ui.agent_permission_prompt.as_mut().expect("the question");
+            prompt.opened_at -= by;
+            let key = ui.key_press.as_mut().expect("a key arrived");
+            key.began -= by;
+            key.last -= by;
+        };
+
+        press(&mut ui);
+        pass(&mut ui, ms(600));
+        press(&mut ui);
+        for _ in 0..30 {
+            assert!(
+                ui.agent_permission_answer.is_none(),
+                "a held `a` let agents stop the deck"
+            );
+            pass(&mut ui, ms(33));
+            press(&mut ui);
+        }
+
+        pass(&mut ui, crate::trust_prompt::HELD_KEY_GAP);
+        press(&mut ui);
+        assert_eq!(
+            ui.agent_permission_answer,
+            Some(("req-1".to_string(), true)),
+            "`a` pressed anew answers"
         );
     }
 
