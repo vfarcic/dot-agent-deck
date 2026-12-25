@@ -16440,17 +16440,14 @@ impl AgentPtyRegistry {
             installation
         });
         // Issue #2956: the key bindings a ring of this generation is checked
-        // against, on every unix and whether or not the helper is installed.
+        // against, on every platform and whether or not the helper is installed.
         // Any pane may turn out to run Codex by its hooks, so each keeps
         // where to look; the rings read it.
-        #[cfg(unix)]
         let ring_keys = Some(crate::composer_probe::install::ring_keys_at_spawn(
             opts.command,
             &opts.env,
             opts.cwd,
         ));
-        #[cfg(not(unix))]
-        let ring_keys = None;
         let opts = SpawnOptions {
             command: installed_command.as_deref().or(opts.command),
             ..opts

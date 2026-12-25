@@ -66,7 +66,7 @@
 //! holds.
 //!
 //! The doorbell's own ring asks these sources a second, narrower question
-//! ([`super::ring_keys`], issue #2956), on every unix and whether or not the
+//! ([`super::ring_keys`], issue #2956), on every platform and whether or not the
 //! editor helper is installed: does a `list` or `approval` binding act on a
 //! character of the line's head, the part the deck types as keys.
 
@@ -197,6 +197,49 @@ pub fn read_source_within(path: &Path, max: u64) -> SourceRead {
         let _ = (path, max);
         SourceRead::Unreadable(Unreadable::Platform)
     }
+}
+
+/// The contents of `path`, `None` where it is absent: [`read_source_within`]
+/// for a caller that compares no identity, so it reads on every platform.
+pub fn read_contents(path: &Path, max: u64) -> Result<Option<Vec<u8>>, Unreadable> {
+    #[cfg(unix)]
+    match read_source_within(path, max) {
+        SourceRead::Absent => Ok(None),
+        SourceRead::Present { contents, .. } => Ok(Some(contents)),
+        SourceRead::Unreadable(why) => Err(why),
+    }
+    #[cfg(not(unix))]
+    read_plain(path, max)
+}
+
+/// [`read_contents`] with what every platform's standard library gives.
+#[cfg(any(test, not(unix)))]
+pub(super) fn read_plain(path: &Path, max: u64) -> Result<Option<Vec<u8>>, Unreadable> {
+    use std::io::{ErrorKind, Read};
+    let io = |e: std::io::Error| Unreadable::Io(e.kind());
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    let before = file.metadata().map_err(io)?;
+    if !before.is_file() {
+        return Err(Unreadable::NotRegular);
+    }
+    if before.len() > max {
+        return Err(Unreadable::TooLarge);
+    }
+    let mut contents = Vec::new();
+    (&file)
+        .take(before.len() + 1)
+        .read_to_end(&mut contents)
+        .map_err(io)?;
+    let after = file.metadata().map_err(io)?;
+    let moved = before.len() != after.len() || before.modified().ok() != after.modified().ok();
+    if moved || contents.len() as u64 != before.len() {
+        return Err(Unreadable::Unstable);
+    }
+    Ok(Some(contents))
 }
 
 #[cfg(unix)]

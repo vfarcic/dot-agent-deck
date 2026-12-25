@@ -9,8 +9,10 @@
 //! `/etc/codex/config.toml`, `$CODEX_HOME/config.toml`, the selected
 //! profile's file, each trusted project's `.codex/config.toml` from the
 //! project root down to Codex's directory, each `-c`, and
-//! `/etc/codex/managed_config.toml` ([`Launch::layers`]). Cloud-managed
-//! config and macOS managed preferences are not read.
+//! `/etc/codex/managed_config.toml` ([`Launch::layers`]). On Windows the
+//! first is `%ProgramData%\OpenAI\Codex\config.toml` and Codex loads no
+//! `managed_config.toml`. Cloud-managed config and macOS managed preferences
+//! are not read.
 //!
 //! **Where Codex runs** comes from its process where the deck can read it
 //! ([`running`], Linux), and otherwise from the command the pane was started
@@ -20,7 +22,7 @@
 //! it runs on a thread of its own, one at a time per generation
 //! ([`CodexRingKeys`]), and whoever asked stops waiting at a bound.
 
-use super::keymap::{CODEX_KEYMAP, Hold, SourceRead, read_source};
+use super::keymap::{CODEX_KEYMAP, Hold, SOURCE_BYTES, read_contents};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -68,7 +70,7 @@ impl std::fmt::Display for FirstStageBinding {
 /// The kind of source a ring was held for: all the log says of where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// A file in `/etc/codex`.
+    /// A file in Codex's system folder ([`system_dir`]).
     System,
     /// `$CODEX_HOME/config.toml` or the selected profile's file.
     User,
@@ -353,6 +355,9 @@ pub fn system_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
             || "/nonexistent/dot-agent-deck/etc-codex".into(),
             Into::into,
         )
+    } else if cfg!(windows) {
+        let data = env("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
+        PathBuf::from(data).join("OpenAI").join("Codex")
     } else {
         "/etc/codex".into()
     }
@@ -508,13 +513,13 @@ impl Launch {
         for value in &self.overrides {
             apply_override(&mut command_line, value);
         }
-        let above = [
-            Layer {
-                source: Source::CommandLine,
-                table: command_line,
-            },
-            file(Source::System, system.join("managed_config.toml"))?,
-        ];
+        let mut above = vec![Layer {
+            source: Source::CommandLine,
+            table: command_line,
+        }];
+        if !cfg!(windows) {
+            above.push(file(Source::System, system.join("managed_config.toml"))?);
+        }
         // Codex picks the project root and the trust from everything but the
         // project files themselves.
         let mut settings = toml::Table::new();
@@ -578,10 +583,10 @@ impl Layers {
 
 /// `path` as TOML, empty where it is absent.
 fn load(path: &Path) -> Result<toml::Table, Hold> {
-    match read_source(path) {
-        SourceRead::Absent => Ok(toml::Table::new()),
-        SourceRead::Unreadable(why) => Err(Hold::Unreadable(why)),
-        SourceRead::Present { contents, .. } => std::str::from_utf8(&contents)
+    match read_contents(path, SOURCE_BYTES) {
+        Ok(None) => Ok(toml::Table::new()),
+        Err(why) => Err(Hold::Unreadable(why)),
+        Ok(Some(contents)) => std::str::from_utf8(&contents)
             .ok()
             .and_then(|text| text.parse().ok())
             .ok_or(Hold::Unparsable),
@@ -815,13 +820,19 @@ fn codex_home(
             .ok()
             .filter(|path| path.is_dir());
     }
-    let home = env("HOME").ok()?.filter(|home| !home.is_empty());
     #[cfg(unix)]
-    let home = home.or_else(|| {
-        // SAFETY: getuid can't fail.
-        crate::platform::paths::passwd_home(unsafe { libc::getuid() })
-    });
-    Some(PathBuf::from(home?).join(".codex")).filter(|home| home.is_absolute())
+    let home = env("HOME")
+        .ok()?
+        .filter(|home| !home.is_empty())
+        .or_else(|| {
+            // SAFETY: getuid can't fail.
+            crate::platform::paths::passwd_home(unsafe { libc::getuid() })
+        })
+        .map(PathBuf::from)?;
+    // Codex asks Windows for the account's folder, whatever `HOME` says.
+    #[cfg(not(unix))]
+    let home = crate::platform::paths::home_dir();
+    Some(home.join(".codex")).filter(|home| home.is_absolute())
 }
 
 /// The directory `-C path` moves Codex to
@@ -908,9 +919,7 @@ impl<'s> Projects<'s> {
             .flat_map(|dir| [std::fs::canonicalize(dir).ok(), Some(dir.to_path_buf())])
             .flatten()
             .find_map(|key| {
-                self.trusted?
-                    .get(key.to_string_lossy().as_ref())?
-                    .get("trust_level")
+                recorded(self.trusted?, &key.to_string_lossy(), cfg!(windows))?.get("trust_level")
             });
         match level.map(toml::Value::as_str) {
             None | Some(Some("untrusted")) => Trust::Skipped,
@@ -918,6 +927,27 @@ impl<'s> Projects<'s> {
             Some(_) => Trust::Unsettled,
         }
     }
+}
+
+/// The record of the folder `dir` in `projects`. With `windows_rules`, as
+/// Codex looks it up there (`project_trust_for_lookup_key`): without the
+/// `\\?\` of a canonical path, and in any case of letters.
+fn recorded<'p>(
+    projects: &'p toml::Table,
+    dir: &str,
+    windows_rules: bool,
+) -> Option<&'p toml::Value> {
+    if !windows_rules {
+        return projects.get(dir);
+    }
+    let dir = crate::platform::paths::without_verbatim_prefix(dir);
+    projects.get(dir.to_ascii_lowercase().as_str()).or_else(|| {
+        projects
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(&dir))
+            .min_by_key(|(key, _)| *key)
+            .map(|(_, project)| project)
+    })
 }
 
 /// Whether `dir` holds `marker` as Codex counts it: a `.git` directory
@@ -990,13 +1020,9 @@ fn git_line(path: &Path) -> Option<String> {
     {
         return None;
     }
-    match super::keymap::read_source_within(path, GIT_FILE_BYTES) {
-        SourceRead::Present { contents, .. } => {
-            let text = String::from_utf8(contents).ok()?.trim().to_string();
-            (!text.is_empty()).then_some(text)
-        }
-        _ => None,
-    }
+    let contents = read_contents(path, GIT_FILE_BYTES).ok()??;
+    let text = String::from_utf8(contents).ok()?.trim().to_string();
+    (!text.is_empty()).then_some(text)
 }
 
 /// Whether `word` runs Codex: its file name, without a package version
@@ -1383,3 +1409,7 @@ impl Shell<'_> {
 #[cfg(all(test, unix))]
 #[path = "ring_keys_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ring_keys_platform_tests.rs"]
+mod platform_tests;

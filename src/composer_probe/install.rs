@@ -970,10 +970,39 @@ pub(crate) fn spawn_start_dir(
     std::fs::canonicalize(&dir).unwrap_or(dir)
 }
 
+/// [`spawn_start_dir`] on Windows (portable-pty 0.8.1,
+/// `CommandBuilder::current_directory`): `cwd`, else the child's
+/// `USERPROFILE`, each where it is a directory, else the daemon's `here`.
+/// Spelled without the `\\?\` that `canonicalize` puts before it, as
+/// Codex spells its folders.
+#[cfg(any(test, not(unix)))]
+pub(crate) fn windows_start_dir(
+    cwd: Option<&str>,
+    lookup: impl Fn(&str) -> Option<OsString>,
+    here: &Path,
+) -> std::path::PathBuf {
+    let dir = cwd
+        .map(|dir| here.join(dir))
+        .filter(|dir| dir.is_dir())
+        .or_else(|| {
+            lookup("USERPROFILE")
+                .map(|home| here.join(home))
+                .filter(|home| home.is_dir())
+        })
+        .unwrap_or_else(|| here.to_path_buf());
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    match dir.to_str() {
+        Some(text) => crate::platform::paths::without_verbatim_prefix(text)
+            .into_owned()
+            .into(),
+        None => dir,
+    }
+}
+
 /// Issue #2956: the key-binding check of a spawn running `command`, with `env`
 /// its own variables over the daemon's and `cwd` as [`spawn_start_dir`] reads
-/// it. Reads no file: a ring that finds the pane runs Codex does.
-#[cfg(unix)]
+/// (or, off unix, [`windows_start_dir`]) it. Reads no file: a ring that finds
+/// the pane runs Codex does.
 pub fn ring_keys_at_spawn(
     command: Option<&str>,
     env: &[(String, String)],
@@ -993,7 +1022,13 @@ pub fn ring_keys_at_spawn(
     let cwd = cwd.map(str::to_string);
     let start = {
         let lookup = lookup.clone();
-        move || spawn_start_dir(cwd.as_deref(), &lookup, &here)
+        move || {
+            #[cfg(unix)]
+            let start = spawn_start_dir(cwd.as_deref(), &lookup, &here);
+            #[cfg(not(unix))]
+            let start = windows_start_dir(cwd.as_deref(), &lookup, &here);
+            start
+        }
     };
     std::sync::Arc::new(CodexRingKeys::for_launch(command, lookup, start, system))
 }
