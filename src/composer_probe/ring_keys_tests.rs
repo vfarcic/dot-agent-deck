@@ -746,6 +746,13 @@ fn a_process_runs_codex_itself_or_as_a_script() {
             Some(("resume", Runs::Script)),
         ),
         ("python3.12 /home/me/bin/codex", Some(("", Runs::Script))),
+        (
+            "/home/me/bin/codex-x86_64-unknown-linux-musl -p w",
+            Some(("-p w", Runs::Itself)),
+        ),
+        ("codex-aarch64-unknown-linux-musl", Some(("", Runs::Itself))),
+        ("codex-x86_64-unknown-linux-musl app-server", None),
+        ("codex-session-viewer", None),
         ("codex app-server", None),
         ("node /usr/bin/codex mcp-server", None),
         ("bash -c codex", None),
@@ -760,6 +767,47 @@ fn a_process_runs_codex_itself_or_as_a_script() {
     }
     // A program that put its whole title in one word.
     assert_eq!(codex_args(&["npm exec @openai/codex".to_string()]), None);
+}
+
+/// [`walk`] from process 1 over `tree`: each process's pid, parent and argv.
+#[cfg(target_os = "linux")]
+fn walked(tree: &[(u32, u32, &str)]) -> Option<(u32, String)> {
+    let read = |pid| {
+        let (.., argv) = tree.iter().find(|(own, ..)| *own == pid).unwrap();
+        let argv = argv.split_whitespace().map(str::to_string);
+        (Some(u64::from(pid)), argv.collect())
+    };
+    let children = |pid| {
+        let below = tree.iter().filter(|(_, parent, _)| *parent == pid);
+        below.map(|(own, ..)| *own).collect()
+    };
+    walk(1, read, children).map(|(pid, start, args)| {
+        assert_eq!(start, u64::from(pid));
+        (pid, args.join(" "))
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_walk_looks_at_no_more_than_its_most_processes() {
+    let most = PROCESSES_MAX as u32;
+    for (last, expected) in [(most, Some((most, String::new()))), (most + 1, None)] {
+        let mut tree = vec![(1, 0, "sh")];
+        tree.extend((2..last).map(|pid| (pid, 1, "sleep 9")));
+        tree.push((last, 1, "codex"));
+        assert_eq!(walked(&tree), expected, "Codex is process {last}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_codex_beside_a_script_is_not_the_one_the_script_runs() {
+    let script = (2, 1, "sh /bin/codex -p script");
+    let beside = (3, 1, "codex -p beside");
+    let tree = [(1, 0, "sh"), script, beside, (4, 2, "sleep 9")];
+    assert_eq!(walked(&tree), Some((2, "-p script".to_string())));
+    let tree = [(1, 0, "sh"), script, beside, (4, 2, "codex -p below")];
+    assert_eq!(walked(&tree), Some((4, "-p below".to_string())));
 }
 
 #[test]
@@ -792,6 +840,8 @@ fn a_launch_counts_as_followed_only_where_each_step_is_one_the_deck_knows() {
         "env --chdir=@/home codex",
         "sh -c 'cd @/home && exec codex -C @/repo'",
         "npx @openai/codex@latest",
+        "npx -y codex",
+        "bunx codex",
     ] {
         assert!(resolved(command), "{command}");
     }
@@ -800,6 +850,8 @@ fn a_launch_counts_as_followed_only_where_each_step_is_one_the_deck_knows() {
         "direnv exec . codex",
         "sudo codex",
         "mise exec codex@latest -- codex",
+        "npx dotenv -e .env -- codex",
+        "bunx dotenv codex",
         "if true; then cd @/home; fi; codex",
         "command cd @/home; codex",
         ". ./env.sh; codex",

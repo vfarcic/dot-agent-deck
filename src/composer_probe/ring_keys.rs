@@ -1019,20 +1019,33 @@ fn names_codex(word: &str) -> bool {
 /// was read.
 #[cfg(target_os = "linux")]
 fn running(child: u32) -> Option<Launch> {
-    use super::observe::{children, proc_argv};
-    use crate::platform::proc::process_start_of;
+    let read = |pid| {
+        let start = crate::platform::proc::process_start_of(pid);
+        let argv = super::observe::proc_argv(pid).unwrap_or_default();
+        let argv = argv.iter().map(|arg| arg.to_string_lossy().into_owned());
+        (start, argv.collect())
+    };
+    let (pid, start, args) = walk(child, read, super::observe::children)?;
+    launch_of(pid, start, &args)
+}
+
+/// [`running`]'s search from `child`, at most [`PROCESSES_MAX`] processes
+/// long: the pid, start and arguments of the Codex it settles on. `read`
+/// gives a process's start and argv. Once it meets a script named Codex, it
+/// looks only below that script.
+#[cfg(target_os = "linux")]
+fn walk(
+    child: u32,
+    read: impl Fn(u32) -> (Option<u64>, Vec<String>),
+    children: impl Fn(u32) -> Vec<u32>,
+) -> Option<(u32, u64, Vec<String>)> {
     let mut queue = std::collections::VecDeque::from([child]);
     let mut script = None;
     for _ in 0..PROCESSES_MAX {
         let Some(pid) = queue.pop_front() else { break };
-        let start = process_start_of(pid);
-        let argv = proc_argv(pid).unwrap_or_default();
-        let argv: Vec<String> = argv
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
+        let (start, argv) = read(pid);
         match codex_args(&argv) {
-            Some((args, Runs::Itself)) => return launch_of(pid, start?, args),
+            Some((args, Runs::Itself)) => return Some((pid, start?, args.to_vec())),
             Some((args, Runs::Script)) if script.is_none() => {
                 script = Some((pid, start?, args.to_vec()));
                 queue.clear();
@@ -1041,8 +1054,7 @@ fn running(child: u32) -> Option<Launch> {
         }
         queue.extend(children(pid));
     }
-    let (pid, start, args) = script?;
-    launch_of(pid, start, &args)
+    script
 }
 
 /// The launch of the Codex `pid`, which started at `start` with `args`.
@@ -1088,13 +1100,22 @@ fn codex_args(argv: &[String]) -> Option<(&[String], Runs)> {
     let codex = |word: &String| {
         !word.contains(char::is_whitespace) && (names_codex(word) || word.ends_with("/codex.js"))
     };
+    // A release's binary under its own name: `codex-x86_64-unknown-linux-musl`.
+    let release = |program: &String| {
+        let name = program.rsplit('/').next().unwrap_or_default();
+        name.strip_prefix("codex-").is_some_and(|target| {
+            ["x86_64-", "aarch64-"]
+                .iter()
+                .any(|a| target.starts_with(a))
+        })
+    };
     let interpreter = |program: &String| {
         let name = program.rsplit('/').next().unwrap_or_default();
         ["node", "bun", "deno", "sh", "bash", "dash", "zsh"].contains(&name)
             || name.starts_with("python")
     };
     let (args, runs) = match argv {
-        [program, args @ ..] if codex(program) => (args, Runs::Itself),
+        [program, args @ ..] if codex(program) || release(program) => (args, Runs::Itself),
         [program, script, args @ ..] if interpreter(program) && codex(script) => {
             (args, Runs::Script)
         }
@@ -1283,8 +1304,11 @@ impl Shell<'_> {
                 }
                 _ => {
                     // A program the deck doesn't know may start Codex
-                    // elsewhere or with other variables.
-                    self.resolved &= matches!(name, Some("npx" | "bunx"));
+                    // elsewhere or with other variables; `npx` runs its
+                    // first word that is no option.
+                    let runs = args.iter().find(|arg| !arg.text.starts_with('-'));
+                    self.resolved &=
+                        matches!(name, Some("npx" | "bunx")) && runs.is_some_and(Word::is_codex);
                     // `mise exec codex@latest -- codex …`: the first names a
                     // tool.
                     let after_dashes = args
