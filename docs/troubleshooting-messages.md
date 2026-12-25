@@ -164,7 +164,7 @@ The cause is in the [deck log](troubleshooting.md#enabling-debug-logs)'s latest 
 | `doorbell hold` names `CannotType` after `unchecked` (Codex) | Something was typed into a Codex whose box the deck can't check (a shell pane, a launcher not naming Codex, or macOS). For a launcher, add `agent = "codex"` beside the role's `command` ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)) and restart the agent. |
 | `key_binding` (Codex) | [A key binding uses a letter the deck types](#a-codex-card-says-a-key-binding-uses-a-letter-the-deck-types). |
 | `keymap_unreadable` (Codex) | The deck couldn't read Codex's key bindings: one of Codex's `config.toml` files is broken or can't be opened, or its disk is slow to answer. Fix the file if one is broken; the deck tries again on its own. |
-| `input_mode_unverified` | The pane runs an older `dot-agent-deck`; restart the agent. |
+| `input_mode_unverified` | The deck has not yet confirmed how the pane reads its input. On a busy machine this clears by itself, usually within a minute; if it stays, the pane runs an older `dot-agent-deck`, so restart the agent. |
 
 **A broken `config.toml` holds the doorbell off** for Claude Code, Codex and Antigravity, and the log names it (`invalid config at` or `config at`). `dot-agent-deck config get doorbell.claude` prints `Invalid config at <path>: <error>` or `Failed to read config at <path>: …`. Fix the file by hand, then restart the agent.
 
