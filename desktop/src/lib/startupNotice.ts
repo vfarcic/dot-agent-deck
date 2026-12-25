@@ -74,7 +74,7 @@ export function useStartupNotice(runtime: StartupNoticeRuntime, report: (message
       setBlocks(answer.blocks);
       setLaunched(true);
     }, (cause: unknown) => {
-      console.warn("The startup notice's launch check failed:", cause);
+      report(`The startup notice could not be checked: ${reason(cause)}`);
       setLaunched(true);
     });
   }, [launch, report]);

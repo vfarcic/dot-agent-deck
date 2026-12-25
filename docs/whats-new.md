@@ -77,13 +77,13 @@ The desktop app's and the TUI's lists use the same first two lines when they ope
 
 ## Startup notices
 
-A release can carry a notice: a short text about something to know before you rely on it, such as support for a system that is still a preview. When there is one for your system, the TUI and the desktop app show it in a **Notice from DOT Deck** dialog when they start, on a first install too, and before anything about What's new. Most releases carry none.
+A release can carry a notice: a short text about something to know before you rely on it, such as support for a system that is still a preview. When there is one for your system, the desktop app and the TUI show it in a **Notice from DOT Deck** dialog when they start, on a first install too, and before anything about What's new. Most releases carry none.
 
-| In the TUI | In the desktop app | What it does |
+| In the desktop app | In the TUI | What it does |
 | --- | --- | --- |
-| `Esc` or **[Dismiss Esc]** | `Esc` or **Dismiss** | Close the notice until the next start. |
-| `d` or **[Don't show again d]** | `d` or **Don't show again** | Hide this notice for good, in both clients on this machine. A different notice in a later release still shows. |
-| Click a link, or `Tab` to it and press `Enter` | Click a link | Open it in your browser. The notice stays open. |
+| `Esc` or **Dismiss** | `Esc` or **[Dismiss Esc]** | Close the notice until the next start. |
+| `d` or **Don't show again** | `d` or **[Don't show again d]** | Hide this notice for good, in both clients on this machine. A different notice in a later release still shows. |
+| Click a link | Click a link, or `Tab` to it and press `Enter` | Open it in your browser. The notice stays open. |
 
 In the TUI, `j` and `k`, the arrow keys, `PageUp` and `PageDown` or the mouse wheel scroll a notice taller than the terminal. The notice takes no answer for its first moment on screen, so typing already under way cannot close it.
 

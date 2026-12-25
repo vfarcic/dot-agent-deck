@@ -199,7 +199,11 @@ fn parse_blocks<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Result<Vec<
                     }
                 }
                 Block::Code {
-                    text: strip_control_and_bidi(text.trim_end_matches('\n'), true),
+                    // A tab is a control character: keep the indentation it made.
+                    text: strip_control_and_bidi(
+                        &text.trim_end_matches('\n').replace('\t', "    "),
+                        true,
+                    ),
                 }
             }
             Event::Rule => Block::Rule,
@@ -474,7 +478,7 @@ mod tests {
     fn markdown_becomes_blocks_both_clients_draw() {
         let file = "# Title\n\nSoft\nwrap **bold** and `code`.  \nNext.\n\n\
                     1. one\n2. two [a *link*](https://example.com/x)\n   - nested\n\n\
-                    > quoted\n\n```sh\na\n\nb\n```\n\n---\n\n<https://example.com/auto>";
+                    > quoted\n\n```sh\na\n\n\tb\n```\n\n---\n\n<https://example.com/auto>";
         let bold = Inline::Text(Run {
             text: "bold".into(),
             strong: true,
@@ -530,7 +534,7 @@ mod tests {
                     blocks: vec![paragraph(vec![plain("quoted")])]
                 },
                 Block::Code {
-                    text: "a\n\nb".into()
+                    text: "a\n\n    b".into()
                 },
                 Block::Rule,
                 paragraph(vec![Inline::Link {

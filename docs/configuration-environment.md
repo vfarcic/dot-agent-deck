@@ -44,7 +44,7 @@ A daemon started in the background also writes its output to `daemon.log` in the
 | --- | --- | --- |
 | `DOT_AGENT_DECK_EXPERIMENTAL` | unset | `1`/`true` turns the experimental flag on, any other value off; wins over `[features]` ([Turn on experimental features](configuration.md#turn-on-experimental-features)). |
 | `DOT_AGENT_DECK_FEATURES_CONFIG` | unset | Path of the `.dot-agent-deck.toml` whose `[features]` sets the flag. |
-| `DOT_AGENT_DECK_STARTUP_NOTICE` | unset | `0`, `false` or `off` in the environment of the TUI or the desktop app stops it showing [startup notices](whats-new.md#startup-notices). |
+| `DOT_AGENT_DECK_STARTUP_NOTICE` | unset | `0`, `false` or `off` in the environment of the desktop app or the TUI stops it showing [startup notices](whats-new.md#startup-notices). |
 
 ## Daemon behaviour
 

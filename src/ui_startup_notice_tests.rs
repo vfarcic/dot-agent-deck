@@ -245,3 +245,51 @@ fn startup_notice_tui_010_a_session_restore_keeps_an_open_prompt() {
         assert_eq!(ui.mode, after);
     }
 }
+
+/// Scenario: a link follows emoji made of several characters, on a row they
+/// fill. Its click target is where it is drawn, and the row is whole.
+#[test]
+fn startup_notice_tui_011_a_link_after_an_emoji_is_where_it_is_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = "\u{2764}\u{fe0f}\u{2764}\u{fe0f} [here](https://example.com/x) \u{2764}\u{fe0f} last words";
+    let mut ui = opened(file, UiMode::Normal, dir.path());
+    for width in [40, 24] {
+        let buffer = draw_to_buffer(width, 24, |frame| draw_modal(frame, frame.area(), &mut ui));
+        record_flushed_confirmation(&mut ui, &buffer);
+        let rect = ui
+            .modal_button_rects
+            .iter()
+            .find_map(|(action, rect)| {
+                matches!(action, Action::StartupNoticeLink(0)).then_some(*rect)
+            })
+            .expect("the link is a click target");
+        let shown: String = (rect.left()..rect.right())
+            .map(|x| buffer[(x, rect.y)].symbol())
+            .collect();
+        assert_eq!(shown, "here", "at width {width}");
+        let screen = draw(&mut ui, width, 24);
+        assert!(screen.contains("words"), "at width {width}:\n{screen}");
+    }
+}
+
+/// Scenario: the browser does not open for a very long address on a small
+/// terminal. The message is cut with an ellipsis and the notice stays readable.
+#[test]
+fn startup_notice_tui_012_a_long_link_message_leaves_the_notice_on_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = format!(
+        "Read me.\n\n[here](https://example.com/{})",
+        "x".repeat(600)
+    );
+    let mut ui = opened(&file, UiMode::Normal, dir.path());
+    open_link(&mut ui, 0);
+    let screen = draw(&mut ui, 60, 16);
+    for part in [
+        "Read me.",
+        "https://example.com/x",
+        "\u{2026}",
+        "[Dismiss Esc]",
+    ] {
+        assert!(screen.contains(part), "{part:?} missing:\n{screen}");
+    }
+}

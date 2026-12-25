@@ -13,8 +13,6 @@
 //! star reminder it opens by itself, so it answers nothing for its first
 //! moment ([`reminder_ignores_input`]).
 
-use unicode_width::UnicodeWidthChar;
-
 use super::*;
 use crate::startup_notice::{self, Block as Part, Inline, Notice, Run};
 
@@ -200,24 +198,23 @@ fn collect_links(blocks: &[Part], links: &mut Vec<String>) {
     }
 }
 
-/// One character as the dialog draws it.
-#[derive(Clone, Copy)]
+/// One grapheme cluster and the cells ratatui draws it in
+/// ([`drawn_clusters`]): an emoji can be several characters in one cell pair.
+#[derive(Clone)]
 struct Glyph {
-    ch: char,
+    text: String,
+    width: usize,
     style: Style,
     link: Option<usize>,
 }
 
-impl Glyph {
-    fn width(self) -> usize {
-        self.ch.width().unwrap_or(0)
-    }
-}
+/// What a [`Glyph`] holding a line break reads.
+const BREAK: &str = "\n";
 
 type Row = Vec<Glyph>;
 
 fn row_width(row: &[Glyph]) -> usize {
-    row.iter().map(|glyph| glyph.width()).sum()
+    row.iter().map(|glyph| glyph.width).sum()
 }
 
 /// Lays the notice's blocks out as rows at one width.
@@ -296,7 +293,12 @@ impl Layout {
         for inline in content {
             match inline {
                 Inline::Text(run) => text.extend(glyphs(&run.text, run_style(run, base), None)),
-                Inline::Break => text.extend(glyphs("\n", base, None)),
+                Inline::Break => text.push(Glyph {
+                    text: BREAK.into(),
+                    width: 0,
+                    style: base,
+                    link: None,
+                }),
                 Inline::Link { content, .. } => {
                     let mut style = base.fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
                     if self.marked == Some(self.links) {
@@ -315,13 +317,13 @@ impl Layout {
 
     /// Wrap `text` at its spaces; a newline in it starts a row.
     fn wrap(&mut self, text: &[Glyph], first: &str, rest: &str) {
-        for (n, line) in text.split(|glyph| glyph.ch == '\n').enumerate() {
+        for (n, line) in text.split(|glyph| glyph.text == BREAK).enumerate() {
             let mut row = prefix(if n == 0 { first } else { rest });
             let mut empty = true;
             let mut space: Option<Glyph> = None;
-            for word in line.split_inclusive(|glyph| glyph.ch == ' ') {
+            for word in line.split_inclusive(|glyph| glyph.text == " ") {
                 let (word, after) = match word.split_last() {
-                    Some((last, word)) if last.ch == ' ' => (word, Some(*last)),
+                    Some((last, word)) if last.text == " " => (word, Some(last.clone())),
                     _ => (word, None),
                 };
                 if !word.is_empty() {
@@ -329,14 +331,14 @@ impl Layout {
                     if !empty && row_width(&row) + gap + row_width(word) > self.width {
                         self.rows.push(std::mem::replace(&mut row, prefix(rest)));
                     } else if gap == 1 {
-                        row.extend(space);
+                        row.extend(space.take());
                     }
                     empty = false;
                     for glyph in word {
-                        if row_width(&row) + glyph.width() > self.width {
+                        if row_width(&row) + glyph.width > self.width {
                             self.rows.push(std::mem::replace(&mut row, prefix(rest)));
                         }
-                        row.push(*glyph);
+                        row.push(glyph.clone());
                     }
                     space = None;
                 }
@@ -350,10 +352,10 @@ impl Layout {
     fn cut(&mut self, line: &[Glyph], first: &str, rest: &str) {
         let mut row = prefix(first);
         for glyph in line {
-            if row_width(&row) + glyph.width() > self.width {
+            if row_width(&row) + glyph.width > self.width {
                 self.rows.push(std::mem::replace(&mut row, prefix(rest)));
             }
-            row.push(*glyph);
+            row.push(glyph.clone());
         }
         self.rows.push(row);
     }
@@ -364,7 +366,14 @@ fn prefix(text: &str) -> Row {
 }
 
 fn glyphs(text: &str, style: Style, link: Option<usize>) -> Row {
-    text.chars().map(|ch| Glyph { ch, style, link }).collect()
+    drawn_clusters(&Span::raw(text))
+        .map(|(cluster, width)| Glyph {
+            text: cluster.to_string(),
+            width,
+            style,
+            link,
+        })
+        .collect()
 }
 
 fn run_style(run: &Run, base: Style) -> Style {
@@ -385,9 +394,12 @@ fn run_style(run: &Run, base: Style) -> Style {
 }
 
 fn line(row: &[Glyph]) -> Line<'static> {
-    let spans = row
-        .chunk_by(|a, b| a.style == b.style)
-        .map(|part| Span::styled(part.iter().map(|g| g.ch).collect::<String>(), part[0].style));
+    let spans = row.chunk_by(|a, b| a.style == b.style).map(|part| {
+        Span::styled(
+            part.iter().map(|g| g.text.as_str()).collect::<String>(),
+            part[0].style,
+        )
+    });
     Line::from(spans.collect::<Vec<_>>())
 }
 
@@ -426,11 +438,24 @@ pub(super) fn render_overlay(
     };
     layout.blocks(&open.notice.blocks, "", "", true);
     let rows = layout.rows;
-    let message: Vec<String> = open
+    let mut message: Vec<String> = open
         .message
         .iter()
         .flat_map(|message| crate::upgrade_dialog::wrap(message, text_width))
         .collect();
+
+    // At most half the rows the text and it share, so a long address leaves
+    // the notice on screen.
+    let shared = usize::from(area.height.saturating_sub(7));
+    if message.len() > (shared / 2).max(1) {
+        message.truncate((shared / 2).max(1));
+        if let Some(last) = message.last_mut() {
+            while drawn_width(last) >= text_width {
+                last.pop();
+            }
+            last.push('\u{2026}');
+        }
+    }
 
     // Below the text: an empty row, what opening a link did, the keys, the
     // buttons.

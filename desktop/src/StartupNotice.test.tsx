@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
@@ -127,15 +127,14 @@ describe("the startup notice", () => {
     await waitFor(() => expect(toast).not.toBeInTheDocument());
   });
 
-  /** Scenario: no notice is due, or asking about one fails. Nothing opens, and What's new, which waited for the answer, does. */
+  /** Scenario: no notice is due, or asking about one fails. Nothing opens, and What's new, which waited for the answer, does. A failure is said in a message. */
   it.each([["none is due", { blocks: null, problem: null }], ["asking fails", new Error("no such command")]] as const)("lets the other prompts through when %s", async (_name, launch) => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const whatsNewLaunch = vi.fn(async () => ({ due: { running: "0.53.0", since: "0.52.0", releases: [{ version: "0.53.0", entries: [{ kind: "new" as const, text: "Schedules run on any deck.", page: "scheduling", instead: null }] }] }, problem: null }));
     render(<DeckShell runtime={runtimeOf(launch, { whatsNewLaunch, whatsNewDismiss: vi.fn(async () => undefined) })} initialView={{ kind: "overview" }} />);
     expect(await screen.findByTestId("whats-new-dialog")).toBeVisible();
     expect(screen.queryByTestId("startup-notice-dialog")).toBeNull();
-    await act(async () => undefined);
-    warn.mockRestore();
+    if (launch instanceof Error) expect(screen.getByTestId("startup-notice-toast")).toHaveTextContent("The startup notice could not be checked: no such command");
+    else expect(screen.queryByTestId("startup-notice-toast")).toBeNull();
   });
 
   it("reads an answer of another shape as no notice", () => {
