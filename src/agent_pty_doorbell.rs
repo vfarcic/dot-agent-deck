@@ -626,7 +626,7 @@ impl AgentPtyRegistry {
     /// reason a typed press doesn't share: a press is one paste, whose text
     /// the driver judges itself, so [`Self::doorbell_refusal`], which both
     /// paths ask, says nothing of these. Reads no file: a key binding is what
-    /// the spawn's read and the rings' own reads found.
+    /// the rings' own reads found.
     pub fn doorbell_ring_refusal(
         &self,
         pane_id: &str,

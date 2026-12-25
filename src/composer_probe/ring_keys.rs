@@ -31,10 +31,6 @@ use std::time::{Duration, Instant};
 /// keys in.
 const FIRST_STAGE_CONTEXTS: [&str; 2] = ["list", "approval"];
 
-/// How long a spawn waits for its read. A read that takes longer goes on by
-/// itself, and the first ring asks again.
-pub const SPAWN_READ_WAIT: Duration = Duration::from_millis(500);
-
 /// The longest wait before a check that keeps failing reads again.
 pub const RETRY_MAX: Duration = Duration::from_secs(60);
 
@@ -45,6 +41,11 @@ const PROCESSES_MAX: usize = 256;
 /// The largest git metadata file Codex reads (`MAX_GIT_METADATA_FILE_BYTES`,
 /// `codex-rs/git-utils/src/trust.rs`).
 const GIT_FILE_BYTES: u64 = 64 * 1024;
+
+/// The most segments of a `-c` key the deck follows, as deep as the TOML
+/// parser lets a file nest: each is a table in the one before, and those are
+/// merged and dropped by recursion.
+const OVERRIDE_SEGMENTS_MAX: usize = 80;
 
 /// A `list` or `approval` action a person bound to a character the first
 /// stage of the deck's line types, or to something the deck can't read. It
@@ -114,8 +115,9 @@ impl RingKeysHold {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading {
     pub found: Found,
-    /// Whether the deck could tell where this Codex runs and which files it
-    /// reads. Where it couldn't, `found` speaks for the sources it could.
+    /// Whether the deck met nothing it knows it can't follow on the way to
+    /// where this Codex runs and which files it reads. Where it did, `found`
+    /// speaks for the sources it could find.
     pub resolved: bool,
 }
 
@@ -133,9 +135,11 @@ pub enum Found {
 type Reader = dyn Fn(Option<u32>) -> Reading + Send + Sync;
 
 /// One generation's key-binding check for the doorbell's own ring. It is
-/// read before the spawn and again before each ring, since Codex's `/keymap`
-/// changes bindings while it runs. It is the ring's alone: a typed press is a
-/// paste, which no single-key binding takes.
+/// read before each ring, since Codex's `/keymap` changes bindings while it
+/// runs, and not before the spawn: a found binding holds for good, and all
+/// there is to read then is the command, which can name another Codex's
+/// files. It is the ring's alone: a typed press is a paste, which no
+/// single-key binding takes.
 ///
 /// One read is out at a time. While it is, and for a growing wait after
 /// repeated failures ([`retry_after`]), a ring is answered
@@ -240,7 +244,7 @@ impl CodexRingKeys {
                 // A panic in the read must not leave it out for good.
                 let reading =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader(child)));
-                done(keys.finish(&agent, child.is_some(), reading.ok()));
+                done(keys.finish(&agent, reading.ok()));
             });
         if started.is_err() {
             let mut state = self.lock();
@@ -262,31 +266,8 @@ impl CodexRingKeys {
         }
     }
 
-    /// [`Self::start`], waited for at most `bound`.
-    pub fn check(
-        self: &Arc<Self>,
-        agent_id: &str,
-        child: Option<u32>,
-        bound: Duration,
-    ) -> Result<(), RingKeysHold> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let read = self.start(agent_id, child, move |answer| {
-            let _ = tx.send(answer);
-        })?;
-        rx.recv_timeout(bound).unwrap_or_else(|_| {
-            self.give_up(read);
-            Err(RingKeysHold::Unreadable)
-        })
-    }
-
-    /// Take a finished read's answer. `running` says a child was there to
-    /// read, `None` that the read panicked.
-    fn finish(
-        &self,
-        agent_id: &str,
-        running: bool,
-        reading: Option<Reading>,
-    ) -> Result<(), RingKeysHold> {
+    /// Take a finished read's answer, `None` where the read panicked.
+    fn finish(&self, agent_id: &str, reading: Option<Reading>) -> Result<(), RingKeysHold> {
         let mut state = self.lock();
         let late = state.out.take().is_some_and(|(_, given_up)| given_up);
         let Some(Reading { found, resolved }) = reading else {
@@ -295,7 +276,7 @@ impl CodexRingKeys {
             }
             return Err(RingKeysHold::Unreadable);
         };
-        if running && !resolved && !std::mem::replace(&mut state.told_unresolved, true) {
+        if !resolved && !std::mem::replace(&mut state.told_unresolved, true) {
             tracing::info!(
                 target: "doorbell",
                 agent_id,
@@ -304,10 +285,6 @@ impl CodexRingKeys {
             );
         }
         match found {
-            // Before Codex runs, a project's binding found from a command the
-            // deck can't follow may be another project's: the rings, which
-            // can read Codex's process, decide.
-            Found::Bound(_, Source::Project) if !running && !resolved => Ok(()),
             Found::Bound(bound, source) => {
                 state.bound = Some(bound);
                 tracing::warn!(
@@ -362,13 +339,14 @@ impl State {
     }
 }
 
-/// Names another [`system_dir`] in the variables of a spawn, in a debug
-/// build.
+/// Names another [`system_dir`] in the variables of a spawn, in a build with
+/// debug assertions or the `e2e` feature.
 pub const SYSTEM_DIR_VAR: &str = "DOT_AGENT_DECK_E2E_CODEX_SYSTEM_DIR";
 
 /// The directory Codex keeps its system files in, for a spawn whose variables
-/// `env` gives. A debug build, as the tests run, takes [`SYSTEM_DIR_VAR`]'s,
-/// or one that isn't there: its answers don't depend on the machine's own.
+/// `env` gives. A build with debug assertions or the `e2e` feature, as the
+/// tests run, takes [`SYSTEM_DIR_VAR`]'s, or one that isn't there: its answers
+/// don't depend on the machine's own.
 pub fn system_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     if cfg!(any(test, feature = "e2e", debug_assertions)) {
         env(SYSTEM_DIR_VAR).map_or_else(
@@ -390,6 +368,7 @@ struct Launch {
     cwd: Option<PathBuf>,
     profile: Option<String>,
     overrides: Vec<String>,
+    /// [`Reading::resolved`].
     resolved: bool,
 }
 
@@ -447,7 +426,7 @@ impl Launch {
             cwd: Some(start),
             resolved: true,
         };
-        shell.run(command, 4).unwrap_or_else(|| {
+        shell.run(command, SHELLS_MAX).unwrap_or_else(|| {
             // A launcher whose command doesn't name Codex.
             shell.resolved = false;
             shell.launch(&[])
@@ -624,7 +603,9 @@ fn merge(base: &mut toml::Table, over: &toml::Table) {
 /// Sets `-c key=value` in `table` as Codex does (`apply_toml_override`,
 /// `config/src/overrides.rs`): the key split at every `.`, with no quoting,
 /// and the value TOML, or a string when it doesn't parse as TOML. An argument
-/// with no `=` sets nothing; Codex doesn't start with one.
+/// with no `=` sets nothing; Codex doesn't start with one. Nor does a key of
+/// more than [`OVERRIDE_SEGMENTS_MAX`] segments, none of which the deck looks
+/// for.
 fn apply_override(table: &mut toml::Table, arg: &str) {
     let Some((key, value)) = arg.split_once('=') else {
         return;
@@ -636,6 +617,9 @@ fn apply_override(table: &mut toml::Table, arg: &str) {
         .and_then(|mut parsed| parsed.remove("v"))
         .unwrap_or_else(|| toml::Value::String(value.trim_matches(['"', '\'']).to_string()));
     let mut path: Vec<&str> = key.trim().split('.').collect();
+    if path.len() > OVERRIDE_SEGMENTS_MAX {
+        return;
+    }
     let last = path.pop().unwrap_or_default();
     let mut at = table;
     for name in path {
@@ -1026,47 +1010,57 @@ fn names_codex(word: &str) -> bool {
         .is_some_and(|name| names.contains(&name))
 }
 
-/// The Codex running in the pane whose child is `child`, by its own process:
-/// the first one found going down from the child that runs Codex, with the
-/// directory, the variables and the arguments it was started with. `None`
-/// where there is none, or one of those can't be read, or the process
-/// changed while it was read.
+/// The Codex running in the pane whose child is `child`, by its own process,
+/// with the directory it is in and the variables and arguments it was started
+/// with: the first one found going down from the child that is Codex itself.
+/// A script named Codex may start the real one with other settings, so it
+/// counts only where no such process is below it. `None` where there is
+/// neither, or one of those can't be read, or the process changed while it
+/// was read.
 #[cfg(target_os = "linux")]
 fn running(child: u32) -> Option<Launch> {
-    use super::observe::{children, proc_argv, proc_environ};
+    use super::observe::{children, proc_argv};
     use crate::platform::proc::process_start_of;
     let mut queue = std::collections::VecDeque::from([child]);
-    let mut seen = 0;
-    while let Some(pid) = queue.pop_front() {
-        seen += 1;
-        if seen > PROCESSES_MAX {
-            return None;
-        }
+    let mut script = None;
+    for _ in 0..PROCESSES_MAX {
+        let Some(pid) = queue.pop_front() else { break };
         let start = process_start_of(pid);
         let argv = proc_argv(pid).unwrap_or_default();
         let argv: Vec<String> = argv
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        let Some(args) = codex_args(&argv) else {
-            queue.extend(children(pid));
-            continue;
-        };
-        let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
-        let environ = proc_environ(pid)?;
-        if start.is_none() || process_start_of(pid) != start {
-            return None;
+        match codex_args(&argv) {
+            Some((args, Runs::Itself)) => return launch_of(pid, start?, args),
+            Some((args, Runs::Script)) if script.is_none() => {
+                script = Some((pid, start?, args.to_vec()));
+                queue.clear();
+            }
+            _ => {}
         }
-        let env = |name: &str| {
-            Ok(environ
-                .iter()
-                .find(|(set, _)| set == name)
-                .map(|(_, value)| value.clone()))
-        };
-        let args: Vec<Option<String>> = args.iter().cloned().map(Some).collect();
-        return Some(Launch::new(&args, env, Some(cwd), true));
+        queue.extend(children(pid));
     }
-    None
+    let (pid, start, args) = script?;
+    launch_of(pid, start, &args)
+}
+
+/// The launch of the Codex `pid`, which started at `start` with `args`.
+#[cfg(target_os = "linux")]
+fn launch_of(pid: u32, start: u64, args: &[String]) -> Option<Launch> {
+    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+    let environ = super::observe::proc_environ(pid)?;
+    if crate::platform::proc::process_start_of(pid) != Some(start) {
+        return None;
+    }
+    let env = |name: &str| {
+        Ok(environ
+            .iter()
+            .find(|(set, _)| set == name)
+            .map(|(_, value)| value.clone()))
+    };
+    let args: Vec<Option<String>> = args.iter().cloned().map(Some).collect();
+    Some(Launch::new(&args, env, Some(cwd), true))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1074,11 +1068,21 @@ fn running(_child: u32) -> Option<Launch> {
     None
 }
 
-/// The arguments after Codex in `argv`, run by itself or by an interpreter
-/// (npm's `node …/codex`); `None` for another program, and for a server
-/// Codex runs beside its screen.
+/// How a process runs Codex.
 #[cfg(target_os = "linux")]
-fn codex_args(argv: &[String]) -> Option<&[String]> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    /// It is the program named Codex.
+    Itself,
+    /// It is an interpreter running a script named Codex: npm's
+    /// `node …/codex`, or a person's own wrapper.
+    Script,
+}
+
+/// The arguments after Codex in `argv`, and how it runs; `None` for another
+/// program, and for a server Codex runs beside its screen.
+#[cfg(target_os = "linux")]
+fn codex_args(argv: &[String]) -> Option<(&[String], Runs)> {
     // A program that renamed itself, as `npm exec @openai/codex` does, has
     // its whole title as one word.
     let codex = |word: &String| {
@@ -1089,372 +1093,245 @@ fn codex_args(argv: &[String]) -> Option<&[String]> {
         ["node", "bun", "deno", "sh", "bash", "dash", "zsh"].contains(&name)
             || name.starts_with("python")
     };
-    let args = match argv {
-        [program, args @ ..] if codex(program) => args,
-        [program, script, args @ ..] if interpreter(program) && codex(script) => args,
+    let (args, runs) = match argv {
+        [program, args @ ..] if codex(program) => (args, Runs::Itself),
+        [program, script, args @ ..] if interpreter(program) && codex(script) => {
+            (args, Runs::Script)
+        }
         _ => return None,
     };
     let server = |arg: &String| arg == "app-server" || arg == "mcp-server";
-    (!args.first().is_some_and(server)).then_some(args)
+    (!args.first().is_some_and(server)).then_some((args, runs))
 }
 
-/// One piece of a shell word.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Part {
-    Text(String),
-    /// `$NAME` or `${NAME}`.
-    Var(String),
-    /// A leading `~`.
-    Home,
-    /// Anything else the shell would expand.
-    Unknown,
+/// The most shells inside each other [`Shell`] follows.
+const SHELLS_MAX: usize = 4;
+
+/// One word of a command, expanded.
+#[derive(Debug, Clone, Default)]
+struct Word {
+    text: String,
+    /// It holds something the deck can't expand, left out of `text`.
+    unknown: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Token {
-    Word(Vec<Part>),
-    End(End),
+impl Word {
+    fn known(&self) -> Option<&str> {
+        (!self.unknown).then_some(self.text.as_str())
+    }
+
+    /// The name it assigns, if it is `NAME=…`.
+    fn assigned(&self) -> Option<&str> {
+        crate::event::is_env_assignment(&self.text)
+            .then(|| self.text.split_once('='))
+            .flatten()
+            .map(|(name, _)| name)
+    }
+
+    fn is_codex(&self) -> bool {
+        self.known().is_some_and(names_codex)
+    }
 }
 
-/// What ends a simple command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
-    /// `;`, `&&`, a line break or `(`: the next one runs after it.
-    Then,
-    /// `||`: the next one runs if it failed.
-    Else,
-    /// `)`: a subshell's end.
-    Subshell,
-    /// `|` or `&`: it runs in a shell of its own.
-    Apart,
+/// A shell running a pane's command, followed as far as people usually write
+/// one: `cd <dir>` and `export NAME=…` ended by `&&` or `;`, then Codex, with
+/// assignments, `env`, `exec`, `npx` or a nested `sh -c` before it. Anything
+/// else leaves `resolved` false, and the rest is read as if it changed
+/// nothing.
+#[derive(Clone)]
+struct Shell<'e> {
+    env: &'e dyn Fn(&str) -> Option<OsString>,
+    /// What the line set, `None` where the deck can't tell the value.
+    vars: HashMap<String, Option<String>>,
+    cwd: Option<PathBuf>,
+    resolved: bool,
 }
 
-/// `line` in shell words. It reads what a person writes as a pane's command,
-/// not the whole grammar: a redirection is a word like another.
-fn tokens(line: &str) -> Vec<Token> {
-    fn text(word: &mut Option<Vec<Part>>, c: char) {
-        let parts = word.get_or_insert_default();
-        match parts.last_mut() {
-            Some(Part::Text(text)) => text.push(c),
-            _ => parts.push(Part::Text(c.into())),
+impl Shell<'_> {
+    /// Run `line`, with at most `depth` shells below this one, up to the
+    /// first Codex it starts.
+    fn run(&mut self, line: &str, depth: usize) -> Option<Launch> {
+        let mut chars = line.chars().peekable();
+        let mut words: Vec<Word> = Vec::new();
+        let mut word: Option<Word> = None;
+        let mut quoted = false;
+        loop {
+            let Some(c) = chars.next() else {
+                words.extend(word);
+                return self.command(&words, depth);
+            };
+            match c {
+                '"' => {
+                    quoted = !quoted;
+                    word.get_or_insert_default();
+                }
+                '\'' if !quoted => {
+                    let word = word.get_or_insert_default();
+                    word.text.extend(chars.by_ref().take_while(|c| *c != '\''));
+                }
+                '\\' if quoted => {
+                    let escaped = chars.next_if(|c| matches!(c, '"' | '$' | '`' | '\\'));
+                    word.get_or_insert_default().text.push(escaped.unwrap_or(c));
+                }
+                '\\' => word.get_or_insert_default().text.extend(chars.next()),
+                '$' => {
+                    let word = word.get_or_insert_default();
+                    match self.variable(&mut chars) {
+                        Some(value) => word.text.push_str(&value),
+                        None => word.unknown = true,
+                    }
+                }
+                '`' => word.get_or_insert_default().unknown = true,
+                '*' | '?' | '[' if !quoted => word.get_or_insert_default().unknown = true,
+                '~' if !quoted
+                    && word.as_ref().is_none_or(|word| {
+                        word.assigned()
+                            .is_some_and(|n| n.len() + 1 == word.text.len())
+                    }) =>
+                {
+                    let word = word.get_or_insert_default();
+                    let own = chars
+                        .peek()
+                        .is_none_or(|c| c.is_whitespace() || matches!(c, '/' | ';' | '&'));
+                    match self.var("HOME").filter(|_| own) {
+                        Some(home) => word.text.push_str(&home),
+                        None => word.unknown = true,
+                    }
+                }
+                '\n' | ';' | '&' | '|' | '(' | ')' if !quoted => {
+                    words.extend(word.take());
+                    let followed =
+                        matches!(c, '\n' | ';') || c == '&' && chars.next_if_eq(&'&').is_some();
+                    self.resolved &= followed;
+                    let found = self.command(&std::mem::take(&mut words), depth);
+                    if found.is_some() {
+                        return found;
+                    }
+                }
+                c if c.is_whitespace() && !quoted => words.extend(word.take()),
+                c => word.get_or_insert_default().text.push(c),
+            }
         }
     }
-    fn dollar(word: &mut Option<Vec<Part>>, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+
+    /// The value of the `NAME` or `{NAME}` that `chars` starts with, `None`
+    /// where the deck can't tell it. A variable that isn't set is one: a file
+    /// the shell reads may set it.
+    fn variable(&self, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
         let braced = chars.next_if_eq(&'{').is_some();
         let mut name = String::new();
         while let Some(c) = chars.next_if(|c| c.is_ascii_alphanumeric() || *c == '_') {
             name.push(c);
         }
         let whole = !braced || chars.next_if_eq(&'}').is_some();
-        let part = if whole && name.starts_with(|c: char| !c.is_ascii_digit()) {
-            Part::Var(name)
-        } else {
-            Part::Unknown
-        };
-        word.get_or_insert_default().push(part);
-    }
-    let mut tokens = Vec::new();
-    let mut word: Option<Vec<Part>> = None;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => {
-                word.get_or_insert_default();
-                for c in chars.by_ref().take_while(|c| *c != '\'') {
-                    text(&mut word, c);
-                }
-            }
-            '"' => {
-                word.get_or_insert_default();
-                while let Some(c) = chars.next() {
-                    match c {
-                        '"' => break,
-                        '$' => dollar(&mut word, &mut chars),
-                        '`' => word.get_or_insert_default().push(Part::Unknown),
-                        '\\' => match chars.next_if(|c| matches!(c, '"' | '$' | '`' | '\\')) {
-                            Some(c) => text(&mut word, c),
-                            None => text(&mut word, '\\'),
-                        },
-                        c => text(&mut word, c),
-                    }
-                }
-            }
-            '\\' => {
-                if let Some(c) = chars.next() {
-                    text(&mut word, c);
-                }
-            }
-            '$' => dollar(&mut word, &mut chars),
-            '`' | '*' | '?' | '[' => word.get_or_insert_default().push(Part::Unknown),
-            '~' if home_starts(&word) => {
-                let whole = chars
-                    .peek()
-                    .is_none_or(|c| c.is_whitespace() || matches!(c, '/' | ';' | '&' | '|' | ')'));
-                let part = if whole { Part::Home } else { Part::Unknown };
-                word.get_or_insert_default().push(part);
-            }
-            '\n' | ';' | '&' | '|' | '(' | ')' => {
-                tokens.extend(word.take().map(Token::Word));
-                let doubled = matches!(c, '&' | '|') && chars.next_if_eq(&c).is_some();
-                tokens.push(Token::End(match (c, doubled) {
-                    ('|', true) => End::Else,
-                    ('|' | '&', false) => End::Apart,
-                    (')', _) => End::Subshell,
-                    _ => End::Then,
-                }));
-            }
-            c if c.is_whitespace() => tokens.extend(word.take().map(Token::Word)),
-            c => text(&mut word, c),
-        }
-    }
-    tokens.extend(word.map(Token::Word));
-    tokens
-}
-
-/// Whether a `~` here is the person's home: at a word's start, or right
-/// after an assignment's `=`.
-fn home_starts(word: &Option<Vec<Part>>) -> bool {
-    match word.as_deref() {
-        None => true,
-        Some([Part::Text(text)]) => {
-            text.ends_with('=') && crate::event::is_env_assignment(text) && {
-                text.matches('=').count() == 1
-            }
-        }
-        _ => false,
-    }
-}
-
-/// A shell running a pane's command, followed far enough to say where it
-/// starts Codex and with what: `cd`, `export`, assignments and `env`. What it
-/// can't follow leaves `resolved` false.
-#[derive(Clone)]
-struct Shell<'e> {
-    env: &'e dyn Fn(&str) -> Option<OsString>,
-    /// What the line set: the value (`None`: unset, `Err`: the deck can't
-    /// tell) and whether programs get it.
-    vars: HashMap<String, (Result<Option<String>, ()>, bool)>,
-    cwd: Option<PathBuf>,
-    resolved: bool,
-}
-
-/// The shell's own commands [`Shell::builtin`] follows or gives up at.
-const BUILTINS: [&str; 9] = [
-    "cd", "export", "unset", "pushd", "popd", "source", ".", "eval", "alias",
-];
-
-impl Shell<'_> {
-    /// Run `line` up to the first Codex it starts.
-    fn run(&mut self, line: &str, depth: usize) -> Option<Launch> {
-        let mut words = Vec::new();
-        let mut runs = true;
-        for token in tokens(line).into_iter().chain([Token::End(End::Then)]) {
-            match token {
-                Token::Word(word) => words.push(word),
-                Token::End(end) => {
-                    let found = self.command(&std::mem::take(&mut words), end, runs, depth);
-                    if found.is_some() {
-                        return found;
-                    }
-                    // What a subshell changed doesn't last, and the deck
-                    // doesn't know what it was before.
-                    self.resolved &= end != End::Subshell;
-                    runs = end != End::Else;
-                }
-            }
-        }
-        None
+        self.var(&name).filter(|_| whole)
     }
 
-    /// One simple command, ended by `end`. One that `runs` only if the last
-    /// one failed changes nothing here: that one is taken to have worked.
-    fn command(
-        &mut self,
-        words: &[Vec<Part>],
-        end: End,
-        runs: bool,
-        depth: usize,
-    ) -> Option<Launch> {
-        let plain: Vec<Option<String>> = words.iter().map(|word| self.expand(word)).collect();
-        let first = words.iter().zip(&plain).find_map(|(word, value)| {
-            let value = value.as_deref();
-            (assigned(word).is_none() && value != Some("{")).then_some(value)
-        });
-        if first.flatten().is_some_and(|name| BUILTINS.contains(&name)) {
-            if runs {
-                self.builtin(words, &plain, end);
-            }
-            return None;
-        }
-        let is_codex = |word: &Option<String>| {
-            word.as_deref()
-                .is_some_and(|word| !word.starts_with('-') && names_codex(word))
-        };
-        // A folder or a variable's value may be named `codex` too.
-        let runs_codex = |at: &usize| {
-            let option = at
-                .checked_sub(1)
-                .and_then(|before| plain[before].as_deref());
-            is_codex(&plain[*at])
-                && assigned(&words[*at]).is_none()
-                && !matches!(option, Some("-C" | "--chdir"))
-        };
-        if let Some(mut at) = (0..plain.len()).find(runs_codex) {
-            // `mise exec codex@latest -- codex …`: the first names a tool.
-            if let Some(dashes) = plain[at..].iter().position(|w| w.as_deref() == Some("--"))
-                && plain.get(at + dashes + 1).is_some_and(is_codex)
-            {
-                at += dashes + 1;
-            }
-            let mut child = self.clone();
-            child.before_codex(words, &plain[..at]);
-            return Some(child.launch(&plain[at + 1..]));
-        }
-        // A word that is itself a command line (`sh -c 'codex …'`).
-        if depth > 0 {
-            for word in plain.iter().flatten() {
-                if word.contains(char::is_whitespace) {
-                    let found = self.clone().run(word, depth - 1);
-                    if found.is_some() {
-                        return found;
-                    }
-                }
-            }
-        }
-        if runs {
-            self.builtin(words, &plain, end);
-        }
-        None
-    }
-
-    /// The words before Codex in its own command: assignments, and `env`'s
-    /// options.
-    fn before_codex(&mut self, words: &[Vec<Part>], plain: &[Option<String>]) {
-        let mut in_env = false;
-        let mut at = 0;
-        while at < plain.len() {
-            let word = plain[at].as_deref();
-            at += 1;
-            let Some(word) = word else {
-                // An assignment whose value the deck can't expand.
-                if !self.assign(&words[at - 1], None, true) {
-                    self.resolved = false;
-                }
-                continue;
-            };
-            if self.assign(&words[at - 1], Some(word), true) {
-                continue;
-            }
-            if !in_env {
-                match Path::new(word).file_name().and_then(|name| name.to_str()) {
-                    Some("env") => in_env = true,
-                    // Another user's Codex reads another home.
-                    Some("sudo" | "doas" | "su") => self.resolved = false,
-                    _ => {}
-                }
-                continue;
-            }
-            let (option, value) = match word {
-                "-C" | "--chdir" | "-u" | "--unset" => {
-                    at += 1;
-                    (word, plain.get(at - 1).cloned().flatten())
-                }
-                _ => match word
-                    .split_once('=')
-                    .filter(|(name, _)| name.starts_with("--"))
-                {
-                    Some((name, value)) => (name, Some(value.to_string())),
-                    None => match word.get(..2) {
-                        Some("-C" | "-u") => (&word[..2], Some(word[2..].to_string())),
-                        _ => (word, None),
-                    },
-                },
-            };
-            match option {
-                "-C" | "--chdir" => self.cd(value.as_deref()),
-                "-u" | "--unset" => match value {
-                    Some(name) => {
-                        self.vars.insert(name, (Ok(None), true));
-                    }
-                    None => self.resolved = false,
-                },
-                "-" | "-i" | "--ignore-environment" | "-S" | "--split-string" => {
-                    self.resolved = false;
-                }
-                option if option.starts_with('-') => {}
-                // `env`'s own program: its options are its own.
-                _ => in_env = false,
-            }
+    fn var(&self, name: &str) -> Option<String> {
+        match self.vars.get(name) {
+            Some(value) => value.clone(),
+            None => (self.env)(name)?.into_string().ok(),
         }
     }
 
-    /// A command that starts no Codex, for what it changes in this shell.
-    fn builtin(&mut self, words: &[Vec<Part>], plain: &[Option<String>], end: End) {
-        let first = plain
-            .iter()
-            .zip(words)
-            .position(|(value, word)| assigned(word).is_none() && value.as_deref() != Some("{"));
-        let Some(first) = first else {
-            for (word, value) in words.iter().zip(plain) {
-                self.assign(word, value.as_deref(), false);
+    /// One simple command: the Codex it starts, or what it changes in this
+    /// shell.
+    fn command(&mut self, words: &[Word], depth: usize) -> Option<Launch> {
+        match words.split_first() {
+            None => return None,
+            Some((first, args)) if first.known() == Some("cd") => {
+                self.cd(match args {
+                    [dir] => dir.known().filter(|dir| !dir.starts_with('-')),
+                    _ => None,
+                });
+                return None;
             }
-            return;
-        };
-        let rest = first + 1..plain.len();
-        match plain[first].as_deref() {
-            Some("cd") if end == End::Apart => self.resolved = false,
-            Some("cd") => {
-                let mut args = plain[rest]
-                    .iter()
-                    .filter(|arg| !matches!(arg.as_deref(), Some("-L" | "-P" | "-e" | "--")));
-                match (args.next(), args.next()) {
-                    (None, _) => {
-                        let home = self.var("HOME").ok().flatten();
-                        self.cd(home.as_ref().and_then(|home| home.to_str()));
-                    }
-                    (Some(Some(dir)), None) if dir != "-" => self.cd(Some(dir)),
-                    _ => self.cd(None),
-                }
-            }
-            Some("export") => {
-                for at in rest {
-                    if !self.assign(&words[at], plain[at].as_deref(), true)
-                        && let Some(name) = plain[at].as_deref()
-                        && let Some((_, exported)) = self.vars.get_mut(name)
-                    {
-                        *exported = true;
-                    }
-                }
-            }
-            Some("unset") => {
-                for name in plain[rest].iter().flatten() {
-                    self.vars.insert(name.clone(), (Ok(None), true));
-                }
-            }
-            Some("pushd" | "popd" | "source" | "." | "eval" | "alias") | None => {
-                self.resolved = false
+            Some((first, args)) if first.known() == Some("export") => {
+                self.resolved &= self.assign(args).is_empty();
+                return None;
             }
             Some(_) => {}
         }
+        // What comes before a program changes nothing after it.
+        let mut child = self.clone();
+        let found = child.program(words, depth);
+        self.resolved &= found.is_some();
+        found
     }
 
-    /// Take `word` as an assignment, its whole expansion `value`: whether it
-    /// is one.
-    fn assign(&mut self, word: &[Part], value: Option<&str>, exported: bool) -> bool {
-        let Some(name) = assigned(word) else {
-            return false;
-        };
-        let exported = exported
-            || match self.vars.get(name) {
-                Some((_, exported)) => *exported,
-                None => (self.env)(name).is_some(),
+    /// The Codex that `words` start, by themselves or through a program
+    /// before it.
+    fn program(&mut self, words: &[Word], depth: usize) -> Option<Launch> {
+        let mut words = words;
+        loop {
+            words = self.assign(words);
+            let (first, args) = words.split_first()?;
+            if first.is_codex() {
+                return Some(self.launch(args));
+            }
+            let name = first.known().and_then(|name| name.rsplit('/').next());
+            match name {
+                Some("exec") => words = args,
+                Some("env") => words = self.env_options(args),
+                Some("sh" | "bash" | "dash" | "zsh") if depth > 0 => {
+                    // `sh -c`, `bash -lc`.
+                    let line = args.iter().position(|arg| {
+                        let arg = arg.known().unwrap_or_default();
+                        arg.starts_with('-') && !arg.starts_with("--") && arg.ends_with('c')
+                    })?;
+                    return self.run(args.get(line + 1)?.known()?, depth - 1);
+                }
+                _ => {
+                    // A program the deck doesn't know may start Codex
+                    // elsewhere or with other variables.
+                    self.resolved &= matches!(name, Some("npx" | "bunx"));
+                    // `mise exec codex@latest -- codex …`: the first names a
+                    // tool.
+                    let after_dashes = args
+                        .windows(2)
+                        .position(|pair| pair[0].known() == Some("--") && pair[1].is_codex())
+                        .map(|dashes| dashes + 1);
+                    let codex = after_dashes.or_else(|| args.iter().position(Word::is_codex))?;
+                    return Some(self.launch(&args[codex + 1..]));
+                }
+            }
+        }
+    }
+
+    /// Take the assignments `words` start with: what follows them.
+    fn assign<'w>(&mut self, words: &'w [Word]) -> &'w [Word] {
+        let mut words = words;
+        while let Some((word, rest)) = words.split_first()
+            && let Some(name) = word.assigned()
+        {
+            let value = word.known().map(|word| word[name.len() + 1..].to_string());
+            self.vars.insert(name.to_string(), value);
+            words = rest;
+        }
+        words
+    }
+
+    /// Follow `env`'s own words, assignments and `-C`: what follows them.
+    fn env_options<'w>(&mut self, words: &'w [Word]) -> &'w [Word] {
+        let mut words = words;
+        loop {
+            words = self.assign(words);
+            words = match words {
+                [option, dir, rest @ ..] if matches!(option.known(), Some("-C" | "--chdir")) => {
+                    self.cd(dir.known());
+                    rest
+                }
+                [option, rest @ ..] if option.text.starts_with("--chdir=") => {
+                    self.cd(option.known().map(|option| &option["--chdir=".len()..]));
+                    rest
+                }
+                [option, rest @ ..] if option.text.starts_with('-') => {
+                    self.resolved = false;
+                    rest
+                }
+                _ => return words,
             };
-        let value = value
-            .and_then(|value| value.split_once('='))
-            .map(|(_, value)| Some(value.to_string()))
-            .ok_or(());
-        self.vars.insert(name.to_string(), (value, exported));
-        true
+        }
     }
 
     fn cd(&mut self, dir: Option<&str>) {
@@ -1465,48 +1342,18 @@ impl Shell<'_> {
         self.resolved &= self.cwd.is_some();
     }
 
-    /// `name` as this shell sees it.
-    fn var(&self, name: &str) -> Result<Option<OsString>, ()> {
-        match self.vars.get(name) {
-            Some((value, _)) => value.clone().map(|value| value.map(OsString::from)),
-            None => Ok((self.env)(name)),
-        }
-    }
-
-    /// `word` as the shell expands it. A variable that isn't set counts as
-    /// one the deck can't tell: a file the shell reads may set it.
-    fn expand(&self, word: &[Part]) -> Option<String> {
-        let mut expanded = String::new();
-        for part in word {
-            match part {
-                Part::Text(text) => expanded.push_str(text),
-                Part::Var(name) => expanded.push_str(self.var(name).ok()??.to_str()?),
-                Part::Home => expanded.push_str(self.var("HOME").ok()??.to_str()?),
-                Part::Unknown => return None,
-            }
-        }
-        Some(expanded)
-    }
-
     /// Codex started here, with `args`.
-    fn launch(&self, args: &[Option<String>]) -> Launch {
+    fn launch(&self, args: &[Word]) -> Launch {
+        let args: Vec<Option<String>> = args
+            .iter()
+            .map(|arg| arg.known().map(str::to_string))
+            .collect();
         let env = |name: &str| match self.vars.get(name) {
-            Some((_, false)) => Ok((self.env)(name)),
-            _ => self.var(name),
+            Some(value) => value.clone().map(|value| Some(value.into())).ok_or(()),
+            None => Ok((self.env)(name)),
         };
-        Launch::new(args, env, self.cwd.clone(), self.resolved)
+        Launch::new(&args, env, self.cwd.clone(), self.resolved)
     }
-}
-
-/// The name `word` assigns, if it is `NAME=…`.
-fn assigned(word: &[Part]) -> Option<&str> {
-    let Some(Part::Text(text)) = word.first() else {
-        return None;
-    };
-    crate::event::is_env_assignment(text)
-        .then(|| text.split_once('='))
-        .flatten()
-        .map(|(name, _)| name)
 }
 
 #[cfg(all(test, unix))]

@@ -16441,21 +16441,14 @@ impl AgentPtyRegistry {
         });
         // Issue #2956: the key bindings a ring of this generation is checked
         // against, on every unix and whether or not the helper is installed.
-        // Any pane may turn out to run Codex by its hooks, so each keeps the
-        // sources; only a spawn that names Codex reads them now.
+        // Any pane may turn out to run Codex by its hooks, so each keeps
+        // where to look; the rings read it.
         #[cfg(unix)]
-        let ring_keys = {
-            let (command, env, cwd) = (opts.command, &opts.env, opts.cwd);
-            crate::inbox_hub::off_the_executor(|| {
-                crate::composer_probe::install::ring_keys_at_spawn(
-                    command,
-                    opts.agent_type.as_ref(),
-                    &preallocated_id,
-                    env,
-                    cwd,
-                )
-            })
-        };
+        let ring_keys = Some(crate::composer_probe::install::ring_keys_at_spawn(
+            opts.command,
+            &opts.env,
+            opts.cwd,
+        ));
         #[cfg(not(unix))]
         let ring_keys = None;
         let opts = SpawnOptions {

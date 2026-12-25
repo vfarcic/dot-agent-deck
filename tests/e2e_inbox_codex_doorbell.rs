@@ -702,12 +702,26 @@ fn codex_with_config(name: &str, config: &str) -> (Deck, Codex, String) {
     (deck, codex, id)
 }
 
+/// How a [`codex_with_project`] stand-in gets to the project folder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum EntersBy {
+    /// The pane starts there.
+    ItsPane,
+    /// The pane starts in the home folder; its command names the project.
+    ItsCommand,
+    /// The same, but the command reads the project's path from a file, so
+    /// only the running stand-in shows where it is. It runs as a script named
+    /// `codex`, as npm's Codex does. Linux: elsewhere the deck reads no
+    /// process.
+    #[cfg(target_os = "linux")]
+    AFile,
+}
+
 /// A Codex stand-in, idle with a task queued, whose project folder binds `b`
-/// to accept a list row and is recorded in Codex's own config as `trust`. The
-/// pane starts in the project, or, with `cd`, in the home folder with the
-/// project entered by its command.
-fn codex_with_project(name: &str, trust: &str, cd: bool) -> (Deck, Codex, String) {
-    let deck = Deck::with(PREPARED);
+/// to accept a list row and is recorded in Codex's own config as `trust`.
+fn codex_with_project(name: &str, trust: &str, enters: EntersBy) -> (Deck, Codex, String) {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut deck = Deck::with(PREPARED);
     let project = deck.daemon.home.join("project");
     std::fs::create_dir_all(project.join(".codex")).unwrap();
     std::fs::write(
@@ -724,11 +738,22 @@ fn codex_with_project(name: &str, trust: &str, cd: bool) -> (Deck, Codex, String
         ),
     )
     .unwrap();
-    let codex = if cd {
-        let enter = format!("cd '{}' && ", project.display());
-        deck.codex_through(name, MEASURED, &enter)
-    } else {
-        deck.codex_in(name, MEASURED, "", &project)
+    let codex = match enters {
+        EntersBy::ItsPane => deck.codex_in(name, MEASURED, "", &project),
+        EntersBy::ItsCommand => {
+            let enter = format!("cd '{}' && ", project.display());
+            deck.codex_through(name, MEASURED, &enter)
+        }
+        #[cfg(target_os = "linux")]
+        EntersBy::AFile => {
+            let named = deck.script.with_file_name("codex");
+            std::fs::rename(&deck.script, &named).unwrap();
+            deck.script = named;
+            let file = deck.daemon.home.join("project-path");
+            std::fs::write(&file, project.to_str().unwrap()).unwrap();
+            let enter = format!("cd \"$(cat '{}')\" && ", file.display());
+            deck.codex_through(name, MEASURED, &enter)
+        }
     };
     deck.latched(&codex, MEASURED);
     deck.idle(&codex);
@@ -736,13 +761,19 @@ fn codex_with_project(name: &str, trust: &str, cd: bool) -> (Deck, Codex, String
     (deck, codex, id)
 }
 
-/// Scenario: Start a Codex stand-in in a trusted project whose own `.codex/config.toml` binds `b`, a letter the token head can hold, to accept a list row, once in a pane that starts in the project and once with the command `cd <project> && codex` from another folder, and queue a task. The deck types nothing, through the settle window and after, and the card's reason is the key binding.
+/// Scenario: Start a Codex stand-in in a trusted project whose own `.codex/config.toml` binds `b`, a letter the token head can hold, to accept a list row, once in a pane that starts in the project, once with the command `cd <project> && codex` from another folder, and once with a command that reads the project's path from a file, and queue a task. The deck types nothing, through the settle window and after, and the card's reason is the key binding.
 #[spec("inbox/codex/027")]
 #[test]
 fn codex_027_a_projects_key_binding_on_a_head_letter_is_never_rung() {
-    for cd in [false, true] {
+    let ways = [
+        EntersBy::ItsPane,
+        EntersBy::ItsCommand,
+        #[cfg(target_os = "linux")]
+        EntersBy::AFile,
+    ];
+    for (n, enters) in ways.into_iter().enumerate() {
         let (deck, codex, id) =
-            codex_with_project(&format!("codex-027-project-{cd}"), "trusted", cd);
+            codex_with_project(&format!("codex-027-project-{n}"), "trusted", enters);
         let held = || {
             let inbox = &deck.record(&codex)["inbox"];
             inbox["wake_hold"] == "cannot_type" && inbox["hold_detail"]["cause"] == "key_binding"
@@ -750,10 +781,10 @@ fn codex_027_a_projects_key_binding_on_a_head_letter_is_never_rung() {
         common::wait_until(RING_WAIT, || !bytes(&codex.pane).is_empty() || held());
         assert!(
             bytes(&codex.pane).is_empty(),
-            "cd {cd}: the deck rang a Codex whose project binds `b`: {:?}",
+            "{enters:?}: the deck rang a Codex whose project binds `b`: {:?}",
             codex.typed()
         );
-        assert!(held(), "cd {cd}: {}", deck.record(&codex));
+        assert!(held(), "{enters:?}: {}", deck.record(&codex));
         unchanged(&codex.pane, MEASURED_SETTLE + Duration::from_secs(3));
         state(&deck.daemon, &codex.pane, &id, "queued");
     }
@@ -763,7 +794,8 @@ fn codex_027_a_projects_key_binding_on_a_head_letter_is_never_rung() {
 #[spec("inbox/codex/027")]
 #[test]
 fn codex_027_an_untrusted_projects_key_binding_is_still_rung() {
-    let (deck, codex, id) = codex_with_project("codex-027-untrusted", "untrusted", false);
+    let (deck, codex, id) =
+        codex_with_project("codex-027-untrusted", "untrusted", EntersBy::ItsPane);
     let line = delivered(&deck, &codex, &id);
     assert_eq!(codex.typed(), typed_ring(&line));
 }

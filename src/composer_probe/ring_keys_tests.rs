@@ -88,7 +88,24 @@ enum Asked {
 }
 
 fn ask(keys: &Arc<CodexRingKeys>) -> Result<(), RingKeysHold> {
-    keys.check("a", None, Duration::from_secs(30))
+    check(keys, None, Duration::from_secs(30))
+}
+
+/// A ring's read of the pane whose child is `child`, waited for at most
+/// `bound`.
+fn check(
+    keys: &Arc<CodexRingKeys>,
+    child: Option<u32>,
+    bound: Duration,
+) -> Result<(), RingKeysHold> {
+    let (tx, rx) = mpsc::channel();
+    let read = keys.start("a", child, move |answer| {
+        let _ = tx.send(answer);
+    })?;
+    rx.recv_timeout(bound).unwrap_or_else(|_| {
+        keys.give_up(read);
+        Err(RingKeysHold::Unreadable)
+    })
 }
 
 /// What the head does with `value` on a list's `accept`.
@@ -475,7 +492,7 @@ fn landed(keys: &CodexRingKeys) {
 fn a_stalled_read_is_the_only_one_and_is_recorded() {
     let (keys, answer, reads) = stalling();
     for _ in 0..5 {
-        assert_eq!(keys.check("a", None, SHORT), Err(RingKeysHold::Unreadable));
+        assert_eq!(check(&keys, None, SHORT), Err(RingKeysHold::Unreadable));
     }
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(keys.hold(), Some(RingKeysHold::Unreadable));
@@ -491,7 +508,7 @@ fn a_stalled_read_is_the_only_one_and_is_recorded() {
 #[test]
 fn a_late_binding_still_holds() {
     let (keys, answer, _) = stalling();
-    assert!(keys.check("a", None, SHORT).is_err());
+    assert!(check(&keys, None, SHORT).is_err());
     answer
         .send(Reading {
             found: Found::Bound(LIST, Source::User),
@@ -524,21 +541,8 @@ fn a_read_that_panics_is_not_left_out() {
     assert!(keys.lock().out.is_none());
 }
 
-#[test]
-fn a_projects_binding_from_a_guessed_folder_does_not_latch_before_codex_runs() {
-    let found = Reading {
-        found: Found::Bound(LIST, Source::Project),
-        resolved: false,
-    };
-    let (keys, answer, _) = stalling();
-    answer.send(found).unwrap();
-    assert_eq!(keys.check("a", None, Duration::from_secs(30)), Ok(()));
-    answer.send(found).unwrap();
-    let asked = keys.check("a", Some(1), Duration::from_secs(30));
-    assert_eq!(asked, Err(RingKeysHold::Bound(LIST)));
-}
-
-/// A child of this test running `argv[0]`, stopped by its own handle.
+/// A child of this test, stopped by its own handle. Its programs wait on its
+/// input, so one it started ends with it.
 #[cfg(target_os = "linux")]
 struct Running(std::process::Child);
 
@@ -550,40 +554,270 @@ impl Drop for Running {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Machine {
+    /// A program that is `native/codex` by its own `argv[0]`, and a script
+    /// `bin/codex` holding `script`.
+    fn install(&self, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(self.path("native")).unwrap();
+        let native = self.path("native/codex");
+        if !native.exists() {
+            std::os::unix::fs::symlink("/bin/sh", native).unwrap();
+        }
+        self.write("bin/codex", &format!("#!/bin/sh\n{}\n", self.fill(script)));
+        let mode = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(self.path("bin/codex"), mode).unwrap();
+    }
+
+    /// `argv` running in `dir` with `home` as its `CODEX_HOME`, once a
+    /// process of it runs `until`.
+    fn run(&self, argv: &[&str], dir: &str, home: &str, until: &str) -> Running {
+        let mut child = std::process::Command::new(self.fill(argv[0]));
+        child
+            .args(argv[1..].iter().map(|arg| self.fill(arg)))
+            .current_dir(self.path(dir))
+            .env("CODEX_HOME", self.path(home))
+            .env("HOME", self.path("home"))
+            .stdin(std::process::Stdio::piped());
+        let child = Running(child.spawn().unwrap());
+        let until = self.fill(until);
+        let runs = |pid: u32| {
+            crate::composer_probe::observe::proc_argv(pid)
+                .is_some_and(|argv| argv.iter().take(2).any(|word| *word == *until))
+        };
+        let end = Instant::now() + Duration::from_secs(30);
+        let pid = child.0.id();
+        while !runs(pid)
+            && !crate::composer_probe::observe::children(pid)
+                .into_iter()
+                .any(runs)
+        {
+            assert!(Instant::now() < end, "{until} must run");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        child
+    }
+}
+
+/// `native/codex`, waiting for its input to end.
+#[cfg(target_os = "linux")]
+const NATIVE: [&str; 3] = ["@/native/codex", "-c", "read -r _; :"];
+
+#[cfg(target_os = "linux")]
+fn asked_of(keys: &Arc<CodexRingKeys>, child: &Running) -> Asked {
+    match check(keys, Some(child.0.id()), Duration::from_secs(30)) {
+        Ok(()) => Asked::Rings,
+        Err(RingKeysHold::Bound(_)) => Asked::Bound,
+        Err(RingKeysHold::Unreadable) => Asked::Unreadable,
+    }
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn a_running_codex_is_read_by_its_own_process() {
-    use std::os::unix::fs::PermissionsExt;
     let machine = Machine::new();
     machine.trust("repo", "\"trusted\"", "");
     machine.write("repo/.codex/config.toml", BINDS);
     machine.write("other/config.toml", BINDS);
-    machine.write("bin/codex", "#!/bin/sh\nread -r _\n");
-    let shim = machine.path("bin/codex");
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
-    for (dir, home, args, expected) in [
-        ("repo", "home/.codex", vec![], Asked::Bound),
-        ("home", "other", vec![], Asked::Bound),
-        ("home", "home/.codex", vec!["-C", "@/repo"], Asked::Bound),
-        ("home", "home/.codex", vec![], Asked::Rings),
+    machine.install("read -r _");
+    let shell = ["/bin/sh", "-c", "@/native/codex -c 'read -r _; :'; :"];
+    let bound = "tui.keymap.list.accept=\"b\"";
+    for (argv, until) in [
+        (vec!["@/bin/codex"], "@/bin/codex"),
+        (NATIVE.to_vec(), "@/native/codex"),
+        (shell.to_vec(), "@/native/codex"),
     ] {
-        let args: Vec<String> = args.iter().map(|arg| machine.fill(arg)).collect();
-        let mut child = std::process::Command::new(&shim);
-        child
-            .args(&args)
-            .current_dir(machine.path(dir))
-            .env("CODEX_HOME", machine.path(home))
-            .env("HOME", machine.path("home"))
-            .stdin(std::process::Stdio::piped());
-        let child = Running(child.spawn().unwrap());
-        // The command alone says nothing of any of it.
-        let keys = machine.keys("my-launcher", &[], "home");
-        let asked = keys.check("a", Some(child.0.id()), Duration::from_secs(30));
-        let asked = match asked {
-            Ok(()) => Asked::Rings,
-            Err(RingKeysHold::Bound(_)) => Asked::Bound,
-            Err(RingKeysHold::Unreadable) => Asked::Unreadable,
+        for (dir, home, args, expected) in [
+            ("repo", "home/.codex", vec![], Asked::Bound),
+            ("home", "other", vec![], Asked::Bound),
+            ("home", "home/.codex", vec!["-C", "@/repo"], Asked::Bound),
+            ("home", "home/.codex", vec!["-c", bound], Asked::Bound),
+            ("home", "home/.codex", vec![], Asked::Rings),
+        ] {
+            if argv == shell && !args.is_empty() {
+                continue;
+            }
+            let argv = [argv.clone(), args].concat();
+            let child = machine.run(&argv, dir, home, until);
+            // The command alone says nothing of any of it.
+            let keys = machine.keys("my-launcher", &[], "home");
+            assert_eq!(asked_of(&keys, &child), expected, "{dir} {home} {argv:?}");
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_codex_script_is_read_by_the_codex_it_starts() {
+    let start = "@/native/codex -c 'read -r _; :'";
+    for (script, bound_home, expected) in [
+        (
+            format!("CODEX_HOME=@/other {start}; :"),
+            "other",
+            Asked::Bound,
+        ),
+        (
+            format!("cd @/repo; {start}; :"),
+            "repo/.codex",
+            Asked::Bound,
+        ),
+        (
+            format!("{start} -c 'tui.keymap.list.accept=\"b\"'; :"),
+            "unused",
+            Asked::Bound,
+        ),
+        // The script's own home binds, and the Codex it starts reads another.
+        (
+            format!("CODEX_HOME=@/clean {start}; :"),
+            "home/.codex",
+            Asked::Rings,
+        ),
+    ] {
+        let machine = Machine::new();
+        machine.trust("repo", "\"trusted\"", "");
+        std::fs::create_dir_all(machine.path("clean")).unwrap();
+        machine.write(&format!("{bound_home}/config.toml"), BINDS);
+        machine.install(&script);
+        let child = machine.run(&["@/bin/codex"], "home", "home/.codex", "@/native/codex");
+        let keys = machine.keys("codex", &[], "home");
+        assert_eq!(asked_of(&keys, &child), expected, "{script}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn what_the_command_suggests_never_outlives_the_read_of_the_running_codex() {
+    use crate::composer_probe::install::ring_keys_at_spawn;
+    let machine = Machine::new();
+    machine.install("");
+    machine.trust("repo", "\"trusted\"", "");
+    machine.write("repo/.codex/config.toml", BINDS);
+    machine.write("bound/config.toml", BINDS);
+    let clean = machine.path("home/.codex").display().to_string();
+    let bound = machine.path("bound").display().to_string();
+    for (command, home) in [
+        ("work-codex", &bound),
+        (". ./env.sh; codex", &bound),
+        ("codex", &bound),
+        ("if true; then cd @/home; fi; codex", &clean),
+        ("direnv exec @/home codex", &clean),
+        ("command cd @/home; codex", &clean),
+        ("cd @/home || exit 1; codex", &clean),
+    ] {
+        let env = [
+            (
+                "HOME".to_string(),
+                machine.path("home").display().to_string(),
+            ),
+            ("CODEX_HOME".to_string(), home.clone()),
+        ];
+        let repo = machine.path("repo").display().to_string();
+        let spawned = || {
+            let command = machine.fill(command);
+            ring_keys_at_spawn(Some(&command), &env, Some(&repo))
         };
-        assert_eq!(asked, expected, "{dir} {home} {args:?}");
+        // Codex runs in another folder, with a home that binds nothing.
+        let keys = spawned();
+        let child = machine.run(&NATIVE, "home", "home/.codex", "@/native/codex");
+        assert_eq!(keys.hold(), None, "{command}");
+        assert_eq!(asked_of(&keys, &child), Asked::Rings, "{command}");
+        // The binding the running Codex does load holds, and stays.
+        let keys = spawned();
+        let child = machine.run(&NATIVE, "home", "bound", "@/native/codex");
+        assert_eq!(asked_of(&keys, &child), Asked::Bound, "{command}");
+        assert!(matches!(keys.hold(), Some(RingKeysHold::Bound(_))));
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_process_runs_codex_itself_or_as_a_script() {
+    for (argv, expected) in [
+        ("codex", Some(("", Runs::Itself))),
+        ("/opt/codex/bin/codex -C /x", Some(("-C /x", Runs::Itself))),
+        (
+            "node /lib/node_modules/@openai/codex/bin/codex.js -p w",
+            Some(("-p w", Runs::Script)),
+        ),
+        ("/usr/bin/node /usr/bin/codex", Some(("", Runs::Script))),
+        (
+            "/bin/sh /home/me/bin/codex resume",
+            Some(("resume", Runs::Script)),
+        ),
+        ("python3.12 /home/me/bin/codex", Some(("", Runs::Script))),
+        ("codex app-server", None),
+        ("node /usr/bin/codex mcp-server", None),
+        ("bash -c codex", None),
+        ("vim /home/me/bin/codex", None),
+        ("dot-agent-deck wrap --agent codex -- codex", None),
+        ("", None),
+    ] {
+        let argv: Vec<String> = argv.split_whitespace().map(str::to_string).collect();
+        let found = codex_args(&argv).map(|(args, runs)| (args.join(" "), runs));
+        let expected = expected.map(|(args, runs)| (args.to_string(), runs));
+        assert_eq!(found, expected, "{argv:?}");
+    }
+    // A program that put its whole title in one word.
+    assert_eq!(codex_args(&["npm exec @openai/codex".to_string()]), None);
+}
+
+#[test]
+fn an_override_with_endless_segments_is_ignored() {
+    let machine = Machine::new();
+    let long = vec!["a"; 60_000].join(".");
+    let command = format!("codex -c {long}=1");
+    assert_eq!(machine.asked(&command, &[], "repo"), Asked::Rings);
+    machine.write("home/.codex/config.toml", BINDS);
+    assert_eq!(machine.asked(&command, &[], "repo"), Asked::Bound);
+}
+
+#[test]
+fn a_launch_counts_as_followed_only_where_each_step_is_one_the_deck_knows() {
+    let machine = Machine::new();
+    std::fs::create_dir_all(machine.path("other")).unwrap();
+    let env = |name: &str| (name == "HOME").then(|| machine.path("home").into_os_string());
+    let resolved = |command: &str| {
+        Launch::of_command(&machine.fill(command), &env, machine.path("repo")).resolved
+    };
+    for command in [
+        "codex",
+        "exec codex --yolo",
+        "cd @/home && codex",
+        "cd ~; codex",
+        "CODEX_HOME=@/other codex",
+        "export CODEX_HOME=@/other; codex",
+        "env CODEX_HOME=@/other codex",
+        "env -C @/home codex",
+        "env --chdir=@/home codex",
+        "sh -c 'cd @/home && exec codex -C @/repo'",
+        "npx @openai/codex@latest",
+    ] {
+        assert!(resolved(command), "{command}");
+    }
+    for command in [
+        "my-launcher",
+        "direnv exec . codex",
+        "sudo codex",
+        "mise exec codex@latest -- codex",
+        "if true; then cd @/home; fi; codex",
+        "command cd @/home; codex",
+        ". ./env.sh; codex",
+        "(cd @/home && codex)",
+        "cd @/home || exit 1; codex",
+        "cd @/home | cat; codex",
+        "cd @/home & codex",
+        "unset CODEX_HOME; codex",
+        "CODEX_HOME=@/other; codex",
+        "export CODEX_HOME; codex",
+        "env -u CODEX_HOME codex",
+        "env -i codex",
+        "cd -; codex",
+        "cd \"$(cat dir)\" && codex",
+        "cd `cat dir` && codex",
+        "cd \"$NOT_SET\" && codex",
+        "codex -C \"$NOT_SET\"",
+    ] {
+        assert!(!resolved(command), "{command}");
     }
 }

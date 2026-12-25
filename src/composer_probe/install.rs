@@ -970,21 +970,16 @@ pub(crate) fn spawn_start_dir(
     std::fs::canonicalize(&dir).unwrap_or(dir)
 }
 
-/// Issue #2956: the key-binding check of a spawn running `command`, declared
-/// as `declared`, with `env` its own variables over the daemon's and `cwd` as
-/// [`spawn_start_dir`] reads it. A spawn that names Codex is read now, before
-/// its child exists, and waited for at most
-/// [`super::ring_keys::SPAWN_READ_WAIT`]; any other keeps its sources for a
-/// ring that finds it runs Codex. Off the executor, with no lock held.
+/// Issue #2956: the key-binding check of a spawn running `command`, with `env`
+/// its own variables over the daemon's and `cwd` as [`spawn_start_dir`] reads
+/// it. Reads no file: a ring that finds the pane runs Codex does.
 #[cfg(unix)]
 pub fn ring_keys_at_spawn(
     command: Option<&str>,
-    declared: Option<&AgentType>,
-    agent_id: &str,
     env: &[(String, String)],
     cwd: Option<&str>,
-) -> Option<std::sync::Arc<super::ring_keys::CodexRingKeys>> {
-    use super::ring_keys::{CodexRingKeys, SPAWN_READ_WAIT, system_dir};
+) -> std::sync::Arc<super::ring_keys::CodexRingKeys> {
+    use super::ring_keys::{CodexRingKeys, system_dir};
     let env = env.to_vec();
     let lookup = move |name: &str| {
         env.iter()
@@ -1000,15 +995,7 @@ pub fn ring_keys_at_spawn(
         let lookup = lookup.clone();
         move || spawn_start_dir(cwd.as_deref(), &lookup, &here)
     };
-    let keys = std::sync::Arc::new(CodexRingKeys::for_launch(command, lookup, start, system));
-    if matches!(
-        pane_class(command, declared),
-        PaneClass::Direct(ProbeAgent::Codex) | PaneClass::Launcher(ProbeAgent::Codex)
-    ) {
-        // What it finds is kept for the rings; nothing is decided here.
-        let _ = keys.check(agent_id, None, SPAWN_READ_WAIT);
-    }
-    Some(keys)
+    std::sync::Arc::new(CodexRingKeys::for_launch(command, lookup, start, system))
 }
 
 /// How long after a failed attempt to make the daemon's instance the next
