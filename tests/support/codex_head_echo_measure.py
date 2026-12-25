@@ -10,12 +10,13 @@ and reaped before returning. Every submitted line starts a real model turn on
 the harness's imported login, which runs to its end before the next trial.
 
 The deck's staged transaction is reproduced at its own timing: the token head
-`(xxxxxx)` alone in one write; the rest of the line in one write as soon as the
-composer holds exactly the head with the cursor after it (checked after every
+`(xxxxxx)` alone in one write; the rest of the line as one bracketed paste
+(issue #2955), in one write, as soon as the composer holds exactly the head with the cursor after it (checked after every
 PTY read, and at least every 10 ms, the transaction's tick); the Enter once
 the composer holds exactly the whole line and no sooner than 150 ms after the
 later of the rest's write and that echo (`SUBMIT_DELAY`, issue #2467). Withdrawals send 0x7f, one per owned
-character, as the deck does. pyte only schedules the writes; the Rust tests
+character, as the deck does. The captures committed for 0.160.0 and 0.164.0
+were made before the rest became a paste, with it typed as keys. pyte only schedules the writes; the Rust tests
 replay the raw bytes through the deck's evidence state and screen profile and
 decide every reading from those.
 
@@ -203,6 +204,9 @@ class Recorder:
         assert written == len(data), 'single-write trial was partial'
         return t
 
+    def paste(self, text, label):
+        return self.send('\x1b[200~' + text + '\x1b[201~', label)
+
     def snap(self, name):
         self.points[name] = len(self.raw)
         self.frames[name] = {'text': self.text(), 'cursor': [self.screen.cursor.y, self.screen.cursor.x],
@@ -291,7 +295,7 @@ class Recorder:
             raise RuntimeError('trial %d: no exact head echo within the echo wait: %s' % (n, self.text()))
         trial['head_seen'] = seen
         self.points['mark:rest-%d' % n] = len(self.raw)
-        trial['rest_sent'] = self.send(rest, 'rest-%d' % n)
+        trial['rest_sent'] = self.paste(rest, 'rest-%d' % n)
         rest_done = self.events[-1]['done']
         seen = self.poll(lambda: self.holds(line) or self.dialog(), ECHO_WAIT)
         if seen is None or self.dialog():
@@ -354,8 +358,8 @@ class Recorder:
 
     def staged_head_then(self, name, line, rest_part):
         """The head alone, its exact echo, then `rest_part` (a strict prefix
-        of the rest: the writer took only that much of the second stage), its
-        echo, then the strict withdrawal of everything owned."""
+        of the rest: the writer took only that much of the paste, and ended
+        it), its echo, then the strict withdrawal of everything owned."""
         if not self.ready():
             raise RuntimeError('%s: composer not empty and ready: %s' % (name, self.text()))
         head = line[:8]
@@ -369,7 +373,7 @@ class Recorder:
             raise RuntimeError('%s: no exact head echo: %s' % (name, self.text()))
         if rest_part:
             self.points['mark:rest:%s' % name] = len(self.raw)
-            entry['rest_sent'] = self.send(rest_part, 'rest:' + name)
+            entry['rest_sent'] = self.paste(rest_part, 'rest:' + name)
         entry['seen'] = self.poll(lambda: self.holds(owned) or self.dialog(), ECHO_WAIT)
         entry['dialog'] = self.dialog()
         self.pump(.3)
@@ -409,7 +413,7 @@ class Recorder:
         entry['sent'] = self.send(head, name)
         if self.poll(lambda: self.holds(head), ECHO_WAIT) is None:
             raise RuntimeError('%s: no exact head echo: %s' % (name, self.text()))
-        entry['rest_sent'] = self.send(rest, 'rest:' + name)
+        entry['rest_sent'] = self.paste(rest, 'rest:' + name)
         rest_done = self.events[-1]['done']
         entry['line_seen'] = self.poll(lambda: self.holds(line), ECHO_WAIT)
         if entry['line_seen'] is None:
