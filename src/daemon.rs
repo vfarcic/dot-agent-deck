@@ -3817,14 +3817,17 @@ fn note_claude_turn(registry: &AgentPtyRegistry, event: &AgentEvent) {
             (event.pane_id.as_deref(), event.agent_id.as_deref())
         && registry.is_live_owner(pane_id, agent_id)
     {
-        registry.claude_turns().note(event);
+        registry
+            .claude_turns()
+            .note(event, registry.person_input_seq(pane_id));
     }
 }
 
 /// Issue #2944: the daemon half of Claude Code interrupt detection
-/// (`crate::claude_interrupt`). Reads transcripts on a blocking thread, and
-/// only of turns under way whose pane took a person's input lately; with none
-/// it does no I/O. Torn down by `.abort()` like the Codex monitor.
+/// (`crate::claude_interrupt`). Reads transcripts, and for a turn with no
+/// output yet its pane's screen, on a blocking thread, and only of turns under
+/// way whose pane took a person's input lately; with none it does no I/O. Torn
+/// down by `.abort()` like the Codex monitor.
 async fn run_claude_interrupt_monitor(
     registry: Arc<AgentPtyRegistry>,
     state: SharedState,
@@ -3859,8 +3862,11 @@ async fn poll_claude_interrupts(
     if due.is_empty() {
         return (watcher, Vec::new());
     }
+    let registry = Arc::clone(registry);
     tokio::task::spawn_blocking(move || {
-        let interrupted = watcher.read(due);
+        let interrupted = watcher.read(due, |turn| {
+            registry.claude_stopped_box(&turn.pane_id, &turn.agent_id)
+        });
         (watcher, interrupted)
     })
     .await
@@ -3870,10 +3876,10 @@ async fn poll_claude_interrupts(
     })
 }
 
-/// Issue #2944: report a Claude Code turn its transcript records as
-/// interrupted, unless the agent has moved on since it was read. The hook
-/// loop notes an event before it applies it, so a turn still noted as under
-/// way while the state lock is held is the one the card shows.
+/// Issue #2944: report a Claude Code turn found interrupted, unless the agent
+/// has moved on since it was read. The hook loop notes an event before it
+/// applies it, so a turn still noted as under way while the state lock is held
+/// is the one the card shows.
 async fn report_claude_interrupt(
     state: &SharedState,
     event_tx: &broadcast::Sender<BroadcastMsg>,
@@ -3895,7 +3901,7 @@ async fn report_claude_interrupt(
         tracing::info!(
             pane_id = %escape_id_for_log(&turn.pane_id),
             agent_id = %escape_id_for_log(&turn.agent_id),
-            "the Claude Code session log records an interrupted turn; marked Idle"
+            "the person interrupted a Claude Code turn; marked Idle"
         );
     }
 }

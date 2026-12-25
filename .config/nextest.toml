@@ -308,10 +308,11 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 # waits could report (2026-12-08); its passing runs take 20-50s. 4 x 60s:
 # the window stays under the test daemon's 300s lifetime cap, so a slow run is
 # killed here, with nextest's report, before its daemon goes away under it
-# (PR #2739 review). The filter tracks the test function name; update it with
-# any rename.
+# (PR #2739 review). `inbox/claude/060` waits on a real Haiku turn the same way
+# and hit that default on 2026-12-25. The filter tracks the test function names;
+# update it with any rename.
 [[profile.default.overrides]]
-filter = 'test(=claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message)'
+filter = 'test(=claude_059_live_a_turn_interrupted_with_esc_reads_idle_and_holds_the_next_message) | test(=claude_060_live_an_esc_before_any_output_reads_idle)'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 # Issue #2505: `status/waiting/008`'s task-notification case starts a real

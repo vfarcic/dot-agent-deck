@@ -1988,6 +1988,18 @@ impl AgentPtyRegistry {
             .is_some_and(|grid| crate::doorbell_screen::turn_running(typing.profile, &grid))
     }
 
+    /// Issue #2985: what Claude Code's input box in `pane_id` holds while its
+    /// latest clean frame shows no turn running and no dialog. `None`
+    /// otherwise, for an empty box, and for any other agent. Not subject to
+    /// whether the doorbell types into the agent: nothing is typed on it.
+    pub fn claude_stopped_box(&self, pane_id: &str, agent_id: &str) -> Option<String> {
+        let generation = self.doorbell_generation(pane_id, agent_id)?;
+        if generation.agent != Some(crate::event::AgentType::ClaudeCode) {
+            return None;
+        }
+        crate::doorbell_screen::claude_stopped_box(&generation.bus.clean_frame()?)
+    }
+
     /// Issue #2620: type `text` into `agent_id`'s input box in `pane_id` as
     /// one bracketed paste and press Enter once, the way a person would, so
     /// the agent receives an ordinary user turn.

@@ -15379,6 +15379,14 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Does not assert:** a real OpenCode, or Pi's own report of an interrupt (`pi-extension/test/orchestrator.test.ts`).
 - **Platform coverage:** mac+linux.
 
+##### inbox/doorbell/072 — A Claude Code turn stopped with Esc before any output turns its card Idle (issue #2985).
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY; Fast (`src/claude_interrupt.rs`), the prompt matched against the input box in each form the log records it, and `tests/doorbell_claude_notice.rs` (`inbox/doorbell/067`), the running-turn lines.
+- **Agent:** none (a program reporting as `claude_code` that draws Claude Code 2.1.358's screens as recorded on 2026-12-25; the test writes the log record).
+- **Asserts:** with a log that ends in the prompt, a pane that took the person's Esc and then shows that prompt back in the input box goes from Thinking to Idle. A pane whose person types ahead stays Thinking, with the prompt's own words under a spinner and with other words while a reply is written, and so does a pane that shows the first one's screen with no key pressed.
+- **Test:** `doorbell_072_an_esc_before_any_output_reads_idle` in `tests/e2e_inbox_doorbell.rs`.
+- **Does not assert:** that a real Claude Code draws these screens (`inbox/claude/060`); the message hold, which the same report sets (`inbox/doorbell/070`); the desktop app, which reads the same daemon status.
+- **Platform coverage:** mac+linux.
+
 #### inbox/probe
 
 The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an agent's input box through the agent's own Ctrl+G, and holding what a user types while a check runs. It is built a commit at a time: the daemon feeds the output hook every byte an agent writes (inbox/probe/004), moves the input epoch at the PTY writer's enqueue and notes the output's queries into it (inbox/probe/001, 045, 060), and nothing in the daemon reads what the probe computes or calls the rest of it yet.
@@ -17377,9 +17385,18 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Asserts:** a first posted task, handed over by Claude Code's own wake, starts a turn running `timeout 300 tail -f /dev/null` in the Bash tool, and the card reads Thinking or Working (the control); Esc written to the pane ends the turn (`esc to interrupt` leaves the screen), and the card reads Idle within ten seconds; a second posted sentinel-writing task is not rung for inside the hold and is rung for after it (the log names `doorbell rang`), Claude Code's prompt hook hands it over as delivery 1.1 in the transcript, Haiku writes the sentinel once, and the task is acknowledged after one hand-over and kept out of the user's prompt history.
 - **Test:** `claude_059_live_a_turn_interrupted_with_esc_reads_idle_and_holds_the_next_message` in `tests/e2e_inbox_claude_live.rs`.
 - **Skips:** where the deck's Claude Code facts are not Go, or the installed release cannot be checked (`installed::checkable`).
-- **Does not assert:** the default one-minute hold or a prompt lifting it (`inbox/doorbell/071`); a busy status nothing refreshes (`inbox/doorbell/067`); a pane the deck cannot check, where the Esc holds the doorbell as typing does; an Esc before the turn has any output, which Claude Code records nowhere; other agents (`inbox/doorbell/070`); macOS.
+- **Does not assert:** the default one-minute hold or a prompt lifting it (`inbox/doorbell/071`); a busy status nothing refreshes (`inbox/doorbell/067`); a pane the deck cannot check, where the Esc holds the doorbell as typing does; an Esc before the turn has any output (`inbox/claude/060`); other agents (`inbox/doorbell/070`); macOS.
 - **Platform coverage:** linux.
 - **Cost:** two cheap model turns.
+
+##### inbox/claude/060 — Live: a Claude Code turn stopped with Esc before any output reads Idle (issue #2985).
+- **Layer:** L2 real agent, lane 2 (PTY-attached, `tests/e2e_inbox_claude_live.rs`).
+- **Agent:** Claude Code, Haiku.
+- **Asserts:** a typed prompt starts a turn, and Esc right after the card reads busy puts the prompt back in Claude Code's input box; the card reads Idle within ten seconds. Sent again with Enter, the turn keeps reading busy for two seconds while a draft is typed under it.
+- **Test:** `claude_060_live_an_esc_before_any_output_reads_idle` in `tests/e2e_inbox_claude_live.rs`.
+- **Does not assert:** a pasted prompt or a slash command (Fast, `src/claude_interrupt.rs`, on recorded forms); the message hold (`inbox/claude/059`, `inbox/doorbell/071`); other agents.
+- **Platform coverage:** mac+linux.
+- **Cost:** two cheap model turns, both cut short.
 
 ##### inbox/claude/046 — Claude Code outside the deck's recorded process tree still takes and acknowledges its messages.
 - **Layer:** L2 real agent, lane 2 (PTY-attached).
