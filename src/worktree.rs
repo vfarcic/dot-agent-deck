@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::agent_pty::{AgentRecord, TabMembership};
+use crate::agent_pty::{AgentPtyRegistry, AgentRecord, TabMembership};
 use crate::worktree_owner::Creator;
 
 // ---------------------------------------------------------------------------
@@ -102,13 +102,13 @@ pub fn worktree_of_record(record: &AgentRecord) -> Option<PathBuf> {
 /// tree's fate, and the entry is never put back.
 ///
 /// Two kinds of caller take it. An ORDINARY cleanup takes it to remove the
-/// tree, and only once nothing it can see still runs there:
-/// [`cleanup_after_stop`] after [`worktree_still_in_use`] finds no live agent
-/// rooted in it, `close_agents::cleanup_worktree` after it holds the
-/// directory against new spawns — so for a multi-role orchestration the entry
-/// survives every earlier ordinary sibling close — and a failed dispatch's
-/// rollback (`dispatch::rollback_dispatched_worktree`), which leaves a tree
-/// still on disk whose entry it could not take. An EXPLICIT keep
+/// tree, and only while it holds the directory against new spawns
+/// (`close_agents::hold_for_removal`), which it cannot while something runs
+/// there: [`cleanup_after_stop`], `close_agents::cleanup_worktree` — so for a
+/// multi-role orchestration the entry survives every earlier ordinary sibling
+/// close — and a failed dispatch's rollback
+/// (`dispatch::rollback_dispatched_worktree`), which leaves a tree still on
+/// disk whose entry it could not take. An EXPLICIT keep
 /// ([`keep_on_request`]) takes it before stopping anything, whatever siblings
 /// still run in the tree, so that no ordinary cleanup finds it afterwards.
 pub fn take_worktree(worktrees: &WorktreeRegistry, worktree_dir: &Path) -> Option<WorktreeEntry> {
@@ -120,10 +120,9 @@ pub fn take_worktree(worktrees: &WorktreeRegistry, worktree_dir: &Path) -> Optio
 
 /// S1: whether any live agent in `records` is still rooted in `worktree_dir` —
 /// its orchestration cwd (shared by EVERY role pane of a multi-role
-/// orchestration) or a single-agent card's cwd. The close watcher calls this
-/// AFTER `close_agent` has dropped the closing agent, so an empty result means
-/// the just-closed agent was the LAST one in the worktree and it is safe to
-/// remove. While a sibling role is still live the shared worktree must survive.
+/// orchestration) or a single-agent card's cwd. It answers for the moment
+/// `records` was copied, so no removal is decided by it: that takes
+/// `close_agents::hold_for_removal`.
 pub fn worktree_still_in_use(records: &[AgentRecord], worktree_dir: &Path) -> bool {
     agents_rooted_in_worktree(records, worktree_dir) > 0
 }
@@ -502,20 +501,22 @@ pub fn keep_on_request(worktrees: &WorktreeRegistry, worktree: &Path) -> Option<
 }
 
 /// The worktree half of an ordinary `StopAgent` (PRD #220), run detached once
-/// the agent is stopped. Only when no agent in `live_records` is still rooted
-/// in `worktree` was this the last stop, and only then is the registry entry
-/// taken and the tree removed, unless it holds uncommitted work. A stop that
+/// the agent is stopped. Only when nothing `registry` runs or is starting is
+/// rooted in `worktree` was this the last stop, and only then is the entry
+/// taken and the tree removed, unless it holds uncommitted work. The hold that
+/// decides it refuses starts in the tree until the removal is done, as
+/// `close_agents::cleanup_worktree` does, and it asks no other agent's folder,
+/// which may be on a disk that does not answer (PRD #2828). A stop that
 /// keeps the tree took the entry before it stopped anything
 /// ([`keep_on_request`]), so this finds none. Answers what to broadcast as
 /// `WorktreeKept`: `None` when the tree was removed or nothing was done.
 pub async fn cleanup_after_stop(
-    live_records: &[AgentRecord],
+    registry: &Arc<AgentPtyRegistry>,
     worktrees: &WorktreeRegistry,
     worktree: &Path,
 ) -> Option<KeptWorktree> {
-    if count_agents_rooted_in(live_records.to_vec(), worktree).await > 0 {
-        return None;
-    }
+    let _removal_hold = crate::close_agents::hold_for_removal(registry, worktree).await?;
+    registry.pause_point("stop-worktree-checked").await;
     let entry = take_worktree(worktrees, worktree)?;
     remove_worktree(worktree, &entry.clone_dir, RemovalPolicy::KeepIfDirty).await
 }
@@ -2681,7 +2682,8 @@ mod tests {
             !reg.lock().unwrap().contains_key(&wt),
             "the entry is taken, so no later close removes it"
         );
-        assert_eq!(cleanup_after_stop(&[], &reg, &wt).await, None);
+        let agents = Arc::new(AgentPtyRegistry::new());
+        assert_eq!(cleanup_after_stop(&agents, &reg, &wt).await, None);
         assert!(wt.exists(), "the clean tree is kept");
 
         // Dirty and kept on request: reported as on request, not as dirty.
@@ -2693,10 +2695,12 @@ mod tests {
         // Without a keep: a stop that is not the last leaves the entry, and
         // the last stop removes a clean tree.
         record_worktree(&reg, &wt, &repo);
-        let sibling = vec![pane_in("pane-2", &wt)];
-        assert_eq!(cleanup_after_stop(&sibling, &reg, &wt).await, None);
+        let sibling = agents.hold_dir_for_dispatch(&wt, &wt).ok();
+        assert!(sibling.is_some(), "something else is starting in the tree");
+        assert_eq!(cleanup_after_stop(&agents, &reg, &wt).await, None);
         assert!(reg.lock().unwrap().contains_key(&wt), "the entry stays");
-        assert_eq!(cleanup_after_stop(&[], &reg, &wt).await, None);
+        drop(sibling);
+        assert_eq!(cleanup_after_stop(&agents, &reg, &wt).await, None);
         assert!(!wt.exists());
     }
 

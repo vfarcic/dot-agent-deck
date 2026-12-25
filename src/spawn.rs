@@ -1631,7 +1631,8 @@ async fn abort_closed_orchestration(
 /// Best-effort by construction, and it never reports failure upwards: the caller
 /// is already returning the ORIGINAL spawn error, which is what the user needs to
 /// see. A role that somehow survives is caught downstream instead — the dispatch
-/// rollback re-asks `worktree_still_in_use` before it removes anything.
+/// rollback holds the worktree, which it cannot while a role runs there, before it
+/// removes anything.
 ///
 /// Uses the same close protocol as the `AttachRequest::StopAgent` handler
 /// (`begin_pane_close` → `close_agent` → `unregister_pane` → `finish_pane_close`)

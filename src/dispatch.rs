@@ -1902,14 +1902,13 @@ enum RollbackOutcome {
 /// somehow outlived its teardown must cost a retained directory, not a deleted
 /// working directory.
 ///
-/// The guard is
-/// [`agents_rooted_in_worktree`](crate::worktree::agents_rooted_in_worktree),
-/// the counting form of the
-/// [`worktree_still_in_use`](crate::worktree::worktree_still_in_use)
-/// predicate the tab-close path in `daemon_protocol` asks before its own removal
-/// — one is defined in terms of the other, so the two call sites cannot drift on
-/// what "rooted in" means, and the count is what lets the message name how many
-/// agents the user has to close. Note the hazard here differs in kind from #236's (the
+/// The guard is the removal hold
+/// ([`hold_for_removal`](crate::close_agents::hold_for_removal)) the tab-close
+/// path in `daemon_protocol` takes before its own removal, so the two call sites
+/// cannot drift on what "rooted in" means, and no agent starts in the tree while
+/// it is being removed. When it is refused,
+/// [`agents_rooted_in_worktree`](crate::worktree::agents_rooted_in_worktree)
+/// counts the agents the message tells the user to close. Note the hazard here differs in kind from #236's (the
 /// tab-close path's "never force-remove a dirty tree"): this is about live
 /// processes, not uncommitted content, which is why `Force` is still correct once
 /// the tree is genuinely empty of agents.
@@ -1938,12 +1937,18 @@ async fn rollback_dispatched_worktree(
     clone_dir: &Path,
     branch: &str,
 ) -> RollbackOutcome {
-    let live = crate::worktree::count_agents_rooted_in(
-        registry.agent_records_for_worktree_cleanup(),
-        worktree_dir,
-    )
-    .await;
-    if live > 0 {
+    // Held until this returns, so nothing starts in the tree while it is
+    // removed. Taken from the folders the registry recorded, so it waits for no
+    // other agent's folder; only the message's count resolves those.
+    let Some(_removal_hold) = crate::close_agents::hold_for_removal(registry, worktree_dir).await
+    else {
+        // An agent that is still starting is in no record yet, hence at least one.
+        let live = crate::worktree::count_agents_rooted_in(
+            registry.agent_records_for_worktree_cleanup(),
+            worktree_dir,
+        )
+        .await
+        .max(1);
         tracing::warn!(
             worktree = %worktree_dir.display(),
             live,
@@ -1952,7 +1957,8 @@ async fn rollback_dispatched_worktree(
              (and its branch) in place rather than deleting their working directory"
         );
         return RollbackOutcome::Retained { live };
-    }
+    };
+    registry.pause_point("rollback-worktree-checked").await;
 
     // Issue #1958: take cleanup ownership through the registry entry BEFORE
     // deleting anything. A close that ended this dispatch while it was starting
@@ -4260,6 +4266,74 @@ mod tests {
         );
         assert!(!worktree_dir.exists());
         assert!(!branch_exists(tmp.path(), &repo, "agent/dispatch-survivor"));
+    }
+
+    /// Scenario: a dispatch's spawn failed, and an agent starts in its worktree
+    /// while the rollback is between its check and the removal. The start is
+    /// refused, or the worktree stays, and once the rollback is done nothing
+    /// holds the folder. An agent on its way there before the check keeps the
+    /// worktree, its branch and its record.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_rollback_never_removes_the_tree_under_an_agent_started_meanwhile() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_repo_in(tmp.path(), &repo);
+        let worktree_dir = tmp.path().join("repo-dispatch-late");
+        let branch = "agent/dispatch-late";
+        create_worktree(&repo, &worktree_dir, branch, Creator::dispatch("late"))
+            .await
+            .unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let worktrees = new_worktree_registry();
+        record_worktree(&worktrees, &worktree_dir, &repo);
+
+        let (checked, go_on) = registry.pause_at_for_test("rollback-worktree-checked");
+        let rollback = {
+            let (registry, worktrees) = (registry.clone(), worktrees.clone());
+            let (worktree_dir, repo) = (worktree_dir.clone(), repo.clone());
+            tokio::spawn(async move {
+                rollback_dispatched_worktree(&registry, &worktrees, &worktree_dir, &repo, branch)
+                    .await
+            })
+        };
+        checked.await.expect("the rollback has checked the tree");
+        let started = registry.reserve_spawn_in_for_test(&worktree_dir);
+        let _ = go_on.send(());
+        let outcome = rollback.await.unwrap();
+        assert!(
+            started.is_err() || worktree_dir.exists(),
+            "the worktree was removed under an agent started in it"
+        );
+        assert!(
+            matches!(
+                started,
+                Err(crate::agent_pty::AgentPtyError::DirBeingRemoved(_))
+            ),
+            "{started:?}"
+        );
+        let branch_cleanup_failed = false;
+        assert_eq!(
+            outcome,
+            RollbackOutcome::Reclaimed {
+                branch_cleanup_failed
+            }
+        );
+        assert!(!worktree_dir.exists());
+
+        create_worktree(&repo, &worktree_dir, branch, Creator::dispatch("late"))
+            .await
+            .unwrap();
+        record_worktree(&worktrees, &worktree_dir, &repo);
+        let starting = registry
+            .reserve_spawn_in_for_test(&worktree_dir)
+            .expect("the hold ends with the rollback");
+        let outcome =
+            rollback_dispatched_worktree(&registry, &worktrees, &worktree_dir, &repo, branch).await;
+        assert_eq!(outcome, RollbackOutcome::Retained { live: 1 });
+        assert!(worktree_dir.exists() && branch_exists(tmp.path(), &repo, branch));
+        assert!(worktrees.lock().unwrap().contains_key(&worktree_dir));
+        registry.release_spawn_for_test(&starting);
     }
 
     /// PR #2431 round 5: a single-agent dispatch `name`, with a caller and a

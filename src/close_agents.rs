@@ -3923,6 +3923,45 @@ mod tests {
         deck.shutdown().await;
     }
 
+    /// Scenario: close the last agent of a dispatched unit the ordinary way,
+    /// and start another in its worktree while the cleanup is between its check
+    /// and the removal. The start is refused, or the worktree stays: no agent
+    /// runs in a deleted folder. The folder can be started in again afterwards
+    /// when it was kept.
+    #[tokio::test]
+    async fn a_stops_cleanup_never_removes_the_tree_under_an_agent_started_meanwhile() {
+        let deck = Deck::new().await;
+        let (agent, _id, wt) = single_in_worktree(&deck, "solo").await;
+        let (checked, go_on) = deck.registry.pause_at_for_test("stop-worktree-checked");
+        let (done, _done_release) = deck
+            .registry
+            .pause_at_for_test("stop-worktree-cleanup-done");
+
+        deck.client.stop_agent(&agent).await.expect("stop");
+        checked.await.expect("the cleanup has checked the tree");
+        let started = deck.registry.reserve_spawn_in_for_test(&wt);
+        let _ = go_on.send(());
+        done.await.expect("the cleanup finishes");
+
+        assert!(
+            started.is_err() || wt.exists(),
+            "the worktree was removed under an agent started in it"
+        );
+        assert!(
+            matches!(
+                started,
+                Err(crate::agent_pty::AgentPtyError::DirBeingRemoved(_))
+            ),
+            "{started:?}"
+        );
+        assert!(!wt.exists(), "nobody runs there, so it is removed");
+        std::fs::create_dir(&wt).unwrap();
+        let again = deck.registry.reserve_spawn_in_for_test(&wt);
+        assert!(again.is_ok(), "the hold ends with the cleanup: {again:?}");
+        deck.registry.release_spawn_for_test(&again.unwrap());
+        deck.shutdown().await;
+    }
+
     /// Scenario: issue #1958 F1 scenario B — one role of a dispatched
     /// orchestration is stopped the ordinary way and its cleanup is held; the
     /// other, last role is then stopped keeping the worktree. When the first

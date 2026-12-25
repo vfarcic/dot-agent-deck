@@ -132,6 +132,20 @@ fn startup_notice_tui_005_a_cancelled_quit_comes_back_to_it() {
     assert_eq!(ui.mode, UiMode::PaneInput);
 }
 
+/// Scenario: Stop, chosen over the notice, gets no answer from the daemon.
+/// Enter on the dialog that says so comes back to the notice.
+#[test]
+fn startup_notice_tui_005_an_unanswered_stop_comes_back_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = opened("Hello.", UiMode::Normal, dir.path());
+    ui.mode = UiMode::StopConfirm;
+    let unanswered = crate::embedded_pane::GuardedStop::Unchecked("no answer".into());
+    after_stop(&mut ui, Some(Ok(unanswered)));
+    assert_eq!(ui.mode, UiMode::StopConfirm);
+    handle_stop_confirm_key(KeyEvent::from(KeyCode::Enter), &mut ui);
+    assert_eq!(ui.mode, UiMode::StartupNotice);
+}
+
 /// Scenario: a terminal too narrow for `[Don't show again d]` refuses `d`,
 /// which would hide a notice nobody was told it hides; Escape still closes it.
 #[test]

@@ -131,7 +131,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::agent_pty::AgentPtyRegistry;
@@ -139,8 +139,8 @@ use crate::interrupted_work::{
     CloseSets, DismissOutcome, DismissedItem, GIT_FACTS_RESERVE, GitFacts, InterruptedItem,
     InterruptedList, InterruptedShow, ItemAgent, ItemKind, MAX_REPLY_BYTES, MAX_SHOWN_REPORT_BYTES,
     MAX_SHOWN_REPORTS, PrFact, REPORT_NOT_OF_ITEM, ReclaimOutcome, ReclaimVerdict, RefusalReason,
-    Resolved, RestoreVerdict, ShownReport, derive, fit_list, fit_show_page, reclaim_sentence,
-    resolve, still_interrupted,
+    Resolved, RestoreReason, RestoreVerdict, ShownReport, derive, fit_list, fit_show_page,
+    reclaim_sentence, resolve, still_interrupted,
 };
 use crate::interrupted_work_probe::{self as probe, Deadline};
 use crate::launch_records::LaunchRead;
@@ -309,10 +309,16 @@ async fn list_with(
 /// anybody ([`crate::agent_restore::folder_nobody_restores_in`]), that it cannot
 /// come back, and why. For what a client shows: a restore asks the folder
 /// itself. Only Windows has such folders. A folder that does not answer within
-/// [`GIT_FACT_TIMEOUT`] leaves every verdict as it was. One request asks at a
-/// time, until its folders have answered, so requests made while one does not
-/// answer leave no more threads waiting for it.
+/// [`GIT_FACT_TIMEOUT`] leaves its agents' verdicts as they were
+/// ([`ask_who_restores_in`]).
 async fn say_nobody_restores_there(agents: impl Iterator<Item = &mut ItemAgent>) {
+    say_nobody_restores_there_within(agents, GIT_FACT_TIMEOUT).await;
+}
+
+async fn say_nobody_restores_there_within(
+    agents: impl Iterator<Item = &mut ItemAgent>,
+    within: Duration,
+) {
     if !cfg!(any(windows, test)) {
         return;
     }
@@ -329,32 +335,80 @@ async fn say_nobody_restores_there(agents: impl Iterator<Item = &mut ItemAgent>)
     if places.is_empty() {
         return;
     }
-    static ASKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    let deadline = tokio::time::Instant::now() + GIT_FACT_TIMEOUT;
-    let Ok(Ok(turn)) = tokio::time::timeout_at(deadline, ASKING.acquire()).await else {
-        return;
-    };
-    let asked = tokio::task::spawn_blocking(move || {
-        let _turn = turn;
-        let refused = places.into_iter().filter_map(|(folder, of_a_team)| {
-            #[cfg(test)]
-            let why = seams::nobody_restores_in(Path::new(&folder), of_a_team);
-            #[cfg(not(test))]
-            let why = None;
-            let why = why
-                .or_else(|| crate::agent_restore::folder_nobody_restores_in(&folder, of_a_team))?;
-            Some(((folder, of_a_team), why))
-        });
-        refused.collect::<HashMap<_, _>>()
-    });
-    let Ok(Ok(refused)) = tokio::time::timeout_at(deadline, asked).await else {
-        return;
-    };
+    let asked: HashMap<_, _> = places
+        .into_iter()
+        .map(|place| (place.clone(), ask_who_restores_in(place, within)))
+        .collect();
+    let mut refused = HashMap::new();
+    for (place, mut asked) in asked {
+        let answer = tokio::time::timeout_at(asked.until, asked.answer.wait_for(Option::is_some));
+        if let Ok(Ok(answer)) = answer.await
+            && let Some(Some(reason)) = *answer
+        {
+            refused.insert(place, reason);
+        }
+    }
     for agent in offered {
         if let Some(reason) = place(agent).and_then(|place| refused.get(&place).copied()) {
             agent.restore = RestoreVerdict::NotRestorable { reason };
         }
     }
+}
+
+/// A folder, and whether a team's agent ran in it.
+type Place = (String, bool);
+
+/// A question [`ask_who_restores_in`] put to a folder.
+#[derive(Clone)]
+struct Asked {
+    /// When its askers stop waiting for the answer.
+    until: tokio::time::Instant,
+    /// `None` until the folder answered; then why nobody restores in it, if so.
+    answer: tokio::sync::watch::Receiver<Option<Option<RestoreReason>>>,
+}
+
+/// How many folders are asked at once. As many that do not answer keep every
+/// other folder's verdict back until one of them does.
+const FOLDERS_ASKED_AT_ONCE: usize = 8;
+
+/// Ask `place`'s folder whether nobody restores in it, or join the question
+/// already put to it. So a folder that does not answer keeps one thread however
+/// often it is listed, and only those who ask within `within` of its first
+/// question wait for it.
+fn ask_who_restores_in(place: Place, within: Duration) -> Asked {
+    static ASKED: LazyLock<Mutex<HashMap<Place, Asked>>> = LazyLock::new(Mutex::default);
+    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FOLDERS_ASKED_AT_ONCE);
+    let lock = || ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut questions = lock();
+    // One whose sender is gone was cut off with the runtime that asked it.
+    if let Some(asked) = questions.get(&place)
+        && asked.answer.has_changed().is_ok()
+    {
+        return asked.clone();
+    }
+    let (tell, answer) = tokio::sync::watch::channel(None);
+    let until = tokio::time::Instant::now() + within;
+    let asked = Asked { until, answer };
+    questions.insert(place.clone(), asked.clone());
+    drop(questions);
+    tokio::spawn(async move {
+        if let Ok(Ok(turn)) = tokio::time::timeout_at(until, TURNS.acquire()).await {
+            let (folder, of_a_team) = place.clone();
+            let why = tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                #[cfg(test)]
+                let why = seams::nobody_restores_in(Path::new(&folder), of_a_team);
+                #[cfg(not(test))]
+                let why = None;
+                why.or_else(|| crate::agent_restore::folder_nobody_restores_in(&folder, of_a_team))
+            });
+            if let Ok(why) = why.await {
+                tell.send_replace(Some(why));
+            }
+        }
+        lock().remove(&place);
+    });
+    asked
 }
 
 /// One item and its kept reports' bodies, framed as untrusted text: the
@@ -1322,10 +1376,33 @@ mod seams {
             .push(folder.to_path_buf());
     }
 
+    static SILENT: LazyLock<Mutex<HashMap<PathBuf, std::sync::mpsc::Receiver<()>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    /// PRD #2828: the next question about `folder` gets no answer until the
+    /// returned sender is dropped, as on a disk that stopped answering. A later
+    /// question is answered at once.
+    #[cfg(unix)]
+    pub(super) fn arm_silent(folder: &Path) -> std::sync::mpsc::Sender<()> {
+        let (release, released) = std::sync::mpsc::channel();
+        SILENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(folder.to_path_buf(), released);
+        release
+    }
+
     pub(super) fn nobody_restores_in(
         folder: &Path,
         of_a_team: bool,
     ) -> Option<crate::interrupted_work::RestoreReason> {
+        let silent = SILENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(folder);
+        if let Some(silent) = silent {
+            let _ = silent.recv();
+        }
         let folders = TEAM_FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
         (of_a_team && folders.iter().any(|one| one == folder))
             .then_some(crate::interrupted_work::RestoreReason::TeamFolder)

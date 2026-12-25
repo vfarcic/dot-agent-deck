@@ -2094,6 +2094,58 @@ fn a_teams_agent_on_a_disk_that_suits_no_team_is_not_said_to_come_back() {
     });
 }
 
+/// Scenario: list a team's three agents, in folders on disks that suit no team,
+/// while one of the disks does not answer. The other two are said not to come
+/// back, and the silent one's row stays as it was. A second list does not wait
+/// for the silent disk again, nor asks it again, and once the disk answers a
+/// list says it of all three.
+#[test]
+fn a_silent_folder_costs_only_its_own_row_the_verdict() {
+    use crate::interrupted_work::RestoreReason;
+    rt().block_on(async {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let folders = ["a", "silent", "z"].map(|name| dir.path().join(name));
+        for folder in &folders {
+            std::fs::create_dir(folder).unwrap();
+            seams::arm_unsuitable_for_team(folder);
+        }
+        let disk_answers = seams::arm_silent(&folders[1]);
+        let verdicts = async |within| {
+            let mut agents = folders.each_ref().map(|folder| ItemAgent {
+                attempt: AttemptId::new(RUN, 1).unwrap(),
+                name: None,
+                agent_type: None,
+                role: None,
+                folder: Some(folder.display().to_string()),
+                orchestration_id: Some("team".to_string()),
+                restore: RestoreVerdict::Resume,
+            });
+            say_nobody_restores_there_within(agents.iter_mut(), within).await;
+            agents.map(|agent| agent.restore)
+        };
+        let refused = RestoreVerdict::NotRestorable {
+            reason: RestoreReason::TeamFolder,
+        };
+        let but_the_silent = [refused, RestoreVerdict::Resume, refused];
+
+        assert_eq!(verdicts(Duration::from_secs(2)).await, but_the_silent);
+        let again =
+            tokio::time::timeout(Duration::from_secs(30), verdicts(Duration::from_secs(600)))
+                .await
+                .expect("a later list does not wait for the silent folder");
+        assert_eq!(again, but_the_silent);
+
+        drop(disk_answers);
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while verdicts(Duration::from_secs(2)).await != [refused; 3] {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a folder that answers again gets its verdict");
+    });
+}
+
 /// Auditor A2: right after the re-validation's first identity check, the
 /// worktree is moved aside and an exact copy of it (the same `.git`
 /// pointer, so the same git metadata directory, owner marker and branch) is

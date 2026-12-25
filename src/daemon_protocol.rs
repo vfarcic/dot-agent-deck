@@ -7468,10 +7468,9 @@ pub(crate) async fn stop_agent_request(
     // owns the cleanup of it too. `close_agent(&id)` below is keyed by
     // registry id and is unaffected either way; it is only the
     // pane-scoped work that is gated. The dispatched-worktree cleanup
-    // keeps reading the record directly: it is guarded by its own
-    // `worktree_still_in_use` sweep over the live records, which is the
-    // same "is anyone else using this?" question asked of a worktree
-    // instead of a pane.
+    // keeps reading the record directly: it is guarded by its own hold on
+    // the worktree (`hold_for_removal`), which is the same "is anyone else
+    // using this?" question asked of a worktree instead of a pane.
     //
     // Round-3 review (blocker 1): that gate is now taken from the
     // registry as a HOLD rather than as a boolean read, for two reasons
@@ -7608,7 +7607,7 @@ pub(crate) async fn stop_agent_request(
                         kept_on_request
                     } else {
                         crate::worktree::cleanup_after_stop(
-                            &registry.agent_records_for_worktree_cleanup(),
+                            &registry,
                             &worktree_registry,
                             &worktree,
                         )
