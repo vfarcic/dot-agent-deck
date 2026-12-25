@@ -183,6 +183,9 @@ pub struct GenerationDoorbell {
     /// Issue #2956: the key bindings of the Codex this generation runs, if
     /// it runs one, as the ring checks them.
     ring_keys: Option<Arc<CodexRingKeys>>,
+    /// Issue #2995: the claim of the job that writes the first byte of the
+    /// ring now holding the writer, once that job is queued.
+    first_job: Mutex<Option<Arc<crate::doorbell_txn::JobClaim>>>,
 }
 
 impl std::fmt::Debug for GenerationDoorbell {
@@ -216,7 +219,32 @@ impl GenerationDoorbell {
             switch: DoorbellSwitch::default(),
             dialog_quiet: Mutex::new(DialogQuiet::default()),
             ring_keys: None,
+            first_job: Mutex::new(None),
         }
+    }
+
+    /// Issue #2995: a ring took the writer and has written nothing.
+    pub fn ring_took_writer(&self) {
+        *self.first_job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Issue #2995: the ring holding the writer is about to queue a job. The
+    /// first one the writer starts is the ring's first byte.
+    pub fn ring_queues(&self, claim: &Arc<crate::doorbell_txn::JobClaim>) {
+        let mut first = self.first_job.lock().unwrap_or_else(|e| e.into_inner());
+        if first.as_ref().is_none_or(|job| job.started_at().is_none()) {
+            *first = Some(Arc::clone(claim));
+        }
+    }
+
+    /// Issue #2995: when the ring holding the writer wrote its first byte, or
+    /// the moment before; `None` while it has written nothing.
+    pub fn ring_first_byte_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.first_job
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()?
+            .started_at()
     }
 
     /// This generation with the key-binding check of its launch.

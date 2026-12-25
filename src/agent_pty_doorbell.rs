@@ -969,6 +969,7 @@ impl AgentPtyRegistry {
         F: Fn() -> Fut + Send + Sync,
         Fut: std::future::Future<Output = bool> + Send,
     {
+        generation.doorbell.ring_took_writer();
         let pane = generation.pane_id.clone();
         let agent = generation.agent_id.clone();
         let left = || deadline.saturating_duration_since(Instant::now());
@@ -1416,6 +1417,7 @@ impl AgentPtyRegistry {
                         "doorbell seam"
                     );
                     let ring = crate::composer_probe::epoch::DeckJobId::ring(txn.attempt());
+                    generation.doorbell.ring_queues(&claim);
                     let queued = if matches!(next, txn::Job::Paste(_)) {
                         guard.queue_ring_paste(bytes, claim, ring)
                     } else {

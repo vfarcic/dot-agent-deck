@@ -424,6 +424,12 @@ pub fn ring_still_admitted(inbox: &DoorbellFacts, config: &DoorbellConfig, now: 
 /// busy card's activity included, so a report from a turn that started since
 /// stops it), stops it until the next tick decides again.
 ///
+/// Issue #2995: once the ring's first byte is written, an idle admission also
+/// stands through changes that came only from the pane's output
+/// ([`crate::state::AppState::doorbell_admission_holds_past_output`]): where a
+/// Codex's status is read off its output, the echo of the ring's own line is
+/// such a change. A busy admission has no such exception.
+///
 /// Part 3, round 5-wake (plan §2.3): the check never waits on the hub's lock.
 /// The ring holds the writer, and the hub's holders can themselves wait on
 /// other locks, so a blocking read could hold the writer past the
@@ -447,25 +453,43 @@ pub(crate) fn ring_admission_check(
 {
     let (pane, agent, selected) = (pane.to_string(), agent.to_string(), selected.to_string());
     let config = config.clone();
+    // Taken here, before the ring has the writer: the check itself waits on no
+    // registry lock.
+    let doorbell = registry
+        .doorbell_generation(&pane, &agent)
+        .map(|generation| generation.doorbell);
     move || {
+        let doorbell = doorbell.clone();
         let state = Arc::clone(&state);
         let registry = Arc::clone(&registry);
         let (pane, agent, selected) = (pane.clone(), agent.clone(), selected.clone());
         let config = config.clone();
         Box::pin(async move {
             loop {
-                let now = {
+                let (now, holds) = {
                     let state = state.read().await;
-                    if past_busy {
+                    let now = if past_busy {
                         state.doorbell_admission_past_busy(&agent, &pane)
                     } else {
                         state.doorbell_admission(&agent, &pane)
-                    }
+                    };
+                    let holds = admission.is_some_and(|decided| {
+                        now.is_some_and(|now| decided.still_holds(&now))
+                            // Read after the state: a change the ring's own
+                            // echo made is only there once its byte was.
+                            || (!past_busy
+                                && doorbell
+                                    .as_ref()
+                                    .and_then(|doorbell| doorbell.ring_first_byte_at())
+                                    .is_some_and(|first_byte| {
+                                        state.doorbell_admission_holds_past_output(
+                                            &decided, &agent, &pane, first_byte,
+                                        )
+                                    }))
+                    });
+                    (now, holds)
                 };
-                if !admission
-                    .zip(now)
-                    .is_some_and(|(decided, now)| decided.still_holds(&now))
-                {
+                if !holds {
                     debug!(
                         target: "doorbell",
                         pane_id = %pane,

@@ -896,6 +896,8 @@ const JOB_REFUSED: u8 = 3;
 #[derive(Debug, Default)]
 pub struct JobClaim {
     state: AtomicU8,
+    /// Issue #2995: the wall clock right before the claim was started.
+    started_at: std::sync::OnceLock<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Where a [`JobClaim`] stands.
@@ -970,7 +972,10 @@ impl JobClaim {
             return Start::NotQueued;
         }
         let (to, verdict) = match pred(ctx) {
-            Ok(()) => (JOB_STARTED, Start::Started),
+            Ok(()) => {
+                self.stamp();
+                (JOB_STARTED, Start::Started)
+            }
             Err(reason) => (JOB_REFUSED, Start::Refused(reason)),
         };
         match self
@@ -982,11 +987,25 @@ impl JobClaim {
         }
     }
 
+    fn stamp(&self) {
+        self.started_at.get_or_init(chrono::Utc::now);
+    }
+
+    /// Issue #2995: a moment no later than the job's first byte and, once the
+    /// writer started the job, on the same clock a wrapper stamps its reports
+    /// with. `None` while it is not started: none of it is written.
+    pub fn started_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        (self.state() == ClaimState::Started)
+            .then(|| self.started_at.get().copied())
+            .flatten()
+    }
+
     /// The writer, before the job's first byte: `true` when this call moved
     /// the job from queued to started, so the writer may write it; `false`
     /// when it was no longer queued, because it was taken back (drop it
     /// unwritten) or an earlier `start` already started it.
     pub fn start(&self) -> bool {
+        self.stamp();
         self.state
             .compare_exchange(JOB_QUEUED, JOB_STARTED, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
