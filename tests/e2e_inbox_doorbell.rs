@@ -492,12 +492,13 @@ fn doorbell_072_an_esc_before_any_output_reads_idle() {
         line += 1;
         let reply = format!("● Once upon a time, line {line}");
         claude_screen(&daemon, &typing, &reply, PROMPT);
-        assert_eq!(
-            card_status(&daemon, &typing),
-            "thinking",
-            "a draft like the prompt while the reply is written"
+        assert!(
+            !common::wait_until(Duration::from_millis(200), || {
+                card_status(&daemon, &typing) != "thinking"
+            }),
+            "a draft like the prompt while the reply is written, but the card reads {}",
+            card_status(&daemon, &typing)
         );
-        std::thread::sleep(Duration::from_millis(200));
     }
     claude_screen(&daemon, &typing, "● Once upon a time", "and then a sequel");
     stays_busy(&typing, "a draft while the reply is written");
