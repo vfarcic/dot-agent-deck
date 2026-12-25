@@ -2026,14 +2026,14 @@ desktopScenario("fleet-view-page-pressed-finished", async (page) => {
 });
 
 // Start a fix not sent, because the text was left in the dispatcher's input
-// box: the button shows the red cross and says Not sent, and the dock under
-// the page says why.
+// box: the button shows the red cross and says Not sent and why (issue #3007), as
+// the dock under the page does.
 desktopScenario("fleet-view-page-pressed-not-sent", async (page) => {
   const frame = await pressStartFix(page, "working");
   await relistPress(page, { status: "idle", delivery: { typedState: "failed", state: "not_delivered", failReason: "left_in_input", waitReason: undefined } });
   await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "not-sent");
   await expect(frame.locator("#fix-ci [data-deck-icon=cross]")).toBeVisible();
-  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("Not sent");
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("Not sent: the text was left in its input box");
   await previewGone(page);
 });
 

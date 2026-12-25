@@ -788,6 +788,44 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expect(page.doc.body).not.toHaveTextContent(/daemon returned error/);
   });
 
+  /// Scenario: press a page button whose prompt starts with "#", which the deck refuses (issue #3007). The button itself says why it was not sent, without a hover, and what to do about it is under the page in full.
+  it("desktop/fleet-view/049: a refused press writes why on the button, not a bare Not sent", async () => {
+    const { runtime } = draw(pageViews('<section id="s"><button id="a" data-fleet-prompt="#2997: option A">A</button></section>')); // theme-invariant: an issue number in prompt text, not a colour.
+    const page = livePage(frame());
+    const why = "this button's prompt starts with `#`, which the dispatcher's input box runs as a command";
+    runtime.sendFleetControl.mockRejectedValueOnce(Object.assign(new Error(`daemon returned error: ${why}; ask the dispatcher to start that prompt with a word; nothing was sent`), { code: "text_invalid" }));
+    await act(async () => { page.click("#a"); });
+    expect(page.element("#a").querySelector("[data-deck=stage]")?.textContent).toBe(`Not sent: ${why}`);
+    expect(dispatcher()).toHaveTextContent(`Not sent: ${why}; ask the dispatcher to start that prompt with a word`);
+  });
+
+  /// Scenario: press a page button; the deck lists the press as not delivered, with a reason. The button says that reason, not a bare Not sent. A reason too long for a button is cut on it and whole in its description.
+  it.each([["a short reason", "the dispatcher closed before delivery"], ["a long reason", `the dispatcher ${"kept on refusing it and ".repeat(12)}closed`]])("desktop/fleet-view/049: a press listed as not delivered writes %s on the button", async (_name, detail) => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(B); });
+    await update(listed(views, (row) => { row.deliveries = [pagePress(lastRequest(runtime).requestId, "Ship B", { state: "not_delivered", detail })]; }));
+    const label = page.element(B).querySelector("[data-deck=stage]")?.textContent ?? "";
+    expect(label.startsWith("Not sent: the dispatcher ")).toBe(true);
+    expect(label.length).toBeLessThanOrEqual(121);
+    if (detail.length < 100) expect(label).toBe(`Not sent: ${detail}`);
+    expect(page.element(B)).toHaveAccessibleDescription(new RegExp(`Not sent: ${detail}`));
+  });
+
+  /// Scenario: a page has several earlier presses that were not sent when the deck refuses a new one. The new refusal is the last line of the receipts, which open at their foot, so it is the one in view.
+  it("desktop/fleet-view/049: a refusal is drawn below the earlier outcomes, where the receipts open", async () => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].deliveries = Array.from({ length: 6 }, (_, n) => pagePress(`old-${n}`, `Earlier ${n}`, { state: "not_delivered", typedState: "failed", failReason: "left_in_input" }));
+    const { runtime } = draw(views);
+    const page = livePage(frame());
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+    await act(async () => { page.click(B); });
+    const progress = within(dispatcher()).getByTestId("fleet-view-page-progress-page");
+    expect(progress.children.length).toBeGreaterThan(6);
+    expect(progress.lastElementChild).toHaveTextContent("Not sent: the dispatcher's pane is gone");
+  });
+
   /*
    * PR #2918 review: the deck refuses a press made in a view it has already replaced, and that refusal can reach the
    * desktop before the listing with the new view does. The refusal says so by its code (`CODE_STALE_VIEW`, "stale_view",

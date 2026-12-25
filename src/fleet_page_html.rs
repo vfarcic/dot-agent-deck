@@ -591,15 +591,16 @@ pub fn target_key(value: &str) -> String {
 /// target may hold or to ASCII whitespace: `&colon;`, `&period;`,
 /// `&lowbar;`, `&UnderBar;`, `&Tab;`, `&NewLine;` and `&fjlig;` (`fj`), the
 /// whole list in the HTML table (checked against Python's
-/// `html.entities.html5`). Every other named reference decodes to a
-/// character no target holds, so leaving it as written (its `&` refuses the
+/// `html.entities.html5`), and those [`command_prompts`] looks for: `&sol;`,
+/// `&excl;`, `&num;` and `&nbsp;`. No other named reference decodes to a
+/// character a target holds, so leaving it as written (its `&` refuses the
 /// value just the same) gives every value the same verdict and every target
 /// the same key as a full decoder would. A numeric reference to no character
 /// (zero, a surrogate, past U+10FFFF) is U+FFFD, as in a browser; one in
 /// U+0080 to U+009F is kept, where a browser maps most of them to other
 /// characters, none of which a target holds either.
 pub fn decode_char_refs(value: &str) -> std::borrow::Cow<'_, str> {
-    const NAMED: [(&str, &str); 7] = [
+    const NAMED: [(&str, &str); 11] = [
         ("colon;", ":"),
         ("period;", "."),
         ("lowbar;", "_"),
@@ -607,6 +608,12 @@ pub fn decode_char_refs(value: &str) -> std::borrow::Cow<'_, str> {
         ("Tab;", "\t"),
         ("NewLine;", "\n"),
         ("fjlig;", "fj"),
+        // What [`command_prompts`] looks for, and the space that may precede
+        // it. No target holds one either.
+        ("sol;", "/"),
+        ("excl;", "!"),
+        ("num;", "#"),
+        ("nbsp;", "\u{a0}"),
     ];
     if !value.contains('&') {
         return std::borrow::Cow::Borrowed(value);
@@ -703,6 +710,51 @@ pub fn long_button_names(html: &str, attribute: &str, max: usize) -> Vec<(String
         let length = name.chars().count();
         if length > max && seen.insert(name.to_string()) {
             out.push((name.chars().take(40).collect(), length));
+        }
+    }
+    out
+}
+
+/// A page's button whose prompt starts with a command character
+/// ([`command_prompts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandPrompt {
+    /// The button's `id`, when it has one that is not blank.
+    pub id: Option<String>,
+    /// The start of its prompt, at most 40 characters.
+    pub start: String,
+    /// The character the prompt starts with.
+    pub leader: char,
+}
+
+/// Issue #3007: the buttons of `html` whose prompt starts with a character
+/// that runs a command in an agent's input box, in page order. The prompt is
+/// read as a browser reads the attribute, and judged by the rule a press is
+/// ([`crate::typed_delivery::leading_command`]).
+pub fn command_prompts(html: &str) -> Vec<CommandPrompt> {
+    let mut out = Vec::new();
+    for tag in tags(html) {
+        let TagKind::Start { attrs, .. } = &tag.kind else {
+            continue;
+        };
+        // The first of two attributes with one name is the one a page reads.
+        let first = |wanted: &str| {
+            attrs
+                .iter()
+                .find(|(name, _)| name == wanted)
+                .map(|(_, value)| decode_char_refs(value))
+        };
+        let Some(prompt) = first(PROMPT_ATTRIBUTE) else {
+            continue;
+        };
+        if let Some(leader) = crate::typed_delivery::leading_command(&prompt) {
+            out.push(CommandPrompt {
+                id: first("id")
+                    .filter(|id| !id.trim().is_empty())
+                    .map(|id| id.into_owned()),
+                start: prompt.trim_start().chars().take(40).collect(),
+                leader,
+            });
         }
     }
     out
