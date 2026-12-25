@@ -259,6 +259,27 @@ Eligibility is revalidated under the PTY writer before each automatic write step
 
 **Accepted residuals (PRD #1666 part 2 G-fix review).** Two windows stay open by decision, and the user docs are worded to them. First, the check-to-write window: each step's recheck of the selected message (still in its generation's ringable queue), of human input and of the admission epoch happens before that step is handed to the PTY writer, and nothing revokes a step already handed over, so a fetch, an acknowledgement or a keystroke that lands between the last check and the write lets that one step through; a payload is one slice, not a per-character check. Closing it would need an execution-time write permit, and no hub lock is held across a PTY write to buy it. The separate cleanup CR is its own policy and can follow a message's settlement by design. Second, generation readiness is in daemon memory only (`AppState::pane_doorbell_ready`): a daemon that starts holding a generation it did not see start — a new `AppState` across a handover — has it `Unproven`, which withholds the doorbell (fail-closed) until that generation reports again: its own `SessionStart` (for Claude Code, plus its recognised prompt box) or its own Idle. No age fallback is applied. The `RestartDaemon` path stops managed agents before its successor starts, so it does not create this state; the residual is for any path that keeps a generation alive across a fresh `AppState`.
 
+### After an interrupt
+
+Issue #2944. When the person interrupts an agent's turn, the card goes to Idle and the agent's waiting messages are held for `INTERRUPT_HOLD` (60 s; `DOT_AGENT_DECK_INBOX_INTERRUPT_HOLD_MS`) or until the person prompts it, whichever comes first: they interrupted it to say something else, and a message handed over at once would start it on other work first.
+
+**Learning of the interrupt.** It reaches ingest as the agent's own `Idle` carrying `turn_interrupted` metadata (`TURN_INTERRUPTED_METADATA_KEY`), from whichever channel the agent has:
+
+| Agent | Channel |
+|---|---|
+| Claude Code | No hook runs. The hook CLI forwards the payload's `transcript_path` (`claude_transcript_path`), and `src/claude_interrupt.rs` reads the end of that file every 500 ms for 15 s after a person's input to a pane whose turn is under way, and after the turn starts. The interrupt counts when it is the last conversation record and is no older than the turn. |
+| Codex | Its `Interrupt` hook, and the rollout's `turn_aborted` record with `reason` `interrupted` (`src/codex_rollout_tail.rs`), read for each turn whose prompt hook named it, whether or not a deck message is involved. Both can report one interrupt; the second changes nothing. |
+| OpenCode | `session.error` named `MessageAbortedError`, as before. |
+| Pi | `agent_settled`'s `aborted`, or for a Pi without it the last reply's `stopReason` `aborted`, sent as `agent-event --type finished --interrupted`. An older CLI refuses the flag and gets the report without it. |
+| Antigravity | None that tells it from a turn that ended: the terminal signal is `idle` or `done` either way. The card goes to Idle, and nothing is held. |
+| Devin | None: its hook documentation names no event for an interrupted turn. |
+
+**The Claude Code gap.** An Esc before the turn has any output leaves no trace in the transcript: Claude Code puts the prompt back in its input box and writes no interrupt record. Measured with 2.1.358 on 2026-12-24 at 0, 0.25, 0.7, 1 and 2.5 s into a turn: the log then holds the same records as that of a turn still waiting for its first output, and no hook ran. The card keeps Thinking until the next prompt, and the restored prompt is a draft the doorbell does not type over.
+
+A report read from a log is checked again under the state lock against the agent's turns (`ClaudeTurns::still_running`, `CodexRolloutArms::supersedes`), so one found just as the person's next prompt lands is dropped.
+
+**The hold** lives in the hub (`InboxHub::note_interrupt`, `Receipts::interrupt_hold_until`) by generation, set in ingest before the turn edge that would let mail through. `engine::dispatch` pushes nothing to a stream or a once-waiter inside it, and the doorbell does not ring (`DoorbellFacts::interrupt_hold_until`), a re-wake included. A verbatim press, a press the deck types, and what an agent fetches itself are not held. A press waiting for the doorbell is rung for first, and an agent answering that ring with `inbox fetch` takes the rest of its mail too. A prompt that is neither a deck message, nor one the agent's harness submitted, nor one the agent scheduled for itself lifts the hold (`AppState::is_person_prompt`). A message handed to OpenCode's or Pi's own queue before the interrupt is out of the deck's hands.
+
 ## Environment reference
 
 These are developer and test tunings, not ordinary setup requirements. Daemon-read settings need a newly started daemon; changing a client's environment does not affect an existing daemon. All `INBOX_*` limit overrides below require positive integers and otherwise retain defaults. Count conversions saturate at their target integer size. Millisecond units are explicit in the names.
@@ -281,6 +302,7 @@ These are developer and test tunings, not ordinary setup requirements. Daemon-re
 | `DOT_AGENT_DECK_INBOX_ARM_GRACE_MS` | `10000` | Daemon: wait after native announcement before fallback; zero is allowed. |
 | `DOT_AGENT_DECK_INBOX_WAKE_STALL_AFTER_MS` | `120000` | Daemon: how long the oldest queued message may wait, with nothing working on the agent's side, before both clients show its messages as waiting to wake; zero is ignored. |
 | `DOT_AGENT_DECK_INBOX_BUSY_STALL_AFTER_MS` | `900000` | Daemon (issue #2389): how long the oldest queued message may wait for an agent reading Thinking, Working or Compacting with the agent sending nothing, before both clients show it as not taken (`no_activity`) and the wake as stalled; zero is ignored. |
+| `DOT_AGENT_DECK_INBOX_INTERRUPT_HOLD_MS` | `60000` | Daemon (issue #2944): how long after the person interrupted an agent's turn its waiting messages are held back, unless the person prompts it first ([After an interrupt](#after-an-interrupt)); zero/invalid retains default. |
 | `DOT_AGENT_DECK_INBOX_UNDELIVERED_NOTICE_AFTER_MS` | `300000` | Daemon: delegated message still unacknowledged produces an orchestrator notice; also bounds an assigned, unfetched offer before returning it to its pool. Zero/invalid retains default. |
 | `DOT_AGENT_DECK_INBOX_KEEPALIVE_MS` | `30000` | Daemon: idle waiter keepalive; zero/invalid retains default. `POSSESS_TTL` is three of it. |
 | `DOT_AGENT_DECK_INBOX_ARM_DEADLINE_MS` | `120000` | Daemon: how long after an OpenCode or Pi spawn with no registration before the card says its integration has not connected yet. |

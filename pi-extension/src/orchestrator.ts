@@ -195,6 +195,7 @@ export function buildAgentEventArgv(
 	type: string,
 	detail: AgentEventDetail = {},
 	session?: string,
+	interrupted = false,
 ): string[] {
 	if (!isAgentEventType(type)) {
 		throw new Error(
@@ -224,6 +225,10 @@ export function buildAgentEventArgv(
 	const id = agentSessionId(session);
 	if (id !== undefined) {
 		argv.push(`${AGENT_SESSION_FLAG}=${id}`);
+	}
+	// Issue #2944: only a turn's end can be one the person interrupted.
+	if (interrupted && type === "finished") {
+		argv.push(INTERRUPTED_FLAG);
 	}
 	return argv;
 }
@@ -359,6 +364,33 @@ export interface AgentEventReport {
 	detail: AgentEventDetail;
 	/** Pi's own session id (issue #2495), on every report that knows it. */
 	session?: string;
+	/** The person interrupted the turn this report ends (issue #2944). */
+	interrupted?: boolean;
+}
+
+/**
+ * The `agent-event` flag that says the person interrupted the turn (issue
+ * #2944), so the deck holds the agent's waiting messages back for a while.
+ */
+export const INTERRUPTED_FLAG = "--interrupted";
+
+/**
+ * Whether an `agent_settled` event ends a run the person interrupted: Pi's own
+ * `aborted` where the event has it, else what the run's latest reply said
+ * ({@link replyInterrupted}), for a Pi that predates it.
+ */
+export function settledInterrupted(event: unknown, latestReply: boolean): boolean {
+	const aborted = asRecord(event)?.aborted;
+	return typeof aborted === "boolean" ? aborted : latestReply;
+}
+
+/**
+ * Whether a `message_end` event ends a reply the person interrupted, or
+ * `undefined` for a message that is not the agent's reply.
+ */
+export function replyInterrupted(event: unknown): boolean | undefined {
+	const message = asRecord(asRecord(event)?.message);
+	return message?.role === "assistant" ? message.stopReason === "aborted" : undefined;
 }
 
 /** The `agent-event` flag that carries Pi's own session id (issue #2495). */
@@ -481,10 +513,20 @@ export type ReportLevel = (typeof REPORT_LEVELS)[number];
  * The argv for `report` at `level`, or `null` when that level has nothing to
  * send for it — a detail report at `lifecycle`.
  */
-export function reportArgvAt(report: AgentEventReport, level: ReportLevel, withSession = false): string[] | null {
+export function reportArgvAt(
+	report: AgentEventReport,
+	level: ReportLevel,
+	withSession = false,
+	withInterrupted = false,
+): string[] | null {
 	switch (level) {
 		case "detail":
-			return buildAgentEventArgv(report.type, report.detail, withSession ? report.session : undefined);
+			return buildAgentEventArgv(
+				report.type,
+				report.detail,
+				withSession ? report.session : undefined,
+				withInterrupted && report.interrupted === true,
+			);
 		case "lifecycle":
 			return isAgentState(report.type) ? buildAgentEventArgv(report.type) : null;
 	}
@@ -525,11 +567,13 @@ export function createReporter(run: (argv: string[], signal?: AbortSignal) => Pr
 } {
 	let level: ReportLevel = "detail";
 	let sessions = true;
+	let interrupts = true;
 	const send = async (report: AgentEventReport, signal?: AbortSignal): Promise<void> => {
 		let tried: ReportLevel | null = level;
 		let withSession = sessions && agentSessionId(report.session) !== undefined;
+		let withInterrupted = interrupts && report.interrupted === true;
 		while (tried !== null) {
-			const argv = reportArgvAt(report, tried, withSession);
+			const argv = reportArgvAt(report, tried, withSession, withInterrupted);
 			if (argv === null) {
 				return;
 			}
@@ -539,8 +583,14 @@ export function createReporter(run: (argv: string[], signal?: AbortSignal) => Pr
 				return;
 			} catch (err) {
 				if (err instanceof DeckExecError && isUnsupportedFlagFailure(err.outcome)) {
-					// Issue #2495: the session id is the newest flag, so a
-					// refusal drops it first, for the rest of the session.
+					// The newest flag is dropped first, for the rest of the
+					// session: the interrupt (issue #2944), then the session id
+					// (issue #2495).
+					if (withInterrupted) {
+						withInterrupted = false;
+						interrupts = false;
+						continue;
+					}
 					if (withSession) {
 						withSession = false;
 						sessions = false;
@@ -554,10 +604,15 @@ export function createReporter(run: (argv: string[], signal?: AbortSignal) => Pr
 					// Issue #2495: a failure that is not a refused flag keeps the
 					// session id on the retry while the CLI takes it, so a resumed
 					// Pi's first report still names its conversation.
+					// Issue #2944: and the interrupt, without which the deck would
+					// hand the agent its waiting messages at once.
 					const id = withSession ? agentSessionId(report.session) : undefined;
-					await run(id === undefined ? fallback : [...fallback, `${AGENT_SESSION_FLAG}=${id}`], signal).catch(
-						() => {},
-					);
+					const retry = [
+						...fallback,
+						...(id === undefined ? [] : [`${AGENT_SESSION_FLAG}=${id}`]),
+						...(withInterrupted && report.type === "finished" ? [INTERRUPTED_FLAG] : []),
+					];
+					await run(retry, signal).catch(() => {});
 				}
 				return;
 			}

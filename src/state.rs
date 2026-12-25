@@ -418,11 +418,15 @@ impl BackgroundTrack {
             // Subagent events never move the main thread's turn.
             _ if subagent.is_some() => {}
             EventType::Idle => {
-                self.scheduled_prompts = event
-                    .metadata
-                    .get(crate::event::SCHEDULED_PROMPTS_METADATA_KEY)
-                    .cloned()
-                    .unwrap_or_default();
+                // Issue #2944: an interrupted turn ran no `Stop`, so its Idle
+                // says nothing about what is scheduled.
+                if !event.is_turn_interrupted() {
+                    self.scheduled_prompts = event
+                        .metadata
+                        .get(crate::event::SCHEDULED_PROMPTS_METADATA_KEY)
+                        .cloned()
+                        .unwrap_or_default();
+                }
                 self.end_turn(now_ms);
             }
             EventType::QuotaBlocked => self.end_turn(now_ms),
@@ -5484,6 +5488,25 @@ impl AppState {
         self.apply_hook_event_watching_waiting(event, registry, None);
     }
 
+    /// Issue #2846: whether `event` opens a turn its pane's agent scheduled for
+    /// itself. Asked before the event is applied.
+    fn opens_scheduled_turn(&self, event: &AgentEvent) -> bool {
+        event
+            .pane_id
+            .as_deref()
+            .and_then(|pane| self.background_tracks.get(&self.pane_session_id(pane)?))
+            .is_some_and(|track| {
+                crate::injected_prompt::opens_scheduled_turn(event, &track.scheduled_prompts)
+            })
+    }
+
+    /// Issue #2944: whether `event` is a prompt the person sent
+    /// ([`AgentEvent::is_person_prompt`]), and not one the agent scheduled for
+    /// itself. Asked before the event is applied.
+    pub fn is_person_prompt(&self, event: &AgentEvent) -> bool {
+        event.is_person_prompt() && !self.opens_scheduled_turn(event)
+    }
+
     /// Issue #318: [`Self::apply_event_watching_waiting`] for a raw hook event
     /// the provenance gate ATTESTED, with `attested_agent` the agent its token
     /// was minted for (audit finding 2). An event that names no agent is
@@ -5516,13 +5539,8 @@ impl AppState {
         // Issue #2505: a turn Claude Code opens itself to report a finished
         // background job is not the agent moving on from its report. Issue
         // #2846: nor is one the agent scheduled for itself.
-        let harness_turn = crate::injected_prompt::opens_harness_turn(&event)
-            || pane_id
-                .as_deref()
-                .and_then(|pane| self.background_tracks.get(&self.pane_session_id(pane)?))
-                .is_some_and(|track| {
-                    crate::injected_prompt::opens_scheduled_turn(&event, &track.scheduled_prompts)
-                });
+        let harness_turn =
+            crate::injected_prompt::opens_harness_turn(&event) || self.opens_scheduled_turn(&event);
         let status_before = pane_id.as_deref().and_then(|pane| self.pane_status(pane));
         let applied = self.apply_event_reporting(event, attested_agent);
         let Some(pane_id) = pane_id else {
