@@ -8769,19 +8769,9 @@ pub(crate) async fn sweep_deck(
     unanswered: &[crate::substrate::removal::Pending],
 ) -> crate::substrate::removal::DeckRemoval {
     use crate::substrate::removal::sweep;
-    #[cfg(unix)]
-    use crate::substrate::removal::{DeckRemoval, Left};
     // Only a cluster deck, which runs on unix, reaches Substrate's control API.
     #[cfg(unix)]
-    let unreachable = |atespace: String, why: String| DeckRemoval {
-        left: vec![Left {
-            what: format!("the sandboxes in {atespace}"),
-            why: format!("the deck could not reach Substrate's control API: {why}"),
-            command: Some(format!("kubectl ate get actors -a {atespace}")),
-        }],
-        atespace,
-        deleted: 0,
-    };
+    use crate::substrate::removal::{DeckRemoval, unreachable};
     match registry.deck_kind() {
         #[cfg(unix)]
         crate::substrate::cluster_deck::DeckKind::Cluster(deck) => {
@@ -8811,7 +8801,7 @@ pub(crate) async fn sweep_deck(
                         left: Vec::new(),
                     }
                 }
-                Err(why) => unreachable(atespace, why),
+                Err(why) => unreachable(atespace, &why),
             }
         }
         // The e2e stand-in for a cluster runs its agents on this machine:

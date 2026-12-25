@@ -1813,6 +1813,42 @@ mod tests {
         }
     }
 
+    /// A namespace named like a token, which the user may list but not
+    /// search, is hidden on the screen, with nothing of the name left.
+    #[cfg(unix)]
+    #[test]
+    fn a_namespace_that_could_not_be_searched_is_drawn_hidden() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let kubectl = dir.path().join("kubectl");
+        crate::test_isolation::write_script(
+            &kubectl,
+            "#!/bin/sh\ncase \"$*\" in\n\
+             *' get namespaces '*) printf 'team-a\\nglpat-aaaaaaaaaaaaaaaaaaaa\\n' ;;\n\
+             *--namespace=team-a*) printf 'team-a\\tweb\\tk7m2q4xa\\t1\\n' ;;\n\
+             *) echo 'statefulsets.apps is forbidden' >&2; exit 1 ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe {
+            std::env::set_var(crate::cluster_link::kubectl::KUBECTL_ENV, &kubectl);
+            std::env::set_var(
+                "DOT_AGENT_DECK_CLUSTER_DECKS",
+                dir.path().join("cluster-decks.toml"),
+            );
+        }
+        let mut ui = settings();
+        ui.add_deck.found = Some(setup::found_decks(None, "kind-dev"));
+        let (text, _) = drawn(&ui, 160, 50);
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("namespace (hidden: it looks like a credential)"),
+            "{text}"
+        );
+        assert!(!text.contains("glpat") && !text.contains("aaaa"), "{text}");
+    }
+
     /// Scenario: Press A on the dashboard. Add a deck asks where the new deck should run, with the cluster chosen, the agent that will install it, and Set it up by hand; at 80×24 every word still fits.
     #[spec("cluster/setup/072")]
     #[test]

@@ -210,7 +210,7 @@ pub fn show_command_writes(form: &SetupForm, values_file: &Path) -> Vec<String> 
         fill(
             WRITES_VALUES,
             "path",
-            &crate::untrusted_text::escape_control_and_bidi(&values_file.display().to_string()),
+            &crate::cluster_deck_cli::shown_value(&values_file.to_string_lossy()),
         ),
     ]
 }
@@ -405,7 +405,10 @@ pub fn install(
         return fail(
             &mut report,
             Step::Prepare,
-            format!("the folder {} could not be made: {e}", dir.display()),
+            format!(
+                "the folder {} could not be made: {e}",
+                crate::cluster_deck_cli::shown_value(&dir.to_string_lossy())
+            ),
         );
     }
     let options = match request.form.prepare_options(

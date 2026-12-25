@@ -64,6 +64,12 @@ fn passes(state: PieceState) -> bool {
     )
 }
 
+/// What the deck or its connection said, as a screen shows it: what the deck
+/// list hides is hidden, and the rest is escaped.
+fn shown(said: &str) -> String {
+    escape_control_and_bidi(&crate::deck_list::hide_credentials(said))
+}
+
 /// The deck's readiness from its check's report.
 pub fn readiness(report: &SubstrateTestReport) -> Readiness {
     let waiting: Vec<_> = report
@@ -85,8 +91,8 @@ pub fn readiness(report: &SubstrateTestReport) -> Readiness {
             .map(|piece| ReadinessLine {
                 title: piece.id.label().to_string(),
                 state: piece.state,
-                message: escape_control_and_bidi(&piece.message),
-                remedy: piece.remedy.as_deref().map(escape_control_and_bidi),
+                message: shown(&piece.message),
+                remedy: piece.remedy.as_deref().map(shown),
             })
             .collect(),
     }
@@ -105,7 +111,7 @@ impl Readiness {
                 n => format!("Not ready: {n} checks do not pass"),
             },
             Readiness::Unchecked { why } => {
-                format!("Not checked: {}", escape_control_and_bidi(why))
+                format!("Not checked: {}", shown(why))
             }
         }
     }
@@ -247,6 +253,32 @@ mod tests {
             piece(PieceId::Router, PieceState::Fail, "no answer"),
         ]));
         assert_eq!(waiting.headline(), "Not ready: 2 checks do not pass");
+    }
+
+    /// A token the deck's check, or the connection to it, repeats is hidden.
+    #[test]
+    fn what_the_check_said_hides_what_the_deck_list_hides() {
+        const TOKEN: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        let report = SubstrateTestReport {
+            ok: false,
+            atespace: "deck-abcdefgh".into(),
+            pieces: vec![piece(
+                PieceId::Router,
+                PieceState::Fail,
+                &format!("no Secret {TOKEN}"),
+            )],
+        };
+        let Readiness::Waiting { lines, .. } = readiness(&report) else {
+            panic!("it does not pass");
+        };
+        assert_eq!(
+            lines[0].message,
+            format!("no Secret {}", crate::deck_list::HIDDEN_CREDENTIAL)
+        );
+        let unchecked = Readiness::Unchecked {
+            why: format!("no context {TOKEN}"),
+        };
+        assert!(!unchecked.headline().contains("glpat"));
     }
 
     #[test]

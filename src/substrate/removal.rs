@@ -29,6 +29,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cluster_deck_cli::{hidden_words, outside_name, shell_quote, shown_value};
+use crate::deck_list::{HIDDEN_CREDENTIAL, hide_credentials};
+
 /// The file on the deck's volume that says it is being removed. Written once
 /// and never taken away: there is no way back from a removal.
 pub const MARKER_FILE: &str = "deck-removal";
@@ -278,7 +281,7 @@ pub fn begin_create(pending: Pending) -> Result<CreateGuard, String> {
         take_one(&mut gate.creating, &pending);
         return Err(format!(
             "the deck could not note on its volume the create of {} ({e}). Nothing was started.",
-            pending.name
+            outside_name(&pending.name)
         ));
     }
     Ok(CreateGuard {
@@ -423,14 +426,27 @@ impl DeckRemoval {
         }
     }
 
-    /// The headline, then each thing left with its reason and command.
+    /// The headline, then each thing left with its reason and command, and
+    /// what to do with a part a command hides. What the deck list hides is
+    /// hidden here too: the deck that answered may be an older one, which
+    /// sent the names as Substrate has them.
     pub fn render(&self) -> String {
         let mut text = self.headline();
+        let mut hidden = false;
         for left in &self.left {
-            text.push_str(&format!("\n- {}: {}", left.what, left.why));
+            text.push_str(&format!(
+                "\n- {}: {}",
+                hide_credentials(&left.what),
+                hide_credentials(&left.why)
+            ));
             if let Some(command) = &left.command {
+                let command = hide_credentials(command);
+                hidden |= command.contains(HIDDEN_CREDENTIAL);
                 text.push_str(&format!("\n  {command}"));
             }
+        }
+        if hidden {
+            text.push_str(&format!("\n{}", hidden_words()));
         }
         text
     }
@@ -486,24 +502,69 @@ pub const SETTLE: Settle = Settle {
     poll: Duration::from_secs(1),
 };
 
+/// A name as one word of a shown command, hidden when the deck list would
+/// hide it. What the deck itself deletes and looks up is the name as it is.
+fn word(name: &str) -> String {
+    shell_quote(&shown_value(name))
+}
+
 /// The command a Substrate owner runs to delete `kind` (`actor`,
-/// `actor-template`) `name` in `atespace`.
+/// `actor-template`) `name` in `atespace`, as it is shown.
 pub fn owner_delete(kind: &str, name: &str, atespace: &str) -> String {
-    format!("kubectl ate delete {kind} {name} -a {atespace}")
+    format!(
+        "kubectl ate delete {kind} {} -a {}",
+        word(name),
+        word(atespace)
+    )
+}
+
+/// The command that lists every `resource` in `atespace`, as it is shown.
+fn owner_list(resource: &str, atespace: &str) -> String {
+    format!("kubectl ate get {resource} -a {}", word(atespace))
+}
+
+/// The object `name` of `kind`, left for the reason `why`, with the command
+/// that deletes it.
+fn object_left(kind: CreateKind, name: &str, atespace: &str, why: &str) -> Left {
+    Left {
+        what: format!("{} {}", kind.noun(), outside_name(name)),
+        why: hide_credentials(why),
+        command: Some(owner_delete(kind.resource(), name, atespace)),
+    }
+}
+
+/// What a removal answers when the deck could not reach Substrate's control
+/// API, for the reason `why`: all of `atespace` is left.
+#[cfg(unix)]
+pub(crate) fn unreachable(atespace: String, why: &str) -> DeckRemoval {
+    DeckRemoval {
+        left: vec![Left {
+            what: format!("the sandboxes in {}", outside_name(&atespace)),
+            why: format!(
+                "the deck could not reach Substrate's control API: {}",
+                hide_credentials(why)
+            ),
+            command: Some(owner_list("actors", &atespace)),
+        }],
+        atespace,
+        deleted: 0,
+    }
 }
 
 /// What is left of a create that has no answer and whose object is not
 /// listed.
 fn unanswered_left(pending: &Pending, atespace: &str) -> Left {
     Left {
-        what: format!("{} {}", pending.kind.noun(), pending.name),
+        what: format!("{} {}", pending.kind.noun(), outside_name(&pending.name)),
         why: format!(
-            "Substrate never answered whether it created it, so it may still appear. Remove again deletes it once it is listed. Or a Substrate owner deletes the atespace with `kubectl ate delete atespace {atespace}`, which Substrate refuses while anything is in it, and Remove again then finishes"
+            "Substrate never answered whether it created it, so it may still appear. Remove again deletes it once it is listed. Or a Substrate owner deletes the atespace with `kubectl ate delete atespace {}`, which Substrate refuses while anything is in it, and Remove again then finishes",
+            word(atespace)
         ),
         command: Some(format!(
-            "kubectl ate get {} {} -a {atespace}",
+            "kubectl ate get {} {} -a {}",
             pending.kind.resource(),
-            pending.name
+            word(&pending.name),
+            word(atespace)
         )),
     }
 }
@@ -569,9 +630,9 @@ async fn sweep_within(
                     CreateKind::Template => ("templates", "actor-templates"),
                 };
                 removal.left.push(Left {
-                    what: format!("the {what} in {atespace}"),
-                    why: format!("they could not be listed: {why}"),
-                    command: Some(format!("kubectl ate get {list} -a {atespace}")),
+                    what: format!("the {what} in {}", outside_name(atespace)),
+                    why: format!("they could not be listed: {}", hide_credentials(&why)),
+                    command: Some(owner_list(list, atespace)),
                 });
                 removal
                     .left
@@ -602,8 +663,11 @@ async fn sweep_within(
         if let Some(why) = unreadable {
             removal.left.push(Left {
                 what: "the deck's note of the creates Substrate has not answered".to_string(),
-                why: format!("{why}, so a sandbox it noted may still appear"),
-                command: Some(format!("kubectl ate get actors -a {atespace}")),
+                why: format!(
+                    "{}, so a sandbox it noted may still appear",
+                    hide_credentials(&why)
+                ),
+                command: Some(owner_list("actors", atespace)),
             });
         }
     }
@@ -655,11 +719,12 @@ async fn empty(
                     .iter()
                     .filter(|n| !refused.iter().any(|(r, _)| r == *n))
                 {
-                    left.push(Left {
-                        what: format!("{} {name}", kind.noun()),
-                        why: format!("it was being deleted, and the list that would show it gone failed: {why}"),
-                        command: Some(owner_delete(kind.resource(), name, atespace)),
-                    });
+                    left.push(object_left(
+                        kind,
+                        name,
+                        atespace,
+                        &format!("it was being deleted, and the list that would show it gone failed: {why}"),
+                    ));
                 }
                 return Emptied::Done {
                     deleted: BTreeSet::new(),
@@ -688,20 +753,17 @@ async fn empty(
         if tokio::time::Instant::now() >= deadline {
             let mut left = left_of(kind, atespace, &refused);
             for name in remaining {
-                left.push(Left {
-                    what: format!("{} {name}", kind.noun()),
-                    why: match busy.get(name) {
-                        Some(why) => format!(
-                            "Substrate was still busy with it after {} seconds: {why}",
-                            settle.limit.as_secs()
-                        ),
-                        None => format!(
-                            "it was still listed {} seconds after it was deleted",
-                            settle.limit.as_secs()
-                        ),
-                    },
-                    command: Some(owner_delete(kind.resource(), name, atespace)),
-                });
+                let why = match busy.get(name) {
+                    Some(why) => format!(
+                        "Substrate was still busy with it after {} seconds: {why}",
+                        settle.limit.as_secs()
+                    ),
+                    None => format!(
+                        "it was still listed {} seconds after it was deleted",
+                        settle.limit.as_secs()
+                    ),
+                };
+                left.push(object_left(kind, name, atespace, &why));
             }
             let deleted = asked
                 .iter()
@@ -750,11 +812,7 @@ async fn empty(
 fn left_of(kind: CreateKind, atespace: &str, refused: &[(String, String)]) -> Vec<Left> {
     refused
         .iter()
-        .map(|(name, why)| Left {
-            what: format!("{} {name}", kind.noun()),
-            why: why.clone(),
-            command: Some(owner_delete(kind.resource(), name, atespace)),
-        })
+        .map(|(name, why)| object_left(kind, name, atespace, why))
         .collect()
 }
 
@@ -901,6 +959,56 @@ mod tests {
         let again = quick(&mut s, "ns-a", &[]).await;
         assert!(again.complete(), "{again:?}");
         assert!(s.actors.is_empty() && s.templates.is_empty());
+    }
+
+    /// A name shaped like a token is in no answer, whichever way its object
+    /// is left: refused, still busy, never answered, in an atespace that
+    /// cannot be listed or a deck that cannot reach Substrate. Its commands
+    /// say what to put in.
+    #[tokio::test]
+    async fn a_name_shaped_like_a_token_is_never_shown() {
+        const NAME: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        let mut answers = Vec::new();
+        let mut s = space(&[(NAME, Some("glpat-aaaaaaaaaaaaaaaaaaaa is in use"))], &[]);
+        let pending = [Pending::actor(NAME), Pending::template(NAME)];
+        answers.push(quick(&mut s, "ns-a", &pending).await);
+        answers.push(quick(&mut space(&[], &[]), NAME, &pending).await);
+        let mut s = space(&[], &[]);
+        s.list_fails = Some(Listing::Failed(format!("no {NAME}")));
+        answers.push(quick(&mut s, NAME, &pending).await);
+        struct Busy;
+        impl Atespace for Busy {
+            async fn actors(&mut self) -> Result<Vec<String>, Listing> {
+                Ok(vec![NAME.into()])
+            }
+            async fn delete_actor(&mut self, name: &str) -> Result<(), DeleteError> {
+                Err(DeleteError::Busy(format!("{name} is busy")))
+            }
+            async fn templates(&mut self) -> Result<Vec<String>, Listing> {
+                Ok(Vec::new())
+            }
+            async fn delete_template(&mut self, _: &str) -> Result<(), DeleteError> {
+                Ok(())
+            }
+        }
+        let settle = Settle {
+            limit: Duration::from_millis(20),
+            poll: Duration::from_millis(5),
+        };
+        answers.push(sweep_within(&mut Busy, "ns-a", &[], settle).await);
+        #[cfg(unix)]
+        answers.push(unreachable(NAME.into(), &format!("{NAME}: refused")));
+        for answer in answers {
+            assert!(!answer.complete(), "{answer:?}");
+            let left = serde_json::to_string(&answer.left).unwrap();
+            for text in [answer.render(), left] {
+                assert!(!text.contains("glpat") && !text.contains("aaaa"), "{text}");
+                assert!(text.contains(HIDDEN_CREDENTIAL), "{text}");
+            }
+            assert!(answer.render().ends_with(&hidden_words()), "{answer:?}");
+        }
+        let plain = quick(&mut space(&[("a-1", Some("no"))], &[]), "ns-a", &[]).await;
+        assert!(!plain.render().contains("put in the value"), "{plain:?}");
     }
 
     /// A create with no answer counts as left even when the list is empty,

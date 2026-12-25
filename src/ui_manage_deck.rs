@@ -1302,6 +1302,66 @@ mod tests {
         }
     }
 
+    /// A template named like a token whose deletion Substrate refuses is left
+    /// without its name: the TUI's result and the command say it is hidden,
+    /// and what to put in.
+    #[tokio::test]
+    async fn a_left_template_named_like_a_token_is_drawn_hidden() {
+        use crate::substrate::removal::{Atespace, DeleteError, Listing};
+        const NAME: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        struct Refusing;
+        impl Atespace for Refusing {
+            async fn actors(&mut self) -> Result<Vec<String>, Listing> {
+                Ok(Vec::new())
+            }
+            async fn delete_actor(&mut self, _: &str) -> Result<(), DeleteError> {
+                Ok(())
+            }
+            async fn templates(&mut self) -> Result<Vec<String>, Listing> {
+                Ok(vec![NAME.into()])
+            }
+            async fn delete_template(&mut self, name: &str) -> Result<(), DeleteError> {
+                assert_eq!(name, NAME, "what is deleted keeps its name");
+                Err(DeleteError::Refused(format!("{name} is in use")))
+            }
+        }
+        let turn = crate::substrate::removal::sweep_turn().await;
+        let removal =
+            crate::substrate::removal::sweep(&turn, &mut Refusing, "dot-agent-deck-k7m2q4xa", &[])
+                .await;
+        let sent = serde_json::to_string(&removal).unwrap();
+        assert!(!sent.contains("glpat"), "the deck's answer: {sent}");
+        let mut ui = opened(
+            Kind::Remove {
+                entry: entry(),
+                agents: Some(1),
+            },
+            Stage::Running,
+        );
+        let (tx, rx) = mpsc::channel();
+        ui.manage_deck.as_mut().unwrap().rx = Some(rx);
+        tx.send(Message::Finished(Finished {
+            text: manage::RemoveOutcome::Incomplete(removal).render(),
+            ok: false,
+            forgotten: false,
+        }))
+        .unwrap();
+        drain(&mut ui);
+        let (text, _) = drawn(&ui, 120, 30);
+        let words = flattened(&text);
+        assert!(
+            !words.contains("glpat") && !words.contains("aaaa"),
+            "{text}"
+        );
+        for needle in [
+            "the template (hidden: it looks like a credential)",
+            "kubectl ate delete actor-template '(hidden: it looks like a credential)' -a dot-agent-deck-k7m2q4xa",
+            "put in the value you saved for this deck",
+        ] {
+            assert!(words.contains(needle), "{needle}: {text}");
+        }
+    }
+
     /// Scenario: Substrate's control API refuses the deck's delete of a
     /// sandbox. The TUI's removal result says the removal is incomplete and
     /// the deck stays, shows Substrate's reason and the command a Substrate

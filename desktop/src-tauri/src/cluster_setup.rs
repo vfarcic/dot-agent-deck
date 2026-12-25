@@ -267,6 +267,15 @@ pub(crate) struct FoundList {
     pub unread: Option<String>,
 }
 
+impl From<setup::Found> for FoundList {
+    fn from(found: setup::Found) -> Self {
+        Self {
+            decks: found.decks.iter().map(FoundDto::from).collect(),
+            unread: found.unread.as_deref().map(escape_control_and_bidi),
+        }
+    }
+}
+
 /// A deck now on this computer: its name as it is shown, and the id the
 /// Daemon selector names it by, which is what looks it up.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -481,13 +490,10 @@ pub async fn cluster_setup_found(
     {
         return Err(refused(&[refusal]));
     }
-    let found = blocking(move || setup::found_decks(form.kubeconfig_path(), form.context.trim()))
+    blocking(move || setup::found_decks(form.kubeconfig_path(), form.context.trim()))
         .await?
-        .map_err(|e| escape_control_and_bidi(&e))?;
-    Ok(FoundList {
-        decks: found.decks.iter().map(FoundDto::from).collect(),
-        unread: found.unread.as_deref().map(escape_control_and_bidi),
-    })
+        .map(FoundList::from)
+        .map_err(|e| escape_control_and_bidi(&e))
 }
 
 /// **Add** the deck with id `id` the cluster of `context` holds: it is found
@@ -1086,6 +1092,80 @@ mod tests {
         ];
         assert_eq!(selected(decks.clone(), &deck.selection), Some(entry));
         assert_eq!(selected(decks, &deck.name), None);
+    }
+
+    /// A namespace named like a token, which may be listed but not searched,
+    /// is hidden in what the webview gets, with nothing of the name left.
+    #[cfg(unix)]
+    #[test]
+    fn a_namespace_that_could_not_be_searched_is_hidden_from_the_webview() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let kubectl = dir.path().join("kubectl");
+        std::fs::write(
+            &kubectl,
+            "#!/bin/sh\ncase \"$*\" in\n\
+             *' get namespaces '*) printf 'team-a\\nglpat-aaaaaaaaaaaaaaaaaaaa\\n' ;;\n\
+             *--namespace=team-a*) ;;\n\
+             *) echo 'statefulsets.apps is forbidden' >&2; exit 1 ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe {
+            std::env::set_var(dot_agent_deck::cluster_link::kubectl::KUBECTL_ENV, &kubectl);
+            std::env::set_var(
+                "DOT_AGENT_DECK_CLUSTER_DECKS",
+                dir.path().join("cluster-decks.toml"),
+            );
+        }
+        let found = FoundList::from(setup::found_decks(None, "kind-dev").unwrap());
+        let unread = found.unread.unwrap();
+        assert!(
+            unread.contains("namespace (hidden: it looks like a credential)"),
+            "{unread}"
+        );
+        assert!(
+            !unread.contains("glpat") && !unread.contains("aaaa"),
+            "{unread}"
+        );
+    }
+
+    /// A removal that left a template named like a token reads the same in
+    /// the webview without the name: its line and its command say it is
+    /// hidden, and what to put in.
+    #[test]
+    fn a_left_template_named_like_a_token_is_hidden_from_the_webview() {
+        use dot_agent_deck::substrate::removal::{DeckRemoval, Left};
+        const NAME: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        // As a deck of an older version answers it.
+        let removal = DeckRemoval {
+            atespace: "dot-agent-deck-k7m2q4xa".into(),
+            deleted: 0,
+            left: vec![Left {
+                what: format!("the template {NAME}"),
+                why: format!("FailedPrecondition: {NAME} is in use"),
+                command: Some(format!(
+                    "kubectl ate delete actor-template {NAME} -a dot-agent-deck-k7m2q4xa"
+                )),
+            }],
+        };
+        let shown = ManagedDto::from(manage::Finished {
+            text: manage::RemoveOutcome::Incomplete(removal).render(),
+            ok: false,
+            forgotten: false,
+        })
+        .lines
+        .join("\n");
+        assert!(
+            !shown.contains("glpat") && !shown.contains("aaaa"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("the template (hidden: it looks like a credential)")
+                && shown.contains("put in the value you saved for this deck"),
+            "{shown}"
+        );
     }
 
     #[test]

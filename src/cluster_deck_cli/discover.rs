@@ -192,7 +192,10 @@ pub fn found(
             0 => String::new(),
             n => format!(" (and {n} more)"),
         };
-        format!("Not searched, since they could not be listed: namespace {name}{more}: {why}")
+        format!(
+            "Not searched, since they could not be listed: namespace {}{more}: {why}",
+            outside_name(name)
+        )
     });
     Ok(Found { decks, unread })
 }
