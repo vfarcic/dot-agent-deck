@@ -15,8 +15,9 @@
 //! generation's effective agent type and latched release, against the
 //! recorded measurements.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use crate::doorbell_activation::{Activation, AgentFacts, LatchedRelease, NoGo, activation};
 use crate::doorbell_switch::DoorbellSwitch;
@@ -48,6 +49,92 @@ pub fn refused_clause(verdict: &Activation<'_>) -> Option<&'static str> {
     match verdict {
         Activation::NoGo(no_go) => Some(no_go.clause()),
         Activation::Go { .. } => None,
+    }
+}
+
+/// How long Codex's empty ready composer must have stood since the last
+/// frame that showed a dialog before the doorbell checks its box or rings
+/// (PRD #2905, [`DialogQuiet`]).
+pub const DIALOG_QUIET: Duration = Duration::from_secs(1);
+
+/// What one Clean frame showed, for [`DialogQuiet`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// A dialog, measured or not (Codex's hooks browser included).
+    Dialog,
+    /// The empty ready composer.
+    Ready,
+    /// Anything else: a frame that is not Clean, a working agent, a box
+    /// showing text.
+    Other,
+}
+
+impl Shown {
+    /// What `frame` shows. Read from a frame whose `touched` is unset, it
+    /// says what the screen shows alone: the hold after a dialog is about
+    /// the screen, and the person's answer to a dialog is a key that touches
+    /// the box.
+    pub fn of(frame: &crate::doorbell_txn::Frame) -> Self {
+        if !frame.clean {
+            Self::Other
+        } else if frame.dialog.is_some() {
+            Self::Dialog
+        } else if frame.empty_and_ready() {
+            Self::Ready
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// The doorbell's hold after a Codex dialog (PRD #2905). Codex 0.178.0 draws
+/// its ready composer for a moment between a start-up question and the hooks
+/// browser that the question's **Review hooks** opens, so a box check, a ring
+/// or a typed press admitted on that moment types into the browser as it
+/// opens, where `t` trusts hooks and a space turns one off. So, for Codex,
+/// none of them is admitted until the empty ready composer has stood for
+/// [`DIALOG_QUIET`] since the last frame that showed a dialog; a dialog frame
+/// in between starts the wait again. It is keyed on what the frames show, not
+/// on one dialog's exit, so it also holds over a browser that opens, closes
+/// and opens again.
+///
+/// Frames are read when the doorbell's tick looks while a message is queued,
+/// when the typed driver looks while a press waits, and at the admission of
+/// each ring, press and box check, so a dialog drawn and gone between two
+/// looks is not seen. A composer is dated from the output that drew it: the
+/// first time it is read after a dialog (or ever), its wait starts at the
+/// pane's last output, so a composer that has stood still for a while waits
+/// for nothing, and one drawn just now, right after the question was
+/// answered, waits the full second, over twice the longest gap the review
+/// read between that composer and the browser (20 to 440 ms). That is a
+/// measurement, not a bound: a browser slower than the hold is not covered.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DialogQuiet {
+    /// When the empty ready composer has been read since, with no dialog read
+    /// after it; `None` after a dialog, and before the first read.
+    ready_since: Option<u64>,
+}
+
+impl DialogQuiet {
+    /// Notes a frame read at `now_ns` that showed `shown`, drawn by output
+    /// pushed at `drawn_ns` (the pane's last output when the frame was read).
+    /// `true` while the hold stands: on a dialog, and on the empty ready
+    /// composer less than [`DIALOG_QUIET`] after it was first read. Any
+    /// other frame holds nothing and leaves the wait as it was: whatever
+    /// else keeps the doorbell off it does that.
+    pub fn observe(&mut self, shown: Shown, drawn_ns: u64, now_ns: u64) -> bool {
+        match shown {
+            Shown::Dialog => {
+                self.ready_since = None;
+                true
+            }
+            Shown::Other => false,
+            Shown::Ready => {
+                let since = *self.ready_since.get_or_insert(drawn_ns.min(now_ns));
+                let quiet = u64::try_from(DIALOG_QUIET.as_nanos()).unwrap_or(u64::MAX);
+                now_ns.saturating_sub(since) < quiet
+            }
+        }
     }
 }
 
@@ -96,6 +183,8 @@ pub struct GenerationDoorbell {
     /// The per-agent doorbell switch as the daemon read it when it started
     /// this generation ([`crate::doorbell_switch::at_spawn`]).
     switch: DoorbellSwitch,
+    /// PRD #2905: the hold after a Codex dialog.
+    dialog_quiet: Mutex<DialogQuiet>,
 }
 
 impl std::fmt::Debug for GenerationDoorbell {
@@ -130,6 +219,7 @@ impl GenerationDoorbell {
             standin: None,
             on_moved: OnceLock::new(),
             switch: DoorbellSwitch::default(),
+            dialog_quiet: Mutex::new(DialogQuiet::default()),
         }
     }
 
@@ -372,6 +462,18 @@ impl GenerationDoorbell {
                 now_ns < end
             }
         }
+    }
+
+    /// PRD #2905: notes a frame for the hold after a dialog
+    /// ([`DialogQuiet::observe`]); `true` while it stands. Called with the
+    /// pane's bus state held, the frame just read from it, so a reader that
+    /// saw an earlier composer can't note it after another noted a dialog,
+    /// which would end the wait early.
+    pub fn after_dialog(&self, shown: Shown, drawn_ns: u64, now_ns: u64) -> bool {
+        self.dialog_quiet
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .observe(shown, drawn_ns, now_ns)
     }
 
     /// An attempt was admitted.
@@ -683,5 +785,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    const MS: u64 = 1_000_000;
+
+    #[test]
+    fn a_composer_waits_a_second_after_a_dialog() {
+        let mut quiet = DialogQuiet::default();
+        // The question, then the composer drawn as it is answered.
+        assert!(quiet.observe(Shown::Dialog, 0, 100 * MS));
+        assert!(quiet.observe(Shown::Ready, 2_000 * MS, 2_010 * MS));
+        assert!(quiet.observe(Shown::Ready, 2_000 * MS, 2_999 * MS));
+        assert!(!quiet.observe(Shown::Ready, 2_000 * MS, 3_000 * MS));
+        // A dialog in between starts the wait again.
+        assert!(quiet.observe(Shown::Dialog, 3_000 * MS, 3_100 * MS));
+        assert!(quiet.observe(Shown::Ready, 3_200 * MS, 3_300 * MS));
+        assert!(!quiet.observe(Shown::Ready, 3_400 * MS, 4_200 * MS));
+    }
+
+    #[test]
+    fn a_composer_that_stood_still_waits_for_nothing() {
+        // Read for the first time a minute after it was drawn.
+        let mut quiet = DialogQuiet::default();
+        assert!(!quiet.observe(Shown::Ready, 1_000 * MS, 61_000 * MS));
+        // Read for the first time just after it was drawn: the dialog
+        // before it may not have been read at all.
+        let mut quiet = DialogQuiet::default();
+        assert!(quiet.observe(Shown::Ready, 1_000 * MS, 1_100 * MS));
+        assert!(!quiet.observe(Shown::Ready, 1_000 * MS, 2_000 * MS));
+    }
+
+    #[test]
+    fn other_frames_hold_nothing_and_keep_the_wait() {
+        let mut quiet = DialogQuiet::default();
+        assert!(quiet.observe(Shown::Dialog, 0, 0));
+        assert!(quiet.observe(Shown::Ready, 100 * MS, 200 * MS));
+        // A working turn holds nothing here and doesn't restart the wait.
+        assert!(!quiet.observe(Shown::Other, 500 * MS, 600 * MS));
+        assert!(!quiet.observe(Shown::Ready, 900 * MS, 1_100 * MS));
+        // Nor does it end the wait a dialog started.
+        assert!(quiet.observe(Shown::Dialog, 1_200 * MS, 1_200 * MS));
+        assert!(!quiet.observe(Shown::Other, 1_300 * MS, 1_300 * MS));
+        assert!(quiet.observe(Shown::Ready, 1_400 * MS, 1_500 * MS));
     }
 }

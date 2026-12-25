@@ -144,6 +144,9 @@ pub enum Writer {
     /// A person's keys, or a report a client forwards as input: the only
     /// writer whose op can be an exempt report.
     Human,
+    /// PRD #2905: the deck's own answer, as the pane's terminal, to a query
+    /// the agent wrote. Never typing: it moves no epoch.
+    TerminalReply,
 }
 
 /// R3 §3.1's numbers. See the module documentation.
@@ -447,6 +450,9 @@ pub enum Enqueued {
     Moved(u64),
     /// One whole report the agent asked for: no move.
     Exempt(Report),
+    /// The deck's own answer to a query of the agent's
+    /// ([`Writer::TerminalReply`]): no move.
+    Reply,
 }
 
 #[derive(Debug)]
@@ -1248,11 +1254,12 @@ fn plan_locked(state: &mut State, writer: Writer, bytes: &[u8], plan: Option<Pla
         live.schedule.person();
     }
     let enqueued = match exempt {
+        _ if writer == Writer::TerminalReply => Enqueued::Reply,
         Some(report) => Enqueued::Exempt(report),
         None => {
             let owner = match writer {
                 Writer::Deck(job) => Some(job),
-                Writer::UnnamedDeck | Writer::Human => None,
+                Writer::UnnamedDeck | Writer::Human | Writer::TerminalReply => None,
             };
             let untouched_before = !state.epoch.touched();
             let before = state.epoch.epoch();

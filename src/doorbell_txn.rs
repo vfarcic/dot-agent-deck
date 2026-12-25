@@ -76,8 +76,14 @@ pub const SEAM_RETRY: Duration = Duration::from_millis(1);
 pub const RING_SLOTS: usize = 64;
 
 /// The six token letters' alphabet (plan §1.2): letters classed inert in every
-/// measured dialog, no digits and none of `y n q j k h l e s u`.
-pub const TOKEN_ALPHABET: &[u8; 16] = b"abcdfgimoprtvwxz";
+/// measured dialog, no digits and none of `y n q j k h l e s u`. No `t`
+/// either (PRD #2905): in Codex 0.178.0's hooks browser, which Codex can open
+/// on its own after the deck's seam read its frame (at start-up after
+/// **Review hooks**, after `/cd` or a resume into a folder whose hooks need
+/// review), `t` trusts every hook on the browser's first page and the
+/// highlighted one on a hook's page. That leaves fifteen letters, and
+/// `j`/`k`, which move its highlight, were already out.
+pub const TOKEN_ALPHABET: &[u8; 15] = b"abcdfgimoprvwxz";
 
 // ------------------------------------------------------------------------
 // The ring token
@@ -101,10 +107,14 @@ impl RingToken {
         ))
     }
 
-    /// Six letters from [`TOKEN_ALPHABET`], each picked by `draw` (`0..16`).
+    /// Six letters from [`TOKEN_ALPHABET`], each picked by `draw` modulo the
+    /// alphabet's length. The deck draws a random byte, and 256 is 17 times
+    /// 15 plus one, so `a` is drawn with odds 18/256 and each
+    /// other with 17/256; the token is checked against the screen and the
+    /// ring, not relied on to be unguessable ([`pick_token`]).
     pub fn from_draws(mut draw: impl FnMut() -> u8) -> Self {
         let letters: String = (0..6)
-            .map(|_| char::from(TOKEN_ALPHABET[usize::from(draw() & 0x0f)]))
+            .map(|_| char::from(TOKEN_ALPHABET[usize::from(draw()) % TOKEN_ALPHABET.len()]))
             .collect();
         Self::parse(&letters).expect("alphabet letters are lowercase")
     }
@@ -1263,11 +1273,16 @@ pub fn admit<'c>(
     if !admission.ledger_idle {
         return Err(NotTyped::HumanInput);
     }
-    if !admission.frame.clean || admission.nudge_in_flight || admission.redraw_waiting {
+    if !admission.frame.clean || admission.nudge_in_flight {
         return Err(NotTyped::Layout);
     }
+    // Before the redraw wait, which can stand at the same time: a hold after a
+    // dialog is told as that.
     if admission.settling {
         return Err(NotTyped::Settling);
+    }
+    if admission.redraw_waiting {
+        return Err(NotTyped::Layout);
     }
     if !admission.still_admitted {
         return Err(NotTyped::NotAdmitted);

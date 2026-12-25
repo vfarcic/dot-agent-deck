@@ -33,9 +33,11 @@ What it writes, by kind:
   `<stem>.frames.txt`, with the run's disposable working directory, the one
   path of the recording machine a start-up draws, replaced in the trace by a
   label of the same byte length, so every offset and wrap stays; `sanitization`
-  says so and holds the original trace's hash. Three options trim it further,
+  says so and holds the original trace's hash. Four options trim it further,
   each recorded there too: `--hide-plan` replaces the account's plan label
   after the model name in the header by a label of the same byte length,
+  `--hide-deck` does the same to the directory the deck runs from, which the
+  line it types names,
   `--without FROM TO` leaves out the bytes from point FROM up to point TO,
   with the points, size changes and reads between them, and `--until POINT`
   ends the capture at that point.
@@ -48,6 +50,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -113,7 +116,7 @@ def until(index, events, trace, last):
     return [event for event in events if event['off'] < end], trace[:end]
 
 
-def build(kind, capture, captured_on, hide_plan=False, drop=None, last=None):
+def build(kind, capture, captured_on, hide_plan=False, drop=None, last=None, hide_deck=False):
     capture = Path(capture)
     result = json.loads((capture / 'result.json').read_text())
     if result.get('error') is not None:
@@ -140,6 +143,19 @@ def build(kind, capture, captured_on, hide_plan=False, drop=None, last=None):
             'replaced': trace.count(workdir),
         }
         trace = trace.replace(workdir, label)
+        if hide_deck:
+            # The deck's own path in the line it types: the working
+            # directory's parent, without its leading slash, which a wrapped
+            # row can part from the rest.
+            root = os.path.dirname(result['workdir'])[1:].encode()
+            hidden = b'work/'.ljust(len(root), b'x')
+            index['sanitization']['deck_replaced'] = trace.count(root)
+            index['sanitization']['description'] += ' The directory the deck runs from, in the typed line, replaced the same way.'
+            trace = trace.replace(root, hidden)
+            index['lines'] = [line.replace(root.decode(), hidden.decode()) for line in index['lines']]
+            for event in result['events']:
+                if isinstance(event.get('send'), str):
+                    event['send'] = event['send'].replace(root.decode(), hidden.decode())
         if hide_plan:
             plan = re.search(rb'effort \xc2\xb7 (Claude \w+)', trace)
             if plan is None:
@@ -193,13 +209,14 @@ def main():
     parser.add_argument('stem')
     parser.add_argument('--captured-on', default=datetime.datetime.now(datetime.timezone.utc).date().isoformat())
     parser.add_argument('--hide-plan', action='store_true')
+    parser.add_argument('--hide-deck', action='store_true')
     parser.add_argument('--without', nargs=2, metavar=('FROM', 'TO'))
     parser.add_argument('--until', metavar='POINT')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    if args.kind != 'renderer' and (args.hide_plan or args.without or args.until):
-        parser.error('--hide-plan, --without and --until are for the renderer kind')
-    files = build(args.kind, args.capture, args.captured_on, args.hide_plan, args.without, args.until)
+    if args.kind != 'renderer' and (args.hide_plan or args.hide_deck or args.without or args.until):
+        parser.error('--hide-plan, --hide-deck, --without and --until are for the renderer kind')
+    files = build(args.kind, args.capture, args.captured_on, args.hide_plan, args.without, args.until, args.hide_deck)
     differs = False
     for suffix, data in files.items():
         path = Path(args.stem + suffix)

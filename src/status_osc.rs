@@ -8,16 +8,22 @@
 //!
 //! The reader is agent-neutral and switched on per agent by the registry
 //! ([`crate::agent_registry::AgentSpec::status_osc7501`]), which names the
-//! `app` value a pane's sequences must carry and the environment variable that
-//! asks the agent to emit them. Only Antigravity switches it on today.
+//! `app` value a pane's sequences must carry, how the agent is asked to emit
+//! them, and how much of them is read. Antigravity's are read for the whole
+//! session. Claude Code and Codex report their sessions through hooks, so
+//! theirs are read for one thing only: the question they ask before the
+//! session starts, when no hook runs yet, such as whether to trust the folder
+//! ([`StartupQuestion`], PRD #2905).
 //!
-//! Three pieces, each pure and tested here:
+//! Four pieces, each pure and tested here:
 //!
 //! * [`Osc7501Scanner`] finds the sequences in the PTY output, carried across
 //!   reads. It looks only for `ESC ] 7501 ;`, so a pane whose agent has the
 //!   reader off pays nothing, and one with it on pays a byte search for ESC.
 //! * [`parse_body`] reads one sequence's fields. Unknown keys are ignored; a
 //!   `msg` that is not valid base64 costs the message, never the signal.
+//! * [`StartupQuestion`] keeps, of an agent's sequences, only the questions it
+//!   waits on before its session starts, and their end.
 //! * [`AuthSettle`] holds back `blocked:kind=auth`. `agy` writes it 10–60 ms
 //!   before `idle` at every start, signed in or not, so showing it at once
 //!   would flash Needs Input at each launch. It is shown only once it has
@@ -27,6 +33,8 @@
 //! both through one ordered ingestion path, so the later report wins.
 
 use std::time::{Duration, Instant};
+
+use crate::untrusted_text::is_bidi_format_char;
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -44,6 +52,17 @@ pub const MAX_MESSAGE_CHARS: usize = 300;
 /// a wide margin on a loaded machine while a real sign-in prompt, which waits
 /// on the user, still shows within a couple of seconds.
 pub const AUTH_SETTLE: Duration = Duration::from_millis(1500);
+/// What a terminal that reads OSC 7501 answers an agent that asks (`ESC ]
+/// 7501 ; ?`, [`Osc7501Scanner::take_query`]): the states and kinds the deck
+/// reads, as the protocol spells the answer. Claude Code reports nothing until
+/// it has it. Ended by ST rather than BEL: a BEL is also the byte of `Ctrl+G`,
+/// which the deck's input-box check tracks.
+pub const QUERY_REPLY: &[u8] =
+    b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+/// The card's words for an agent waiting to be told whether to trust the
+/// folder it was started in, whatever words (or none) the agent reports it
+/// with. Antigravity's own.
+pub const TRUST_QUESTION: &str = "Trust this folder?";
 
 /// What a status sequence says the agent is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +74,9 @@ pub enum OscState {
     Done,
     Error,
     Blocked,
+    /// `clear`: the record of an earlier report is taken back. Read only of a
+    /// [`StartupQuestion`], whose end it is.
+    Clear,
 }
 
 impl OscState {
@@ -65,6 +87,7 @@ impl OscState {
             b"done" => Self::Done,
             b"error" => Self::Error,
             b"blocked" => Self::Blocked,
+            b"clear" => Self::Clear,
             _ => return None,
         })
     }
@@ -107,7 +130,7 @@ impl OscSignal {
     pub fn update(&self) -> StatusUpdate {
         match self.state {
             OscState::Working => StatusUpdate::Working,
-            OscState::Idle | OscState::Done => StatusUpdate::Idle,
+            OscState::Idle | OscState::Done | OscState::Clear => StatusUpdate::Idle,
             OscState::Error => StatusUpdate::Error(self.msg.clone()),
             OscState::Blocked if self.kind.as_deref() == Some("permission") => {
                 StatusUpdate::Permission(self.msg.clone())
@@ -139,6 +162,13 @@ pub struct Osc7501Scanner {
     phase: Phase,
     body: Vec<u8>,
     truncated: bool,
+    /// Set for an agent whose sequences are read for its startup question
+    /// alone.
+    startup: Option<StartupQuestion>,
+    /// Whether the agent's support query is to be answered, and whether one
+    /// has been read since [`Self::take_query`].
+    answers: bool,
+    asked: bool,
 }
 
 impl Osc7501Scanner {
@@ -148,7 +178,39 @@ impl Osc7501Scanner {
             phase: Phase::Ground,
             body: Vec::new(),
             truncated: false,
+            startup: None,
+            answers: false,
+            asked: false,
         }
+    }
+
+    /// The scanner `osc` asks for.
+    pub fn for_agent(osc: &crate::agent_registry::StatusOsc7501) -> Self {
+        Self {
+            startup: osc.startup_only.then(StartupQuestion::default),
+            answers: osc.answers_query,
+            ..Self::new(osc.app)
+        }
+    }
+
+    /// Whether this reads an agent's startup question alone.
+    pub fn reads_startup_question(&self) -> bool {
+        self.startup.is_some()
+    }
+
+    /// The agent's session started, as its first hook says: no further startup
+    /// question is read and no query answered. A question still up is read to
+    /// its end, so this ends none.
+    pub fn session_started(&mut self) {
+        if let Some(startup) = &mut self.startup {
+            startup.over = true;
+        }
+    }
+
+    /// Whether the agent has asked, since the last call, if its terminal reads
+    /// these sequences, and is to be answered ([`QUERY_REPLY`]).
+    pub fn take_query(&mut self) -> bool {
+        std::mem::take(&mut self.asked)
     }
 
     /// Scan `data`, carrying a sequence open at its end into the next call,
@@ -236,13 +298,130 @@ impl Osc7501Scanner {
 
     fn finish(&mut self, out: &mut Vec<OscSignal>) {
         let body = std::mem::take(&mut self.body);
-        if let Some(signal) = parse_body(&body, self.truncated)
-            && signal.app.as_deref() == Some(self.app)
-        {
-            out.push(signal);
+        let truncated = std::mem::take(&mut self.truncated);
+        if body == b"?" {
+            self.asked |= self.answers && self.startup.as_ref().is_none_or(|s| !s.over);
+            return;
         }
-        self.truncated = false;
+        let Some(signal) = parse_body(&body, truncated) else {
+            return;
+        };
+        let own = signal.app.as_deref() == Some(self.app);
+        match &mut self.startup {
+            // A `clear` need not name the app whose record it takes back.
+            Some(startup) if own || (signal.state == OscState::Clear && signal.app.is_none()) => {
+                out.extend(startup.read(signal, record_id(&body)));
+            }
+            None if own && signal.state != OscState::Clear => out.push(signal),
+            _ => {}
+        }
     }
+}
+
+/// PRD #2905: of the sequences of an agent that reports its session through
+/// hooks, the questions it waits on before that session starts, when no hook
+/// runs: Claude Code and Codex ask whether to trust a folder they have not
+/// started in before, and Codex also whether to update itself and whether to
+/// trust new hooks.
+///
+/// `blocked` raises a question, and a `clear` of its record, or another state
+/// for the same record, ends it; with an earlier question still up, the card
+/// is told of that one again. The agent's own state at the root says the
+/// session has started, and ends every question still up; so does any other
+/// state once no question is left, and the agent's first hook
+/// ([`Osc7501Scanner::session_started`]) says so too: from there on the
+/// agent's hooks are its status, and no question is raised.
+///
+/// Measured on Claude Code 2.1.353 at its trust question and on Codex 0.178.0
+/// at all three of its own (`startup/update`, `startup/trust` and
+/// `startup/hooks`, asked in that order): `blocked` when the question is
+/// drawn, `clear` when it is answered either way, and the root `idle` once the
+/// last one is answered. Codex wrote nothing at its root while a question of
+/// its was up, each held once for over 50 seconds.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct StartupQuestion {
+    /// The questions on screen and the records they are under (`None` for the
+    /// root), oldest first, at most [`MAX_STARTUP_QUESTIONS`].
+    waiting: Vec<(Option<String>, OscSignal)>,
+    /// The session started.
+    over: bool,
+}
+
+/// The most questions a [`StartupQuestion`] remembers; a further one takes the
+/// oldest's place. No agent was seen to ask two at once, and output can print
+/// any number.
+const MAX_STARTUP_QUESTIONS: usize = 4;
+
+impl StartupQuestion {
+    /// What of `signal`, a report of record `id`, the card is told.
+    fn read(&mut self, mut signal: OscSignal, id: Option<String>) -> Option<OscSignal> {
+        if signal.state == OscState::Blocked {
+            if self.over {
+                return None;
+            }
+            if id.as_deref() == Some("startup/trust")
+                || signal
+                    .msg
+                    .as_deref()
+                    .is_some_and(|msg| msg.eq_ignore_ascii_case("trust this folder"))
+            {
+                signal.msg = Some(TRUST_QUESTION.to_string());
+            }
+            self.waiting.retain(|(asked, _)| *asked != id);
+            if self.waiting.len() == MAX_STARTUP_QUESTIONS {
+                self.waiting.remove(0);
+            }
+            self.waiting.push((id, signal.clone()));
+            return Some(signal);
+        }
+        let asked = self.waiting.len();
+        self.waiting
+            .retain(|(asked, _)| !ends_question(signal.state, id.as_deref(), asked.as_deref()));
+        if self.waiting.is_empty() {
+            self.over |= signal.state != OscState::Clear;
+        }
+        if self.waiting.len() == asked {
+            return None;
+        }
+        if let Some((_, earlier)) = self.waiting.last() {
+            return Some(earlier.clone());
+        }
+        // A root `error` too: neither agent was seen to write one here, and an
+        // Error shown for it could stay for the session of a Codex whose hooks
+        // are untrusted, since its wrapper's output frames do not end one.
+        signal.state = OscState::Clear;
+        signal.kind = None;
+        signal.msg = None;
+        Some(signal)
+    }
+}
+
+/// Whether `state`, anything but `blocked`, reported for record `id` ends the
+/// question under record `asked`.
+fn ends_question(state: OscState, id: Option<&str>, asked: Option<&str>) -> bool {
+    match (state, id) {
+        // A clear of the root takes every question, and so does the agent's
+        // own state there: each question measured ([`StartupQuestion`]) was
+        // taken back before it. So a question something else printed ends with
+        // it, also where the agent's hooks never report (Codex with them
+        // untrusted).
+        (_, None) => true,
+        // A clear takes its record and every record under it.
+        (OscState::Clear, Some(cleared)) => asked.is_some_and(|asked| {
+            asked
+                .strip_prefix(cleared)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }),
+        _ => id == asked,
+    }
+}
+
+/// The `id` of the record a sequence's body reports, `None` for the root.
+fn record_id(body: &[u8]) -> Option<String> {
+    body.split(|&b| b == b':')
+        .filter_map(|field| field.strip_prefix(b"id="))
+        .next_back()
+        .map(|id| String::from_utf8_lossy(id).into_owned())
 }
 
 /// Read one sequence's body: colon-separated `key=value` fields. `None` when it
@@ -278,8 +457,9 @@ pub fn parse_body(body: &[u8], truncated: bool) -> Option<OscSignal> {
     })
 }
 
-/// Agent text as a card may show it: control characters dropped, whitespace
-/// runs folded to one space, at most [`MAX_MESSAGE_CHARS`].
+/// Agent text as a card may show it: control and bidirectional-formatting
+/// characters dropped ([`crate::untrusted_text::strip_control_and_bidi`]),
+/// whitespace runs folded to one space, at most [`MAX_MESSAGE_CHARS`].
 pub fn clean_message(text: &str) -> String {
     let mut out = String::new();
     let mut count = 0;
@@ -289,7 +469,7 @@ pub fn clean_message(text: &str) -> String {
             space = !out.is_empty();
             continue;
         }
-        if c.is_control() {
+        if c.is_control() || is_bidi_format_char(c) {
             continue;
         }
         if space {
@@ -526,6 +706,7 @@ mod tests {
     #[test]
     fn a_message_is_cleaned_and_bounded() {
         assert_eq!(clean_message("  a\u{1b}[31m\n\tb  "), "a[31m b");
+        assert_eq!(clean_message("a\u{202e}b \u{2066}\u{200f}c"), "ab c");
         assert_eq!(
             clean_message(&"x".repeat(MAX_MESSAGE_CHARS * 2))
                 .chars()
@@ -599,6 +780,253 @@ mod tests {
                 Instant::now()
             ),
             Some(StatusUpdate::Permission(Some("Sign in required".into())))
+        );
+    }
+
+    /// Everything `scanner` hands on from `bytes`, as card updates.
+    fn updates(scanner: &mut Osc7501Scanner, bytes: &[u8]) -> Vec<StatusUpdate> {
+        let mut out = Vec::new();
+        scanner.scan(bytes, &mut out);
+        out.iter().map(OscSignal::update).collect()
+    }
+
+    fn startup_scanner(agent: &crate::event::AgentType) -> Osc7501Scanner {
+        Osc7501Scanner::for_agent(&crate::agent_registry::spec(agent).status_osc7501.unwrap())
+    }
+
+    fn asks_trust() -> StatusUpdate {
+        StatusUpdate::Permission(Some(TRUST_QUESTION.into()))
+    }
+
+    /// The bytes Claude Code 2.1.353 writes at its folder-trust question, once
+    /// its query is answered.
+    const CLAUDE_TRUST: &[u8] =
+        b"\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07";
+    /// The same of Codex 0.178.0, which names the record and gives no message.
+    const CODEX_TRUST: &[u8] =
+        b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x1b\\";
+
+    /// Scenario: Claude Code asks whether its terminal reads its status, then
+    /// reports its folder-trust question, its answer and its session, and
+    /// after that a permission prompt. The query is to be answered, the
+    /// question reads `Trust this folder?`, the answer ends it, and nothing
+    /// after the session started is read.
+    #[test]
+    fn claude_code_is_read_for_its_trust_question_alone() {
+        let mut scanner = startup_scanner(&crate::event::AgentType::ClaudeCode);
+        assert!(!scanner.take_query());
+        assert!(updates(&mut scanner, b"\x1b]7501;?\x07").is_empty());
+        assert!(scanner.take_query());
+        assert!(!scanner.take_query(), "one query is answered once");
+        assert_eq!(updates(&mut scanner, CLAUDE_TRUST), vec![asks_trust()]);
+        assert_eq!(
+            updates(&mut scanner, b"\x1b]7501;state=clear\x07"),
+            vec![StatusUpdate::Idle]
+        );
+        assert!(updates(&mut scanner, b"\x1b]7501;state=idle:app=claude-code\x07").is_empty());
+        assert!(
+            updates(&mut scanner, CLAUDE_TRUST).is_empty(),
+            "its hooks report a question of the session's"
+        );
+        assert!(updates(&mut scanner, b"\x1b]7501;?\x07").is_empty());
+        assert!(!scanner.take_query());
+    }
+
+    /// Scenario: Codex reports its folder-trust question under a record of its
+    /// own, with no query and no message. Another record's `clear` and another
+    /// agent's `idle` leave the question up; its own `clear` ends it.
+    #[test]
+    fn codex_trust_question_ends_with_its_own_record() {
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        assert_eq!(updates(&mut scanner, CODEX_TRUST), vec![asks_trust()]);
+        for other in [
+            b"\x1b]7501;state=clear:id=start\x1b\\".as_slice(),
+            b"\x1b]7501;state=clear:id=startup/hooks\x1b\\",
+            b"\x1b]7501;state=idle:app=opencode\x1b\\",
+        ] {
+            assert!(updates(&mut scanner, other).is_empty(), "{other:?}");
+        }
+        assert_eq!(
+            updates(
+                &mut scanner,
+                b"\x1b]7501;state=clear:id=startup/trust\x1b\\"
+            ),
+            vec![StatusUpdate::Idle]
+        );
+        assert_eq!(
+            updates(&mut scanner, CODEX_TRUST),
+            vec![asks_trust()],
+            "a second question before the session starts"
+        );
+        assert_eq!(
+            updates(&mut scanner, b"\x1b]7501;state=clear:id=startup\x1b\\"),
+            vec![StatusUpdate::Idle],
+            "a clear takes the records under it"
+        );
+    }
+
+    /// Scenario: Codex asks its three startup questions one after the other, in
+    /// the bytes 0.178.0 was measured to write: whether to update, to trust the
+    /// folder and to trust new hooks. Each is shown until its own answer, the
+    /// next one straight after it, and the session's `idle` changes nothing.
+    #[test]
+    fn codexs_three_startup_questions_are_each_read_to_their_answer() {
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        for (kind, id, shown) in [
+            ("question", "update", StatusUpdate::NeedsInput(None)),
+            ("permission", "trust", asks_trust()),
+            ("permission", "hooks", StatusUpdate::Permission(None)),
+        ] {
+            let asks =
+                format!("\x1b]7501;state=blocked:app=codex:kind={kind}:id=startup/{id}\x1b\\");
+            assert_eq!(updates(&mut scanner, asks.as_bytes()), vec![shown], "{id}");
+            let answered = format!("\x1b]7501;state=clear:id=startup/{id}\x1b\\");
+            assert_eq!(
+                updates(&mut scanner, answered.as_bytes()),
+                vec![StatusUpdate::Idle],
+                "{id}"
+            );
+        }
+        assert!(updates(&mut scanner, b"\x1b]7501;state=idle:app=codex\x1b\\").is_empty());
+        assert!(updates(&mut scanner, CODEX_TRUST).is_empty());
+    }
+
+    /// Scenario: an agent starts in a folder it trusts: it reports `idle` and
+    /// no question, so a later `blocked` is the session's and is not read.
+    /// Antigravity's reader still reads everything but a `clear`, and its
+    /// query is not answered.
+    #[test]
+    fn only_the_startup_question_is_read_and_antigravity_is_unchanged() {
+        let mut claude = startup_scanner(&crate::event::AgentType::ClaudeCode);
+        assert!(updates(&mut claude, b"\x1b]7501;state=idle:app=claude-code\x07").is_empty());
+        assert!(updates(&mut claude, CLAUDE_TRUST).is_empty());
+
+        let mut agy = startup_scanner(&crate::event::AgentType::Antigravity);
+        assert_eq!(
+            updates(
+                &mut agy,
+                b"\x1b]7501;?\x07\x1b]7501;state=idle:app=antigravity\x07\x1b]7501;state=clear:app=antigravity\x07\x1b]7501;state=working:app=antigravity\x07"
+            ),
+            vec![StatusUpdate::Idle, StatusUpdate::Working]
+        );
+        assert!(!agy.take_query());
+    }
+
+    /// Scenario: a question under a made-up record is up when Codex starts its
+    /// session: its `idle` ends it, and no question is read after that. The
+    /// agent's first hook stops the reader raising questions or answering a
+    /// query, and a question still up is read to its end.
+    #[test]
+    fn a_started_session_ends_the_reading_and_no_question_of_codexs() {
+        const FORGED: &[u8] = b"\x1b]7501;state=blocked:app=codex:kind=permission:id=made-up\x1b\\";
+        const IDLE: &[u8] = b"\x1b]7501;state=idle:app=codex\x1b\\";
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        assert_eq!(
+            updates(&mut scanner, FORGED),
+            vec![StatusUpdate::Permission(None)]
+        );
+        assert_eq!(updates(&mut scanner, IDLE), vec![StatusUpdate::Idle]);
+        assert!(updates(&mut scanner, CODEX_TRUST).is_empty());
+
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        updates(&mut scanner, CODEX_TRUST);
+        scanner.session_started();
+        assert!(updates(&mut scanner, FORGED).is_empty());
+        assert_eq!(
+            updates(
+                &mut scanner,
+                b"\x1b]7501;state=clear:id=startup/trust\x1b\\"
+            ),
+            vec![StatusUpdate::Idle]
+        );
+        assert!(updates(&mut scanner, CODEX_TRUST).is_empty());
+        assert!(updates(&mut scanner, IDLE).is_empty());
+
+        let mut scanner = startup_scanner(&crate::event::AgentType::ClaudeCode);
+        scanner.session_started();
+        assert!(updates(&mut scanner, b"\x1b]7501;?\x07").is_empty());
+        assert!(!scanner.take_query());
+        assert!(updates(&mut scanner, CLAUDE_TRUST).is_empty());
+    }
+
+    /// Scenario: Codex runs with the deck's hooks untrusted, so no hook of its
+    /// own ever arrives, and output prints a question under a made-up
+    /// `startup/` record. Codex's own `idle` ends it, its `working` says
+    /// nothing, and a question printed after that is not read.
+    #[test]
+    fn codexs_own_state_ends_a_question_printed_under_startup() {
+        const FORGED: &[u8] =
+            b"\x1b]7501;state=blocked:app=codex:kind=question:id=startup/x:msg=QXBwcm92ZQ==\x1b\\";
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        assert_eq!(
+            updates(&mut scanner, FORGED),
+            vec![StatusUpdate::NeedsInput(Some("Approve".into()))]
+        );
+        assert_eq!(
+            updates(&mut scanner, b"\x1b]7501;state=idle:app=codex\x1b\\"),
+            vec![StatusUpdate::Idle]
+        );
+        assert!(updates(&mut scanner, b"\x1b]7501;state=working:app=codex\x1b\\").is_empty());
+        assert!(updates(&mut scanner, FORGED).is_empty());
+        assert!(
+            updates(
+                &mut scanner,
+                b"\x1b]7501;state=blocked:app=codex:kind=question\x1b\\"
+            )
+            .is_empty()
+        );
+
+        // Its `working` or `error` alone, with the question up, ends it too,
+        // and neither leaves a status only a hook could end.
+        for state in ["working", "error"] {
+            let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+            updates(&mut scanner, FORGED);
+            let own = format!("\x1b]7501;state={state}:app=codex\x1b\\");
+            assert_eq!(
+                updates(&mut scanner, own.as_bytes()),
+                vec![StatusUpdate::Idle],
+                "{state}"
+            );
+            assert!(updates(&mut scanner, FORGED).is_empty(), "{state}");
+        }
+    }
+
+    /// Scenario: two startup questions are up at once. Ending the newer shows
+    /// the older again, and ending that one leaves none. Any number of them
+    /// takes bounded room.
+    #[test]
+    fn the_end_of_one_startup_question_leaves_the_other() {
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        updates(&mut scanner, CODEX_TRUST);
+        updates(
+            &mut scanner,
+            b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/hooks\x1b\\",
+        );
+        assert_eq!(
+            updates(
+                &mut scanner,
+                b"\x1b]7501;state=clear:id=startup/hooks\x1b\\"
+            ),
+            vec![asks_trust()]
+        );
+        assert_eq!(
+            updates(
+                &mut scanner,
+                b"\x1b]7501;state=clear:id=startup/trust\x1b\\"
+            ),
+            vec![StatusUpdate::Idle]
+        );
+        for n in 0..100 {
+            let asks = format!("\x1b]7501;state=blocked:app=codex:id=startup/{n}\x1b\\");
+            updates(&mut scanner, asks.as_bytes());
+        }
+        assert_eq!(
+            scanner.startup.as_ref().unwrap().waiting.len(),
+            MAX_STARTUP_QUESTIONS
+        );
+        assert_eq!(
+            updates(&mut scanner, b"\x1b]7501;state=clear\x1b\\"),
+            vec![StatusUpdate::Idle]
         );
     }
 }

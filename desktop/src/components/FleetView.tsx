@@ -18,6 +18,7 @@ import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib
 import { reportRefusal } from "../lib/appControls";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
+import { Prose } from "./Prose";
 import { PullRequestBadge } from "./PullRequestBadge";
 
 /*
@@ -849,12 +850,6 @@ function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], values: 
       return { dispatcher, sourceComponentId: button.id, text: fleetPromptText(template, picked, dispatcher.typedPresses === true), values: fleetPromptValues(template, picked), cut, ...hiddenFlag(view, button.id, dispatcher, open) };
     });
   });
-}
-
-/** Text as the catalog allows it: backticked spans as code, nothing else as markup. */
-function Prose({ text }: { text: string }) {
-  const parts = text.split("`");
-  return <>{parts.map((part, at) => (at % 2 === 1 && at < parts.length - 1 ? <code key={at}>{part}</code> : <span key={at}>{at % 2 === 1 ? `\`${part}` : part}</span>))}</>;
 }
 
 /** A checked fact as the deck's cards read it, so a fact draws with the cards' own badges. */

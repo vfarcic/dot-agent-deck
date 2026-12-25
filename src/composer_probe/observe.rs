@@ -1560,6 +1560,9 @@ mod linux {
             precedence: &'static [crate::doorbell_activation::KeymapSource],
         },
         Held(crate::composer_probe::keymap::Hold),
+        /// [`Observer::arm_for_test`]'s: every read holds nothing.
+        #[cfg(test)]
+        ClearForTest,
     }
 
     impl KeymapEvidence {
@@ -1573,6 +1576,8 @@ mod linux {
                 }
                 KeymapEvidence::Codex { reads, precedence } => reads.check(precedence),
                 KeymapEvidence::Held(hold) => Err(*hold),
+                #[cfg(test)]
+                KeymapEvidence::ClearForTest => Ok(()),
             }
         }
     }
@@ -2607,6 +2612,15 @@ mod linux {
             self.settle_claimed(settling);
         }
 
+        /// Test seam: this generation `Armable`, whatever its settlement
+        /// found or finds, with a keymap that holds nothing, so a test's box
+        /// check is refused only for what it reads outside the observer.
+        #[cfg(test)]
+        pub(crate) fn arm_for_test(&self) {
+            let _ = self.keymap.set(KeymapEvidence::ClearForTest);
+            self.lock().seam.permission = Permission::Armable;
+        }
+
         /// The take-back of an arm a withdrawal won (`probe::start`).
         pub fn disarm(&self) {
             let _ = self.lock().seam.disarm();
@@ -2656,6 +2670,8 @@ mod linux {
                 ),
                 Some(KeymapEvidence::Claude { .. }) => Ok(()),
                 Some(KeymapEvidence::Held(hold)) => Err(*hold),
+                #[cfg(test)]
+                Some(KeymapEvidence::ClearForTest) => Ok(()),
                 None => Err(Hold::Unmeasured),
             }
         }

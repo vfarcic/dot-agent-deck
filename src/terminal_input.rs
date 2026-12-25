@@ -28,15 +28,18 @@ pub use crossterm::event::{poll, read};
 #[cfg(windows)]
 pub use reader::{poll, read};
 
-/// Throw away what was typed but not yet handled, including keys held back to
-/// see whether they are a paste.
-pub fn discard_pending() -> std::io::Result<()> {
+/// Take what was typed but not yet handled off the queue, for a caller that
+/// throws it away: first the events ready to be read, then the keys held back
+/// to see whether they are a paste.
+pub fn take_pending() -> std::io::Result<Vec<crossterm::event::Event>> {
     #[cfg(windows)]
-    reader::discard_held();
+    let mut pending = reader::take_arrived();
+    #[cfg(not(windows))]
+    let mut pending = Vec::new();
     while poll(std::time::Duration::ZERO)? {
-        read()?;
+        pending.push(read()?);
     }
-    Ok(())
+    Ok(pending)
 }
 
 /// Read events for [`poll`] and [`read`] until the answer is dropped. Does
@@ -566,13 +569,15 @@ mod gather {
             self.ready.pop_front()
         }
 
-        /// Forget the keys being held back. A marked paste stays open, so that
-        /// the rest of it does not arrive as keys.
-        pub fn discard_held(&mut self) {
+        /// Forget the keys being held back, and answer them. A marked paste
+        /// stays open, so that the rest of it does not arrive as keys.
+        pub fn discard_held(&mut self) -> Vec<Event> {
             if let Some(text) = &mut self.marks.text {
                 text.clear();
             }
+            let held = std::mem::take(&mut self.held);
             self.forget_held();
+            held
         }
     }
 }
@@ -752,10 +757,19 @@ mod reader {
         }
     }
 
-    pub fn discard_held() {
-        if let Some(shared) = shared() {
-            shared.lock().gatherer.discard_held();
+    /// The events ready to be read, then the keys held back, all taken at once
+    /// so that none moves from the one to the other in between.
+    pub fn take_arrived() -> Vec<Event> {
+        let Some(shared) = shared() else {
+            return Vec::new();
+        };
+        let mut arrivals = shared.lock();
+        let mut arrived = Vec::new();
+        while let Some(event) = arrivals.gatherer.next() {
+            arrived.push(event);
         }
+        arrived.extend(arrivals.gatherer.discard_held());
+        arrived
     }
 }
 

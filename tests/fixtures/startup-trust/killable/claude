@@ -1,0 +1,4 @@
+#!/bin/sh
+# The stand-in under a pid its test can kill.
+echo $$ > agent.pid
+exec ./claude "$@"

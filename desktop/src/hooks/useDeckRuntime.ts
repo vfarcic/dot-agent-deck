@@ -432,6 +432,11 @@ export function useDeckRuntime(): DeckRuntimeState {
   // PRD #211: the Antigravity notice, on the same terms.
   const antigravityNoticeStart = useMemo(() => (typeof bridge.antigravityNoticeStart === "function" ? (command: string | undefined) => bridge.antigravityNoticeStart!(command) : undefined), [bridge]);
   const antigravityNoticeChoose = useMemo(() => (typeof bridge.antigravityNoticeChoose === "function" ? (choice: NoticeChoice) => bridge.antigravityNoticeChoose!(choice) : undefined), [bridge]);
+  // PRD #2905: What's new, on the same terms.
+  const whatsNewLaunch = useMemo(() => (typeof bridge.whatsNewLaunch === "function" ? () => bridge.whatsNewLaunch!() : undefined), [bridge]);
+  const whatsNewNotes = useMemo(() => (typeof bridge.whatsNewNotes === "function" ? () => bridge.whatsNewNotes!() : undefined), [bridge]);
+  const whatsNewDismiss = useMemo(() => (typeof bridge.whatsNewDismiss === "function" ? () => bridge.whatsNewDismiss!() : undefined), [bridge]);
+  const whatsNewAsk = useMemo(() => (typeof bridge.whatsNewAsk === "function" ? () => bridge.whatsNewAsk!() : undefined), [bridge]);
   // PRD #1487 M5: Upgrade and Replace daemon. Their outcome — kept running,
   // failed while installing — is the dialog's to show, not the global error
   // toast's, so these bypass `runAction` too. A bridge without the verbs (some
@@ -854,6 +859,10 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(openWebPage ? { openWebPage } : {}),
     ...(antigravityNoticeStart ? { antigravityNoticeStart } : {}),
     ...(antigravityNoticeChoose ? { antigravityNoticeChoose } : {}),
+    ...(whatsNewLaunch ? { whatsNewLaunch } : {}),
+    ...(whatsNewNotes ? { whatsNewNotes } : {}),
+    ...(whatsNewDismiss ? { whatsNewDismiss } : {}),
+    ...(whatsNewAsk ? { whatsNewAsk } : {}),
     getSettings,
     saveSettings,
     ...(subscribeDeckList ? { subscribeDeckList } : {}),

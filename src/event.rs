@@ -1257,6 +1257,17 @@ pub const PROMPT_NOT_TAKEN_METADATA_KEY: &str = "prompt_not_taken";
 /// report a daemon advertises in [`InboxWaitReply::prompt_not_taken`].
 pub const PROMPT_NOT_TAKEN_REPORTS: u32 = 1;
 
+/// Issue #2944: on an `Idle`, that the turn ended because the person
+/// interrupted it rather than by itself. Sent by the hook CLI where the agent
+/// says so (Codex's `Interrupt` hook, OpenCode's aborted message, Pi's aborted
+/// reply), and by the daemon where it read the interrupt in the agent's
+/// session log. The deck then holds the agent's waiting messages back for a
+/// while (`crate::inbox_hub::InboxHub::note_interrupt`).
+pub const TURN_INTERRUPTED_METADATA_KEY: &str = "turn_interrupted";
+
+/// The value of [`TURN_INTERRUPTED_METADATA_KEY`]; only the key is read.
+pub const TURN_INTERRUPTED_METADATA_VALUE: &str = "1";
+
 /// Where a permission prompt stands, on the events the OpenCode hook builds
 /// from one: `pending` on the ask, [`PERMISSION_STATE_REPLIED`] on the answer.
 /// PRD #1631: a question form's answer or dismissal is marked replied too.
@@ -1508,6 +1519,28 @@ impl AgentEvent {
         self.metadata.contains_key(SUBAGENT_ID_METADATA_KEY)
     }
 
+    /// Issue #2944: whether this is the agent's own turn ending because the
+    /// person interrupted it ([`TURN_INTERRUPTED_METADATA_KEY`]).
+    pub fn is_turn_interrupted(&self) -> bool {
+        self.event_type == EventType::Idle
+            && !self.is_from_subagent()
+            && self.metadata.contains_key(TURN_INTERRUPTED_METADATA_KEY)
+    }
+
+    /// Issue #2944: whether this is a prompt the person sent: not a deck
+    /// message, nor one the agent's own harness submitted. The event alone
+    /// cannot tell a prompt the agent scheduled for itself:
+    /// [`crate::state::AppState::is_person_prompt`] does.
+    pub fn is_person_prompt(&self) -> bool {
+        self.event_type == EventType::Thinking
+            && self.user_prompt.is_some()
+            && !self.is_from_subagent()
+            && !self.is_daemon_synthetic()
+            && !self.is_wrapper_output_classified()
+            && !crate::injected_prompt::opens_deck_message_turn(self)
+            && !crate::injected_prompt::opens_harness_turn(self)
+    }
+
     /// Issue #2347: the nonce of the Claude Code prompt this witness `Idle`
     /// reports dropped ([`PROMPT_NOT_TAKEN_METADATA_KEY`]), if it is one.
     pub fn prompt_not_taken(&self) -> Option<&str> {
@@ -1742,6 +1775,19 @@ impl AgentEvent {
             .is_some_and(|v| v == STATUS_SIGNAL_METADATA_VALUE)
     }
 
+    /// PRD #2905: whether this is the agent's terminal reporting the question
+    /// it asks before its session starts, or that question's end
+    /// ([`crate::agent_registry::StatusOsc7501::startup_only`]). It moves the
+    /// card and says nothing of a session: not that the agent's hooks
+    /// report, nor that it is ready for input, nor that a turn started or
+    /// ended.
+    pub fn is_startup_question(&self) -> bool {
+        self.is_status_signal()
+            && crate::agent_registry::spec(&self.agent_type)
+                .status_osc7501
+                .is_some_and(|osc| osc.startup_only)
+    }
+
     /// Issue #2937: is this the daemon's `Idle` for a compaction that ended
     /// without a report ([`COMPACTION_ENDED_METADATA_KEY`])?
     pub fn is_compaction_end(&self) -> bool {
@@ -1766,6 +1812,15 @@ impl AgentEvent {
         self.metadata
             .get(WRAPPER_OUTPUT_CLASSIFIED_METADATA_KEY)
             .is_some_and(|v| v == WRAPPER_OUTPUT_CLASSIFIED_METADATA_VALUE)
+    }
+
+    /// PRD #2905: did `dot-agent-deck wrap` author this from what it saw of its
+    /// child's terminal, its boot starts and its classified output, rather than
+    /// the agent's own hooks? It can be sent at any moment, so it is no newer
+    /// word on a question the agent itself reported. The wrapper's report of its
+    /// child's exit is not one of these: that ends everything said before it.
+    pub fn is_wrapper_observation(&self) -> bool {
+        self.is_wrapper_session_start() || self.is_wrapper_output_classified()
     }
 
     /// Issue #559: did this event's producer declare that no submitted-prompt

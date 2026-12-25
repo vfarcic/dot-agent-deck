@@ -972,6 +972,9 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // delivery as state on the pane's card instead of typing a diagnostic line
     // into the agent's input buffer. See `install_delivery_notice_sink`.
     install_delivery_notice_sink(&pty_registry, state.clone(), event_tx.clone());
+    // PRD #2905: an agent that died at its startup question has nothing left
+    // to answer.
+    install_startup_question_end_sink(&pty_registry, state.clone(), event_tx.clone());
     // PRD #211: the status an agent writes to its terminal (OSC 7501), read
     // by each pane's reader thread and applied by the monitor below.
     let status_signals = install_status_signal_sink(&pty_registry);
@@ -1299,6 +1302,17 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         })
     };
 
+    // Issue #2944: unconditional for the same reason; a Claude Code turn the
+    // person interrupted says so only in its transcript.
+    let claude_interrupt_handle = {
+        let registry = pty_registry.clone();
+        let monitor_state = state.clone();
+        let monitor_event_tx = event_tx.clone();
+        tokio::spawn(async move {
+            run_claude_interrupt_monitor(registry, monitor_state, monitor_event_tx).await;
+        })
+    };
+
     // PRD #211: unconditional; it waits on the reader threads' channel and
     // runs no timer unless a sign-in signal is being held back.
     let status_osc_handle = {
@@ -1440,6 +1454,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     shell_activity_handle.abort();
     compaction_handle.abort();
     codex_rollout_handle.abort();
+    claude_interrupt_handle.abort();
     status_osc_handle.abort();
     input_held_handle.abort();
     opencode_mode_handle.abort();
@@ -2667,6 +2682,9 @@ where
     // agent's, and a subagent's turn is not the main thread's.
     let turn_edge = match event.event_type {
         _ if event.is_wrapper_output_classified() => None,
+        // PRD #2905: nor does the question an agent asks before its session
+        // starts, or its end: there is no turn before a session.
+        _ if event.is_startup_question() => None,
         crate::event::EventType::Idle => Some(crate::agent_pty::TurnEdge::Ended),
         crate::event::EventType::Thinking
         | crate::event::EventType::ToolStart
@@ -2691,6 +2709,23 @@ where
         && let Some(generation) = event.agent_id.as_deref().or(attested_agent)
     {
         registry.note_wrapper_child_exit(pane_id, generation, ended);
+    }
+    // Issue #2944: a turn the person interrupted holds the agent's waiting
+    // messages back, and a prompt the person sends lifts that. Told to the
+    // inbox before the turn edge below, whose Idle lets it hand mail over.
+    if !unproven
+        && let Some(pane_id) = event.pane_id.as_deref()
+        && let Some(generation) = event.agent_id.as_deref().or(attested_agent)
+    {
+        if event.is_turn_interrupted() {
+            if registry.is_live_owner(pane_id, generation) {
+                registry
+                    .inbox()
+                    .note_interrupt(pane_id, generation, std::time::Instant::now());
+            }
+        } else if state.is_person_prompt(&event) {
+            registry.inbox().lift_interrupt_hold(pane_id, generation);
+        }
     }
     if !unproven
         && let Some(edge) = turn_edge
@@ -3638,6 +3673,19 @@ fn admit_producer_event(event: &mut AgentEvent) {
             event.metadata.remove(key);
         }
     }
+    // Issue #2944: the transcript the interrupt monitor reads, from Claude
+    // Code's own main-session events only.
+    if event.agent_type != crate::event::AgentType::ClaudeCode
+        || event.is_from_subagent()
+        || event
+            .metadata
+            .get(crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY)
+            .is_some_and(|p| !crate::claude_interrupt::admissible_path(p))
+    {
+        event
+            .metadata
+            .remove(crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY);
+    }
     let codex_rollout_event = event.agent_type == crate::event::AgentType::Codex
         && !event.is_from_subagent()
         && matches!(
@@ -3776,6 +3824,160 @@ fn queue_codex_rollout_arm(registry: &AgentPtyRegistry, event: &AgentEvent) {
     registry.codex_rollout_arms().push(command);
 }
 
+/// Issue #2944: note a Claude Code hook event for the interrupt monitor
+/// (`crate::claude_interrupt`), before it is applied. Only from the pane's
+/// live owner, as [`queue_codex_rollout_arm`] does.
+fn note_claude_turn(registry: &AgentPtyRegistry, event: &AgentEvent) {
+    if event.agent_type == crate::event::AgentType::ClaudeCode
+        && let (Some(pane_id), Some(agent_id)) =
+            (event.pane_id.as_deref(), event.agent_id.as_deref())
+        && registry.is_live_owner(pane_id, agent_id)
+    {
+        registry.claude_turns().note(event);
+    }
+}
+
+/// Issue #2944: the daemon half of Claude Code interrupt detection
+/// (`crate::claude_interrupt`). Reads transcripts on a blocking thread, and
+/// only of turns under way whose pane took a person's input lately; with none
+/// it does no I/O. Torn down by `.abort()` like the Codex monitor.
+async fn run_claude_interrupt_monitor(
+    registry: Arc<AgentPtyRegistry>,
+    state: SharedState,
+    event_tx: broadcast::Sender<BroadcastMsg>,
+) {
+    let mut watcher = crate::claude_interrupt::InterruptWatcher::default();
+    loop {
+        tokio::time::sleep(crate::claude_interrupt::POLL_INTERVAL).await;
+        let interrupted;
+        (watcher, interrupted) = poll_claude_interrupts(&registry, watcher).await;
+        for turn in interrupted {
+            report_claude_interrupt(&state, &event_tx, &registry, turn).await;
+        }
+    }
+}
+
+/// One look of `watcher`, handing it back with the interrupted turns found. A
+/// look that panicked loses what the watcher remembered, not the monitor.
+async fn poll_claude_interrupts(
+    registry: &Arc<AgentPtyRegistry>,
+    mut watcher: crate::claude_interrupt::InterruptWatcher,
+) -> (
+    crate::claude_interrupt::InterruptWatcher,
+    Vec<crate::claude_interrupt::RunningTurn>,
+) {
+    let running = registry
+        .claude_turns()
+        .running(|pane_id, agent_id| registry.is_live_owner(pane_id, agent_id));
+    let due = watcher.due(running, std::time::Instant::now(), |pane_id| {
+        registry.person_input_seq(pane_id)
+    });
+    if due.is_empty() {
+        return (watcher, Vec::new());
+    }
+    tokio::task::spawn_blocking(move || {
+        let interrupted = watcher.read(due);
+        (watcher, interrupted)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        warn!(error = %e, "claude interrupt: a look at a transcript failed; the watch was reset");
+        Default::default()
+    })
+}
+
+/// Issue #2944: report a Claude Code turn its transcript records as
+/// interrupted, unless the agent has moved on since it was read. The hook
+/// loop notes an event before it applies it, so a turn still noted as under
+/// way while the state lock is held is the one the card shows.
+async fn report_claude_interrupt(
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    registry: &Arc<AgentPtyRegistry>,
+    turn: crate::claude_interrupt::RunningTurn,
+) {
+    let event = turn_interrupted_event(
+        crate::event::AgentType::ClaudeCode,
+        turn.session_id.clone(),
+        turn.pane_id.clone(),
+        turn.agent_id.clone(),
+    );
+    let stale = |_: &mut crate::state::AppState| {
+        !registry.is_live_owner(&turn.pane_id, &turn.agent_id)
+            || !registry.claude_turns().still_running(&turn)
+    };
+    if ingest_event_unless(state, event_tx, registry, event, false, None, stale).await {
+        registry.claude_turns().ended(&turn);
+        tracing::info!(
+            pane_id = %escape_id_for_log(&turn.pane_id),
+            agent_id = %escape_id_for_log(&turn.agent_id),
+            "the Claude Code session log records an interrupted turn; marked Idle"
+        );
+    }
+}
+
+/// Issue #2944: report a Codex turn its rollout records as interrupted, with
+/// [`report_codex_rollout_failure`]'s guard against a newer turn. Codex's
+/// `Interrupt` hook usually got there first; the report then repeats an Idle.
+async fn report_codex_interrupt(
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    registry: &Arc<AgentPtyRegistry>,
+    turn: crate::codex_rollout_tail::CodexTurnInterrupted,
+) {
+    let event = turn_interrupted_event(
+        crate::event::AgentType::Codex,
+        turn.session_id,
+        turn.pane_id.clone(),
+        turn.agent_id.clone(),
+    );
+    let superseded = |_: &mut crate::state::AppState| {
+        !registry.is_live_owner(&turn.pane_id, &turn.agent_id)
+            || registry
+                .codex_rollout_arms()
+                .supersedes(&turn.agent_id, &turn.turn_id)
+    };
+    if ingest_event_unless(state, event_tx, registry, event, false, None, superseded).await {
+        tracing::info!(
+            pane_id = %escape_id_for_log(&turn.pane_id),
+            agent_id = %escape_id_for_log(&turn.agent_id),
+            "the Codex session log records an interrupted turn; marked Idle"
+        );
+    }
+}
+
+/// Issue #2944: the event the daemon reports for a turn an agent's session
+/// log records the person interrupting: the agent's own `Idle`, marked
+/// [`crate::event::TURN_INTERRUPTED_METADATA_KEY`].
+fn turn_interrupted_event(
+    agent_type: crate::event::AgentType,
+    session_id: String,
+    pane_id: String,
+    agent_id: String,
+) -> AgentEvent {
+    AgentEvent {
+        session_id,
+        agent_type,
+        event_type: crate::event::EventType::Idle,
+        tool_name: None,
+        tool_detail: None,
+        cwd: None,
+        timestamp: chrono::Utc::now(),
+        user_prompt: None,
+        metadata: std::collections::HashMap::from([(
+            crate::event::TURN_INTERRUPTED_METADATA_KEY.to_string(),
+            crate::event::TURN_INTERRUPTED_METADATA_VALUE.to_string(),
+        )]),
+        pane_id: Some(pane_id),
+        agent_id: Some(agent_id),
+        agent_version: None,
+        schema_version: None,
+        live_target: None,
+        background: None,
+        background_revision: None,
+    }
+}
+
 /// Issues #714 and #1359: the daemon half of Codex failed-turn detection
 /// (`crate::codex_rollout_tail`).
 ///
@@ -3807,6 +4009,9 @@ async fn run_codex_rollout_monitor(
         (tailers, failures) = poll_codex_rollouts(&registry, tailers).await;
         for failure in failures {
             report_codex_rollout_failure(&state, &event_tx, &registry, failure).await;
+        }
+        for turn in tailers.take_interrupted() {
+            report_codex_interrupt(&state, &event_tx, &registry, turn).await;
         }
     }
 }
@@ -4421,6 +4626,12 @@ fn question_release(
 /// the drop rule. A hook of the same generation received before the signal
 /// was read and still being ingested is not waited for here: the monitor
 /// parks the signal until that hook is in ([`run_status_osc_monitor`]).
+///
+/// PRD #2905: an agent's startup question ([`AgentEvent::is_startup_question`])
+/// is dropped only for a newer report of the agent's own
+/// ([`AgentPtyRegistry::agent_report_received_after`]): the frames
+/// `dot-agent-deck wrap` sends of what it saw come with the same output as the
+/// question, and it is written once. Its end applies while the card is on it.
 #[allow(clippy::too_many_arguments)]
 async fn report_status_update(
     state: &SharedState,
@@ -4454,7 +4665,8 @@ async fn report_status_update(
     let (session_id, question, prompting) = {
         let state = state.read().await;
         let session_id = state
-            .pane_hook_session_id(pane_id)
+            .startup_question_session(pane_id, agent_id)
+            .or_else(|| state.pane_hook_session_id(pane_id))
             .or_else(|| state.pane_session_id(pane_id))
             .unwrap_or_else(|| pane_id.clone());
         // PRD #211 (PR #2370 review, Greptile P1): the card is on a prompt of
@@ -4480,9 +4692,16 @@ async fn report_status_update(
         agent_id,
         question.as_ref(),
     );
+    let startup = event.is_startup_question();
     let superseded = std::sync::atomic::AtomicBool::new(false);
-    let ingested =
-        ingest_event_in_lifecycle(state, event_tx, registry, &lifecycle, event, None, |_| {
+    let ingested = ingest_event_in_lifecycle(
+        state,
+        event_tx,
+        registry,
+        &lifecycle,
+        event,
+        None,
+        |state| {
             if registry.pane_current_agent_id(pane_id).as_deref() != Some(agent_id.as_str()) {
                 return true;
             }
@@ -4491,11 +4710,26 @@ async fn report_status_update(
             if epoch.is_some_and(|epoch| registry.status_reader_epoch(agent_id) != Some(epoch)) {
                 return true;
             }
-            let newer = registry.hook_received_after(agent_id, seen_at);
+            // PRD #2905: the end of a startup question takes back that
+            // question and nothing else, so what decides is whether the card
+            // is still on it, not what was received meanwhile.
+            if startup && moves_on {
+                return state.startup_question_session(pane_id, agent_id).is_none();
+            }
+            // A question read after the agent's own hook said its session
+            // runs (I1: in the moment after the wrapper's exit report, say)
+            // is not its startup question.
+            let newer = if startup {
+                registry.agent_report_received_after(agent_id, seen_at)
+                    || registry.session_hook_read_before(agent_id, seen_at)
+            } else {
+                registry.hook_received_after(agent_id, seen_at)
+            };
             superseded.store(newer, std::sync::atomic::Ordering::Relaxed);
             newer
-        })
-        .await;
+        },
+    )
+    .await;
     drop(lifecycle);
     // PRD #211 (PR #2370 review, Greptile P1): Antigravity has no editor
     // probe to read its box empty again, so `agy`'s own status says what the
@@ -4533,6 +4767,78 @@ async fn report_status_update(
             "status osc: dropped a signal older than a hook event, or from a generation that no longer holds its pane"
         );
     }
+}
+
+/// PRD #2905: take a startup question off the card of an agent whose output
+/// ended while it waited there, as the agent's own `clear` does: it is gone, and
+/// so is what could be answered. Nothing changes when the card is on anything
+/// else, or once another generation has been published on the pane.
+fn install_startup_question_end_sink(
+    registry: &Arc<AgentPtyRegistry>,
+    state: SharedState,
+    event_tx: broadcast::Sender<BroadcastMsg>,
+) {
+    let weak = Arc::downgrade(registry);
+    // Called from the pane's reader thread, which is no runtime thread.
+    let runtime = tokio::runtime::Handle::current();
+    registry.set_startup_question_end_sink(Arc::new(move |pane_id, agent_id, agent_type| {
+        let (weak, state, event_tx) = (weak.clone(), state.clone(), event_tx.clone());
+        runtime.spawn(async move {
+            let Some(registry) = weak.upgrade() else {
+                return;
+            };
+            end_startup_question(&registry, &state, &event_tx, pane_id, agent_id, agent_type).await;
+        });
+    }));
+}
+
+/// PRD #2905: take generation `agent_id`'s startup question off its card on
+/// `pane_id`, its output having ended ([`install_startup_question_end_sink`]).
+/// Nothing changes unless the card is still on that generation's question and
+/// the generation still holds the pane.
+async fn end_startup_question(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    pane_id: String,
+    agent_id: String,
+    agent_type: crate::event::AgentType,
+) {
+    let lifecycle = registry
+        .question_lifecycles()
+        .lock_lifecycle(&pane_id)
+        .await;
+    let Some(session_id) = state
+        .read()
+        .await
+        .startup_question_session(&pane_id, &agent_id)
+    else {
+        return;
+    };
+    let event = status_signal_event(
+        session_id,
+        &agent_type,
+        crate::event::EventType::Idle,
+        None,
+        &pane_id,
+        &agent_id,
+        None,
+    );
+    ingest_event_in_lifecycle(
+        state,
+        event_tx,
+        registry,
+        &lifecycle,
+        event,
+        None,
+        |state| {
+            !registry.publication_owns_pane(&pane_id, &agent_id)
+                || state
+                    .startup_question_session(&pane_id, &agent_id)
+                    .is_none()
+        },
+    )
+    .await;
 }
 
 /// PRD #211: the question an Antigravity permission prompt `prompt` from
@@ -4593,7 +4899,7 @@ fn antigravity_status_question(
 /// [`crate::event::STATUS_SIGNAL_METADATA_KEY`], carrying the agent's message
 /// as [`crate::event::STATUS_REASON_METADATA_KEY`] and `question` when there is
 /// one.
-fn status_signal_event(
+pub(crate) fn status_signal_event(
     session_id: String,
     agent_type: &crate::event::AgentType,
     event_type: crate::event::EventType,
@@ -9960,6 +10266,7 @@ async fn run_hook_loop_with_limits(
                             // tail; the arm is for panes it spawned.
                             if !unproven {
                                 queue_codex_rollout_arm(&pty_registry, &event);
+                                note_claude_turn(&pty_registry, &event);
                             }
                             // Persist the agent type this hook revealed into
                             // the PTY registry (keyed by pane id), so a later
@@ -10047,6 +10354,14 @@ async fn run_hook_loop_with_limits(
                                             owner,
                                             line_read_at,
                                         ));
+                                    }
+                                    if !event.is_wrapper_observation() {
+                                        pty_registry.note_agent_report(owner, line_read_at);
+                                        pty_registry.note_session_hook(
+                                            owner,
+                                            &event.agent_type,
+                                            line_read_at,
+                                        );
                                     }
                                     let change = (event.agent_type
                                         != crate::event::AgentType::None)
@@ -11353,6 +11668,121 @@ mod hook_ingestion_tests {
         registry.codex_rollout_arms().drain();
         report_codex_rollout_failure(&state, &event_tx, &registry, failure()).await;
         assert_eq!(status().await, crate::state::SessionStatus::Error);
+        registry.shutdown_all();
+    }
+
+    /// Issue #2944: a Claude Code turn whose transcript records the person's
+    /// interrupt puts the card on Idle and holds the agent's mail. An
+    /// interrupt found just as the person's next prompt landed changes
+    /// nothing, and neither does one recorded before the turn.
+    #[tokio::test]
+    async fn a_claude_interrupt_in_the_transcript_ends_only_the_turn_it_is_about() {
+        use std::io::Write as _;
+        const PANE: &str = "claude-esc";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let owner = registry
+            .spawn_agent(SpawnOptions {
+                command: Some("/bin/cat"),
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                    DOT_AGENT_DECK_PANE_ID.to_string(),
+                    PANE.to_string(),
+                )]),
+                agent_type: Some(AgentType::ClaudeCode),
+                ..SpawnOptions::default()
+            })
+            .expect("spawn stand-in");
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        // As the daemon does at its start: it keeps what each agent scheduled.
+        let ownership: Arc<dyn crate::state::AgentOwnership> = registry.clone();
+        state
+            .write()
+            .await
+            .set_agent_ownership(Arc::downgrade(&ownership));
+        state.write().await.register_pane(PANE.to_string());
+        let (event_tx, _rx) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("s.jsonl");
+        let interrupt = || {
+            let record = serde_json::json!({
+                "type": "user", "isSidechain": false,
+                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "message": {"role": "user", "content":
+                    [{"type": "text", "text": "[Request interrupted by user]"}]},
+            });
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .unwrap();
+            writeln!(file, "{record}").unwrap();
+        };
+        // The hook loop's order: note the event, then apply it.
+        let report = |event_type, key: Option<(&str, &str)>| {
+            let mut event = super::quota_admission_tests::quota_frame(event_type);
+            event.pane_id = Some(PANE.to_string());
+            event.agent_id = Some(owner.clone());
+            event.user_prompt = Some("do it".to_string());
+            event.metadata.insert(
+                crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY.to_string(),
+                log.to_string_lossy().into_owned(),
+            );
+            if let Some((key, value)) = key {
+                event.metadata.insert(key.to_string(), value.to_string());
+            }
+            note_claude_turn(&registry, &event);
+            ingest_event(&state, &event_tx, &registry, event)
+        };
+        let submit = || report(crate::event::EventType::Thinking, None);
+        let status = || async { state.read().await.sessions["s"].status.clone() };
+        let held = || {
+            registry
+                .inbox()
+                .doorbell_facts(PANE, &owner)
+                .interrupt_hold_until
+                .is_some()
+        };
+        use crate::state::SessionStatus::{Idle, Thinking};
+
+        // A turn that ended by itself, with a prompt of the agent's scheduled.
+        submit().await;
+        let scheduled = (crate::event::SCHEDULED_PROMPTS_METADATA_KEY, "k1");
+        report(crate::event::EventType::Idle, Some(scheduled)).await;
+        assert!(!held(), "nobody interrupted it");
+
+        // An interrupt from before the turn, as a resumed session copies it.
+        interrupt();
+        submit().await;
+        let watcher = Default::default();
+        let (watcher, found) = poll_claude_interrupts(&registry, watcher).await;
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(status().await, Thinking);
+
+        // This turn's.
+        interrupt();
+        let (watcher, found) = poll_claude_interrupts(&registry, watcher).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        report_claude_interrupt(&state, &event_tx, &registry, found[0].clone()).await;
+        assert_eq!(status().await, Idle);
+        assert!(held(), "the interrupt holds the agent's mail");
+        let (watcher, again) = poll_claude_interrupts(&registry, watcher).await;
+        assert!(again.is_empty(), "reported once");
+
+        // The prompt the agent scheduled for itself is not the person's.
+        let fired = (crate::event::PROMPT_KEY_METADATA_KEY, "k1");
+        report(crate::event::EventType::Thinking, Some(fired)).await;
+        assert_eq!(status().await, Thinking);
+        assert!(held(), "the agent's own schedule lifts no hold");
+
+        // The person's next prompt, which also lifts the hold; the older
+        // report arriving after it is stale.
+        submit().await;
+        assert!(!held(), "the person's prompt lifts the hold");
+        report_claude_interrupt(&state, &event_tx, &registry, found[0].clone()).await;
+        assert_eq!(status().await, Thinking, "a newer turn is not ended");
+        assert!(!held());
+        let (_, found) = poll_claude_interrupts(&registry, watcher).await;
+        assert!(found.is_empty(), "nor by the older record: {found:?}");
         registry.shutdown_all();
     }
 
@@ -26160,5 +26590,468 @@ mod status_signal_park_tests {
             ],
             "the prompt and the idle after it, in that order"
         );
+    }
+
+    /// PRD #2905: the question Codex asks before its session starts, against
+    /// the frames `dot-agent-deck wrap` sends about the same output, the
+    /// agent's own reports and its death.
+    mod startup_question {
+        use super::*;
+        use crate::event::EventType;
+
+        const ASKED: &[u8] =
+            b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x1b\\";
+        const PANE: &str = "codex-trust";
+
+        /// What a frame of Codex's pane is sent as.
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum From {
+            /// The wrapper's classified output.
+            Output,
+            /// The wrapper's start of this origin.
+            Start(&'static str),
+            /// Codex's own hooks.
+            Codex,
+        }
+        use crate::event::{
+            WRAPPER_FORK_SESSION_START_ORIGIN as FORK,
+            WRAPPER_INTERFACE_READY_SESSION_START_ORIGIN as READY,
+            WRAPPER_INTERFACE_SETTLED_SESSION_START_ORIGIN as SETTLED,
+        };
+
+        /// Everything the wrapper sends while its child runs.
+        const WRAPPER: [(EventType, From); 5] = [
+            (EventType::SessionStart, From::Start(FORK)),
+            (EventType::Thinking, From::Output),
+            (EventType::SessionStart, From::Start(READY)),
+            (EventType::Idle, From::Output),
+            (EventType::SessionStart, From::Start(SETTLED)),
+        ];
+
+        async fn codex() -> Deck {
+            Deck::start_as(&[PANE], Some(AgentType::Codex)).await
+        }
+
+        /// Send one frame of the pane's, as `untrusted` hooks' wrapper does or
+        /// not, over the hook socket, and wait until it is ingested.
+        async fn frame(deck: &Deck, event_type: &EventType, from: From, untrusted: bool) {
+            let agent = &deck.panes[0].1;
+            let mut event = status_signal_event(
+                if from == From::Codex {
+                    "codex-own"
+                } else {
+                    "wrap-codex"
+                }
+                .to_string(),
+                &AgentType::Codex,
+                event_type.clone(),
+                None,
+                PANE,
+                agent,
+                None,
+            );
+            event.metadata.clear();
+            let mut mark = |key: &str, value: &str| {
+                event.metadata.insert(key.to_string(), value.to_string());
+            };
+            match from {
+                From::Output => mark(
+                    crate::event::WRAPPER_OUTPUT_CLASSIFIED_METADATA_KEY,
+                    crate::event::WRAPPER_OUTPUT_CLASSIFIED_METADATA_VALUE,
+                ),
+                From::Start(origin) => {
+                    mark(crate::event::SESSION_START_ORIGIN_METADATA_KEY, origin);
+                }
+                From::Codex => {}
+            }
+            if untrusted && from != From::Codex {
+                mark(
+                    crate::event::WRAPPER_PROMPT_REPORTS_UNAVAILABLE_METADATA_KEY,
+                    crate::event::WRAPPER_PROMPT_REPORTS_UNAVAILABLE_METADATA_VALUE,
+                );
+            }
+            let token = deck.registry.hook_token_of(agent).expect("pane token");
+            let line = crate::event::agent_event_line(&event, Some(&token)).unwrap();
+            let sent = Instant::now();
+            let mut stream = UnixStream::connect(&deck.sock).await.unwrap();
+            stream
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !deck.registry.hook_received_after(agent, sent)
+                || deck.registry.hook_in_flight_before(agent, Instant::now())
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "{event_type:?} {from:?} not ingested"
+                );
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+
+        async fn wrapper_frames(deck: &Deck, untrusted: bool) {
+            for (event_type, from) in &WRAPPER {
+                frame(deck, event_type, *from, untrusted).await;
+            }
+        }
+
+        fn question() -> crate::status_osc::OscSignal {
+            let mut found = Vec::new();
+            let spec = crate::agent_registry::spec(&AgentType::Codex);
+            crate::status_osc::Osc7501Scanner::for_agent(&spec.status_osc7501.unwrap())
+                .scan(ASKED, &mut found);
+            found.pop().expect("the question is read")
+        }
+
+        fn answered() -> crate::status_osc::OscSignal {
+            crate::status_osc::OscSignal {
+                state: crate::status_osc::OscState::Clear,
+                kind: None,
+                msg: None,
+                ..question()
+            }
+        }
+
+        /// Hand the monitor a signal the pane's reader read at `seen_at`, and
+        /// wait until it has been applied or dropped.
+        async fn signal(deck: &Deck, signal: crate::status_osc::OscSignal, seen_at: Instant) {
+            use std::sync::atomic::Ordering::SeqCst;
+            let agent = &deck.panes[0].1;
+            let spawned = deck.signals.applies_spawned.load(SeqCst);
+            deck.signals.push(StatusSignals {
+                pane_id: PANE.to_string(),
+                agent_id: agent.clone(),
+                agent_type: AgentType::Codex,
+                signals: vec![signal],
+                seen_at,
+                epoch: deck.registry.status_reader_epoch(agent).unwrap(),
+            });
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while deck.signals.applies_spawned.load(SeqCst) == spawned
+                || deck.signals.applies_running.load(SeqCst) > 0
+            {
+                assert!(Instant::now() < deadline, "the signal was never looked at");
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+
+        /// The status of the pane's one card, and the words on it.
+        async fn shown(deck: &Deck) -> (SessionStatus, Option<String>) {
+            let state = deck.state.read().await;
+            let cards: Vec<_> = state
+                .sessions
+                .values()
+                .filter(|s| s.pane_id.as_deref() == Some(PANE))
+                .collect();
+            assert_eq!(cards.len(), 1, "the pane has one card: {cards:#?}");
+            (cards[0].status.clone(), cards[0].status_reason())
+        }
+
+        fn waiting() -> (SessionStatus, Option<String>) {
+            (
+                SessionStatus::WaitingForInput,
+                Some(crate::status_osc::TRUST_QUESTION.to_string()),
+            )
+        }
+
+        /// Scenario: Codex's question is read, every frame its wrapper sends
+        /// arrives before the daemon applies it, and the card shows the
+        /// question all the same. More of those frames leave it up. The answer
+        /// is read, the frames arrive ahead of it again, and the card still
+        /// leaves the question. With and without Codex's prompt hook trusted,
+        /// and also where the question is the first thing the pane reports.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_wrappers_frames_drop_neither_the_question_nor_its_end() {
+            for untrusted in [false, true] {
+                for frames_first in [true, false] {
+                    let case = format!("untrusted {untrusted}, frames first {frames_first}");
+                    let deck = codex().await;
+                    let read = Instant::now();
+                    if frames_first {
+                        wrapper_frames(&deck, untrusted).await;
+                    }
+                    signal(&deck, question(), read).await;
+                    assert_eq!(shown(&deck).await, waiting(), "{case}");
+                    let read = Instant::now();
+                    for (event_type, from) in &WRAPPER {
+                        frame(&deck, event_type, *from, untrusted).await;
+                        assert_eq!(shown(&deck).await, waiting(), "{case}, {event_type:?}");
+                    }
+                    signal(&deck, answered(), read).await;
+                    assert_eq!(shown(&deck).await, (SessionStatus::Idle, None), "{case}");
+                    wrapper_frames(&deck, untrusted).await;
+                    assert_eq!(shown(&deck).await, (SessionStatus::Idle, None), "{case}");
+                }
+            }
+        }
+
+        /// Scenario: the same races against what Codex's own hooks report. A
+        /// question they have moved past is not raised, and an end read before
+        /// them does not repaint the turn they started.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn codexs_own_newer_report_stands_over_the_question_and_its_end() {
+            let deck = codex().await;
+            let read = Instant::now();
+            frame(&deck, &EventType::SessionStart, From::Codex, false).await;
+            signal(&deck, question(), read).await;
+            assert_eq!(shown(&deck).await, (SessionStatus::Idle, None));
+
+            let deck = codex().await;
+            signal(&deck, question(), Instant::now()).await;
+            let read = Instant::now();
+            frame(&deck, &EventType::SessionStart, From::Codex, false).await;
+            frame(&deck, &EventType::Thinking, From::Codex, false).await;
+            signal(&deck, answered(), read).await;
+            assert_eq!(shown(&deck).await, (SessionStatus::Thinking, None));
+        }
+
+        /// Scenario: the wrapper reports that Codex exited with a failure,
+        /// after its question, or its end, was read and before the daemon
+        /// applies it, and then a question is read before the reader learns
+        /// of the report. The card keeps the Error: the wrapper's word on its
+        /// child's exit is newer than anything the child wrote.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_exit_report_stands_over_the_question_and_its_end() {
+            // The exit report carries neither of the wrapper's output marks.
+            let deck = codex().await;
+            let read = Instant::now();
+            frame(&deck, &EventType::Error, From::Codex, false).await;
+            signal(&deck, question(), read).await;
+            assert_eq!(shown(&deck).await.0, SessionStatus::Error);
+
+            let deck = codex().await;
+            signal(&deck, question(), Instant::now()).await;
+            let read = Instant::now();
+            frame(&deck, &EventType::Error, From::Codex, false).await;
+            signal(&deck, answered(), read).await;
+            assert_eq!(shown(&deck).await.0, SessionStatus::Error);
+
+            // A question read just after the report, before the reader learned
+            // that the session ran, is not Codex's: the Error stands.
+            let deck = codex().await;
+            frame(&deck, &EventType::Error, From::Codex, false).await;
+            signal(&deck, question(), Instant::now()).await;
+            assert_eq!(shown(&deck).await.0, SessionStatus::Error);
+        }
+
+        /// Scenario: Codex asks its question and the user answers it, before
+        /// any turn. The pane's turn clock counts no edge for either.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_question_and_its_end_are_no_turn() {
+            let deck = codex().await;
+            let agent = deck.panes[0].1.clone();
+            let idle = |deck: &Deck| {
+                deck.registry
+                    .note_turn(PANE, &agent, crate::agent_pty::TurnEdge::Ended)
+                    .expect("the pane's live agent")
+            };
+            let before = idle(&deck);
+            signal(&deck, question(), Instant::now()).await;
+            signal(&deck, answered(), Instant::now()).await;
+            let after = idle(&deck);
+            assert_eq!(after.seq, before.seq + 1, "no other edge: {after:?}");
+        }
+
+        /// Scenario: output in a Codex pane raises a made-up question, and
+        /// Codex's first hook takes it off the card. The same output again
+        /// raises nothing: the session has started. Before that hook, a
+        /// wrapper's frames do not stop Codex's question from being read.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn codexs_first_hook_ends_the_reading_of_its_startup_question() {
+            let deck = codex().await;
+            let agent = deck.panes[0].1.clone();
+            let queue = Arc::clone(&deck.signals);
+            deck.registry
+                .set_status_signal_sink(Arc::new(move |signals| queue.push(signals)));
+            // The pane runs `cat`, which prints the line it is sent.
+            let print = async || {
+                let line =
+                    b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x07\n";
+                deck.registry
+                    .write_user_bytes(PANE, &agent, line)
+                    .await
+                    .unwrap();
+            };
+            wrapper_frames(&deck, false).await;
+            print().await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while shown(&deck).await != waiting() {
+                assert!(Instant::now() < deadline, "{:?}", shown(&deck).await);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            frame(&deck, &EventType::SessionStart, From::Codex, false).await;
+            assert_eq!(shown(&deck).await, (SessionStatus::Idle, None));
+            let spawned = || {
+                deck.signals
+                    .applies_spawned
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            };
+            let before = spawned();
+            // The reader scans what it reads before it hands it on, and hands
+            // its signals over before it reads the next bytes; so once a line
+            // written after the reprinted question has come back, any signal
+            // that question gave is in `handed`.
+            let handed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let queue = Arc::clone(&deck.signals);
+            let count = Arc::clone(&handed);
+            deck.registry
+                .set_status_signal_sink(Arc::new(move |signals| {
+                    count.fetch_add(signals.signals.len(), std::sync::atomic::Ordering::SeqCst);
+                    queue.push(signals);
+                }));
+            let mut output = deck.registry.subscribe(&agent).unwrap().rx;
+            let mut seen = Vec::new();
+            let mut wait_for = async |marker: &[u8]| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !seen.windows(marker.len()).any(|w| w == marker) {
+                    let chunk = tokio::time::timeout_at(deadline.into(), output.recv())
+                        .await
+                        .expect("the pane's output came back")
+                        .unwrap();
+                    seen.extend_from_slice(&chunk);
+                }
+                seen.clear();
+            };
+            print().await;
+            // The sequence itself, not a terminal's `^[` echo of it.
+            wait_for(b"\x1b]7501;state=blocked").await;
+            deck.registry
+                .write_user_bytes(PANE, &agent, b"read-it\n")
+                .await
+                .unwrap();
+            wait_for(b"read-it").await;
+            assert_eq!(
+                handed.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "a signal was read after the session began"
+            );
+            assert_eq!(spawned(), before);
+            assert_eq!(shown(&deck).await, (SessionStatus::Idle, None));
+        }
+
+        /// Scenario: a program in a Claude Code pane prints the support query
+        /// forty times and takes in what it is sent. It gets the deck's answer,
+        /// and no more than eight of them.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_repeated_query_is_answered_a_few_times_only() {
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("asks");
+            std::fs::write(
+                &script,
+                "#!/bin/sh\nstty raw -echo\ni=0\n\
+                 (while [ $i -lt 40 ]; do printf '\\033]7501;?\\007'; sleep 0.02; i=$((i+1)); done\n\
+                 touch \"${0%/*}/asked\") &\nexec cat > \"${0%/*}/answers\"\n",
+            )
+            .unwrap();
+            let registry = Arc::new(AgentPtyRegistry::new());
+            let command = format!("/bin/sh {}", script.display());
+            let agent = registry
+                .spawn_agent(SpawnOptions {
+                    command: Some(&command),
+                    env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                        DOT_AGENT_DECK_PANE_ID.to_string(),
+                        "claude-asks".to_string(),
+                    )]),
+                    agent_type: Some(AgentType::ClaudeCode),
+                    ..SpawnOptions::default()
+                })
+                .expect("spawn the asking program");
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !dir.path().join("asked").exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the program never finished asking"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // The first answer may still be on its way on a loaded machine.
+            let reply = crate::status_osc::QUERY_REPLY;
+            let sent = loop {
+                let sent = std::fs::read(dir.path().join("answers")).unwrap_or_default();
+                if sent.len() >= reply.len() && sent.len().is_multiple_of(reply.len()) {
+                    break sent;
+                }
+                assert!(Instant::now() < deadline, "no answer came: {sent:?}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            let answers = sent.len() / reply.len();
+            assert_eq!(sent, reply.repeat(answers), "only whole answers arrive");
+            assert!((1..=8).contains(&answers), "{answers} answers");
+            let _ = registry.close_agent(&agent);
+        }
+
+        /// Scenario: an agent is killed while its question is up, and the card
+        /// stops saying it waits for an answer. Where a newer agent holds the
+        /// pane and asks the same question, the older one's end leaves the
+        /// newer one's question alone.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_dead_agents_question_ends_and_its_successors_does_not() {
+            let deck = codex().await;
+            let (ends, mut ended) = tokio::sync::mpsc::unbounded_channel();
+            deck.registry.set_startup_question_end_sink(Arc::new(
+                move |pane, agent, agent_type| {
+                    let _ = ends.send((pane, agent, agent_type));
+                },
+            ));
+            let first = deck.panes[0].1.clone();
+            signal(&deck, question(), Instant::now()).await;
+            let pid = deck.registry.child_pid(&first).expect("the agent's pid");
+            // SAFETY: signals the stand-in this test spawned.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            let end = tokio::time::timeout(Duration::from_secs(10), ended.recv())
+                .await
+                .expect("the reader says its output ended")
+                .unwrap();
+            assert_eq!(end, (PANE.to_string(), first.clone(), AgentType::Codex));
+            assert_eq!(
+                shown(&deck).await,
+                waiting(),
+                "nothing has taken it back yet"
+            );
+
+            let (event_tx, _rx) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+            install_startup_question_end_sink(&deck.registry, deck.state.clone(), event_tx);
+            let sink = deck.registry.startup_question_end_sink_for_test();
+            sink(PANE.to_string(), first.clone(), AgentType::Codex);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while shown(&deck).await != (SessionStatus::Idle, None) {
+                assert!(Instant::now() < deadline, "{:?}", shown(&deck).await);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+
+            let mut deck = deck;
+            let second = deck
+                .registry
+                .spawn_agent(SpawnOptions {
+                    command: Some("/bin/cat"),
+                    env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                        DOT_AGENT_DECK_PANE_ID.to_string(),
+                        PANE.to_string(),
+                    )]),
+                    agent_type: Some(AgentType::Codex),
+                    ..SpawnOptions::default()
+                })
+                .expect("spawn the successor");
+            deck.panes[0].1 = second;
+            signal(&deck, question(), Instant::now()).await;
+            assert_eq!(shown(&deck).await, waiting());
+            // What the sink spawns, awaited to its end.
+            let (event_tx, _rx) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+            end_startup_question(
+                &deck.registry,
+                &deck.state,
+                &event_tx,
+                PANE.to_string(),
+                first,
+                AgentType::Codex,
+            )
+            .await;
+            assert_eq!(
+                shown(&deck).await,
+                waiting(),
+                "the successor's own question"
+            );
+        }
     }
 }

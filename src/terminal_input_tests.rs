@@ -646,7 +646,9 @@ fn a_focus_or_resize_report_does_not_split_a_paste() {
 fn keys_held_back_can_be_thrown_away() {
     let mut keyboard = Keyboard::local();
     keyboard.batch(pressed("\r"));
-    keyboard.gatherer.discard_held();
+    // The event loop is told which: the key may still be down, and its next
+    // repeat is no new press.
+    assert_eq!(keyboard.gatherer.discard_held(), pressed("\r"));
     assert_eq!(keyboard.at_rest(), []);
 }
 

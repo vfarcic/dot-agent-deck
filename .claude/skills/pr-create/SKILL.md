@@ -24,7 +24,12 @@ This file is **project-local and owned by this repository** — it was forked ou
 2. the fix breaks compatibility between versions (CLAUDE.md rule 12);
 3. it is unrelated to the change **and** big enough to need its own review. CLAUDE.md rule 18's out-of-scope daemon change is this exception, not a fourth one.
 
-For each problem you leave out, name it, its issue and which exception applies, in the PR body and in your report. An issue you filed and then fixed here gets `Closes #<n>` in the PR body. "It widens the PR", "it was optional" and "the task said to file it" are not exceptions. A red test follows CLAUDE.md rule 6 instead, which is stricter (step 1).
+**Before you fix a problem that is unrelated to the change, make the work on it visible to other agents** (issue #2978). A fix inside a PR about something else is hard to find, so another agent that meets the same problem may fix it again. A problem this PR introduced, one that is not on `main`, needs neither step.
+
+1. **Search the open issues and open PRs for it**, by the symptom and by the file or function at fault: `gh issue list --state open --limit 200 --search '<words>' --json number,title,labels,assignees` and `gh pr list --state open --limit 200 --search '<words>' --json number,title,headRefName`. A result count equal to the limit may be truncated: raise the limit or narrow the words, and search again before you conclude nobody has it. If an issue for it is claimed (it carries `in-progress`) or an open PR already fixes it, leave it to them, and name the problem, that PR and its issue, whichever exist, in the PR body and in your report. That is not a fourth exception: the problem is already being fixed. An issue this unit already holds the claim on is yours, not theirs.
+2. **Otherwise claim its issue, then fix it here.** Use the open issue the search found, or file one if there is none, and claim it as [`issue-claim`](../issue-claim/SKILL.md#claim)'s "Claim" section says, read-back included. Then fix the problem in this PR, with `Closes #<n>` in the PR body. The issue stays open and claimed until the PR merges, which is when another agent could start the same work. If you end up not fixing it here, release the claim as that skill's "Release" section says.
+
+For each problem you leave out under an exception, name it, its issue and which exception applies, in the PR body and in your report. An issue you filed and then fixed here gets `Closes #<n>` in the PR body. "It widens the PR", "it was optional" and "the task said to file it" are not exceptions. A red test follows CLAUDE.md rule 6 instead, which is stricter (step 1).
 
 ## 1. Before the PR
 
@@ -100,8 +105,8 @@ It reads Qodo's comment for the head and Greptile's summary, prints `ANSWERED=` 
 
 A finding counts as **answered** when one of these holds, and nothing else counts:
 
-- **fixed** — Qodo itself marks the item resolved (struck through, `✓ Resolved`, naming the resolving commit). A fix commit you pushed is not enough on its own: Qodo re-reviews it, and until it marks the item, reply.
-- **thread** — the item's review thread is resolved, or has a reply from a person (not a bot account). Greptile's summary links its thread; Qodo's medium and above have one.
+- **fixed** — Qodo marks the item `✓ Resolved` and the resolving commit it names changes the file the finding cites. Qodo's mark alone does not count, because it can be wrong (issue #2980: on PR #2919 it marked a security finding resolved by a commit that never touched the cited file), and a resolution whose own reason says "no match" never counts. Nor does `✗ Dismissed` or `⊘ Outdated`, which name no commit. A fix commit you pushed is not enough on its own: Qodo re-reviews it, and until it marks the item, reply. When the fix is in another file than the one cited, reply saying where.
+- **thread** — the item's review thread was resolved by a person, or has a reply from a person (not a bot account). A thread Qodo resolved itself, with no such reply, does not count. Greptile's summary links its thread; Qodo's medium and above have one.
 - **comment** — a PR comment from a person quotes the item's **title** (or its Qodo finding id, the UUID in its "View" link). Quote the title, not the number: Qodo renumbers its items on every review, titles stay.
 
 ## 4. Answer and resolve every finding

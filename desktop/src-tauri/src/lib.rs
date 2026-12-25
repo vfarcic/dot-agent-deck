@@ -48,6 +48,7 @@ mod settings;
 mod star_prompt;
 mod terminal;
 mod trust_review;
+mod whats_new;
 // PRD #1487 M5: the Upgrade action and the local Replace daemon, on the root
 // crate's shared upgrade procedure.
 mod upgrade;
@@ -3521,8 +3522,17 @@ async fn new_agent_options_on(
         (GatedQuery::Answered(options), LastCommandKeeper::Daemon) => options.last_command.clone(),
         _ => state.last_command(&scope.identity()),
     };
+    // PRD #2905: what Ask your agent offers here, by the crate's rule, as the
+    // TUI's form has it.
+    let default_command = match &answer {
+        GatedQuery::Answered(options) => options.default_command.as_deref(),
+        GatedQuery::Unsupported => None,
+    };
+    let ask_command =
+        dot_agent_deck::whats_new::ask_command(default_command, last_command.as_deref());
     Ok(match answer {
         GatedQuery::Answered(options) => DesktopNewAgentOptions::Deck {
+            ask_command,
             default_command: options.default_command,
             default_dir: options.default_dir,
             agents: options
@@ -3539,6 +3549,7 @@ async fn new_agent_options_on(
         GatedQuery::Unsupported => DesktopNewAgentOptions::Unsupported {
             desktop_agents: desktop_agent_registry(),
             last_command,
+            ask_command,
         },
     })
 }
@@ -4737,7 +4748,30 @@ struct StartAgentRequest {
     /// PRD #1223 M7: `Some` starts an authoring agent — see
     /// [`start_agent_action`]'s authoring section.
     authoring_kind: Option<AuthoringKind>,
+    /// PRD #2905: `Some` is What's new's Ask your agent, seeded with this
+    /// prompt — see [`start_agent_action`]'s What's new section.
+    whats_new_seed: Option<String>,
 }
+
+impl StartAgentRequest {
+    /// This request as What's new's Ask your agent (PRD #2905): its seed, its
+    /// directory and its name are `ask`'s, whatever the webview sent for them.
+    /// The command stays the user's, the one field the form shows.
+    fn for_whats_new(self, ask: whats_new::AskStart) -> Self {
+        Self {
+            cwd: Some(ask.cwd),
+            display_name: Some(ask.name),
+            whats_new_seed: Some(ask.seed),
+            ..self
+        }
+    }
+}
+
+/// What a What's new start aimed at a deck other than this machine's answers
+/// (PRD #2905): its agent explains this build's release notes with this
+/// build's `dot-agent-deck docs`, so it starts where both are.
+const WHATS_NEW_LOCAL_ONLY: &str =
+    "Ask your agent starts its agent on the daemon on this machine, so no agent was started.";
 
 /// What an authoring start aimed at a deck without the `authoring-kind`
 /// capability answers (PRD #1223 M7). An `Err`, so the dialog shows it inline
@@ -4821,6 +4855,17 @@ struct StartedAgent {
 /// gives a path,
 /// [`validate_pasted_project_path`], before any deck is asked. An absent one
 /// stays allowed: that is the deck's default-directory start.
+///
+/// # What's new's Ask your agent (PRD #2905)
+///
+/// With `whats_new_seed` set, the start is the What's new form's: a plain
+/// agent (never an authoring one), with a command (a blank one would start
+/// the deck's default shell, which cannot act on the seed), on **this
+/// machine's** deck ([`crate::dto::DeckScope::local`]) — a deck id naming any
+/// other is refused with [`WHATS_NEW_LOCAL_ONLY`] — seeded with the prompt.
+/// The prompt is the caller's to check: the action resolves it from the
+/// build's own entries, and the directory and name with it
+/// ([`crate::whats_new::ask_start_now`]).
 async fn start_agent_action(
     state: &DesktopState,
     deck_id: &str,
@@ -4833,6 +4878,7 @@ async fn start_agent_action(
         rows,
         cols,
         authoring_kind,
+        whats_new_seed,
     } = request;
     let (rows, cols) = validate_start_fields(
         command.as_deref(),
@@ -4858,8 +4904,26 @@ async fn start_agent_action(
             ));
         }
     }
+    if whats_new_seed.is_some() {
+        if authoring_kind.is_some() {
+            return Err("Ask your agent starts a plain agent, so no agent was started.".into());
+        }
+        if command
+            .as_deref()
+            .is_none_or(|command| command.trim().is_empty())
+        {
+            return Err(
+                "Ask your agent needs a command that starts an agent; an empty one would start \
+                 the daemon's default shell, so no agent was started."
+                    .into(),
+            );
+        }
+    }
     // ONE capture, before the first await (issue #1116).
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    if whats_new_seed.is_some() && scope.identity() != crate::dto::DeckScope::local()?.identity() {
+        return Err(WHATS_NEW_LOCAL_ONLY.into());
+    }
     let agent_type = AgentType::from_command(command.as_deref());
     let pane_id = mint_desktop_pane_id();
     // Kept for the per-deck last command (PRD #1223 M4), recorded only once the
@@ -4876,6 +4940,7 @@ async fn start_agent_action(
         cols,
         env: vec![(DOT_AGENT_DECK_PANE_ID.into(), pane_id)],
         agent_type,
+        seed: whats_new_seed,
         ..Default::default()
     };
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
@@ -5895,20 +5960,25 @@ async fn desktop_run_action(
             rows,
             cols,
             authoring_kind,
+            whats_new,
         } => {
-            let started = start_agent_action(
-                &state,
-                &deck_id,
-                StartAgentRequest {
-                    command,
-                    cwd,
-                    display_name,
-                    rows,
-                    cols,
-                    authoring_kind,
-                },
-            )
-            .await?;
+            // PRD #2905: the list the What's new dialog showed, checked
+            // against this build's entries, becomes the seed; a list that is
+            // not the build's starts nothing. The directory and the name are
+            // set here too, over whatever the webview sent.
+            let mut request = StartAgentRequest {
+                command,
+                cwd,
+                display_name,
+                rows,
+                cols,
+                authoring_kind,
+                whats_new_seed: None,
+            };
+            if let Some(shown) = whats_new {
+                request = request.for_whats_new(whats_new::ask_start_now(shown).await?);
+            }
+            let started = start_agent_action(&state, &deck_id, request).await?;
             // PRD #1223 M3: the TARGET deck, directly — the tail below
             // refreshes only the selected one. The watcher nudge is what keeps
             // that deck's next watcher emit from answering out of a fold that
@@ -6320,6 +6390,10 @@ pub fn run() {
             agent_permission::desktop_answer_agent_permission,
             star_prompt::desktop_star_prompt_launch,
             star_prompt::desktop_star_prompt_choose,
+            whats_new::desktop_whats_new_launch,
+            whats_new::desktop_whats_new_notes,
+            whats_new::desktop_whats_new_dismiss,
+            whats_new::desktop_whats_new_ask,
             antigravity_notice::desktop_antigravity_notice_start,
             antigravity_notice::desktop_antigravity_notice_choose,
             desktop_open_install_docs,

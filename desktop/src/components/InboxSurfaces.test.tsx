@@ -351,6 +351,17 @@ describe("inbox cards and hand-offs (S13)", () => {
     expect(within(screen.getByRole("article")).queryByText("Approve Bash: rm -f probe.txt")).toBeNull();
   });
 
+  /// Scenario: Claude Code waits at its folder-trust question before its session has started, so the deck knows nothing else of it. The tile reads Needs Input with "Trust this folder?", not Idle.
+  it("says that an agent waits to be told whether to trust its folder", () => {
+    const dto = snapshot();
+    Object.assign(dto.agents[0], { agentType: "claude_code", status: "waiting_for_input", statusReason: "Trust this folder?", question: undefined });
+    render(card(mapDesktopSnapshot(dto).agents[0]));
+    const tile = within(screen.getByRole("article"));
+    expect(tile.getByText(/^needs input$/i)).toBeVisible();
+    expect(tile.getByText("Trust this folder?")).toBeVisible();
+    expect(tile.queryByText(/^idle$/i)).toBeNull();
+  });
+
   /// Scenario: Posting a message records a delegated hand-off carrying the message's subject.
   it("records a queued inbox post as a delegated hand-off", () => {
     const [handoff] = applyHandoffEvent([], inbox("queued"));

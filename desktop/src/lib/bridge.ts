@@ -21,6 +21,7 @@ import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
+import { askFrom, launchFrom, notesFrom, type WhatsNewAsk, type WhatsNewLaunch, type WhatsNewNotes, type WhatsNewRelease } from "./whatsNew";
 import { fleetMessageLine, fleetPressLine } from "./fleetViewLines";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
 import type { HandoffEdge,
@@ -90,6 +91,51 @@ interface StartDaemonResultDto {
   /** The machine the daemon runs on: `"this machine"` or `user@host[:port]`. */
   host: string;
   snapshot: DesktopSnapshotDto;
+}
+
+/**
+ * PRD #2905 — the list the browser preview's What's new shows: an upgrade
+ * from v0.52.4 with one new item and one sample removal that names what to
+ * use instead, so the dialog shows both of its sections and an Instead line.
+ */
+const FIXTURE_WHATS_NEW: WhatsNewNotes = {
+  running: "0.53.0",
+  since: "0.52.4",
+  range: "since",
+  empty: "Nothing new since v0.52.4.",
+  releases: [{
+    version: "0.53.0",
+    entries: [
+      { kind: "new", text: "What's new lists what changed after an upgrade, in the TUI and the desktop app.", page: "upgrading", instead: null },
+      { kind: "removed", text: "The dashboard's Compact layout is removed.", page: "desktop/dashboard", instead: "Columns, to choose what the table shows" },
+    ],
+  }],
+};
+
+/**
+ * The preview's `ask_command` (`src/whats_new/ask.rs`), which the packaged app
+ * gets from the crate: the deck's default command, else its last command when
+ * that starts an agent, else Claude Code. The preview knows an agent by the
+ * command's first word; the crate also looks through launchers such as `env`.
+ */
+function fixtureAskCommand(defaultCommand: string | undefined, lastCommand: string | undefined): string {
+  const last = lastCommand?.trim() ?? "";
+  const program = last.split(/\s+/)[0].split("/").pop();
+  const isAgent = fixtureAgentRegistry().some(({ id }) => id === program);
+  return defaultCommand?.trim() || (isAgent ? last : "claude");
+}
+
+/** The crate's `ASK_INTRO`, which the packaged app reads from it; `words_tests` in `desktop/src-tauri/src/whats_new.rs` fails when this preview copy differs. */
+const FIXTURE_WHATS_NEW_INTRO = "Starts an agent to explain everything in this What's new list. If it asks, trust its folder and let it run `dot-agent-deck docs`.";
+
+/**
+ * The preview's What's new list: {@link FIXTURE_WHATS_NEW}, unless a browser
+ * test set `window.__dadFixtureWhatsNew` to another list before the app
+ * loaded (the docs screenshots' preview of a release's drafted entries).
+ */
+function fixtureWhatsNew(): WhatsNewNotes {
+  const preview = (window as Window & { __dadFixtureWhatsNew?: WhatsNewNotes }).__dadFixtureWhatsNew;
+  return structuredClone(preview ?? FIXTURE_WHATS_NEW);
 }
 
 /** Exact DTO returned by the Tauri `desktop_get_snapshot` command. */
@@ -1037,7 +1083,7 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; whatsNew?: readonly WhatsNewRelease[] }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
@@ -1329,6 +1375,23 @@ export interface DeckBridge {
    * problem to say, and nothing otherwise.
    */
   antigravityNoticeChoose?(choice: NoticeChoice): Promise<string | undefined>;
+  /**
+   * PRD #2905 — this launch of the app in What's new's record, which the TUI
+   * shares: the list due now, if any, and why the record could not be read or
+   * saved. Asked before {@link starPromptLaunch}. Optional so a test double
+   * need not serve it; a runtime without it never shows the list.
+   */
+  whatsNewLaunch?(): Promise<WhatsNewLaunch>;
+  /** PRD #2905 — the list Settings → What's new reopens, recording nothing; `null` for a build that does not know its version. */
+  whatsNewNotes?(): Promise<WhatsNewNotes | null>;
+  /** PRD #2905 — the user dismissed the list. Rejects with why it could not be saved. */
+  whatsNewDismiss?(): Promise<void>;
+  /**
+   * PRD #2905 — what the crate says about Ask your agent's form: its intro
+   * (`ASK_INTRO`), and the folder it starts the agent in or why there is none
+   * (`ASK_NO_FOLDER`).
+   */
+  whatsNewAsk?(): Promise<WhatsNewAsk>;
   /**
    * Issue #2663 — open the installation docs in the user's browser. Resolves
    * the sentence to show when the browser did not open.
@@ -2812,6 +2875,8 @@ class FixtureDeckBridge implements DeckBridge {
   private docsTrustReview = false;
   /** PRD #2174 — whether the star reminder was answered in this preview. */
   private starAnswered = false;
+  /** PRD #2905 — a dismissed What's new list stays dismissed until the preview reloads. */
+  private whatsNewDismissed = false;
   /** PRD #1223 M4 — the command each fixture deck last started a plain agent with, as the live crate keeps it: per deck, in memory. */
   private lastCommands = new Map<string, string>();
   /** PRD #1487 M5 — decks with a fixture upgrade running, and the restart questions waiting on an answer. */
@@ -3424,11 +3489,12 @@ class FixtureDeckBridge implements DeckBridge {
     this.connectedDeck(deckId);
     const lastCommand = this.lastCommands.get(deckId);
     const remembered = lastCommand === undefined ? {} : { lastCommand };
-    if (this.isOlderDeck(deckId)) return { kind: "unsupported", desktopAgents: fixtureAgentRegistry(), ...remembered };
+    if (this.isOlderDeck(deckId)) return { kind: "unsupported", desktopAgents: fixtureAgentRegistry(), askCommand: fixtureAskCommand(undefined, lastCommand), ...remembered };
     const defaultCommand = FIXTURE_DEFAULT_COMMANDS[deckId];
     return {
       kind: "deck",
       ...(defaultCommand === undefined ? {} : { defaultCommand }),
+      askCommand: fixtureAskCommand(defaultCommand, lastCommand),
       agents: fixtureAgentRegistry(),
       authoringKinds: ["schedule", "dispatcher", "add-deck"],
       installedAgents: fixtureInstalledAgents(),
@@ -3533,6 +3599,33 @@ class FixtureDeckBridge implements DeckBridge {
   async antigravityNoticeChoose(choice: NoticeChoice): Promise<string | undefined> {
     await Promise.resolve();
     return choice === "open" ? NOTICE_THANKS : undefined;
+  }
+
+  /**
+   * PRD #2905 — `?whats-new=1` plays a launch after an upgrade, with
+   * {@link FIXTURE_WHATS_NEW} due; any other preview has nothing due. Settings
+   * reopens the same list either way, and a dismissal holds until reload.
+   */
+  async whatsNewLaunch(): Promise<WhatsNewLaunch> {
+    await Promise.resolve();
+    const due = !this.whatsNewDismissed && new URLSearchParams(window.location.search).get("whats-new") === "1";
+    return { due: due ? fixtureWhatsNew() : null, problem: null };
+  }
+
+  async whatsNewNotes(): Promise<WhatsNewNotes | null> {
+    await Promise.resolve();
+    return fixtureWhatsNew();
+  }
+
+  async whatsNewDismiss(): Promise<void> {
+    await Promise.resolve();
+    this.whatsNewDismissed = true;
+  }
+
+  /** The folder is one the preview's deck can list; the form does not show it. */
+  async whatsNewAsk(): Promise<WhatsNewAsk> {
+    await Promise.resolve();
+    return { intro: FIXTURE_WHATS_NEW_INTRO, directory: "/home/dev", problem: null };
   }
 
   async newAgentOrchestrations(deckId: string, path: string): Promise<NewAgentOrchestrations> {
@@ -5703,6 +5796,26 @@ export class TauriDeckBridge implements DeckBridge {
     const message = await invoke<unknown>("desktop_antigravity_notice_choose", { choice });
     return typeof message === "string" ? message : undefined;
   }
+  async whatsNewLaunch(): Promise<WhatsNewLaunch> {
+    const invoke = await this.getInvoke();
+    return launchFrom(await invoke<unknown>("desktop_whats_new_launch"));
+  }
+
+  async whatsNewNotes(): Promise<WhatsNewNotes | null> {
+    const invoke = await this.getInvoke();
+    return notesFrom(await invoke<unknown>("desktop_whats_new_notes"));
+  }
+
+  async whatsNewDismiss(): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke<null>("desktop_whats_new_dismiss");
+  }
+
+  async whatsNewAsk(): Promise<WhatsNewAsk> {
+    const invoke = await this.getInvoke();
+    return askFrom(await invoke<unknown>("desktop_whats_new_ask"));
+  }
+
 
   async openInstallDocs(): Promise<string | undefined> {
     const invoke = await this.getInvoke();

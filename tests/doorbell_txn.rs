@@ -2172,12 +2172,15 @@ fn doorbell_046_evidence_before_the_suspension_wins() {
 #[test]
 fn doorbell_046_the_ring_correlates_the_last_64_attempts_only() {
     let ring = AttemptRing::default();
+    // `n` in base `TOKEN_ALPHABET.len()`, one digit per letter, so each `n`
+    // spells its own token.
     let token = |n: u32| {
+        let base = TOKEN_ALPHABET.len() as u32;
         RingToken::from_draws({
             let mut k = 0u32;
             move || {
                 k += 1;
-                ((n >> (4 * (k - 1))) & 0x0f) as u8
+                ((n / base.pow(k - 1)) % base) as u8
             }
         })
     };

@@ -744,6 +744,52 @@ fn doorbell_036_a_recorded_placeholder_always_has_the_cursor_in_its_box() {
     }
 }
 
+/// Scenario: Replay Claude Code 2.1.356 at 24×80 taking the deck's line with a long path in it. Its input box wraps the path right after a `/`, and the deck must still read exactly its own line there; after the Enter the box is empty and the prompt is in the transcript on the background 2.1.356 paints it, which confirms the submission without a prompt hook.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_356_line_wrapped_after_a_slash_is_read_whole() {
+    let p = &CLAUDE_PROFILE;
+    let trace = renderer_start("claude-2.1.356-long-path-24x80");
+    let line = trace.lines[0].as_str();
+    let typed = trace.grid("typed");
+    let composer = (p.composer)(&typed).expect("the composer");
+    assert!(
+        typed.text_from(composer.prompt_row, 0).ends_with("run: /"),
+        "premise: the first row ends right after a slash"
+    );
+    assert_eq!(p.holds(&typed, line), Some(ComposerText::Exact));
+    assert!(!(p.transcript_user_line)(&typed, line));
+    let submitted = trace.grid("submitted");
+    assert!(p.empty_and_ready(&submitted));
+    assert!((p.transcript_user_line)(&submitted, line));
+}
+
+/// Scenario: Replay Claude Code 2.1.356 at 50×200 after fifteen prompts a hook blocked have filled the screen, so the hook's notice, indented two columns, ends right above the coloured `/buddy` hint over the emptied box. The deck must read the box as empty and ready there; with a suggestion list's entry drawn on that row instead, the selected one or another, it must not.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_356_hint_under_a_hook_notice_leaves_the_box_empty() {
+    let p = &CLAUDE_PROFILE;
+    let trace = renderer_start("claude-2.1.356-hint-under-hook-notice-50x200");
+    let end = trace.points["deleted-01"];
+    let grid = trace.grid_upto(end);
+    let hint = (p.composer)(&grid).expect("the composer").prompt_row - 2;
+    assert_eq!(grid.text_from(hint, 0).trim(), "/buddy", "premise");
+    assert!(
+        grid.text_from(hint - 1, 0)
+            .starts_with("  Original prompt: "),
+        "premise: the hook's notice is right above the hint"
+    );
+    assert!(p.empty_and_ready(&grid));
+    for entry in ["  ❯ /buddy-list  Show it", "    /buddy-list  Show it"] {
+        let mut parser = trace.parser_upto(end);
+        // One-based, so `hint` is the row above the hint.
+        parser.process(format!("\x1b7\x1b[{hint};1H\x1b[2K{entry}\x1b8").as_bytes());
+        let grid = Grid::of(parser.screen(), 1);
+        assert_eq!(grid.text_from(hint - 1, 0).trim_end(), entry, "premise");
+        assert!(!p.empty_and_ready(&grid), "{entry:?}");
+    }
+}
+
 /// Scenario: Draw the warning Claude Code shows under its empty box after a first Ctrl+C or Ctrl+D in the row and column it draws it: `ctrl+c again to exit` and `ctrl+d again to exit` as 2.1.353 writes them, `Press Ctrl-C again to exit` as earlier releases do. On both renderers' recorded screens the deck must not type while one shows, because a key acts on it; the ordinary status row in the same place changes nothing (PR #2918 audit, F2).
 #[spec("inbox/doorbell/036")]
 #[test]
@@ -1556,7 +1602,7 @@ fn doorbell_036_committed_claude_menu_captures_draw_the_recorded_palettes() {
 fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
     // The recorded releases' executables, the first four as the recorders
     // under `tests/support/` pinned them until issue #2146.
-    const RECORDED: [(&str, &str); 7] = [
+    const RECORDED: [(&str, &str); 8] = [
         (
             "2.1.310",
             "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
@@ -1582,6 +1628,10 @@ fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
         (
             "2.1.355",
             "74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2",
+        ),
+        (
+            "2.1.356",
+            "556830751c7013615cc6a1effdffc6fa8b6f7e851ac618426c58cc319fff68bc",
         ),
         (
             "2.1.357",
@@ -2143,6 +2193,122 @@ fn doorbell_036_dialog_markers_and_false_dialogs() {
     assert_eq!((CLAUDE_PROFILE.dialog)(&claude.grid("empty")), None);
 }
 
+/// Scenario: Replay real Codex 0.178.0 at its hooks question in a deck pane's terminal, choosing Review hooks, opening a hook event, going back and closing the browser. The question reads as the measured hooks dialog; every frame of the hooks browser, the list and the event's hooks, reads as an unrecognised dialog with no empty composer and nothing the deck may delete; the composer after the browser closes is ready; and the browser's footer words make no dialog in the transcript, even under a row highlighted as the browser's is, nor on the last row with none highlighted.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_codex_hooks_browser_is_a_dialog() {
+    let p = &CODEX_PROFILE;
+    let trace = fixture("codex-inbox/r5wake/codex-0.178.0-hooks-list-50x200");
+    assert_eq!(
+        (p.dialog)(&trace.grid("question")),
+        Some(Dialog::Measured("hooks"))
+    );
+    for point in ["list", "detail", "list-again"] {
+        let grid = trace.grid(point);
+        assert_eq!((p.dialog)(&grid), Some(Dialog::Unrecognised), "{point}");
+        assert!(!p.empty_and_ready(&grid), "{point}");
+        assert_eq!(
+            strict_withdrawal(p, &grid, "(abcdfg) x"),
+            Err(WithdrawalRefusal::Dialog),
+            "{point}"
+        );
+    }
+    // Every frame a read left while the browser was drawn, not only the
+    // settled ones: what the doorbell may meet at any moment.
+    let mut browser = 0;
+    for grid in trace.reads_between(trace.points["question"], trace.points["list-again"]) {
+        let text = (0..grid.rows)
+            .map(|r| grid.text_from(r, 0))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.contains("Lifecycle hooks from config") || text.contains("SessionStart hooks") {
+            let footer = grid.last_drawn_row().map(|r| grid.text_from(r, 0));
+            if footer.is_some_and(|f| f.ends_with("esc close") || f.ends_with("esc back")) {
+                browser += 1;
+                assert_eq!((p.dialog)(&grid), Some(Dialog::Unrecognised), "{text}");
+            }
+            assert!(!p.empty_and_ready(&grid), "{text}");
+        }
+    }
+    assert!(browser >= 3, "the browser was drawn: {browser}");
+    let closed = trace.grid("closed");
+    assert_eq!((p.dialog)(&closed), None);
+    assert!(p.empty_and_ready(&closed));
+    // The footer's words in the transcript, above the ready composer.
+    let end = trace.points["closed"];
+    for text in [
+        "  t trust all · enter review · esc close",
+        "› SessionStart          1           0           1           esc back",
+    ] {
+        let mut bytes = trace.bytes[..end].to_vec();
+        bytes.extend_from_slice(format!("\x1b7\x1b[5;1H{text}\x1b8").as_bytes());
+        let grid = Grid::parse(&bytes, trace.rows, trace.cols);
+        assert_eq!((p.dialog)(&grid), None, "{text}");
+        // Under a row highlighted as the browser's selection is: only the
+        // footer's place, not on the last drawn row, tells them apart.
+        bytes.extend_from_slice("\x1b7\x1b[4;1H\x1b[1;7m› SessionStart\x1b[0m\x1b8".as_bytes());
+        let grid = Grid::parse(&bytes, trace.rows, trace.cols);
+        assert!(grid.cell(3, 0).is_some_and(|c| c.inverse && c.bold));
+        assert_eq!((p.dialog)(&grid), None, "highlighted, {text}");
+        // And on the last drawn row, with no row highlighted.
+        let last = closed.last_drawn_row().expect("the composer") + 1;
+        let mut bytes = trace.bytes[..end].to_vec();
+        bytes.extend_from_slice(format!("\x1b7\x1b[{last};1H\x1b[0m\x1b[2K{text}\x1b8").as_bytes());
+        let grid = Grid::parse(&bytes, trace.rows, trace.cols);
+        assert_eq!(grid.last_drawn_row(), Some(last - 1));
+        assert_eq!((p.dialog)(&grid), None, "last row, {text}");
+    }
+}
+
+/// Scenario: Replay real Codex 0.178.0 answering its hooks question with Review hooks and read every frame between the question and the hooks list, at the moment it is drawn and just before the next one, with those frames spread over the longest the review saw Codex's composer last before the browser (440 ms). Codex draws its empty ready composer among them, yet none of them admits a box check or a ring under the hold after a dialog, whether or not the doorbell read the question first; the composer after the browser closes is admitted once it has stood for a second.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_codex_composer_before_its_hooks_browser_admits_nothing() {
+    use dot_agent_deck::doorbell_generation::{DIALOG_QUIET, DialogQuiet, Shown};
+    use dot_agent_deck::doorbell_screen::frame;
+    const MS: u64 = 1_000_000;
+    let quiet_ns = DIALOG_QUIET.as_nanos() as u64;
+    let p = &CODEX_PROFILE;
+    let trace = fixture("codex-inbox/r5wake/codex-0.178.0-hooks-list-50x200");
+    let read = |grid: &Grid| frame(p, grid, 1, true, None);
+    let question = read(&trace.grid("question"));
+    assert_eq!(Shown::of(&question), Shown::Dialog);
+    let reads = trace.reads_between(trace.points["question"], trace.points["list"]);
+    let answered = 5_000 * MS;
+    let step = 440 * MS / reads.len() as u64;
+    // `Some(t)`: the doorbell read the question while it waited, at `t`.
+    for looked in [Some(1_000 * MS), None] {
+        let mut quiet = DialogQuiet::default();
+        if let Some(at) = looked {
+            assert!(quiet.observe(Shown::Dialog, 0, at));
+        }
+        let mut ready = 0;
+        for (i, grid) in reads.iter().enumerate() {
+            let drawn = answered + i as u64 * step;
+            let frame = read(grid);
+            let shown = Shown::of(&frame);
+            ready += usize::from(shown == Shown::Ready);
+            for now in [drawn, drawn + step - 1] {
+                let held = quiet.observe(shown, drawn, now);
+                assert!(
+                    !frame.empty_and_ready() || held,
+                    "read {i} admitted at {} ms after the answer ({looked:?})",
+                    (now - answered) / MS
+                );
+            }
+        }
+        assert!(ready > 0, "Codex drew its ready composer before the list");
+    }
+    // The browser closed: its composer waits a second, then is admitted.
+    let closed = read(&trace.grid("closed"));
+    assert_eq!(Shown::of(&closed), Shown::Ready);
+    let mut quiet = DialogQuiet::default();
+    let at = 20_000 * MS;
+    assert!(quiet.observe(Shown::of(&read(&trace.grid("list-again"))), at, at));
+    assert!(quiet.observe(Shown::Ready, at + MS, at + quiet_ns));
+    assert!(!quiet.observe(Shown::Ready, at + MS, at + MS + quiet_ns));
+}
+
 /// Scenario: Parse Claude Code 2.1.310, 2.1.312, 2.1.317 and 2.1.318 frames and a Codex dialog frame at the width they were drawn at, at one column more and at one column fewer. The width witness holds at the drawn width only; and every recorded Claude release's resizes each start with the same full-redraw marker.
 #[spec("inbox/doorbell/036")]
 #[test]
@@ -2408,8 +2574,9 @@ fn doorbell_036_go_no_go_over_measured_key_effects() {
     }
 }
 
-/// The bytes the token head can contain: two parentheses and sixteen letters.
-const TOKEN_HEAD_ALPHABET: usize = 18;
+/// The bytes the token head can contain: two parentheses and fifteen letters
+/// (sixteen until PRD #2905 took `t` out, for Codex 0.178.0's hooks browser).
+const TOKEN_HEAD_ALPHABET: usize = 17;
 
 /// Scenario: Replay the staged composer series recorded on Codex 0.164.0 and 0.160.0 at 24 × 80 through the frame builder the transaction reads. On every trial the screen after the head's one write shows only the placeholder or a prefix of the head until the composer holds exactly the eight-character head with the cursor after it, and no dialog; after the rest's write it shows only prefixes of the line until it holds exactly the whole line; after the Enter a frame shows the line as a user message with the composer no longer holding it. On every head-only trial the composer holds exactly the head, and after the eight deletes it shows the placeholder again.
 #[spec("inbox/doorbell/036")]
@@ -2533,19 +2700,36 @@ fn doorbell_036_the_transaction_reads_real_frames_through_the_profile() {
         ),
     ] {
         let trace = fixture(stem);
-        let line = &trace.lines[0];
+        // The first trial whose recorded token the deck can still type: the
+        // captures used the alphabet of their day, which held `t` (PRD #2905
+        // took it out), and every token of Codex 0.164.0's first four trials
+        // has one.
+        let trial = 1 + trace
+            .lines
+            .iter()
+            .position(|line| {
+                line.as_bytes()[1..7]
+                    .iter()
+                    .all(|b| dot_agent_deck::doorbell_txn::TOKEN_ALPHABET.contains(b))
+            })
+            .expect("a trial the alphabet can type");
+        let line = &trace.lines[trial - 1];
+        let typed_point = format!("typed-{trial:02}");
         let empty = frame(profile, &trace.grid("empty"), 3, true, Some(line));
         assert!(empty.empty_and_ready(), "{stem}: empty");
         assert_eq!(empty.epoch, 3);
         assert!(empty.user_cells.is_empty());
-        let typed = frame(profile, &trace.grid("typed-01"), 3, true, Some(line));
+        let typed = frame(profile, &trace.grid(&typed_point), 3, true, Some(line));
         assert!(typed.holds_exactly(line), "{stem}: typed {typed:?}");
         assert!(!typed.empty_and_ready());
         assert!(
             typed.user_cells.is_empty(),
             "{stem}: the composer is no user cell"
         );
-        let after = trace.reads_between(trace.points["mark:cr-1"], trace.points["after-01"]);
+        let after = trace.reads_between(
+            trace.points[format!("mark:cr-{trial}").as_str()],
+            trace.points[format!("after-{trial:02}").as_str()],
+        );
         // These measurements deliberately block the prompt hook, which later
         // restores the draft. Replay through the first empty post-Enter frame
         // and hold it: the transient transcript must suffice without that hook.
@@ -2553,7 +2737,7 @@ fn doorbell_036_the_transaction_reads_real_frames_through_the_profile() {
             .iter()
             .position(|grid| frame(profile, grid, 1, true, Some(line)).empty_and_ready())
             .expect("an empty composer after Enter");
-        let outcome = replay_transaction(&trace, profile, &after[..=echo_end]);
+        let outcome = replay_trial(&trace, trial, profile, &after[..=echo_end]);
         eprintln!("{stem}: no-hook transaction = {outcome:?}");
         if outcome != Outcome::Submitted {
             failures.push(format!("{stem}: expected Submitted, got {outcome:?}"));
@@ -2567,7 +2751,7 @@ fn doorbell_036_the_transaction_reads_real_frames_through_the_profile() {
         } else {
             failures.push(format!("{stem}: no frame shows the line as a user message"));
         }
-        let dirty = frame(profile, &trace.grid("typed-01"), 4, false, Some(line));
+        let dirty = frame(profile, &trace.grid(&typed_point), 4, false, Some(line));
         assert!(!dirty.clean);
         assert!(dirty.composer.is_none() && dirty.dialog.is_none());
         assert!(
@@ -2586,6 +2770,17 @@ fn replay_transaction(
     profile: &ScreenProfile,
     after: &[Grid],
 ) -> dot_agent_deck::doorbell_txn::Outcome {
+    replay_trial(trace, 1, profile, after)
+}
+
+/// [`replay_transaction`] for the recording's `trial` (from 1): its line and
+/// its typed frame.
+fn replay_trial(
+    trace: &Trace,
+    trial: usize,
+    profile: &ScreenProfile,
+    after: &[Grid],
+) -> dot_agent_deck::doorbell_txn::Outcome {
     use dot_agent_deck::doorbell_screen::frame;
     use dot_agent_deck::doorbell_txn::{
         Action, Admission, AttemptCounter, AttemptRing, Caps, Event, Job, LatchCell, Seam,
@@ -2601,7 +2796,7 @@ fn replay_transaction(
             Some(self.0.clone())
         }
     }
-    let line = &trace.lines[0];
+    let line = &trace.lines[trial - 1];
     let id = MessageId::parse(
         line.split("message ")
             .nth(1)
@@ -2612,7 +2807,13 @@ fn replay_transaction(
     )
     .unwrap();
     let empty = frame(profile, &trace.grid("empty"), 1, true, Some(line));
-    let typed = frame(profile, &trace.grid("typed-01"), 1, true, Some(line));
+    let typed = frame(
+        profile,
+        &trace.grid(&format!("typed-{trial:02}")),
+        1,
+        true,
+        Some(line),
+    );
     let admission = Admission {
         activation: Ok(()),
         mode: Ok(()),

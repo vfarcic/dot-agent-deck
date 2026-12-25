@@ -16,10 +16,13 @@ import {
   requestDeniedNotice,
   TRUST_TITLE,
   type ProjectTrust,
+  type ProjectTrustView,
   type ProjectTrustTarget,
 } from "./lib/projectTrust";
 import { pendingTrustRequests, TRUST_REQUEST_RETRY_MS, type TrustRequestRuntime } from "./lib/trustRequests";
+import { ProjectTrustDialog } from "./components/ProjectTrustDialog";
 import { TrustRequestGate } from "./components/TrustRequestGate";
+import { clickArmed } from "./test/clickArmed";
 import type { DeckFleet, DeckRuntimeState, DeckSnapshot, TrustRequest } from "./types";
 
 vi.mock("./components/TerminalViewport", () => ({
@@ -130,7 +133,7 @@ describe("an in-deck approval request", () => {
     const dialog = await screen.findByTestId("project-trust-dialog");
     expect(screen.getByTestId("other")).toBeInTheDocument();
     expect(screen.queryByTestId("trust-waiting-marker")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: DENY }));
+    await clickArmed(within(dialog).getByRole("button", { name: DENY }));
     await waitFor(() => expect(runtime.denyTrustRequest).toHaveBeenCalledExactlyOnceWith(LOCAL, 1, "ab12"));
     expect(await screen.findByRole("button", { name: /^1 approval waiting/ })).toBeVisible();
     expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
@@ -178,7 +181,7 @@ describe("an in-deck approval request", () => {
     const onNotice = vi.fn();
     const fleet = [deck(LOCAL, [request(5, { askedBy: "pane restart" })])];
     const { rerender } = render(<Gate runtime={runtime} fleet={fleet} onNotice={onNotice} />);
-    fireEvent.click(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: APPROVE }));
+    await clickArmed(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: APPROVE }));
     await waitFor(() => expect(screen.queryByTestId("project-trust-dialog")).toBeNull());
     expect(runtime.approveProjectTrust).toHaveBeenCalledExactlyOnceWith({ deckId: LOCAL, path: "/srv/demo", orchestration: "team" }, "ab12");
     expect(onNotice).toHaveBeenCalledExactlyOnceWith({ message: requestApprovedNotice("team", "pane restart") });
@@ -194,7 +197,7 @@ describe("an in-deck approval request", () => {
     const runtime = runtimeOf();
     const onNotice = vi.fn();
     render(<Gate runtime={runtime} fleet={[deck(LOCAL, []), deck(REMOTE, [request(9)])]} onNotice={onNotice} />);
-    fireEvent.click(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
+    await clickArmed(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
     expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
     await waitFor(() => expect(onNotice).toHaveBeenCalledExactlyOnceWith({ message: requestDeniedNotice("team") }));
     expect(runtime.denyTrustRequest).toHaveBeenCalledExactlyOnceWith(REMOTE, 9, "ab12");
@@ -210,8 +213,69 @@ describe("an in-deck approval request", () => {
     });
     const onNotice = vi.fn();
     render(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1)])]} onNotice={onNotice} />);
-    fireEvent.click(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
+    await clickArmed(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
     await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "this daemon raises no approval requests" }));
+  });
+
+  /** Scenario: two approvals are waiting, and the user double-clicks Approve (or Deny) on the first. The second review is drawn with its buttons in the same place, and the second click lands on the same button there. It answers nothing: the second review stays up, and answers once it has been on screen a moment. */
+  it.each([APPROVE, DENY])("lets no double click on %s answer the review that follows", async (label) => {
+    const runtime = runtimeOf();
+    render(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1), request(2, { orchestration: "other", digest: "cd34" })])]} onNotice={vi.fn()} />);
+    const answers = label === APPROVE ? runtime.approveProjectTrust : runtime.denyTrustRequest;
+    const first = await screen.findByTestId("project-trust-dialog");
+    await keysReady(first);
+    fireEvent.click(within(first).getByRole("button", { name: label }), { detail: 1 });
+    await waitFor(() => expect(screen.getByTestId("project-trust-orchestration")).toHaveTextContent("other"));
+    const second = screen.getByTestId("project-trust-dialog");
+    const button = within(second).getByRole("button", { name: label });
+    fireEvent.click(button, { detail: 2 });
+    fireEvent.click(button, { detail: 1 });
+    await act(async () => { await Promise.resolve(); });
+    expect(answers).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("project-trust-dialog")).toBe(second);
+    await keysReady(second);
+    fireEvent.click(button, { detail: 2 });
+    expect(answers).toHaveBeenCalledOnce();
+    fireEvent.click(button, { detail: 1 });
+    await waitFor(() => expect(answers).toHaveBeenCalledTimes(2));
+  });
+
+  /** Scenario: the config changes while its review is open, and the user double-clicks Approve. The first click is refused and the new text is drawn in the same dialog; the second does not approve the new text, which waits a moment of its own before it can be approved. */
+  it("lets no double click approve a text that changed under it", async () => {
+    const runtime = runtimeOf({
+      approveProjectTrust: vi.fn(async (target: ProjectTrustTarget, digest: string) => (digest === "ab12" ? { ...review(target), digest: "ef56" } : review(target, "approved")) as ProjectTrust),
+    });
+    render(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1)])]} onNotice={vi.fn()} />);
+    const dialog = await screen.findByTestId("project-trust-dialog");
+    await keysReady(dialog);
+    const approve = within(dialog).getByRole("button", { name: APPROVE });
+    fireEvent.click(approve, { detail: 1 });
+    await screen.findByTestId("project-trust-notice");
+    expect(dialog).toHaveAttribute("data-keys-ready", "false");
+    fireEvent.click(approve, { detail: 2 });
+    fireEvent.click(approve, { detail: 1 });
+    expect(runtime.approveProjectTrust).toHaveBeenCalledOnce();
+    await keysReady(dialog);
+    fireEvent.click(approve, { detail: 1 });
+    await waitFor(() => expect(runtime.approveProjectTrust).toHaveBeenLastCalledWith(expect.anything(), "ef56"));
+  });
+
+  /** Scenario: the review opens while the user is at the keyboard. Tab reaches Approve at once, and Space there (the click a key makes) approves nothing yet. When the button becomes available it still has the focus, and Space then approves. */
+  it("keeps focus on Approve while it becomes available, and lets Space approve only then", async () => {
+    const runtime = runtimeOf();
+    render(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1)])]} onNotice={vi.fn()} />);
+    const dialog = await screen.findByTestId("project-trust-dialog");
+    const approve = within(dialog).getByRole("button", { name: APPROVE });
+    approve.focus();
+    expect(approve).toHaveFocus();
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(approve, { detail: 0 });
+    expect(runtime.approveProjectTrust).not.toHaveBeenCalled();
+    await keysReady(dialog);
+    expect(approve).toHaveFocus();
+    expect(approve).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(approve, { detail: 0 });
+    await waitFor(() => expect(runtime.approveProjectTrust).toHaveBeenCalledOnce());
   });
 
   /** Scenario: the review opens while the user is typing, and the next key is Esc, then a held Esc repeats. Neither declines it; once it has been on screen a moment, Esc does. Enter never approves. */
@@ -229,6 +293,34 @@ describe("an in-deck approval request", () => {
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(runtime.denyTrustRequest).toHaveBeenCalledExactlyOnceWith(LOCAL, 2, "ab12"));
     expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
+  });
+
+  /** Scenario: a review the deck asked for opens while the user presses a key, or clicks Approve or Deny, every 300 ms. Nothing is answered, the `Esc` that comes well after its first moment on screen included; after a pause `Esc` denies. */
+  it.each(["typing", "clicking on Approve", "clicking on Deny"])("answers nothing until the %s pauses", (how) => {
+    vi.useFakeTimers();
+    try {
+      const onApprove = vi.fn();
+      const onCancel = vi.fn();
+      const target: ProjectTrustTarget = { deckId: LOCAL, path: "/srv/demo", orchestration: "team" };
+      render(<ProjectTrustDialog review={{ id: 1, target, start: vi.fn(), view: review(target) as ProjectTrustView, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={onCancel} />);
+      const dialog = screen.getByRole("alertdialog", { name: TRUST_TITLE });
+      const button = within(dialog).getByRole("button", { name: how === "clicking on Deny" ? DENY : APPROVE });
+      const step = () => act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS - 100); });
+      for (const key of ["b", "u", "Enter", "x"]) {
+        step();
+        if (how === "typing") fireEvent.keyDown(dialog, { key });
+        else fireEvent.click(button, { detail: 1 });
+      }
+      step();
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(onApprove).not.toHaveBeenCalled();
+      expect(onCancel).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS); });
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(onCancel).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /** Scenario: while the review is open the request leaves its deck's list (answered in the TUI). The review closes and the app says it was answered elsewhere; nothing is sent to the deck. */
@@ -287,7 +379,7 @@ describe("an in-deck approval request", () => {
   it("shows a restarted deck's request again", async () => {
     const runtime = runtimeOf();
     const { rerender } = render(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1)])]} onNotice={vi.fn()} />);
-    fireEvent.click(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
+    await clickArmed(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
     await waitFor(() => expect(runtime.denyTrustRequest).toHaveBeenCalledOnce());
     rerender(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1)], "process-b")]} onNotice={vi.fn()} />);
     expect(await screen.findByTestId("project-trust-dialog")).toBeVisible();
@@ -339,7 +431,7 @@ describe("an in-deck approval request", () => {
     const dialog = await screen.findByTestId("project-trust-dialog");
     expect(runtime.projectTrustState).toHaveBeenCalledExactlyOnceWith({ deckId: LOCAL, path: "/srv/de\u202emo", orchestration: "te\u202eam" });
     expect(within(dialog).getByTestId("project-trust-orchestration")).toHaveTextContent(shownName);
-    fireEvent.click(within(dialog).getByRole("button", { name: APPROVE }));
+    await clickArmed(within(dialog).getByRole("button", { name: APPROVE }));
     await waitFor(() => expect(onNotice).toHaveBeenCalledExactlyOnceWith({ message: requestApprovedNotice(shownName, "dispatch") }));
   });
 });
@@ -374,7 +466,7 @@ describe("an in-deck approval request in the app", () => {
     render(<DeckShell runtime={runtime} initialView={{ kind: "overview" }} />);
     const dialog = await screen.findByTestId("project-trust-dialog");
     expect(within(dialog).getByTestId("project-trust-deck")).toHaveTextContent("deploy@build-box");
-    fireEvent.click(within(dialog).getByRole("button", { name: APPROVE }));
+    await clickArmed(within(dialog).getByRole("button", { name: APPROVE }));
     const toast = await screen.findByTestId("trust-request-toast");
     expect(toast).toHaveTextContent(requestApprovedNotice("team", "dispatch"));
     expect(runtime.runAction).not.toHaveBeenCalled();
@@ -386,7 +478,7 @@ describe("an in-deck approval request in the app", () => {
   it("leaves the declined sentence in the toast", async () => {
     const runtime = shellRuntime({});
     render(<DeckShell runtime={runtime} initialView={{ kind: "overview" }} />);
-    fireEvent.click(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
+    await clickArmed(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
     expect(await screen.findByTestId("trust-request-toast")).toHaveTextContent(requestDeniedNotice("team"));
     expect(runtime.denyTrustRequest).toHaveBeenCalledExactlyOnceWith(REMOTE, 7, "ab12");
   });

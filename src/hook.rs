@@ -2243,6 +2243,27 @@ fn build_event_typed_with_version(
         );
     }
 
+    // Issue #2944: Codex's `Interrupt` is the person ending the turn, and
+    // Claude Code runs no hook for that at all, so the daemon is given the
+    // transcript it records the interrupt in (`crate::claude_interrupt`).
+    if agent_type == AgentType::Codex && hook_event_name == "Interrupt" {
+        metadata.insert(
+            crate::event::TURN_INTERRUPTED_METADATA_KEY.to_string(),
+            crate::event::TURN_INTERRUPTED_METADATA_VALUE.to_string(),
+        );
+    }
+    if agent_type == AgentType::ClaudeCode
+        && !from_subagent
+        && let Some(path) = transcript_path
+            .as_deref()
+            .filter(|p| crate::claude_interrupt::admissible_path(p))
+    {
+        metadata.insert(
+            crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY.to_string(),
+            path.to_string(),
+        );
+    }
+
     // Issue #714: hand the daemon's Codex rollout tailer the session log to
     // read and the turn to watch (`crate::codex_rollout_tail`): `SessionStart`
     // names the log, `UserPromptSubmit` the log and the turn, and `Stop` the
@@ -2671,6 +2692,11 @@ pub(crate) fn build_opencode_event_with_question(
     if input.event == "session.error" && input.error_name.as_deref() == Some("MessageAbortedError")
     {
         event_type = EventType::Idle;
+        // Issue #2944: and it is the person who ended it.
+        metadata.insert(
+            crate::event::TURN_INTERRUPTED_METADATA_KEY.to_string(),
+            crate::event::TURN_INTERRUPTED_METADATA_VALUE.to_string(),
+        );
     }
     // Issue #714: a `session.error` whose structured fields name a provider
     // quota or credit refusal is a block; every other one stays `Error`. See
@@ -2769,6 +2795,9 @@ pub struct AgentEventDetail {
     /// restore resumes ([`crate::event::AGENT_SESSION_METADATA_KEY`]). An
     /// implausible id is dropped, never sent.
     pub agent_session: Option<String>,
+    /// Issue #2944: the turn this `finished` ends was interrupted by the
+    /// person ([`crate::event::TURN_INTERRUPTED_METADATA_KEY`]).
+    pub interrupted: bool,
 }
 
 /// Build the raw [`AgentEvent`] `dot-agent-deck agent-event` sends for a pane
@@ -2795,7 +2824,13 @@ pub fn build_agent_event_cli(
     let tool_detail = non_blank(detail.tool_detail)
         .map(|d| truncate(d.lines().next().unwrap_or(&d), 120))
         .filter(|d| !d.trim().is_empty());
-    let metadata = std::collections::HashMap::new();
+    let mut metadata = std::collections::HashMap::new();
+    if detail.interrupted && event_type == EventType::Idle {
+        metadata.insert(
+            crate::event::TURN_INTERRUPTED_METADATA_KEY.to_string(),
+            crate::event::TURN_INTERRUPTED_METADATA_VALUE.to_string(),
+        );
+    }
     let prompt = non_blank(detail.prompt);
     let mut event = AgentEvent {
         session_id: format!("{pane_id}-session"),
@@ -4706,6 +4741,7 @@ mod tests {
                 tool_name: Some("bash".into()),
                 tool_detail: Some("touch a.txt\necho second line".into()),
                 agent_session: None,
+                interrupted: false,
             },
         );
         assert_eq!(event.session_id, "pane-7-session");
@@ -4744,6 +4780,7 @@ mod tests {
                     tool_name: None,
                     tool_detail: None,
                     agent_session: None,
+                    interrupted: false,
                 },
             );
             assert_eq!(event.user_prompt, None, "{event:?}");
@@ -4762,6 +4799,7 @@ mod tests {
                 tool_name: None,
                 tool_detail: None,
                 agent_session: None,
+                interrupted: false,
             },
         );
         assert_eq!(
@@ -4868,6 +4906,7 @@ mod tests {
                 tool_name: Some("\t".into()),
                 tool_detail: Some("\nsecond".into()),
                 agent_session: None,
+                interrupted: false,
             },
         );
         assert!(event.cwd.is_none());
@@ -6078,6 +6117,55 @@ mod tests {
         );
     }
 
+    /// Issue #2944: the agents whose hooks say a turn was interrupted mark
+    /// its Idle, a turn that ended by itself is not marked, and Claude Code's
+    /// main-session events name the transcript its interrupt is read from.
+    #[test]
+    fn an_interrupted_turn_is_marked_and_claude_names_its_transcript() {
+        let native = |agent: AgentType, name: &str, subagent: bool| {
+            let mut payload = serde_json::json!({
+                "session_id": "s", "hook_event_name": name, "transcript_path": "/t/s.jsonl",
+            });
+            if subagent {
+                payload["agent_id"] = "sub".into();
+            }
+            build_event_typed(serde_json::from_value(payload).unwrap(), agent).unwrap()
+        };
+        assert!(native(AgentType::Codex, "Interrupt", false).is_turn_interrupted());
+        assert!(!native(AgentType::Codex, "Stop", false).is_turn_interrupted());
+        let path = |event: &AgentEvent| {
+            event
+                .metadata
+                .get(crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY)
+                .cloned()
+        };
+        let prompt = native(AgentType::ClaudeCode, "UserPromptSubmit", false);
+        assert_eq!(path(&prompt).as_deref(), Some("/t/s.jsonl"));
+        assert_eq!(
+            path(&native(AgentType::ClaudeCode, "PreToolUse", true)),
+            None
+        );
+        assert_eq!(
+            path(&native(AgentType::Codex, "UserPromptSubmit", false)),
+            None
+        );
+
+        let pi = |event_type, interrupted| {
+            build_agent_event_cli(
+                "p".into(),
+                None,
+                event_type,
+                AgentEventDetail {
+                    interrupted,
+                    ..AgentEventDetail::default()
+                },
+            )
+        };
+        assert!(pi(EventType::Idle, true).is_turn_interrupted());
+        assert!(!pi(EventType::Idle, false).is_turn_interrupted());
+        assert!(!pi(EventType::Thinking, true).is_turn_interrupted());
+    }
+
     /// OpenCode publishes an interrupted turn as a `session.error` named
     /// `MessageAbortedError`; that is the turn ending, so it reads Idle, while
     /// any other `session.error` stays Error.
@@ -6856,7 +6944,14 @@ mod tests {
         let mut claude = claude_payload("UserPromptSubmit");
         claude.transcript_path = Some("/x.jsonl".into());
         claude.turn_id = Some("t".into());
-        assert!(build_event(claude).unwrap().metadata.is_empty());
+        // Claude Code's own transcript key (issue #2944), and none of Codex's.
+        assert_eq!(
+            build_event(claude).unwrap().metadata,
+            std::collections::HashMap::from([(
+                crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY.to_string(),
+                "/x.jsonl".to_string(),
+            )])
+        );
         let mut long = claude_payload("UserPromptSubmit");
         long.turn_id = Some("x".repeat(crate::codex_rollout_tail::MAX_METADATA_BYTES + 1));
         assert!(

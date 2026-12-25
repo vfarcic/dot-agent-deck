@@ -42,6 +42,8 @@ fn buffer_text_lower(buffer: &ratatui::buffer::Buffer) -> String {
 /// "Toggle command / pane". The Mouse column says a drag selects and copies
 /// and a click focuses a pane, and the dashboard keys list copy mode under its
 /// bound key, `v` by default and the remapped key when `copy_mode` is rebound.
+/// It also lists What's new (PRD #2905), the list of what changed in this
+/// version, which Help keeps reachable after its hint is dismissed.
 /// Substring checks are
 /// case-insensitive so a `Ctrl+n` vs `Ctrl+N` casing difference between the
 /// overlay and the buttons does not fail the test — it pins that each
@@ -65,6 +67,8 @@ fn help_001_overlay_documents_canonical_shortcut_set() {
         // Navigation: tab switching and card navigation.
         ("ctrl+pgdn", "Next tab (Ctrl+PgDn)"),
         ("select next", "Card navigation (j/k)"),
+        // PRD #2905: the What's new list stays reachable from Help.
+        ("what's new", "What's new (W)"),
     ];
 
     let missing: Vec<&str> = required
