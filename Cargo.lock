@@ -1196,6 +1196,7 @@ dependencies = [
  "libc",
  "open",
  "portable-pty",
+ "pulldown-cmark",
  "ratatui",
  "regex",
  "reqwest",
