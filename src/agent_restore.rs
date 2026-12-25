@@ -1952,8 +1952,12 @@ fn folder_to_start_in(
 /// its conversation nor started over, where the folder's disk is the reason:
 /// what a person's restore ([`folder_to_start_in`]) refuses it for. `None` for a
 /// folder refused for another reason, which may be gone when it is asked.
-/// Blocking.
+/// Blocking, though a path that names the network is told without asking it.
 pub(crate) fn folder_nobody_restores_in(cwd: &str, of_a_team: bool) -> Option<RestoreReason> {
+    #[cfg(windows)]
+    if crate::platform::fsperm::is_on_network(Path::new(cwd)) {
+        return Some(RestoreReason::FolderOnNetwork);
+    }
     match folder_to_start_in(cwd, None, of_a_team, false) {
         Err((RestoreRefusal::TeamFolder, _)) => Some(RestoreReason::TeamFolder),
         Err((RestoreRefusal::FolderOnNetwork, _)) => Some(RestoreReason::FolderOnNetwork),

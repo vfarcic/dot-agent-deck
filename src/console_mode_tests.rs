@@ -218,6 +218,13 @@ fn a_reading_for_a_step_that_was_given_up_does_not_serve_a_later_one() {
     let pane = pane(&helper);
     let mut given_up = None;
     assert_eq!(pane.for_step(&mut given_up), None);
+    // On a busy machine the reading starts late, and its age counts from then.
+    // Looked at without asking for another one.
+    let read = Instant::now() + Duration::from_secs(10);
+    while pane.state.lock().newest.is_none() {
+        assert!(Instant::now() < read, "never read");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     std::thread::sleep(ANSWER_WAIT + Duration::from_millis(100));
     helper.now(Does::EditsLines);
     assert_eq!(

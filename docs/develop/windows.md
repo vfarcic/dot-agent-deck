@@ -130,7 +130,7 @@ Before publishing is turned on:
 
 **On a Windows machine, with the stand-in for the model service:**
 
-- **The fixes since `c441bf445`**, listed above, once each. For a team on a FAT disk and on a mapped drive that means the refusal, in the TUI and from a schedule; no automated test covers either, since the ones in CI use `\\server` paths. For the old console it means a paste with line feeds only, the same over ssh into a Windows deck, short and long, and Ctrl-Break in `connect`.
+- **The fixes since `c441bf445`**, listed above, once each. The refusal of a team on a FAT disk and on a mapped drive was seen on the machine on 2026-12-25, in the form and from `schedule run-now`, and so was the refusal to restore a team's agent on FAT; no automated test uses a real FAT disk. What is left there is Interrupted work's row for such an agent, which has said since that it cannot come back. For the old console it means a paste with line feeds only, the same over ssh into a Windows deck, short and long, and Ctrl-Break in `connect`.
 - **What nobody tried**: typing AltGr characters (they were only pasted), the filter field in the old console, stopping and starting the machine with agents running, a share on another machine, hooks that reach a deck that runs as administrator through Git Bash (each passed, but not together), and of the telemetry: tokens of agents that an agent started, Codex's own telemetry, and the launch mark (`src/launch_mark.rs`).
 
 **With a signed-in agent:**

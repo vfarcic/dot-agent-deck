@@ -309,7 +309,9 @@ async fn list_with(
 /// anybody ([`crate::agent_restore::folder_nobody_restores_in`]), that it cannot
 /// come back, and why. For what a client shows: a restore asks the folder
 /// itself. Only Windows has such folders. A folder that does not answer within
-/// [`GIT_FACT_TIMEOUT`] leaves every verdict as it was.
+/// [`GIT_FACT_TIMEOUT`] leaves every verdict as it was. One request asks at a
+/// time, until its folders have answered, so requests made while one does not
+/// answer leave no more threads waiting for it.
 async fn say_nobody_restores_there(agents: impl Iterator<Item = &mut ItemAgent>) {
     if !cfg!(any(windows, test)) {
         return;
@@ -327,7 +329,13 @@ async fn say_nobody_restores_there(agents: impl Iterator<Item = &mut ItemAgent>)
     if places.is_empty() {
         return;
     }
+    static ASKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let deadline = tokio::time::Instant::now() + GIT_FACT_TIMEOUT;
+    let Ok(Ok(turn)) = tokio::time::timeout_at(deadline, ASKING.acquire()).await else {
+        return;
+    };
     let asked = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
         let refused = places.into_iter().filter_map(|(folder, of_a_team)| {
             #[cfg(test)]
             let why = seams::nobody_restores_in(Path::new(&folder), of_a_team);
@@ -339,7 +347,7 @@ async fn say_nobody_restores_there(agents: impl Iterator<Item = &mut ItemAgent>)
         });
         refused.collect::<HashMap<_, _>>()
     });
-    let Ok(Ok(refused)) = tokio::time::timeout(GIT_FACT_TIMEOUT, asked).await else {
+    let Ok(Ok(refused)) = tokio::time::timeout_at(deadline, asked).await else {
         return;
     };
     for agent in offered {
@@ -1386,6 +1394,49 @@ mod seams {
         if let Some(hook) = take(&AFTER_REMOVAL, worktree) {
             hook();
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::interrupted_work::RestoreReason;
+
+    /// Scenario: two agents ran, one in a folder named by a share, one in the
+    /// same folder of this computer. What a client is shown says the first
+    /// cannot come back because its folder is on the network, whether it could
+    /// have been restored or started over, and leaves the second as it was.
+    #[tokio::test]
+    async fn an_agent_in_a_folder_on_the_network_is_not_said_to_come_back() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let local = std::fs::canonicalize(root.path()).unwrap();
+        let local = local.display().to_string();
+        let local = local.trim_start_matches(r"\\?\");
+        let (drive, rest) = local.split_once(':').unwrap();
+        let share = format!(r"\\localhost\{drive}${rest}");
+        let ran_in = |folder: &str, restore| ItemAgent {
+            attempt: crate::work_journal::AttemptId::parse("r1/1").unwrap(),
+            name: None,
+            agent_type: None,
+            role: None,
+            folder: Some(folder.to_string()),
+            orchestration_id: None,
+            restore,
+        };
+        let start_over = RestoreVerdict::StartOver {
+            reason: RestoreReason::NoSessionId,
+        };
+        let mut agents = [
+            ran_in(&share, RestoreVerdict::Resume),
+            ran_in(&share, start_over),
+            ran_in(local, RestoreVerdict::Resume),
+        ];
+        say_nobody_restores_there(agents.iter_mut()).await;
+        let network = RestoreVerdict::NotRestorable {
+            reason: RestoreReason::FolderOnNetwork,
+        };
+        let said = agents.map(|agent| agent.restore);
+        assert_eq!(said, [network, network, RestoreVerdict::Resume]);
     }
 }
 
