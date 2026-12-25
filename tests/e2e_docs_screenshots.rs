@@ -21,10 +21,13 @@
 
 dot_agent_deck_test_harness::link!();
 #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
+#[path = "support/cluster_reads.rs"]
+mod cluster_reads;
+#[cfg(target_os = "linux")]
 #[path = "support/cluster_terminal.rs"]
 #[allow(dead_code)] // The captures read its screen and send it nothing.
 mod cluster_terminal;
-#[cfg(target_os = "linux")]
 #[path = "support/direct_host_restart.rs"]
 #[allow(dead_code)] // The captures find their hosts themselves.
 mod direct_host_restart;
@@ -4666,7 +4669,8 @@ impl ConnectedClusterDeck {
         std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755))
             .expect("chmod the stand-in kubectl");
         let helm = client.path("helm");
-        std::fs::write(&helm, "#!/bin/sh\nexit 0\n").expect("write the stand-in helm");
+        std::fs::write(&helm, cluster_terminal::HELM_WITH_THE_DECKS_RELEASE)
+            .expect("write the stand-in helm");
         std::fs::set_permissions(&helm, std::fs::Permissions::from_mode(0o755))
             .expect("chmod the stand-in helm");
         let mut env = client.env();
@@ -5402,6 +5406,260 @@ fn docs_screenshot_add_deck_confirm() {
         grid.contains("Before it shows the command, this writes:")
             && grid.contains("Write them and show the command")
             && grid.contains("team-deck")
+    });
+}
+
+/// The stand-in `kubectl` of the install scenes, over the pretend cluster's:
+/// it keeps what prepare creates for the scene to serve, answers the client's
+/// half of the link, and forwards to the scene's deck once `linked` names its
+/// port.
+#[cfg(target_os = "linux")]
+const INSTALL_KUBECTL: &str = r#"#!/bin/bash
+here="$(dirname "$0")"
+dir="$here/../cluster"
+case " $* " in
+  *" create --filename=- "*) cat > "$dir/request.part"; mv "$dir/request.part" "$dir/request"; exit 0 ;;
+  *" get secret "*"-link-client "*) cat "$dir/client.json"; exit 0 ;;
+  *" port-forward "*)
+    while [ ! -s "$dir/linked" ]; do sleep 0.1; done
+    echo "Forwarding from 127.0.0.1:$(cat "$dir/linked") -> 7432"; exec sleep 300 ;;
+esac
+exec "$here/kubectl" "$@"
+"#;
+
+/// The stand-in `helm` of the install scenes: installed once the scene has
+/// put the deck in the pretend cluster.
+#[cfg(target_os = "linux")]
+const INSTALL_HELM: &str = r#"#!/bin/bash
+if [ "$1" = version ]; then echo "v3.16.2+g13654a5"; exit 0; fi
+while [ ! -e "$(dirname "$0")/../cluster/installed" ]; do sleep 0.1; done
+"#;
+
+/// Set it up by hand on this computer, against a pretend cluster, and the
+/// deck the install puts there: a cluster deck without a cluster, with no
+/// agents, whose connection check passes.
+#[cfg(target_os = "linux")]
+struct InstallScene {
+    tui: TuiDeck,
+    reads: cluster_reads::Reads,
+    link: tokio::runtime::Runtime,
+    installed: TuiDeck,
+    port: Option<u16>,
+    _scratch: tempfile::TempDir,
+}
+
+#[cfg(target_os = "linux")]
+impl InstallScene {
+    /// The settings screen with `team-deck`, 2 CPU and 8Gi typed.
+    fn typed() -> Self {
+        let reports: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/substrate-check-reports.json"))
+                .expect("the check report fixture is JSON");
+        let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+        let report = scratch.path().join("report.json");
+        std::fs::write(&report, reports["router-pass"].to_string()).expect("write the report");
+        let installed = launch_with(|builder| {
+            builder
+                .with_env(DIRECT_ENV, "1")
+                .with_env(
+                    dot_agent_deck::agent_link::direct::CREDENTIALS_ENV,
+                    SUBSTRATE_CREDENTIALS,
+                )
+                .with_env(
+                    dot_agent_deck::substrate::test_hooks::REPORT_ENV,
+                    report.to_str().expect("a UTF-8 scratch path"),
+                )
+        });
+        installed.wait_for_string("No active agents");
+
+        let reads = cluster_reads::Reads::new();
+        reads.set(
+            "version",
+            r#"{"clientVersion":{"gitVersion":"v1.36.0"},"serverVersion":{"gitVersion":"v1.36.1"}}"#,
+        );
+        reads.set("contexts", "kind-dot\nprod-eu\n");
+        reads.set("current", "kind-dot\n");
+        reads.set("namespace", "");
+        reads.set("sets", "team-b\treview\tp3n5r7ta\t1\n");
+        reads.set("sets-dot-agent-deck", "");
+        reads.allow_prepare();
+        let bin = reads.root.join("bin");
+        for (name, body) in [("kubectl-install", INSTALL_KUBECTL), ("helm", INSTALL_HELM)] {
+            let path = bin.join(name);
+            std::fs::write(&path, body).expect("write a stand-in tool");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod a stand-in tool");
+        }
+        let tui = launch_with(|builder| {
+            builder
+                .with_env(
+                    "DOT_AGENT_DECK_KUBECTL",
+                    bin.join("kubectl-install").to_str().unwrap(),
+                )
+                .with_env(
+                    "PATH",
+                    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+                )
+                // Prepare says where it wrote the values file: relative, so
+                // this run's temp root is never drawn.
+                .with_env(
+                    "DOT_AGENT_DECK_REMOTES",
+                    ".config/dot-agent-deck/remotes.toml",
+                )
+        });
+        tui.wait_for_string("No active agents");
+        tui.send_keys(b"A");
+        tui.wait_for_string("Where should the new deck run?");
+        tui.send_keys(b"m");
+        tui.wait_for_string("◀ kind-dot ▶");
+        tui.wait_for_string("helm v3.16.2+g13654a5 found");
+        tui.send_keys(b"\x1b[B\x1b[B\x1b[B\rteam-deck\r\x1b[B\r2\r\x1b[B\r8Gi\r");
+        tui.wait_until_grid("the size is typed", |grid| grid.contains(" 8Gi"));
+        Self {
+            tui,
+            reads,
+            link: tokio::runtime::Runtime::new().expect("the listener's runtime"),
+            installed,
+            port: None,
+            _scratch: scratch,
+        }
+    }
+
+    /// Press `i` and, once prepare created the link's Secrets, put the deck
+    /// in the cluster with them. Its link stays closed until
+    /// [`Self::open_link`], so the install waits at its last step.
+    fn install(&mut self) {
+        use base64::Engine as _;
+        self.tui.send_keys(b"i");
+        let file = self.reads.root.join("cluster/request");
+        assert!(
+            common::wait_until(Duration::from_secs(60), || file.exists()),
+            "prepare never created the link's Secrets:\n{}",
+            self.tui.snapshot_grid()
+        );
+        let request: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).expect("read the request"))
+                .expect("prepare sends JSON");
+        let half = |n: usize| {
+            request["items"][n]["stringData"]
+                .as_object()
+                .expect("a Secret's data")
+                .clone()
+        };
+        let mounts = self.reads.root.join("mounts");
+        std::fs::create_dir(&mounts).expect("the deck's mounts");
+        for (file, text) in half(0) {
+            std::fs::write(mounts.join(file), text.as_str().unwrap())
+                .expect("write the deck's half");
+        }
+        let listener = self
+            .link
+            .block_on(dot_agent_deck::cluster_link::listener::LinkListener::bind(
+                "127.0.0.1:0".parse().unwrap(),
+                &mounts,
+                self.installed.attach_socket_path().to_path_buf(),
+            ))
+            .expect("the deck's link listens");
+        self.port = Some(listener.local_addr().expect("its port").port());
+        self.link.spawn(listener.serve());
+        let data: serde_json::Map<String, serde_json::Value> = half(1)
+            .into_iter()
+            .map(|(key, text)| {
+                let text = base64::engine::general_purpose::STANDARD.encode(text.as_str().unwrap());
+                (key, text.into())
+            })
+            .collect();
+        self.reads.set(
+            "client.json",
+            &serde_json::json!({"apiVersion": "v1", "kind": "Secret", "data": data}).to_string(),
+        );
+        let id = request["items"][0]["metadata"]["labels"]["deck.devopstoolkit.ai/id"]
+            .as_str()
+            .expect("the deck's id");
+        let set = cluster_reads::statefulset("dot-agent-deck", CLUSTER_DECK, id);
+        self.reads.set_decks("sets-dot-agent-deck", &[&set]);
+        self.reads.set("ids", &format!("{id}\n"));
+        self.reads.set("set", &set.to_string());
+        self.reads.set("pod", &cluster_reads::pod(&set).to_string());
+        self.reads.set("secrets", &cluster_reads::secret_facts(id));
+        self.reads.set("install", "credentials = [\n]\n");
+        self.reads.set("installed", "");
+    }
+
+    /// Let the client reach the installed deck, and wait until it is added
+    /// and ready.
+    fn open_link(&self) {
+        let port = self.port.expect("installed first");
+        self.reads.set("linked", &port.to_string());
+        self.tui.wait_for_string("Open it now");
+    }
+}
+
+/// Scenario: Launch the deck with a stand-in kubectl and helm, press `A`, `m`,
+/// type `team-deck` with 2 CPU and 8Gi, and press `c`. Capture the check's
+/// lines, all of them passing.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_check() {
+    html_dir();
+    let scene = InstallScene::typed();
+    scene.tui.send_keys(b"c");
+    capture(&scene.tui, "add-deck-check", |grid| {
+        grid.contains("Permission to install") && grid.contains("Agent size")
+    });
+}
+
+/// Scenario: From the same screen press `i` and let the install reach its
+/// last step. Capture each step done, with what it did, and the deck being
+/// added to this computer.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_installing() {
+    html_dir();
+    let mut scene = InstallScene::typed();
+    scene.install();
+    capture(&scene.tui, "add-deck-installing", |grid| {
+        grid.contains("✓ Wait for the deck to start")
+            && grid.contains("Add the deck on this computer")
+    });
+}
+
+/// Scenario: Let the same install finish. Capture `team-deck` added to this
+/// computer and ready, with Open it now.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_ready() {
+    html_dir();
+    let mut scene = InstallScene::typed();
+    scene.install();
+    scene.open_link();
+    capture(&scene.tui, "add-deck-ready", |grid| {
+        grid.contains("Ready") && grid.contains("Open it now")
+    });
+}
+
+/// Scenario: Once that deck is ready, press `o`, which opens it in this
+/// terminal in the first one's place, with no agents. Press Ctrl+N and capture
+/// New agent asking for a repository, which a deck in a cluster does and the
+/// first one did not.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_opened() {
+    html_dir();
+    let mut scene = InstallScene::typed();
+    scene.install();
+    scene.open_link();
+    scene.tui.send_keys(b"o");
+    scene.tui.wait_until_grid("the new deck is open", |grid| {
+        grid.contains("No active agents") && !grid.contains("Open it now")
+    });
+    scene.tui.send_keys(b"\x0e");
+    capture(&scene.tui, "add-deck-opened", |grid| {
+        grid.contains("Repository:") && grid.contains("the deck's default")
     });
 }
 

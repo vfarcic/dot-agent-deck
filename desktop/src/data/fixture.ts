@@ -675,14 +675,14 @@ export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Part
 /**
  * PRD #2662 M9b — the `cluster=<scene>` docs scenes: an ssh deck and a deck in
  * a cluster are listed in the Daemon selector, and choosing the cluster deck
- * shows it as `open` (it answers), `no-kubectl` (this computer has none) or
+ * shows it as `open` (it answers), `added` (just installed, no agents yet), `no-kubectl` (this computer has none) or
  * `forward-lost` (its `kubectl port-forward` keeps ending).
  */
-export type FixtureClusterScene = "open" | "no-kubectl" | "forward-lost";
+export type FixtureClusterScene = "open" | "added" | "no-kubectl" | "forward-lost";
 
 export function fixtureClusterScene(): FixtureClusterScene | undefined {
   const scene = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("cluster");
-  return scene === "open" || scene === "no-kubectl" || scene === "forward-lost" ? scene : undefined;
+  return scene === "open" || scene === "added" || scene === "no-kubectl" || scene === "forward-lost" ? scene : undefined;
 }
 
 /** The deck the cluster scenes list, the one the TUI captures connect to (`CLUSTER_DECK` in tests/e2e_docs_screenshots.rs). */
@@ -694,7 +694,7 @@ export const FIXTURE_CLUSTER_DECK = { id: "cluster:k7m2q4xa", name: "team-deck",
  * (src/cluster_link/connection.rs); `clusterDecks.test.ts` pins this copy to
  * `tests/fixtures/cluster-deck-words.json`, which that file is checked against.
  */
-export const FIXTURE_CLUSTER_PROBLEMS: Readonly<Record<Exclude<FixtureClusterScene, "open">, string>> = {
+export const FIXTURE_CLUSTER_PROBLEMS: Readonly<Record<Exclude<FixtureClusterScene, "open" | "added">, string>> = {
   "no-kubectl": "cannot open team-deck: kubectl was not found. DOT Deck reaches a deck in a cluster through kubectl, so install kubectl and make sure it is on your PATH, or set DOT_AGENT_DECK_KUBECTL to its path.",
   "forward-lost": "The connection to team-deck through kubectl port-forward ended: kubectl port-forward exited; kubectl said: error: lost connection to pod. DOT Deck is starting it again.",
 };
@@ -706,7 +706,7 @@ export const FIXTURE_SSH_DECK = { id: "ssh-build-box", name: "build-box", host: 
 export function clusterDeckFleet(scene: FixtureClusterScene): DeckSnapshot[] {
   const docs = createFixtureSnapshot("docs");
   const at = { deckId: "deck-9f2c7a41b0d35e68", socketPath: FIXTURE_CLUSTER_DECK.name, deckKind: "remote" as const, clusterEntry: true, localOnlyReason: "Replace daemon acts on a process on this machine." };
-  if (scene !== "open") {
+  if (scene !== "open" && scene !== "added") {
     const message = FIXTURE_CLUSTER_PROBLEMS[scene];
     return [{
       ...docs,
@@ -717,12 +717,14 @@ export function clusterDeckFleet(scene: FixtureClusterScene): DeckSnapshot[] {
       hostMetrics: undefined,
     }];
   }
+  // `added`: the deck Set it up by hand just installed, with no agent yet.
+  const agents = scene === "added" ? [] : docs.agents.slice(0, 2).map((agent) => ({ ...agent, daemonId: at.deckId, placement: "Substrate" as const }));
   return [{
     ...docs,
     connection: { ...at, status: "connected", message: "Daemon responding", clusterDeck: true },
     hostMetrics: undefined,
-    agents: docs.agents.slice(0, 2).map((agent) => ({ ...agent, daemonId: at.deckId, placement: "Substrate" })),
-    totalNodes: 2,
+    agents,
+    totalNodes: agents.length,
   }];
 }
 

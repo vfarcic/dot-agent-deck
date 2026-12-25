@@ -433,7 +433,10 @@ pub fn install(
 
     // 3. Install, or show the command.
     if request.route == Route::ShowCommand {
-        let values = std::fs::read_to_string(&request.values_file).unwrap_or_default();
+        let values = match written_values(&request.values_file) {
+            Ok(values) => values,
+            Err(why) => return fail(&mut report, Step::Prepare, why),
+        };
         return Ok(Outcome::ShowCommand(ShownCommand {
             helm: prepared.helm,
             values_file: request.values_file.clone(),
@@ -505,6 +508,17 @@ pub fn install(
     }
 }
 
+/// The values file `prepare` just wrote, to show beside the command that
+/// reads it, or why it could not be read.
+fn written_values(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| {
+        format!(
+            "the values file {} was written and could not be read back: {e}. The command that installs the deck reads it, so it is not shown.",
+            crate::cluster_deck_cli::shown_value(&path.to_string_lossy())
+        )
+    })
+}
+
 /// Wait until `check` finds the deck running as the chart made it, within
 /// `timeout`: each new reason it does not yet goes to `note`. PRD #2662 M9e:
 /// an upgrade and a changed credentials list wait the same way.
@@ -551,6 +565,11 @@ pub(crate) fn run_helm(args: &[String]) -> Result<(), String> {
 
 /// [`run_helm`] with `program` for `helm` (PRD #2662 M9e: a test's stand-in).
 pub(crate) fn run_helm_with(program: &std::ffi::OsStr, args: &[String]) -> Result<(), String> {
+    helm_output(program, args).map(|_| ())
+}
+
+/// [`run_helm_with`], answering what `helm` printed.
+pub(crate) fn helm_output(program: &std::ffi::OsStr, args: &[String]) -> Result<String, String> {
     let run = async {
         let mut child = tokio::process::Command::new(program)
             .args(args)
@@ -581,7 +600,9 @@ pub(crate) fn run_helm_with(program: &std::ffi::OsStr, args: &[String]) -> Resul
             )
         };
         let why = match tokio::time::timeout(HELM_TIMEOUT, finish).await {
-            Ok(Ok((_, _, status))) if status.success() => return Ok(()),
+            Ok(Ok((stdout, _, status))) if status.success() => {
+                return Ok(String::from_utf8_lossy(&stdout).into_owned());
+            }
             Ok(Ok((_, stderr, status))) => {
                 let said = String::from_utf8_lossy(&stderr);
                 return Err(if said.trim().is_empty() {
@@ -818,6 +839,26 @@ mod tests {
                 "{a:?} and {b:?}"
             );
         }
+    }
+
+    /// The values file that was written cannot be read back: the person is
+    /// told so and why, never shown an empty file, and a part of its path
+    /// that looks like a credential is hidden.
+    #[test]
+    fn a_values_file_that_cannot_be_read_is_an_error_not_an_empty_file() {
+        const TOKEN: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("v.yaml");
+        std::fs::write(&file, "deck:\n").unwrap();
+        assert_eq!(written_values(&file).unwrap(), "deck:\n");
+        std::fs::remove_file(&file).unwrap();
+        let why = written_values(&file).unwrap_err();
+        assert!(
+            why.contains("v.yaml") && why.contains("could not be read back"),
+            "{why}"
+        );
+        let why = written_values(&dir.path().join(TOKEN).join("v.yaml")).unwrap_err();
+        assert!(!why.contains("glpat-"), "{why}");
     }
 
     #[test]

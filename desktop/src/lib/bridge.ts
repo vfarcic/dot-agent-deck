@@ -2733,6 +2733,7 @@ function clusterSetupFixtureOptions(search: string): Parameters<typeof fixtureCl
     ...(params.get("cluster-substrate") === "unread" ? { substrate: "unread" as const } : {}),
     deckReady: params.get("cluster-readiness") !== "owner",
     addedReady: params.get("cluster-added") === "ready",
+    installHeld: params.get("cluster-install") === "held",
     ...(removal === "incomplete" || removal === "agent" ? { removal } : {}),
   };
 }
@@ -2773,7 +2774,8 @@ class FixtureDeckBridge implements DeckBridge {
    * command, `cluster-substrate=unread` makes the check's Substrate line a
    * warning, `cluster-readiness=owner` makes every cluster deck's section wait for the
    * Substrate owner's step, and `cluster-added=ready` makes a deck added by
-   * hand ready at once. PRD #2662 M9e: `cluster-removal=incomplete`
+   * hand ready at once, and `cluster-install=held` leaves an install at its
+   * last step. PRD #2662 M9e: `cluster-removal=incomplete`
    * leaves an agent behind, and `cluster-removal=agent` refuses each change as
    * an app started in an agent's pane is refused.
    */

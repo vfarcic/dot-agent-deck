@@ -346,7 +346,7 @@ function fixtureCheckLines(form: SetupForm): CheckLine[] {
   return [
     { title: "Cluster", state: "pass", mark: "ok  ", message: `${form.context} answered: Kubernetes v1.36.0, kubectl v1.36.0` },
     { title: "Substrate", state: "pass", mark: "ok  ", message: "Agent Substrate v1.0.1 is installed" },
-    { title: "Permission to install", state: "pass", mark: "ok  ", message: `you may create everything the deck needs in namespace ${form.namespace}` },
+    { title: "Permission to install", state: "pass", mark: "ok  ", message: `you may read and write what the install needs in namespace ${form.namespace}` },
     { title: "Storage", state: "pass", mark: "ok  ", message: "the default storage class standard is used" },
     { title: "Name", state: "pass", mark: "ok  ", message: `no deck named ${form.name} in namespace ${form.namespace}` },
     { title: "Agent size", state: "info", mark: "note", message: "the largest worker pool's nodes have 8 CPU and 32Gi: 2 CPU and 8Gi per agent fit four agents on each" },
@@ -358,9 +358,10 @@ function fixtureCheckLines(form: SetupForm): CheckLine[] {
  * cluster. `helm: "missing"` makes the button Prepare and show the command;
  * `substrate: "unread"` makes the check's Substrate line a warning, so the
  * button says anyway; `deckReady` makes every cluster deck's section ready
- * (the default), and `false` waits for the Substrate owner's step.
+ * (the default), and `false` waits for the Substrate owner's step;
+ * `installHeld` leaves an install at its last step, adding the deck.
  */
-export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; substrate?: "unread"; deckReady?: boolean; addedReady?: boolean; removal?: "incomplete" | "agent" } = {}): ClusterSetupApi {
+export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; substrate?: "unread"; deckReady?: boolean; addedReady?: boolean; installHeld?: boolean; removal?: "incomplete" | "agent" } = {}): ClusterSetupApi {
   const helmFound = options.helm !== "missing";
   const label = (button: InstallButtonKind) => WORDS.buttons.find((entry) => entry.button === button)?.label ?? button;
   const buttonFor = (checked: boolean): InstallButtonView => {
@@ -514,6 +515,10 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
       }
       step("helm", `release ${name} installed in namespace ${form.namespace}`);
       step("start", "the deck's pod runs as the chart made it");
+      if (options.installHeld) {
+        onProgress({ step: "add", update: { update: "running" } });
+        return new Promise<never>(() => undefined);
+      }
       step("add", `added as ${name}: dot-agent-deck connect ${name} opens it`);
       return { outcome: "added", deck: added(name, "k7m2q4xa") };
     },

@@ -204,6 +204,30 @@ fn install_018_check_says_each_problem_on_its_own_line() {
         ),
         (
             (
+                "creating Secrets but not reading them",
+                Box::new(|c: &Reads| {
+                    c.set("denied", "get secrets\n");
+                }),
+                "you may not get Secrets in namespace team-a",
+            ),
+            "FAIL] Permission to install",
+            1,
+            &[],
+        ),
+        (
+            (
+                "what helm does beside creating",
+                Box::new(|c: &Reads| {
+                    c.set("denied", "update secrets\npatch configmaps\n");
+                }),
+                "you may not update Secrets in namespace team-a, or patch ConfigMaps in namespace team-a",
+            ),
+            "FAIL] Permission to install",
+            1,
+            &[],
+        ),
+        (
+            (
                 "the label",
                 Box::new(|c: &Reads| {
                     c.set("namespace", "team-a|");

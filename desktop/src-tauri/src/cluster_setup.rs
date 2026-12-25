@@ -1430,9 +1430,18 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let helm = dir.path().join("helm");
+        let helm_says = |chart: &str| {
+            let script = format!(
+                "#!/bin/sh\ncase \"$1 $2\" in\n  'get metadata') echo '{{\"chart\":\"{chart}\"}}' ;;\n  'get manifest') printf 'kind: StatefulSet\\nmetadata:\\n  name: dot-agent-deck-k7m2q4xa\\n  labels:\\n    deck.devopstoolkit.ai/id: \"k7m2q4xa\"\\n' ;;\n  *) exit 2 ;;\nesac\n"
+            );
+            std::fs::write(&helm, script).unwrap();
+            std::fs::set_permissions(&helm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        helm_says("dot-agent-deck");
         let programs = manage::Programs {
             kubectl: kubectl.into(),
-            helm: dir.path().join("no-helm").into(),
+            helm: helm.clone().into(),
         };
         let current = dir.path().join("current-config");
         std::fs::write(&current, "current-context: kind-dev\n").unwrap();
@@ -1497,6 +1506,17 @@ mod tests {
                 command: Some("kubectl ate delete actor a-1 -a dot-agent-deck-k7m2q4xa".into()),
             }],
         };
+        // The release the deck's workload names is another chart's.
+        helm_says("shop");
+        let (lines, other) = remove(|| false, None);
+        assert!(lines[0].starts_with("✗ Check your access"), "{lines:?}");
+        assert!(
+            other.contains("is of the chart shop, not dot-agent-deck")
+                && !other.contains("helm uninstall")
+                && other.contains("--context prod-east"),
+            "{other}"
+        );
+        helm_says("dot-agent-deck");
         let (_, incomplete) = remove(|| false, Some(Ok(left)));
         assert!(
             incomplete.contains("kubectl ate --kubeconfig /home/dev/prod-config --context prod-east delete actor a-1 -a dot-agent-deck-k7m2q4xa"),

@@ -100,6 +100,9 @@ impl Programs {
 pub enum InstalledBy {
     /// `helm`, by this computer or anyone's: a release of this name.
     Helm { release: String },
+    /// Its workload names a Helm release of this name that is not shown to be
+    /// this deck's: `why` says what was found. Nothing touches the release.
+    OtherRelease { release: String, why: String },
     /// Argo CD, which renders the chart and leaves no Helm release.
     ArgoCd,
     /// Flux, which labels what it applies.
@@ -115,6 +118,7 @@ impl InstalledBy {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Helm { .. } => "Helm",
+            Self::OtherRelease { .. } => "a Helm release that is not this deck's",
             Self::ArgoCd => "Argo CD",
             Self::Flux => "Flux",
             Self::Render => "a plain render",
@@ -187,11 +191,14 @@ fn workload(programs: &Programs, target: &Target, id: &str) -> Result<serde_json
         .map_err(|e| format!("reading the deck's workload failed: {e}"))
 }
 
-/// How deck `entry` came into its cluster.
+/// How deck `entry` came into its cluster. A Helm release its workload names
+/// is its own only when Helm's record of the release says so
+/// ([`release_is_the_decks`]): the name is an annotation, which anyone who may
+/// edit the workload writes, and a release of that name may be another app.
 pub fn installed_by(programs: &Programs, entry: &ClusterDeckEntry) -> Result<InstalledBy, String> {
     let target = target_of(entry);
     let statefulset = workload(programs, &target, &entry.id)?;
-    classify(&statefulset, |release| {
+    let found = classify(&statefulset, |release| {
         let selector = format!("owner=helm,name={release}");
         programs
             .kubectl(&target)
@@ -207,7 +214,81 @@ pub fn installed_by(programs: &Programs, entry: &ClusterDeckEntry) -> Result<Ins
             ])
             .map(|list| list["items"].as_array().is_some_and(|i| !i.is_empty()))
             .map_err(|e| format!("looking for the deck's Helm release failed: {e}"))
-    })
+    })?;
+    let InstalledBy::Helm { release } = found else {
+        return Ok(found);
+    };
+    Ok(
+        match release_is_the_decks(programs, &target, &entry.id, &release) {
+            Ok(()) => InstalledBy::Helm { release },
+            Err(why) => InstalledBy::OtherRelease { release, why },
+        },
+    )
+}
+
+/// The chart a deck is installed with, as a release's record names it.
+const CHART_NAME: &str = "dot-agent-deck";
+
+/// Whether `release` is deck `id`'s, by Helm's own record of it: it is of the
+/// deck's chart, and its manifest holds the deck's StatefulSet and no object
+/// without the deck's id. An error says what was found instead.
+fn release_is_the_decks(
+    programs: &Programs,
+    target: &Target,
+    id: &str,
+    release: &str,
+) -> Result<(), String> {
+    use crate::cluster_deck_cli::outside_name;
+    let shown = outside_name(release);
+    let ask = |what: &str, extra: &[&str]| {
+        let mut args: Vec<String> = vec!["get".into(), what.into(), release.into()];
+        args.extend(helm_flags(target));
+        args.extend(extra.iter().map(|arg| arg.to_string()));
+        super::install::helm_output(&programs.helm, &args).map_err(|e| {
+            format!("whether the Helm release {shown} is this deck's could not be checked: {e}")
+        })
+    };
+    let metadata = ask("metadata", &["--output", "json"])?;
+    let chart = serde_json::from_str::<serde_json::Value>(&metadata)
+        .ok()
+        .and_then(|m| m["chart"].as_str().map(str::to_string))
+        .ok_or_else(|| {
+            format!("whether the Helm release {shown} is this deck's could not be checked: helm named no chart for it")
+        })?;
+    if chart != CHART_NAME {
+        return Err(format!(
+            "the Helm release {shown}, which the deck's StatefulSet names, is of the chart {}, not {CHART_NAME}: it is another app's",
+            outside_name(&chart)
+        ));
+    }
+    if manifest_is_the_decks(&ask("manifest", &[])?, id) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the Helm release {shown}, which the deck's StatefulSet names, does not hold this deck (id {id}) alone: it is another deck's or another app's"
+        ))
+    }
+}
+
+/// Whether the release `manifest` holds deck `id`'s StatefulSet, and every
+/// object in it carries the deck's id, as the chart renders them.
+fn manifest_is_the_decks(manifest: &str, id: &str) -> bool {
+    let Ok(objects) = yaml_rust2::YamlLoader::load_from_str(manifest) else {
+        return false;
+    };
+    let mut objects = objects
+        .iter()
+        .filter(|o| !o.is_null() && !o.is_badvalue())
+        .peekable();
+    let mut workload_there = false;
+    objects.peek().is_some()
+        && objects.all(|object| {
+            let metadata = &object["metadata"];
+            workload_there |= object["kind"].as_str() == Some("StatefulSet")
+                && metadata["name"].as_str() == Some(workload_name(id).as_str());
+            metadata["labels"][crate::cluster_deck_cli::LABEL_ID].as_str() == Some(id)
+        })
+        && workload_there
 }
 
 /// The version deck `entry` runs, from its workload's label; `None` when it
@@ -346,6 +427,9 @@ pub enum RemoveOutcome {
     /// The deck was no longer in the cluster: its keys and entry are
     /// cleared, and its sandboxes were not checked.
     NotInCluster { message: String, owner: String },
+    /// The Helm release the deck's workload names is not shown to be this
+    /// deck's: nothing was asked of the deck, and nothing was removed.
+    NotItsRelease { message: String },
     /// The deck did not take the removal: nothing was removed.
     NoAnswer { message: String },
     /// The deck took the removal and its answer was lost: it may have
@@ -363,6 +447,7 @@ impl RemoveOutcome {
                 removal.render(target)
             ),
             Self::FromRepository { message }
+            | Self::NotItsRelease { message }
             | Self::NoAnswer { message }
             | Self::Unknown { message } => message.clone(),
             Self::NotInCluster { message, owner } => format!("{message}\n\n{owner}"),
@@ -440,6 +525,15 @@ pub fn remove(
                 atespace = workload_name(&entry.id),
             ),
             owner: owner::remove_commands(&target, &entry.id, None),
+        });
+    }
+    if let InstalledBy::OtherRelease { why, .. } = &installed {
+        let _ = failed(progress, RemoveStep::Access, why.clone());
+        return Ok(RemoveOutcome::NotItsRelease {
+            message: format!(
+                "Nothing was removed: {why}.\n{}",
+                by_hand(entry, &target, &installed)
+            ),
         });
     }
     if let InstalledBy::Helm { .. } = &installed {
@@ -542,6 +636,14 @@ fn by_hand(entry: &ClusterDeckEntry, target: &Target, installed: &InstalledBy) -
         InstalledBy::Helm { release } => {
             format!("helm {}", quoted(&uninstall_args(&shown, release)))
         }
+        // Never the release: only what carries this deck's id.
+        InstalledBy::OtherRelease { .. } => format!(
+            "kubectl {} --namespace {} delete statefulsets,serviceaccounts,configmaps,secrets --selector {}={}",
+            target.cluster_flags(),
+            shell_quote(&shown.namespace),
+            crate::cluster_deck_cli::LABEL_ID,
+            entry.id
+        ),
         other => format!(
             "Remove it from the repository {} applies it from.",
             other.label()
@@ -994,6 +1096,12 @@ fn change_within(
                 shown_field(&entry.name)
             ));
         }
+        InstalledBy::OtherRelease { why, .. } => {
+            return Err(format!(
+                "{} was not changed: {why}.",
+                shown_field(&entry.name)
+            ));
+        }
         other => {
             return Err(format!(
                 "{} was installed by {} and has no Helm release: change it through that tool instead.",
@@ -1400,6 +1508,17 @@ mod tests {
             text.contains("`helm list --kube-context '(hidden: it looks like a credential)' --namespace team-a`"),
             "{text}"
         );
+        let other = InstalledBy::OtherRelease {
+            release: TOKEN.into(),
+            why: "w".into(),
+        };
+        let text = by_hand(&entry, &target, &other);
+        assert!(
+            !text.contains("glpat-")
+                && text.contains("put in the value you saved for this deck")
+                && text.contains("--selector deck.devopstoolkit.ai/id=k7m2q4xa"),
+            "{text}"
+        );
         let conflict = "conflict with \"kubectl-label\" using apps/v1: .metadata.labels.app";
         let text = field_conflict(conflict, &target, "k7m2q4xa").unwrap();
         assert!(
@@ -1523,6 +1642,7 @@ echo "the stand-in kubectl refuses: $*" >&2; exit 3
 dir="$(dirname "$0")"
 printf 'helm %s\n' "$*" >> "$dir/calls"
 case "$1" in
+  get) cat "$dir/$2"; exit 0 ;;
   uninstall) rm -f "$dir/set"; exit 0 ;;
   upgrade) exit 0 ;;
 esac
@@ -1563,6 +1683,12 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
                     .to_string(),
             )
             .unwrap();
+            std::fs::write(
+                root.join("metadata"),
+                r#"{"name":"team-deck","chart":"dot-agent-deck"}"#,
+            )
+            .unwrap();
+            std::fs::write(root.join("manifest"), manifest("k7m2q4xa")).unwrap();
             let remotes = root.join("remotes.toml");
             crate::cluster_link::registry::add(&remotes, entry()).unwrap();
             let programs = Programs {
@@ -1687,6 +1813,16 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
             context: "kind-dot".into(),
             namespace: "team-a".into(),
         }
+    }
+
+    /// What `helm get manifest` prints for deck `id`'s release, in part.
+    fn manifest(id: &str) -> String {
+        ["ConfigMap", "ServiceAccount", "StatefulSet"]
+            .map(|kind| {
+                let suffix = if kind == "ConfigMap" { "-install" } else { "" };
+                format!("---\n# Source: dot-agent-deck/templates/x.yaml\nkind: {kind}\nmetadata:\n  name: dot-agent-deck-{id}{suffix}\n  labels:\n    deck.devopstoolkit.ai/id: \"{id}\"\n")
+            })
+            .concat()
     }
 
     fn emptied() -> DeckRemoval {
@@ -1899,7 +2035,10 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
         assert!(again.ok, "{again:?}");
         assert!(again.text.contains("already runs"), "{again:?}");
         assert!(
-            !cluster.calls().iter().any(|c| c.starts_with("helm ")),
+            !cluster
+                .calls()
+                .iter()
+                .any(|c| c.starts_with("helm upgrade")),
             "nothing is upgraded twice"
         );
     }
@@ -2082,6 +2221,75 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
                 shown.contains(crate::deck_list::HIDDEN_CREDENTIAL),
                 "{shown}"
             );
+        }
+    }
+
+    /// The deck's workload names a release that is another chart's, another
+    /// deck's, holds more than this deck, or that Helm cannot answer for:
+    /// Remove and Upgrade refuse, the deck is not asked to delete its agents,
+    /// the release is neither uninstalled nor upgraded, and the commands to
+    /// run by hand delete by the deck's id and never name the release.
+    #[test]
+    fn a_release_that_is_not_this_decks_is_never_touched() {
+        let other_app = "---\nkind: Service\nmetadata:\n  name: shop\n";
+        let nothing = String::new();
+        for (file, content, said) in [
+            (
+                "metadata",
+                r#"{"chart":"shop"}"#.to_string(),
+                "is of the chart shop, not dot-agent-deck",
+            ),
+            (
+                "metadata",
+                "not JSON".to_string(),
+                "helm named no chart for it",
+            ),
+            (
+                "manifest",
+                manifest("bcdefghi"),
+                "does not hold this deck (id k7m2q4xa) alone",
+            ),
+            (
+                "manifest",
+                manifest("k7m2q4xa") + other_app,
+                "does not hold this deck",
+            ),
+            ("manifest", nothing, "does not hold this deck"),
+        ] {
+            let cluster = Cluster::with("helm");
+            cluster.runs("0.1.0", true);
+            std::fs::write(cluster.root.join(file), content).unwrap();
+            let (outcome, asked) = cluster.remove(Ok(emptied()));
+            assert!(!asked, "{said}");
+            let Ok(outcome @ RemoveOutcome::NotItsRelease { .. }) = outcome else {
+                panic!("{outcome:?}")
+            };
+            let message = outcome.render();
+            assert!(
+                message.starts_with("Nothing was removed: ") && message.contains(said),
+                "{message}"
+            );
+            assert!(!message.contains("helm uninstall"), "{message}");
+            assert!(
+                message.contains("kubectl --context kind-dot --namespace team-a delete statefulsets,serviceaccounts,configmaps,secrets --selector deck.devopstoolkit.ai/id=k7m2q4xa"),
+                "{message}"
+            );
+            assert_by_hand(&message);
+            for action in [
+                Action::Upgrade(vec![entry()]),
+                Action::Credentials(entry(), Vec::new()),
+            ] {
+                let (_, finished) = cluster.run(&action, || panic!("the deck is not asked"));
+                assert!(!finished.ok && finished.text.contains(said), "{finished:?}");
+            }
+            let calls = cluster.calls();
+            assert!(
+                !uninstalled(&calls)
+                    && !keys_deleted(&calls)
+                    && !calls.iter().any(|c| c.starts_with("helm upgrade")),
+                "{calls:#?}"
+            );
+            assert!(cluster.listed());
         }
     }
 

@@ -6803,9 +6803,9 @@ fn run_cluster_remove(name: &str, yes: bool) -> ExitCode {
             match outcome {
                 manage::RemoveOutcome::Removed { .. }
                 | manage::RemoveOutcome::NotInCluster { .. } => ExitCode::SUCCESS,
-                manage::RemoveOutcome::NoAnswer { .. } | manage::RemoveOutcome::Unknown { .. } => {
-                    ExitCode::FAILURE
-                }
+                manage::RemoveOutcome::NotItsRelease { .. }
+                | manage::RemoveOutcome::NoAnswer { .. }
+                | manage::RemoveOutcome::Unknown { .. } => ExitCode::FAILURE,
                 _ => ExitCode::from(4),
             }
         }

@@ -597,6 +597,26 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "add-deck-check",
+        description: "Set it up by hand after Check: a line for the cluster, Substrate, permission to install, storage, the name and a size, each passing.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-installing",
+        description: "Set it up by hand while Install runs: check, prepare, helm and the deck's start done, each with what it did, and the deck being added to this computer.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-ready",
+        description: "Set it up by hand once the install is done: team-deck is on this computer and ready, with Open it now.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-opened",
+        description: "After Open it now: the new deck in the cluster open in the client, with no agents yet; in the TUI, New agent is open on it and asks for a repository.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "change-install-settings",
         description: "Change install settings on a deck in a cluster: what the install fixed, read-only, and the agents' size to edit, with Ask an agent.",
         clients: &[Client::Tui, Client::Desktop],

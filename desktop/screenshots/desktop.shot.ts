@@ -1443,6 +1443,60 @@ desktopScenario("add-deck-confirm", async (page) => {
   await expect(dialog.getByTestId("cluster-setup-confirm-writes")).toContainText("Before it shows the command, this writes:");
 });
 
+/** Set it up by hand with `team-deck` and its size typed, on a preview with `query`. */
+async function setUpByHand(page: Page, query = ""): Promise<Locator> {
+  await overview(page, "docs", `&installed=claude,codex,opencode${query}`);
+  await page.getByTestId("overview-add-deck").click();
+  await page.getByRole("dialog", { name: "Add a deck" }).getByTestId("add-deck-by-hand").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck in a Kubernetes cluster" });
+  await expect(dialog.getByTestId("cluster-setup-found-r3v13wdk")).toContainText("review");
+  await dialog.getByLabel("Deck name").fill("team-deck");
+  await dialog.getByLabel("Agent CPU").fill("2");
+  await dialog.getByLabel("Agent memory").fill("8Gi");
+  await dialog.getByLabel("Agent memory").blur();
+  return dialog;
+}
+
+// PRD #2662 M9d — Check, the TUI's `add-deck-check`: its lines in place.
+desktopScenario("add-deck-check", async (page) => {
+  const dialog = await setUpByHand(page);
+  await dialog.getByTestId("cluster-setup-check-button").click();
+  const lines = dialog.getByTestId("cluster-setup-check");
+  await expect(lines).toContainText("Permission to install");
+  await lines.scrollIntoViewIfNeeded();
+  await expect(lines).toBeInViewport();
+});
+
+// PRD #2662 M9d — Install, the TUI's `add-deck-installing`: each step done,
+// the last one running.
+desktopScenario("add-deck-installing", async (page) => {
+  const dialog = await setUpByHand(page, "&cluster-install=held");
+  await dialog.getByTestId("cluster-setup-install").click();
+  const steps = dialog.getByTestId("cluster-setup-progress");
+  await expect(steps.locator("li.is-pass")).toHaveCount(4);
+  await expect(dialog.getByTestId("cluster-setup-back")).toBeDisabled();
+});
+
+// PRD #2662 M9d — the installed deck ready, with Open it now: the TUI's
+// `add-deck-ready`.
+desktopScenario("add-deck-ready", async (page) => {
+  const dialog = await setUpByHand(page, "&cluster-added=ready");
+  await dialog.getByTestId("cluster-setup-install").click();
+  await expect(dialog.getByTestId("cluster-readiness")).toContainText("Ready");
+  await expect(dialog.getByTestId("cluster-setup-open")).toBeEnabled();
+});
+
+// PRD #2662 M9d — Open it now pressed, the TUI's `add-deck-opened`: the
+// Dashboard on the new deck, which has no agents yet.
+desktopScenario("add-deck-opened", async (page) => {
+  const dialog = await setUpByHand(page, "&cluster=added&cluster-added=ready");
+  await dialog.getByTestId("cluster-setup-install").click();
+  await dialog.getByTestId("cluster-setup-open").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("daemon-identity")).toContainText("team-deck");
+  await expect(page.locator(".overview-row")).toHaveCount(0);
+});
+
 // PRD #2662 M9d — Change install settings, the TUI's
 // `change-install-settings`, opened from agent_image in Settings → Substrate.
 desktopScenario("change-install-settings", async (page) => {

@@ -374,18 +374,36 @@ fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
             format!("label namespace {shown_namespace}"),
         ));
     }
-    for (resource, shown) in [
-        ("secrets", "Secrets"),
-        ("configmaps", "ConfigMaps"),
-        ("serviceaccounts", "ServiceAccounts"),
-        ("statefulsets.apps", "StatefulSets"),
+    // `prepare` and `helm upgrade --install` both use them: `prepare` looks
+    // for the link's Secrets by name and by label, and Helm keeps its release
+    // in a Secret it updates, reads each object before it writes it, and
+    // applies it with a patch.
+    for (resource, shown, verbs) in [
+        (
+            "secrets",
+            "Secrets",
+            &["get", "list", "create", "update"][..],
+        ),
+        ("configmaps", "ConfigMaps", &["get", "create", "patch"]),
+        (
+            "serviceaccounts",
+            "ServiceAccounts",
+            &["get", "create", "patch"],
+        ),
+        (
+            "statefulsets.apps",
+            "StatefulSets",
+            &["get", "list", "create", "patch"],
+        ),
     ] {
-        asked.push((
-            "create",
-            resource,
-            inside,
-            format!("create {shown} in namespace {shown_namespace}"),
-        ));
+        for verb in verbs {
+            asked.push((
+                verb,
+                resource,
+                inside,
+                format!("{verb} {shown} in namespace {shown_namespace}"),
+            ));
+        }
     }
     // At once: each question is one run of kubectl, and a sign-in plugin can
     // take a second of each.
@@ -423,7 +441,7 @@ fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
         return Line::new(
             PieceState::Pass,
             title,
-            format!("you may create what the deck needs in namespace {shown_namespace}"),
+            format!("you may read and write what the install needs in namespace {shown_namespace}"),
         );
     }
     Line::new(

@@ -83,7 +83,7 @@ The command writes nothing to the cluster. It prints one line for each of these,
 | --- | --- |
 | **Cluster** | `kubectl` reaches the cluster of that context and is signed in. |
 | **Substrate** | Agent Substrate is installed, in a version this DOT Deck works with. |
-| **Permission to install** | You may create what the deck needs in the namespace. |
+| **Permission to install** | You may read and write what the install needs in the namespace: Secrets, ConfigMaps, ServiceAccounts and StatefulSets. |
 | **Storage** | The deck's own volume has a StorageClass: the cluster's default, or the one you pass with `--storage-class`. |
 | **Name** | No deck of that name is in the namespace. Other decks there are listed with their ids. |
 | **Agent size** | A CPU and memory size that lets two agents share one of the cluster's workers, as the `--cpu` and `--memory` to give `prepare`. It is a suggestion and never fails. |
@@ -187,6 +187,7 @@ When something stops it, nothing after that step runs, and running Remove again 
 
 - **Removal is incomplete**: something the deck could not delete is listed with why and the command that deletes it by hand; the deck stays installed.
 - **A deck installed from a repository** (Argo CD, Flux, or a plain render applied with `kubectl`): its agents are deleted and it starts no more, but it is not uninstalled. Remove it from the repository its tool applies, then press Remove again to delete its keys and this entry.
+- **The Helm release is not this deck's**: the deck names a Helm release that `helm` shows to be another app's, or that could not be checked. Nothing was removed and the release is left alone; the message says what was found and gives the commands that delete this deck by hand. **Upgrade** and **Change credentials** refuse for the same reason.
 - **The removal did not reach the deck, or the deck refused it**: nothing was removed, and the message gives the `helm uninstall` command and the commands a Substrate owner runs to remove it by hand.
 - **The deck's answer was lost**: the deck may have deleted some or all of its agents, and once it has begun it starts no agent. Nothing was uninstalled. Press Remove again: the deck carries on and says what is left. The message also gives the commands to remove it by hand.
 - **The deck's entry on this computer changed after you were asked**, for example because another window removed it: nothing was changed. Open the deck again and try again; Upgrade and Change credentials do the same.

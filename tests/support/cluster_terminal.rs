@@ -10,6 +10,19 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::common;
 
+/// A stand-in `helm` for a deck `team-deck` with the id `k7m2q4xa`: its record
+/// of the release is this deck's, in part, as the chart renders it, and every
+/// other command succeeds. It appends each call to `calls` beside it.
+#[allow(dead_code)]
+pub const HELM_WITH_THE_DECKS_RELEASE: &str = r#"#!/bin/sh
+echo "helm $*" >> "$(dirname "$0")/calls"
+case "$1 $2" in
+  'get metadata') echo '{"name":"team-deck","chart":"dot-agent-deck"}' ;;
+  'get manifest') printf 'kind: StatefulSet\nmetadata:\n  name: dot-agent-deck-k7m2q4xa\n  labels:\n    deck.devopstoolkit.ai/id: "k7m2q4xa"\n' ;;
+esac
+exit 0
+"#;
+
 /// A program in a PTY, its screen parsed by vt100, for the TUI half.
 pub struct Terminal {
     pub child: Box<dyn portable_pty::Child + Send + Sync>,

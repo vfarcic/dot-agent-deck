@@ -630,7 +630,7 @@ fn setup_094_d_confirm_and_the_result_in_a_terminal() {
     .unwrap();
     std::fs::write(
         bin.join("helm"),
-        "#!/bin/sh\nd=$(dirname \"$0\")\necho \"helm $*\" >> \"$d/calls\"\nexit 0\n",
+        cluster_terminal::HELM_WITH_THE_DECKS_RELEASE,
     )
     .unwrap();
     for program in ["kubectl", "helm"] {
