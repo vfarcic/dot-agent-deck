@@ -17,8 +17,10 @@
 #                                               not the head, which only its "PR
 #                                               Summary by Qodo" comment names
 #                                               (issue #3000); the findings listed
-#                                               are that review's. wait-reviews.sh
-#                                               says whether it covers the head
+#                                               are that review's. It covers the
+#                                               head only when wait-reviews.sh
+#                                               printed DONE=Qodo for that head;
+#                                               otherwise a review is still due
 #   UNPARSED=<name>                             reviewers.json lists an app this
 #                                               script has no reader for
 #   ANSWERED=<name> <n> <how>: <title>          <how> is fixed, thread or comment
@@ -27,7 +29,7 @@
 #   FINDINGS=answered|unanswered
 #
 # FINDINGS=answered means every finding read was answered. It does NOT mean a
-# review was obtained: read NO_REVIEW= and UNPARSED= for that, since an app
+# review was obtained: read NO_REVIEW=, OLDER_REVIEW= and UNPARSED= for that, since an app
 # that never reviewed has no findings to leave unanswered.
 #
 # Which findings: Qodo's are the numbered items of the "Code Review by Qodo"

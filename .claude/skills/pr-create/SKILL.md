@@ -101,7 +101,7 @@ Keep `--paginate` — replies count toward the page, so a busy PR silently trunc
 .claude/skills/pr-create/unanswered-findings.sh <n>
 ```
 
-It reads Qodo's comment for the head and Greptile's summary, prints `ANSWERED=` or `UNANSWERED=<app> <n> <severity>: <title>` per finding, and ends with `UNANSWERED_COUNT=` and `FINDINGS=answered|unanswered`. It only reads; it posts and resolves nothing. `NO_REVIEW=<app>` means there was no review of the head to read (run `wait-reviews.sh` first, and report the review you did not get); `OLDER_REVIEW=Qodo <sha>` means only Qodo's summary comment names the head, and the findings listed are those of its last code review, of `<sha>` (`wait-reviews.sh` says whether that review covers the head); `UNPARSED=<app>` means `reviewers.json` lists an app the script has no reader for, so read that app's findings by hand.
+It reads Qodo's comment for the head and Greptile's summary, prints `ANSWERED=` or `UNANSWERED=<app> <n> <severity>: <title>` per finding, and ends with `UNANSWERED_COUNT=` and `FINDINGS=answered|unanswered`. It only reads; it posts and resolves nothing. `NO_REVIEW=<app>` means there was no review of the head to read (run `wait-reviews.sh` first, and report the review you did not get); `OLDER_REVIEW=Qodo <sha>` means only Qodo's summary comment names the head, and the findings listed are those of its last code review, of `<sha>` (that review covers the head only when `wait-reviews.sh` printed `DONE=Qodo` for this head; otherwise the head has not been reviewed, so treat it as `NO_REVIEW=Qodo`); `UNPARSED=<app>` means `reviewers.json` lists an app the script has no reader for, so read that app's findings by hand.
 
 A finding counts as **answered** when one of these holds, and nothing else counts:
 

@@ -59,9 +59,12 @@
 #   - a `contains` comment names the commit it reviewed, in its closing
 #     `<!-- https://github.com/<repo>/commit/<sha> -->` marker, so a review that
 #     failed or has not landed yet does not pass;
-#   - the diff against the base branch is the same at that commit and the head,
-#     a text file's blob ids, hunk positions and context lines aside. When the diff changed, a
-#     code review is still due, and it can come long after the summary.
+#   - the diff against the base branch is the same at that commit and the head:
+#     the same changed lines, context lines and hunk headings, with only line
+#     numbers free to move, and for a file whose base version did not move, the
+#     same resulting blob. When the diff changed, a code review is still due, and
+#     it can come long after the summary. A rebase that changed the lines around
+#     the edit also fails this, and then the wait runs to its bound.
 #
 # The head is read again on every poll and once more before the verdict. When
 # it moves, the reviewers that review every push start over on the new head.
@@ -186,23 +189,35 @@ read_since_head() {
 }
 
 # Write the pull request's own change as of commit $1 to $tmp/diff.<sha>, less
-# what a rebase moves without changing it. Read once per commit; 1 when it cannot
-# be read or is empty, and then the next poll tries again.
+# the line numbers and blob ids a rebase moves, and each file's base and resulting
+# blob to $tmp/blobs.<sha>. Read once per commit; 1 when it cannot be read or is
+# empty, and then the next poll tries again.
 read_diff() {
   local out="$tmp/diff.$1" base
   [ -s "$out" ] && return
   base=$(jq -re '.baseRefName | @uri' "$tmp/pr.json" 2>/dev/null) || return 1
   gh api "repos/{owner}/{repo}/compare/$base...$1" -H "Accept: application/vnd.github.diff" >"$tmp/diff.raw" 2>/dev/null || return 1
-  # A binary file's blob ids are all that shows its content changed, so its
-  # `index` line stays.
-  awk '/^index / { held = $0; next }
+  # A binary file's blob ids are all that shows its content changed, so they
+  # stay. GitHub abbreviates blob ids to a length that differs between two
+  # compares, so only the first seven characters are compared.
+  awk 'function ids(range,  b) { split(range, b, /[.][.]/); return substr(b[1], 1, 7) "\t" substr(b[2], 1, 7) }
+       /^index / { held = "index " ids($2); next }
        /^Binary files / && held != "" { print held }
-       { held = "" }
-       !/^(@@ | )/' "$tmp/diff.raw" >"$out"
+       { held = ""; sub(/^@@ -[0-9,]+ [+][0-9,]+ @@/, "@@"); print }' "$tmp/diff.raw" >"$out"
+  awk '/^diff --git / { file = $0 }
+       /^index / { split($2, blob, /[.][.]/); print file "\t" substr(blob[1], 1, 7) "\t" substr(blob[2], 1, 7) }' \
+    "$tmp/diff.raw" >"$tmp/blobs.$1"
   [ -s "$out" ]
 }
 
-same_diff() { read_diff "$1" && read_diff "$2" && cmp -s "$tmp/diff.$1" "$tmp/diff.$2"; }
+# Repeated text can make two different edits print the same lines. Where a file's
+# base version is the same on both sides, its resulting blob settles it.
+same_diff() {
+  read_diff "$1" && read_diff "$2" && cmp -s "$tmp/diff.$1" "$tmp/diff.$2" &&
+    awk -F'\t' 'NR == FNR { result[$1, $2] = $3; next }
+                (($1, $2) in result) && result[$1, $2] != $3 { moved = 1 }
+                END { exit moved }' "$tmp/blobs.$1" "$tmp/blobs.$2"
+}
 
 read_pr || die "cannot read pull request #$pr"
 head="$new_head"

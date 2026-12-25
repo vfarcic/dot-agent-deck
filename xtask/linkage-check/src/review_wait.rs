@@ -899,7 +899,8 @@ fn recorded_pair(edited_secs_ago: i64) -> [Value; 2] {
 }
 
 /// A one-line pull request as GitHub's compare endpoint prints it, with the
-/// parts a rebase moves: the blob ids, the hunk position and the context.
+/// parts a rebase or a moved edit changes: the blob ids, the hunk position and
+/// the context.
 fn compare_diff(index: &str, line: u32, context: &str, version: &str) -> String {
     format!(
         "diff --git a/find-targets.sh b/find-targets.sh\nindex {index} 100755\n\
@@ -920,7 +921,7 @@ fn rebased_with_the_same_diff(edited_secs_ago: i64) -> Sandbox {
     );
     sb.answer_text(
         &format!("compare_{HEAD}"),
-        &compare_diff("ccccccc..ddddddd", 71, "# after", "6.58.0"),
+        &compare_diff("ccccccc..ddddddd", 71, "# before", "6.58.0"),
     );
     sb
 }
@@ -939,6 +940,33 @@ fn review_wait_019_a_summary_naming_the_head_counts_when_the_reviewed_diff_is_un
         "{text}"
     );
     assert!(text.ends_with("REVIEWS=complete\n"), "{text}");
+}
+
+/// GitHub abbreviates the same blob ids to nine characters in one compare and
+/// ten in the next (measured on #2909), for a text file and a binary one alike.
+#[test]
+fn review_wait_024_blob_ids_abbreviated_to_different_lengths_are_the_same_blobs() {
+    if !tools_present() {
+        return;
+    }
+    let sb = rebased_with_the_same_diff(16 * 60);
+    for (sha, tail) in [(OLD, ""), (HEAD, "0")] {
+        let text = compare_diff(
+            &format!("aaaaaaa11{tail}..bbbbbbb22{tail}"),
+            55,
+            "# before",
+            "6.58.0",
+        );
+        sb.answer_text(
+            &format!("compare_{sha}"),
+            &format!(
+                "{text}diff --git a/i.png b/i.png\nindex ccccccc33{tail}..ddddddd44{tail} 100644\n\
+                 Binary files a/i.png and b/i.png differ\n"
+            ),
+        );
+    }
+    let text = stdout(&sb.run(&["--no-wait", "42"]));
+    assert!(text.contains("DONE=Qodo"), "{text}");
 }
 
 /// Issue #2507's settle rule holds for the summary too: it can name a head
@@ -974,6 +1002,25 @@ fn review_wait_021_a_summary_does_not_count_when_the_diff_changed_or_cannot_be_r
     fs::remove_file(sb.stub.join(format!("compare_{OLD}.json"))).unwrap();
     let text = stdout(&sb.run(&["--no-wait", "42"]));
     assert!(text.contains("PENDING=Qodo"), "unreadable diff:\n{text}");
+
+    // The same edit moved next to other code (Greptile and Qodo on PR #3009).
+    let sb = rebased_with_the_same_diff(60 * 60);
+    sb.answer_text(
+        &format!("compare_{HEAD}"),
+        &compare_diff("ccccccc..ddddddd", 71, "# elsewhere", "6.58.0"),
+    );
+    let text = stdout(&sb.run(&["--no-wait", "42"]));
+    assert!(text.contains("PENDING=Qodo"), "moved edit:\n{text}");
+
+    // Moved between two places that read alike, in a file whose base version
+    // did not change: only the resulting blob tells the two apart.
+    let sb = rebased_with_the_same_diff(60 * 60);
+    sb.answer_text(
+        &format!("compare_{HEAD}"),
+        &compare_diff("aaaaaaa00..ddddddd00", 71, "# before", "6.58.0"),
+    );
+    let text = stdout(&sb.run(&["--no-wait", "42"]));
+    assert!(text.contains("PENDING=Qodo"), "repeated text:\n{text}");
 
     // A changed binary file differs in its blob ids alone.
     let sb = rebased_with_the_same_diff(60 * 60);
