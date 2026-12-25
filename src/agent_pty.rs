@@ -33301,43 +33301,12 @@ mod spawn_tests {
             let holder = hold_hub(&registry, Duration::from_millis(600));
             let pending = ring(&editor, check, message);
             tokio::time::sleep(Duration::from_millis(150)).await;
-            let (agent_type, metadata) = if output_only {
-                use crate::event::*;
-                let metadata = [
-                    (
-                        WRAPPER_OUTPUT_CLASSIFIED_METADATA_KEY,
-                        WRAPPER_OUTPUT_CLASSIFIED_METADATA_VALUE,
-                    ),
-                    (
-                        WRAPPER_PROMPT_REPORTS_UNAVAILABLE_METADATA_KEY,
-                        WRAPPER_PROMPT_REPORTS_UNAVAILABLE_METADATA_VALUE,
-                    ),
-                ];
-                (
-                    AgentType::Codex,
-                    metadata.map(|(k, v)| (k.to_string(), v.to_string())).into(),
-                )
-            } else {
-                (crate::event::AgentType::ClaudeCode, Default::default())
-            };
-            state.write().await.apply_event(crate::event::AgentEvent {
-                session_id: format!("{}-session", editor.pane),
-                agent_type,
-                event_type: crate::event::EventType::Thinking,
-                tool_name: None,
-                tool_detail: None,
-                cwd: None,
-                timestamp: chrono::Utc::now(),
-                user_prompt: None,
-                metadata,
-                pane_id: Some(editor.pane.clone()),
-                agent_id: Some(editor.id.clone()),
-                agent_version: None,
-                schema_version: None,
-                live_target: None,
-                background: None,
-                background_revision: None,
-            });
+            let mut event = output_thinking(&editor);
+            if !output_only {
+                event.agent_type = AgentType::ClaudeCode;
+                event.metadata.clear();
+            }
+            state.write().await.apply_event(event);
             let (report, _) = pending.await.unwrap();
             assert_eq!(
                 report.outcome,
@@ -33346,6 +33315,120 @@ mod spawn_tests {
             );
             assert!(editor.typed().is_empty(), "{:?}", editor.typed());
             holder.join().unwrap();
+            registry.shutdown_all();
+        }
+    }
+
+    /// A wrapped Codex's report, read off its output, that `editor`'s agent is
+    /// thinking, from a wrapper that says no hook reports its prompts.
+    fn output_thinking(editor: &ModelEditor) -> crate::event::AgentEvent {
+        use crate::event::*;
+        AgentEvent {
+            session_id: format!("{}-session", editor.pane),
+            agent_type: AgentType::Codex,
+            event_type: EventType::Thinking,
+            tool_name: None,
+            tool_detail: None,
+            cwd: None,
+            timestamp: chrono::Utc::now(),
+            user_prompt: None,
+            metadata: [
+                (
+                    WRAPPER_OUTPUT_CLASSIFIED_METADATA_KEY,
+                    WRAPPER_OUTPUT_CLASSIFIED_METADATA_VALUE,
+                ),
+                (
+                    WRAPPER_PROMPT_REPORTS_UNAVAILABLE_METADATA_KEY,
+                    WRAPPER_PROMPT_REPORTS_UNAVAILABLE_METADATA_VALUE,
+                ),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into(),
+            pane_id: Some(editor.pane.clone()),
+            agent_id: Some(editor.id.clone()),
+            agent_version: None,
+            schema_version: None,
+            live_target: None,
+            background: None,
+            background_revision: None,
+        }
+    }
+
+    /// Scenario: A generation's first ring ends Submitted, its card is idle again and the tick decides its next ring; then an event that says it is a wrapped Codex's output report moves the card to Thinking. Asked with the first ring's byte still the last one written, the tick's own check lets the decision stand only for a wrapped Codex, not for a wrapped Claude Code or an unwrapped Codex the same event reaches. The wrapped Codex's second ring, which has written nothing yet, is then not admitted and types nothing (issue #2995).
+    #[spec("inbox/doorbell/050")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_050_output_is_excused_only_for_a_wrapped_codexs_own_ring() {
+        use crate::doorbell_txn::{NotTyped, Outcome};
+        for (codex, wrapped) in [(true, true), (false, true), (true, false)] {
+            let case = format!("codex: {codex}, wrapped: {wrapped}");
+            let registry = Arc::new(AgentPtyRegistry::new());
+            let editor =
+                ModelEditor::spawn_as(&registry, "pane-ring-output", OnEnter::Submit, wrapped);
+            // The wrapper's own report that the terminal is raw, fresh.
+            let raw = |seq| {
+                if wrapped {
+                    let now = crate::input_mode::monotonic_ns().unwrap();
+                    let mode = Arc::clone(&registry.inner.lock().agents[&editor.id].input_mode);
+                    mode.lock()
+                        .unwrap()
+                        .accept(
+                            crate::input_mode::Observer { pid: 1, start: 1 },
+                            crate::input_mode::ModeSample {
+                                seq,
+                                icanon: false,
+                                echo: false,
+                                sampled_mono_ns: now,
+                                sample_done_mono_ns: now,
+                            },
+                            now,
+                        )
+                        .unwrap();
+                }
+            };
+            let state = idle_with_mail(&editor).await;
+            raw(1);
+            let first = editor.ring().await;
+            assert_eq!(
+                first.outcome,
+                RingOutcome::Txn(Outcome::Submitted),
+                "{case}: {first:?}"
+            );
+            editor.wait_drawn("");
+            editor.wait_clean();
+            let typed = editor.typed();
+
+            // The check reads the generation's type as it is built; the model
+            // editor draws Claude Code's screen, so the ring needs that type.
+            let as_type = |agent| {
+                registry
+                    .inner
+                    .lock()
+                    .agents
+                    .get_mut(&editor.id)
+                    .unwrap()
+                    .spawn_agent_type = Some(agent);
+            };
+            if codex {
+                as_type(AgentType::Codex);
+            }
+            let (check, message) = production_check(&editor, &state).await;
+            as_type(AgentType::ClaudeCode);
+            assert!(check().await, "{case}: set-up: the decision stands");
+            state.write().await.apply_event(output_thinking(&editor));
+            assert_eq!(check().await, codex && wrapped, "{case}");
+
+            if codex && wrapped {
+                raw(2);
+                let second = registry
+                    .ring_doorbell(&editor.pane, &editor.id, message, true, check)
+                    .await;
+                assert_eq!(
+                    second.outcome,
+                    RingOutcome::Txn(Outcome::NothingWritten(NotTyped::NotAdmitted)),
+                    "{second:?}"
+                );
+                assert_eq!(editor.typed(), typed, "nothing typed by the second ring");
+            }
             registry.shutdown_all();
         }
     }

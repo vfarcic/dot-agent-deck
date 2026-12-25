@@ -428,7 +428,8 @@ pub fn ring_still_admitted(inbox: &DoorbellFacts, config: &DoorbellConfig, now: 
 /// stands through changes that came only from the pane's output
 /// ([`crate::state::AppState::doorbell_admission_holds_past_output`]): where a
 /// Codex's status is read off its output, the echo of the ring's own line is
-/// such a change. A busy admission has no such exception.
+/// such a change. Only a ring of a wrapped Codex has the exception, whatever
+/// an event in the pane says it is; a busy admission has none.
 ///
 /// Part 3, round 5-wake (plan §2.3): the check never waits on the hub's lock.
 /// The ring holds the writer, and the hub's holders can themselves wait on
@@ -457,6 +458,10 @@ pub(crate) fn ring_admission_check(
     // registry lock.
     let doorbell = registry
         .doorbell_generation(&pane, &agent)
+        .filter(|generation| {
+            generation.agent == Some(crate::event::AgentType::Codex)
+                && generation.doorbell.wrapped()
+        })
         .map(|generation| generation.doorbell);
     move || {
         let doorbell = doorbell.clone();

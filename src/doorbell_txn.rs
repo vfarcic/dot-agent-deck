@@ -991,9 +991,11 @@ impl JobClaim {
         self.started_at.get_or_init(chrono::Utc::now);
     }
 
-    /// Issue #2995: a moment no later than the job's first byte and, once the
-    /// writer started the job, on the same clock a wrapper stamps its reports
-    /// with. `None` while it is not started: none of it is written.
+    /// Issue #2995: the wall clock right before the writer started the job, so
+    /// before its first byte; a wrapper stamps its reports with the same
+    /// machine's. The two compare in the order things happened only while
+    /// that clock isn't set back between them. `None` while the job is not
+    /// started: none of it is written.
     pub fn started_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
         (self.state() == ClaimState::Started)
             .then(|| self.started_at.get().copied())
