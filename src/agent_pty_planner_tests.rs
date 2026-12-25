@@ -1662,7 +1662,7 @@ async fn doorbell_058_a_cut_paste_is_finished_before_anything_else_is_written() 
     }
 }
 
-/// Scenario: Type a Fleet press's text, a two-byte character in it, into a PTY that takes only its first bytes, for every number of them, and then fails once, twice or three times before it recovers; then a person types until a key goes in. Whatever was cut, the paste's end marker reaches the PTY before that key and none of the text not yet taken follows it, so the key lands after the paste and not inside it. The press still reads as cut, never as written.
+/// Scenario: Type a Fleet press's text, a two-byte character in it, into a PTY that takes only its first bytes, for every number of them, and then fails once, twice or three times before it recovers; then a person types until a key goes in. Whatever was cut, the paste's end marker reaches the PTY before that key and none of the text not yet taken follows it, so the key lands after the paste and not inside it. The press reads as cut, never as written, and as holding no text when only bytes of the paste's start marker, or none, went in.
 #[spec("fleet-view/typed/030")]
 #[tokio::test(flavor = "multi_thread")]
 async fn typed_030_a_cut_press_is_finished_before_the_persons_next_key() {
@@ -1702,7 +1702,12 @@ async fn typed_030_a_cut_press_is_finished_before_the_persons_next_key() {
                     Instant::now() + Duration::from_secs(5),
                 )
                 .await;
-            assert_eq!(job, TypedJob::Partial, "{label}");
+            let cut_job = if cut <= crate::doorbell_txn::PASTE_START.len() {
+                TypedJob::NoText { begun: cut > 0 }
+            } else {
+                TypedJob::Partial
+            };
+            assert_eq!(job, cut_job, "{label}");
             let mut tries = 0;
             while guard.write_user(b"k").await.is_err() {
                 tries += 1;

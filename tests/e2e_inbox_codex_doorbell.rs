@@ -220,6 +220,11 @@ impl Deck {
     /// before the shim on the pane's command, so the deck classes the pane
     /// as a launcher of its declared Codex (`env '<shim>' …`).
     fn codex_through(&self, name: &str, release: &str, launcher: &str) -> Codex {
+        self.codex_in(name, release, launcher, &self.daemon.home)
+    }
+
+    /// [`Self::codex_through`] in a pane that starts in `cwd`.
+    fn codex_in(&self, name: &str, release: &str, launcher: &str, cwd: &Path) -> Codex {
         let bin = self.daemon.home.join(format!("bin-{name}"));
         std::fs::create_dir(&bin).unwrap();
         let shim = bin.join("codex");
@@ -227,7 +232,8 @@ impl Deck {
         std::fs::write(
             &shim,
             format!(
-                "#!/bin/sh\n(umask 077; printf '%s' \"$DOT_AGENT_DECK_PANE_CAPABILITY\" > \".test-capability-$DOT_AGENT_DECK_AGENT_ID\")\nexec python3 '{}' \"$@\"\n",
+                "#!/bin/sh\n(umask 077; printf '%s' \"$DOT_AGENT_DECK_PANE_CAPABILITY\" > '{}'/\".test-capability-$DOT_AGENT_DECK_AGENT_ID\")\nexec python3 '{}' \"$@\"\n",
+                quote(&self.daemon.home),
                 quote(&self.script)
             ),
         )
@@ -243,7 +249,7 @@ impl Deck {
         let reply = attach(
             &self.daemon,
             json!({"op":"start-agent","command":command,"agent_type":"codex",
-            "cwd":self.daemon.home,"rows":40,"cols":140,
+            "cwd":cwd,"rows":40,"cols":140,
             "env":[["DOT_AGENT_DECK_PANE_ID",name],["CODEX_HOME",self.daemon.home.join(".codex")],
                 ["PATH",path()]],
             "display_name":name}),
@@ -694,6 +700,72 @@ fn codex_with_config(name: &str, config: &str) -> (Deck, Codex, String) {
     deck.idle(&codex);
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     (deck, codex, id)
+}
+
+/// A Codex stand-in, idle with a task queued, whose project folder binds `b`
+/// to accept a list row and is recorded in Codex's own config as `trust`. The
+/// pane starts in the project, or, with `cd`, in the home folder with the
+/// project entered by its command.
+fn codex_with_project(name: &str, trust: &str, cd: bool) -> (Deck, Codex, String) {
+    let deck = Deck::with(PREPARED);
+    let project = deck.daemon.home.join("project");
+    std::fs::create_dir_all(project.join(".codex")).unwrap();
+    std::fs::write(
+        project.join(".codex/config.toml"),
+        "[tui.keymap.list]\naccept = [\"enter\", \"b\"]\n",
+    )
+    .unwrap();
+    let project = std::fs::canonicalize(project).unwrap();
+    std::fs::write(
+        codex_home(&deck).join("config.toml"),
+        format!(
+            "[projects.\"{}\"]\ntrust_level = \"{trust}\"\n",
+            project.display()
+        ),
+    )
+    .unwrap();
+    let codex = if cd {
+        let enter = format!("cd '{}' && ", project.display());
+        deck.codex_through(name, MEASURED, &enter)
+    } else {
+        deck.codex_in(name, MEASURED, "", &project)
+    };
+    deck.latched(&codex, MEASURED);
+    deck.idle(&codex);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    (deck, codex, id)
+}
+
+/// Scenario: Start a Codex stand-in in a trusted project whose own `.codex/config.toml` binds `b`, a letter the token head can hold, to accept a list row, once in a pane that starts in the project and once with the command `cd <project> && codex` from another folder, and queue a task. The deck types nothing, through the settle window and after, and the card's reason is the key binding.
+#[spec("inbox/codex/027")]
+#[test]
+fn codex_027_a_projects_key_binding_on_a_head_letter_is_never_rung() {
+    for cd in [false, true] {
+        let (deck, codex, id) =
+            codex_with_project(&format!("codex-027-project-{cd}"), "trusted", cd);
+        let held = || {
+            let inbox = &deck.record(&codex)["inbox"];
+            inbox["wake_hold"] == "cannot_type" && inbox["hold_detail"]["cause"] == "key_binding"
+        };
+        common::wait_until(RING_WAIT, || !bytes(&codex.pane).is_empty() || held());
+        assert!(
+            bytes(&codex.pane).is_empty(),
+            "cd {cd}: the deck rang a Codex whose project binds `b`: {:?}",
+            codex.typed()
+        );
+        assert!(held(), "cd {cd}: {}", deck.record(&codex));
+        unchanged(&codex.pane, MEASURED_SETTLE + Duration::from_secs(3));
+        state(&deck.daemon, &codex.pane, &id, "queued");
+    }
+}
+
+/// Scenario: Start the same Codex stand-in in its project, the project binding `b` as before but marked untrusted in Codex's own config, so Codex skips the project's file. The deck rings it once and the task is delivered.
+#[spec("inbox/codex/027")]
+#[test]
+fn codex_027_an_untrusted_projects_key_binding_is_still_rung() {
+    let (deck, codex, id) = codex_with_project("codex-027-untrusted", "untrusted", false);
+    let line = delivered(&deck, &codex, &id);
+    assert_eq!(codex.typed(), typed_ring(&line));
 }
 
 /// Scenario: Start a direct Codex stand-in whose `config.toml` binds `b`, a letter the token head can hold, to accept a list row, and separately to approve a command, and queue a task. The deck types nothing, through the settle window and past it; the record holds with `cannot_type` and the cause `key_binding`, an attached TUI's card says a Codex key binding uses a letter the deck types, and the user's own prompt hands the task over.

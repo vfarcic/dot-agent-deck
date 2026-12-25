@@ -633,7 +633,7 @@ impl AgentPtyRegistry {
         agent_id: &str,
         message: &str,
     ) -> Option<RingRefusal> {
-        use crate::composer_probe::keymap::RingKeysHold;
+        use crate::composer_probe::ring_keys::RingKeysHold;
         let generation = self.doorbell_generation(pane_id, agent_id)?;
         if generation.agent != Some(AgentType::Codex) {
             return None;
@@ -662,14 +662,15 @@ impl AgentPtyRegistry {
 
     /// Issue #2956: read a Codex generation's key bindings now, before a ring
     /// takes the writer, and say whether one of them, or not being able to
-    /// read them, refuses it. The files are read on the blocking pool with no
-    /// lock held, and a read that outlasts `bound` counts as unreadable.
+    /// read them, refuses it. The files are read on a thread of the check's
+    /// own with no lock held, and a read that outlasts `bound` counts as
+    /// unreadable, now and for the card.
     async fn ring_keys_refuse(
         &self,
         generation: &Generation,
         bound: Duration,
     ) -> Option<&'static str> {
-        use crate::composer_probe::keymap::RingKeysHold;
+        use crate::composer_probe::ring_keys::RingKeysHold;
         if generation.agent != Some(AgentType::Codex) {
             return None;
         }
@@ -677,18 +678,25 @@ impl AgentPtyRegistry {
         let Some(keys) = generation.doorbell.ring_keys().cloned() else {
             return unreadable;
         };
-        let agent = generation.agent_id.clone();
-        let read = tokio::task::spawn_blocking(move || keys.check(&agent));
-        match within_real_time(bound, read).await {
-            Some(Ok(Ok(()))) => None,
-            Some(Ok(Err(hold))) => {
-                if matches!(hold, RingKeysHold::Bound(_)) {
-                    self.request_reprojection(&generation.pane_id, &generation.agent_id);
+        let held = keys.hold();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let read = keys.start(&generation.agent_id, generation.child_pid, move |answer| {
+            let _ = tx.send(answer);
+        });
+        let answer = match read {
+            Err(hold) => Err(hold),
+            Ok(read) => match within_real_time(bound, rx).await {
+                Some(Ok(answer)) => answer,
+                _ => {
+                    keys.give_up(read);
+                    Err(RingKeysHold::Unreadable)
                 }
-                Some(hold.clause())
-            }
-            Some(Err(_)) | None => unreadable,
+            },
+        };
+        if keys.hold() != held {
+            self.request_reprojection(&generation.pane_id, &generation.agent_id);
         }
+        answer.err().map(|hold| hold.clause())
     }
 
     /// PRD #1666 part 3 (Q35-21, R3 §3.6): why the doorbell holds for
@@ -1592,7 +1600,10 @@ impl AgentPtyRegistry {
             .or_else(|| {
                 let hold = generation.doorbell.ring_keys()?.hold()?;
                 (generation.agent == Some(AgentType::Codex)
-                    && matches!(hold, crate::composer_probe::keymap::RingKeysHold::Bound(_)))
+                    && matches!(
+                        hold,
+                        crate::composer_probe::ring_keys::RingKeysHold::Bound(_)
+                    ))
                 .then(|| hold.clause())
             });
         #[cfg(test)]
@@ -1804,12 +1815,17 @@ pub(super) enum TypedJob {
     /// when the paste was queued (issue #2620): the agent put something into
     /// its box with no input, a restored draft.
     BoxChanged,
+    /// None of its text written: the PTY took nothing of the paste, or, with
+    /// `begun`, only bytes of its start marker. The writer thread owes such a
+    /// paste its end before it writes anything else (issue #2955), so the
+    /// agent sees at most an empty one and the press can be typed again.
+    NoText { begun: bool },
     /// A failed or unfinished write that may have put some of it in.
     Partial,
 }
 
 impl TypedJob {
-    /// Whether none of the job was written.
+    /// Whether none of the job's text was written.
     fn wrote_nothing(self) -> bool {
         !matches!(self, Self::Written | Self::Partial)
     }
@@ -2532,7 +2548,18 @@ impl AgentPtyRegistry {
         };
         let claim = Arc::new(txn::JobClaim::default());
         // The first job of a press is its paste; the other is its Enter.
-        let queued = if first_byte.is_some() {
+        let is_paste = first_byte.is_some();
+        // What a write that failed after `accepted` bytes left behind.
+        let cut = |accepted: usize| {
+            if is_paste && accepted <= txn::PASTE_START.len() {
+                TypedJob::NoText {
+                    begun: accepted > 0,
+                }
+            } else {
+                TypedJob::Partial
+            }
+        };
+        let queued = if is_paste {
             guard.queue_typed_paste(bytes, Arc::clone(&claim), ring, admitted)
         } else {
             guard.queue_typed_job(bytes, Arc::clone(&claim), ring, admitted)
@@ -2563,7 +2590,8 @@ impl AgentPtyRegistry {
                 }
                 return match job.try_done() {
                     Some((_, true)) => TypedJob::Written,
-                    _ => TypedJob::Partial,
+                    Some((accepted, false)) => cut(accepted),
+                    None => TypedJob::Partial,
                 };
             }
             tokio::select! {
@@ -2571,7 +2599,7 @@ impl AgentPtyRegistry {
                 done = job.done() => {
                     return match done {
                         Some((_, true)) => TypedJob::Written,
-                        Some(_) => TypedJob::Partial,
+                        Some((accepted, false)) => cut(accepted),
                         // No answer: the writer refused the job at its start
                         // check (a closed fence, input off a line start, the
                         // admission lost) or it was taken back, and none of
@@ -2654,7 +2682,12 @@ impl AgentPtyRegistry {
             TypedJob::HumanInput | TypedJob::BoxChanged => {
                 return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
             }
-            TypedJob::NotWritten => return TypeOutcome::NotTyped(WaitReason::AgentBusy),
+            TypedJob::NotWritten | TypedJob::NoText { begun: false } => {
+                return TypeOutcome::NotTyped(WaitReason::AgentBusy);
+            }
+            TypedJob::NoText { begun: true } => {
+                return TypeOutcome::NotTyped(WaitReason::PasteOpen);
+            }
             TypedJob::AdmissionLost | TypedJob::Contended => return TypeOutcome::AdmissionLost,
             TypedJob::Partial => return TypeOutcome::LeftInInput,
         }

@@ -57,7 +57,7 @@ pub const RING_SLOTS: usize = 64;
 ///
 /// That leaves ten letters. A person's own binding on one of them is refused
 /// before a byte is typed ([`first_stage_chars`],
-/// [`crate::composer_probe::keymap::first_stage_binding`]).
+/// [`crate::composer_probe::ring_keys`]).
 ///
 /// Ten letters make 10^6 tokens. A token is checked against the admission
 /// screen and the last [`RING_SLOTS`] attempts before it is used

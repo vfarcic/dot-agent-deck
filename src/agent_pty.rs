@@ -7304,8 +7304,9 @@ struct PtyJob {
 /// user's own typing included, until the end marker comes, so the thread
 /// writes this before any other job's bytes: at once when the cut job fails,
 /// and, where the PTY refuses it then, ahead of each later job. A job that
-/// finds it still refused fails with none of its bytes written, and until it
-/// is paid the pane's input reads as inside a paste, so no deck line starts.
+/// finds it still refused fails with none of its bytes written. Nothing else
+/// tries it again: a ring or a typed press that waits for the pane's input to
+/// leave the paste queues no job, so it waits until the person types.
 struct OwedPaste {
     closing: Vec<u8>,
     source: ByteSource,
@@ -32596,6 +32597,53 @@ mod spawn_tests {
             "\u{1b}[200~Merg\u{1b}[201~k"
         );
         registry.shutdown_all();
+    }
+
+    /// Scenario: Type a user's Fleet press into recorded Codex 0.164.0's empty composer, whose terminal fails one write before it took any of the text: at once, after one byte of the paste's start, or after all of its start. The press goes back to waiting rather than being reported as left in the input box, nothing of its text is in the terminal, and the same press typed again puts the text in once, in a paste of its own.
+    #[cfg(unix)]
+    #[spec("fleet-view/typed/030")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn typed_030_a_cut_press_with_no_text_taken_waits_and_can_be_typed_again() {
+        use crate::typed_delivery::WaitReason;
+        for (left, reason, before) in [
+            (0, WaitReason::AgentBusy, ""),
+            (1, WaitReason::PasteOpen, "\u{1b}[200~\u{1b}[201~"),
+            (6, WaitReason::PasteOpen, "\u{1b}[200~\u{1b}[201~"),
+        ] {
+            let pane = format!("pane-codex-cut-press-{left}");
+            let registry = Arc::new(AgentPtyRegistry::new());
+            let (id, _typed, _dir) = codex_empty_composer(&registry, &pane);
+            let taken = Arc::new(Mutex::new(Vec::new()));
+            let _displaced = registry
+                .replace_agent_writer_for_test(
+                    &id,
+                    Box::new(CutOnce {
+                        left: Some(left),
+                        taken: Arc::clone(&taken),
+                    }),
+                )
+                .await;
+            let press = |delivery: &'static str| {
+                registry.type_press(
+                    &pane,
+                    &id,
+                    delivery,
+                    "Merge it.",
+                    true,
+                    Arc::new(|| TypedAdmission::Holds),
+                )
+            };
+            assert_eq!(press("cut").await, TypeOutcome::NotTyped(reason), "{left}");
+            assert_eq!(String::from_utf8_lossy(&taken.lock().unwrap()), before);
+            // The replay draws no echo, so the second try ends in the box.
+            assert_eq!(press("again").await, TypeOutcome::LeftInInput, "{left}");
+            assert_eq!(
+                String::from_utf8_lossy(&taken.lock().unwrap()),
+                format!("{before}\u{1b}[200~Merge it.\u{1b}[201~"),
+                "{left}"
+            );
+            registry.shutdown_all();
+        }
     }
 
     /// Give agent `id`, a recorded Codex pane, an observer whose box checks

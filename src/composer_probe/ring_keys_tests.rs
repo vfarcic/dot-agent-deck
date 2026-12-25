@@ -1,0 +1,589 @@
+//! [`CodexRingKeys`] on scratch folders: which sources a launch reads, which
+//! bindings hold, and what a read that fails or stalls does.
+use super::*;
+use std::sync::mpsc;
+
+const BINDS: &str = "[tui.keymap.list]\naccept = \"b\"\n";
+const HARMLESS: &str = "[tui.keymap.list]\naccept = \"f12\"\n";
+const BROKEN: &str = "not toml [";
+
+/// A scratch machine: `etc` for Codex's system folder, `home` for the
+/// person's, and `repo`, a git checkout.
+struct Machine {
+    _dir: tempfile::TempDir,
+    at: PathBuf,
+}
+
+impl Machine {
+    fn new() -> Machine {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let at = std::fs::canonicalize(dir.path()).unwrap();
+        let machine = Machine { _dir: dir, at };
+        for made in ["etc", "home/.codex", "repo/.git", "repo/sub"] {
+            std::fs::create_dir_all(machine.path(made)).unwrap();
+        }
+        machine.write("repo/.git/HEAD", "ref: refs/heads/main\n");
+        machine
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.at.join(path)
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.path(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// The user's config: `text`, with `level` recorded for `folder`.
+    fn trust(&self, folder: &str, level: &str, text: &str) {
+        let folder = self.path(folder);
+        self.write(
+            "home/.codex/config.toml",
+            &format!(
+                "{text}\n[projects.\"{}\"]\ntrust_level = {level}\n",
+                folder.display()
+            ),
+        );
+    }
+
+    fn keys(&self, command: &str, env: &[(&str, &str)], start: &str) -> Arc<CodexRingKeys> {
+        let mut vars = vec![("HOME".to_string(), self.path("home").into_os_string())];
+        for (name, value) in env {
+            vars.push((name.to_string(), self.fill(value).into()));
+        }
+        let start = self.path(start);
+        Arc::new(CodexRingKeys::for_launch(
+            Some(&self.fill(command)),
+            move |name| {
+                let set = vars.iter().rev().find(|(set, _)| set == name);
+                set.map(|(_, value)| value.clone())
+            },
+            move || start.clone(),
+            self.path("etc"),
+        ))
+    }
+
+    /// `text` with `@` as this machine's own folder.
+    fn fill(&self, text: &str) -> String {
+        text.replace("@/", &format!("{}/", self.at.display()))
+    }
+
+    /// A first read of `command` started in `start`, as a ring asks for it.
+    fn asked(&self, command: &str, env: &[(&str, &str)], start: &str) -> Asked {
+        match ask(&self.keys(command, env, start)) {
+            Ok(()) => Asked::Rings,
+            Err(RingKeysHold::Bound(_)) => Asked::Bound,
+            Err(RingKeysHold::Unreadable) => Asked::Unreadable,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    Rings,
+    Bound,
+    Unreadable,
+}
+
+fn ask(keys: &Arc<CodexRingKeys>) -> Result<(), RingKeysHold> {
+    keys.check("a", None, Duration::from_secs(30))
+}
+
+/// What the head does with `value` on a list's `accept`.
+fn list_accept(value: &str) -> Asked {
+    let machine = Machine::new();
+    machine.write(
+        "home/.codex/config.toml",
+        &format!("[tui.keymap.list]\naccept = {value}\n"),
+    );
+    machine.asked("codex", &[], "repo")
+}
+
+fn user_config(config: &str) -> Asked {
+    let machine = Machine::new();
+    machine.write("home/.codex/config.toml", config);
+    machine.asked("codex", &[], "repo")
+}
+
+#[test]
+fn every_character_of_the_head_is_found_in_both_contexts() {
+    for typed in crate::doorbell_txn::first_stage_chars() {
+        for context in FIRST_STAGE_CONTEXTS {
+            let config = format!("[tui.keymap.{context}]\nsurprise = \"{typed}\"\n");
+            assert_eq!(user_config(&config), Asked::Bound, "{config}");
+        }
+    }
+}
+
+#[test]
+fn a_binding_is_found_in_every_shape_codex_acts_on() {
+    for value in [
+        r#""b""#,
+        r#""B""#,
+        r#"" b ""#,
+        r#""(""#,
+        r#"["ctrl-x", "b"]"#,
+        r#"["enter", "f12", "w"]"#,
+        r#""b g""#,
+    ] {
+        assert_eq!(list_accept(value), Asked::Bound, "{value}");
+    }
+}
+
+#[test]
+fn a_binding_that_cannot_act_on_the_head_holds_nothing() {
+    for value in [
+        r#""alt-b""#,
+        r#""shift-b""#,
+        r#""ctrl-b""#,
+        r#""super-b""#,
+        r#""cmd-b""#,
+        r#""command-b""#,
+        r#""u""#,
+        r#""é""#,
+        r#""enter""#,
+        r#""ctrl-x b""#,
+        r#""b ctrl-x""#,
+        r#""b u""#,
+        r#""leader b""#,
+        "[]",
+    ] {
+        assert_eq!(list_accept(value), Asked::Rings, "{value}");
+    }
+    for config in [
+        "",
+        "[tui.keymap.pager]\nscroll_down = \"b\"\n",
+        "[tui.keymap.pager]\nscroll_down = \"no such key\"\n",
+        "[tui.keymap.brand_new]\nact = \"b\"\n",
+        "[profiles.work.tui.keymap.list]\naccept = \"b\"\n",
+    ] {
+        assert_eq!(user_config(config), Asked::Rings, "{config}");
+    }
+}
+
+#[test]
+fn a_list_or_approval_value_that_is_no_key_holds() {
+    for value in [
+        r#""hyper-b""#,
+        r#""""#,
+        r#""ctrl-ctrl-b""#,
+        r#""b g m""#,
+        "7",
+        "[7]",
+        "{ key = \"b\" }",
+    ] {
+        assert_eq!(list_accept(value), Asked::Bound, "{value}");
+    }
+    assert_eq!(
+        user_config("[tui.keymap]\napproval = \"b\"\n"),
+        Asked::Bound
+    );
+    assert_eq!(user_config("[tui]\nkeymap = 1\n"), Asked::Bound);
+}
+
+#[test]
+fn the_system_files_are_read_where_codex_ranks_them() {
+    let machine = Machine::new();
+    machine.write("etc/config.toml", BINDS);
+    assert_eq!(machine.asked("codex", &[], "repo"), Asked::Bound);
+    machine.write("home/.codex/config.toml", HARMLESS);
+    assert_eq!(machine.asked("codex", &[], "repo"), Asked::Rings);
+    // The managed file is over everything, a `-c` included.
+    machine.write("etc/managed_config.toml", BINDS);
+    let set = "codex -c 'tui.keymap.list.accept=\"f12\"'";
+    assert_eq!(machine.asked(set, &[], "repo"), Asked::Bound);
+    machine.write("home/.codex/config.toml", BINDS);
+    machine.write("etc/managed_config.toml", HARMLESS);
+    assert_eq!(machine.asked("codex", &[], "repo"), Asked::Rings);
+    for system in ["etc/config.toml", "etc/managed_config.toml"] {
+        let machine = Machine::new();
+        machine.write(system, BROKEN);
+        assert_eq!(
+            machine.asked("codex", &[], "repo"),
+            Asked::Unreadable,
+            "{system}"
+        );
+    }
+}
+
+#[test]
+fn a_trusted_project_is_read_from_its_root_down() {
+    let machine = Machine::new();
+    machine.trust("repo", "\"trusted\"", "");
+    // Above the root, and beside the way down.
+    machine.write(".codex/config.toml", BINDS);
+    machine.write("repo/other/.codex/config.toml", BINDS);
+    assert_eq!(machine.asked("codex", &[], "repo/sub"), Asked::Rings);
+    machine.write("repo/.codex/config.toml", BINDS);
+    assert_eq!(machine.asked("codex", &[], "repo/sub"), Asked::Bound);
+    // The nearer folder is over the root's.
+    machine.write("repo/sub/.codex/config.toml", HARMLESS);
+    assert_eq!(machine.asked("codex", &[], "repo/sub"), Asked::Rings);
+    machine.write("repo/sub/.codex/config.toml", BROKEN);
+    assert_eq!(machine.asked("codex", &[], "repo/sub"), Asked::Unreadable);
+}
+
+#[test]
+fn the_persons_own_root_markers_settle_the_root() {
+    let machine = Machine::new();
+    machine.write("repo/.codex/config.toml", BINDS);
+    machine.trust("repo", "\"trusted\"", "project_root_markers = []");
+    assert_eq!(machine.asked("codex", &[], "repo/sub"), Asked::Rings);
+    machine.trust("repo", "\"trusted\"", "project_root_markers = [\"mark\"]");
+    machine.write("repo/mark", "");
+    assert_eq!(machine.asked("codex", &[], "repo/sub"), Asked::Bound);
+    // Markers the deck can't read settle nothing: the binding may load.
+    machine.trust("repo", "\"trusted\"", "project_root_markers = 7");
+    assert_eq!(machine.asked("codex", &[], "repo/sub"), Asked::Bound);
+}
+
+#[test]
+fn a_project_codex_skips_neither_holds_nor_stays() {
+    for level in ["\"untrusted\"", ""] {
+        for text in [BINDS, BROKEN] {
+            let machine = Machine::new();
+            if !level.is_empty() {
+                machine.trust("repo", level, "");
+            }
+            machine.write("repo/.codex/config.toml", text);
+            let keys = machine.keys("codex", &[], "repo");
+            assert_eq!(ask(&keys), Ok(()), "{level} {text}");
+            assert_eq!(keys.hold(), None, "{level} {text}");
+        }
+    }
+}
+
+#[test]
+fn a_project_whose_trust_is_not_settled_holds_for_a_binding_alone() {
+    let machine = Machine::new();
+    machine.trust("repo", "\"maybe\"", "");
+    machine.write("repo/.codex/config.toml", BROKEN);
+    assert_eq!(machine.asked("codex", &[], "repo"), Asked::Rings);
+    machine.write("repo/.codex/config.toml", BINDS);
+    assert_eq!(machine.asked("codex", &[], "repo"), Asked::Bound);
+}
+
+#[test]
+fn a_dot_codex_that_is_no_folder_is_no_project() {
+    let machine = Machine::new();
+    machine.trust("repo", "\"trusted\"", "");
+    machine.write("repo/.codex", "");
+    assert_eq!(machine.asked("codex", &[], "repo"), Asked::Rings);
+    // Codex's own home is no project's folder, whatever its project says.
+    machine.trust("home", "\"trusted\"", "");
+    assert_eq!(machine.asked("codex", &[], "home"), Asked::Rings);
+}
+
+#[test]
+fn a_linked_worktree_has_its_main_checkouts_trust() {
+    let machine = Machine::new();
+    machine.trust("repo", "\"trusted\"", "");
+    let git = "repo/.git/worktrees/linked";
+    machine.write("linked/.git", &machine.fill(&format!("gitdir: @/{git}\n")));
+    machine.write(&format!("{git}/gitdir"), &machine.fill("@/linked/.git\n"));
+    machine.write(&format!("{git}/commondir"), "../..\n");
+    machine.write("linked/.codex/config.toml", BINDS);
+    assert_eq!(machine.asked("codex", &[], "linked"), Asked::Bound);
+    // One the main checkout doesn't know isn't trusted by it.
+    machine.write(&format!("{git}/gitdir"), &machine.fill("@/other/.git\n"));
+    assert_eq!(machine.asked("codex", &[], "linked"), Asked::Rings);
+}
+
+#[test]
+fn a_symlinked_cd_is_read_where_codex_looks() {
+    let machine = Machine::new();
+    machine.trust("repo", "\"trusted\"", "");
+    machine.write("repo/.codex/config.toml", BINDS);
+    std::os::unix::fs::symlink(machine.path("repo/sub"), machine.path("link")).unwrap();
+    // Started through the link, Codex has the folder's own path.
+    assert_eq!(
+        machine.asked("cd @/link && codex", &[], "home"),
+        Asked::Bound
+    );
+    // `-C` keeps the link's path, whose parents hold no project.
+    assert_eq!(machine.asked("codex -C @/link", &[], "home"), Asked::Rings);
+    assert_eq!(
+        machine.asked("codex -C @/home/../repo/sub", &[], "home"),
+        Asked::Bound
+    );
+}
+
+#[test]
+fn a_launch_is_read_where_its_codex_runs() {
+    let machine = Machine::new();
+    machine.trust("repo", "\"trusted\"", "");
+    machine.write("repo/.codex/config.toml", BINDS);
+    machine.write("other/config.toml", BINDS);
+    std::fs::create_dir_all(machine.path("home/empty")).unwrap();
+    for (command, start) in [
+        ("cd @/repo && codex", "home"),
+        ("cd @/repo; codex", "home"),
+        ("cd ../repo && codex", "home"),
+        ("cd @/repo || exit 1; codex", "home"),
+        ("(cd @/repo && codex)", "home"),
+        ("cd ~/../repo && codex", "etc"),
+        ("cd \"$HOME/../repo\" && codex", "etc"),
+        ("sh -c 'cd @/repo && exec codex'", "home"),
+        ("env -C @/repo codex", "home"),
+        ("env --chdir=@/repo codex", "home"),
+        ("codex -C @/repo", "home"),
+        ("codex --cd=@/repo", "home"),
+        ("CODEX_HOME=@/other codex", "home"),
+        ("export CODEX_HOME=@/other; codex", "home"),
+        ("export CODEX_HOME=@/other && codex", "home"),
+        ("env CODEX_HOME=@/other codex", "home"),
+        ("CODEX_HOME=other codex", ""),
+        ("CODEX_HOME= codex", "repo"),
+        ("npx @openai/codex@latest", "repo"),
+        (
+            "npx codex@0.178.0 -c 'tui.keymap.list.accept=\"b\"'",
+            "home",
+        ),
+        ("codex -c 'tui.keymap.list.accept=\"b\"'", "home"),
+        ("sh -c \"codex -c tui.keymap.list.accept='b'\"", "home"),
+    ] {
+        assert_eq!(
+            machine.asked(command, &[], start),
+            Asked::Bound,
+            "{command}"
+        );
+    }
+    for (command, start) in [
+        ("codex", "home"),
+        ("cd @/home/empty && codex", "repo"),
+        ("env -C @/home/empty codex", "repo"),
+        ("codex -C @/home/empty", "repo"),
+        ("export CODEX_HOME=@/home/empty; codex", "repo"),
+        ("my-launcher -c tui.keymap.list.accept='\"b\"'", "home"),
+        ("codex -- -C @/repo", "home"),
+        // A value outside `tui` that is no TOML is Codex's to judge.
+        ("codex -c 'model=[' -c =", "home"),
+    ] {
+        assert_eq!(
+            machine.asked(command, &[], start),
+            Asked::Rings,
+            "{command}"
+        );
+    }
+    let env = [("CODEX_HOME", "@/other")];
+    assert_eq!(machine.asked("codex", &env, "home"), Asked::Bound);
+}
+
+#[test]
+fn a_launch_the_deck_cannot_follow_is_checked_in_the_files_it_can_find() {
+    for command in [
+        "cd \"$(find-my-project)\" && codex",
+        "cd \"$SOMEWHERE\" && codex",
+        ". ./env.sh; codex",
+        "(cd /tmp); codex",
+        "my-launcher",
+        "codex -C /no/such/folder",
+    ] {
+        let machine = Machine::new();
+        let keys = machine.keys(command, &[], "home");
+        assert_eq!(ask(&keys), Ok(()), "{command}");
+        assert_eq!(ask(&keys), Ok(()), "{command}");
+        machine.write("home/.codex/config.toml", BINDS);
+        assert!(ask(&keys).is_err(), "{command}");
+    }
+}
+
+#[test]
+fn an_override_replaces_its_action_as_codex_sets_it() {
+    let machine = Machine::new();
+    machine.write("home/.codex/config.toml", BINDS);
+    for (set, asked) in [
+        ("tui.keymap.list.accept=\"f12\"", Asked::Rings),
+        // Laid over the person's own table, it takes nothing out of it.
+        ("tui.keymap.list={}", Asked::Bound),
+        ("tui.keymap.list.cancel=\"f12\"", Asked::Bound),
+        ("\"tui\".keymap.list.accept=\"f12\"", Asked::Bound),
+    ] {
+        let command = format!("codex -c '{set}'");
+        assert_eq!(machine.asked(&command, &[], "repo"), asked, "{set}");
+    }
+    machine.write("home/.codex/work.config.toml", HARMLESS);
+    assert_eq!(machine.asked("codex -p work", &[], "repo"), Asked::Rings);
+}
+
+#[test]
+fn a_found_binding_latches_and_an_unreadable_source_does_not() {
+    let machine = Machine::new();
+    let config = "home/.codex/config.toml";
+    let keys = machine.keys("codex", &[], "repo");
+    assert_eq!(keys.hold(), None);
+    assert_eq!(ask(&keys), Ok(()));
+    machine.write(config, BROKEN);
+    assert_eq!(ask(&keys), Err(RingKeysHold::Unreadable));
+    assert_eq!(keys.hold(), Some(RingKeysHold::Unreadable));
+    machine.write(config, "model = \"x\"\n");
+    assert_eq!(ask(&keys), Ok(()));
+    assert_eq!(keys.hold(), None);
+    machine.write(config, BINDS);
+    let bound = ask(&keys).unwrap_err();
+    assert_eq!(bound.clause(), "key_binding");
+    std::fs::remove_file(machine.path(config)).unwrap();
+    assert_eq!(ask(&keys), Err(bound));
+    assert_eq!(keys.hold(), Some(bound));
+}
+
+const CLEAR: Reading = Reading {
+    found: Found::Clear,
+    resolved: true,
+};
+const FAILED: Reading = Reading {
+    found: Found::Unreadable(Source::User, Hold::Unparsable),
+    resolved: true,
+};
+const LIST: FirstStageBinding = FirstStageBinding {
+    context: "list",
+    action: Some("accept"),
+};
+
+/// A check whose reads each wait for the test's next answer, with how many
+/// have started.
+fn stalling() -> (
+    Arc<CodexRingKeys>,
+    mpsc::Sender<Reading>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let (tx, rx) = mpsc::channel();
+    let rx = Mutex::new(rx);
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let started = Arc::clone(&reads);
+    let keys = CodexRingKeys::reading(move |_| {
+        started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        rx.lock().unwrap().recv().unwrap()
+    });
+    (Arc::new(keys), tx, reads)
+}
+
+const SHORT: Duration = Duration::from_millis(20);
+
+/// Wait until no read is out.
+fn landed(keys: &CodexRingKeys) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while keys.lock().out.is_some() {
+        assert!(Instant::now() < end, "the read must land");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_stalled_read_is_the_only_one_and_is_recorded() {
+    let (keys, answer, reads) = stalling();
+    for _ in 0..5 {
+        assert_eq!(keys.check("a", None, SHORT), Err(RingKeysHold::Unreadable));
+    }
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(keys.hold(), Some(RingKeysHold::Unreadable));
+    // The late answer frees the slot and clears nothing by itself.
+    answer.send(CLEAR).unwrap();
+    landed(&keys);
+    assert_eq!(keys.hold(), Some(RingKeysHold::Unreadable));
+    answer.send(CLEAR).unwrap();
+    assert_eq!(ask(&keys), Ok(()));
+    assert_eq!(keys.hold(), None);
+}
+
+#[test]
+fn a_late_binding_still_holds() {
+    let (keys, answer, _) = stalling();
+    assert!(keys.check("a", None, SHORT).is_err());
+    answer
+        .send(Reading {
+            found: Found::Bound(LIST, Source::User),
+            resolved: true,
+        })
+        .unwrap();
+    landed(&keys);
+    assert_eq!(keys.hold(), Some(RingKeysHold::Bound(LIST)));
+}
+
+#[test]
+fn repeated_failures_wait_longer_each_time() {
+    let (keys, answer, reads) = stalling();
+    for _ in 0..3 {
+        answer.send(FAILED).unwrap();
+    }
+    for _ in 0..5 {
+        assert_eq!(ask(&keys), Err(RingKeysHold::Unreadable));
+    }
+    // The first failure is read again at once, the second not for a second.
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let waits: Vec<u64> = (0..12).map(|n| retry_after(n).as_secs()).collect();
+    assert_eq!(waits, [0, 0, 1, 2, 4, 8, 16, 32, 60, 60, 60, 60]);
+}
+
+#[test]
+fn a_read_that_panics_is_not_left_out() {
+    let keys = Arc::new(CodexRingKeys::reading(|_| panic!("a bug in the read")));
+    assert_eq!(ask(&keys), Err(RingKeysHold::Unreadable));
+    assert!(keys.lock().out.is_none());
+}
+
+#[test]
+fn a_projects_binding_from_a_guessed_folder_does_not_latch_before_codex_runs() {
+    let found = Reading {
+        found: Found::Bound(LIST, Source::Project),
+        resolved: false,
+    };
+    let (keys, answer, _) = stalling();
+    answer.send(found).unwrap();
+    assert_eq!(keys.check("a", None, Duration::from_secs(30)), Ok(()));
+    answer.send(found).unwrap();
+    let asked = keys.check("a", Some(1), Duration::from_secs(30));
+    assert_eq!(asked, Err(RingKeysHold::Bound(LIST)));
+}
+
+/// A child of this test running `argv[0]`, stopped by its own handle.
+#[cfg(target_os = "linux")]
+struct Running(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_running_codex_is_read_by_its_own_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let machine = Machine::new();
+    machine.trust("repo", "\"trusted\"", "");
+    machine.write("repo/.codex/config.toml", BINDS);
+    machine.write("other/config.toml", BINDS);
+    machine.write("bin/codex", "#!/bin/sh\nread -r _\n");
+    let shim = machine.path("bin/codex");
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (dir, home, args, expected) in [
+        ("repo", "home/.codex", vec![], Asked::Bound),
+        ("home", "other", vec![], Asked::Bound),
+        ("home", "home/.codex", vec!["-C", "@/repo"], Asked::Bound),
+        ("home", "home/.codex", vec![], Asked::Rings),
+    ] {
+        let args: Vec<String> = args.iter().map(|arg| machine.fill(arg)).collect();
+        let mut child = std::process::Command::new(&shim);
+        child
+            .args(&args)
+            .current_dir(machine.path(dir))
+            .env("CODEX_HOME", machine.path(home))
+            .env("HOME", machine.path("home"))
+            .stdin(std::process::Stdio::piped());
+        let child = Running(child.spawn().unwrap());
+        // The command alone says nothing of any of it.
+        let keys = machine.keys("my-launcher", &[], "home");
+        let asked = keys.check("a", Some(child.0.id()), Duration::from_secs(30));
+        let asked = match asked {
+            Ok(()) => Asked::Rings,
+            Err(RingKeysHold::Bound(_)) => Asked::Bound,
+            Err(RingKeysHold::Unreadable) => Asked::Unreadable,
+        };
+        assert_eq!(asked, expected, "{dir} {home} {args:?}");
+    }
+}

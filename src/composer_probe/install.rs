@@ -973,8 +973,9 @@ pub(crate) fn spawn_start_dir(
 /// Issue #2956: the key-binding check of a spawn running `command`, declared
 /// as `declared`, with `env` its own variables over the daemon's and `cwd` as
 /// [`spawn_start_dir`] reads it. A spawn that names Codex is read now, before
-/// its child exists; any other keeps its sources for a ring that finds it
-/// runs Codex. File I/O: off the executor, with no lock held.
+/// its child exists, and waited for at most
+/// [`super::ring_keys::SPAWN_READ_WAIT`]; any other keeps its sources for a
+/// ring that finds it runs Codex. Off the executor, with no lock held.
 #[cfg(unix)]
 pub fn ring_keys_at_spawn(
     command: Option<&str>,
@@ -982,8 +983,10 @@ pub fn ring_keys_at_spawn(
     agent_id: &str,
     env: &[(String, String)],
     cwd: Option<&str>,
-) -> Option<std::sync::Arc<super::keymap::CodexRingKeys>> {
-    let lookup = |name: &str| {
+) -> Option<std::sync::Arc<super::ring_keys::CodexRingKeys>> {
+    use super::ring_keys::{CodexRingKeys, SPAWN_READ_WAIT, system_dir};
+    let env = env.to_vec();
+    let lookup = move |name: &str| {
         env.iter()
             .rev()
             .find(|(k, _)| k == name)
@@ -991,16 +994,21 @@ pub fn ring_keys_at_spawn(
             .or_else(|| std::env::var_os(name))
     };
     let here = std::env::current_dir().unwrap_or_default();
-    let start = spawn_start_dir(cwd, lookup, &here);
-    let keys = super::keymap::CodexRingKeys::for_launch(command, lookup, &start);
+    let system = system_dir(&lookup);
+    let cwd = cwd.map(str::to_string);
+    let start = {
+        let lookup = lookup.clone();
+        move || spawn_start_dir(cwd.as_deref(), &lookup, &here)
+    };
+    let keys = std::sync::Arc::new(CodexRingKeys::for_launch(command, lookup, start, system));
     if matches!(
         pane_class(command, declared),
         PaneClass::Direct(ProbeAgent::Codex) | PaneClass::Launcher(ProbeAgent::Codex)
     ) {
         // What it finds is kept for the rings; nothing is decided here.
-        let _ = keys.check(agent_id);
+        let _ = keys.check(agent_id, None, SPAWN_READ_WAIT);
     }
-    Some(std::sync::Arc::new(keys))
+    Some(keys)
 }
 
 /// How long after a failed attempt to make the daemon's instance the next

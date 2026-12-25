@@ -1404,6 +1404,8 @@ pub(crate) use linux::HeldForTest;
 pub use linux::Passes;
 #[cfg(target_os = "linux")]
 pub use linux::{Connection, Observer, Spawned, read_line};
+#[cfg(target_os = "linux")]
+pub(super) use linux::{children, proc_argv, proc_environ};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -2094,7 +2096,7 @@ mod linux {
     /// `/proc/<pid>/environ` as `(name, value)` pairs in its order, or
     /// `None` when it can't be read or is longer than [`ENVIRON_BYTES`]. An
     /// entry with no `=` is kept as a name with an empty value.
-    fn proc_environ(pid: u32) -> Option<Vec<(OsString, OsString)>> {
+    pub(crate) fn proc_environ(pid: u32) -> Option<Vec<(OsString, OsString)>> {
         let mut bytes = Vec::new();
         std::fs::File::open(format!("/proc/{pid}/environ"))
             .ok()?
@@ -2126,6 +2128,13 @@ mod linux {
     /// argv is longer than [`ARGV_BYTES`].
     fn proc_facts(pid: u32) -> Option<ProcFacts> {
         let exe = exe_id(pid)?;
+        let argv = proc_argv(pid)?;
+        Some(ProcFacts { exe, argv })
+    }
+
+    /// `/proc/<pid>/cmdline`'s words, `None` when it can't be read or is
+    /// longer than [`ARGV_BYTES`].
+    pub(crate) fn proc_argv(pid: u32) -> Option<Vec<OsString>> {
         let mut bytes = Vec::new();
         std::fs::File::open(format!("/proc/{pid}/cmdline"))
             .ok()?
@@ -2138,11 +2147,12 @@ mod linux {
         if bytes.last() == Some(&0) {
             bytes.pop();
         }
-        let argv = bytes
-            .split(|b| *b == 0)
-            .map(|arg| OsStr::from_bytes(arg).to_os_string())
-            .collect();
-        Some(ProcFacts { exe, argv })
+        Some(
+            bytes
+                .split(|b| *b == 0)
+                .map(|arg| OsStr::from_bytes(arg).to_os_string())
+                .collect(),
+        )
     }
 
     /// What a shell (or the deck's spawn) runs for `program` with `path` as
@@ -2287,7 +2297,7 @@ mod linux {
     }
 
     /// A process's children, from every thread's `children` file.
-    fn children(pid: u32) -> Vec<u32> {
+    pub(crate) fn children(pid: u32) -> Vec<u32> {
         let mut found = Vec::new();
         let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
             return found;
