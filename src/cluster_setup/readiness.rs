@@ -70,8 +70,12 @@ fn shown(said: &str) -> String {
     escape_control_and_bidi(&crate::deck_list::hide_credentials(said))
 }
 
-/// The deck's readiness from its check's report.
-pub fn readiness(report: &SubstrateTestReport) -> Readiness {
+/// The deck's readiness from its check's report. `deck` is its registry row,
+/// whose cluster the commands in the report are pointed at
+/// ([`SubstrateTestReport::for_cluster`]).
+pub fn readiness(report: &SubstrateTestReport, deck: Option<&ClusterDeckEntry>) -> Readiness {
+    let pointed = deck.map(|deck| report.for_cluster(&super::manage::target_of(deck)));
+    let report = pointed.as_ref().unwrap_or(report);
     let waiting: Vec<_> = report
         .pieces
         .iter()
@@ -157,7 +161,7 @@ pub async fn check(deck: &ClusterDeckEntry) -> Readiness {
     let answer = tokio::time::timeout(timeout, client.test_substrate_connection()).await;
     drop(connection);
     match answer {
-        Ok(Ok(GatedQuery::Answered(report))) => readiness(&report),
+        Ok(Ok(GatedQuery::Answered(report))) => readiness(&report, Some(deck)),
         Ok(Ok(GatedQuery::Unsupported)) => Readiness::Unchecked {
             why: "the deck does not run the connection check".into(),
         },
@@ -210,25 +214,31 @@ mod tests {
 
     #[test]
     fn a_deck_whose_every_line_passes_is_ready() {
-        let ready = readiness(&report(vec![
-            piece(PieceId::Settings, PieceState::Pass, "fine"),
-            piece(PieceId::RouterScope, PieceState::Info, "a note"),
-        ]));
+        let ready = readiness(
+            &report(vec![
+                piece(PieceId::Settings, PieceState::Pass, "fine"),
+                piece(PieceId::RouterScope, PieceState::Info, "a note"),
+            ]),
+            None,
+        );
         assert_eq!(ready, Readiness::Ready);
         assert_eq!(ready.headline(), "Ready");
     }
 
     #[test]
     fn a_missing_atespace_waits_for_the_owner_and_shows_only_what_does_not_pass() {
-        let waiting = readiness(&report(vec![
-            piece(PieceId::Settings, PieceState::Pass, "fine"),
-            piece(PieceId::Atespace, PieceState::Fail, "There is no atespace"),
-            piece(
-                PieceId::CertificateRequests,
-                PieceState::Warn,
-                "may request",
-            ),
-        ]));
+        let waiting = readiness(
+            &report(vec![
+                piece(PieceId::Settings, PieceState::Pass, "fine"),
+                piece(PieceId::Atespace, PieceState::Fail, "There is no atespace"),
+                piece(
+                    PieceId::CertificateRequests,
+                    PieceState::Warn,
+                    "may request",
+                ),
+            ]),
+            None,
+        );
         let Readiness::Waiting { owner_step, lines } = &waiting else {
             panic!("{waiting:?}");
         };
@@ -241,17 +251,23 @@ mod tests {
 
     #[test]
     fn a_problem_the_owner_cannot_settle_counts_the_checks() {
-        let waiting = readiness(&report(vec![piece(
-            PieceId::ControlApi,
-            PieceState::Fail,
-            "no answer",
-        )]));
+        let waiting = readiness(
+            &report(vec![piece(
+                PieceId::ControlApi,
+                PieceState::Fail,
+                "no answer",
+            )]),
+            None,
+        );
         assert_eq!(waiting.headline(), "Not ready: 1 check does not pass");
         // The router fails too, but the owner's step would not make it ready.
-        let waiting = readiness(&report(vec![
-            piece(PieceId::ControlApi, PieceState::Fail, "no answer"),
-            piece(PieceId::Router, PieceState::Fail, "no answer"),
-        ]));
+        let waiting = readiness(
+            &report(vec![
+                piece(PieceId::ControlApi, PieceState::Fail, "no answer"),
+                piece(PieceId::Router, PieceState::Fail, "no answer"),
+            ]),
+            None,
+        );
         assert_eq!(waiting.headline(), "Not ready: 2 checks do not pass");
     }
 
@@ -268,7 +284,7 @@ mod tests {
                 &format!("no Secret {TOKEN}"),
             )],
         };
-        let Readiness::Waiting { lines, .. } = readiness(&report) else {
+        let Readiness::Waiting { lines, .. } = readiness(&report, None) else {
             panic!("it does not pass");
         };
         assert_eq!(
@@ -330,6 +346,71 @@ mod tests {
             words.contains("put in the value you saved for this deck")
                 && words.ends_with("--name '(hidden: it looks like a credential)'"),
             "{words}"
+        );
+    }
+
+    /// The deck's own answer names no cluster: its lines, the message and the
+    /// remedy alike, name the one the deck was registered with, and say what
+    /// to put in for a context the deck list hides.
+    #[test]
+    fn a_readiness_line_s_commands_name_the_deck_s_cluster() {
+        use crate::substrate::check::{AtespaceFinding, atespace_piece, control_failure};
+        use crate::substrate::control::ControlError;
+        let deck = |context: &str| ClusterDeckEntry {
+            name: "team-deck".into(),
+            id: "k7m2q4xa".into(),
+            kubeconfig: Some("/home/dev/prod-config".into()),
+            context: context.into(),
+            namespace: "team-a".into(),
+        };
+        let leftover =
+            "could not delete it; delete it with `kubectl ate delete actor-template probe -a ns-a`";
+        let report = report(vec![
+            control_failure(&ControlError::Unauthenticated("no".into()), "h:1"),
+            atespace_piece(
+                "ns-a",
+                "deck",
+                &AtespaceFinding::Failed(ControlError::NotFound("no".into())),
+            ),
+            atespace_piece(
+                "ns-a",
+                "deck",
+                &AtespaceFinding::Failed(ControlError::Other(leftover.into())),
+            ),
+        ]);
+        let text = render(
+            &readiness(&report, Some(&deck("prod-east"))),
+            &deck("prod-east"),
+        );
+        let flags = "--kubeconfig /home/dev/prod-config --context prod-east";
+        for command in [
+            format!("kubectl {flags} --namespace team-a describe pod"),
+            format!("kubectl ate {flags} create atespace ns-a"),
+            format!("kubectl ate {flags} delete actor-template probe -a ns-a"),
+        ] {
+            assert!(text.contains(&command), "{command}:\n{text}");
+        }
+        assert!(!text.contains("put in the value"), "{text}");
+
+        let hidden = deck("prod:glpat-aaaaaaaaaaaaaaaaaaaa");
+        let Readiness::Waiting { lines, .. } = readiness(&report, Some(&hidden)) else {
+            panic!("it does not pass");
+        };
+        for said in [
+            lines[0].remedy.as_ref().unwrap(),
+            lines[1].remedy.as_ref().unwrap(),
+            &lines[2].message,
+        ] {
+            assert!(!said.contains("glpat"), "{said}");
+            assert!(
+                said.contains("--context '(hidden: it looks like a credential)'")
+                    && said.ends_with(&crate::cluster_deck_cli::hidden_words()),
+                "{said}"
+            );
+        }
+        assert!(
+            !lines[1].message.contains("put in the value"),
+            "no command: {lines:?}"
         );
     }
 }

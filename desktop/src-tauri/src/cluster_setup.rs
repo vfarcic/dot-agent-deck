@@ -851,7 +851,7 @@ pub(crate) async fn deck_readiness(
 ) -> ReadinessDto {
     let timeout = dot_agent_deck::substrate::TEST_TIMEOUT;
     let readiness = match tokio::time::timeout(timeout, client.test_substrate_connection()).await {
-        Ok(Ok(GatedQuery::Answered(report))) => readiness::readiness(&report),
+        Ok(Ok(GatedQuery::Answered(report))) => readiness::readiness(&report, deck),
         Ok(Ok(GatedQuery::Unsupported)) => Readiness::Unchecked {
             why: "the deck does not run the connection check".into(),
         },
@@ -1061,7 +1061,7 @@ mod tests {
             ],
         };
         let entry = crate::cluster_decks::tests::deck("team", "abcdefgh");
-        let dto = readiness_dto(&readiness::readiness(&report), Some(&entry));
+        let dto = readiness_dto(&readiness::readiness(&report, Some(&entry)), Some(&entry));
         assert!(!dto.ready);
         assert!(dto.checked);
         assert_eq!(dto.headline, readiness::WAITING_FOR_OWNER);

@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use crate::cluster_deck_cli::Target;
 use crate::daemon_client::{ClientError, DaemonClient, GatedQuery};
 use crate::roles_cli::CliOutput;
 
@@ -278,8 +279,10 @@ fn not_sent(error: ClientError) -> CliOutput {
 }
 
 /// `substrate test`: exit 0 when every piece passes, 1 when one does not.
-pub async fn run_test(client: &DaemonClient, as_json: bool) -> CliOutput {
-    run_test_within(client, as_json, super::TEST_TIMEOUT).await
+/// `target` is the deck `--deck` names, whose cluster the printed commands
+/// are pointed at; `--json` prints the report as the deck sent it.
+pub async fn run_test(client: &DaemonClient, as_json: bool, target: Option<&Target>) -> CliOutput {
+    run_test_within(client, as_json, target, super::TEST_TIMEOUT).await
 }
 
 /// PRD #2662 M5a: `substrate allow <host> (--pane <id> | --all-agents)`: allow a
@@ -315,7 +318,12 @@ pub async fn run_allow(client: &DaemonClient, host: &str, pane: Option<&str>) ->
 const ALLOW_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `substrate test`, waiting at most `timeout` for the daemon.
-pub async fn run_test_within(client: &DaemonClient, as_json: bool, timeout: Duration) -> CliOutput {
+pub async fn run_test_within(
+    client: &DaemonClient,
+    as_json: bool,
+    target: Option<&Target>,
+    timeout: Duration,
+) -> CliOutput {
     match within(timeout, client.test_substrate_connection()).await {
         Ok(GatedQuery::Answered(report)) => {
             let code = if report.ok { 0 } else { 1 };
@@ -323,7 +331,10 @@ pub async fn run_test_within(client: &DaemonClient, as_json: bool, timeout: Dura
                 if as_json {
                     json(&report)
                 } else {
-                    render_report(&report)
+                    match target {
+                        Some(target) => render_report(&report.for_cluster(target)),
+                        None => render_report(&report),
+                    }
                 },
                 code,
             )
@@ -435,7 +446,7 @@ mod tests {
             for output in [
                 run_show_within(&client, as_json, wait).await,
                 run_set_within(&client, "image", "img:1", as_json, wait).await,
-                run_test_within(&client, as_json, wait).await,
+                run_test_within(&client, as_json, None, wait).await,
             ] {
                 assert_eq!(output.code, 1, "{output:?}");
                 assert!(output.stdout.is_empty(), "{output:?}");

@@ -18,6 +18,8 @@
 use std::future::Future;
 use std::time::Duration;
 
+use dot_agent_deck::cluster_link::registry::ClusterDeckEntry;
+use dot_agent_deck::cluster_setup::manage::target_of;
 use dot_agent_deck::daemon_client::{ClientError, DaemonClient, GatedQuery};
 use dot_agent_deck::substrate::SaveFailure;
 use dot_agent_deck::substrate::check::{PieceState, SubstrateTestReport};
@@ -267,22 +269,59 @@ pub(crate) async fn allow(
     }
 }
 
-/// Run the connection check on the deck's daemon.
+/// Run the connection check on the deck's daemon. `deck` is its registry
+/// row when it is one in a cluster, whose cluster the commands in the report
+/// are pointed at.
 pub(crate) async fn test(
     client: &DaemonClient,
+    deck: Option<&ClusterDeckEntry>,
 ) -> Result<SubstrateReply<SubstrateReportDto>, String> {
     reply(
         "TestSubstrateConnection",
         TEST_TIMEOUT,
         client.test_substrate_connection(),
-        |report| SubstrateReportDto::from(&report),
+        |report| report_dto(&report, deck),
     )
     .await
+}
+
+/// `report` of `deck` as the webview shows it.
+fn report_dto(report: &SubstrateTestReport, deck: Option<&ClusterDeckEntry>) -> SubstrateReportDto {
+    match deck {
+        Some(deck) => SubstrateReportDto::from(&report.for_cluster(&target_of(deck))),
+        None => SubstrateReportDto::from(report),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The report of a deck in a cluster reaches the webview with the deck's
+    /// saved kubeconfig and context in its command; a deck with no registry
+    /// row keeps it as it was sent.
+    #[test]
+    fn a_report_s_command_names_the_deck_s_cluster() {
+        use dot_agent_deck::substrate::check::{AtespaceFinding, atespace_piece};
+        use dot_agent_deck::substrate::control::ControlError;
+        let missing = AtespaceFinding::Failed(ControlError::NotFound("no".into()));
+        let report = SubstrateTestReport::from_pieces(
+            "ns-a".into(),
+            vec![atespace_piece("ns-a", "deck", &missing)],
+        );
+        let deck = ClusterDeckEntry {
+            kubeconfig: Some("/home/dev/prod-config".into()),
+            context: "prod-east".into(),
+            ..crate::cluster_decks::tests::deck("team-deck", "k7m2q4xa")
+        };
+        let remedy = |deck| report_dto(&report, deck).pieces[0].remedy.clone().unwrap();
+        assert!(
+            remedy(Some(&deck)).contains("kubectl ate --kubeconfig /home/dev/prod-config --context prod-east create atespace ns-a"),
+            "{}",
+            remedy(Some(&deck))
+        );
+        assert!(remedy(None).contains("`kubectl ate create atespace ns-a`"));
+    }
+
     /// PRD #2662 M5c fix round 4 (R4-3, A4-4): a refused, unsent or
     /// unconfirmed save is escaped as every other diagnostic is.
     #[test]

@@ -452,7 +452,14 @@ pub(super) fn drain(ui: &mut UiState) {
                 result: Ok(GatedQuery::Answered(report)),
                 ..
             } => {
-                form.report = Some(report);
+                // The deck this TUI is attached to names no cluster in its
+                // commands; its entry on this computer does.
+                form.report = Some(match crate::cluster_link::connection::attached() {
+                    Some(deck) => {
+                        report.for_cluster(&crate::cluster_setup::manage::target_of(&deck))
+                    }
+                    None => report,
+                });
                 form.test_failed = None;
                 form.testing = false;
                 // The report ends with the verdict: show it, however tall
@@ -1978,6 +1985,64 @@ mod tests {
                 None,
             )],
         )
+    }
+
+    /// The check of the attached deck in a cluster asks for its atespace: the
+    /// form draws the command with the deck's saved kubeconfig and context.
+    #[test]
+    fn a_check_s_command_is_drawn_with_the_deck_s_cluster() {
+        use crate::substrate::check::{AtespaceFinding, atespace_piece};
+        use crate::substrate::control::ControlError;
+        crate::cluster_link::connection::set_attached(
+            crate::cluster_link::registry::ClusterDeckEntry {
+                name: "team-deck".into(),
+                id: "k7m2q4xa".into(),
+                kubeconfig: Some("/home/dev/prod-config".into()),
+                context: "prod-east".into(),
+                namespace: "team-a".into(),
+            },
+        );
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        let missing = AtespaceFinding::Failed(ControlError::NotFound("no".into()));
+        ui.substrate
+            .tx
+            .send((
+                ui.substrate.generation,
+                Answer::Tested {
+                    round: ui.substrate.check_round,
+                    result: Ok(GatedQuery::Answered(SubstrateTestReport::from_pieces(
+                        "ns-a".into(),
+                        vec![atespace_piece("ns-a", "deck", &missing)],
+                    ))),
+                },
+            ))
+            .unwrap();
+        drain(&mut ui);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 60)).unwrap();
+        terminal
+            .draw(|frame| {
+                render(frame, frame.area(), &ui.substrate);
+            })
+            .unwrap();
+        let drawn: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .replace('│', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            drawn.contains("kubectl ate --kubeconfig /home/dev/prod-config --context prod-east create atespace ns-a"),
+            "{drawn}"
+        );
     }
 
     #[test]

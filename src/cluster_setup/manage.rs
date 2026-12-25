@@ -534,18 +534,14 @@ fn by_hand(entry: &ClusterDeckEntry, target: &Target, installed: &InstalledBy) -
             if crate::cluster_deck_cli::outside_name(release) != *release =>
         {
             format!(
-                "Uninstall its Helm release in namespace {ns}; `helm list --namespace {ns}` names it, since the name the deck records is not shown here.",
-                ns = shown_field(&target.namespace)
+                "Uninstall its Helm release in namespace {}; `helm list {}` names it, since the name the deck records is not shown here.",
+                shown_field(&target.namespace),
+                quoted(&helm_flags(&shown))
             )
         }
-        InstalledBy::Helm { release } => format!(
-            "helm {}",
-            uninstall_args(&shown, release)
-                .iter()
-                .map(|a| shell_quote(a))
-                .collect::<Vec<_>>()
-                .join(" ")
-        ),
+        InstalledBy::Helm { release } => {
+            format!("helm {}", quoted(&uninstall_args(&shown, release)))
+        }
         other => format!(
             "Remove it from the repository {} applies it from.",
             other.label()
@@ -566,9 +562,15 @@ fn noted(target: &Target, command: String) -> String {
     }
 }
 
-/// What `helm uninstall` is run with.
-fn uninstall_args(target: &Target, release: &str) -> Vec<String> {
-    let mut args: Vec<String> = vec!["uninstall".into(), release.into()];
+/// `args` as a shown command has them.
+fn quoted(args: &[String]) -> String {
+    let words: Vec<_> = args.iter().map(|a| shell_quote(a)).collect();
+    words.join(" ")
+}
+
+/// The options that point `helm` at `target`'s cluster and namespace.
+fn helm_flags(target: &Target) -> Vec<String> {
+    let mut args = Vec::new();
     if let Some(path) = &target.kubeconfig {
         args.extend(["--kubeconfig".into(), path.to_string_lossy().into_owned()]);
     }
@@ -577,8 +579,15 @@ fn uninstall_args(target: &Target, release: &str) -> Vec<String> {
         target.context.clone(),
         "--namespace".into(),
         target.namespace.clone(),
-        "--wait".into(),
     ]);
+    args
+}
+
+/// What `helm uninstall` is run with.
+fn uninstall_args(target: &Target, release: &str) -> Vec<String> {
+    let mut args: Vec<String> = vec!["uninstall".into(), release.into()];
+    args.extend(helm_flags(target));
+    args.push("--wait".into());
     args
 }
 
@@ -1204,16 +1213,8 @@ fn upgrade_args(
             version.into(),
         ]),
     }
-    if let Some(path) = &target.kubeconfig {
-        args.extend(["--kubeconfig".into(), path.to_string_lossy().into_owned()]);
-    }
-    args.extend([
-        "--kube-context".into(),
-        target.context.clone(),
-        "--namespace".into(),
-        target.namespace.clone(),
-        "--reset-then-reuse-values".into(),
-    ]);
+    args.extend(helm_flags(target));
+    args.push("--reset-then-reuse-values".into());
     args.extend(extra.iter().cloned());
     args
 }
@@ -1389,6 +1390,15 @@ mod tests {
         assert!(
             uninstall_args(&target, "team-deck").contains(&entry.context),
             "what runs keeps the context"
+        );
+        let unnamed = InstalledBy::Helm {
+            release: TOKEN.into(),
+        };
+        let text = by_hand(&entry, &target, &unnamed);
+        assert!(!text.contains("glpat-"), "{text}");
+        assert!(
+            text.contains("`helm list --kube-context '(hidden: it looks like a credential)' --namespace team-a`"),
+            "{text}"
         );
         let conflict = "conflict with \"kubectl-label\" using apps/v1: .metadata.labels.app";
         let text = field_conflict(conflict, &target, "k7m2q4xa").unwrap();

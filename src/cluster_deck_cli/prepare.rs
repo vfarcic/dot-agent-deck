@@ -113,7 +113,7 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
     field("--memory", &options.memory, |v| size("size.memory", v))?;
     let (cpu, memory) = (options.cpu.clone(), options.memory.clone());
     if let Some(class) = &options.storage_class {
-        field("--storage-class", class, storage_class)?;
+        field("--storage-class", class, |v| storage_class(v, &target))?;
     }
     let credentials = CredentialList::from_flags(&options.credentials)
         .map_err(super::check::credential_refused)?;
@@ -310,8 +310,9 @@ fn shown_helm(args: &[String]) -> (String, Option<String>) {
     (command, hides.then(super::hidden_words))
 }
 
-/// A StorageClass name: a Kubernetes subdomain name.
-pub fn storage_class(value: &str) -> Result<(), String> {
+/// A StorageClass name: a Kubernetes subdomain name. A refusal names the
+/// command that lists `target`'s, once its context is known.
+pub fn storage_class(value: &str, target: &Target) -> Result<(), String> {
     let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
     if value.is_empty()
         || value.len() > 253
@@ -319,7 +320,16 @@ pub fn storage_class(value: &str) -> Result<(), String> {
         || !value.starts_with(ok)
         || !value.ends_with(ok)
     {
-        return Err("give the name of a StorageClass (kubectl get storageclasses)".into());
+        const WANTED: &str = "give the name of a StorageClass";
+        return Err(if target.context.is_empty() {
+            WANTED.into()
+        } else {
+            format!(
+                "{WANTED} (kubectl {} get storageclasses){}",
+                target.cluster_flags(),
+                super::check::hint(target)
+            )
+        });
     }
     Ok(())
 }

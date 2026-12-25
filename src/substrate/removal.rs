@@ -431,22 +431,20 @@ impl DeckRemoval {
     /// The headline, then each thing left with its reason and command, and
     /// what to do with a part a command hides. What the deck list hides is
     /// hidden here too: the deck that answered may be an older one, which
-    /// sent the names as Substrate has them. Each `kubectl ate` in it is
-    /// pointed at the cluster of `target`, the deck that was removed, so
-    /// that a copied command does not run on the current context.
+    /// sent the names as Substrate has them. Each command
+    /// in it is pointed at the cluster of `target`, the deck that was
+    /// removed ([`Target::pointed`]).
     pub fn render(&self, target: &Target) -> String {
-        let ate = format!("kubectl ate {} ", target.cluster_flags());
-        let shown = |said: &str| hide_credentials(said).replace("kubectl ate ", &ate);
         let mut text = self.headline();
         let mut hidden = false;
         for left in &self.left {
             text.push_str(&format!(
                 "\n- {}: {}",
                 hide_credentials(&left.what),
-                shown(&left.why)
+                target.pointed(&left.why)
             ));
             if let Some(command) = &left.command {
-                let command = shown(command);
+                let command = target.pointed(command);
                 hidden |= command.contains(HIDDEN_CREDENTIAL);
                 text.push_str(&format!("\n  {command}"));
             }

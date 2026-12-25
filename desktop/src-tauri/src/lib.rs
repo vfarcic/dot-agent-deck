@@ -2287,11 +2287,17 @@ async fn cluster_setup_deck_readiness(
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    let entry = match scope.endpoint() {
+    Ok(crate::cluster_setup::deck_readiness(&daemon.client, registry_row(scope.endpoint())).await)
+}
+
+/// The registry row of the deck at `endpoint`, when it is one in a cluster.
+fn registry_row(
+    endpoint: &dot_agent_deck::daemon_client::Endpoint,
+) -> Option<&dot_agent_deck::cluster_link::registry::ClusterDeckEntry> {
+    match endpoint {
         dot_agent_deck::daemon_client::Endpoint::Cluster(entry) => Some(entry),
         _ => None,
-    };
-    Ok(crate::cluster_setup::deck_readiness(&daemon.client, entry).await)
+    }
 }
 
 /// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
@@ -2305,7 +2311,7 @@ async fn substrate_test(
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    crate::substrate::test(&daemon.client).await
+    crate::substrate::test(&daemon.client, registry_row(scope.endpoint())).await
 }
 
 /// PRD #1790 stage 2: deck `deck_id`'s interrupted work, from daemon

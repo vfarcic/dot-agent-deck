@@ -6988,17 +6988,18 @@ fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
     };
     print_cli_output(match deck {
         Some(deck) => run_substrate_on(&deck, agent_may, action),
-        None => {
-            run_card_attach(
-                move |client| async move { run_substrate_action(&client, action).await },
-            )
-        }
+        None => run_card_attach(move |client| async move {
+            run_substrate_action(&client, action, None).await
+        }),
     })
 }
 
+/// Run `action` on `client`'s deck; `target` is where that deck is, when it
+/// is one in a cluster on this computer's list.
 async fn run_substrate_action(
     client: &DaemonClient,
     action: SubstrateAction,
+    target: Option<&dot_agent_deck::cluster_deck_cli::Target>,
 ) -> dot_agent_deck::roles_cli::CliOutput {
     use dot_agent_deck::substrate::cli;
     match action {
@@ -7006,7 +7007,7 @@ async fn run_substrate_action(
         SubstrateAction::Set {
             key, value, json, ..
         } => cli::run_set(client, &key, &value, json).await,
-        SubstrateAction::Test { json, .. } => cli::run_test(client, json).await,
+        SubstrateAction::Test { json, .. } => cli::run_test(client, json, target).await,
         SubstrateAction::Allow { host, pane, .. } => {
             cli::run_allow(client, &host, pane.as_deref()).await
         }
@@ -7057,7 +7058,10 @@ async fn run_substrate_on(
         .with_protocol_gate()
         .from_agent_pane(agent);
     match client.capabilities().await {
-        Ok(caps) if caps.supports(CAP_CLUSTER_DECK) => run_substrate_action(&client, action).await,
+        Ok(caps) if caps.supports(CAP_CLUSTER_DECK) => {
+            let target = dot_agent_deck::cluster_setup::manage::target_of(&deck);
+            run_substrate_action(&client, action, Some(&target)).await
+        }
         Ok(_) => refused(
             format!("{name} answered, but not as a deck in a cluster."),
             2,

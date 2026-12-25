@@ -150,13 +150,14 @@ const UNREACHABLE: [&str; 9] = [
 /// a piece of a key from other text; the words that are in it are this
 /// function's and the `target`'s, which [`super::field`] checked.
 pub fn refusal(code: Option<i32>, said: &str, target: &Target) -> String {
+    let flags = target.cluster_flags();
     let target = target.shown();
     let ctx = shell_quote(&target.context);
     let ns = shell_quote(&target.namespace);
-    let check = format!("kubectl --context {ctx} get namespace {ns}");
+    let check = format!("kubectl {flags} get namespace {ns}");
     let cause = if said.contains("(Forbidden)") || said.contains(" is forbidden") {
         format!(
-            "the cluster refused: forbidden. The user of context {ctx} may not create Secrets in namespace {ns}: ask for that permission (kubectl --context {ctx} auth can-i create secrets --namespace {ns}), or have someone who has it run prepare"
+            "the cluster refused: forbidden. The user of context {ctx} may not create Secrets in namespace {ns}: ask for that permission (kubectl {flags} auth can-i create secrets --namespace {ns}), or have someone who has it run prepare"
         )
     } else if said.contains("(AlreadyExists)") || said.contains("already exists") {
         format!(
@@ -176,7 +177,7 @@ pub fn refusal(code: Option<i32>, said: &str, target: &Target) -> String {
         )
     } else {
         format!(
-            "kubectl refused the request that holds the link's keys, and what kubectl said is not shown, since it may repeat them: check your access with kubectl --context {ctx} auth can-i create secrets --namespace {ns}"
+            "kubectl refused the request that holds the link's keys, and what kubectl said is not shown, since it may repeat them: check your access with kubectl {flags} auth can-i create secrets --namespace {ns}"
         )
     };
     let exit = match code {
@@ -194,7 +195,7 @@ mod tests {
 
     fn target() -> Target {
         Target {
-            kubeconfig: None,
+            kubeconfig: Some("/home/dev/prod config".into()),
             context: "kind-dev".into(),
             namespace: "team-a".into(),
             name: "team-deck".into(),
@@ -281,6 +282,13 @@ mod tests {
                 plain
             );
             assert!(!plain.contains("PRIVATE") && !plain.contains("stringData"));
+            assert_eq!(
+                plain.matches("kubectl --").count(),
+                plain
+                    .matches("kubectl --kubeconfig '/home/dev/prod config' --context kind-dev ")
+                    .count(),
+                "{plain}"
+            );
         }
         assert!(refusal(None, "", &target()).contains("stopped by a signal"));
     }

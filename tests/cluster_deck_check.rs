@@ -1061,7 +1061,10 @@ fn install_028_check_looks_at_the_credentials_prepare_would_list() {
         line(&said, "warn", "Credentials").contains("the Secret keys/gitlab does not exist"),
         "{said}"
     );
-    assert!(said.contains("kubectl create secret"), "{said}");
+    assert!(
+        said.contains("Create it with kubectl --") && said.contains(" create secret, as "),
+        "{said}"
+    );
     only_read(&cluster);
 
     let cluster = Reads::new();
@@ -1260,6 +1263,11 @@ fn install_023_a_credential_is_never_repeated_by_the_reading_commands() {
                 line(&said, "FAIL", "Network").contains("(hidden: it looks like a credential)")
             );
             assert!(line(&said, "FAIL", "Link keys").contains("could not be read"));
+            assert!(
+                said.contains(" auth can-i get secrets --namespace ")
+                    && !said.contains("kubectl auth can-i"),
+                "{said}"
+            );
             clean(&cluster, &said, &token, "verify");
         }
     }

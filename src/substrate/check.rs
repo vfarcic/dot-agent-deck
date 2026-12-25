@@ -38,6 +38,7 @@
 //! wording and the states are tested without a cluster; [`run`] connects the
 //! pieces.
 
+use crate::cluster_deck_cli::Target;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -236,6 +237,22 @@ impl SubstrateTestReport {
             atespace,
             pieces,
         }
+    }
+
+    /// The report of the deck of `target`, as that deck's client shows it:
+    /// each command in it is pointed at the deck's cluster
+    /// ([`Target::pointed_with_note`]). The report itself names no cluster,
+    /// which the deck cannot know as the client does.
+    pub fn for_cluster(&self, target: &Target) -> Self {
+        let mut report = self.clone();
+        for piece in &mut report.pieces {
+            piece.message = target.pointed_with_note(&piece.message);
+            piece.remedy = piece
+                .remedy
+                .as_deref()
+                .map(|remedy| target.pointed_with_note(remedy));
+        }
+        report
     }
 
     /// PRD #2662 M5c fix round 2 (A2): the report as a person is shown it,

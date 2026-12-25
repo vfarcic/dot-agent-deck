@@ -221,7 +221,10 @@ impl SetupForm {
             }
         }
         if let Some(class) = self.storage_class() {
-            refuse(Field::StorageClass, checked(&class, storage_class));
+            refuse(
+                Field::StorageClass,
+                checked(&class, |v| storage_class(v, &self.target())),
+            );
         }
         refused.extend(self.credential_refusals());
         refused

@@ -1017,7 +1017,10 @@ pub(super) fn poll_attached(ui: &mut UiState) {
         let timeout = crate::substrate::TEST_TIMEOUT;
         let readiness =
             match tokio::time::timeout(timeout, link.client.test_substrate_connection()).await {
-                Ok(Ok(GatedQuery::Answered(report))) => readiness::readiness(&report),
+                Ok(Ok(GatedQuery::Answered(report))) => readiness::readiness(
+                    &report,
+                    crate::cluster_link::connection::attached().as_ref(),
+                ),
                 // Not a deck that can say: nothing for the footer.
                 _ => Readiness::Ready,
             };

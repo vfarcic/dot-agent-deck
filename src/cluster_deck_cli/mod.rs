@@ -159,6 +159,34 @@ impl Target {
         cluster_flags(shown.kubeconfig.as_deref(), &shown.context)
     }
 
+    /// `said`, which this target's deck answered, as it is shown: what the
+    /// deck list hides is hidden, and each command it names is pointed at
+    /// this target's cluster ([`Self::cluster_flags`]). The deck cannot do
+    /// that: it does not know how this computer reaches its cluster, and
+    /// without it a copied command would run on the current context.
+    pub fn pointed(&self, said: &str) -> String {
+        let flags = self.cluster_flags();
+        let namespace = shell_quote(&self.shown().namespace);
+        crate::deck_list::hide_credentials(said)
+            .replace("kubectl ate ", &format!("kubectl ate {flags} "))
+            .replace(
+                "kubectl describe ",
+                &format!("kubectl {flags} --namespace {namespace} describe "),
+            )
+    }
+
+    /// [`Self::pointed`], then what to do with a part of this target that a
+    /// command in it hides.
+    pub fn pointed_with_note(&self, said: &str) -> String {
+        let hidden = |text: &str| text.matches(HIDDEN_CREDENTIAL).count();
+        let text = self.pointed(said);
+        if hidden(&text) > hidden(&crate::deck_list::hide_credentials(said)) {
+            format!("{}. {}", text.trim_end_matches('.'), hidden_words())
+        } else {
+            text
+        }
+    }
+
     /// The command that prints the Substrate owner's step for this deck, as
     /// it is shown ([`Self::shown`]).
     pub fn owner_command(&self) -> String {
@@ -186,32 +214,35 @@ impl Target {
 
 /// A context and maybe a kubeconfig, each checked through [`field`].
 pub fn validate_cluster(kubeconfig: Option<&Path>, context: &str) -> Result<(), String> {
-    field("--context", context, |context| {
-        if context.is_empty() {
-            return Err(
-                "give the name of a context in your kubeconfig (kubectl config get-contexts)"
-                    .into(),
-            );
-        }
-        Ok(())
-    })?;
     if let Some(path) = kubeconfig {
         field("--kubeconfig", &path.to_string_lossy(), |_| Ok(()))?;
     }
-    Ok(())
+    field("--context", context, |context| {
+        if context.is_empty() {
+            return Err(format!(
+                "give the name of a context in your kubeconfig (kubectl {}config get-contexts)",
+                kubeconfig_flag(kubeconfig)
+            ));
+        }
+        Ok(())
+    })
 }
 
 /// [`Target::cluster_flags`] of a context and maybe a kubeconfig.
 pub fn cluster_flags(kubeconfig: Option<&Path>, context: &str) -> String {
-    let mut flags = String::new();
-    if let Some(path) = kubeconfig {
-        flags.push_str(&format!(
-            "--kubeconfig {} ",
-            shell_quote(&path.to_string_lossy())
-        ));
-    }
-    flags.push_str(&format!("--context {}", shell_quote(context)));
-    flags
+    format!(
+        "{}--context {}",
+        kubeconfig_flag(kubeconfig),
+        shell_quote(context)
+    )
+}
+
+/// The option that names `kubeconfig` in a shown command, with a space after
+/// it; empty when none was given.
+fn kubeconfig_flag(kubeconfig: Option<&Path>) -> String {
+    kubeconfig
+        .map(|path| format!("--kubeconfig {} ", shell_quote(&path.to_string_lossy())))
+        .unwrap_or_default()
 }
 
 fn unsafe_char(c: char) -> bool {
@@ -736,6 +767,30 @@ mod tests {
             namespace: "team-a".into(),
             name: "team-deck".into(),
         }
+    }
+
+    /// A refused option's command that lists what to choose from names the
+    /// cluster given so far: the kubeconfig for a missing context, and both
+    /// for a StorageClass, which has no command before a context is chosen.
+    #[test]
+    fn a_refusal_s_command_names_the_cluster_given_so_far() {
+        let mut given = Target {
+            kubeconfig: Some("/home/dev/prod config".into()),
+            context: String::new(),
+            ..target()
+        };
+        let why = given.clone().validated().unwrap_err();
+        assert!(
+            why.contains("(kubectl --kubeconfig '/home/dev/prod config' config get-contexts)"),
+            "{why}"
+        );
+        let class = |target: &Target| prepare::storage_class("Not A Class", target).unwrap_err();
+        assert_eq!(class(&given), "give the name of a StorageClass");
+        given.context = "prod-east".into();
+        assert_eq!(
+            class(&given),
+            "give the name of a StorageClass (kubectl --kubeconfig '/home/dev/prod config' --context prod-east get storageclasses)"
+        );
     }
 
     /// A cluster that never answers, or a sign-in plugin that waits for

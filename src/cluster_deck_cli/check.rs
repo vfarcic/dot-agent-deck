@@ -72,7 +72,7 @@ pub enum Substrate {
 pub fn run(options: &CheckOptions) -> Result<Report, String> {
     let target = options.target.clone().validated()?;
     if let Some(class) = &options.storage_class {
-        field("--storage-class", class, storage_class)?;
+        field("--storage-class", class, |v| storage_class(v, &target))?;
     }
     let wanted = CredentialList::from_flags(&options.credentials).map_err(credential_refused)?;
     Ok(run_with(&target.kubectl(), &target, options, &wanted))
@@ -114,7 +114,9 @@ fn run_with(
             size_line(kubectl),
         ],
     };
-    report.lines.extend(credentials::wanted(kubectl, wanted));
+    report
+        .lines
+        .extend(credentials::wanted(kubectl, target, wanted));
     report
 }
 
@@ -124,7 +126,7 @@ pub(super) fn credential_refused(why: String) -> String {
 }
 
 /// What to do with a part a remedy's command hides, to go after the remedy.
-fn hint(target: &Target) -> String {
+pub(super) fn hint(target: &Target) -> String {
     target
         .hidden_note()
         .map(|note| format!(". {}", note.trim_end_matches('.')))

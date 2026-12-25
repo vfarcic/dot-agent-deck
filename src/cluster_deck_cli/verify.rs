@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use super::discover::decks;
 use super::{
     Kubectl, KubectlError, Line, Report, Target, client_secret_name, credentials, outside_name,
-    outside_names, outside_text, server_secret_name, workload_name,
+    outside_names, outside_text, server_secret_name, shell_quote, workload_name,
 };
 use crate::substrate::check::PieceState;
 
@@ -207,7 +207,7 @@ fn lines(kubectl: &Kubectl, target: &Target, id: &str, installed: Line) -> Vec<L
         ),
         deviations("Mounts", mounts, "the pod mounts what the chart mounts"),
         network_line(kubectl, &namespace, &labels),
-        link_keys_line(kubectl, &namespace, id),
+        link_keys_line(kubectl, target, id),
     ];
     lines.extend(credentials::installed_lines(kubectl, target, id));
     lines
@@ -743,7 +743,7 @@ fn backends(spec: &Value) -> impl Iterator<Item = &str> {
 
 /// Whether the link's two Secrets are there and no tool owns them. The
 /// template prints names and keys only.
-fn link_keys_line(kubectl: &Kubectl, namespace: &str, id: &str) -> Line {
+fn link_keys_line(kubectl: &Kubectl, target: &Target, id: &str) -> Line {
     const TEMPLATE: &str = concat!(
         "--output=go-template={{range .items}}",
         "{{$name := .metadata.name}}{{$name}} there{{\"\\n\"}}",
@@ -760,7 +760,7 @@ fn link_keys_line(kubectl: &Kubectl, namespace: &str, id: &str) -> Line {
             "secrets".into(),
             names[0].clone(),
             names[1].clone(),
-            namespace.into(),
+            format!("--namespace={}", target.namespace),
             "--ignore-not-found".into(),
             TEMPLATE.into(),
         ],
@@ -778,7 +778,10 @@ fn link_keys_line(kubectl: &Kubectl, namespace: &str, id: &str) -> Line {
                 "the link's Secrets could not be read",
             )
             .remedy(format!(
-                "Check your access with kubectl auth can-i get secrets {namespace}"
+                "Check your access with kubectl {} auth can-i get secrets --namespace {}{}",
+                target.cluster_flags(),
+                shell_quote(&target.shown().namespace),
+                super::check::hint(target)
             ));
         }
     };

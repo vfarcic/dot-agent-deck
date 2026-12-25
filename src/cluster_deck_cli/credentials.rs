@@ -45,10 +45,10 @@ fn installed_through(
 
 /// The lines for `rows` a person wants to install a deck with. A Secret that
 /// is not there is a warning: it can still be created.
-pub(super) fn wanted(kubectl: &Kubectl, list: &CredentialList) -> Vec<Line> {
+pub(super) fn wanted(kubectl: &Kubectl, target: &Target, list: &CredentialList) -> Vec<Line> {
     list.rows()
         .iter()
-        .map(|row| line(kubectl, list, row, PieceState::Warn, None))
+        .map(|row| line(kubectl, target, list, row, PieceState::Warn, None))
         .collect()
 }
 
@@ -82,6 +82,7 @@ pub(super) fn installed_lines(kubectl: &Kubectl, target: &Target, id: &str) -> V
         .map(|row| {
             line(
                 kubectl,
+                target,
                 &list,
                 row,
                 PieceState::Fail,
@@ -96,6 +97,7 @@ pub(super) fn installed_lines(kubectl: &Kubectl, target: &Target, id: &str) -> V
 /// that prints the Substrate owner's step.
 fn line(
     kubectl: &Kubectl,
+    target: &Target,
     list: &CredentialList,
     row: &CredentialRow,
     absent: PieceState,
@@ -136,10 +138,11 @@ fn line(
         ),
     };
     if state == absent {
-        remedy = Some(
-            "Create it with kubectl create secret, as `dot-agent-deck docs substrate-credentials` says"
-                .to_string(),
-        );
+        remedy = Some(format!(
+            "Create it with kubectl {} create secret, as `dot-agent-deck docs substrate-credentials` says{}",
+            target.cluster_flags(),
+            super::check::hint(target)
+        ));
     }
     let not_granted = |state: &mut PieceState, remedy: &mut Option<String>, owner: &str| {
         if *state != PieceState::Fail {
