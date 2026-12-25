@@ -2685,7 +2685,8 @@ pub(crate) fn build_opencode_event_with_question(
     }
 
     // OpenCode publishes the user interrupting a turn as a `session.error`
-    // named `MessageAbortedError` — its own TUI skips exactly that name rather
+    // named `MessageAbortedError` (the plugin sends one too where OpenCode puts
+    // it only on the assistant message) — its own TUI skips exactly that name rather
     // than showing an error — so it is the turn ending, not a failure. That
     // matters since an Error card stays Error through the `session.idle` that
     // follows it (`AppState::apply_event`).

@@ -17,11 +17,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::doorbell_activation::{Activation, AgentFacts, LatchedRelease, NoGo, activation};
 use crate::doorbell_switch::DoorbellSwitch;
-use crate::doorbell_txn::{AttemptCounter, AttemptRing, Latch, LatchCell, RingToken};
+use crate::doorbell_txn::{AttemptCounter, AttemptRing, Latch, LatchCell, Leftover, RingToken};
 use crate::event::AgentType;
 
 /// The verdict for a generation of `agent` whose header latched `latch`
@@ -138,6 +138,28 @@ impl DialogQuiet {
     }
 }
 
+/// How long after an attempt gave up the deck takes back what it left in the
+/// box, and how long after each time that did not work; the last for every
+/// later one.
+const TAKE_BACK_AFTER: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
+
+/// What the generation's last attempt left in the box, to be taken back.
+#[derive(Debug, Clone)]
+pub(crate) struct LeftInBox {
+    pub(crate) left: Leftover,
+    /// The box's input epoch at that attempt's admission, which the
+    /// reconcile after a withdrawal compares with.
+    pub(crate) admitted_epoch: u64,
+    tries: usize,
+    not_before: Instant,
+}
+
 /// One generation's doorbell state. See the module documentation.
 pub struct GenerationDoorbell {
     cell: LatchCell,
@@ -185,6 +207,15 @@ pub struct GenerationDoorbell {
     switch: DoorbellSwitch,
     /// PRD #2905: the hold after a Codex dialog.
     dialog_quiet: Mutex<DialogQuiet>,
+    /// What the last attempt may have left in the agent's box.
+    left_in_box: Mutex<Option<LeftInBox>>,
+}
+
+impl LeftInBox {
+    /// Whether it is time to take it back.
+    pub(crate) fn due(&self, now: Instant) -> bool {
+        now >= self.not_before
+    }
 }
 
 impl std::fmt::Debug for GenerationDoorbell {
@@ -220,6 +251,7 @@ impl GenerationDoorbell {
             on_moved: OnceLock::new(),
             switch: DoorbellSwitch::default(),
             dialog_quiet: Mutex::new(DialogQuiet::default()),
+            left_in_box: Mutex::new(None),
         }
     }
 
@@ -319,6 +351,40 @@ impl GenerationDoorbell {
         self.cell.user_cleared().ok()?;
         self.moved();
         Some(self.cell.load())
+    }
+
+    /// An attempt ended at `now` and left `left` in the box, or nothing. One
+    /// that leaves the same attempt's text again is tried later each time.
+    pub(crate) fn note_left_in_box(&self, left: Option<Leftover>, epoch: u64, now: Instant) {
+        let mut held = self.left_in_box.lock().unwrap_or_else(|e| e.into_inner());
+        *held = left.map(|left| {
+            let tries = held
+                .as_ref()
+                .filter(|before| before.left.attempt() == left.attempt())
+                .map_or(0, |before| before.tries + 1);
+            LeftInBox {
+                left,
+                admitted_epoch: epoch,
+                tries,
+                not_before: now + TAKE_BACK_AFTER[tries.min(TAKE_BACK_AFTER.len() - 1)],
+            }
+        });
+    }
+
+    /// What was left in the box is no longer the deck's to take back.
+    pub(crate) fn forget_left_in_box(&self) {
+        *self.left_in_box.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// What the attempt the doorbell is suspended on left in the box.
+    /// Forgotten once the suspension was lifted: by the user, or by evidence
+    /// that the line was submitted.
+    pub(crate) fn left_in_box(&self) -> Option<LeftInBox> {
+        let mut held = self.left_in_box.lock().unwrap_or_else(|e| e.into_inner());
+        held.take_if(
+            |held| !matches!(self.cell.load(), Latch::Suspended(a, _) if a == held.left.attempt()),
+        );
+        held.clone()
     }
 
     /// The generation retired: its cell refuses every later move.

@@ -12,9 +12,10 @@ use dot_agent_deck::composer_probe::planner::Boundary;
 use dot_agent_deck::doorbell_screen::TOKEN_HEAD_CHARS;
 use dot_agent_deck::doorbell_txn::{
     Action, Admission, AttemptCounter, AttemptRing, Caps, Cause, ComposerView, ECHO_WAIT, Event,
-    Frame, Job, JobClaim, LATE_ECHO_MAX, LATE_WITHDRAW_MAX, Latch, LatchCell, NotTyped, Outcome,
-    Publisher, Resolution, RingToken, Seam, SeamRead, Shown, Start, StartCtx, TOKEN_ALPHABET,
-    TOKEN_DRAWS, TXN_MAX, Txn, admit, hook_evidence, pick_token, project, ring_entry, seam_until,
+    Frame, Job, JobClaim, LATE_ECHO_MAX, LATE_WITHDRAW_MAX, Latch, LatchCell, Leftover, NotTyped,
+    Outcome, Publisher, Resolution, RingToken, Seam, SeamRead, Shown, Start, StartCtx,
+    TOKEN_ALPHABET, TOKEN_DRAWS, TXN_MAX, Txn, admit, hook_evidence, pick_token, project,
+    ring_entry, seam_until,
 };
 use dot_agent_deck::inbox::MessageId;
 use spec::spec;
@@ -469,6 +470,12 @@ fn draws() -> impl FnMut() -> u8 {
 /// Admit an attempt in `world` and run it to its release; returns the outcome
 /// and the line typed.
 fn run(world: &mut World) -> (Result<Outcome, NotTyped>, String) {
+    let (outcome, line, _) = run_leaving(world);
+    (outcome, line)
+}
+
+/// [`run`], and what the attempt left in the box to be taken back.
+fn run_leaving(world: &mut World) -> (Result<Outcome, NotTyped>, String, Option<Leftover>) {
     let admission = world.admission();
     let start = world.now;
     world.start = start;
@@ -490,12 +497,32 @@ fn run(world: &mut World) -> (Result<Outcome, NotTyped>, String) {
         start,
     ) {
         Ok(txn) => txn,
-        Err(why) => return (Err(why), String::new()),
+        Err(why) => return (Err(why), String::new(), None),
     };
     let line = txn.line().to_string();
     if let Some(change) = world.after_admission.take() {
         change(world);
     }
+    let outcome = drive(world, &mut txn);
+    (Ok(outcome), line, txn.leftover())
+}
+
+/// Take back `left` in `world` as the daemon does once the screen shows it;
+/// `None` when it does not show it.
+fn take_back(world: &mut World, left: &Leftover) -> Option<Outcome> {
+    let frame = world.frame();
+    if !left.removable(&frame) || world.job_mark != left.j0() {
+        return None;
+    }
+    world.start = world.now;
+    let cell = Arc::clone(&world.cell);
+    let mut txn = Txn::remove_leftover(&cell, left, &frame, world.watermark, world.now);
+    Some(drive(world, &mut txn))
+}
+
+/// Run `txn` in `world` to its release.
+fn drive(world: &mut World, txn: &mut Txn<'_>) -> Outcome {
+    let start = world.now;
     let mut actions = txn.start(world, start);
     let mut steps = 0;
     loop {
@@ -526,7 +553,7 @@ fn run(world: &mut World) -> (Result<Outcome, NotTyped>, String) {
                     }
                     let human = std::mem::take(&mut world.human);
                     world.pane.extend(human);
-                    return (Ok(outcome), line);
+                    return outcome;
                 }
             }
         }
@@ -793,6 +820,114 @@ fn doorbell_037_a_line_taken_back_in_vain_frees_the_pane_soon() {
         held > LATE_ECHO_MAX && held <= LATE_ECHO_MAX + LATE_WITHDRAW_MAX + TXN_MAX * 2,
         "{held:?}"
     );
+}
+
+/// Scenario: The deck gives up on a line whose agent drew nothing, part of it, or no readable box at all until long after the ring ended. When the box shows again, with what is left of the line or empty, the deck deletes as many characters as it typed, sees the empty box, and the attempt is Withdrawn: the box holds nothing of the deck's, no Enter was pressed, and the doorbell can ring again.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_what_a_ring_that_gave_up_left_is_taken_back() {
+    for (screen, staged, deleted) in [
+        // Drew nothing, and read the line and its deletes after the ring.
+        (Some(""), false, true),
+        // Drew the line's start and stopped.
+        (Some("("), false, true),
+        // Stopped part-way through a redraw at the head: nothing deleted.
+        (None, true, false),
+    ] {
+        let mut world = World::new();
+        world.caps.staged_head = staged.then_some(8);
+        world.before_job.push((
+            0,
+            Box::new(move |w| match screen {
+                Some(shown) => w.stale = Some(shown.to_string()),
+                None => w.unreadable = true,
+            }),
+        ));
+        let (outcome, line, left) = run_leaving(&mut world);
+        assert!(matches!(outcome, Ok(Outcome::Unresolved(_))), "{outcome:?}");
+        assert!(world.cell.load().suspended());
+        assert_eq!(world.pane.len(), 1 + usize::from(deleted), "{screen:?}");
+        let left = left.expect("something may be left");
+
+        world.now += Duration::from_secs(20);
+        world.stale = None;
+        world.unreadable = false;
+        assert_eq!(world.composer.is_empty(), deleted, "{screen:?}");
+        let began = world.now;
+        assert_eq!(
+            take_back(&mut world, &left),
+            Some(Outcome::Withdrawn),
+            "{screen:?}"
+        );
+        assert!(world.released_at.unwrap() - began <= Duration::from_secs(6));
+        let typed = if staged { 8 } else { line.chars().count() };
+        assert_eq!(world.pane.last(), Some(&format!("<DEL×{typed}>")));
+        assert_eq!(world.composer, "");
+        assert_eq!(crs(&world), 0);
+        assert!(!world.cell.load().suspended(), "free to ring again");
+    }
+}
+
+/// Scenario: The deck gave up on its line, and before it can take back what is left, a person types into the pane, or the box shows other text. The deck deletes nothing and the doorbell stays suspended. The same when a person's bytes reach the pane at the last moment before the deletes.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_what_a_ring_left_is_not_taken_back_from_a_persons_text() {
+    let changes: [Change; 3] = [
+        Box::new(|w| w.job_mark += 1),
+        Box::new(|w| w.stale = Some("(something else".to_string())),
+        Box::new(|w| {
+            let next = w.seams;
+            w.before_seam.push((next, Box::new(|w| w.job_mark += 1)));
+        }),
+    ];
+    for (which, change) in changes.into_iter().enumerate() {
+        let mut world = World::new();
+        world.caps.staged_head = Some(8);
+        world
+            .before_job
+            .push((0, Box::new(|w| w.unreadable = true)));
+        let (_, _, left) = run_leaving(&mut world);
+        let left = left.expect("the head is left");
+        world.unreadable = false;
+        let before = world.pane.clone();
+        change(&mut world);
+        let outcome = take_back(&mut world, &left);
+        assert!(
+            matches!(outcome, None | Some(Outcome::Unresolved(_))),
+            "{which}: {outcome:?}"
+        );
+        assert_eq!(world.pane, before, "{which}: nothing deleted");
+        assert!(world.cell.load().suspended(), "{which}");
+    }
+}
+
+/// Scenario: Nothing is taken back after a ring that pressed Enter, that a dialog may have taken, or whose agent has no measured placeholder to prove the box empty.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_ring_whose_box_cannot_be_proved_leaves_nothing_to_take_back() {
+    let mut entered = World::new();
+    entered.enter = Enter::Submit;
+    entered.hook = false;
+    let (outcome, _, left) = run_leaving(&mut entered);
+    assert_eq!(crs(&entered), 1, "{outcome:?}");
+    assert_eq!(left, None);
+
+    let mut dialog = World::new();
+    dialog
+        .before_job
+        .push((0, Box::new(|w| w.dialog = Some("trust"))));
+    let (outcome, _, left) = run_leaving(&mut dialog);
+    assert!(matches!(outcome, Ok(Outcome::Unresolved(_))), "{outcome:?}");
+    assert_eq!(left, None);
+
+    let mut unproved = World::new();
+    unproved.caps.placeholder = false;
+    unproved
+        .before_job
+        .push((0, Box::new(|w| w.stale = Some("(".to_string()))));
+    let (outcome, _, left) = run_leaving(&mut unproved);
+    assert!(matches!(outcome, Ok(Outcome::Unresolved(_))), "{outcome:?}");
+    assert_eq!(left, None);
 }
 
 /// Scenario: An agent shows only the start of the deck's line, with the cursor away from the end of it, for longer than the deck waits for a late echo. The deck deletes nothing while the cursor is elsewhere, since the deletes would remove other characters. Once the cursor is after the text again it takes the line back; if it never is, the attempt ends unresolved with nothing deleted.

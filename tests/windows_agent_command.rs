@@ -42,6 +42,7 @@ fn main() {
     let part = std::path::PathBuf::from(&record).with_extension("part");
     let mut out = std::fs::File::create(&part).unwrap();
     writeln!(out, "program={me}").unwrap();
+    writeln!(out, "cwd={}", std::env::current_dir().unwrap().display()).unwrap();
     for arg in &args {
         writeln!(out, "arg={arg}").unwrap();
     }
@@ -126,6 +127,7 @@ fn put(dir: &Path, name: &str, kind: Kind) -> PathBuf {
 #[derive(Debug, Default)]
 struct Record {
     program: PathBuf,
+    cwd: PathBuf,
     args: Vec<String>,
     env: Vec<(String, String)>,
 }
@@ -136,6 +138,7 @@ impl Record {
         for line in text.lines() {
             match line.split_once('=') {
                 Some(("program", path)) => record.program = path.into(),
+                Some(("cwd", path)) => record.cwd = path.into(),
                 Some(("arg", arg)) => record.args.push(arg.into()),
                 Some(("env", pair)) => {
                     // A name may start with `=` (`=C:`), so the first `=` that
@@ -217,13 +220,33 @@ impl Machine {
         path: &[&Path],
         command: &str,
     ) -> Result<Record, String> {
+        self.start_in(&self.project(), agent_type, path, Some(command))
+    }
+
+    /// The project folder as a share names it: the one Windows itself has for
+    /// each drive, which leads back to this computer.
+    fn project_on_the_network(&self) -> PathBuf {
+        let local = std::fs::canonicalize(self.project()).unwrap();
+        let local = local.to_str().unwrap().trim_start_matches(r"\\?\");
+        let (drive, rest) = local.split_once(':').expect("a path with a drive");
+        PathBuf::from(format!(r"\\localhost\{drive}${rest}"))
+    }
+
+    /// [`Self::start_as`] in the folder `cwd`, or a pane without a command.
+    fn start_in(
+        &self,
+        cwd: &Path,
+        agent_type: Option<AgentType>,
+        path: &[&Path],
+        command: Option<&str>,
+    ) -> Result<Record, String> {
         let record = self.root.path().join("record.txt");
         let _ = std::fs::remove_file(&record);
         let id = self
             .registry
             .spawn_agent(SpawnOptions {
-                command: Some(command),
-                cwd: Some(self.project().to_str().unwrap()),
+                command,
+                cwd: Some(cwd.to_str().unwrap()),
                 env: self.env(path, &record),
                 agent_type,
                 ..SpawnOptions::default()
@@ -585,6 +608,98 @@ fn an_agent_started_through_the_decks_wrapper_skips_the_project_folder() {
         "{:?}",
         record.env_names()
     );
+}
+
+/// Scenario: Start agents in a network folder (`\\localhost\C$\…`), where
+/// `cmd.exe` would run them in `C:\Windows`. An agent on `PATH`, with quoted
+/// arguments or none, and a Codex behind the deck's wrapper must work in that
+/// folder. What only `cmd.exe` can start (a batch file, a line of two commands,
+/// `cmd` itself, a pane without a command) must be refused with what to do, and
+/// start nothing.
+#[test]
+fn an_agent_in_a_network_folder_works_there_or_is_refused() {
+    let machine = Machine::new();
+    let tools = machine.folder("tools");
+    let agent = put(&tools, "agent", Kind::Exe);
+    let codex = put(&tools, "codex", Kind::Exe);
+    put(&tools, "batch", Kind::Cmd);
+    let share = machine.project_on_the_network();
+    // SAFETY: Windows' environment is safe to change from any thread.
+    unsafe {
+        std::env::set_var(
+            "DOT_AGENT_DECK_WRAP_BIN",
+            env!("CARGO_BIN_EXE_dot-agent-deck"),
+        )
+    };
+
+    for cwd in [
+        share.clone(),
+        PathBuf::from(share.to_str().unwrap().replacen(r"\\", r"\\?\UNC\", 1)),
+    ] {
+        for (kind, command, program, args) in [
+            (None, "agent", &agent, &[][..]),
+            (
+                None,
+                r#"agent --say "a & b" x"#,
+                &agent,
+                &["--say", "a & b", "x"],
+            ),
+            (Some(AgentType::Codex), "codex go", &codex, &["go"]),
+            (
+                Some(AgentType::Codex),
+                r#"codex "a & b""#,
+                &codex,
+                &["a & b"],
+            ),
+        ] {
+            let ran = machine
+                .start_in(&cwd, kind, &[&tools], Some(command))
+                .unwrap_or_else(|why| panic!("`{command}` in {}: {why}", cwd.display()));
+            assert!(same_file(&ran.program, program), "`{command}`: {ran:?}");
+            assert!(
+                ran.args
+                    .ends_with(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+            );
+            assert_eq!(ran.cwd, share, "`{command}`");
+        }
+        for (kind, command) in [
+            (None, Some("batch")),
+            (None, Some("batch go")),
+            (None, Some("agent one && agent two")),
+            (None, Some("cmd")),
+            (None, None),
+            (Some(AgentType::Codex), Some("batch go")),
+            (Some(AgentType::Codex), Some("set X=1&& codex")),
+        ] {
+            let refused = machine
+                .start_in(&cwd, kind.clone(), &[&tools], command)
+                .map(|ran| panic!("{command:?} ran: {ran:?}"))
+                .unwrap_err();
+            assert!(
+                refused.starts_with("connect the share to a drive letter")
+                    && refused.contains(&format!("{} is a network path", share.display())),
+                "{command:?}: {refused}"
+            );
+        }
+    }
+
+    // The wrapper typed by hand in that folder refuses the same.
+    let ran = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["wrap", "--", "batch", "go"])
+        .current_dir(&share)
+        .envs(machine.env(&[&tools], &machine.root.path().join("wrapped.txt")))
+        .env(
+            "DOT_AGENT_DECK_SOCKET",
+            format!(r"\\.\pipe\dad-nobody-{}", std::process::id()),
+        )
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        said.contains("connect the share to a drive letter"),
+        "{said}"
+    );
+    assert!(!machine.root.path().join("wrapped.txt").exists());
 }
 
 /// Scenario: Hand `cmd.exe` two lines, which runs the first and drops the second

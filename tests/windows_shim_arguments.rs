@@ -94,6 +94,10 @@ impl Machine {
 
     /// Start the shim with `args` in the project, on a `PATH` without `sh`.
     fn start(&self, args: &[&str]) -> Output {
+        self.start_in(&self.project, args)
+    }
+
+    fn start_in(&self, folder: &Path, args: &[&str]) -> Output {
         let _ = std::fs::remove_file(self.record());
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
         let path = [
@@ -104,7 +108,7 @@ impl Machine {
         ];
         Command::new(&self.shim)
             .args(args)
-            .current_dir(&self.project)
+            .current_dir(folder)
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("DAD_TEST_RECORD", self.record())
             .env("HOME", self.root.path())
@@ -308,4 +312,29 @@ fn an_agent_that_cannot_be_started_is_reported() {
     assert_eq!(ran.status.code(), Some(126), "{ran:?}");
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(said.starts_with("claude: "), "{said:?}");
+}
+
+/// In a network folder an agent npm installed works in that folder, and one
+/// behind another batch file is refused: `cmd.exe` would run it in
+/// `C:\Windows`.
+#[test]
+fn a_batch_file_does_not_run_in_a_network_folder() {
+    for (launcher, runs) in [(npms_for_node(), true), (OTHER.to_string(), false)] {
+        let machine = Machine::new(&launcher);
+        std::fs::copy(agent_program(), machine.tools.join("node.exe")).unwrap();
+        let local = std::fs::canonicalize(&machine.project).unwrap();
+        let local = local.to_str().unwrap().trim_start_matches(r"\\?\");
+        let (drive, rest) = local.split_once(':').expect("a path with a drive");
+        let share = PathBuf::from(format!(r"\\localhost\{drive}${rest}"));
+        let ran = machine.start_in(&share, &["go"]);
+        assert_eq!(machine.got().is_some(), runs, "{ran:?}");
+        if !runs {
+            assert_eq!(ran.status.code(), Some(126), "{ran:?}");
+            let said = String::from_utf8_lossy(&ran.stderr);
+            assert!(
+                said.contains("connect the share to a drive letter"),
+                "{said}"
+            );
+        }
+    }
 }

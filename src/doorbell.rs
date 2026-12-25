@@ -1249,6 +1249,32 @@ async fn run_tick(
         let after_dialog = looks && registry.doorbell_after_dialog(&pane, &agent, hooked);
         let settling = looks && (registry.doorbell_settling(&pane, &agent, hooked) || after_dialog);
         let suspended = registry.doorbell_suspended(&agent);
+        // What an attempt that gave up left in the box is taken back once the
+        // agent shows it, so no part of the deck's line stays there, and the
+        // doorbell can ring again.
+        if suspended
+            && admission.is_some()
+            && !input.paste_open
+            && registry.doorbell_take_back_due(&pane, &agent, hooked)
+        {
+            let free = {
+                let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
+                let slot = slots.entry((pane.clone(), agent.clone())).or_default();
+                !std::mem::replace(&mut slot.busy, true)
+            };
+            if free {
+                let registry = Arc::clone(registry);
+                let slots = Arc::clone(slots);
+                tokio::spawn(async move {
+                    registry.take_back_left_line(&pane, &agent, hooked).await;
+                    let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(slot) = slots.get_mut(&(pane, agent)) {
+                        slot.busy = false;
+                    }
+                });
+            }
+            continue;
+        }
         let dirty =
             (queued || press) && refused.is_none() && registry.doorbell_evidence_dirty(&agent);
         // PRD #1666 part 3 (Q35-18b, O1): the nudge waits until the agent's
@@ -1423,7 +1449,11 @@ async fn run_tick(
             }
             let action = decide(&slot.bell, &facts, config, now);
             if action == Action::Nothing {
-                if slot.bell.is_idle() && facts.inbox.queued.is_empty() && !press {
+                if slot.bell.is_idle()
+                    && facts.inbox.queued.is_empty()
+                    && !press
+                    && !registry.doorbell_left_in_box(&agent)
+                {
                     slots.remove(&(pane.clone(), agent.clone()));
                 }
                 (None, nudge, false, admission, past_busy)
@@ -1571,7 +1601,7 @@ async fn run_tick(
                         message_id = %id,
                         attempt = report.attempt,
                         ?cause,
-                        "doorbell ring unresolved; the doorbell is suspended until the user submits or clears"
+                        "doorbell ring unresolved; the doorbell is suspended until the user submits or clears, or the deck takes its line back"
                     );
                 }
                 outcome => {

@@ -287,6 +287,42 @@ pub fn one_cmd_exe_line(command: &str) -> Result<&str, &'static str> {
     Ok(line)
 }
 
+/// Why nothing that needs `cmd.exe` is started in `folder`, a network path
+/// (PRD #2828): `cmd.exe` cannot have one as its working folder and carries on
+/// in `C:\Windows`. What to do comes first, as in a team's refusal.
+pub fn no_cmd_exe_on_the_network(folder: &str) -> String {
+    format!(
+        "connect the share to a drive letter, for example Z:, and start the agent there: {folder} \
+         is a network path, and Windows' `cmd.exe`, which this command needs, cannot run in one"
+    )
+}
+
+/// [`no_cmd_exe_on_the_network`] for the folder this process works in, for a
+/// program that is about to start `cmd.exe` in it.
+#[cfg(windows)]
+pub fn cmd_exe_refusal_here() -> Option<String> {
+    let here = std::env::current_dir().ok()?;
+    is_network_path(&here).then(|| no_cmd_exe_on_the_network(&shown_folder(&here)))
+}
+
+/// Whether `path` names a share (`\\server\share`), in which `cmd.exe` cannot
+/// work. A drive letter for a share is not one: `cmd.exe` works there.
+#[cfg(windows)]
+pub fn is_network_path(path: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    )
+}
+
+/// `folder` as a message names it.
+#[cfg(windows)]
+pub fn shown_folder(folder: &std::path::Path) -> String {
+    super::paths::shown(&folder.to_string_lossy())
+}
+
 /// `shell`, ready to run the command line `command`: `<shell> -c <command>` on
 /// Unix, and `cmd.exe` with [`cmd_exe_line`] on Windows, which refuses a command
 /// of more than one line ([`one_cmd_exe_line`]).

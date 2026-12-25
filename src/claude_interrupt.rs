@@ -277,8 +277,9 @@ impl InterruptWatcher {
 
 /// Open the transcript at `path` read-only, with its length. Refused unless
 /// the path is absolute, has no `..` and ends in `.jsonl`, and the opened file
-/// is a regular one (Unix: this user's, not reached through a final symlink,
-/// and opened without waiting on a FIFO).
+/// is a regular one of this user's, not reached through a final symlink (Unix:
+/// and opened without waiting on a FIFO; Windows: one the system or the
+/// administrators own passes too, as an elevated Claude Code leaves it).
 fn open_transcript(path: &str) -> Option<(std::fs::File, u64)> {
     let path = Path::new(path);
     if !path.is_absolute()
@@ -294,6 +295,13 @@ fn open_transcript(path: &str) -> Option<(std::fs::File, u64)> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
+    // Opens a link itself, which is then no regular file.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let file = options.open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() {
@@ -306,6 +314,12 @@ fn open_transcript(path: &str) -> Option<(std::fs::File, u64)> {
         if meta.uid() != unsafe { libc::geteuid() } {
             return None;
         }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+        crate::platform::fsperm::verify_owner_is_user_or_administrators(file.as_raw_handle())
+            .ok()?;
     }
     Some((file, meta.len()))
 }
@@ -537,10 +551,8 @@ mod tests {
         ] {
             assert_eq!(look(&bad), 0, "{bad}");
         }
-        #[cfg(unix)]
-        {
-            let link = dir.path().join("link.jsonl");
-            std::os::unix::fs::symlink(&path, &link).unwrap();
+        let link = dir.path().join("link.jsonl");
+        if crate::test_links::symlink_file(&path, &link) {
             assert_eq!(look(link.to_str().unwrap()), 0, "a symlink");
         }
         assert_eq!(look(good), 1);

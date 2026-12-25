@@ -19549,6 +19549,36 @@ fn rearm_without_brief_message(orchestration: &str, because: &str) -> String {
     )
 }
 
+/// The status line for a saved team that was not restored, and why. It names
+/// what a saved session holds: shown, never obeyed.
+fn saved_team_not_restored(team: &str, why: &str) -> String {
+    crate::untrusted_text::escape_control_and_bidi(&format!(
+        "Orchestration '{team}' not restored: {why}"
+    ))
+}
+
+/// Record on `ui` that the startup restore left the team `snap` out because it
+/// did not resolve: a warning printed on exit, and for a folder that suits no
+/// team (PRD #2828) the status line to show once the dashboard is up, which is
+/// answered, since the user can do something about it now.
+fn note_unresolved_saved_team(
+    ui: &mut UiState,
+    snap: &config::OrchestrationSnapshot,
+    reason: &RestoreResolveError,
+) -> Option<String> {
+    ui.session_warnings
+        .push(crate::untrusted_text::escape_control_and_bidi(&format!(
+            "Warning: {reason}; orchestration '{}' was not restored",
+            snap.config_name
+        )));
+    match reason {
+        RestoreResolveError::FolderUnsuitable(why) => {
+            Some(saved_team_not_restored(&snap.config_name, why))
+        }
+        _ => None,
+    }
+}
+
 /// PRD #1885: restore a saved orchestration the startup restore held back,
 /// once its trust prompt was approved: re-resolved from the saved session and
 /// gated again, so what opens is exactly the approved text (and a config that
@@ -19565,13 +19595,9 @@ fn restore_held_orchestration(
     let Some(orch_snap) = saved_pane.orchestration.as_ref() else {
         return;
     };
-    let name = crate::untrusted_text::escape_control_and_bidi(&orch_snap.config_name);
     let not_restored = |ui: &mut UiState, why: String| {
         ui.status_message = Some((
-            format!(
-                "Orchestration '{name}' not restored: {}",
-                crate::untrusted_text::escape_control_and_bidi(&why)
-            ),
+            saved_team_not_restored(&orch_snap.config_name, &why),
             std::time::Instant::now(),
         ));
     };
@@ -19981,6 +20007,9 @@ const TRUST_REQUEST_RETRY_AFTER: std::time::Duration = std::time::Duration::from
 enum RestoreResolveError {
     /// `project_path` or the saved folder cannot be canonicalized now.
     Unresolvable(String),
+    /// No team can be started in the project's folder, as the New Agent form
+    /// says it (PRD #2828).
+    FolderUnsuitable(String),
     /// The project has no configuration file now.
     ConfigMissing(String),
     /// The configuration file could not be read or parsed.
@@ -19998,7 +20027,8 @@ enum RestoreResolveError {
 impl RestoreResolveError {
     /// Whether the refusal may go away by itself, so a held saved team is
     /// kept for a later start: a folder or configuration file that is
-    /// missing or unreadable now. A configuration that was read and no
+    /// missing or unreadable now, or a disk that suits no team, which the user
+    /// can move the project off. A configuration that was read and no
     /// longer has the team, and two folders that disagree, are final.
     fn carries(&self) -> bool {
         !matches!(self, Self::Drift(_))
@@ -20008,9 +20038,10 @@ impl RestoreResolveError {
 impl std::fmt::Display for RestoreResolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unresolvable(reason) | Self::ConfigMissing(reason) | Self::Drift(reason) => {
-                f.write_str(reason)
-            }
+            Self::Unresolvable(reason)
+            | Self::FolderUnsuitable(reason)
+            | Self::ConfigMissing(reason)
+            | Self::Drift(reason) => f.write_str(reason),
             Self::ConfigUnreadable {
                 orchestration,
                 project,
@@ -20084,6 +20115,10 @@ fn resolve_orchestration_for_restore(
              refusing to re-resolve a divergent config",
             snap.config_name, snap.project_path
         )));
+    }
+    // PRD #2828: as for a new team, before anybody is asked to approve it.
+    if let Some(why) = crate::orchestrator_context::team_folder_refusal(project_dir) {
+        return Err(RestoreResolveError::FolderUnsuitable(why));
     }
 
     let cfg = match load_project_config(&canon_project) {
@@ -21750,6 +21785,8 @@ pub fn run_tui(
         // tell whether it brings them back: named in the running session's
         // status line once the loop is done, and printed on exit.
         let mut held_saved_teams: Vec<String> = Vec::new();
+        // PRD #2828: and what to say of those whose folder suits no team.
+        let mut unsuitable_teams: Vec<String> = Vec::new();
         // The saved orchestrations this run decided about: every other one
         // is carried forward ([`carried_saved_teams`]).
         let mut decided_saved_teams: HashSet<usize> = HashSet::new();
@@ -21941,11 +21978,8 @@ pub fn run_tui(
                         // be trust-checked, so it stays unrestored. Restoring
                         // it as a plain pane would run its saved command — the
                         // start role's, as captured — with no approval.
-                        ui.session_warnings
-                            .push(crate::untrusted_text::escape_control_and_bidi(&format!(
-                                "Warning: {reason}; orchestration '{}' was not restored",
-                                orch_snap.config_name
-                            )));
+                        unsuitable_teams
+                            .extend(note_unresolved_saved_team(&mut ui, orch_snap, &reason));
                         // PRD #1790 Stage 4: a folder or configuration file
                         // that is missing or unreadable now may be back
                         // later, so the team is carried; a configuration
@@ -22107,7 +22141,9 @@ pub fn run_tui(
         // PRD #1790 Stage 4: the saved teams held back are named in the
         // running session, not only on exit; the first frame restarts the
         // status line's clock, as it does the startup hook note's.
-        if let Some(status) = held_saved_teams_status(&held_saved_teams) {
+        unsuitable_teams.extend(held_saved_teams_status(&held_saved_teams));
+        if !unsuitable_teams.is_empty() {
+            let status = unsuitable_teams.join(". ");
             ui.status_message = Some((status.clone(), std::time::Instant::now()));
             startup_hook_status = Some(status);
         }
@@ -54314,6 +54350,76 @@ mod tests {
             status.is_some_and(|m| m.starts_with("Orchestration failed:")),
             "any other failure is reported as before, got {status:?}"
         );
+    }
+
+    /// Scenario: a saved, approved team's project is on a disk that suits no
+    /// team when the deck restores it. Nothing is started, the reason is in the
+    /// status line in the words a new team's refusal uses, and the saved team is
+    /// kept. Once the project is on another disk, the same restore starts it.
+    #[test]
+    fn a_saved_team_on_an_unsuitable_disk_is_not_started_and_kept() {
+        use crate::orchestrator_context::TEAM_FOLDER_REFUSAL;
+
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path().to_str().unwrap().to_owned();
+        std::fs::write(
+            project.path().join(crate::project_config::CONFIG_FILE_NAME),
+            "[[orchestrations]]\nname = 'team'\n[[orchestrations.roles]]\nname = 'lead'\n\
+             command = 'echo'\nstart = true\n",
+        )
+        .unwrap();
+        let saved_pane = config::SavedPane {
+            dir: dir.clone(),
+            name: "lead".into(),
+            command: "echo".into(),
+            mode: None,
+            orchestration: Some(config::OrchestrationSnapshot {
+                version: config::ORCHESTRATION_SNAPSHOT_VERSION,
+                roles: vec!["lead".into()],
+                start_role_index: 0,
+                orchestrator_prompt: String::new(),
+                config_name: "team".into(),
+                project_path: dir.clone(),
+                started_role_indices: vec![0],
+                display_title: None,
+            }),
+        };
+        let snap = saved_pane.orchestration.as_ref().unwrap();
+        let (team, _) = resolve_orchestration_for_restore(snap, &dir).unwrap();
+        let ctrl = Arc::new(TrustingPaneController::new(project.path(), &team));
+        *ctrl.approved.lock().unwrap() = true;
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let mut tabs = TabManager::new(ctrl.clone() as Arc<dyn PaneController>);
+        let mut restore = |ui: &mut UiState| {
+            let pending = PendingTrustRestore {
+                saved_pane: saved_pane.clone(),
+                view: ctrl.view.clone(),
+            };
+            let area = Rect::new(0, 0, 120, 40);
+            restore_held_orchestration(ui, &*ctrl, &state, &mut tabs, area, pending);
+            ctrl.inner.recorded_orchestration_names().len()
+        };
+
+        let why = "move the project to an NTFS disk: it is on a FAT one";
+        TEAM_FOLDER_REFUSAL.with(|refusal| *refusal.borrow_mut() = Some(why.into()));
+        let said = format!("Orchestration 'team' not restored: {why}");
+        assert_eq!(restore(&mut ui), 0, "nothing was started");
+        assert_eq!(ui.status_message.as_ref().unwrap().0, said);
+        assert_eq!(ui.held_saved_team_restores.len(), 1, "the entry is kept");
+
+        // The restore at startup resolves the same way: it keeps the entry, and
+        // says why in the status line and on exit.
+        let reason = resolve_orchestration_for_restore(snap, &dir).unwrap_err();
+        assert!(reason.carries());
+        assert_eq!(
+            note_unresolved_saved_team(&mut ui, snap, &reason),
+            Some(said)
+        );
+        assert!(ui.session_warnings.last().unwrap().contains(why));
+
+        TEAM_FOLDER_REFUSAL.with(|refusal| *refusal.borrow_mut() = None);
+        assert_eq!(restore(&mut ui), 1, "on another disk it starts");
     }
 
     // -----------------------------------------------------------------------

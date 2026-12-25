@@ -1059,6 +1059,114 @@ impl AgentPtyRegistry {
             .is_some_and(|doorbell| doorbell.suspended())
     }
 
+    /// Whether an attempt that gave up may still have part of its line in
+    /// `agent_id`'s box.
+    pub fn doorbell_left_in_box(&self, agent_id: &str) -> bool {
+        self.generation_doorbell(agent_id)
+            .is_some_and(|doorbell| doorbell.left_in_box().is_some())
+    }
+
+    /// What an attempt left in `generation`'s box, when it can be taken back
+    /// now: the screen shows the start of the deck's line and nothing else, or
+    /// an empty box, and no person's bytes were written since the attempt
+    /// began. `None` too while a lock is contended, and it is asked again.
+    fn removable_now(
+        &self,
+        generation: &Generation,
+        hook_route: bool,
+    ) -> Option<(
+        crate::doorbell_generation::LeftInBox,
+        Typing,
+        txn::Frame,
+        u64,
+    )> {
+        let held = generation.doorbell.left_in_box()?;
+        if !held.due(Instant::now()) || !generation.open() {
+            return None;
+        }
+        let typing = self.doorbell_typing_now(generation, hook_route)?.ok()?;
+        let marks = generation.ledger.try_hold()?.marks();
+        if marks.job_mark != held.left.j0() {
+            // A person's bytes went in since: the box is theirs to clear.
+            generation.doorbell.forget_left_in_box();
+            return None;
+        }
+        let state = generation.bus.state.try_lock().ok()?;
+        let frame = frame_of(&state, typing.profile, Some(held.left.line()));
+        let after_dialog = generation.after_dialog(&state, &frame);
+        drop(state);
+        let nudged = self
+            .repaint_nudges
+            .try_lock()
+            .ok()?
+            .contains_key(&generation.agent_id);
+        (marks.outstanding == 0 && !after_dialog && !nudged && held.left.removable(&frame))
+            .then_some((held, typing, frame, marks.watermark))
+    }
+
+    /// Whether [`Self::take_back_left_line`] has something to do now.
+    pub fn doorbell_take_back_due(&self, pane_id: &str, agent_id: &str, hook_route: bool) -> bool {
+        self.doorbell_generation(pane_id, agent_id)
+            .is_some_and(|generation| self.removable_now(&generation, hook_route).is_some())
+    }
+
+    /// Delete what an attempt that gave up left in the agent's box
+    /// ([`txn::Txn::remove_leftover`]), and lift the suspension once the box shows
+    /// empty, so the doorbell rings again on its schedule. `None` when there
+    /// was nothing to do after all.
+    pub async fn take_back_left_line(
+        self: &Arc<Self>,
+        pane_id: &str,
+        agent_id: &str,
+        hook_route: bool,
+    ) -> Option<RingReport> {
+        let generation = self.doorbell_generation(pane_id, agent_id)?;
+        let stall = self.pty_write_stall_bound();
+        let guard = within_real_time(stall, Arc::clone(&generation.writer).lock_owned()).await?;
+        if !guard.physical_boundary().line_may_start() {
+            return None;
+        }
+        let registry = Arc::clone(self);
+        // Supervised as a ring is: the task owns the writer.
+        tokio::spawn(async move {
+            let evidence = registry.subscribe_doorbell_evidence(&generation.pane_id);
+            // Read again under the writer: a person's bytes may have gone in
+            // while this waited for it.
+            let (held, typing, frame, watermark) =
+                registry.removable_now(&generation, hook_route)?;
+            let txn = txn::Txn::remove_leftover(
+                generation.doorbell.cell(),
+                &held.left,
+                &frame,
+                watermark,
+                Instant::now(),
+            );
+            tracing::info!(
+                target: "doorbell",
+                pane_id = %generation.pane_id,
+                agent_id = %generation.agent_id,
+                attempt = txn.attempt(),
+                "taking back what an earlier doorbell attempt left in the box"
+            );
+            Some(
+                registry
+                    .drive_txn(
+                        &generation,
+                        guard,
+                        txn,
+                        typing.profile,
+                        held.admitted_epoch,
+                        evidence,
+                        || async { true },
+                    )
+                    .await,
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// Whether `agent_id`'s evidence state is waiting for the agent to redraw
     /// after a layout edge (Dirty), which only an agent's own redraw or a
     /// refresh nudge ends.
@@ -1229,7 +1337,7 @@ impl AgentPtyRegistry {
             drop(guard);
             return RingReport::before_admission(RingOutcome::Suspended);
         }
-        let mut evidence = self.subscribe_doorbell_evidence(&pane);
+        let evidence = self.subscribe_doorbell_evidence(&pane);
         // Step 1: admission, with nothing written yet. The generation's
         // locks and the pane input state are read by `try_lock` and retried
         // until `D`, the admission check reads the hub the same way, and the
@@ -1405,6 +1513,37 @@ impl AgentPtyRegistry {
         if txn.attempt() > 1 {
             crate::doorbell::pause_rering_for_test(&pane, "admitted").await;
         }
+        self.drive_txn(
+            &generation,
+            guard,
+            txn,
+            typing.profile,
+            admitted_epoch.epoch(),
+            evidence,
+            still_admitted,
+        )
+        .await
+    }
+
+    /// Run an admitted transaction, or one that takes back what an earlier
+    /// attempt left, to its release.
+    #[allow(clippy::too_many_arguments)]
+    async fn drive_txn<F, Fut>(
+        self: &Arc<Self>,
+        generation: &Generation,
+        guard: tokio::sync::OwnedMutexGuard<PaneWriter>,
+        mut txn: txn::Txn<'_>,
+        profile: &'static crate::doorbell_screen::ScreenProfile,
+        admitted_epoch: u64,
+        mut evidence: tokio::sync::broadcast::Receiver<crate::agent_pty::RingEvidence>,
+        still_admitted: F,
+    ) -> RingReport
+    where
+        F: Fn() -> Fut + Send + Sync,
+        Fut: std::future::Future<Output = bool> + Send,
+    {
+        let pane = generation.pane_id.clone();
+        let agent = generation.agent_id.clone();
         self.doorbell_txn_begin(&agent);
         let line = txn.line().to_string();
         #[cfg(feature = "e2e")]
@@ -1421,9 +1560,9 @@ impl AgentPtyRegistry {
             let (wake, released) = self.ring_step(
                 &mut txn,
                 next.take(),
-                &generation,
+                generation,
                 &mut mode_step,
-                typing.profile,
+                profile,
                 &line,
                 &guard,
                 &mut job,
@@ -1548,7 +1687,7 @@ impl AgentPtyRegistry {
                 .state
                 .try_lock()
                 .ok()
-                .map(|state| frame_of(&state, typing.profile, Some(&line)));
+                .map(|state| frame_of(&state, profile, Some(&line)));
             pending.push_back(frame.map_or(txn::Event::Tick, txn::Event::Frame));
             next = pending.pop_front();
         };
@@ -1556,6 +1695,9 @@ impl AgentPtyRegistry {
         if !matches!(outcome, txn::Outcome::NothingWritten(_)) {
             generation.doorbell.ring_wrote(txn.gap_withdrew());
         }
+        generation
+            .doorbell
+            .note_left_in_box(txn.leftover(), admitted_epoch, Instant::now());
         // PRD #1666 part 3 (Q35-21, R3 §3.5): Submitted, with no human job
         // since admission: the deck's own verified submit makes the box
         // untouched again, under the writer, iff the ring's own op is the
@@ -1574,10 +1716,7 @@ impl AgentPtyRegistry {
             && ledger.marks().job_mark == txn.j0()
         {
             let ring = crate::composer_probe::epoch::DeckJobId::ring(txn.attempt());
-            let reconciled = generation
-                .bus
-                .input()
-                .reconcile_ring(ring, admitted_epoch.epoch());
+            let reconciled = generation.bus.input().reconcile_ring(ring, admitted_epoch);
             drop(ledger);
             tracing::debug!(
                 target: "doorbell",

@@ -382,6 +382,7 @@ impl Deck {
             "noheader",
             "late",
             "late_enter",
+            "stall_on_head",
         ] {
             let _ = std::fs::remove_file(base.with_extension(suffix));
         }
@@ -874,6 +875,39 @@ fn codex_028_a_ring_that_fails_midway_leaves_the_box_as_it_was() {
     let typed = codex.typed();
     assert_eq!(typed[8..], format!("{}k", "\u{7f}".repeat(8)), "{typed:?}");
     state(&deck.daemon, &codex.pane, &id, "queued");
+}
+
+/// Scenario: Start the scripted Codex screen on a machine so loaded that, sent the token head of the deck's line, it stops part-way through a redraw for 10 seconds, longer than the deck's ring goes on, and queue its first task. Once Codex draws its box again, with the head in it, the deck deletes the head and rings again: the task arrives and is acknowledged from a line that stood alone in the box, and one Enter was pressed.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_head_left_by_a_ring_that_gave_up_is_removed_and_the_task_arrives() {
+    let deck = Deck::with(&[("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "500")]);
+    let codex = deck.codex(
+        "codex-028-stalled",
+        MEASURED,
+        Some("codex"),
+        &[(".stall_on_head", "10")],
+    );
+    deck.latched(&codex, MEASURED);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    assert!(
+        common::wait_until(RING_WAIT, || deck
+            .lines(&codex.pane.agent, "doorbell attempt ended")
+            .iter()
+            .any(|l| l.contains("Unresolved"))),
+        "the first ring gives up: {:?}\n{}",
+        codex.typed(),
+        deck.log()
+    );
+    let left = codex.typed();
+    assert_eq!(left.len(), 8, "only the head was typed: {left:?}");
+    let line = delivered(&deck, &codex, &id);
+    assert_ne!(head(&line), left, "a second ring");
+    assert_eq!(
+        codex.typed(),
+        format!("{left}{}{line}\r", "\u{7f}".repeat(8)),
+        "the head, its deletes, and one whole line with its Enter"
+    );
 }
 
 /// Scenario: Start the scripted Codex screen so loaded that it draws what it is sent, and acts on an Enter, 2.5 seconds later, and queue its first task. The task still arrives and is acknowledged from one submitted line, and no second ring is typed.

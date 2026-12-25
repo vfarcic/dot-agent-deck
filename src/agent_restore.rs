@@ -2651,10 +2651,21 @@ async fn start(
     let cwd = target.record.cwd.clone().unwrap_or_default();
     let expected = target.record.cwd_identity;
     let work = target.record.work.clone();
+    let of_a_team = target.record.orchestration.is_some();
     let folder = tokio::task::spawn_blocking(move || {
         let dir = verified_folder(&cwd, expected)?;
+        // PRD #2828: a team's agent comes back only where a team can start.
+        if let Some(why) = of_a_team
+            .then(|| crate::orchestrator_context::team_folder_refusal(Path::new(&cwd)))
+            .flatten()
+        {
+            return Ok(Err((
+                RestoreRefusal::FolderUnsafe,
+                format!("Refused: {why}"),
+            )));
+        }
         if let Some(why) = auto.then(|| folder_open_to_others(&dir)).flatten() {
-            return Ok(Err(why));
+            return Ok(Err((RestoreRefusal::FolderOpen, why)));
         }
         let task = if wants_task {
             match saved_task(&dir, &work) {
@@ -2674,10 +2685,10 @@ async fn start(
     .await;
     let (dir, task) = match folder {
         Ok(Ok(Ok(found))) => found,
-        Ok(Ok(Err(why))) => {
+        Ok(Ok(Err((reason, message)))) => {
             return Started::Refused(RestoreRefused {
-                message: why,
-                ..RestoreRefused::new(Some(attempt), RestoreRefusal::FolderOpen)
+                message,
+                ..RestoreRefused::new(Some(attempt), reason)
             });
         }
         Ok(Err(reason)) => return refuse(reason),

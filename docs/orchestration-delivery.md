@@ -25,7 +25,7 @@ When messages wait while the agent is idle, the desktop tile and the TUI card sa
 | `not taken: the agent shows as busy but has sent nothing for a while. …` | The deck rings the doorbell once the agent's box is empty and ready, such as after you stopped a Devin turn with Esc. If the pane shows it idle and nothing arrives, ask it there to run `dot-agent-deck inbox fetch`. If it really is working, wait. |
 | `waiting for the agent to fetch it. Send it a prompt.` | The deck does not type into this agent (you turned its doorbell off, the agent has none, or a box the deck can't check was typed into). Type a prompt in its pane ([troubleshooting](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)). |
 | `waiting: the agent did not take the deck's Enter. Send it a prompt.` | Send the agent a prompt. |
-| `waiting: the deck's notice may be in its input. Check it before Enter.` | Delete the deck's line, or send it. The deck types nothing more until you submit or clear the box. |
+| `waiting: the deck's notice may be in its input. Check it before Enter.` | Delete the deck's line, or send it. The deck types nothing more until the box is clear. |
 | `waiting: a dialog may have taken the deck's keys. Check its pane.` | Check what the dialog did, then submit or clear the input box. |
 
 The words go once the agent takes its messages or starts working; the last two go once you submit or clear the box.
@@ -53,9 +53,10 @@ Messages waiting for an agent that restarts or exits are not handed to its repla
 
 ### After you interrupt an agent
 
-When you interrupt an agent's turn with `Esc` or `Ctrl+C`, its card turns **Idle** and the deck gives you a minute to say what you want instead: messages waiting for that agent are not handed over until 60 seconds after the interrupt. If you send a prompt within that minute, it goes first, and the messages follow that turn as usual. It works the same in the desktop app and the TUI, with nothing to set.
+When you interrupt an agent's turn with `Esc` or `Ctrl+C`, its card turns **Idle** and the deck holds its waiting messages for 60 seconds, so you can say what you want instead. A prompt you send in that minute goes first, and the messages follow that turn. It works the same in the desktop app and the TUI.
 
-- It covers Claude Code, Codex, OpenCode and Pi. **Antigravity** reports an interrupted turn the same way as a finished one, and **Devin** documents no signal for one, so a message waiting for either can arrive sooner.
+- After the minute, Claude Code, OpenCode, Pi and, on Linux, **Codex** get their messages. On macOS and Windows, Codex gets them once you send it a prompt.
+- **Antigravity** reports an interrupted turn the same way as a finished one, and **Devin** documents no signal for one, so a message waiting for either can arrive sooner.
 - If you stop Claude Code before it has answered anything, it puts your prompt back in its input box and does not report the interrupt: the card keeps **Thinking**, and messages can wait until you send it or another prompt.
 - A message the agent already had in its own queue when you interrupted it is not taken back.
 - A button you press on a card is sent without this wait.

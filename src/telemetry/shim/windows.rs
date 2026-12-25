@@ -292,6 +292,9 @@ fn command_for(program: &Path, args: &[OsString], line: &[u16]) -> io::Result<Co
             let why = format!("not started through {}: {why}", program.display());
             io::Error::new(io::ErrorKind::InvalidInput, why)
         };
+        if let Some(why) = crate::platform::shell::cmd_exe_refusal_here() {
+            return Err(refused(&why));
+        }
         let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
         let (Some(batch), Some(args)) = (program.to_str(), args) else {
             return Err(refused("its path or an argument is not Unicode text"));

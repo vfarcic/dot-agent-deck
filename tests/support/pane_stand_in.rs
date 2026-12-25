@@ -199,6 +199,9 @@ mod windows {
     pub const SOURCE: &str = "DAD_TEST_AGENT_SOURCE";
     /// Set when it starts with line editing on.
     pub const EDITS_LINES: &str = "DAD_TEST_AGENT_EDITS_LINES";
+    /// Set when it asks its terminal whether it reads OSC 7501, and then
+    /// whether to trust its folder, before its session starts.
+    pub const ASKS_TRUST: &str = "DAD_TEST_AGENT_ASKS_TRUST";
     /// What its input box has to end on for it to turn line editing on,
     /// before it draws the box again.
     pub const EDITS_LINES_AT: &str = "DAD_TEST_AGENT_EDITS_LINES_AT";
@@ -365,6 +368,37 @@ mod windows {
         serde_json::from_slice(&output.stdout).unwrap_or_default()
     }
 
+    /// Ask as Claude Code 2.1.353 does in a folder it has not started in: first
+    /// whether its terminal reads OSC 7501, then, only of one that says so,
+    /// whether to trust the folder, until the file `trusted` is there. What came
+    /// in for the first question, up to a string terminator, is in `answer`, and
+    /// what came in after that in `at-the-question`.
+    fn ask_whether_to_trust(dir: &Path, console: &Console) {
+        let wait = |mut done: Box<dyn FnMut(&str) -> bool>, limit: u64| {
+            let started = Instant::now();
+            let mut taken = String::new();
+            while !done(&taken) && started.elapsed() < Duration::from_secs(limit) {
+                taken.push_str(&console.keys().0);
+            }
+            taken
+        };
+        console.write("\x1b]7501;?\x07");
+        // Claude Code waits about a second; a loaded test machine gets longer.
+        let answer = wait(Box::new(|taken| taken.ends_with("\x1b\\")), 20);
+        append(dir, "answer.partial", &answer);
+        std::fs::rename(dir.join("answer.partial"), dir.join("answer")).expect("the answer");
+        if !answer.starts_with("\x1b]7501;?:") {
+            return;
+        }
+        console.write(
+            "\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07",
+        );
+        let trusted = dir.join("trusted");
+        let typed = wait(Box::new(move |_| trusted.exists()), 200);
+        append(dir, "at-the-question", &typed);
+        console.write("\x1b]7501;state=clear\x07");
+    }
+
     /// Run the deck with the arguments `run` in its folder lists, as an agent
     /// runs a command, and leave how it went in `ran`.
     fn run_an_order(dir: &Path) {
@@ -383,7 +417,8 @@ mod windows {
     }
 
     /// Submit `text` as the agent does: its prompt hook, what that adds shown
-    /// in the session's transcript, and its turn-end hook.
+    /// in the session's transcript, and its turn-end hook, unless the turn is
+    /// to go on.
     fn submit(dir: &Path, plays: Plays, text: &str) {
         let answer = hook(dir, plays, "UserPromptSubmit", json!({"prompt": text}));
         if let Some(context) = answer["hookSpecificOutput"]["additionalContext"].as_str() {
@@ -393,7 +428,19 @@ mod windows {
                 "hookName": "UserPromptSubmit", "hookEvent": "UserPromptSubmit"}});
             append(dir, "session.jsonl", &format!("{taken}\n"));
         }
-        hook(dir, plays, "Stop", json!({}));
+        if !dir.join("keep-working").exists() {
+            hook(dir, plays, "Stop", json!({}));
+        }
+    }
+
+    /// End the turn as Claude Code ends one its user interrupted: with a record
+    /// in the session's transcript, and no hook.
+    fn interrupt(dir: &Path) {
+        let record = json!({"type": "user", "isSidechain": false,
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "message": {"role": "user", "content": [
+                {"type": "text", "text": "[Request interrupted by user]"}]}});
+        append(dir, "session.jsonl", &format!("{record}\n"));
     }
 
     /// Be the agent until the pane closes, or for four minutes. Does nothing
@@ -405,8 +452,10 @@ mod windows {
     /// start.
     /// A file `raw` or `edits-lines` put there sets the input mode, and is
     /// gone once it is set; a file `run`, a JSON list, has it run the deck with
-    /// those arguments, and how that went is in `ran`; a file `end` ends it at
-    /// once, its box still drawn.
+    /// those arguments, and how that went is in `ran`; while a file
+    /// `keep-working` is there, a turn it starts does not end; a file
+    /// `interrupt` has it end that turn as an interrupted one, and both are gone
+    /// then; a file `end` ends it at once, its box still drawn.
     pub fn be_an_agent() {
         let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) else {
             return;
@@ -435,6 +484,9 @@ mod windows {
             let screen = plays.screen(&composer.text, transcript, usize::from(COLS));
             console.write(&format!("{cleared}{screen}"));
         };
+        if std::env::var_os(ASKS_TRUST).is_some() {
+            ask_whether_to_trust(&dir, &console);
+        }
         // Its own screen, and pastes marked as such, which a typed press needs.
         console.write("\x1b[?1049h\x1b[2J\x1b[?2004h");
         draw(&composer, &transcript, "");
@@ -458,6 +510,11 @@ mod windows {
                 std::process::exit(1);
             }
             run_an_order(&dir);
+            if dir.join("interrupt").exists() {
+                std::fs::remove_file(dir.join("keep-working")).expect("a turn that goes on");
+                interrupt(&dir);
+                std::fs::remove_file(dir.join("interrupt")).expect("take the order");
+            }
             let (keys, resized) = console.keys();
             if !keys.is_empty() {
                 append(&dir, "keys", &keys);

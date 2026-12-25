@@ -936,6 +936,11 @@ pub enum AgentPtyError {
     /// refused before the PTY is opened. The payload is the path as given.
     #[error("working directory \"{}\" is not a directory", crate::platform::paths::shown(.0))]
     CwdNotADirectory(String),
+    /// PRD #2828: the command needs Windows' `cmd.exe`, which cannot work in the
+    /// network folder it was to start in. The payload is the whole sentence
+    /// ([`crate::platform::shell::no_cmd_exe_on_the_network`]).
+    #[error("{0}")]
+    NoCmdExeOnTheNetwork(String),
     /// A spawn's working directory lies inside a directory this daemon is
     /// removing (issue #1612): a worktree that
     /// [`AgentPtyRegistry::hold_dir_for_removal`] found unused and is about to
@@ -2255,23 +2260,13 @@ fn start_windows_command(
     command: &str,
     shell: &str,
 ) -> Result<(), AgentPtyError> {
-    use crate::platform::exe_lookup::{LookupStyle, is_batch_file, windows_command_program};
+    use crate::platform::exe_lookup::is_batch_file;
     use crate::platform::shell::{cmd_exe_line, cmd_exe_path};
 
     let line = if command_needs_shell_wrap(command) || command.contains('"') {
         cmd_exe_line(command)
     } else {
-        let style = LookupStyle::Windows {
-            pathext: cmd.get_env("PATHEXT").map(Into::into),
-        };
-        // Where `portable-pty` starts a child that was given no working directory.
-        let cwd = cmd
-            .get_cwd()
-            .map(|dir| dir.as_os_str())
-            .or_else(|| cmd.get_env("USERPROFILE"))
-            .map(std::path::PathBuf::from);
-        let program = windows_command_program(command, cmd.get_env("PATH"), cwd.as_deref(), &style)
-            .map_err(AgentPtyError::Spawn)?;
+        let program = windows_program(cmd, command)?;
         match program.to_str().filter(|_| is_batch_file(&program)) {
             Some(path) => cmd_exe_line(&cmd_exe_path(path)),
             None => {
@@ -2286,6 +2281,86 @@ fn start_windows_command(
     for (name, value) in line.env {
         cmd.env(name, value);
     }
+    Ok(())
+}
+
+/// The file that `word`, a command's first one, starts for `cmd`'s child.
+#[cfg(windows)]
+fn windows_program(cmd: &CommandBuilder, word: &str) -> Result<std::path::PathBuf, AgentPtyError> {
+    use crate::platform::exe_lookup::{LookupStyle, windows_command_program};
+
+    let style = LookupStyle::Windows {
+        pathext: cmd.get_env("PATHEXT").map(Into::into),
+    };
+    // Where `portable-pty` starts a child that was given no working directory.
+    let cwd = cmd
+        .get_cwd()
+        .map(|dir| dir.as_os_str())
+        .or_else(|| cmd.get_env("USERPROFILE"))
+        .map(std::path::PathBuf::from);
+    windows_command_program(word, cmd.get_env("PATH"), cwd.as_deref(), &style)
+        .map_err(AgentPtyError::Spawn)
+}
+
+/// [`start_windows_command`] for a child whose folder is the network path
+/// `folder`, where `cmd.exe` runs in `C:\Windows` instead (PRD #2828). A
+/// command that is one program with its arguments is started without `cmd.exe`,
+/// npm's launchers through what they start. Anything else is refused, the
+/// `cmd.exe` of a pane without a command included. `launch` is that command as
+/// it would be started, `None` for such a pane.
+///
+/// What the deck's wrapper is to start is judged here too, so that nothing is
+/// started when it could not be. A batch file found only behind the launch shim
+/// is refused by the shim, in the pane.
+#[cfg(windows)]
+fn start_command_on_the_network(
+    cmd: &mut CommandBuilder,
+    launch: Option<&crate::wrap::LaunchCommand>,
+    folder: &std::path::Path,
+) -> Result<(), AgentPtyError> {
+    use crate::platform::exe_lookup::is_batch_file;
+    use crate::platform::shell::{no_cmd_exe_on_the_network, shown_folder};
+    use crate::wrap::{LaunchCommand, is_cmd_exe, words_without_cmd_exe};
+
+    let refused =
+        || AgentPtyError::NoCmdExeOnTheNetwork(no_cmd_exe_on_the_network(&shown_folder(folder)));
+    let words = match launch.ok_or_else(refused)? {
+        LaunchCommand::Line(line) => words_without_cmd_exe(line),
+        // `<deck> wrap … -- cmd.exe /C <command>`
+        LaunchCommand::Argv(argv) => argv
+            .iter()
+            .position(|word| word == "--")
+            .zip(argv.last())
+            .and_then(|(at, command)| {
+                let mut words = argv[..=at].to_vec();
+                words.extend(words_without_cmd_exe(command)?);
+                Some(words)
+            }),
+    }
+    .ok_or_else(refused)?;
+
+    // The program `word` starts, and the script npm's launcher gives it.
+    let direct = |cmd: &CommandBuilder, word: &str| {
+        let program = windows_program(cmd, word)?;
+        if is_batch_file(&program) {
+            crate::telemetry::shim::npm_starts(&program).ok_or_else(refused)
+        } else if is_cmd_exe(&program) {
+            Err(refused())
+        } else {
+            Ok((program, None))
+        }
+    };
+    let (program, script) = direct(cmd, &words[0])?;
+    if words.get(1).is_some_and(|word| word == "wrap")
+        && let Some(at) = words.iter().position(|word| word == "--")
+        && let Some(wrapped) = words.get(at + 1)
+    {
+        direct(cmd, wrapped)?;
+    }
+    *cmd.get_argv_mut() = std::iter::once(program.into_os_string())
+        .chain(script.map(std::path::PathBuf::into_os_string))
+        .chain(words.into_iter().skip(1).map(Into::into))
+        .collect();
     Ok(())
 }
 
@@ -2416,10 +2491,7 @@ fn spawn_with_dir(
         .map(|c| crate::wrap::wrap_launch_command(c, &resolved_agent, &default_shell));
 
     #[cfg(windows)]
-    let windows_command = match &launch_command {
-        Some(crate::wrap::LaunchCommand::Line(c)) => Some(c.clone()),
-        _ => None,
-    };
+    let windows_command = launch_command.clone();
 
     let mut cmd = match launch_command {
         Some(crate::wrap::LaunchCommand::Argv(argv)) => {
@@ -2678,9 +2750,18 @@ fn spawn_with_dir(
         prepared_launch = Some(prepared_launch_folder(opts.cwd, dir));
     }
     #[cfg(windows)]
-    if let Some(command) = windows_command {
-        agent_argv = Some(cmd.get_argv().clone());
-        start_windows_command(&mut cmd, &command, &default_shell)?;
+    {
+        let folder = cmd
+            .get_cwd()
+            .map(std::path::PathBuf::from)
+            .filter(|dir| crate::platform::shell::is_network_path(dir));
+        if let Some(folder) = folder {
+            agent_argv = Some(cmd.get_argv().clone());
+            start_command_on_the_network(&mut cmd, windows_command.as_ref(), &folder)?;
+        } else if let Some(crate::wrap::LaunchCommand::Line(command)) = &windows_command {
+            agent_argv = Some(cmd.get_argv().clone());
+            start_windows_command(&mut cmd, command, &default_shell)?;
+        }
     }
     // Issue #1233 item 2: as late as the parent can decide it. See `spawn_in`.
     #[cfg(unix)]
@@ -7006,7 +7087,7 @@ impl PaneWriter {
     /// moves neither the input epoch nor the pane's input record.
     fn queue_terminal_reply(&self) -> Option<DeckJob> {
         self.queue_deck_job_as(
-            crate::status_osc::QUERY_REPLY.to_vec(),
+            crate::status_osc::query_reply_input(),
             Arc::default(),
             ByteSource::TerminalReply,
             None,

@@ -59,6 +59,31 @@ pub const AUTH_SETTLE: Duration = Duration::from_millis(1500);
 /// which the deck's input-box check tracks.
 pub const QUERY_REPLY: &[u8] =
     b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+/// [`QUERY_REPLY`] as it is written into a pane's input.
+///
+/// On Windows that is not the reply itself: ConPTY's input parser drops an OSC
+/// sequence. So each character goes as the key event ConPTY reads one from
+/// (win32 input mode), and a program that reads its console's input as VT gets
+/// the characters.
+pub fn query_reply_input() -> Vec<u8> {
+    #[cfg(windows)]
+    return as_key_events(QUERY_REPLY);
+    #[cfg(not(windows))]
+    QUERY_REPLY.to_vec()
+}
+
+/// `text` as win32 input mode key events (`CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`),
+/// a press and a release for each byte, with no virtual key: it is the
+/// character that counts. Each event is 16 bytes long, so a reader that takes
+/// its input 256 or 4096 bytes at a time cuts none of a reply it reads from
+/// the start: conhost can take an ESC at the end of what it read for the key.
+#[cfg(any(windows, test))]
+fn as_key_events(text: &[u8]) -> Vec<u8> {
+    text.iter()
+        .flat_map(|c| format!("\x1b[0;0;{c:03};1;0;1_\x1b[0;0;{c:03};0;0;1_").into_bytes())
+        .collect()
+}
+
 /// The card's words for an agent waiting to be told whether to trust the
 /// folder it was started in, whatever words (or none) the agent reports it
 /// with. Antigravity's own.
@@ -570,6 +595,30 @@ impl AuthSettle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reply's key events, read back, are its bytes in order, each pressed
+    /// and then released, in events of one length.
+    #[test]
+    fn a_reply_as_key_events_spells_the_same_bytes() {
+        let events = as_key_events(QUERY_REPLY);
+        assert_eq!(events.len(), QUERY_REPLY.len() * 32);
+        for (pair, byte) in events.chunks(32).zip(QUERY_REPLY) {
+            for (event, down) in pair.chunks(16).zip(["1", "0"]) {
+                let event = std::str::from_utf8(event).unwrap();
+                let fields: Vec<&str> = event
+                    .strip_prefix("\x1b[")
+                    .and_then(|e| e.strip_suffix('_'))
+                    .expect("one whole event")
+                    .split(';')
+                    .collect();
+                assert_eq!(fields[2].parse::<u8>().unwrap(), *byte);
+                assert_eq!(
+                    [fields[0], fields[1], fields[3], fields[4], fields[5]],
+                    ["0", "0", down, "0", "1"]
+                );
+            }
+        }
+    }
 
     fn scan_all(chunks: &[&[u8]]) -> Vec<OscSignal> {
         let mut scanner = Osc7501Scanner::new("antigravity");

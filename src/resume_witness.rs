@@ -374,12 +374,10 @@ mod tests {
             WitnessWatch::open(w, Path::new("rollout-x-a.jsonl"), 0, ID).is_none(),
             "relative"
         );
-        #[cfg(unix)]
-        {
-            let sub = dir.path().join("sub");
-            std::fs::create_dir(&sub).unwrap();
-            let link = rollout(&sub);
-            std::os::unix::fs::symlink(&path, &link).unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let link = rollout(&sub);
+        if crate::test_links::symlink_file(&path, &link) {
             assert!(WitnessWatch::open(w, &link, 0, ID).is_none(), "a link");
         }
     }
