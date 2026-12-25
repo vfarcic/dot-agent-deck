@@ -70,7 +70,7 @@ Both clients show the list, read-only and marked **set at install**: one line pe
 
 - **A Claude subscription: Claude Code only.** Run `claude setup-token` on your machine, put the token in a Secret and list it as `claude-subscription` ([Put a key in the cluster](#put-a-key-in-the-cluster)). With `anthropic` listed too, Claude Code uses the subscription and OpenCode the API key. A token sent this way has not been tested with Anthropic: if Claude Code shows `Please run /login`, it was refused, so check the Secret, or list only `anthropic`.
 - **Codex and OpenCode logins: not offered.** They use API keys.
-- **Cloud identities: not available.** With Substrate 1.0.1, a sandbox cannot use the cluster's cloud identity to reach a model provider, such as Amazon Bedrock or Google Vertex AI through workload identity.
+- **Cloud identities: not available.** With Substrate 1.0.1, a sandbox cannot use the cluster's cloud identity to reach a model provider, such as Amazon Bedrock or Google Vertex AI through workload identity ([substrate#1661](https://github.com/agent-substrate/substrate/issues/1661)). Claude Code can also reach Bedrock with a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`; the deck does not set that up, and that route has not been tested with the deck.
 
 ## What an agent can reach
 
