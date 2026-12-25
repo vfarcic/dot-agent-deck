@@ -1323,7 +1323,8 @@ assert independent_review_at(SHA, pair(3600), [], [], now=T) is None
 
 /// Scenario: each condition that rules the summary out before the diff is
 /// compared: it is still within the settle period, a code review in progress
-/// names the head, there is no code review, or the summary names another commit.
+/// names the head, the older code review was itself edited too recently to be
+/// finished, there is no code review, or the summary names another commit.
 /// None of them costs the compare reads.
 #[test]
 fn a_summary_that_cannot_stand_in_costs_no_compare() {
@@ -1334,6 +1335,8 @@ fresh = dict(summary, created_at=iso(T - 120), updated_at=iso(T - 120))
 assert covers([fresh, review]) is None, 'the first-review grace is not the summary\'s'
 early = qodo_summary(marker(SHA), created=iso(T - 9000), updated=iso(T - 30))
 assert covers([summary, early]) is None
+assert covers([early, summary, review]) is None, 'an older review outranked one of the head'
+assert covers([summary, dict(review, updated_at=iso(T - SETTLE + 1))]) is None
 assert covers([summary]) is None
 assert covers([dict(summary, body=summary['body'].replace(SHA, OLDER)), review]) is None
 assert covers([dict(summary, updated_at=None), review]) is None

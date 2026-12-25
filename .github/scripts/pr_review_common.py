@@ -625,17 +625,21 @@ def _summary_stands_in(sha, login, comments, now, same_diff):
       * the summary names the head, and its last edit is the settle period old
         (no first-review grace, which is for a review posted in one step);
       * a review comment names the commit it reviewed, so a review that failed
-        or has not landed does not pass;
+        or has not landed does not pass, and has itself settled, because its
+        marker moves to a commit before that commit's review is finished (#2564);
       * `same_diff(reviewed, sha)` says the diff is the same at both. It is
         asked last because it costs two reads; without one the answer is no.
     """
     review_title, summary_title = REVIEW_AND_SUMMARY_TITLES[login]
     mine = [c for c in comments if ((c.get("user") or {}).get("login")) == login]
-    reviews = [c.get("body") or "" for c in mine if _is_titled(c, review_title)]
-    if same_diff is None or any(sha in body for body in reviews):
+    reviews = [c for c in mine if _is_titled(c, review_title)]
+    if same_diff is None or any(sha in c["body"] for c in reviews):
         return None
-    reviewed = [m for body in reviews for m in _REVIEWED_COMMIT.findall(body)]
+    reviewed = [(m, c) for c in reviews for m in _REVIEWED_COMMIT.findall(c["body"])]
     if not reviewed:
+        return None
+    older, review = reviewed[-1]
+    if not _summary_settled(login, review, now):
         return None
     settle, _first_review_settle = SUMMARY_SETTLE_SECONDS[login]
     for comment in mine:
@@ -646,7 +650,7 @@ def _summary_stands_in(sha, login, comments, now, same_diff):
             and updated is not None
             and now - updated >= settle
         ):
-            return reviewed[-1] if same_diff(reviewed[-1], sha) else None
+            return older if same_diff(older, sha) else None
     return None
 
 
