@@ -19,6 +19,8 @@
 //!   [`super::check::SubstrateTestReport`]; a person's connection check
 //!   answers it instead of reaching a cluster. A file that cannot be read as
 //!   a report is ignored, and the real check runs.
+//! - [`ATESPACE_ENV`] lists the sandboxes and templates a removal of the
+//!   stand-in deck finds and deletes; without it there are none.
 //!
 //! The change and check hooks act after the daemon has refused an agent's
 //! pane, so none changes who may change the settings or run the check; the
@@ -47,6 +49,22 @@ pub const GET_UNANSWERED_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_GET_UNANSWER
 
 /// The JSON report a connection check answers instead of running.
 pub const REPORT_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_REPORT";
+
+/// What the stand-in deck's atespace holds: `actor/<name>` and
+/// `template/<name>`, separated by commas.
+pub const ATESPACE_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_ATESPACE";
+
+/// The names [`ATESPACE_ENV`] lists: the actors, then the templates.
+pub fn atespace_objects() -> (Vec<String>, Vec<String>) {
+    let listed = std::env::var(ATESPACE_ENV).unwrap_or_default();
+    let of = |kind: &str| {
+        listed
+            .split(',')
+            .filter_map(|object| Some(object.strip_prefix(kind)?.to_string()))
+            .collect()
+    };
+    (of("actor/"), of("template/"))
+}
 
 /// The longest a settings change waits at the barrier.
 pub const BARRIER_LIMIT: Duration = Duration::from_secs(60);

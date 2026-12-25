@@ -278,6 +278,9 @@ export function tauriClusterSetupApi(invoke: () => Promise<Invoke>): ClusterSetu
 
 /** The deck the preview's changes are about. */
 const FIXTURE_DECK_NAME = "team-deck";
+
+/** The version an upgrade goes to: the one the TUI's docs screenshots, which run the real binary, showed when they were last captured. */
+export const FIXTURE_CLIENT_VERSION = "0.52.4";
 /** The preview's removals, done and with an agent left: their steps, and what is read at the end. A Rust test in `desktop/src-tauri/src/cluster_setup.rs` holds them to what the shared library writes. */
 const FIXTURE_REMOVALS: Readonly<Record<"removed" | "incomplete", { steps: string[]; lines: string[] }>> = removals;
 /** The fixture's two contexts, the TUI capture's. */
@@ -416,7 +419,7 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
       return {
         title: request.selections.length === 1 ? `${WORDS.upgrade} ${name}` : WORDS.upgradeAll,
         warning: WORDS.upgradeWarning,
-        detail: `This runs helm upgrade to this client's version, 0.41.0, keeping each deck's values, for: ${request.selections.length === 1 ? name : `${name}, review`}.`,
+        detail: `This runs helm upgrade to this client's version, ${FIXTURE_CLIENT_VERSION}, keeping each deck's values, for: ${request.selections.length === 1 ? name : `${name}, review`}.`,
         confirm: WORDS.upgrade,
         selections: request.selections.length ? request.selections.map(pinned) : ["deck-k7m2q4xa", "deck-r3v13wdk"],
       };
@@ -541,7 +544,7 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
       if (request.kind === "upgrade") {
         const names = request.selections.length === 1 ? [name] : [name, "review"];
         for (const each of names) onLine(`${each}: helm upgrade runs`);
-        return { ok: true, forgotten: false, lines: names.map((each) => `${each} runs 0.41.0.`) };
+        return { ok: true, forgotten: false, lines: names.map((each) => `${each} runs ${FIXTURE_CLIENT_VERSION}.`) };
       }
       onLine("helm upgrade runs");
       return { ok: true, forgotten: false, lines: [`${name}'s credentials list is applied.`] };

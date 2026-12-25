@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CLUSTER_SETUP_WORDS as WORDS, fixtureClusterSetupApi, type ClusterSetupApi, type Managed } from "../lib/clusterSetup";
+import { CLUSTER_SETUP_WORDS as WORDS, FIXTURE_CLIENT_VERSION, fixtureClusterSetupApi, type ClusterSetupApi, type Managed } from "../lib/clusterSetup";
 import { ClusterManageDialog, type ClusterManageOpening } from "./ClusterManageDialog";
 
 /* A made-up key of a shape the deck refuses; never a real one. */
@@ -91,7 +91,7 @@ describe("Remove deck, Upgrade and Change credentials (PRD #2662 M9e)", () => {
     expect(screen.getByTestId("cluster-manage-detail")).toHaveTextContent("team-deck, review");
     fireEvent.click(button);
     expect(run).toHaveBeenCalledWith({ kind: "upgrade", selections: ["deck-k7m2q4xa", "deck-r3v13wdk"] }, expect.any(Function));
-    expect(await screen.findByTestId("cluster-manage-result")).toHaveTextContent("review runs 0.41.0.");
+    expect(await screen.findByTestId("cluster-manage-result")).toHaveTextContent(`review runs ${FIXTURE_CLIENT_VERSION}.`);
   });
 
   /// Scenario: The window is too short for the whole of the warning, so Upgrade is off and the dialog says to make the window bigger; made bigger, Upgrade works.

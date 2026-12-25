@@ -1340,10 +1340,16 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                             },
                         );
                     }
-                    if let Some(unread) = &found.unread {
-                        wrap(&mut lines, "    ", "    ", unread, dim);
-                    }
                 }
+            }
+            // With no deck found too, as the desktop shows it: one may be in
+            // the namespace that could not be searched.
+            if let Some(Ok(Found {
+                unread: Some(unread),
+                ..
+            })) = &deck.found
+            {
+                wrap(&mut lines, "    ", "    ", unread, dim);
             }
         }
         Screen::Confirm { writes, .. } => {
@@ -1814,22 +1820,15 @@ mod tests {
     }
 
     /// A namespace named like a token, which the user may list but not
-    /// search, is hidden on the screen, with nothing of the name left.
+    /// search, is hidden on the screen, with nothing of the name left; the
+    /// note that it was not searched is there with a deck found elsewhere and
+    /// with none.
     #[cfg(unix)]
     #[test]
     fn a_namespace_that_could_not_be_searched_is_drawn_hidden() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let kubectl = dir.path().join("kubectl");
-        crate::test_isolation::write_script(
-            &kubectl,
-            "#!/bin/sh\ncase \"$*\" in\n\
-             *' get namespaces '*) printf 'team-a\\nglpat-aaaaaaaaaaaaaaaaaaaa\\n' ;;\n\
-             *--namespace=team-a*) printf 'team-a\\tweb\\tk7m2q4xa\\t1\\n' ;;\n\
-             *) echo 'statefulsets.apps is forbidden' >&2; exit 1 ;;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: nextest runs each test in a process of its own.
         unsafe {
             std::env::set_var(crate::cluster_link::kubectl::KUBECTL_ENV, &kubectl);
@@ -1838,15 +1837,43 @@ mod tests {
                 dir.path().join("cluster-decks.toml"),
             );
         }
-        let mut ui = settings();
-        ui.add_deck.found = Some(setup::found_decks(None, "kind-dev"));
-        let (text, _) = drawn(&ui, 160, 50);
-        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            words.contains("namespace (hidden: it looks like a credential)"),
-            "{text}"
-        );
-        assert!(!text.contains("glpat") && !text.contains("aaaa"), "{text}");
+        for (in_team_a, row) in [
+            (r"team-a\tweb\tk7m2q4xa\t1\n", "web · namespace team-a"),
+            ("", setup::words::FOUND_NONE),
+        ] {
+            crate::test_isolation::write_script(
+                &kubectl,
+                format!(
+                    "#!/bin/sh\ncase \"$*\" in\n\
+                     *' get namespaces '*) printf 'team-a\\nglpat-aaaaaaaaaaaaaaaaaaaa\\n' ;;\n\
+                     *--namespace=team-a*) printf '{in_team_a}' ;;\n\
+                     *) echo 'statefulsets.apps is forbidden' >&2; exit 1 ;;\nesac\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut ui = settings();
+            ui.add_deck.found = Some(setup::found_decks(None, "kind-dev"));
+            let (text, _) = drawn(&ui, 160, 50);
+            let words = text
+                .replace('│', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let list = words
+                .split_once(&format!("{}: ", setup::FOUND_TITLE))
+                .unwrap_or_else(|| panic!("{text}"))
+                .1;
+            assert!(list.starts_with(row), "{text}");
+            assert!(
+                words.contains(
+                    "Not searched, since they could not be listed: \
+                     namespace (hidden: it looks like a credential)"
+                ),
+                "{text}"
+            );
+            assert!(!text.contains("glpat") && !text.contains("aaaa"), "{text}");
+        }
     }
 
     /// Scenario: Press A on the dashboard. Add a deck asks where the new deck should run, with the cluster chosen, the agent that will install it, and Set it up by hand; at 80×24 every word still fits.

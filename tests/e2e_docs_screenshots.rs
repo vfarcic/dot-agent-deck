@@ -4410,10 +4410,16 @@ impl ConnectedClusterDeck {
         use base64::Engine as _;
         use dot_agent_deck::cluster_deck_cli::{Target, keys::LinkKeys};
         let deck = substrate_form_with(|builder| {
-            builder.with_env(
-                dot_agent_deck::agent_link::direct::CREDENTIALS_ENV,
-                SUBSTRATE_CREDENTIALS,
-            )
+            builder
+                .with_env(
+                    dot_agent_deck::agent_link::direct::CREDENTIALS_ENV,
+                    SUBSTRATE_CREDENTIALS,
+                )
+                // What a removal deletes for the deck's one agent.
+                .with_env(
+                    dot_agent_deck::substrate::test_hooks::ATESPACE_ENV,
+                    "actor/checkout,template/checkout",
+                )
         });
         substrate_working(&deck);
 
@@ -4606,7 +4612,9 @@ fn docs_screenshot_cluster_deck_removed() {
     // Back up from the owner's commands at its end to the steps.
     connected.tui.send("\x1b[5~\x1b[5~");
     connected.capture("cluster-deck-removed", |grid| {
-        grid.contains("✓ Delete its keys and this entry") && grid.contains("Enter leaves this TUI")
+        in_box(grid).contains("deleted its agents and templates (2 in all)")
+            && grid.contains("✓ Delete its keys and this entry")
+            && grid.contains("Enter leaves this TUI")
     });
 }
 

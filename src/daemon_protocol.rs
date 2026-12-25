@@ -8807,32 +8807,45 @@ pub(crate) async fn sweep_deck(
         // The e2e stand-in for a cluster runs its agents on this machine:
         // nothing is left once they are closed, but an unanswered create.
         _ => {
-            let mut nothing = NoAtespace;
-            sweep(turn, &mut nothing, "", unanswered).await
+            #[cfg(not(feature = "e2e"))]
+            let mut space = StandInAtespace::default();
+            #[cfg(feature = "e2e")]
+            let mut space = {
+                let (actors, templates) = crate::substrate::test_hooks::atespace_objects();
+                StandInAtespace { actors, templates }
+            };
+            sweep(turn, &mut space, "", unanswered).await
         }
     }
 }
 
-/// The atespace of a deck that has none.
-struct NoAtespace;
+/// The atespace of a deck that has none: empty, but for the objects an e2e
+/// build's [`crate::substrate::test_hooks::ATESPACE_ENV`] names.
+#[derive(Default)]
+struct StandInAtespace {
+    actors: Vec<String>,
+    templates: Vec<String>,
+}
 
-impl crate::substrate::removal::Atespace for NoAtespace {
+impl crate::substrate::removal::Atespace for StandInAtespace {
     async fn actors(&mut self) -> Result<Vec<String>, crate::substrate::removal::Listing> {
-        Ok(Vec::new())
+        Ok(self.actors.clone())
     }
     async fn delete_actor(
         &mut self,
-        _: &str,
+        name: &str,
     ) -> Result<(), crate::substrate::removal::DeleteError> {
+        self.actors.retain(|actor| actor != name);
         Ok(())
     }
     async fn templates(&mut self) -> Result<Vec<String>, crate::substrate::removal::Listing> {
-        Ok(Vec::new())
+        Ok(self.templates.clone())
     }
     async fn delete_template(
         &mut self,
-        _: &str,
+        name: &str,
     ) -> Result<(), crate::substrate::removal::DeleteError> {
+        self.templates.retain(|template| template != name);
         Ok(())
     }
 }

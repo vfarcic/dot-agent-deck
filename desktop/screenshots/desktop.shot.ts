@@ -2197,9 +2197,17 @@ desktopScenario("cluster-deck-remove", async (page) => {
 
 desktopScenario("cluster-deck-remove-short", async (page) => {
   const dialog = await askToRemove(page);
-  await page.setViewportSize({ width: page.viewportSize()!.width, height: 260 });
-  await expect(dialog.getByTestId("cluster-manage-too-small")).toBeInViewport();
-  await expect(dialog.getByTestId("cluster-manage-confirm")).toBeDisabled();
+  let height = 260;
+  const { width } = page.viewportSize()!;
+  const confirm = dialog.getByTestId("cluster-manage-confirm");
+  // Short enough to cut the dialog off, and just tall enough to show its disabled button.
+  await expect(async () => {
+    height += 4;
+    await page.setViewportSize({ width, height });
+    await expect(confirm).toBeInViewport({ ratio: 1, timeout: 100 });
+  }).toPass({ intervals: [0], timeout: 20_000 });
+  await expect(dialog.getByTestId("cluster-manage-too-small")).toBeInViewport({ ratio: 1 });
+  await expect(confirm).toBeDisabled();
 });
 
 desktopScenario("cluster-deck-removed", async (page) => {
