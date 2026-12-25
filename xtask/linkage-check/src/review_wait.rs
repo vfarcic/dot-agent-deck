@@ -79,6 +79,9 @@ case "$*" in
   "api repos/{owner}/{repo}/pulls/"*"/reviews --paginate") answer reviews ;;
   "api repos/{owner}/{repo}/pulls/"*"/comments?per_page=100"*" --paginate") answer inline ;;
   "api repos/{owner}/{repo}/commits/"*" --jq .commit.committer.date") answer commit ;;
+  "api repos/{owner}/{repo}/compare/main..."*" -H Accept: application/vnd.github.diff")
+    sha=${2##*...}
+    answer "compare_$sha" ;;
   *) echo "gh stand-in: unhandled invocation: $*" >&2; exit 1 ;;
 esac
 "#;
@@ -108,7 +111,10 @@ impl Sandbox {
             stub,
             registry: None,
         };
-        sb.answer("pr", &json!({"headRefOid": HEAD, "createdAt": at}));
+        sb.answer(
+            "pr",
+            &json!({"headRefOid": HEAD, "createdAt": at, "baseRefName": "main"}),
+        );
         sb
     }
 
@@ -116,7 +122,11 @@ impl Sandbox {
     /// as its head commit.
     fn pr_on(&self, call: u32, head: &str) {
         let at = iso_minutes_ago(1);
-        self.answer_on("pr", call, &json!({"headRefOid": head, "createdAt": at}));
+        self.answer_on(
+            "pr",
+            call,
+            &json!({"headRefOid": head, "createdAt": at, "baseRefName": "main"}),
+        );
     }
 
     /// Make a surface's `call`th read fail.
@@ -542,6 +552,12 @@ fn review_wait_008_a_malformed_registry_is_an_error_not_a_verdict() {
                               "settle_minutes": 5}}),
         ),
         (
+            "a summary comment with no settle period",
+            json!({"name": "Summary", "login": "summary[bot]", "timeout_minutes": 5,
+                   "signal": {"kind": "comment", "contains": "x", "names_head": true,
+                              "summary_contains": "y"}}),
+        ),
+        (
             "a first-review grace with no settle period",
             json!({"name": "Grace", "login": "grace[bot]", "timeout_minutes": 5,
                    "signal": {"kind": "comment", "contains": "x", "names_head": true,
@@ -842,4 +858,184 @@ fn review_wait_018_inline_comments_are_read_from_the_head_commits_date_on() {
         "{}",
         sb.calls()
     );
+}
+
+/// Qodo's two comments on PR #2973 as recorded on 2026-12-25, trimmed to the
+/// lines that name a commit, with `HEAD` for the rebased head `d0c838a3e` and
+/// `OLD` for `342b16ac6`, the commit reviewed before the rebase. The summary
+/// was last edited `edited_secs_ago` seconds ago.
+fn recorded_pair(edited_secs_ago: i64) -> [Value; 2] {
+    let summary = format!(
+        "<h3>PR Summary by Qodo</h3>\n\nchore(deps): update dependency knip to v6.58.0\n\n\
+         <!-- qodo-describe-risk-start:1798184941.255367041 -->\n\
+         <summary>Merge Risk <code>🟢 Low</code></summary>\n\
+         <sub>Assessed commit <a href=\"https://github.com/vfarcic/dot-agent-deck/commit/{HEAD}\">d0c838a</a></sub>\n\n\
+         <!-- https://github.com/vfarcic/dot-agent-deck/commit/{HEAD} -->\n\
+         <!-- /qodo-describe-risk -->\n\n<!-- qodo-describe-head:{OLD} -->"
+    );
+    let review = format!(
+        "\n<h3>Code Review by Qodo</h3>\n<code>🐞 Bugs (0)</code>\n\n\
+         <h3>Great, no issues found!</h3>\n\n\
+         Review updated until commit <a href=\"https://github.com/vfarcic/dot-agent-deck/commit/{OLD}\">342b16a</a>\n\n\
+         <!-- https://github.com/vfarcic/dot-agent-deck/commit/{OLD} -->\n"
+    );
+    let created = iso_minutes_ago(36 * 60);
+    [
+        json!({
+            "user": {"login": "qodo-code-review[bot]"},
+            "html_url": "https://example.test/qodo-summary",
+            "created_at": created,
+            "updated_at": iso_seconds_ago(edited_secs_ago),
+            "body": summary,
+        }),
+        json!({
+            "user": {"login": "qodo-code-review[bot]"},
+            "html_url": "https://example.test/qodo",
+            "created_at": created,
+            "updated_at": created,
+            "body": review,
+        }),
+    ]
+}
+
+/// A one-line pull request as GitHub's compare endpoint prints it, with the
+/// parts a rebase moves: the blob ids, the hunk position and the context.
+fn compare_diff(index: &str, line: u32, context: &str, version: &str) -> String {
+    format!(
+        "diff --git a/find-targets.sh b/find-targets.sh\nindex {index} 100755\n\
+         --- a/find-targets.sh\n+++ b/find-targets.sh\n@@ -{line},2 +{line},2 @@\n {context}\n\
+         -KNIP_VERSION=6.57.0\n+KNIP_VERSION={version}\n"
+    )
+}
+
+/// The #2973 sandbox: a rebase left the pull request's own change as it was.
+fn rebased_with_the_same_diff(edited_secs_ago: i64) -> Sandbox {
+    let sb = Sandbox::new(36 * 60);
+    let [summary, review] = recorded_pair(edited_secs_ago);
+    sb.answer("comments", &json!([summary, review, greptile_comment()]));
+    sb.answer("inline", &json!([]));
+    sb.answer_text(
+        &format!("compare_{OLD}"),
+        &compare_diff("aaaaaaa..bbbbbbb", 55, "# before", "6.58.0"),
+    );
+    sb.answer_text(
+        &format!("compare_{HEAD}"),
+        &compare_diff("ccccccc..ddddddd", 71, "# after", "6.58.0"),
+    );
+    sb
+}
+
+/// Issue #3000: a rebase left the diff unchanged, so Qodo named the new head in
+/// its summary comment alone and posted no new code review. The wait used to
+/// run out its whole 40 minutes for a review that was not coming.
+#[test]
+fn review_wait_019_a_summary_naming_the_head_counts_when_the_reviewed_diff_is_unchanged() {
+    if !tools_present() {
+        return;
+    }
+    let text = stdout(&rebased_with_the_same_diff(16 * 60).run(&["--no-wait", "42"]));
+    assert!(
+        text.contains("DONE=Qodo https://example.test/qodo-summary\n"),
+        "{text}"
+    );
+    assert!(text.ends_with("REVIEWS=complete\n"), "{text}");
+}
+
+/// Issue #2507's settle rule holds for the summary too: it can name a head
+/// before the code review does.
+#[test]
+fn review_wait_020_a_summary_still_within_the_settle_period_does_not_count() {
+    if !tools_present() {
+        return;
+    }
+    let sb = rebased_with_the_same_diff(14 * 60);
+    let text = stdout(&sb.run(&["--no-wait", "42"]));
+    assert!(text.contains("PENDING=Qodo"), "{text}");
+    assert!(!sb.calls().contains("/compare/"), "{}", sb.calls());
+}
+
+/// On #2732 and #2919 the code review of a push that changed the diff named its
+/// head 15 to 44 minutes after the summary's last edit, so a settled summary
+/// says nothing about a diff Qodo has not reviewed.
+#[test]
+fn review_wait_021_a_summary_does_not_count_when_the_diff_changed_or_cannot_be_read() {
+    if !tools_present() {
+        return;
+    }
+    let sb = rebased_with_the_same_diff(60 * 60);
+    sb.answer_text(
+        &format!("compare_{HEAD}"),
+        &compare_diff("ccccccc..ddddddd", 55, "# before", "6.59.0"),
+    );
+    let text = stdout(&sb.run(&["--no-wait", "42"]));
+    assert!(text.contains("PENDING=Qodo"), "changed diff:\n{text}");
+
+    let sb = rebased_with_the_same_diff(60 * 60);
+    fs::remove_file(sb.stub.join(format!("compare_{OLD}.json"))).unwrap();
+    let text = stdout(&sb.run(&["--no-wait", "42"]));
+    assert!(text.contains("PENDING=Qodo"), "unreadable diff:\n{text}");
+
+    // A changed binary file differs in its blob ids alone.
+    let sb = rebased_with_the_same_diff(60 * 60);
+    for (sha, blob) in [(OLD, "bbbbbbb"), (HEAD, "ddddddd")] {
+        sb.answer_text(
+            &format!("compare_{sha}"),
+            &format!(
+                "diff --git a/i.png b/i.png\nindex aaaaaaa..{blob} 100644\n\
+                 Binary files a/i.png and b/i.png differ\n"
+            ),
+        );
+    }
+    let text = stdout(&sb.run(&["--no-wait", "42"]));
+    assert!(text.contains("PENDING=Qodo"), "changed binary:\n{text}");
+
+    // Two empty diffs are equal and prove nothing was reviewed.
+    let sb = rebased_with_the_same_diff(60 * 60);
+    sb.answer_text(&format!("compare_{OLD}"), "");
+    sb.answer_text(&format!("compare_{HEAD}"), "");
+    let text = stdout(&sb.run(&["--no-wait", "42"]));
+    assert!(text.contains("PENDING=Qodo"), "empty diffs:\n{text}");
+}
+
+/// On #2938 Qodo's code review comment was an error that named no commit, while
+/// its summary named the head; and a new PR's summary lands before its review.
+#[test]
+fn review_wait_022_a_summary_does_not_count_without_a_finished_code_review() {
+    if !tools_present() {
+        return;
+    }
+    for failed_review in [true, false] {
+        let sb = rebased_with_the_same_diff(60 * 60);
+        let [summary, mut review] = recorded_pair(60 * 60);
+        review["body"] = json!(
+            "<h3>Code Review by Qodo</h3>\n<h3>Sorry, something went wrong</h3>\n\
+             We weren't able to complete the code review on our side."
+        );
+        let mut comments = vec![summary, greptile_comment()];
+        if failed_review {
+            comments.push(review);
+        }
+        sb.answer("comments", &json!(comments));
+        let text = stdout(&sb.run(&["--no-wait", "42"]));
+        assert!(
+            text.contains("PENDING=Qodo"),
+            "failed review present: {failed_review}\n{text}"
+        );
+    }
+}
+
+/// Once the code review names the head, it decides, not the summary.
+#[test]
+fn review_wait_023_a_code_review_in_progress_on_the_head_outranks_a_settled_summary() {
+    if !tools_present() {
+        return;
+    }
+    let sb = rebased_with_the_same_diff(60 * 60);
+    let [summary, _] = recorded_pair(60 * 60);
+    sb.answer(
+        "comments",
+        &json!([summary, qodo_comment_edited(HEAD, 30), greptile_comment()]),
+    );
+    let text = stdout(&sb.run(&["--no-wait", "42"]));
+    assert!(text.contains("PENDING=Qodo"), "{text}");
 }
