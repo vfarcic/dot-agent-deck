@@ -374,11 +374,13 @@ async fn e2e_hold_stream_down() {
 /// ([`crate::state::AppState::take_inbox_snapshot`]) before the stream's first
 /// notice is applied — the panes the TUI's startup hydration registers
 /// included, whose own `ListAgents` reply is not ordered with the stream and
-/// so is not read for their inboxes. Only the inboxes: nothing was missed
-/// before the first subscription, so there is no gap to reconcile. From a
-/// daemon that does not offer it, a plain `SubscribeEvents`, as before: the
-/// capability shipped before the inbox did (issue #1555), so such a daemon
-/// sends no inbox notices to order.
+/// so is not read for their inboxes. Likewise the startup question an agent
+/// is waiting at ([`crate::state::AppState::take_startup_questions`], PRD
+/// #2905): a TUI that restores its session starts agents while this stream is
+/// still opening, and one may have asked by then, once. Nothing else is
+/// reconciled here. From a daemon that does not offer it, a plain
+/// `SubscribeEvents`, as before: the capability shipped before the inbox did
+/// (issue #1555), so such a daemon sends no inbox notices to order.
 async fn subscribe(
     client: &DaemonClient,
     state: &SharedState,
@@ -389,6 +391,7 @@ async fn subscribe(
             let mut state = state.write().await;
             state.learn_stream_incarnation(learned_from(&sub));
             state.take_inbox_snapshot(&records);
+            state.take_startup_questions(&records);
             // PRD #2119: and which agents' projects already have a config.
             state.take_project_config_flags(&records);
             Ok(sub)
@@ -1224,6 +1227,82 @@ mod tests {
             st.inbox_attention("pane-unlisted").is_none(),
             "a notice for a pane no account lists is dropped"
         );
+    }
+
+    /// PRD #2905: Claude Code, which the TUI has just started, asks whether to
+    /// trust its folder before the TUI's first subscription is open. Its card
+    /// shows the question once the subscription is, whether the TUI registered
+    /// the pane and drew the card before that or after.
+    #[tokio::test]
+    async fn the_first_subscription_shows_a_startup_question_asked_before_it() {
+        for registered_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("attach.sock");
+            let listener =
+                tokio::net::UnixListener::bind(&socket).expect("bind the scripted daemon");
+            let counters = Arc::new(Counters {
+                subscriptions: AtomicUsize::new(0),
+                lists: AtomicUsize::new(0),
+                ordered_subscriptions: AtomicUsize::new(0),
+            });
+            let mut daemon = AppState::default();
+            daemon.register_pane(PANE.to_string());
+            daemon.apply_event(crate::daemon::status_signal_event(
+                PANE.to_string(),
+                &AgentType::ClaudeCode,
+                EventType::PermissionRequest,
+                Some(crate::status_osc::TRUST_QUESTION.to_string()),
+                PANE,
+                AGENT,
+                None,
+            ));
+            let mut script = ScriptedDaemon::new(Vec::new(), daemon, vec![(AGENT, PANE)], 0, true);
+            script.first_stream_open = true;
+            let server = tokio::spawn(serve(listener, Arc::new(script), Arc::clone(&counters)));
+            let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+            let draw = async || {
+                let mut st = state.write().await;
+                st.register_pane(PANE.to_string());
+                st.insert_placeholder_session(
+                    PANE.to_string(),
+                    None,
+                    Some(AgentType::ClaudeCode),
+                    Some(AGENT.into()),
+                );
+            };
+            if registered_first {
+                draw().await;
+            }
+            let config = SubscriberConfig {
+                project_config_refresh: None,
+                ..SubscriberConfig::default()
+            };
+            let subscriber =
+                tokio::spawn(run(DaemonClient::new(socket), Arc::clone(&state), config));
+            let cards = async || {
+                let st = state.read().await;
+                st.sessions
+                    .values()
+                    .filter(|s| s.pane_id.as_deref() == Some(PANE))
+                    .map(|s| (s.status.clone(), s.status_reason()))
+                    .collect::<Vec<_>>()
+            };
+            let asks = vec![(
+                SessionStatus::WaitingForInput,
+                Some(crate::status_osc::TRUST_QUESTION.to_string()),
+            )];
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while cards().await != asks && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(cards().await, asks, "registered first: {registered_first}");
+            if !registered_first {
+                draw().await;
+                assert_eq!(cards().await, asks, "drawn over the question");
+            }
+            subscriber.abort();
+            server.abort();
+        }
     }
 
     /// Issue #1520 (Qodo on #1553): a `ListAgents` that fails right after the

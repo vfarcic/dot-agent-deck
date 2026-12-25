@@ -70,12 +70,14 @@ impl Peer {
 
     pub fn command(&mut self, action: &str, data: &[u8]) -> Value {
         self.serial += 1;
-        let hex: String = data.iter().map(|byte| format!("{byte:02x}")).collect();
+        // The bytes follow the request's line as they are: as hex, a 32 KiB
+        // burst's command took a debug build about twice as long.
         let mut request = serde_json::to_vec(&json!({
-            "id": self.serial, "action": action, "hex": hex,
+            "id": self.serial, "action": action, "length": data.len(),
         }))
         .unwrap();
         request.push(b'\n');
+        request.extend_from_slice(data);
         self.stream.get_mut().write_all(&request).unwrap();
         let mut line = String::new();
         self.stream

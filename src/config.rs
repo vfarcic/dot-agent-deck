@@ -2314,7 +2314,7 @@ fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
-fn session_path() -> PathBuf {
+pub(crate) fn session_path() -> PathBuf {
     if let Ok(dir) = std::env::var("DOT_AGENT_DECK_SESSION") {
         return PathBuf::from(dir);
     }
@@ -3212,6 +3212,16 @@ fn read_star_prompt(path: &Path) -> StarPromptRead {
     }
 }
 
+/// The launch count in the star reminder's file at `path`, or `None` when
+/// there is no readable file there. Quiet: PRD #2905's What's new reads it as
+/// a sign that an earlier version ran (`whats_new::earlier_version_ran`).
+pub(crate) fn star_prompt_launch_count(path: &Path) -> Option<u64> {
+    match read_star_prompt(path) {
+        StarPromptRead::State(state) => Some(state.launch_count),
+        StarPromptRead::Missing | StarPromptRead::Unreadable(_) => None,
+    }
+}
+
 impl StarPromptState {
     /// The state at [`star_prompt_path`].
     pub fn load() -> Self {
@@ -3373,7 +3383,7 @@ fn lock_star_prompt(
 /// The lock [`lock_star_prompt`] describes, for any reminder state shared by
 /// the two clients: `default_name` names the sidecar when `path` has no file
 /// name, `what` names the state in the error, and `wait` bounds the wait.
-fn lock_reminder_state(
+pub(crate) fn lock_reminder_state(
     path: &Path,
     default_name: &str,
     what: &str,

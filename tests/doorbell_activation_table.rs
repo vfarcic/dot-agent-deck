@@ -446,7 +446,9 @@ fn doorbell_053_a_staged_line_needs_its_head_echo_measured() {
 #[test]
 fn doorbell_053_every_recorded_dialog_leaves_the_token_head_inert() {
     let first_stage: Vec<u8> = first_stage_bytes().collect();
-    assert_eq!(first_stage.len(), 18, "two parentheses and sixteen letters");
+    // Sixteen letters until PRD #2905 took `t` out, for Codex 0.178.0's
+    // hooks browser.
+    assert_eq!(first_stage.len(), 17, "two parentheses and fifteen letters");
     let tables = AGENT_FACTS
         .iter()
         .map(|f| (format!("{:?} facts", f.agent), f))

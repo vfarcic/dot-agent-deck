@@ -1,9 +1,12 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState, type ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentPermissionDialog } from "../components/AgentPermissionDialog";
 import { AntigravityNoticeDialog } from "../components/AntigravityNoticeDialog";
 import { StarPromptDialog } from "../components/StarPromptDialog";
+import { WHATS_NEW_KEYS_ARM_MS, WhatsNewDialog } from "../components/WhatsNewDialog";
 import { NOTICE_KEYS_ARM_MS } from "../lib/antigravityNotice";
+import { AGENT_PERMISSION_KEYS_ARM_MS } from "../lib/agentPermissions";
 import { STAR_KEYS_ARM_MS } from "../lib/starPrompt";
 import { OVERLAY_LAYER, useInertBackground } from "./useInertBackground";
 
@@ -13,6 +16,9 @@ import { OVERLAY_LAYER, useInertBackground } from "./useInertBackground";
  * (an overlay drawn over the reminder), and that
  * reminders shown one after another leave no window listener behind.
  */
+
+/** An agent asking to stop the deck. */
+const STOP_REQUEST = { requestId: "0a".repeat(16), key: "stop-deck", paneId: "p-1", paneName: "coder", folder: "/srv/app", askedAt: "2026-12-08T00:00:00Z" };
 
 /** Wait until a reminder's keys choose. */
 async function keysReady(dialog: HTMLElement): Promise<void> {
@@ -46,6 +52,130 @@ describe("a reminder's keyboard", () => {
     for (const key of ["d", "l", "Escape"]) fireEvent.keyDown(field, { key });
     expect(onKey.mock.calls.map(([key]) => key)).toEqual(["d", "l", "Escape"]);
     expect(onChoose).not.toHaveBeenCalled();
+  });
+
+  describe("while the user goes on typing or clicking", () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    /** Each dialog that opens by itself with these keys, a key that answers it, and its wait. */
+    const dialogs: [string, (onChoose: () => void) => ReactElement, string, number][] = [
+      ["the star reminder", (onChoose) => <StarPromptDialog onChoose={onChoose} />, "d", STAR_KEYS_ARM_MS],
+      ["the Antigravity notice", (onChoose) => <AntigravityNoticeDialog onChoose={onChoose} />, "d", NOTICE_KEYS_ARM_MS],
+      ["What's new", (onChoose) => <WhatsNewDialog notes={{ running: "0.52.0", since: "0.51.0", releases: [] }} onDismiss={onChoose} />, "Escape", WHATS_NEW_KEYS_ARM_MS],
+    ];
+
+    /** Scenario: the dialog opens while the user types a key every 100 ms, the last one a key that answers it, well after its first moment on screen. Nothing is chosen; after a pause that key chooses. */
+    it.each(dialogs)("%s takes no key until the typing pauses", (_, dialogOf, answer, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      for (const key of ["b", "u", "i", "x", answer]) {
+        act(() => { vi.advanceTimersByTime(100); });
+        fireEvent.keyDown(window, { key });
+      }
+      expect(onChoose).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(armMs); });
+      fireEvent.keyDown(window, { key: answer });
+      expect(onChoose).toHaveBeenCalledOnce();
+    });
+
+    /** Scenario: the dialog opens under the pointer while the user clicks every 300 ms, each a click of its own. None of the clicks on its button chooses; after a pause a click does. */
+    it.each(dialogs)("%s takes no click until the clicking pauses", (_, dialogOf, _answer, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      const button = screen.getAllByRole("button")[0];
+      for (let click = 0; click < 4; click += 1) {
+        act(() => { vi.advanceTimersByTime(armMs - 100); });
+        fireEvent.click(button, { detail: 1 });
+      }
+      expect(onChoose).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(armMs); });
+      fireEvent.click(button, { detail: 1 });
+      expect(onChoose).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe("a press held while it arms", () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    const dialogs: [string, (onChoose: () => void) => ReactElement, number][] = [
+      ["the star reminder", (onChoose) => <StarPromptDialog onChoose={onChoose} />, STAR_KEYS_ARM_MS],
+      ["the Antigravity notice", (onChoose) => <AntigravityNoticeDialog onChoose={onChoose} />, NOTICE_KEYS_ARM_MS],
+      ["What's new", (onChoose) => <WhatsNewDialog notes={{ running: "0.52.0", since: "0.51.0", releases: [] }} onDismiss={onChoose} />, WHATS_NEW_KEYS_ARM_MS],
+      ["the stop question", (onChoose) => <AgentPermissionDialog request={STOP_REQUEST} onAnswer={onChoose} onDismiss={onChoose} />, AGENT_PERMISSION_KEYS_ARM_MS],
+    ];
+    const cases = dialogs.flatMap(([name, dialogOf, armMs]) => (["Space", "pointer"] as const).map((how) => [name, how, dialogOf, armMs] as const));
+
+    /** Scenario: Enter goes down before the dialog takes an answer and the window loses focus, so its release never arrives. A Space pressed on the last button once the dialog takes an answer chooses. */
+    it.each(dialogs)("%s: a release the window never saw blocks no later key", (_name, dialogOf, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      const button = screen.getAllByRole("button").at(-1)!;
+      fireEvent.keyDown(button, { key: "Enter" });
+      fireEvent.blur(window);
+      act(() => { vi.advanceTimersByTime(armMs); });
+      fireEvent.keyDown(button, { key: " " });
+      fireEvent.keyUp(button, { key: " " });
+      fireEvent.click(button, { detail: 0 });
+      expect(onChoose).toHaveBeenCalledOnce();
+    });
+
+    /** Scenario: Cmd+Enter is pressed before the dialog takes an answer, and only the release of Cmd arrives, as on macOS. A Space pressed on the last button once the dialog takes an answer chooses. */
+    it.each(dialogs)("%s: an Enter let go under Command blocks no later key", (_name, dialogOf, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      const button = screen.getAllByRole("button").at(-1)!;
+      fireEvent.keyDown(button, { key: "Meta", metaKey: true });
+      fireEvent.keyDown(button, { key: "Enter", metaKey: true });
+      fireEvent.keyUp(button, { key: "Meta" });
+      act(() => { vi.advanceTimersByTime(armMs); });
+      fireEvent.keyDown(button, { key: " " });
+      fireEvent.keyUp(button, { key: " " });
+      fireEvent.click(button, { detail: 0 });
+      expect(onChoose).toHaveBeenCalledOnce();
+    });
+
+    /** Scenario: Space goes down on the last button before the dialog takes an answer, Command is tapped while it is down, and Space is let go after the dialog takes an answer. Nothing is chosen. */
+    it.each(dialogs)("%s: tapping Command does not let a held Space choose", (_name, dialogOf, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      const button = screen.getAllByRole("button").at(-1)!;
+      fireEvent.keyDown(button, { key: " " });
+      fireEvent.keyDown(button, { key: "Meta", metaKey: true });
+      fireEvent.keyUp(button, { key: "Meta" });
+      act(() => { vi.advanceTimersByTime(armMs); });
+      fireEvent.keyUp(button, { key: " " });
+      fireEvent.click(button, { detail: 0 });
+      expect(onChoose).not.toHaveBeenCalled();
+    });
+
+    /** Scenario: Space, or the mouse button, goes down on the dialog's last button before it takes an answer and is let go after it does: nothing is chosen. The same press begun after that chooses at once. */
+    it.each(cases)("%s: %s let go after it arms chooses nothing", (_name, how, dialogOf, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      const button = screen.getAllByRole("button").at(-1)!;
+      const hold = () => (how === "Space" ? fireEvent.keyDown(button, { key: " " }) : fireEvent.pointerDown(button));
+      const release = () => {
+        if (how === "Space") fireEvent.keyUp(button, { key: " " });
+        else fireEvent.pointerUp(button);
+        fireEvent.click(button, { detail: how === "Space" ? 0 : 1 });
+      };
+      hold();
+      act(() => { vi.advanceTimersByTime(armMs); });
+      expect(button).not.toHaveAttribute("aria-disabled");
+      release();
+      expect(onChoose).not.toHaveBeenCalled();
+
+      act(() => { vi.advanceTimersByTime(50); });
+      hold();
+      release();
+      expect(onChoose).toHaveBeenCalledOnce();
+    });
   });
 
   describe("its window listeners", () => {

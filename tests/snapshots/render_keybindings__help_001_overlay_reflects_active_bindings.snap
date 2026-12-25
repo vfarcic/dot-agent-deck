@@ -37,8 +37,8 @@ expression: text
         │  U                  Upgrade all daemons             A               Add a deck                      │         
         │  a / c              Restart notice: list / dismiss  D               Remove deck                     │         
         │  I / X              Interrupted work: list / hide                                                   │         
-        │  PageUp / PageDown  Scroll focused pane                                                             │         
-        │  v                  Copy mode (select & copy)                                                       │         
+        │  PageUp / PageDown  Scroll focused pane             Updates                                         │         
+        │  v                  Copy mode (select & copy)       W / H           What's new: list / dismiss      │         
         │  F1                 Toggle this help                                                                │         
         │  [Close]                                                                                            │         
         │  Press ? or Esc to close                                                                            │         

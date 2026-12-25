@@ -598,6 +598,30 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // `&str -> String`: no project, no filesystem, no FORBIDDEN_SYMBOL, no
     // `current_dir`.
     "untrusted_text",
+    // PRD #2905, argued rather than added quietly, on the star reminder's
+    // terms (`star_prompt` above). The desktop's What's new dialog names the
+    // entries embedded in the build (`EntriesFile`, `Entry`, `ReleaseNotes`,
+    // `Since`, `entries::parse`, `parse_version`), the one seen-state record
+    // both clients share (`WhatsNewState`), and Ask your agent's seed and
+    // folder (`ask_seed_for_notes`, `ask_dir`), so both show the same items,
+    // keep one dismissal and ask the same question in the same words
+    // (CLAUDE.md rule 22). A desktop-side copy of any of them would be a
+    // second list to keep in step. None of it asks a daemon, and it need not:
+    // the entries are the build's own and the record is the machine's.
+    //
+    // What the module reads, checked: its state file `whats-new-state.json`
+    // in the user's config directory (or the file
+    // `DOT_AGENT_DECK_WHATS_NEW_STATE` names), the star reminder's per-user
+    // state through `config` (already allowlisted), and whether
+    // `desktop.toml` and the TUI's `session.toml` exist in that same config
+    // directory — per-user files, never a project's. `ask_dir` creates one
+    // empty folder beside that state file, `whats-new-agent`, for the agent to
+    // start in, and refuses a relative path rather than creating it wherever
+    // the client runs. Under the `e2e` feature only, it reads an entries file
+    // a test names. Checked against this rule's lines: it resolves no project,
+    // names no FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
+    "whats_new",
 ];
 
 /// Symbols that are a client-side project read wherever they appear, including

@@ -462,9 +462,9 @@ describe("DeckShell", () => {
     // still that the real registry reaches the real sheet. The column's own two
     // states stay pinned with stub sections in
     // `components/SettingsSheet.test.tsx`, so this does not become their only
-    // coverage. It holds six now: Appearance, Daemons, Zoom, Notifications,
-    // GitHub and Substrate (PRD #2662).
-    expect(SETTINGS_SECTIONS).toHaveLength(6);
+    // coverage. It holds seven now: Appearance, Daemons, Zoom, Notifications,
+    // GitHub, Substrate (PRD #2662) and What's new.
+    expect(SETTINGS_SECTIONS).toHaveLength(7);
     expect(screen.getByTestId("settings-layout")).not.toHaveClass("is-single");
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
 

@@ -7,6 +7,7 @@ import {
   APPROVE_AND_START,
   CLEAR_FALSE,
   CLEAR_TRUE,
+  REQUEST_KEYS_ARM_MS,
   START_FALSE,
   START_TRUE,
   TRUST_INTRO,
@@ -282,6 +283,179 @@ describe("a review of changed text (issue #2936)", () => {
     fireEvent.keyDown(shown, { key: "f" });
     fireEvent.click(within(shown).getByRole("button", { name: APPROVE_AND_START }));
     await waitFor(() => expect(runtime.approveProjectTrust).toHaveBeenCalledWith(TARGET_A, "aa"));
+  });
+
+  /**
+   * Scenario: a review the deck asked for opens on its own. A click on Full
+   * text and `f` do nothing until the user pauses for a moment, and each
+   * starts that moment again; after it the button switches the text.
+   */
+  it("does not switch the text of a review that opened on its own until the user pauses", () => {
+    vi.useFakeTimers();
+    try {
+      const view = changedReview() as ProjectTrustView;
+      render(<ProjectTrustDialog review={{ id: 1, target: TARGET_A, start: vi.fn(), view, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={vi.fn()} onCancel={vi.fn()} />);
+      const shown = screen.getByTestId("project-trust-dialog");
+      const button = () => within(shown).getByRole("button", { name: "Full text" });
+      expect(button()).toHaveAttribute("aria-disabled", "true");
+      const step = () => act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS - 100); });
+      step();
+      fireEvent.click(button(), { detail: 1 });
+      step();
+      fireEvent.keyDown(shown, { key: "f" });
+      step();
+      expect(within(shown).getAllByTestId("project-trust-role")).toHaveLength(1);
+      expect(button()).toHaveAttribute("aria-disabled", "true");
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(button()).not.toHaveAttribute("aria-disabled");
+      fireEvent.click(button(), { detail: 1 });
+      expect(within(shown).getAllByTestId("project-trust-role")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * Scenario: a review the deck asked for opens on its own. Space, or the
+   * mouse button, goes down on Approve, Deny or Full text before the review
+   * takes an answer and is let go after it does: nothing happens. The same
+   * press begun after that answers at once.
+   */
+  describe.each(["Space", "pointer"] as const)("a %s press held while the review arms", (how) => {
+    const hold = (button: HTMLElement) => {
+      if (how === "Space") {
+        button.focus();
+        fireEvent.keyDown(button, { key: " " });
+      } else {
+        fireEvent.pointerDown(button);
+        fireEvent.mouseDown(button);
+      }
+    };
+    /* What a browser sends on the release, the click it makes included. */
+    const release = (button: HTMLElement) => {
+      if (how === "Space") {
+        fireEvent.keyUp(button, { key: " " });
+        fireEvent.click(button, { detail: 0 });
+      } else {
+        fireEvent.pointerUp(button);
+        fireEvent.mouseUp(button);
+        fireEvent.click(button, { detail: 1 });
+      }
+    };
+
+    it.each(["Approve", "Deny", "Full text"])("does nothing on %s, and one begun after does", (label) => {
+      vi.useFakeTimers();
+      try {
+        const onApprove = vi.fn();
+        const onCancel = vi.fn();
+        render(<ProjectTrustDialog review={{ id: 1, target: TARGET_A, start: vi.fn(), view: changedReview() as ProjectTrustView, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={onCancel} />);
+        const shown = screen.getByTestId("project-trust-dialog");
+        const button = within(shown).getByRole("button", { name: label });
+        const switched = () => (within(shown).queryByRole("button", { name: "Full text" }) === null ? 1 : 0);
+        const answers = () => [onApprove.mock.calls.length, onCancel.mock.calls.length, switched()];
+
+        act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS - 100); });
+        hold(button);
+        act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS + 100); });
+        expect(button).not.toHaveAttribute("aria-disabled");
+        if (how === "Space") fireEvent.keyDown(button, { key: " ", repeat: true });
+        release(button);
+        expect(answers()).toEqual([0, 0, 0]);
+
+        act(() => { vi.advanceTimersByTime(50); });
+        hold(button);
+        release(button);
+        expect(answers()).toEqual([label === "Approve" ? 1 : 0, label === "Deny" ? 1 : 0, label === "Full text" ? 1 : 0]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  /**
+   * Scenario: one pointer goes down on Approve before the review takes an
+   * answer, and a second one after it does, while the first is still down.
+   * Letting the first go approves nothing; letting the second go approves.
+   */
+  it("tells apart two pointers held at once", () => {
+    vi.useFakeTimers();
+    try {
+      const onApprove = vi.fn();
+      render(<ProjectTrustDialog review={{ id: 1, target: TARGET_A, start: vi.fn(), view: changedReview() as ProjectTrustView, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={vi.fn()} />);
+      const button = screen.getByRole("button", { name: "Approve" });
+      const send = (type: string, pointerId: number) => fireEvent(button, new PointerEvent(type, { bubbles: true, cancelable: true, pointerId, detail: type === "click" ? 1 : 0 }));
+
+      send("pointerdown", 1);
+      act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS); });
+      expect(button).not.toHaveAttribute("aria-disabled");
+      send("pointerdown", 2);
+      send("pointerup", 1);
+      send("click", 1);
+      expect(onApprove).not.toHaveBeenCalled();
+      send("pointerup", 2);
+      send("click", 2);
+      expect(onApprove).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * Scenario: the pointer goes down on Approve once the review takes an answer.
+   * The review's text changes and changes back while it is down. Letting it go
+   * approves nothing; a click after that approves.
+   */
+  it("does not take a press held while the text changed and changed back", () => {
+    vi.useFakeTimers();
+    try {
+      const onApprove = vi.fn();
+      const shown = (view: ProjectTrustView) => <ProjectTrustDialog review={{ id: 1, target: TARGET_A, start: vi.fn(), view, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={vi.fn()} />;
+      const first = changedReview() as ProjectTrustView;
+      const { rerender } = render(shown(first));
+      const button = () => screen.getByRole("button", { name: "Approve" });
+      const settle = () => act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS); });
+      const release = () => { fireEvent.pointerUp(button()); fireEvent.click(button(), { detail: 1 }); };
+
+      settle();
+      fireEvent.pointerDown(button());
+      rerender(shown({ ...first, digest: `${first.digest}-changed` }));
+      expect(button()).toHaveAttribute("aria-disabled", "true");
+      settle();
+      rerender(shown(first));
+      settle();
+      expect(button()).not.toHaveAttribute("aria-disabled");
+      release();
+      expect(onApprove).not.toHaveBeenCalled();
+
+      fireEvent.pointerDown(button());
+      release();
+      expect(onApprove).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * Scenario: Enter goes down before the review takes an answer, and the window
+   * loses focus before it is let go, so its release never arrives. Back in the
+   * window, Space on Approve approves.
+   */
+  it("takes a key pressed after a release the window never saw", () => {
+    vi.useFakeTimers();
+    try {
+      const onApprove = vi.fn();
+      render(<ProjectTrustDialog review={{ id: 1, target: TARGET_A, start: vi.fn(), view: changedReview() as ProjectTrustView, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={vi.fn()} />);
+      const button = screen.getByRole("button", { name: "Approve" });
+      fireEvent.keyDown(button, { key: "Enter" });
+      fireEvent.blur(window);
+      act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS); });
+      fireEvent.keyDown(button, { key: " " });
+      fireEvent.keyUp(button, { key: " " });
+      fireEvent.click(button, { detail: 0 });
+      expect(onApprove).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /** Scenario: only the roles' order moved. The review says so and shows both orders. */

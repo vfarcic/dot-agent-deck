@@ -65,6 +65,7 @@ pub mod copy_mode;
 pub mod close_agents;
 pub mod control_plane;
 // PRD #1589: the `close` command's request building and report rendering.
+pub mod claude_interrupt;
 pub mod close_cli;
 pub mod cluster_link;
 // PRD #2662 M9d: Add a deck in a cluster, the part both clients share.
@@ -349,6 +350,11 @@ pub mod version;
 pub mod vt_grid;
 pub mod vt_work;
 pub mod watch;
+// PRD #2905: What's new after an upgrade — the embedded entries, the range a
+// client shows and the seen-state the TUI and the desktop app share.
+pub mod whats_new;
+// PRD #2905: `dot-agent-deck whats-new`, the list as text or JSON.
+pub mod whats_new_cli;
 // PRD #385: the deck's ratatui backend, drawing a two-column glyph so its
 // second column is right whichever width the host terminal gives it.
 pub mod wide_glyph_backend;

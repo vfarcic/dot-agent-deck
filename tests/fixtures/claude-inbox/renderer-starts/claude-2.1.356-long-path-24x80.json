@@ -1,0 +1,90 @@
+{
+  "source_run": "capture",
+  "argv0": "claude",
+  "rows": 24,
+  "cols": 80,
+  "read_lens": [
+    13,
+    24,
+    16,
+    1152,
+    20,
+    83,
+    21,
+    96,
+    86,
+    74,
+    40,
+    41,
+    20,
+    22,
+    219,
+    3,
+    520,
+    855,
+    20,
+    77
+  ],
+  "points": {
+    "empty": 1425,
+    "mark:up-1": 1425,
+    "up-1": 1708,
+    "mark:ctrl-u": 1708,
+    "cleared": 1930,
+    "before-ring": 1930,
+    "mark:line": 1930,
+    "echoed": 2450,
+    "typed": 2450,
+    "mark:cr": 2450,
+    "submitted": 3402
+  },
+  "edges": [],
+  "lines": [
+    "(agragr) dot-agent-deck: message m-hist319p-0f3c9a71d2e4b811 waiting, run: /work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/deck-under-test/dot-agent-deck inbox fetch"
+  ],
+  "sanitization": {
+    "description": "The disposable working directory replaced by a label of the same byte length. The directory the deck runs from, in the typed line, replaced the same way. The account plan label after the model name replaced the same way. The bytes after point submitted left out, as ended_at says.",
+    "original_trace_sha256": "7451730503b0e1d6a3b6385b9a2109f7e6e8363ede8753f6b9acf13bd1bd97fe",
+    "replaced": 1,
+    "deck_replaced": 5,
+    "plan_replaced": 1,
+    "ended_at": {
+      "point": "submitted",
+      "bytes": 6136
+    }
+  },
+  "source_capture": "dad-claude-release-measure-WzSta3",
+  "release": "2.1.356",
+  "executable_sha256": "556830751c7013615cc6a1effdffc6fa8b6f7e851ac618426c58cc319fff68bc",
+  "trace_sha256": "9ec1ef525d3d87bbd1ba648f91e5de6881d366e85073887c0266cb5550147edb",
+  "theme": "dark",
+  "colorterm": null,
+  "term": "xterm-256color",
+  "recorder_sha256": "c26b336f5e3c65631f0702a0e9ce4e4f7826b2c8c37fcf427dce588238230dde",
+  "captured_on": "2026-12-23",
+  "blocked_submissions": 1,
+  "review_status": "candidate",
+  "model": "haiku",
+  "events": [
+    {
+      "t": 3246417196831939,
+      "send": "\u001b[A",
+      "off": 1425
+    },
+    {
+      "t": 3246418198171789,
+      "send": "\u0015",
+      "off": 1708
+    },
+    {
+      "t": 3246419200829904,
+      "send": "(agragr) dot-agent-deck: message m-hist319p-0f3c9a71d2e4b811 waiting, run: /work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/deck-under-test/dot-agent-deck inbox fetch",
+      "off": 1930
+    },
+    {
+      "t": 3246419415155233,
+      "send": "\r",
+      "off": 2450
+    }
+  ]
+}

@@ -273,6 +273,7 @@ fn start_request(name: &str, ready: &str) -> crate::StartAgentRequest {
             cpu: Some("500m".into()),
             memory: Some("1Gi".into()),
         }),
+        whats_new_seed: None,
     }
 }
 

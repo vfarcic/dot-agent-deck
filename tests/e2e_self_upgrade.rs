@@ -219,6 +219,54 @@ fn tui_upgrade_001_badge_key_confirm_replaces_the_binary() {
     deck.wait_for_absence(&format!("Upgrade to v{version}"));
 }
 
+/// Scenario: Start the TUI as an old copy with a newer release on offer, after an upgrade whose What's new list nobody has seen (PRD #2905). The footer shows both the What's new hint and the update badge; `u` still opens the upgrade dialog, and once it is closed the hint is still there and `W` opens the list.
+#[spec("whats-new/hint/004")]
+#[test]
+fn whats_new_hint_004_the_hint_and_the_upgrade_badge_show_together() {
+    let dir = common::harness_tempdir().expect("tempdir");
+    let (asset, manifest) = release(true);
+    let server = FakeReleases::start(RELEASE, asset, manifest);
+    let exe = writable_install(dir.path());
+    let state = dir.path().join("whats-new-state.json");
+    std::fs::write(&state, r#"{"last_run": "1.0.0", "seen_through": "1.0.0"}"#).unwrap();
+    let entries =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/whats-new-entries.toml");
+    let state_env = state.to_string_lossy().into_owned();
+    let entries_env = entries.to_string_lossy().into_owned();
+    let hint = "What's new in DOT Deck v2.0.0 since v1.0.0.";
+    let badge =
+        format!("dot-agent-deck CLI: update available: v{RELEASE} (current: v{OLD_VERSION})");
+
+    let deck = deck(
+        &server,
+        &exe,
+        dir.path(),
+        &[
+            ("DOT_AGENT_DECK_WHATS_NEW_STATE", &state_env),
+            ("DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION", "2.0.0"),
+            ("DOT_AGENT_DECK_TEST_WHATS_NEW_ENTRIES", &entries_env),
+        ],
+    );
+    deck.wait_for_string(hint);
+    deck.wait_for_string(&badge);
+    deck.wait_for_string("u to upgrade");
+    let grid = deck.snapshot_grid();
+    assert!(
+        grid.contains(hint) && grid.contains(&badge) && grid.contains("[What's new W]"),
+        "the hint and the badge share the footer:\n{grid}"
+    );
+
+    deck.send_keys(b"u");
+    deck.wait_for_string(&format!("Upgrade to v{RELEASE}"));
+    deck.send_keys(b"\x1b");
+    deck.wait_for_absence(&format!("Upgrade to v{RELEASE}"));
+    deck.wait_for_string(hint);
+    deck.wait_for_string(&badge);
+
+    deck.send_keys(b"W");
+    deck.wait_for_string("Agents can be renamed from their dashboard card.");
+}
+
 /// Scenario: Start the TUI as an old copy installed with Nix, with a fake release server offering a newer release, and press `u`. The dialog says the copy is not changed from here and what to run instead, offers only Close and no confirmation, and Enter closes it.
 #[spec("upgrade/tui-upgrade/002")]
 #[test]

@@ -35,7 +35,7 @@ fn launch_settings() -> impl Iterator<Item = (&'static str, &'static str)> {
     crate::agent_registry::ALL
         .iter()
         .filter_map(|spec| spec.status_osc7501)
-        .map(|osc| osc.enable_env)
+        .filter_map(|osc| osc.enable_env)
         .chain([(
             crate::unattended_pane::CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION,
             "false",

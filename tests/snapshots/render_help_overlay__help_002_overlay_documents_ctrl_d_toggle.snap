@@ -45,8 +45,8 @@ expression: buf
    │  u                  upgrade all daemons             a               add a deck                      │    
    │  a / c              restart notice: list / dismiss  d               remove deck                     │    
    │  i / x              interrupted work: list / hide                                                   │    
-   │  pageup / pagedown  scroll focused pane                                                             │    
-   │  v                  copy mode (select & copy)                                                       │    
+   │  pageup / pagedown  scroll focused pane             updates                                         │    
+   │  v                  copy mode (select & copy)       w / h           what's new: list / dismiss      │    
    │  ?                  toggle this help                                                                │    
    │  [close]                                                                                            │    
    │  press ? or esc to close                                                                            │    

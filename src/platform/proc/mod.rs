@@ -278,9 +278,9 @@ pub enum ProcessProbe {
     /// The kernel says no process holds the pid (`ESRCH`).
     Absent,
     /// Audit F4b/S3: the process holding the pid has exited and only waits
-    /// to be reaped (Linux: state `Z` or `X`). It runs nothing and writes
-    /// nothing, so a stop proof and a later "is it gone" check both read it
-    /// as gone ([`can_run`]).
+    /// to be reaped ([`is_zombie`]), so a stop proof and a later "is it gone"
+    /// check both read it as gone. A Linux program whose main thread exited
+    /// while its other threads run has not exited (issue #2977).
     Exited,
     /// A process holds the pid, and started at this time
     /// ([`process_start_of`]'s unit).
@@ -300,6 +300,18 @@ pub fn probe_process(pid: u32) -> ProcessProbe {
         ProcessProbe::Started(_) if is_zombie(pid) => ProcessProbe::Exited,
         probe => probe,
     }
+}
+
+/// [`probe_process`], with [`ProcessProbe::Exited`] answered on macOS as well,
+/// for the command scan ([`CommandSessions::without_ended`]). Kept apart from
+/// [`probe_process`], whose callers prove a stop and were built on macOS
+/// reading an unreaped process as still there.
+pub fn probe_command(pid: u32) -> ProcessProbe {
+    #[cfg(target_os = "macos")]
+    if unix::is_unreaped(pid) {
+        return ProcessProbe::Exited;
+    }
+    probe_process(pid)
 }
 
 /// [`probe_process`] with its two observations injected, for a test.
@@ -621,19 +633,32 @@ pub fn probe_process_held(pid: u32) -> ProcessProbe {
     probe_process_with(pid, process_start_of, pid_is_free)
 }
 
-/// Whether `pid` has exited and only waits to be reaped (Linux: state `Z`
-/// or `X` in `/proc/<pid>/stat`): a process that holds nothing and runs
-/// nothing, which neither [`session_members`] nor [`session_has_members`]
-/// counts. `false` wherever that cannot be read.
+/// Whether `pid` has exited, every thread of it, and only waits to be reaped,
+/// which neither [`session_members`] nor [`session_has_members`] counts.
+/// `false` wherever that cannot be read.
 #[cfg(target_os = "linux")]
 pub fn is_zombie(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|stat| {
-            let (_, rest) = stat.rsplit_once(')')?;
-            rest.trim_start().chars().next()
-        })
-        .is_some_and(|state| matches!(state, 'Z' | 'X'))
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat_says_exited(&stat))
+}
+
+/// Whether a `/proc/<pid>/stat` read is of a process that has exited: its
+/// state (field 3) is `Z` or `X` and its thread count (field 20) is exactly 1.
+///
+/// The state is the main thread's alone: a program whose main thread called
+/// `pthread_exit` shows `Z` while its other threads run (issue #2977), and
+/// the count has those. A count of 0 is of a main thread already detached
+/// from its process, by a reap or by another thread's `exec` taking its
+/// place, so it does not say the process has exited; the callers' next look
+/// at the pid tells which. Both fields come from one read, so an `exec`
+/// between two reads cannot make a running program look exited.
+#[cfg(target_os = "linux")]
+fn stat_says_exited(stat: &str) -> bool {
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let mut fields = rest.split_whitespace();
+    // `rest` starts at field 3, so field 20 is the 17th after it.
+    matches!(fields.next(), Some("Z" | "X")) && fields.nth(16) == Some("1")
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1006,6 +1031,110 @@ pub(crate) mod test_child {
     pub(crate) const PHASE_ONE_FALLBACK_KILLS: usize = if cfg!(unix) { 1 } else { 0 };
 }
 
+/// A real program whose main thread has exited while another thread runs
+/// (issue #2977), for the tests of what counts as a running process.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod test_program {
+    /// The program, leading a session of its own. Killed and reaped on drop.
+    pub(crate) struct MainThreadExited(libc::pid_t);
+
+    extern "C" fn wait_forever(_: *mut libc::c_void) -> libc::c_int {
+        loop {
+            // SAFETY: only waits for a signal.
+            unsafe { libc::pause() };
+        }
+    }
+
+    impl MainThreadExited {
+        /// Start it, and wait until its main thread has exited.
+        pub(crate) fn start() -> Self {
+            // `std::process::Command` cannot make this child: it waits for an
+            // exec.
+            let mut stack = vec![0u128; 4096];
+            // SAFETY: after the fork the child makes async-signal-safe calls
+            // only: it leads a session of its own, bounds its life with an
+            // alarm, starts a second thread on `stack` (its own copy) and
+            // exits its main thread.
+            let pid = unsafe {
+                let top = stack.as_mut_ptr().add(stack.len()).cast();
+                let pid = libc::fork();
+                if pid == 0 {
+                    libc::setsid();
+                    libc::alarm(60);
+                    let flags = libc::CLONE_VM
+                        | libc::CLONE_FS
+                        | libc::CLONE_FILES
+                        | libc::CLONE_SIGHAND
+                        | libc::CLONE_THREAD;
+                    if libc::clone(wait_forever, top, flags, std::ptr::null_mut()) < 0 {
+                        libc::_exit(1);
+                    }
+                    libc::syscall(libc::SYS_exit, 0);
+                }
+                pid
+            };
+            assert!(pid > 0, "fork: {}", std::io::Error::last_os_error());
+            let program = Self(pid);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !program.main_thread_exited() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the main thread never exited"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!program.has_ended(), "its other thread runs");
+            program
+        }
+
+        pub(crate) fn pid(&self) -> u32 {
+            u32::try_from(self.0).unwrap()
+        }
+
+        /// The main thread's own state, read here so that no test rests on
+        /// the reading it checks.
+        fn main_thread_exited(&self) -> bool {
+            std::fs::read_to_string(format!("/proc/{}/stat", self.0))
+                .is_ok_and(|stat| stat.rsplit_once(')').unwrap().1.starts_with(" Z"))
+        }
+
+        /// Whether every thread has ended, as `waitid(2)` tells its parent.
+        /// Leaves it unreaped.
+        pub(crate) fn has_ended(&self) -> bool {
+            self.wait(libc::WNOHANG)
+        }
+
+        /// Kill it and wait for its end, leaving it unreaped.
+        pub(crate) fn kill_and_leave_unreaped(&self) {
+            // SAFETY: our own child, not reaped before the drop.
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+            assert!(self.wait(0), "it ended");
+        }
+
+        fn wait(&self, flags: libc::c_int) -> bool {
+            // SAFETY: our own child; WNOWAIT leaves it unreaped, and `info`
+            // is writable. A zeroed `info` stays so when nothing has ended.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let flags = flags | libc::WEXITED | libc::WNOWAIT;
+                let waited = libc::waitid(libc::P_PID, self.pid(), &mut info, flags);
+                assert_eq!(waited, 0, "waitid: {}", std::io::Error::last_os_error());
+                info.si_pid() == self.0
+            }
+        }
+    }
+
+    impl Drop for MainThreadExited {
+        fn drop(&mut self) {
+            // SAFETY: our own child, not reaped before this.
+            unsafe {
+                libc::kill(self.0, libc::SIGKILL);
+                libc::waitpid(self.0, std::ptr::null_mut(), 0);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1081,6 +1210,79 @@ mod tests {
         assert_eq!(session_has_members(pid), Some(false));
         assert_eq!(session_members(pid), Some(Vec::new()));
         child.wait().unwrap();
+    }
+
+    /// PRD #2905: a program whose main thread exited while another thread runs
+    /// reads as a zombie (`ps`: `<defunct>`) but is still a command; once the
+    /// whole process has ended, unreaped, it is not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_whose_main_thread_exited_is_still_a_command() {
+        let child = test_program::MainThreadExited::start();
+        let id = child.pid();
+        let pid = libc::pid_t::try_from(id).unwrap();
+        let table = [ProcessInfo {
+            pid,
+            ppid: 1,
+            session_id: pid,
+            has_controlling_tty: false,
+            session_leader: true,
+            command_line: CommandLine::Read("[program] <defunct>".into()),
+        }];
+        let counted = || {
+            CommandSessions::from(std::collections::HashSet::from([pid]))
+                .without_ended(&table, |pid| probe_command(u32::try_from(pid).unwrap()))
+                .sessions
+                .len()
+        };
+        assert!(matches!(probe_command(id), ProcessProbe::Started(_)));
+        assert_eq!(counted(), 1, "its other thread still runs");
+
+        child.kill_and_leave_unreaped();
+        assert_eq!(probe_command(id), ProcessProbe::Exited);
+        assert_eq!(counted(), 0, "every thread has ended");
+    }
+
+    /// Issue #2977: a process has exited only when its main thread's state says
+    /// so and that thread is the one left; a count of 0 (a main thread being
+    /// replaced by another thread's `exec`) or one that is missing says nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stat_read_says_exited_only_for_a_last_thread() {
+        let stat = |state: &str, threads: &str| {
+            format!("42 (a) Z 1 (b) {state} 1 42 42 0 -1 4 0 0 0 0 0 0 0 0 20 0 {threads} 0 900 0")
+        };
+        for state in ["Z", "X"] {
+            assert!(stat_says_exited(&stat(state, "1")));
+            assert!(!stat_says_exited(&stat(state, "2")));
+            assert!(!stat_says_exited(&stat(state, "0")));
+        }
+        assert!(!stat_says_exited(&stat("S", "1")));
+        assert!(!stat_says_exited("42 (a) Z 1 42"));
+        assert!(!stat_says_exited(""));
+    }
+
+    /// Issue #2977: the checks a stop proof is built on count a program whose
+    /// main thread exited while another thread runs as running, and as gone
+    /// once every thread has ended, unreaped
+    /// (`a_retained_zombie_is_gone_for_every_session_check` is the control).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_whose_main_thread_exited_still_runs_for_every_session_check() {
+        let child = test_program::MainThreadExited::start();
+        let pid = child.pid();
+        let start = process_start_of(pid).expect("a start time");
+        assert_eq!(probe_process(pid), ProcessProbe::Started(start));
+        assert_eq!(session_has_members(pid), Some(true));
+        assert_eq!(
+            session_members(pid),
+            Some(vec![SessionMember { pid, start }])
+        );
+
+        child.kill_and_leave_unreaped();
+        assert_eq!(probe_process(pid), ProcessProbe::Exited);
+        assert_eq!(session_has_members(pid), Some(false));
+        assert_eq!(session_members(pid), Some(Vec::new()));
     }
 
     /// PRD #1790 stage 3: a session is empty only when every listed process

@@ -20,6 +20,15 @@ mod build_version_resolve;
 #[path = "src/published_docs.rs"]
 mod published_docs;
 
+// PRD #2905: the What's new entries, `whats-new.toml`, through the same parser
+// the library embeds them with, so a file that does not parse, or names a page
+// `docs/published.toml` does not publish, fails the build instead of shipping
+// a binary whose list is silently empty. Shared by `#[path]` like the modules
+// above; the build script reads only part of its API.
+#[allow(dead_code)]
+#[path = "src/whats_new/entries.rs"]
+mod whats_new_entries;
+
 use build_version_resolve::{
     VersionSource, build_needs_git, escape_for_cargo_warning, git_watch_names,
     is_single_line_directive_value, normalize_build_id, normalize_version, ref_ancestor_dirs,
@@ -33,7 +42,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DAD_VERSION");
     println!("cargo:rerun-if-env-changed=DAD_BUILD_ID");
 
-    embed_published_docs();
+    let published = embed_published_docs();
+    check_whats_new(&published);
     reserve_main_thread_stack();
 
     let injected_version = build_env("DAD_VERSION");
@@ -169,7 +179,7 @@ fn main() {
 /// A manifest that does not parse, or a listed page that is missing or not
 /// UTF-8, fails the build: a binary whose `docs` silently lacks pages would
 /// print docs that disagree with the site for its own version.
-fn embed_published_docs() {
+fn embed_published_docs() -> Vec<published_docs::Page> {
     let manifest_dir = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
     );
@@ -217,6 +227,23 @@ fn embed_published_docs() {
     let out = out_dir.join("published_docs.rs");
     std::fs::write(&out, generated)
         .unwrap_or_else(|e| panic!("cannot write {}: {e}", out.display()));
+    pages
+}
+
+/// Check `whats-new.toml` (PRD #2905), which the library embeds with
+/// `include_str!`: it must parse, and every entry must name one of the
+/// `published` pages. Watched, so editing it rebuilds the crate.
+fn check_whats_new(published: &[published_docs::Page]) {
+    let manifest_dir = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    );
+    let path = manifest_dir.join(whats_new_entries::ENTRIES_PATH);
+    emit_rerun_if_changed_path(&path);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let file = whats_new_entries::parse(&text).unwrap_or_else(|e| panic!("{e}"));
+    whats_new_entries::check_pages(&file, published.iter().map(|p| p.slug.as_str()))
+        .unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// `cargo:rerun-if-changed` for a file path, under the same line-protocol

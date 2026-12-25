@@ -6860,6 +6860,7 @@ mod tests {
             rows: Some(24),
             cols: Some(80),
             authoring_kind: None,
+            whats_new_seed: None,
         }
     }
 
@@ -7769,9 +7770,14 @@ mod tests {
                 agents,
                 authoring_kinds,
                 last_command,
+                ask_command,
                 ..
             } => {
                 assert_eq!(default_command.as_deref(), Some("remote-default --flag"));
+                assert_eq!(
+                    ask_command, "remote-default --flag",
+                    "Ask your agent offers the targeted deck's own default"
+                );
                 assert_eq!(
                     agents
                         .iter()
@@ -7869,6 +7875,7 @@ mod tests {
             crate::dto::DesktopNewAgentOptions::Unsupported {
                 desktop_agents,
                 last_command,
+                ..
             } => {
                 assert_eq!(
                     desktop_agents
@@ -8174,6 +8181,92 @@ mod tests {
         }
     }
 
+    /// Scenario: PRD #2905 — what What's new's Ask your agent offers on each
+    /// deck, by the crate's rule. A real deck with nothing configured and
+    /// nothing started offers Claude Code; after a shell is started there from
+    /// the dialog it still does, though the shell is its last command; once
+    /// the deck has a `default_command`, it offers that. An older deck, where
+    /// the dialog started `codex`, offers that command.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ask_your_agent_is_offered_the_crates_command_not_the_last_shell() {
+        async fn offered(
+            state: &crate::terminal::DesktopState,
+            deck_wire: &str,
+        ) -> (Option<String>, String) {
+            match crate::new_agent_options_on(state, deck_wire)
+                .await
+                .expect("the deck answers its options")
+            {
+                crate::dto::DesktopNewAgentOptions::Deck {
+                    last_command,
+                    ask_command,
+                    ..
+                }
+                | crate::dto::DesktopNewAgentOptions::Unsupported {
+                    last_command,
+                    ask_command,
+                    ..
+                } => (last_command, ask_command),
+            }
+        }
+
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let local = RealDeck::start("2905-ask-local");
+        let older = PreLastCommandDeck::start("2905-ask-old");
+        configure_default_command(&local.dir, "");
+        let (settings, remote_endpoint) = all_decks_with_one_remote_row("old-box.example.com");
+        let _local_deck = apply_all_decks_over(&local, &settings);
+        let state = crate::terminal::DesktopState::default();
+        state
+            .tunnels
+            .insert_route(&remote_endpoint, &older.socket)
+            .await;
+        let older_wire = deck_wire_id(&remote_endpoint);
+        let local_wire = deck_wire_id(&local.endpoint);
+
+        let nothing_started = offered(&state, &local_wire).await;
+        let shell = crate::start_agent_action(
+            &state,
+            &local_wire,
+            crate::StartAgentRequest {
+                command: Some("sh".into()),
+                ..plain_start("2905-shell")
+            },
+        )
+        .await;
+        let after_a_shell = offered(&state, &local_wire).await;
+        let agent = crate::start_agent_action(
+            &state,
+            &older_wire,
+            crate::StartAgentRequest {
+                command: Some("codex --model gpt-5.6-sol".into()),
+                ..plain_start("2905-agent")
+            },
+        )
+        .await;
+        let after_an_agent = offered(&state, &older_wire).await;
+        configure_default_command(&local.dir, "opencode --model x");
+        let configured = offered(&state, &local_wire).await;
+
+        local.shutdown();
+        older.shutdown();
+
+        shell.expect("fixture: the local deck accepts the start");
+        agent.expect("fixture: the older deck accepts the start");
+        let offer = |last: Option<&str>, ask: &str| (last.map(String::from), ask.to_string());
+        assert_eq!(nothing_started, offer(None, "claude"));
+        assert_eq!(after_a_shell, offer(Some("sh"), "claude"));
+        assert_eq!(
+            after_an_agent,
+            offer(
+                Some("codex --model gpt-5.6-sol"),
+                "codex --model gpt-5.6-sol"
+            )
+        );
+        assert_eq!(configured, offer(Some("sh"), "opencode --model x"));
+    }
+
     /// Scenario: two real, current daemons under **All Decks** — the local
     /// deck and a remote row routed to the second. The dialog starts `cat -u`
     /// on the remote deck and `cat -e` on the local one. Each deck's options
@@ -8366,6 +8459,160 @@ mod tests {
             authoring_kind: Some(kind),
             ..plain_start(name)
         }
+    }
+
+    /// Scenario: two real daemons under **All Decks**, this machine's and a
+    /// remote row's. The What's new form's start, aimed at this machine's
+    /// deck with a list two releases long, starts the form's command there,
+    /// in the folder the form chose (the stand-in logs its working
+    /// directory), and the new pane's first inbox message is the crate's seed
+    /// for the whole list. The same start aimed at the remote row is refused
+    /// before any deck is asked, and the remote daemon gains nothing (PRD
+    /// #2905).
+    ///
+    /// **What it fails against.** A What's new start allowed on another deck,
+    /// a start that dropped the seed or delivered something else first, or
+    /// one that ignored the form's command or directory.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn whats_new_start_seeds_the_local_agent_with_the_whole_list_and_refuses_another_deck() {
+        use std::os::unix::fs::PermissionsExt;
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let local = RealDeck::start("wn-ask-local");
+        let remote = RealDeck::start("wn-ask-remote");
+        let home = local.dir.join("home");
+        std::fs::create_dir_all(&home).expect("create the test home");
+        let home = std::fs::canonicalize(&home).expect("canonicalize the test home");
+        let log = local.dir.join("ask-agent.log");
+        let stand_in = local.dir.join("ask-agent.sh");
+        std::fs::write(
+            &stand_in,
+            format!("#!/bin/sh\npwd >> '{}'\nexec cat\n", log.display()),
+        )
+        .expect("write the stand-in agent");
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755))
+            .expect("make the stand-in executable");
+        let (settings, remote_endpoint) = all_decks_with_one_remote_row("build-box.example.com");
+        let _local_deck = apply_all_decks_over(&local, &settings);
+        let state = crate::terminal::DesktopState::default();
+        state
+            .tunnels
+            .insert_route(
+                &remote_endpoint,
+                remote.endpoint.as_local().expect("local socket").path(),
+            )
+            .await;
+        let entries = dot_agent_deck::whats_new::entries::parse(
+            r#"
+[[release]]
+version = "0.53.0"
+[[release.entry]]
+kind = "new"
+text = "Schedules run on any deck."
+page = "scheduling"
+
+[[release]]
+version = "0.52.0"
+[[release.entry]]
+kind = "removed"
+text = "The old filter syntax is removed."
+page = "dashboard"
+instead = "the search box's filter chips"
+"#,
+        )
+        .expect("a valid entries file");
+        let running = dot_agent_deck::whats_new::parse_version("0.53.0").expect("a version");
+        let notes = dot_agent_deck::whats_new::select(
+            &entries,
+            &dot_agent_deck::whats_new::Since::After(
+                dot_agent_deck::whats_new::parse_version("0.51.0").expect("a version"),
+            ),
+            &running,
+        );
+        let shown: Vec<crate::whats_new::WhatsNewReleaseDto> = notes
+            .iter()
+            .map(|release| crate::whats_new::WhatsNewReleaseDto {
+                version: release.version.to_string(),
+                entries: release
+                    .entries
+                    .iter()
+                    .map(crate::whats_new::WhatsNewEntryDto::from)
+                    .collect(),
+            })
+            .collect();
+        let seed = crate::whats_new::seed_for_shown(&entries, &running, &shown)
+            .expect("the build's own list");
+        let request = || crate::StartAgentRequest {
+            command: Some(stand_in.to_str().expect("a UTF-8 path").to_string()),
+            cwd: Some(home.to_str().expect("a UTF-8 path").to_string()),
+            display_name: Some("whats-new".into()),
+            rows: Some(24),
+            cols: Some(80),
+            authoring_kind: None,
+            repository: None,
+            size: None,
+            whats_new_seed: Some(seed.clone()),
+        };
+
+        let on_remote_start =
+            crate::start_agent_action(&state, &deck_wire_id(&remote_endpoint), request()).await;
+        let asked =
+            crate::start_agent_action(&state, &deck_wire_id(&local.endpoint), request()).await;
+        let logged = configured_log_lines(&log, 1, asked.is_ok()).await;
+        let on_local = local.registry.agent_records();
+        let on_remote = named_records(&remote);
+        let first_message = asked.as_ref().ok().and_then(|asked| {
+            let pane = on_local
+                .iter()
+                .find(|record| record.id == asked.agent_id)?
+                .pane_id_env
+                .clone()?;
+            local
+                .registry
+                .inbox()
+                .rendered(&pane)
+                .into_iter()
+                .map(|delivery| delivery.text)
+                .next()
+        });
+        let local_identity = local.endpoint.identity();
+        local.shutdown();
+        remote.shutdown();
+
+        assert_eq!(
+            on_remote_start.err().as_deref(),
+            Some(crate::WHATS_NEW_LOCAL_ONLY),
+            "a What's new start on another deck is refused"
+        );
+        let asked = asked.expect("this machine's daemon accepts the start");
+        assert_eq!(asked.scope.identity(), local_identity);
+        let record = on_local
+            .iter()
+            .find(|record| record.id == asked.agent_id)
+            .unwrap_or_else(|| panic!("this machine's daemon lists agent {}", asked.agent_id));
+        assert_eq!(record.cwd.as_deref(), home.to_str(), "the form's directory");
+        assert_eq!(record.display_name.as_deref(), Some("whats-new"));
+        assert_eq!(
+            logged.lines().collect::<Vec<_>>(),
+            [home.to_str().expect("a UTF-8 path")],
+            "the form's command ran, in the form's directory"
+        );
+        let first_message = first_message.expect("the new pane has an inbox message");
+        assert!(
+            first_message.contains(&seed),
+            "the pane's first inbox message is the list's seed:\n{first_message}\nwant:\n{seed}"
+        );
+        for text in [
+            "Schedules run on any deck.",
+            "The old filter syntax is removed.",
+            "the search box's filter chips",
+        ] {
+            assert!(first_message.contains(text), "{text:?}:\n{first_message}");
+        }
+        assert!(
+            on_remote.is_empty(),
+            "the remote daemon gains nothing: {on_remote:?}"
+        );
     }
 
     /// Scenario: two real daemons under **All Decks** — the local deck, which

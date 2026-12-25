@@ -63,8 +63,12 @@ export type StarPromptRuntime = {
  * launch shows the reminder, and answers `due` until a choice is saved.
  * `report` is given Star's sentence, or the reason a choice could not be
  * saved, in which case the reminder is due again.
+ *
+ * `held` keeps the launch from being asked (and so counted) until it is
+ * false: PRD #2905's What's new asks first, because a star launch counted
+ * before it makes a first install read as an upgrade.
  */
-export function useStarPrompt(runtime: StarPromptRuntime, report: (message: string) => void): { due: boolean; choose: (choice: StarChoice) => void } {
+export function useStarPrompt(runtime: StarPromptRuntime, report: (message: string) => void, held = false): { due: boolean; choose: (choice: StarChoice) => void } {
   const [due, setDue] = useState(false);
   /* Asked once per mount. The crate counts one launch per app process however
      often it is asked, so a development double-mount or a reload counts no
@@ -72,11 +76,11 @@ export function useStarPrompt(runtime: StarPromptRuntime, report: (message: stri
   const asked = useRef(false);
   const launch = runtime.starPromptLaunch;
   useEffect(() => {
-    if (asked.current || !launch) return;
+    if (asked.current || !launch || held) return;
     asked.current = true;
     /* A launch the crate could not answer shows no reminder, and says why in the console rather than nowhere. */
     void launch().then((show) => { if (show) setDue(true); }, (cause: unknown) => console.warn("The star reminder's launch check failed:", cause));
-  }, [launch]);
+  }, [held, launch]);
   const choosePrompt = runtime.starPromptChoose;
   const choose = useCallback((choice: StarChoice) => {
     setDue(false);

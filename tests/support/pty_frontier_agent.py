@@ -42,6 +42,7 @@ def serve(stream, retained=False):
     for line in stream:
         request = json.loads(line)
         action = request['action']
+        data = stream.read(request['length'])
         result = {'id': request['id'], 'pid': os.getpid()}
         if action == 'exit':
             stream.write((json.dumps(result) + '\n').encode())
@@ -54,7 +55,6 @@ def serve(stream, retained=False):
                 writer()
             result['writer'] = child
         elif action == 'burst':
-            data = bytes.fromhex(request['hex'])
             child = os.fork()
             if child == 0:
                 # Three syscalls split the opening ESC, a marker and a
@@ -65,7 +65,6 @@ def serve(stream, retained=False):
             reaped, status = os.waitpid(child, 0)
             result.update(child=reaped, status=status, count=len(data))
         elif action in ('write', 'fill'):
-            data = bytes.fromhex(request['hex'])
             result['attempted'] = True
             result['count'] = 0
             result['errno'] = None

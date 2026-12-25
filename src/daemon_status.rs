@@ -397,6 +397,7 @@ mod tests {
         SessionSnapshot {
             reporting_agent_type: None,
             output_set_status: false,
+            startup_question: false,
             subagent_wait: None,
             status,
             agent_type: None,

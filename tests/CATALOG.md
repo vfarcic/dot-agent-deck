@@ -634,7 +634,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_config_trust.rs`, four tests), SGR mouse reports through `TuiDeck::click`/`scroll_n`, each label located on the rendered grid; the restore test stages the `config-trust/restore/002` saved session.
 - **Agent:** stand-ins (`env TRUST_ROLE=<role> cat`, `sleep 600`).
 - **Asserts:** clicks on the prompt's title, on a role's description, on the deck left of the popup and on the dashboard's `[Quit Ctrl+C]` and `[New Agent Ctrl+N]` buttons behind it, and Enter, leave the prompt open, open no quit dialog and spawn nothing; a click on `a approve and start` starts both roles and `trust list` reads `current`; a click on `Esc cancel` closes the prompt, spawns nothing and stores nothing; the wheel over a review longer than the popup scrolls it to `(more above and below)`, to its last line and `(more above)`, and back to `(more below)`, without approving; on the restore prompt a click on `a approve and restore` restores the roles and `trust list` reads `current`.
-- **Does not assert:** that a click on the approve label before the prompt's first frame is refused (the `ui.rs` unit tests own that guard: the prompt opens on a daemon reply, so a PTY cannot order a click between its opening and its first frame); clicking `Esc cancel` on the restore prompt; the desktop dialog.
+- **Does not assert:** that a click on the approve label before the prompt's first frame is refused (the `ui.rs` unit tests own that guard: the prompt opens on a daemon reply, so a PTY cannot order a click between its opening and its first frame); that a review the deck opened on its own ignores a click or a key for a moment, a double click on the one before it included (the `ui.rs` `held_reviews_*` and `request_tui_009` unit tests); clicking `Esc cancel` on the restore prompt; the desktop dialog.
 - **Platform coverage:** mac+linux.
 
 ##### config-trust/prompt/005 — A review of changed text opens on what changed.
@@ -5690,6 +5690,13 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** the desktop app's dialog itself (its words and keys are covered by `desktop/src/StarPrompt.test.tsx` and the desktop crate's `star_prompt::tests`), or `s`, which opens a browser.
 - **Platform coverage:** mac+linux.
 
+##### prompt/star/003 — A key held down as the star prompt opens does not answer it (PRD #2905).
+- **Layer:** L2 PTY (`tests/e2e_star_prompt.rs`): the real binary, with `l` written to its terminal from before its first frame.
+- **Agent:** none.
+- **Asserts:** the prompt opens and stays open through repeated `l`s 100 ms apart, one of them after a 500 ms pause as a keyboard makes before its first repeat; after the key has been let go, `l` closes it. An attempt whose repeats came too far apart to read as one held key starts over.
+- **Does not assert:** the Antigravity notice and the project reviews, whose held keys the `ui.rs` unit tests `reminders_008` and `held_reviews_005` cover; clicks during the wait.
+- **Platform coverage:** mac+linux.
+
 #### prompt/new-pane
 
 ##### prompt/new-pane/001 — The new-pane form opens after the directory picker with three fields visible (Name, Command, Mode) and the initial focus on Name.
@@ -10260,6 +10267,163 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** external URLs or image links.
 - **Platform coverage:** mac+linux.
 
+#### cli/whats-new
+
+##### cli/whats-new/001 — `dot-agent-deck whats-new` prints the releases since the version run before this one, grouped by release, removals first (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive), with the `e2e`-only `DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION` and `DOT_AGENT_DECK_TEST_WHATS_NEW_ENTRIES` (the fixture `tests/fixtures/whats-new-entries.toml`) and a per-test `DOT_AGENT_DECK_WHATS_NEW_STATE`.
+- **Agent:** none.
+- **Asserts:** as 2.0.0 with a state whose `previous` is 1.0.0, the exact text: a heading naming the start version, then 2.0.0 and 1.5.0 newest first, each with a `Removed` section before its `New and changed` items, a removal's `Instead:` replacement, and each item's `dot-agent-deck docs <page>` command; nothing from 1.0.0 or the newer 3.0.0. A state whose `last_run` (1.5.0) is older than the running version, as after an upgrade no client has launched yet, starts the range after that `last_run`: heading `since v1.5.0`, only v2.0.0 listed.
+- **Does not assert:** a build that does not know its version.
+- **Platform coverage:** mac+linux.
+
+##### cli/whats-new/002 — `--since <version>` and `--all` select the range given (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
+- **Agent:** none.
+- **Asserts:** `--since v1.5.0` (a leading `v` accepted) heads the output "since v1.5.0" and lists only 2.0.0, `Removed` before `New and changed`; `--all` lists 2.0.0, 1.5.0 and 1.0.0 in that order and never a release newer than the running version.
+- **Does not assert:** the exact lines of either range (`cli/whats-new/001` pins the format).
+- **Platform coverage:** mac+linux.
+
+##### cli/whats-new/003 — Listing does not mark anything seen (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
+- **Agent:** none.
+- **Asserts:** the state file's bytes are unchanged after a run, and a run with no state file creates none.
+- **Does not assert:** the TUI's or the desktop app's dismissal (`whats-new/hint/001`).
+- **Platform coverage:** mac+linux.
+
+##### cli/whats-new/004 — An empty range says so on one line; an invalid `--since` and `--since` with `--all` fail (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
+- **Agent:** none.
+- **Asserts:** `--since 2.0.0` as 2.0.0 prints exactly `Nothing new since v2.0.0.` and exits 0; with no record, as 2.5.0 (no entries), the default prints exactly `Nothing new in v2.5.0.`; `--all` over an entries file with no releases prints exactly `No What's new entries yet.`; `--since not-a-version` exits 2 with the value in stderr; `--since 1.0.0 --all` exits non-zero.
+- **Does not assert:** the error messages' wording beyond the invalid value.
+- **Platform coverage:** mac+linux.
+
+##### cli/whats-new/005 — `--json` prints the range machine-readably (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
+- **Agent:** none.
+- **Asserts:** one JSON document with `running`, `range`, `since` (the start version) and `releases` newest first, each release's removals before its other entries, each entry with `kind`, `text`, `page` and `instead` (`null` when absent); `range` is `since` for the default after a version and for `--since 1.5.0` (`since` 1.5.0), `all` for `--all` (`since` null), and `running` with no record (`since` null, releases [2.0.0]).
+- **Does not assert:** key order or whitespace.
+- **Platform coverage:** mac+linux.
+
+##### cli/whats-new/006 — The entries built into the binary are listed (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive), with no entries override.
+- **Agent:** none.
+- **Asserts:** as 99.0.0, `--since 0.52.4` lists the first embedded entry, the removal from the desktop app, with `dot-agent-deck docs desktop/settings`.
+- **Does not assert:** the exact embedded text, which the release step and later entries change.
+- **Platform coverage:** mac+linux.
+
+### What's new in the TUI (PRD #2905)
+
+#### whats-new/list
+
+##### whats-new/list/001 — The What's new list groups releases newest first, puts each release's removals first and offers one Ask your agent for the whole list.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_list_to_buffer` seam, from the fixture entries selected as 2.0.0 after 1.0.0.
+- **Agent:** none.
+- **Asserts:** the title `What's new in DOT Deck` with `Since v1.0.0` on the row below; 2.0.0 before 1.5.0; inside 2.0.0 the removals under a `Removed` heading first and the new and changed items after them under `New and changed`, the heading 1.5.0, with no removals, has too; `Instead: <replacement>` on the row below the removal that names one; a `Docs: dot-agent-deck docs <page>` row for each of the five items; no `j/k scroll` and no count of hidden rows, since the list fits; its button row reads `[Ask your agent a] [Dismiss H]`, never `[Close]`, and `Ask your agent` appears once.
+- **Does not assert:** a list taller than the screen (`whats-new/list/003`), colours.
+- **Platform coverage:** mac+linux+windows.
+
+##### whats-new/list/002 — A list opened with `W` says when nothing is new, offers Dismiss, and closing it records it seen.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), as 2.5.0, a release with no fixture entries.
+- **Agent:** none.
+- **Asserts:** with a state of `last_run` 2.5.0, `previous` 2.0.0 and `seen_through` 2.0.0 no hint shows; `W` opens a list reading `Nothing new since v2.0.0.` with a `[Dismiss H]` button and no `[Close]`; Escape records `seen_through` 2.5.0; with a state of `last_run` and `seen_through` 2.5.0 and no `previous`, `W` reads `Nothing new in v2.5.0.`.
+- **Does not assert:** a non-empty list opened with `W` (the closing is the same path), the desktop app's Settings list (the desktop tests).
+- **Platform coverage:** mac+linux.
+
+##### whats-new/list/003 — A list taller than the screen shows every item in full and says how many rows are hidden.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), two releases of five items each too long for one row, the last in the file a removal, on a 90x24 screen; snapshots at the top and 12 rows down.
+- **Agent:** none.
+- **Asserts:** no ellipsis; the key line offers `j/k scroll`; the bottom border counts the rows below at the top, the rows above and below in the middle, and only the rows above when scrolled past the end, where the last item is on screen; the newest release's removal is on the first screen; across the scroll positions every item's last word is shown.
+- **Does not assert:** the keys (`whats-new/list/004`, and `whats_new_tui_004` in `src/ui_whats_new.rs`), the mouse wheel.
+- **Platform coverage:** mac+linux+windows.
+
+##### whats-new/list/004 — In a list taller than the terminal, PageDown, `k` and PageUp scroll.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), the fixture entries as 2.0.0 after 1.0.0 on a 120x20 terminal.
+- **Agent:** none.
+- **Asserts:** the list opens with its first item, `j/k scroll` and a count of the rows below, 1.5.0's item off the screen; PageDown shows that item and a count of the rows above only; `k` then leaves one row below; PageUp returns to the first item.
+- **Does not assert:** the mouse wheel, `j` and the arrows (`whats_new_tui_004` in `src/ui_whats_new.rs`).
+- **Platform coverage:** mac+linux.
+
+#### whats-new/hint
+
+##### whats-new/hint/001 — After an upgrade the footer's hint opens the list, and closing it keeps the list dismissed in the next launch.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`): the real binary as 2.0.0 with the fixture entries and a per-test state recording 1.0.0, read back through `whats_new::WhatsNewState`.
+- **Agent:** none.
+- **Asserts:** the footer shows `What's new in DOT Deck v2.0.0 since v1.0.0.` with `[What's new W]` and `[Dismiss H]`; `W` opens the list with 2.0.0's items, its `Removed` section and 1.5.0's item; Escape closes it and takes the hint down; the state then has `seen_through` and `last_run` 2.0.0 and `previous` 1.0.0; a second launch on that state shows no hint.
+- **Does not assert:** the desktop app's dialog on the same state (the desktop tests), the list's layout (`whats-new/list/001`).
+- **Platform coverage:** mac+linux.
+
+##### whats-new/hint/002 — Dismissing the hint keeps the list reachable from Help.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`).
+- **Agent:** none.
+- **Asserts:** `H` on the hint takes it down without opening the list and records `seen_through` 2.0.0; Help (`?`) lists What's new under `W`; `W` from Help opens the list with 2.0.0's items; closing it leaves `seen_through` at 2.0.0.
+- **Does not assert:** which range a reopened list starts from beyond showing 2.0.0's items.
+- **Platform coverage:** mac+linux.
+
+##### whats-new/hint/003 — A first install shows no hint and records the running version.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with no state file, star reminder file or saved session.
+- **Agent:** none.
+- **Asserts:** the dashboard shows no What's new hint; the state records `last_run` and `seen_through` 2.0.0. Because the star reminder file starts absent, a TUI that counted its star launch before recording What's new would read as an upgrade and fail here.
+- **Does not assert:** an upgrade from a version before What's new (no record, signs of an earlier run).
+- **Platform coverage:** mac+linux.
+
+##### whats-new/hint/004 — The hint and the footer's upgrade badge show together, and each key still works.
+- **Layer:** L2 PTY (`tests/e2e_self_upgrade.rs`, against its fake release server).
+- **Agent:** none.
+- **Asserts:** the hint, its `[What's new W]` button and the `update available` badge with `u to upgrade` are on screen at once; `u` opens the upgrade dialog; after Escape both are still shown; `W` opens the list.
+- **Does not assert:** a footer too narrow for both.
+- **Platform coverage:** mac+linux.
+
+##### whats-new/hint/005 — With no record but an earlier version run, the hint shows the running release only.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`): no state file, and a staged `star-prompt-state.json` with `launch_count` 3 in the test's own directory.
+- **Agent:** none.
+- **Asserts:** the footer reads `What's new in DOT Deck v2.0.0.` with no `since v`; `W` lists 2.0.0's items and its `Removed` section but not 1.5.0's item.
+- **Does not assert:** the other signs of an earlier run (`desktop.toml`, `session.toml`; the unit tests cover them).
+- **Platform coverage:** mac+linux.
+
+#### whats-new/ask
+
+##### whats-new/ask/001 — Ask your agent opens a New Agent form showing only Command, and Enter starts a seeded agent in a folder of the deck's own with the deck's default command.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with a stand-in script as `default_command` that records its folder and runs `cat`; the inbox is read over the attach socket (`tests/support/inbox_view.rs`).
+- **Agent:** none (stand-in).
+- **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Dir:`, `Name:` or `Mode:` row and no `No mode` or `[dispatcher]` chip, Command holding the configured `default_command`; Enter starts a pane running that command in `whats-new-agent` beside the state file, created with mode 0700; the pane's first inbox message names every entry of 2.0.0 and 1.5.0 in the list's order, a `dot-agent-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it brings the agent back and shows no hint.
+- **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording (the unit tests pin it), editing Command (`whats_new_tui_003` in `src/ui_whats_new.rs`).
+- **Platform coverage:** mac+linux.
+
+##### whats-new/ask/002 — Asking your agent starts a live Claude Code that reads every item's page and answers (PRD #2905).
+- **Layer:** L2 lane 2 (`tests/e2e_whats_new_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`), attached PTY. Imported isolated credentials, and the agent's folder pre-trusted as `chain-smoke/claude/001` does its own (a real user answers Claude Code's trust question once); the deck's `default_command` is `claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read`; two test-written releases, a 2.0.0 item on the real `whats-new` page, a 2.0.0 change whose page does not exist and a 1.5.0 removal on the real `keyboard-shortcuts` page; a `dot-agent-deck` wrapper first in `PATH` logs its arguments and execs the build under test.
+- **Agent:** interactive Claude Code on Haiku, started by the deck's own Ask your agent form with production's seed.
+- **Asserts:** after `W` from the footer hint, `a`, and the form showing its title and the Haiku command, the stream painted after Enter shows the card going Thinking, Working and Idle in that order; the wrapper logged `docs whats-new` and `docs keyboard-shortcuts`, so the agent ran both real pages' docs commands by name through the build under test; the assistant text in the agent's transcript mentions each of the three items by one word of its text, the one with no page included; a live agent's folder is `whats-new-agent` beside the state file.
+- **Does not assert:** anything else the answer says, such as its accuracy or order; the desktop app's ask (the desktop tests); the seed's wording (`whats-new/ask/001` and the unit tests pin it).
+- **Platform coverage:** mac+linux.
+
+##### whats-new/ask/003 — Escape on the Ask your agent form starts nothing, and the list stays dismissed.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with the stand-in `default_command` of `whats-new/ask/001`.
+- **Agent:** none (stand-in).
+- **Asserts:** after `W` from the hint, `a`, and Escape on the form, the form's title is gone and the dashboard shows no hint; the state records `seen_through` 2.0.0; the daemon has no agent and the stand-in never ran.
+- **Does not assert:** the form with no folder to start in (`whats-new/ask/005`, and `whats_new_tui_002` in `src/ui_whats_new.rs`), the desktop app's Cancel (the desktop tests).
+- **Platform coverage:** mac+linux.
+
+##### whats-new/ask/004 — The Ask your agent form is the New Agent form showing only Command.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_ask_form_to_buffer` seam.
+- **Agent:** none.
+- **Asserts:** the modal is titled `Ask your agent about what's new` and says it starts an agent to explain everything in the list, which may ask to trust its folder and to run `dot-agent-deck docs`; it has no `Dir:`, `Name:` or `Mode:` row, no `dispatcher`, `No mode`, `schedule` or `Tip:` text, and no folder path or `switch field` hint; the Command row carries `claude`; `[Submit]` and `[Cancel]`.
+- **Does not assert:** the keys (`whats_new_tui_003` in `src/ui_whats_new.rs`), a command wider than the terminal.
+- **Platform coverage:** mac+linux+windows.
+
+##### whats-new/ask/005 — With no folder to start in the Ask your agent form says why and cannot be submitted.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), the same seam with no folder.
+- **Agent:** none.
+- **Asserts:** the form shows `ASK_NO_FOLDER` whole, with `[Cancel]` and neither `[Submit]` nor an `Enter:` hint.
+- **Does not assert:** Enter starting nothing (`whats_new_tui_002` in `src/ui_whats_new.rs`).
+- **Platform coverage:** mac+linux+windows.
+
+##### whats-new/ask/006 — The Ask your agent form reads whole in an 80-column terminal.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), the same seam at 80x24.
+- **Agent:** none.
+- **Asserts:** the whole of `ASK_INTRO` across its wrapped lines, the Command row with `claude`, `[Submit]` and `[Cancel]`.
+- **Does not assert:** terminals narrower than 80 columns.
+- **Platform coverage:** mac+linux+windows.
+
 ### Shared remote registry (issue #1350)
 
 #### remote/registry
@@ -11756,6 +11920,59 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Does not assert:** a genuinely displaced generation's issued capability (`state::tests::antigravity_call_survives_a_displaced_generations_events` covers generation retirement) or a real model.
 - **Platform coverage:** mac+linux (unix-only file).
 
+#### startup-trust/card
+
+##### startup-trust/card/001 — Claude Code waiting at its folder-trust question shows Needs Input until the user answers.
+- **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
+- **Agent:** `claude` stand-in replaying the OSC 7501 bytes measured on Claude Code 2.1.353: it asks its terminal whether it reads them, reports nothing without an answer within a second, and sends its `SessionStart` through the real hook CLI once trusted.
+- **Asserts:** the daemon answers the query; the card shows Needs Input with `Trust this folder?`; nothing but the user's own key reaches the question; the card leaves Needs Input on the answer, before the session starts; the started session is the same one card, Idle.
+- **Does not assert:** a real Claude Code (`startup-trust/live/001`); its Bypass Permissions warning or its MCP server question, which it does not report; a `claude` typed into a shell, whose question the deck does not see.
+- **Platform coverage:** mac+linux (unix-only file).
+
+##### startup-trust/card/002 — Declining the folder-trust question leaves no card waiting for an answer.
+- **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
+- **Agent:** the `claude` stand-in of `startup-trust/card/001`, which clears its question and exits when it is declined, as measured.
+- **Asserts:** Needs Input and the question are gone after the user declines, and the dashboard still has the agent's card without them.
+- **Does not assert:** what the ended agent's pane shows.
+- **Platform coverage:** mac+linux (unix-only file).
+
+##### startup-trust/card/003 — Codex waiting at its folder-trust question shows Needs Input until the user answers.
+- **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
+- **Agent:** `codex` stand-in, started through the deck's Codex wrapper, replaying the OSC 7501 bytes measured on Codex 0.178.0, which it writes without a query.
+- **Asserts:** the card shows Needs Input with `Trust this folder?`, nothing but the user's own key reaches the question, and the answer clears it.
+- **Does not assert:** a real Codex (`startup-trust/live/002`).
+- **Platform coverage:** mac+linux (unix-only file).
+
+##### startup-trust/card/004 — An agent started in a folder it trusts never shows Needs Input.
+- **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
+- **Agent:** the `claude` stand-in, started as one whose folder is trusted, which reports nothing until the test watches the dashboard.
+- **Asserts:** the card reads Idle once the session started, with no Needs Input or trust question from before the stand-in's first report until a second after that.
+- **Does not assert:** a status shown for less than the harness's sampling interval.
+- **Platform coverage:** mac+linux (unix-only file).
+
+##### startup-trust/card/005 — An agent killed at its folder-trust question leaves no card waiting for an answer.
+- **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
+- **Agent:** the `claude` stand-in of `startup-trust/card/001`, sent SIGKILL while its question is up, so it never clears it.
+- **Asserts:** the agent's card stays on the dashboard, with neither Needs Input nor the question.
+- **Does not assert:** a Codex killed there, whose wrapper reports the exit; a newer agent in the same pane (`startup_question::a_dead_agents_question_ends_and_its_successors_does_not` in `src/daemon.rs`).
+- **Platform coverage:** mac+linux (unix-only file).
+
+#### startup-trust/live
+
+##### startup-trust/live/001 — A real Claude Code waiting at its folder-trust question shows Needs Input until the user trusts the folder.
+- **Layer:** L2 lane 2 (`tests/e2e_startup_trust_live.rs`), attached PTY, `claude --model claude-haiku-4-5-20251001` in a folder nothing has trusted.
+- **Agent:** real interactive Claude Code; no prompt is sent.
+- **Asserts:** Claude Code draws its trust question and the card shows Needs Input with `Trust this folder?` while the pane shows the question; choosing Yes clears it and the card becomes Idle.
+- **Does not assert:** that the model answers anything.
+- **Platform coverage:** mac+linux (unix-only file).
+
+##### startup-trust/live/002 — A real Codex waiting at its folder-trust question shows Needs Input until the user trusts the folder.
+- **Layer:** L2 lane 2 (`tests/e2e_startup_trust_live.rs`), attached PTY, `codex -C <folder>` with a git repository nothing has trusted (Codex 0.178.0 asks in a git repository only).
+- **Agent:** real interactive Codex; no prompt is sent.
+- **Asserts:** the card shows Needs Input with `Trust this folder?` at Codex's own question, keeps showing it for 8 seconds unanswered and while Codex moves its selection for the user's arrow keys, and trusting the folder clears it.
+- **Does not assert:** that the model answers anything.
+- **Platform coverage:** mac+linux (unix-only file).
+
 #### antigravity/shell
 
 ##### antigravity/shell/001 — Antigravity started from a shell in a pane shows Needs Input and an interrupted turn once its hooks name it.
@@ -12364,7 +12581,7 @@ These entries cover PRD #80 (mouse parity for keyboard actions): every keyboard-
 ##### mouse/help/001 — The `?` help overlay documents the canonical post-button-bar shortcut set.
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** the overlay documents the global commands the button bar advertises (Ctrl+N / Ctrl+W, `?`, Ctrl+C) and no layout toggle, plus the key dashboard / navigation actions, matched case-insensitively; its Mouse column has a `Drag` row reading `Select & copy` and a `Mouse click` row reading `Focus pane` (PRD #385 M7); the copy-mode row shows `v` by default and `x` once `[dashboard] copy_mode = "x"` is bound.
+- **Asserts:** the overlay documents the global commands the button bar advertises (Ctrl+N / Ctrl+W, `?`, Ctrl+C) and no layout toggle, plus the key dashboard / navigation actions, matched case-insensitively; its Mouse column has a `Drag` row reading `Select & copy` and a `Mouse click` row reading `Focus pane` (PRD #385 M7); the copy-mode row shows `v` by default and `x` once `[dashboard] copy_mode = "x"` is bound; it lists What's new (PRD #2905).
 - **Does not assert:** exact overlay layout / wording.
 - **Platform coverage:** mac+linux+windows.
 
@@ -14997,6 +15214,10 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Corpus decision ledger:** the same fast composer replay enumerates every Claude raw fixture in `claude-inbox/r5wake`, parses each recorded PTY read boundary through production `vt_grid`/`Grid` with resizes applied at their offsets, and compares every composer-bearing frame against `claude-ready.expectations.txt`. Each row identifies the fixture, one-based read number, cumulative byte offset and geometry, and pins both ready and empty-and-ready; missing, added and changed rows fail with a separate candidate ledger for review. This characterises the committed corpus, including populated composers and menu surfaces; it establishes neither arbitrary byte-split safety nor admission of unknown screens.
 - **Truecolor replay:** `doorbell_036_the_transaction_reads_real_frames_through_the_profile` also drives the transaction through sanitized first-trial captures from Claude Code 2.1.310 and 2.1.312 with `COLORTERM=truecolor`, without prompt-hook evidence. The indexed 2.1.318 composer capture (`claude-2.1.318-composer-24x80`) is replayed through the same transaction; no truecolor composer was captured for 2.1.317 or 2.1.318. The recorded RGB `(55,55,55)` user marker and wrapped continuation confirm Submitted after exactly the line and one Enter, as do the unchanged indexed-237 captures; these are offline replays, not new live-agent runs. Each truecolor index records the original and sanitized trace hashes, the retained range, the executable pin and the same-length workdir redaction.
 - **Codex head echo (Codex Go, Q27):** `doorbell_036_live_codex_head_echo_*` (lane 2, `tests/e2e_codex_release_measure.rs`, recorder `tests/support/codex_head_echo_measure.py`) start the installed real Codex (recorded on 0.164.0) under the deck's own `wrap` in the harness's HOME and ring it as the staged transaction does, at its timing: the eight-character token head alone, the rest as soon as the composer holds exactly the head, the Enter once it holds exactly the whole line and at least 150 ms after the rest, each real model turn left to end before the next ring. Five rings per fresh session: four sessions at 50 × 200 and two at 24 × 80 with the deck's hooks trusted, two at 50 × 200 with every deck hook switched off, and two at 50 × 200 through a `sh -c` launcher in a Codex home where nothing trusts them (Codex's hooks review answered "Continue without trusting"). A controls session types six heads alone and deletes them, one to seven characters of a head, a head plus none, one, ten or forty characters of the rest, another token's line and an earlier attempt's line, three lines with the Enter in the same burst, and six staged lines with the Enter asked for 50, 100 or 120 ms after the rest and written only once the line had echoed (82–120 ms after the rest in the committed capture); the lane-2 controls test asserts the same verdicts as the fast replay (`checked_controls`). The recorder checks that the running Codex is the executable it resolved and hashed, and the test that its release is the installed one; the 0.164.0 hash is pinned on the committed captures by the fast replay below. `doorbell_036_codex_164_head_echo_*` (fast, `tests/codex_head_echo_evidence.rs`) replay the committed captures (`tests/fixtures/codex-inbox/release-0.164.0/`, described in its `README.md`) through the deck's evidence state, Codex's screen profile, the frame builder and the strict withdrawal recogniser (`tests/support/codex_head_echo.rs`, shared with the lane-2 tests): the pinned executable and wrapper argv, the latched release and the hook state each capture names; on every ring the empty ready composer at admission, only the placeholder or a prefix of the head and never a dialog until the head is held exactly within the echo wait, the head held exactly on the rest's seam, only prefixes of the line until it is held exactly, exactly so just before the Enter and at least 150 ms after the rest, then the line as a transcript user message within the confirm wait and once in Codex's own rollout record; Clean frames throughout at 50 × 200, on Codex's width witness, and at 24 × 80, where Codex draws no witness before its first turn, on agreement (issue #2262), with a Clean frame before each session's first ring; whole heads withdrawn with eight deletes, partial heads refused as no whole token, a head plus a space refused as not owned text, a head plus ten or forty characters counted whole, another line never read as empty or withdrawn as another head's, an Enter in the line's burst kept, refused for withdrawal and absent from Codex's rollout record, an Enter written after the line's echo submitted and in that record once, nothing else doorbell-shaped there, and the placeholder back after every delete. `doorbell_036_codex_head_echo_export_deny_scan_checks` runs the unit checks of `tests/support/codex_head_echo_export.py`'s deny scan (`tests/support/codex_head_echo_export_checks.py`), and `doorbell_036_codex_head_echo_committed_captures_pass_the_deny_scan` runs that scan over every committed capture: no username but the allow-listed owner handle in an owner, `id` or `USER=` position, no `/home/` path, and no key, token, JWT, `org-`/`user-` id, secret-named field or email address. `doorbell_036_codex_token_head_bytes_are_inert_in_every_dialog` fails when any Codex record's dialog table leaves a parenthesis or token letter unmeasured or classes it anything but inert.
+- **Claude Code 2.1.356's wrap and prompt colour:** `doorbell_036_claude_356_line_wrapped_after_a_slash_is_read_whole` replays `claude-inbox/renderer-starts/claude-2.1.356-long-path-24x80`: the deck's line with a long path, wrapped right after a `/` in the input box, is held exactly, and after the Enter the box is empty and the transcript shows the line on colour 236. The truecolor value 2.1.356 paints is not measured. `doorbell_036_claude_356_hint_under_a_hook_notice_leaves_the_box_empty` replays `claude-2.1.356-hint-under-hook-notice-50x200`, where a hook's notice ends right above the coloured `/buddy` hint: the box is empty and ready, and a suggestion list's entry on that row is still refused.
+- **The hold after a Codex dialog (PRD #2905):** `doorbell_036_codex_composer_before_its_hooks_browser_admits_nothing` (`tests/doorbell_screen_profiles.rs`) reads every frame of `codex-0.178.0-hooks-list-50x200` between the hooks question and the hooks list, at the moment each is drawn and just before the next, spread over the longest the review saw Codex's composer last before the browser (440 ms), through `Shown::of` and `DialogQuiet` (`src/doorbell_generation.rs`): Codex's empty ready composer is drawn among them, yet none admits a box check or a ring, whether or not the doorbell read the question first, and the composer after the browser closes is admitted once it has stood for `DIALOG_QUIET`. `DialogQuiet`'s own rules (a dialog restarts the wait, other frames keep it, a composer that stood still waits for nothing) are unit tests in `src/doorbell_generation.rs`. `doorbell_036_the_tick_waits_out_the_hold_after_a_codex_dialog` and `doorbell_036_a_typed_press_waits_out_the_hold_after_a_codex_dialog` (fast, `src/agent_pty.rs`) replay the browser and its close into a raw pane under the real doorbell tick and the real typed-delivery driver: neither types a byte until the composer has stood for `DIALOG_QUIET`, and both type after it; inside the hold the tick takes its reason off the card and the driver reads the agent as not ready, which go red if either stops asking the hold (admission asks it too). Admission's own hold is pinned apart from theirs (fast, `src/agent_pty.rs`): `doorbell_036_a_ring_admitted_just_after_a_codex_dialog_types_nothing`, `doorbell_036_a_press_admitted_just_after_a_codex_dialog_types_nothing` and `doorbell_036_a_box_check_admitted_just_after_a_codex_dialog_types_nothing` (Linux) start each on the browser and close it right before that admission reads its frame, and nothing reaches the pane; the box check's control, asked without the hold, is not refused for the screen. `doorbell_036_a_box_check_that_reads_a_codex_dialog_starts_the_hold_again` (Linux) reads that a box check refused on the browser starts the wait again.
+- **The token head in Codex 0.178.0's hooks browser (PRD #2905):** `doorbell_036_codex_token_head_bytes_do_nothing_in_the_hooks_browser` (`tests/codex_head_echo_evidence.rs`) checks every byte the first stage can type, the parentheses and `TOKEN_ALPHABET`, against the keys the hooks browser acts on, read from Codex's `rust-v0.178.0` source (`t`, space, `j`, `k`, CR, Esc and the list keymap's Ctrl keys): none may be one, since the browser can open on its own after the seam's read and `t` there trusts hooks. `doorbell_036_codex_token_head_bytes_are_inert_in_every_dialog` checks the committed captures' heads, typed with the alphabet of their day (which held `t`), byte by byte against every tabled Codex dialog rather than against today's alphabet.
+- **Codex 0.178.0's hooks browser:** `doorbell_036_codex_hooks_browser_is_a_dialog` replays `codex-0.178.0-hooks-list-50x200`, real Codex 0.178.0 recorded in a deck pane's terminal (no network, a scratch home, the deck's embedded launch) at its hooks question, choosing **Review hooks**, opening a hook event, going back and closing the browser: the question is the measured `hooks` dialog, every frame of the browser (the event list and one event's hooks) is an unrecognised dialog with no empty composer and no withdrawal, the composer after the close is ready, and the browser's footer words make no dialog in the transcript, even under a row highlighted as the browser's selection is, nor on the last drawn row with none highlighted. Keys typed into the browser reach it, and `t` trusts hooks there, so the dialog verdict holds it whether or not the box reads touched.
 - **Layer:** Fast (`tests/doorbell_screen_profiles.rs`), pure, over raw captures of real launches replayed through the lossless grid (`src/doorbell_screen.rs`) and the release scanner (`src/release_scanner.rs`); the captures are under `tests/fixtures/codex-inbox/r5wake/` and `tests/fixtures/claude-inbox/r5wake/` and `tests/fixtures/claude-inbox/renderer-starts/`. L2 lane 2 (`tests/e2e_claude_release_measure.rs`, `tests/e2e_codex_release_measure.rs`) records the installed Claude Code and Codex inside the private TUI harness, locally only; the committed captures were recorded on Claude Code 2.1.310, 2.1.312, 2.1.317, 2.1.318 and 2.1.353 and Codex 0.164.0.
 - **Agent:** none for replay; the captures were taken from Codex 0.164.0 and 0.160.0 (direct, and the deck's own `devbox run codex-big` role fresh and respawned, and the staged composer series at 24 × 80, and the head-echo series under the deck's wrapper at 50 × 200 and 24 × 80) and Claude Code 2.1.310, 2.1.312, 2.1.317 and 2.1.318. The live Claude Code measurements use real interactive Haiku, with every submission blocked before a model turn; the live Codex head-echo measurements use real interactive Codex on `common::codex_test_model()` at low reasoning effort, and every submitted line is a real model turn.
 - **Live measurement:** ten fresh start-ups idle twenty seconds each with no post-ready dialog, raw input mode, thirty exact token-led echoes and submit-hook payloads over 24 × 80 and 50 × 200, transient transcript user echoes, six deletions leaving no placeholder, ten resizes and ten one-column nudges, and the nineteen Q32 compound-key sequences plus non-ASCII deletion followed by blank Enter and three literal spaces followed by Left three times. The executable is hashed before and after each captured child and the run fails if it changed, output roots are private, and teardown signals and reaps that captured child. The recorder preserves the harness's imported settings and uses M1's xterm-256color environment; it does not measure truecolor transcript recognition. The compound-key capture also replays the two-space reveal and blank-Enter premise in the fast tier.
@@ -15245,6 +15466,30 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Asserts:** with the tip above it the empty box reads empty, whether the tip starts left or right of the middle, and whether the transcript's last line or a blank row stands right above the tip; after typed text is deleted too. With a letter in the box, or with the slash list open, whole or filtered to one entry, it never does. Derived from the same screens, the tip is refused one cell off its column, with a second colour on an ordinary word, a background, an inverse or bold letter, at the transcript's indent, or right under a row of the list. Lane 2 also judges what is drawn in the 18 seconds after a start (`/buddy`). `doorbell_069_the_end_of_an_open_list_is_not_a_notice` (fast, the same recordings): with the whole slash list open at 80 and 81 columns, whose last row is the rest of a description in one colour in the right half, the screen does not read ready. `doorbell_069_two_start_hints_leave_an_empty_box_empty` (fast, three starts of 2.1.355): the box reads empty under `/buddy` alone, under `/snow to turn off` over `/buddy`, and with a snowflake right above the two. `doorbell_069_a_list_above_the_box_is_no_start_hint` (fast, the same recordings): it does not with a letter in the box, with the slash list open, filtered or whole, or with `/buddy` right under that list's last two rows or under a row at the list's indent. `doorbell_069_a_hint_under_a_list_entry_is_no_start_hint` (fast, the same recordings): with a list entry's name drawn on the row above `/snow to turn off` it does not read empty, and with only snowflakes there (`*`, `✻`, `⠂`, `⠈`, `⠐`, `⠁`) it does; with another shape (`✦`) or a letter there it does not. `doorbell_069_a_near_miss_of_the_second_hint_is_no_start_hint` (fast, the same recordings): with `/snow to turn off` one cell further right, with its last word in a second colour, or lengthened to start left of the middle, it does not.
 - **Does not assert:** that Claude Code shows the tip (lane 2 prints whether it did) or its snow, other tips, a terminal narrower than the profile's `min_cols`, the classic renderer, or a press being typed (`fleet-view/typed/027`).
 - **Platform coverage:** all for the fast tier; unix for lane 2.
+
+##### inbox/doorbell/070 — An interrupt recorded in an agent's session log turns its card Idle and holds its mail (issue #2944).
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay; Fast (`src/claude_interrupt.rs`, `src/codex_rollout_tail.rs`, `src/daemon.rs`), which records count, when a log is read, and a report overtaken by a newer turn.
+- **Agent:** none (the e2e stand-in profile's Python editor reporting as `claude_code` and `codex`; the test writes the log records those agents write).
+- **Asserts:** with `DOT_AGENT_DECK_INBOX_INTERRUPT_HOLD_MS=5000`, a Claude Code and a Codex pane whose turn runs with a task queued read Thinking, then Idle once their log gains the interrupt record, with nothing typed; each is rung for its task no earlier than the hold's end. A Claude Code pane whose log gains an ordinary reply instead stays Thinking and is not typed into.
+- **Test:** `doorbell_070_an_interrupt_in_the_session_log_reads_idle_and_holds_the_mail` in `tests/e2e_inbox_doorbell.rs`.
+- **Does not assert:** that a real agent writes these records (`inbox/claude/059` for Claude Code; Codex's are the shape its recorded rollouts have); the desktop app, which reads the same daemon status.
+- **Platform coverage:** mac+linux.
+
+##### inbox/doorbell/071 — The person's own prompt ends an interrupt's hold (issue #2944).
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay; Fast (`src/inbox_engine_tests.rs`, `src/doorbell.rs`), the hold on a receipt stream, its expiry and the presses it lets through.
+- **Agent:** none (the e2e stand-in profile's Python editor reporting as `open_code`).
+- **Asserts:** with the default hold, a pane whose turn ended by itself is rung at once while two whose turn was interrupted are not typed into; the one the person then prompts is not typed into during that turn and is rung once it ends, while the other is still held.
+- **Test:** `doorbell_071_the_persons_own_prompt_ends_an_interrupts_hold` in `tests/e2e_inbox_doorbell.rs`.
+- **Does not assert:** a real OpenCode, or Pi's own report of an interrupt (`pi-extension/test/orchestrator.test.ts`).
+- **Platform coverage:** mac+linux.
+
+##### inbox/doorbell/072 — A Claude Code turn stopped with Esc before any output turns its card Idle (issue #2985).
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY; Fast (`src/claude_interrupt.rs`), the prompt matched against the input box in each form the log records it, and `tests/doorbell_claude_notice.rs` (`inbox/doorbell/067`), the running-turn lines.
+- **Agent:** none (a program reporting as `claude_code` that draws Claude Code 2.1.358's screens as recorded on 2026-12-25; the test writes the log record).
+- **Asserts:** with a log that ends in the prompt, a pane that took the person's Esc and then shows that prompt back in the input box goes from Thinking to Idle. A pane whose person types ahead stays Thinking, with the prompt's own words under a spinner and while a reply grows, and with other words beside a reply, and so does a pane that shows the first one's screen with no key pressed.
+- **Test:** `doorbell_072_an_esc_before_any_output_reads_idle` in `tests/e2e_inbox_doorbell.rs`.
+- **Does not assert:** that a real Claude Code draws these screens (`inbox/claude/060`); the message hold, which the same report sets (`inbox/doorbell/070`); the desktop app, which reads the same daemon status.
+- **Platform coverage:** mac+linux.
 
 #### inbox/probe
 
@@ -15734,6 +15979,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** Fast (`tests/editor_keymap.rs`, Unix), pure over temporary directories: `src/composer_probe/keymap.rs`'s source reads, Claude Code's `keybindings.json` across a generation and Codex's resolution. The daemon's reads (before the spawn, at the permission's settlement, at each admission and settlement) are this entry's A-20d-1 rows.
 - **Agent:** none (the sources are the plan's: R6 §9.1 for Claude Code, R6 §9.2's pinned set for Codex, merged in the order its release record lists).
 - **Asserts:** Claude Code's `keybindings.json`, read at spawn for a release whose record verifies P-KB1, allows the probe when read again before an admission and at a settlement with nothing changed, and holds as changed when it was edited, created where none was, removed, rewritten with the same bytes after the clock moved, replaced by another file with the same bytes, or reached through a symlink pointed at another file; once held the generation stays held, even after the original bytes are written back, while a new generation on the restored file allows the probe. A release whose record leaves P-KB1 absent holds as unmeasured. A file that unbinds Ctrl+G, binds the external-editor action to another key, puts Ctrl+G in a chord or binds it explicitly holds as rebound, and so does Ctrl+G or the action in any string of the document, a member name or a value at any depth, contained anywhere in the string once its whitespace is removed (spaces inside a word such as `c trl+g` or `< c-g >`, a stroke followed by a word starting with `-`, and, over-holding by design, a string that only happens to contain a spelling, such as `ctrl+gx`), as well as a stroke split by something other than whitespace (`ctrl + (g)`, alone or after another stroke), while a document of unrelated bindings and near-miss words allows the probe; one that isn't JSON as unparsable, and so does one in which an object names a member twice at any depth, the names compared after their escapes are decoded (an earlier `bindings` that binds Ctrl+G overwritten by an empty one, a `key` or `action` given twice, a name written once plainly and once with a `\u` escape, a repeat nested in a context's bindings or in arrays), whatever its strings say, while the same name in sibling objects, at another depth or in another case, beside booleans, numbers and null, allows the probe; a directory, a FIFO (without hanging) and a file over the size limit as unreadable, while one exactly at the limit reads. A source reads as its device, inode, size, both times to the nanosecond and the SHA-256 of its bytes; a path below a regular file is unreadable rather than absent, and on Linux a `/proc` file, whose contents aren't the size its metadata gives, is unstable. A symlink reads as its target. The file is looked for under `HOME/.claude`; a `CLAUDE_CONFIG_DIR` in the agent's environment, empty included, holds as unmeasured rather than being followed, and so does a `HOME` that is unset, empty or relative. Ctrl+G is recognised in its spellings and cases, and Ctrl+H, plain G, Alt+G and Ctrl+Shift+G are not. Codex's launch arguments give its overrides (`-c`, `--config`, `--config=`, `-ck=v`, `-c=k=v`, in order) and its profile file (the last `-p`/`--profile`), nothing after `--`; a flag without its value or an empty profile name holds as unparsable. Its sources merge in the record's order with a later source winning (`-c` over the profile over `config.toml`, the project file over the profile), and the same files in the reversed order flip each outcome; another action on Ctrl+G, an empty binding or the editor moved off Ctrl+G holds as rebound, the editor on Ctrl+G and another key does not; a keymap, context or binding of another shape holds as unknown, and so does a context, an action or a key spelling outside what both pinned Codex releases accept (an unknown or empty unknown context, an unknown action beside known ones, a name only 0.164 has, a spelling Codex's grammar refuses), while Ctrl+G in another accepted spelling or a chord on another action holds as rebound and known names with accepted spellings, Codex's aliases for the editor's Ctrl+G among them, allow the probe; a file or `-c` that can't be read as TOML (an inline table is read) as unparsable; a directory as unreadable; a selected profile, an existing `config.toml` or project file, or a `-c` that the record's order leaves out holds as unpinned, while the same kinds absent allow the probe. A Codex source changed, created or removed between the read before the spawn and the read after the first ready frame holds as changed, except a `config.toml` rewrite confined to Codex's own start-up bookkeeping (the cxkey row below); the same files read twice allow the probe.
+- **Codex's trust answers (PRD #2905):** the unit tests in `src/composer_probe/keymap.rs` (`composer_probe::keymap::tests`) replay the `config.toml` bytes Codex 0.178.0 wrote for the folder question's **Trust and continue** and the hooks question's **Trust all and continue** (byte for byte the same as `t` in the hook list and `t` on one hook), a new hook and a changed one: each is accepted as a write in the shape Codex's answers produce, whoever wrote it (`CodexStep { trust: true }`, and `codex_keymap` allows), including both answers and Codex's marker in one comparison. A rebinding in the same write and a trusted project carrying its own `tui.keymap` still hold, as do look-alikes: a project left untrusted, with another key or with a boolean trust, two projects in one write, a project's trust taken away or changed, `trust_level` or `trusted_hash` under `[tui]`, on `[hooks]` or on a project, a hash in another shape or upper case, a hash beside a new key, a hash taken away, and the `[hooks.state]` header alone. A generation adopts the folder answer and the hooks answer and holds a third trust write (`CODEX_TRUST_REWRITES_PER_GENERATION`). A read that began before Codex replaced a changed hook's hash and settles after the replacement was adopted is accepted without being adopted, so the last accepted read stays forward and the generation's second trust rewrite is still accepted (`a_late_read_of_a_replaced_hook_hash_is_not_adopted`; a replaced hash is a step both ways).
 - **The daemon's startup trust write (Q35-22, loc10's window, coder):** `probe_014_a_spawn_waits_for_the_startup_trust_write` (fast, `src/codex_hooks_manage.rs`): the latch an installed Codex generation's baseline read waits on returns at once with no trust write in flight, not before a running one ends, after its bound while one still runs, and only when every one of several has ended. Does not assert: the daemon's startup thread and a spawn racing it end to end, or a trust write from another process (the TUI's), which the latch cannot see.
 - **The pre-spawn baseline and Codex's project files (A-20d-1b, coder):** `probe_014_a_binding_changed_between_the_spawn_and_the_permission_holds` (fast, `src/daemon_composer_reader_tests.rs`: the bound deck's release latch held back so its permission waits, the harness reading the baseline as the spawn path does): a `keybindings.json` changed after the spawn and before the permission settles reads `Changed`, the unchanged control allows. `probe_014_codex_project_files_are_every_ancestors_but_its_home`, `probe_014_a_keymap_in_any_codex_project_file_holds` and `probe_014_codex_launches_are_compared_with_the_spawns_baseline` (fast, `tests/editor_keymap.rs`): the project files read are `.codex/config.toml` in the cwd and every ancestor, root first, without Codex's own home (a superset of what both pinned releases' `discover_project_layers` can load, since the deck resolves neither the project root nor trust); a keymap in any of them holds as unpinned, one without a keymap allows, an unparsable one or a directory in its place holds; a bound launch with other `-c`, profile or cwd than the spawn's holds as changed, and `-C`/`--cd` holds as unpinned; a project file changed since the spawn's read holds as changed. Does not assert: Codex's system (`/etc/codex/config.toml`) and managed layers, which the record's source set doesn't list (M58r); the daemon's spawn path reading the baseline, which the lane-1 probe files exercise with the stand-ins but don't assert on.
 - **The re-read at settlement (A-20d-1a/c, coder):** `probe_014_a_binding_changed_before_an_empty_reads_settlement_withholds_the_read`, `probe_014_a_binding_changed_inside_the_reread_window_withholds_the_read` and `probe_014_a_generation_retired_inside_the_reread_window_applies_nothing` (fast, `src/daemon_composer_reader_tests.rs`: a bound deck whose agent's `HOME` holds a `keybindings.json` the test owns, its real observer thread doing the re-read; the empty read and the `Armed` invocation are fed through the generation's public steps, since a container's overlayfs root can't produce a real Empty export read) and `probe_014_a_parked_empty_read_settles_only_by_a_reread_after_it` (fast, `src/composer_probe/epoch.rs`). An `Armed` empty read's settlement parks under R6 and wakes the observer, which reads the keymap with no lock held and settles it under R6: a binding changed after the probe was scheduled, or inside the re-read's window (the observer parked between reading which reads it settles and reading the file), withholds the read and counts one failed check, while the unchanged file applies it; a generation that retires inside the window has nothing applied. While a read is parked no new attempt is due and the tick reads a check outstanding; a re-read settles only the reads parked before it read their tickets. Not forced: a change after the re-read's file read and before its R6 hold, which the next admission's read is left to see.
@@ -17237,15 +17483,24 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Platform coverage:** linux.
 - **Cost:** no model turns (the provider rejects each request).
 
-##### inbox/claude/059 — Live: a Claude Code whose deck-started turn was interrupted with Esc is still woken for the next message (issue #2385).
-- **Layer:** L2 lane 2 (`tests/e2e_inbox_claude_live.rs`), the real TUI in a PTY with the deck's editor helper installed into the pane (`support/claude_installed.rs`), so the deck checks the input box the Esc touched, its lazy-spawned daemon with `DOT_AGENT_DECK_INBOX_BUSY_STALL_AFTER_MS=5000`, and the deck's log.
+##### inbox/claude/059 — Live: a Claude Code turn interrupted with Esc reads Idle, and the next message waits out the interrupt's hold (issues #2944, #2385).
+- **Layer:** L2 lane 2 (`tests/e2e_inbox_claude_live.rs`), the real TUI in a PTY with the deck's editor helper installed into the pane (`support/claude_installed.rs`), so the deck checks the input box the Esc touched, its lazy-spawned daemon with `DOT_AGENT_DECK_INBOX_INTERRUPT_HOLD_MS=20000` and the busy bound at its default, and the deck's log.
 - **Agent:** Claude Code (Haiku).
-- **Asserts:** a first posted task, handed over by Claude Code's own wake, starts a turn running `timeout 300 tail -f /dev/null` in the Bash tool (not a bare `sleep`, which Claude Code refuses to run in the foreground, so the Esc would land on the model's next step rather than a running tool); Esc written to the pane ends the turn (`esc to interrupt` leaves the screen), after which the card still reads Thinking or Working and no waiter is armed; a second posted sentinel-writing task is rung for by the doorbell once the bound passes and the lone Esc has stood alone long enough for the deck to check the box (the log names `doorbell rang`), Claude Code's prompt hook hands it over as delivery 1.1 in the transcript, Haiku writes the sentinel once, and the task is acknowledged after one hand-over and kept out of the user's prompt history. Before the fix the second task stayed queued beside an idle prompt with the card reading busy; with only the busy bound and the notice fixed, it still stayed queued, because the box check refused to start after the lone Esc (`OffGround(Escape)`).
-- **Test:** `claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message` in `tests/e2e_inbox_claude_live.rs`.
+- **Asserts:** a first posted task, handed over by Claude Code's own wake, starts a turn running `timeout 300 tail -f /dev/null` in the Bash tool, and the card reads Thinking or Working (the control); Esc written to the pane ends the turn (`esc to interrupt` leaves the screen), and the card reads Idle within ten seconds; a second posted sentinel-writing task is not rung for inside the hold and is rung for after it (the log names `doorbell rang`), Claude Code's prompt hook hands it over as delivery 1.1 in the transcript, Haiku writes the sentinel once, and the task is acknowledged after one hand-over and kept out of the user's prompt history.
+- **Test:** `claude_059_live_a_turn_interrupted_with_esc_reads_idle_and_holds_the_next_message` in `tests/e2e_inbox_claude_live.rs`.
 - **Skips:** where the deck's Claude Code facts are not Go, or the installed release cannot be checked (`installed::checkable`).
-- **Does not assert:** the default fifteen-minute bound; an Esc on a turn the user typed, which an older waiter covers; a pane the deck cannot check, where the Esc holds the doorbell as typing does (measured before the helper was added to this test: `unchecked: NeedsFetch`); other agents; macOS. Measured 2026-12-08 with the bare `sleep` refused: three runs out of three, the deck rang and the hook handed the task over, but Haiku ran the rung line's `inbox fetch` instead (which then found nothing waiting) and never wrote the sentinel; the model's choice, not a deck hold. With the tool interrupted, and the second task saying it is new and wants no confirmation, Haiku still ran the fetch instead in three runs of five, read `No dot-agent-deck messages are waiting.` and stopped. Since `inbox fetch`'s empty answer points back at a `[dot-agent-deck message m-…]` block the prompt came with (`src/inbox_cli.rs`, `NOTHING_WAITING`), three runs of three passed (2026-12-08, Claude Code 2.1.339), and two of two after the PR #2739 review's fixes (about 21 s each, the check now due when the Esc has stood alone rather than on the 30 s failure retry).
+- **Does not assert:** the default one-minute hold or a prompt lifting it (`inbox/doorbell/071`); a busy status nothing refreshes (`inbox/doorbell/067`); a pane the deck cannot check, where the Esc holds the doorbell as typing does; an Esc before the turn has any output (`inbox/claude/060`); other agents (`inbox/doorbell/070`); macOS.
 - **Platform coverage:** linux.
 - **Cost:** two cheap model turns.
+
+##### inbox/claude/060 — Live: a Claude Code turn stopped with Esc before any output reads Idle (issue #2985).
+- **Layer:** L2 real agent, lane 2 (PTY-attached, `tests/e2e_inbox_claude_live.rs`).
+- **Agent:** Claude Code, Haiku.
+- **Asserts:** a typed prompt starts a turn, and Esc right after the card reads busy puts the prompt back in Claude Code's input box; the card reads Idle within ten seconds. Sent again with Enter, the turn keeps reading busy for two seconds while a draft is typed under it.
+- **Test:** `claude_060_live_an_esc_before_any_output_reads_idle` in `tests/e2e_inbox_claude_live.rs`.
+- **Does not assert:** a pasted prompt or a slash command (Fast, `src/claude_interrupt.rs`, on recorded forms); the message hold (`inbox/claude/059`, `inbox/doorbell/071`); other agents.
+- **Platform coverage:** linux.
+- **Cost:** two cheap model turns, both cut short.
 
 ##### inbox/claude/046 — Claude Code outside the deck's recorded process tree still takes and acknowledges its messages.
 - **Layer:** L2 real agent, lane 2 (PTY-attached).
@@ -18290,16 +18545,16 @@ Per Decision 27, documented user-facing behaviors that are deliberately not cata
 
 ##### inbox/codex/009 — Real idle Codex, at whatever release is installed, is rung, and the doorbell delivers.
 - **Layer:** L2 real agent, lane 2 (`tests/e2e_inbox_codex_live.rs`), attached interactive PTY.
-- **Agent:** Codex (the installed release, typed into on Codex's facts whatever its version; `SKIP:` only if those facts are not Go, UNVERIFIED under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`), cheap model from `codex_test_model()`, scratch HOME/CODEX_HOME and cwd outside the repository.
+- **Agent:** Codex (the installed release, typed into on Codex's facts whatever its version; `SKIP:` only if those facts are not Go, UNVERIFIED under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`), cheap model from `codex_test_model()`, scratch HOME/CODEX_HOME and cwd outside the repository. Every test in this file starts Codex in the fixture's `project/` folder (`codex_inbox_live::project_dir`), which does not hold the Codex home, so the deck can check an input box a person touched; with the home inside the folder Codex starts in, every check held `Keymap(CodexHome)` (measured on 0.178.0).
 - **Asserts:** with Codex idle and nothing typed into its pane, a posted task is delivered with no input from the test: the deck latched the installed release (`release=<codex --version>`), rang exactly once (`doorbell rang … rings=1`, one `doorbell attempt ended` with `outcome=Submitted`), logged no `missing_measurement` or `turned_off` clause and no `unknown_release` once the release latched (the one `unknown_release` line logged at spawn, before the header, is expected), Codex's prompt hook handed the task over (`DoorbellHook` in the deck log), and the exact sentinel contents and the acknowledgement by its receipt (`plugin_confirmed`) follow.
 - **Does not assert:** busy hand-over or startup dialogs, covered below; a touched Codex box (it holds with `cannot_type`, `inbox/codex/027`).
 - **Verified load-bearing:** red on Codex 0.178.0 with the Enter's floor counted from the line's write alone (issue #2467): the ring ended `Unresolved(NoSubmitEvidence)` with the line left in Codex's box above a newline, because Codex read the line late and took the Enter as a pasted newline. Green with the floor counted from the echo as well (`Txn::pre_cr`; unit test `doorbell_txn::gap_withdrawal_tests::the_enter_waits_the_submit_delay_after_a_late_echo`). The tests in this file that type a prompt themselves press Enter through `Codex::submit_once_shown` for the same reason.
 - **Cost:** one cheap model turn.
 
-##### inbox/codex/010 — Real folder trust holds an inbox message until the user answers.
+##### inbox/codex/010 — Real folder trust holds an inbox message until the user answers, and the deck delivers it once they do.
 - **Layer:** L2 real agent, lane 2 (`tests/e2e_inbox_codex_live.rs`).
 - **Agent:** interactive cheap-model Codex in a fresh untrusted scratch git directory.
-- **Asserts:** the folder selection stays unchanged while the task is queued and no doorbell is rung; after the user accepts trust, Codex's empty composer still gets no doorbell for five seconds and the task stays queued; a prompt sent to Codex then has it act on the task and acknowledge it.
+- **Asserts:** the folder selection stays unchanged while the task is queued and no doorbell is rung; after the user accepts trust, with no prompt typed by the test, the deck rings Codex (`doorbell rang`), Codex's prompt hook hands the task over (`DoorbellHook`), and Codex acts on it and acknowledges it. Before PRD #2905 accepted Codex's own trust write to its `config.toml` (`CODEX_TRUST_WRITES`), every box check after the answer held `Keymap(Changed)` and the task waited for a typed prompt, which this test then asserted.
 - **Does not assert:** raw byte counts in a real agent (the synthetic dialog tests pin those).
 - **Cost:** one cheap model turn.
 
@@ -19470,7 +19725,7 @@ PRD #1666 part 3, round 5: where the deck keeps a worker's report, or a dispatch
 
 - **Layer:** L2 lane 1 (`tests/e2e_pty_drain_frontier.rs`), the real sandbox daemon and PTY reader, a Python slave writer and raw AttachStream capture.
 - **Agent:** synthetic Python only; no real agent or editor.
-- **Asserts:** 1,000 reaped-child trials with bursts larger than the line-discipline buffer and three split writes place every completed byte behind frontier `o`; the capture equals the written stream byte for byte. A frontier the census leaves missing because of a process outside the fixture it can't read (step `fd`, `stat`, `status` or `task` naming a pid that is not the daemon, the agent or their descendant, recorded before each trial's burst while they live, never between the reap and the request, or read from its parents), or because of its task budget, is asked for again after the same reap, within 30 s, and must then hold the same offset, with at most 100 of the 1,000 trials needing that; any other missing frontier fails; the foreign-writer case, whose point is the original request, runs again from the start for such a cause. A process outside the fixture that makes itself non-dumpable, and lives until the test closes its stdin, makes a frontier missing with the reader's log naming it as outside the fixture (asked again, within 30 s, while the log names another process it can't read), and the frontier is taken once the test has ended it. With each zero poll paused, a foreign writer fills the master to EAGAIN three times; the shared request stays pending, then settles after draining without a fresh wake. A separate GREEN fixture control runs those 1,000 writes without claiming frontier evidence. The preserved e2e no-zero-poll mutant is selected through `DAD_TEST_FRONTIER_MUTANT=1`; it must make the foreign-writer case RED once the assumed interface exists.
+- **Asserts:** 1,000 reaped-child trials, shared by eight panes running side by side with a daemon each, with bursts larger than the line-discipline buffer and three split writes, place every completed byte behind frontier `o`; each pane's capture equals its written stream byte for byte. A frontier published `missing` is asked for again after the same reap, within 30 s, and must then hold the same offset, when the census couldn't read a process outside the fixture (step `fd`, `stat`, `status` or `task` naming a pid that is not the daemon, the agent or their descendant, recorded before each trial's burst while they live, never between the reap and the request, or read from its parents), spent its task budget, or found the daemon's own `ps` child before its `exec`, with at most 100 of the 1,000 trials needing that; any other `missing` fails, a gone task the census called unreadable included, and so does a recorded `ps` child that still has a pty master after its `exec` or whose descriptor listing failed or isn't whole; the foreign-writer case, whose point is the original request, runs again from the start for such a cause. A process outside the fixture that makes itself non-dumpable, and lives until the test closes its stdin, makes a frontier missing with the reader's log naming it as outside the fixture (asked again, within 30 s, while the log names another process it can't read), and the frontier is taken once the test has ended it. With each zero poll paused, a foreign writer fills the master to EAGAIN three times; the shared request stays pending, then settles after draining without a fresh wake. A separate GREEN fixture control runs those 1,000 writes without claiming frontier evidence. The preserved e2e no-zero-poll mutant is selected through `DAD_TEST_FRONTIER_MUTANT=1`; it must make the foreign-writer case RED once the assumed interface exists.
 - **Does not assert:** E-PIN, E-LD or E-MF (acceptance gates requiring independent evidence); marker authority, EC/E1F, the private poll/error/CAS/lifecycle rows or lock ordering. Coder owns master-before-wake combined readiness, nonempty zero poll then read, HUP-only/ERR/NVAL/EINTR/errors, stale generation, queued teardown, marker start before `o`, wake retirement/errors/coalescing, offset exhaustion, and A6's after-zero-before-publication race in both orders, including reader-local snapshots, retirement before adoption and later requests with one outcome and settlement. The e2e interface and barrier assumptions are documented in the test module; missing operations are a runtime RED, not a mock frontier. Mutation evidence remains owed until implementation.
 - **Platform coverage:** Linux. macOS remains `Missing` until its independent support/evidence exists; this Linux slice does not execute a macOS request.
 

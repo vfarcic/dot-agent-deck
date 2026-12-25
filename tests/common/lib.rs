@@ -1405,6 +1405,16 @@ impl TuiDeck {
             std::fs::write(path, r#"{"permanently_dismissed":true}"#)
                 .expect("seed dismissed scratch reminder");
         }
+        // PRD #2905: What's new is recorded as seen by a version newer than
+        // any build, so the TUI reads as an older client and shows no hint,
+        // even in a test whose HOME carries signs of an earlier run (a staged
+        // session). The What's new tests point the override at their own file.
+        let whats_new_path = work.join("whats-new-state.json");
+        std::fs::write(
+            &whats_new_path,
+            r#"{"last_run":"999.0.0","seen_through":"999.0.0"}"#,
+        )
+        .expect("seed seen What's new state");
         // Pin the XDG config root inside the isolated HOME. `env_clear` above
         // already drops the host's value, but an agent adapter that resolves its
         // config the XDG way (Devin does — see `devin_hooks_manage`) would then
@@ -1431,6 +1441,12 @@ impl TuiDeck {
                 antigravity_notice_path
                     .to_str()
                     .expect("Antigravity notice path is UTF-8"),
+            ),
+            (
+                "DOT_AGENT_DECK_WHATS_NEW_STATE",
+                whats_new_path
+                    .to_str()
+                    .expect("What's new state path is UTF-8"),
             ),
             // M2.1 auditor S3: pin SHELL so portable-pty cannot leak
             // the parent password DB entry on Unix. /bin/sh is

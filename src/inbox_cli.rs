@@ -1507,8 +1507,14 @@ mod tests {
             agent_id: Some("a".to_string()),
             token: Some("t".to_string()),
         };
-        let wait = Duration::from_millis(400);
         let run = |json: bool, answers: Option<Vec<String>>, out: Out| {
+            // A deck that answers gets a ceiling its thread can meet on a
+            // loaded machine; the silent one is waited out in full.
+            let wait = if answers.as_ref().is_some_and(Vec::is_empty) {
+                Duration::from_millis(400)
+            } else {
+                crate::test_budget::load_scaled(Duration::from_secs(2))
+            };
             let dir = crate::test_temp::tempdir().unwrap();
             let (path, deck) =
                 crate::inbox_oneshot::tests::stand_in_deck(dir.path(), vec![answers]);
@@ -1724,7 +1730,7 @@ mod tests {
                     token: Some("t".to_string()),
                 },
                 &path,
-                Duration::from_millis(400),
+                crate::test_budget::load_scaled(Duration::from_secs(2)),
                 Ok(&mut out),
                 &|| crate::inbox_oneshot::Pinned::Unpinned,
                 &mut err,

@@ -3,6 +3,7 @@ import { ShieldQuestion } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
+import type { Click } from "../lib/pressStarts";
 import {
   AGENT_PERMISSION_ALLOW,
   AGENT_PERMISSION_BODY,
@@ -202,7 +203,7 @@ export function AgentPermissionDialog({ request, deck, onAnswer, onDismiss }: { 
   const shortPaneAt = useRef<number | undefined>(undefined);
   /* Whether the question was all in view when last measured, taken as in
      view until the first measurement. Only the two answers wait on it (their
-     keys and keyboard presses of their buttons; a pointer
+     keys and keyboard presses of their buttons; once armed, a pointer
      click on a visible button still answers); Esc and the keys' arm delay do not, and
      the question coming back into view starts the arm delay again. */
   const [whole, setWhole] = useState(true);
@@ -248,7 +249,7 @@ export function AgentPermissionDialog({ request, deck, onAnswer, onDismiss }: { 
      key held back before then starting the wait again (audit A3): it opens on
      its own, so typing that was going on elsewhere answers nothing, however
      long it goes on. */
-  const keys = useReminderKeys(ref, KEYS, AGENT_PERMISSION_KEYS_ARM_MS, onChoose, { quiet: true });
+  const keys = useReminderKeys(ref, KEYS, AGENT_PERMISSION_KEYS_ARM_MS, onChoose);
   rearm.current = keys.rearm;
 
   /* Measured after every render, before it is painted, and again whenever
@@ -274,8 +275,8 @@ export function AgentPermissionDialog({ request, deck, onAnswer, onDismiss }: { 
   const pane = shortPane ? shortPaneParts(paneName) : paneParts(paneName);
   const folder = folderParts(folderLabel(request.folder));
 
-  /** A button's answer; a click a key made before the keys arm, or while the question is not all in view, answers nothing. */
-  const here = (allow: boolean, event: { detail: number }) => () => {
+  /** A button's answer; a click before the dialog is armed or carried over from another one, or one a key made while the question is not all in view, answers nothing. */
+  const here = (allow: boolean, event: Click) => () => {
     if (keys.pressed(event) && (event.detail > 0 || answerable())) onAnswer(allow);
     return undefined;
   };
@@ -306,8 +307,8 @@ export function AgentPermissionDialog({ request, deck, onAnswer, onDismiss }: { 
       </div>
       <p id="agent-permission-body">{AGENT_PERMISSION_BODY}</p>
       <div className="agent-permission-choices">
-        <button ref={keepButton} className="button primary" onClick={(event) => here(false, event)()}><kbd>k</kbd> {AGENT_PERMISSION_KEEP}</button>
-        <button ref={allowButton} className="button secondary" onClick={(event) => here(true, event)()}><kbd>a</kbd> {AGENT_PERMISSION_ALLOW}</button>
+        <button ref={keepButton} className="button primary" {...keys.button} onClick={(event) => here(false, event)()}><kbd>k</kbd> {AGENT_PERMISSION_KEEP}</button>
+        <button ref={allowButton} className="button secondary" {...keys.button} onClick={(event) => here(true, event)()}><kbd>a</kbd> {AGENT_PERMISSION_ALLOW}</button>
       </div>
       {!whole && <p className="agent-permission-too-small" role="status" data-testid="agent-permission-too-small">{AGENT_PERMISSION_TOO_SMALL}</p>}
     </section>

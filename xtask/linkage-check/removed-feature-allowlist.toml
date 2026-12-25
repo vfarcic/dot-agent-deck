@@ -38,6 +38,11 @@ reason = "the removal's release note, which tells users voice control is gone an
 consumed_by_release = true
 
 [[allow]]
+path = "whats-new.toml"
+contains = "Voice control is removed from the desktop app, with its Voice button and Settings → Voice."
+reason = "the What's new entry (PRD #2905) that tells users upgrading from an earlier version that voice control is gone; the release step keeps it under its release's version for good"
+
+[[allow]]
 path = "docs/desktop/settings.md"
 contains = "## Settings and keys left by voice control"
 reason = "migration note: the heading of the section telling users who had voice control what the app leaves behind"
@@ -223,6 +228,16 @@ reason = "Claude Code's own tip, captured in a recorded screen"
 path = "tests/fixtures/claude-inbox/renderer-starts/claude-2.1.353-classic-resizes-24x100.bin"
 contains = "/voice for push-to-ta\u001b[37Gk dictation"
 reason = "Claude Code's own tip, captured in a recorded screen with the cursor move in the middle of a word"
+
+[[allow]]
+path = "tests/fixtures/claude-inbox/renderer-starts/claude-2.1.356-hint-under-hook-notice-50x200.bin"
+contains = "/voice call"
+reason = "Claude Code's own tip, captured in a recorded screen"
+
+[[allow]]
+path = "tests/fixtures/claude-inbox/renderer-starts/claude-2.1.356-hint-under-hook-notice-50x200.bin"
+contains = "/voice for push-to-talk dictation"
+reason = "Claude Code's own tip, captured in a recorded screen"
 
 [[allow]]
 path = "tests/fixtures/claude-inbox/idle-notices/claude-*.bin"

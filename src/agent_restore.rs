@@ -5073,6 +5073,37 @@ mod tests {
         assert_eq!(*reaping.killed.borrow(), vec![(60, 120)]);
     }
 
+    /// Issue #2977: the sweep kills a program whose main thread exited while
+    /// another thread runs, and answers stopped, well inside its bound, only
+    /// once that thread has ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_whose_main_thread_exited_is_killed_before_its_stop_is_proven() {
+        let program = crate::platform::proc::test_program::MainThreadExited::start();
+        let pid = program.pid();
+        let start = crate::platform::proc::process_start_of(pid).expect("a start time");
+        assert!(sweep_session(
+            &OsView,
+            leader(pid, start),
+            STOP_PROOF_BOUND,
+            CONFIRM_POLL
+        ));
+        assert!(program.has_ended(), "proven stopped while a thread runs");
+    }
+
+    /// Issue #2977: the old-process check refuses a program whose main thread
+    /// exited while another thread runs, and passes it once it has ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_whose_main_thread_exited_is_an_old_process_still_running() {
+        let program = crate::platform::proc::test_program::MainThreadExited::start();
+        let pid = program.pid();
+        let start = crate::platform::proc::process_start_of(pid).expect("a start time");
+        assert_eq!(leader_gone(pid, start), Err(ProcessNotGone::StillRunning));
+        program.kill_and_leave_unreaped();
+        assert_eq!(leader_gone(pid, start), Ok(()));
+    }
+
     /// PRD #1790 stage 3 (audit F4a, S2, round-4 F5): the sweep signals the
     /// launch's own generation of the session and nothing that merely
     /// carries its numbers.

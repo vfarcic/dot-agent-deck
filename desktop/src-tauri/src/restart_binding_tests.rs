@@ -1027,6 +1027,7 @@ async fn handshake_013_a_start_result_names_the_process_that_answered_it() {
                 rows: Some(24),
                 cols: Some(80),
                 authoring_kind: None,
+                whats_new_seed: None,
             },
         )
         .await

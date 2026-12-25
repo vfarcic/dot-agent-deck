@@ -1508,6 +1508,17 @@ pub enum DesktopAction {
         /// PRD #2662 M9a: the agent's own size, where it is not the deck's.
         #[serde(default)]
         size: Option<SizeSettings>,
+        /// PRD #2905: What's new's Ask your agent — the New agent form opened
+        /// from the What's new dialog hands back the list the dialog showed,
+        /// and the agent is seeded to explain it. Checked against the build's
+        /// own entries before it becomes the seed
+        /// ([`crate::whats_new::ask_start_now`]), so the webview names which
+        /// of them to ask about and never writes the seed. Such a start goes
+        /// to this machine's deck only, and its `cwd` and `display_name` are
+        /// set by this process, over whatever was sent. Absent is the form's
+        /// ordinary start.
+        #[serde(default)]
+        whats_new: Option<Vec<crate::whats_new::WhatsNewReleaseDto>>,
     },
     /// Start one of a project's orchestrations on the deck `deck_id` names,
     /// the way the TUI's `Ctrl+n` does (PRD #1223 M6): no task prompt, the
@@ -2209,6 +2220,11 @@ pub enum DesktopNewAgentOptions {
         /// TUI's form, and otherwise the one this app last started there.
         #[serde(skip_serializing_if = "Option::is_none")]
         last_command: Option<String>,
+        /// PRD #2905: what What's new's Ask your agent offers on this deck,
+        /// and starts when its Command is blank: the crate's
+        /// `whats_new::ask_command` over the two above, so never blank and
+        /// never the last command when that is a shell.
+        ask_command: String,
         /// Issue #2663: the `agents` ids installed on the deck's host, which
         /// the Dashboard's **Add a deck** picks from. Empty from a deck that
         /// detected none or predates the field.
@@ -2222,6 +2238,8 @@ pub enum DesktopNewAgentOptions {
         desktop_agents: Vec<DesktopAgentOption>,
         #[serde(skip_serializing_if = "Option::is_none")]
         last_command: Option<String>,
+        /// As [`Self::Deck`]'s, from the last command alone.
+        ask_command: String,
     },
 }
 
@@ -3959,6 +3977,28 @@ impl DeckScope {
         })
     }
 
+    /// PRD #2905: this computer's own deck, which a What's new Ask your agent
+    /// start compares its target with, to refuse any other deck. Matched
+    /// against the observed set like [`Self::resolve`], so it is refused when
+    /// the app is not connected to the local deck — a selection of one remote
+    /// deck observes that deck alone.
+    pub(crate) fn local() -> Result<Self, String> {
+        let applied = applied_selection();
+        let endpoint = applied
+            .observed
+            .into_iter()
+            .find(|endpoint| matches!(endpoint, Endpoint::Local(_)))
+            .ok_or_else(|| {
+                "This app is not connected to the daemon on this machine, so no agent was started. \
+                 Choose This machine or All daemons in Settings → Daemons and try again."
+                    .to_string()
+            })?;
+        Ok(Self {
+            endpoint,
+            observed_generation: applied.observed_generation,
+        })
+    }
+
     /// The deck this operation acts on. Every step after the capture reads this
     /// rather than the applied selection.
     pub(crate) fn endpoint(&self) -> &Endpoint {
@@ -5460,6 +5500,7 @@ mod tests {
             live: Some(SessionSnapshot {
                 reporting_agent_type: None,
                 output_set_status: false,
+                startup_question: false,
                 subagent_wait: None,
                 status: SessionStatus::Working,
                 agent_type: Some(AgentType::Codex),

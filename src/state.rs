@@ -418,11 +418,15 @@ impl BackgroundTrack {
             // Subagent events never move the main thread's turn.
             _ if subagent.is_some() => {}
             EventType::Idle => {
-                self.scheduled_prompts = event
-                    .metadata
-                    .get(crate::event::SCHEDULED_PROMPTS_METADATA_KEY)
-                    .cloned()
-                    .unwrap_or_default();
+                // Issue #2944: an interrupted turn ran no `Stop`, so its Idle
+                // says nothing about what is scheduled.
+                if !event.is_turn_interrupted() {
+                    self.scheduled_prompts = event
+                        .metadata
+                        .get(crate::event::SCHEDULED_PROMPTS_METADATA_KEY)
+                        .cloned()
+                        .unwrap_or_default();
+                }
                 self.end_turn(now_ms);
             }
             EventType::QuotaBlocked => self.end_turn(now_ms),
@@ -540,6 +544,7 @@ fn is_genuine_turn_report(event: &AgentEvent) -> bool {
         && !event.is_daemon_synthetic()
         && !event.is_wrapper_session_start()
         && !event.is_wrapper_output_classified()
+        && !event.is_startup_question()
         && !event.is_quota_block_lift()
 }
 
@@ -1084,6 +1089,14 @@ pub struct SessionSnapshot {
     /// so no `PROTOCOL_VERSION` bump.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub output_set_status: bool,
+    /// PRD #2905: the status is a Needs Input for the question the agent asks
+    /// before its session starts — [`SessionState::startup_question`] — so a
+    /// client that attaches while it waits also keeps it through the wrapper's
+    /// start. Additive optional, the `blocked` precedent: an older reader
+    /// ignores the key, a newer one reads its absence as `false`, so no
+    /// `PROTOCOL_VERSION` bump.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub startup_question: bool,
     /// Issue #532: the PANE's hook generation as the daemon holds it
     /// ([`AppState::pane_hook_session_id`]), so a reconnecting TUI starts from
     /// the daemon's answer instead of from whichever frame happens to reach it
@@ -1282,6 +1295,12 @@ pub struct SessionState {
     /// the wrapper's quiet-output Idle: a prompt hook that does run after all
     /// (trust left by an earlier install) still outranks output. Process-local.
     pub output_set_status: bool,
+    /// PRD #2905: the generation whose startup question
+    /// ([`AgentEvent::is_startup_question`]) the Needs Input shown is for. A
+    /// later Needs Input of any other kind takes it back. Its own field because
+    /// `recent_events` is bounded: an agent left at the question while its
+    /// wrapper goes on reporting output would age the question out of it.
+    pub startup_question: Option<String>,
     /// PRD #1631: the question the agent is waiting on, built by its producer
     /// and sanitized on arrival. Set by an event carrying one
     /// ([`crate::event::QUESTION_METADATA_KEY`]) and cleared by the first event
@@ -1469,6 +1488,8 @@ fn is_at_rest(session: &SessionState) -> bool {
     match session.status {
         SessionStatus::Idle | SessionStatus::Waiting => true,
         SessionStatus::Compacting => session.resting_compaction.is_some(),
+        // PRD #2905: there is no turn before a session starts.
+        SessionStatus::WaitingForInput => session.at_startup_question(session.agent_id.as_deref()),
         SessionStatus::Error => session
             .recent_events
             .iter()
@@ -1606,6 +1627,7 @@ impl SessionState {
             // the wire means there was no live session to snapshot at all.
             last_activity_ms: Some(self.last_activity.timestamp_millis()),
             output_set_status: self.output_set_status,
+            startup_question: self.at_startup_question(self.agent_id.as_deref()),
             blocked: self.blocked.clone(),
             subagent_wait: self.subagent_wait.clone(),
             // A pane property: `AppState::live_session_for` fills it.
@@ -1735,6 +1757,15 @@ impl SessionState {
             .and_then(|event| event.metadata.get(crate::event::STATUS_REASON_METADATA_KEY))
             .map(|reason| crate::status_osc::clean_message(reason))
             .filter(|reason| !reason.is_empty())
+    }
+
+    /// PRD #2905: whether this card is on Needs Input for the question
+    /// generation `agent_id` asks before its session starts
+    /// ([`Self::startup_question`]).
+    pub(crate) fn at_startup_question(&self, agent_id: Option<&str>) -> bool {
+        self.status == SessionStatus::WaitingForInput
+            && agent_id.is_some()
+            && self.startup_question.as_deref() == agent_id
     }
 
     /// Issue #1678: the background work this card shows — the daemon's
@@ -2977,6 +3008,7 @@ fn readiness_report(event: &AgentEvent) -> Option<ReadinessReport> {
     if event.is_wrapper_session_start()
         || event.is_wrapper_output_classified()
         || event.is_daemon_synthetic()
+        || event.is_startup_question()
     {
         return None;
     }
@@ -5462,6 +5494,25 @@ impl AppState {
         self.apply_hook_event_watching_waiting(event, registry, None);
     }
 
+    /// Issue #2846: whether `event` opens a turn its pane's agent scheduled for
+    /// itself. Asked before the event is applied.
+    fn opens_scheduled_turn(&self, event: &AgentEvent) -> bool {
+        event
+            .pane_id
+            .as_deref()
+            .and_then(|pane| self.background_tracks.get(&self.pane_session_id(pane)?))
+            .is_some_and(|track| {
+                crate::injected_prompt::opens_scheduled_turn(event, &track.scheduled_prompts)
+            })
+    }
+
+    /// Issue #2944: whether `event` is a prompt the person sent
+    /// ([`AgentEvent::is_person_prompt`]), and not one the agent scheduled for
+    /// itself. Asked before the event is applied.
+    pub fn is_person_prompt(&self, event: &AgentEvent) -> bool {
+        event.is_person_prompt() && !self.opens_scheduled_turn(event)
+    }
+
     /// Issue #318: [`Self::apply_event_watching_waiting`] for a raw hook event
     /// the provenance gate ATTESTED, with `attested_agent` the agent its token
     /// was minted for (audit finding 2). An event that names no agent is
@@ -5494,13 +5545,8 @@ impl AppState {
         // Issue #2505: a turn Claude Code opens itself to report a finished
         // background job is not the agent moving on from its report. Issue
         // #2846: nor is one the agent scheduled for itself.
-        let harness_turn = crate::injected_prompt::opens_harness_turn(&event)
-            || pane_id
-                .as_deref()
-                .and_then(|pane| self.background_tracks.get(&self.pane_session_id(pane)?))
-                .is_some_and(|track| {
-                    crate::injected_prompt::opens_scheduled_turn(&event, &track.scheduled_prompts)
-                });
+        let harness_turn =
+            crate::injected_prompt::opens_harness_turn(&event) || self.opens_scheduled_turn(&event);
         let status_before = pane_id.as_deref().and_then(|pane| self.pane_status(pane));
         let applied = self.apply_event_reporting(event, attested_agent);
         let Some(pane_id) = pane_id else {
@@ -7971,6 +8017,7 @@ fn overlay_snapshot_fields(session: &mut SessionState, snap: &SessionSnapshot) {
     // or anything else, which it may not. An older daemon sends nothing, which
     // reads as the protected answer.
     session.output_set_status = snap.output_set_status && snap.status == SessionStatus::Thinking;
+    session.startup_question = session.agent_id.clone().filter(|_| snap.startup_question);
     // Issue #714: the reason travels with the status it explains, and only with
     // it. The detail is agent-derived text arriving over the wire, so it gets the
     // same scrub `apply_event` gives it rather than trusting the daemon's, and
@@ -8986,6 +9033,54 @@ impl AppState {
             .filter(|s| s.pane_id.as_deref() == Some(pane_id))
             .max_by_key(|s| s.last_activity)
             .map(|s| s.session_id.clone())
+    }
+
+    /// PRD #2905: the card of `pane_id` on Needs Input for the question
+    /// generation `agent_id` asks before its session starts, if one is.
+    pub(crate) fn startup_question_session(&self, pane_id: &str, agent_id: &str) -> Option<String> {
+        self.sessions
+            .values()
+            .find(|s| {
+                s.pane_id.as_deref() == Some(pane_id) && s.at_startup_question(Some(agent_id))
+            })
+            .map(|s| s.session_id.clone())
+    }
+
+    /// PRD #2905: the startup questions of the agents `records` lists, read at
+    /// the instant the event stream opened, applied as the events that raised
+    /// them: those were sent before it, and are not sent again. A question
+    /// answered since is ended by an event that is on the stream.
+    pub fn take_startup_questions(&mut self, records: &[crate::agent_pty::AgentRecord]) {
+        for record in records {
+            let (Some(pane_id), Some(snap)) = (record.pane_id_env.as_deref(), &record.live) else {
+                continue;
+            };
+            let Some(agent_type) = snap.agent_type.as_ref().filter(|_| snap.startup_question)
+            else {
+                continue;
+            };
+            let mut event = crate::daemon::status_signal_event(
+                pane_id.to_string(),
+                agent_type,
+                EventType::PermissionRequest,
+                snap.status_reason
+                    .as_deref()
+                    .map(crate::status_osc::clean_message),
+                pane_id,
+                &record.id,
+                None,
+            );
+            event.cwd = record.cwd.clone();
+            if let Some(asked) = snap
+                .last_activity_ms
+                .and_then(DateTime::<Utc>::from_timestamp_millis)
+            {
+                event.timestamp = asked;
+            }
+            if event.is_startup_question() {
+                self.apply_event(event);
+            }
+        }
     }
 
     /// PRD #20 R20-003 (finding #4): the DAEMON-AUTHORITATIVE hook session id
@@ -11254,6 +11349,13 @@ impl AppState {
                     .then(|| id.clone())
             })
         {
+            // PRD #2905: a card an early startup question drew knows no
+            // directory yet.
+            if let Some(session) = self.sessions.get_mut(&existing)
+                && session.cwd.is_none()
+            {
+                session.cwd = cwd;
+            }
             return existing;
         }
         // Issue #1678: re-seeding the same spawn's placeholder keeps the
@@ -11296,6 +11398,7 @@ impl AppState {
                 orchestration_orphaned: false,
                 subagent_wait: None,
                 output_set_status: false,
+                startup_question: None,
                 pending_question: None,
                 pull_request: None,
                 pull_request_revision: 0,
@@ -16136,7 +16239,16 @@ impl AppState {
                 return AppliedEvent::Rejected;
             } else if self.foreign_admits(pane_id) {
                 unproven = true;
-            } else if event.event_type == EventType::SessionStart {
+            } else if event.event_type == EventType::SessionStart
+                || (!marked_unproven
+                    && event.is_startup_question()
+                    && event.event_type == EventType::PermissionRequest)
+            {
+                // PRD #2905: an agent can ask its startup question before this
+                // client has registered the pane it started for it, and asks
+                // once, so the question is admitted as an early start is. Its
+                // mark is the daemon's own: the hook socket strips it.
+                //
                 // Defense in depth (auditor finding #1 follow-up):
                 // reject the synthetic dead-slot id format from the
                 // auto-register branch so a forged hook event can't
@@ -17316,6 +17428,7 @@ impl AppState {
                 orchestration_orphaned: false,
                 subagent_wait: None,
                 output_set_status: false,
+                startup_question: None,
                 pending_question: None,
                 pull_request: None,
                 pull_request_revision: 0,
@@ -17618,6 +17731,7 @@ impl AppState {
         if !event.is_wrapper_session_start()
             && !event.is_wrapper_output_classified()
             && !event.is_daemon_synthetic()
+            && !event.is_startup_question()
         {
             session.native_hooks_reported = true;
             session.last_native_hook_at = Some(std::time::Instant::now());
@@ -17695,6 +17809,18 @@ impl AppState {
             q
         });
 
+        let at_startup_question = session.at_startup_question(event.agent_id.as_deref());
+        // PRD #2905: the daemon draws a card for the agent it spawned once
+        // the spawn returns, and the agent may have asked its startup question
+        // by then. That start says only that the agent began, so it does not
+        // take back a question the agent asked since.
+        let surfaced_at_question = event.is_card_surface_session_start()
+            && session.at_startup_question(
+                event
+                    .metadata
+                    .get(crate::event::SURFACED_AGENT_ID_METADATA_KEY)
+                    .map(String::as_str),
+            );
         let mut asserted_status = match event.event_type {
             // Issue #714: still blocked and this frame proves no work — it is
             // journalled below like any other, but asserts no status.
@@ -17827,6 +17953,10 @@ impl AppState {
             // moved past, and asserts nothing. Codex's native `SessionStart`
             // carries no wrapper origin and is not affected.
             //
+            // Nor while that same Codex waits at its folder-trust question
+            // (PRD #2905): what settled is the question, which it reported and
+            // whose end it reports too.
+            //
             // Nor, whatever its stamp, once Codex's own hooks have reported on
             // this card: the wrapper only noticed the interface late (a loaded
             // machine was measured stamping it after the prompt hook's
@@ -17839,10 +17969,13 @@ impl AppState {
             EventType::SessionStart
                 if event.agent_type == AgentType::Codex
                     && event.is_wrapper_session_start()
-                    && (event.timestamp < newest_before || session.native_hooks_reported) =>
+                    && (event.timestamp < newest_before
+                        || session.native_hooks_reported
+                        || at_startup_question) =>
             {
                 false
             }
+            EventType::SessionStart if surfaced_at_question => false,
             EventType::SessionStart => {
                 session.status = SessionStatus::Idle;
                 session.active_tool = None;
@@ -18146,6 +18279,17 @@ impl AppState {
         // output, so the wrapper's quiet Idle may no longer end it.
         if asserted_status && !codex_output {
             session.output_set_status = false;
+        }
+        if matches!(
+            event.event_type,
+            EventType::PermissionRequest | EventType::WaitingForInput
+        ) {
+            session.startup_question = event
+                .agent_id
+                .clone()
+                .filter(|_| event.is_startup_question());
+        } else if session.status != SessionStatus::WaitingForInput {
+            session.startup_question = None;
         }
         if !matches!(event.event_type, EventType::ShellBusy | EventType::Unknown)
             && !subagent_left_status
@@ -23914,6 +24058,7 @@ mod tests {
                 orchestration_orphaned: false,
                 subagent_wait: None,
                 output_set_status: false,
+                startup_question: None,
                 pending_question: None,
                 pull_request: None,
                 pull_request_revision: 0,
@@ -28004,6 +28149,253 @@ mod tests {
         assert_eq!(state.sessions["gen-q"].status_reason(), None);
     }
 
+    /// Scenario: an agent asks its startup question before the client that
+    /// started it has registered its pane. The question is on the pane's one
+    /// card once it has, with the directory the client knows, and stays there
+    /// when the daemon's start that draws the agent's card comes after it. One
+    /// whose sender the daemon could not vouch for draws nothing.
+    #[test]
+    fn a_startup_question_ahead_of_its_panes_registration_is_kept() {
+        for agent in [AgentType::ClaudeCode, AgentType::Codex] {
+            let mut asks = quota_event(EventType::PermissionRequest, 0);
+            asks.session_id = "pane-early".to_string();
+            asks.pane_id = Some("pane-early".to_string());
+            asks.agent_id = Some("7".to_string());
+            asks.agent_type = agent.clone();
+            asks.metadata.clear();
+            asks.metadata.insert(
+                crate::event::STATUS_SIGNAL_METADATA_KEY.to_string(),
+                crate::event::STATUS_SIGNAL_METADATA_VALUE.to_string(),
+            );
+            assert!(asks.is_startup_question());
+
+            let mut unproven = asks.clone();
+            unproven.metadata.insert(
+                crate::event::UNPROVEN_METADATA_KEY.to_string(),
+                crate::event::UNPROVEN_METADATA_VALUE.to_string(),
+            );
+            let mut client = AppState::default();
+            client.apply_event(unproven);
+            assert!(client.sessions.is_empty());
+
+            client.apply_event(asks);
+            client.register_pane("pane-early".to_string());
+            client.insert_placeholder_session(
+                "pane-early".to_string(),
+                Some("/work".to_string()),
+                Some(agent),
+                Some("7".to_string()),
+            );
+            let cards: Vec<_> = client.sessions.values().collect();
+            assert_eq!(cards.len(), 1, "{cards:#?}");
+            assert_eq!(cards[0].status, SessionStatus::WaitingForInput);
+            assert_eq!(cards[0].cwd.as_deref(), Some("/work"));
+
+            // The daemon's start that draws the spawned agent's card arrives
+            // after the question, and leaves it up; another agent's does not.
+            let surfacing = |agent: &str| {
+                let mut start = quota_event(EventType::SessionStart, 1);
+                start.session_id = placeholder_session_id("pane-early");
+                start.pane_id = Some("pane-early".to_string());
+                start.agent_id = None;
+                start.metadata.insert(
+                    crate::event::SESSION_START_ORIGIN_METADATA_KEY.to_string(),
+                    crate::event::CARD_SURFACE_SESSION_START_ORIGIN.to_string(),
+                );
+                start.metadata.insert(
+                    crate::event::SURFACED_AGENT_ID_METADATA_KEY.to_string(),
+                    agent.to_string(),
+                );
+                start
+            };
+            client.apply_event(surfacing("7"));
+            let cards: Vec<_> = client.sessions.values().collect();
+            assert_eq!(cards.len(), 1, "{cards:#?}");
+            assert_eq!(cards[0].status, SessionStatus::WaitingForInput);
+            assert_eq!(cards[0].startup_question.as_deref(), Some("7"));
+            client.apply_event(surfacing("8"));
+            assert!(
+                client
+                    .sessions
+                    .values()
+                    .all(|card| card.status != SessionStatus::WaitingForInput),
+                "{:#?}",
+                client.sessions
+            );
+        }
+    }
+
+    /// PRD #2905: the question Claude Code and Codex ask before their session
+    /// starts, and its end, say nothing of their session: neither is a report
+    /// of readiness for input, nor of the agent's own turns. Antigravity's
+    /// signals, which are its status, still are.
+    #[test]
+    fn a_startup_question_is_no_evidence_of_the_session() {
+        let signal = |agent: AgentType, event_type| {
+            let mut event = quota_event(event_type, 1);
+            event.agent_type = agent;
+            event.metadata.insert(
+                crate::event::STATUS_SIGNAL_METADATA_KEY.to_string(),
+                crate::event::STATUS_SIGNAL_METADATA_VALUE.to_string(),
+            );
+            event
+        };
+        for agent in [AgentType::ClaudeCode, AgentType::Codex] {
+            for event_type in [EventType::PermissionRequest, EventType::Idle] {
+                let event = signal(agent.clone(), event_type);
+                assert!(event.is_startup_question(), "{event:?}");
+                assert!(readiness_report(&event).is_none(), "{event:?}");
+                assert!(!is_genuine_turn_report(&event), "{event:?}");
+            }
+        }
+        // What the Codex wrapper reads as settled is the question itself; a
+        // start of the pane's next generation is not held by it.
+        let mut state = AppState::default();
+        state.register_pane("pane-q".to_string());
+        state.apply_event(signal(AgentType::Codex, EventType::PermissionRequest));
+        let asked = state.sessions["gen-q"].recent_events[0].agent_id.clone();
+        assert!(asked.is_some());
+        let settled = |agent_id: Option<String>| {
+            let mut event = quota_event(EventType::SessionStart, 2);
+            event.agent_type = AgentType::Codex;
+            event.agent_id = agent_id;
+            event.metadata.insert(
+                crate::event::SESSION_START_ORIGIN_METADATA_KEY.to_string(),
+                crate::event::WRAPPER_INTERFACE_SETTLED_SESSION_START_ORIGIN.to_string(),
+            );
+            assert!(event.is_wrapper_session_start());
+            event
+        };
+        state.apply_event(settled(asked.clone()));
+        assert_eq!(
+            state.sessions["gen-q"].status,
+            SessionStatus::WaitingForInput
+        );
+        // However much output the wrapper reports meanwhile, the question is
+        // still the one the card waits at, and a client that attaches now
+        // learns as much.
+        for _ in 0..2 * MAX_RECENT_EVENTS {
+            let mut output = settled(asked.clone());
+            output.event_type = EventType::Thinking;
+            output.metadata.clear();
+            output.metadata.insert(
+                crate::event::WRAPPER_OUTPUT_CLASSIFIED_METADATA_KEY.to_string(),
+                crate::event::WRAPPER_OUTPUT_CLASSIFIED_METADATA_VALUE.to_string(),
+            );
+            state.apply_event(output);
+        }
+        let card = &state.sessions["gen-q"];
+        assert!(
+            !card
+                .recent_events
+                .iter()
+                .any(AgentEvent::is_startup_question)
+        );
+        let snapshot = card.live_snapshot();
+        let snapshot: SessionSnapshot =
+            serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+        state.apply_event(settled(asked.clone()));
+        assert_eq!(
+            state.sessions["gen-q"].status,
+            SessionStatus::WaitingForInput
+        );
+        let mut client = AppState::default();
+        client.register_pane("pane-q".to_string());
+        client.seed_hydrated_session(
+            "pane-q".to_string(),
+            None,
+            Some(AgentType::Codex),
+            asked.clone(),
+            Some(&snapshot),
+        );
+        client.apply_event(settled(asked.clone()));
+        let status = |state: &AppState| {
+            state
+                .sessions
+                .values()
+                .find(|s| s.pane_id.as_deref() == Some("pane-q"))
+                .map(|s| s.status.clone())
+        };
+        assert_eq!(status(&client), Some(SessionStatus::WaitingForInput));
+        // A permission prompt of Codex's own hooks is another question.
+        let mut prompt = quota_event(EventType::PermissionRequest, 3);
+        prompt.agent_type = AgentType::Codex;
+        prompt.agent_id = asked.clone();
+        let mut asking = state.sessions["gen-q"].clone();
+        let before = asking.last_activity;
+        AppState::apply_status_transition(&mut asking, &prompt, before, false);
+        assert_eq!(asking.startup_question, None);
+
+        let mut next = state.sessions["gen-q"].clone();
+        let event = settled(Some("next-generation".to_string()));
+        let before = next.last_activity;
+        AppState::apply_status_transition(&mut next, &event, before, false);
+        assert_eq!(next.status, SessionStatus::Idle);
+
+        let antigravity = signal(AgentType::Antigravity, EventType::Idle);
+        assert!(!antigravity.is_startup_question());
+        assert!(readiness_report(&antigravity).is_some());
+        assert!(is_genuine_turn_report(&antigravity));
+    }
+
+    /// Scenario: a startup question (PRD #2905) and a compaction (issue #2937)
+    /// meet on one Claude Code card. A question asked over a compaction at the
+    /// prompt takes the card, and neither the monitor nor its report, sent
+    /// late, takes the question back; the question's own end does. A
+    /// compaction reported over the question takes the card in turn, and still
+    /// ends on time.
+    #[test]
+    fn a_startup_question_and_a_compaction_do_not_end_each_other() {
+        let limit = || std::time::Instant::now() + COMPACTION_MAX;
+        let hook = |event_type, secs| {
+            let mut event = quota_event(event_type, secs);
+            event.agent_type = AgentType::ClaudeCode;
+            event
+        };
+        let signal = |event_type, secs| {
+            let mut event = hook(event_type, secs);
+            event.metadata.insert(
+                crate::event::STATUS_SIGNAL_METADATA_KEY.to_string(),
+                crate::event::STATUS_SIGNAL_METADATA_VALUE.to_string(),
+            );
+            assert!(event.is_startup_question());
+            event
+        };
+        let status = |state: &AppState| state.sessions["gen-q"].status.clone();
+        let mut state = AppState::default();
+        state.register_pane("pane-q".to_string());
+        state.apply_event(hook(EventType::SessionStart, 0));
+        state.apply_event(hook(EventType::Compacting, 1));
+        let mut ends = state.overdue_compactions(limit());
+        assert_eq!(ends.len(), 1, "premise: a compaction at the prompt");
+        let end = ends.remove(0);
+
+        state.apply_event(signal(EventType::PermissionRequest, 2));
+        assert_eq!(status(&state), SessionStatus::WaitingForInput);
+        assert!(state.overdue_compactions(limit()).is_empty());
+        assert!(!state.claim_overdue_compaction(&end.card, limit()));
+        state.apply_event(end.event);
+        let card = &state.sessions["gen-q"];
+        assert_eq!(card.status, SessionStatus::WaitingForInput);
+        assert!(card.at_startup_question(card.agent_id.as_deref()));
+        state.apply_event(signal(EventType::Idle, 3));
+        assert_eq!(status(&state), SessionStatus::Idle);
+
+        state.apply_event(signal(EventType::PermissionRequest, 4));
+        state.apply_event(hook(EventType::Compacting, 5));
+        assert_eq!(status(&state), SessionStatus::Compacting);
+        assert_eq!(state.sessions["gen-q"].startup_question, None);
+        let end = state.overdue_compactions(limit()).remove(0);
+        state.apply_event(end.event);
+        assert_eq!(status(&state), SessionStatus::Idle);
+
+        // A permission prompt inside a turn is not a startup question: the
+        // turn's own reports move the card on.
+        state.apply_event(hook(EventType::PermissionRequest, 6));
+        state.apply_event(hook(EventType::Compacting, 7));
+        assert!(state.overdue_compactions(limit()).is_empty());
+    }
+
     /// PRD #211: Antigravity's model calls read as Thinking, as every agent's
     /// do; its terminal `working` starts a turn as Thinking only on a card that
     /// is not busy, keeps the active tool, and never repaints Working.
@@ -29580,6 +29972,7 @@ mod tests {
         let snap = SessionSnapshot {
             reporting_agent_type: None,
             output_set_status: false,
+            startup_question: false,
             subagent_wait: None,
             status: SessionStatus::Blocked,
             agent_type: Some(AgentType::Codex),
@@ -29654,6 +30047,7 @@ mod tests {
         let snap = |resets_at_ms| SessionSnapshot {
             reporting_agent_type: None,
             output_set_status: false,
+            startup_question: false,
             subagent_wait: None,
             status: SessionStatus::Blocked,
             agent_type: Some(AgentType::ClaudeCode),

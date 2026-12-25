@@ -1,0 +1,71 @@
+# What's new after an upgrade (PRD #2905).
+#
+# The TUI, the desktop app and `dot-agent-deck whats-new` show these entries
+# after an upgrade. The file is embedded in the build (build.rs), so a change
+# here reaches users only in a release built from a tree that has it: the
+# entries for a release are merged by PR BEFORE the release is tagged.
+#
+# Only what a user should hear about after upgrading: new or changed features,
+# and removals. No bug fixes and no internal work.
+#
+# Format (checked by build.rs and `cargo test-fast`):
+#
+#   [[release]]           one per release, newest first
+#   version = "0.53.0"    SemVer without a leading `v`, or "unreleased"
+#                         ("unreleased" goes first and at most once; its
+#                         entries are shown under whichever version runs, and
+#                         the release step renames it to the released version)
+#
+#   [[release.entry]]     one per item, at least one per release
+#   kind = "new"          new | changed | removed
+#   text = "..."          one line, at most 160 characters
+#   page = "..."          the docs page that explains it: a slug from
+#                         docs/published.toml (what `dot-agent-deck docs <page>`
+#                         prints), e.g. "desktop/settings"
+#   instead = "..."       removed entries only, optional: what to use instead
+#
+# A change about one client says so in its own words, because every client
+# shows every entry.
+
+[[release]]
+version = "0.52.5"
+
+[[release.entry]]
+kind = "removed"
+text = "Voice control is removed from the desktop app, with its Voice button and Settings → Voice."
+page = "desktop/settings"
+
+[[release.entry]]
+kind = "new"
+text = "After an upgrade, DOT Deck lists what changed since the version you ran before, and Ask your agent explains it."
+page = "whats-new"
+
+[[release.entry]]
+kind = "changed"
+text = "Creating an agent offers dispatcher first, and selects it when the directory is in a git repository."
+page = "desktop/new-agent"
+
+[[release.entry]]
+kind = "new"
+text = "A dispatcher is told when a unit it started is waiting for your answer, so the question does not sit unseen."
+page = "dispatcher-mode"
+
+[[release.entry]]
+kind = "changed"
+text = "Review project commands opens on what changed since you approved it, and f shows the full text."
+page = "project-trust"
+
+[[release.entry]]
+kind = "new"
+text = "Orchestrators are reminded about idle on-demand agents, and a deck restart no longer brings idle workers back."
+page = "orchestration-on-demand"
+
+[[release.entry]]
+kind = "changed"
+text = "An agent started inside another agent now gets its own telemetry run, linked to the run that started it."
+page = "telemetry-reference"
+
+[[release.entry]]
+kind = "changed"
+text = "The experimental Fleet view in the desktop app updates its page in place and asks for a fresh view when you open it."
+page = "fleet-view"

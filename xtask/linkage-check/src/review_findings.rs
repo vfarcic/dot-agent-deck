@@ -7,13 +7,18 @@
 //! which is not an inline thread, so the thread-resolution step in `pr-create`
 //! never saw it. `.claude/skills/pr-create/unanswered-findings.sh` lists the
 //! findings at the head — Qodo's summary items, every tier, and Greptile's —
-//! and says which are answered: fixed by Qodo's own judgement, answered in
-//! their thread, or named in a PR comment by a person.
+//! and says which are answered: fixed by a commit that changes the cited file,
+//! answered in their thread, or named in a PR comment by a person.
+//!
+//! Issue #2980: Qodo's own "✓ Resolved" is not enough. On PR #2919 it marked a
+//! security finding resolved by a commit that never touched the cited file,
+//! under a reason saying "this would be no_match", and closed the thread
+//! itself; tests 013 to 016 hold the script to checking that.
 //!
 //! What it decides is a parse of the two apps' comment shapes plus a rule
 //! about replies, so it is driven here against an offline `gh` stand-in, the
 //! shape `review_wait.rs` uses, and no test touches the network. The
-//! fixtures are cut down from real comments (PRs #2216, #2218).
+//! fixtures are cut down from real comments (PRs #2216, #2218, #2919).
 //!
 //! Unix-only: the script needs `bash`, `awk` and `jq`; where `bash` or `jq`
 //! cannot be spawned the tests print `SKIP:` and return.
@@ -27,6 +32,8 @@ use serde_json::{Value, json};
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
 const OLD: &str = "2222222222222222222222222222222222222222";
+/// The file `qodo_resolved_item` cites.
+const CITED: &str = "desktop/src/components/ProjectTrustDialog.tsx";
 const FINDING_ID: &str = "3055d33c-d094-4567-96f3-f23a5c7ea2a6";
 
 fn repo_root() -> PathBuf {
@@ -57,7 +64,8 @@ fn tools_present() -> bool {
 }
 
 /// An offline `gh`: each surface answers from `$REVIEW_STUB/<surface>.json`,
-/// and fails when that file is missing.
+/// and fails when that file is missing. A commit is `commit_<sha>.json`, or
+/// `commit_<sha>.gone` holding the error GitHub answers with instead.
 const GH_STUB: &str = r#"#!/usr/bin/env bash
 answer() {
   if [ -f "$REVIEW_STUB/$1.json" ]; then cat "$REVIEW_STUB/$1.json"
@@ -72,6 +80,12 @@ case "$*" in
     fi ;;
   "api repos/{owner}/{repo}/issues/"*"/comments --paginate") answer comments ;;
   "api graphql --paginate "*) answer threads ;;
+  "api repos/{owner}/{repo}/commits/"*" --paginate")
+    sha=${2##*/}
+    if [ -f "$REVIEW_STUB/commit_$sha.gone" ]; then
+      cat "$REVIEW_STUB/commit_$sha.gone" >&2; exit 1
+    fi
+    answer "commit_$sha" ;;
   *) echo "gh stand-in: unhandled invocation: $*" >&2; exit 1 ;;
 esac
 "#;
@@ -115,6 +129,15 @@ impl Sandbox {
 
     fn remove(&self, surface: &str) {
         fs::remove_file(self.stub.join(format!("{surface}.json"))).unwrap();
+    }
+
+    /// The files commit `sha` changes, as GitHub lists them.
+    fn commit(&self, sha: &str, files: &[&str]) {
+        let files: Vec<Value> = files.iter().map(|f| json!({"filename": f})).collect();
+        self.answer(
+            &format!("commit_{sha}"),
+            &json!({"sha": sha, "files": files}),
+        );
     }
 
     /// The review threads, as one page of the GraphQL answer.
@@ -183,14 +206,50 @@ fn qodo_item(n: u32, badge: &str, title: &str) -> String {
     )
 }
 
-/// One finding Qodo has marked fixed: struck through, "✓ Resolved", no link.
-fn qodo_resolved_item(n: u32, title: &str) -> String {
+/// One finding Qodo has marked resolved by commit `OLD`, citing `CITED`: struck
+/// through, "✓ Resolved", its reason, no link.
+fn qodo_resolved_item(n: u32, title: &str, reason: &str) -> String {
     format!(
         r#"<details>
-<summary>  {n}.  <s>{title}</s> <code>✓ Resolved</code></summary>
+<summary>  {n}.  <s>{title}</s> <code>✓ Resolved</code> <code>Bug</code> <code>Security</code></summary>
+
+<br/>
+
 <p><b>Resolving commit:</b> <a href="https://github.com/o/r/commit/{OLD}"><code>2222222</code></a></p>
+
+> <details>
+><summary>Resolution reason</summary>
+><br/>
+>
+><pre>
+>{reason}
+></pre>
+></details>
+
+<!-- qodo-finding-reference
+<code>↗ {CITED}[R98-100]</code> <code>●●● Strong</code>
+-->
+> <details>
+><summary>Description</summary>
+><br/>
+>
+><pre>
+>There is no match for the release of a held press.
+></pre>
+></details>
+
+<hr/>
 </details>
 "#
+    )
+}
+
+/// One finding Qodo closed without a commit: `mark` is "✗ Dismissed" or
+/// "⊘ Outdated".
+fn qodo_closed_item(n: u32, title: &str, mark: &str) -> String {
+    format!(
+        "<details>\n<summary>  {n}.  <s>{title}</s> <code>{mark}</code> <code>Bug</code></summary>\n\n\
+         <!-- qodo-finding-reference\n<code>↗ {CITED}[R98]</code>\n-->\n</details>\n"
     )
 }
 
@@ -232,8 +291,21 @@ fn comment_node(id: u64, login: &str, typename: &str, body: &str) -> Value {
            "author": {"__typename": typename, "login": login}})
 }
 
+/// A review thread; a resolved one was resolved by a person.
 fn thread(resolved: bool, comments: Vec<Value>) -> Value {
-    json!({"isResolved": resolved, "comments": {"nodes": comments}})
+    let by = if resolved {
+        json!({"login": "vfarcic"})
+    } else {
+        Value::Null
+    };
+    json!({"isResolved": resolved, "resolvedBy": by, "comments": {"nodes": comments}})
+}
+
+/// A thread Qodo resolved itself. `resolvedBy` keeps the `[bot]` suffix that a
+/// comment's `author` drops.
+fn thread_resolved_by_qodo(comments: Vec<Value>) -> Value {
+    json!({"isResolved": true, "resolvedBy": {"login": "qodo-code-review[bot]"},
+           "comments": {"nodes": comments}})
 }
 
 /// A thread Qodo opened for its finding `title`, as its inline comment reads.
@@ -293,12 +365,14 @@ fn review_findings_001_an_informational_qodo_item_with_no_reply_is_unanswered() 
 }
 
 #[test]
-fn review_findings_002_an_item_qodo_marks_resolved_is_answered_and_previous_reviews_are_ignored() {
+fn review_findings_002_an_item_resolved_by_a_commit_to_its_file_is_answered_and_previous_reviews_are_ignored()
+ {
     if !tools_present() {
         return;
     }
     let sb = Sandbox::new().with_registry(&registry_with_only("Qodo"));
-    let current = qodo_resolved_item(1, "Exact PTY pin lacks a reason comment");
+    let current = qodo_resolved_item(1, "Exact PTY pin lacks a reason comment", "Added it.");
+    sb.commit(OLD, &["README.md", CITED]);
     // An open item that exists only in an earlier review is not a finding at the head.
     let previous = qodo_item(1, "Action required", "Something from an older push");
     sb.answer(
@@ -357,7 +431,7 @@ fn review_findings_003_a_qodo_thread_counts_once_a_person_replies_or_it_is_resol
         "{text}"
     );
 
-    // So is resolving the thread.
+    // So is a person resolving the thread.
     sb.threads(vec![thread(true, vec![qodo_thread_root(10, title)])]);
     let text = stdout(&sb.run());
     assert!(
@@ -631,4 +705,161 @@ fn review_findings_012_a_head_that_moves_during_the_reads_is_an_error() {
     assert_eq!(out.status.code(), Some(2), "{text}");
     assert!(text.contains("during the reads; run again"), "{text}");
     assert!(!text.contains("FINDINGS="), "{text}");
+}
+
+const HELD_PRESS: &str = "A held press can approve an unread review";
+
+#[test]
+fn review_findings_013_a_qodo_resolution_whose_commit_misses_the_cited_file_is_unanswered() {
+    if !tools_present() {
+        return;
+    }
+    // PR #2919: Qodo marks the item resolved, closes its thread, nobody replies.
+    let items = qodo_resolved_item(1, HELD_PRESS, "The dialog now tracks the press.");
+    let sb = Sandbox::new().with_registry(&registry_with_only("Qodo"));
+    sb.answer("comments", &json!([qodo_comment(HEAD, &items, "")]));
+    sb.threads(vec![thread_resolved_by_qodo(vec![qodo_thread_root(
+        10, HELD_PRESS,
+    )])]);
+    sb.commit(OLD, &["src/composer_probe/keymap.rs", "tests/CATALOG.md"]);
+    let text = stdout(&sb.run());
+    assert!(
+        text.contains(&format!("UNANSWERED=Qodo 1 unrated: {HELD_PRESS}\n")),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("UNANSWERED_COUNT=1\nFINDINGS=unanswered\n"),
+        "{text}"
+    );
+
+    // Control: the same entry, its commit changing the cited file.
+    sb.commit(OLD, &[CITED]);
+    let text = stdout(&sb.run());
+    assert!(
+        text.contains(&format!("ANSWERED=Qodo 1 fixed: {HELD_PRESS}\n")),
+        "{text}"
+    );
+
+    // A file the commit renamed is a file it changed.
+    sb.answer(
+        &format!("commit_{OLD}"),
+        &json!({"files": [{"filename": "desktop/src/New.tsx", "previous_filename": CITED}]}),
+    );
+    let text = stdout(&sb.run());
+    assert!(text.contains("ANSWERED=Qodo 1 fixed: "), "{text}");
+}
+
+#[test]
+fn review_findings_014_a_resolution_whose_reason_reports_no_match_is_unanswered() {
+    if !tools_present() {
+        return;
+    }
+    let sb = Sandbox::new().with_registry(&registry_with_only("Qodo"));
+    sb.commit(OLD, &[CITED]);
+    for reason in [
+        "so the held-press problem still appears to exist; this would be no_match. Verdict below\n>reflects that.",
+        "The commit is <b><i>No match</i></b> for this finding.",
+        "Compared with the finding there is no\n>match.",
+    ] {
+        let items = qodo_resolved_item(1, HELD_PRESS, reason);
+        sb.answer("comments", &json!([qodo_comment(HEAD, &items, "")]));
+        let text = stdout(&sb.run());
+        assert!(
+            text.contains(&format!("UNANSWERED=Qodo 1 unrated: {HELD_PRESS}\n")),
+            "{reason}:\n{text}"
+        );
+    }
+
+    // "No matching …" describes the code, not Qodo's verdict.
+    let items = qodo_resolved_item(1, HELD_PRESS, "It now errors when no matching row exists.");
+    sb.answer("comments", &json!([qodo_comment(HEAD, &items, "")]));
+    let text = stdout(&sb.run());
+    assert!(text.contains("ANSWERED=Qodo 1 fixed: "), "{text}");
+}
+
+#[test]
+fn review_findings_015_a_person_still_answers_what_qodo_resolved_wrongly() {
+    if !tools_present() {
+        return;
+    }
+    let sb = Sandbox::new().with_registry(&registry_with_only("Qodo"));
+    sb.commit(OLD, &["README.md"]);
+    let resolved = qodo_resolved_item(1, HELD_PRESS, "This would be no_match.");
+    let dismissed = qodo_closed_item(1, HELD_PRESS, "✗ Dismissed");
+    let outdated = qodo_closed_item(1, HELD_PRESS, "⊘ Outdated");
+    let root = || qodo_thread_root(10, HELD_PRESS);
+    for items in [resolved, dismissed, outdated] {
+        // Qodo's word alone, its reply in the thread included, is no answer.
+        sb.answer("comments", &json!([qodo_comment(HEAD, &items, "")]));
+        sb.threads(vec![thread_resolved_by_qodo(vec![
+            root(),
+            comment_node(11, "qodo-code-review", "Bot", "Dismissed."),
+        ])]);
+        let text = stdout(&sb.run());
+        assert!(text.contains("UNANSWERED=Qodo 1 "), "{items}\n{text}");
+
+        // A person's reply is, in a thread Qodo then closed itself, also once
+        // Qodo has struck the thread's heading through, as a dismissal does.
+        let mut struck = root();
+        struck["body"] = json!(format!(
+            "<img alt=\"Remediation recommended\">\n\n<s>1\\. {HELD_PRESS}</s> <code>🐞 Bug</code>"
+        ));
+        for root in [root(), struck] {
+            sb.threads(vec![thread_resolved_by_qodo(vec![
+                root,
+                comment_node(12, "vfarcic", "User", "By design."),
+            ])]);
+            let text = stdout(&sb.run());
+            assert!(text.contains("ANSWERED=Qodo 1 thread: "), "{items}\n{text}");
+        }
+
+        // So is a person's PR comment quoting the title.
+        sb.threads(vec![]);
+        sb.answer(
+            "comments",
+            &json!([
+                qodo_comment(HEAD, &items, ""),
+                person_comment(&format!("\"{HELD_PRESS}\": by design.")),
+            ]),
+        );
+        let text = stdout(&sb.run());
+        assert!(
+            text.contains("ANSWERED=Qodo 1 comment: "),
+            "{items}\n{text}"
+        );
+    }
+}
+
+#[test]
+fn review_findings_016_a_resolving_commit_that_cannot_be_read_is_an_error_and_a_missing_one_no_fix()
+{
+    if !tools_present() {
+        return;
+    }
+    let sb = Sandbox::new().with_registry(&registry_with_only("Qodo"));
+    let items = qodo_resolved_item(1, HELD_PRESS, "Fixed.");
+    sb.answer("comments", &json!([qodo_comment(HEAD, &items, "")]));
+    let out = sb.run();
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(
+        text.contains(&format!("ERROR=cannot read resolving commit {OLD}")),
+        "{text}"
+    );
+    assert!(!text.contains("FINDINGS="), "{text}");
+
+    let refuse = |error: &str| {
+        fs::write(sb.stub.join(format!("commit_{OLD}.gone")), error).unwrap();
+        sb.run()
+    };
+    // A 422 is also how GitHub refuses a request it is too busy for.
+    let out = refuse("gh: Validation Failed, or the endpoint has been spammed. (HTTP 422)");
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(!text.contains("FINDINGS="), "{text}");
+
+    let out = refuse(&format!("gh: No commit found for SHA: {OLD} (HTTP 422)"));
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("UNANSWERED=Qodo 1 "), "{text}");
 }

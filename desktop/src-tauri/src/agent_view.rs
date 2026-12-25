@@ -1327,6 +1327,7 @@ mod tests {
         paneless.live = Some(dot_agent_deck::state::SessionSnapshot {
             reporting_agent_type: None,
             output_set_status: false,
+            startup_question: false,
             subagent_wait: None,
             status: SessionStatus::Working,
             agent_type: Some(AgentType::ClaudeCode),
@@ -1379,6 +1380,7 @@ mod tests {
         seeded.live = Some(dot_agent_deck::state::SessionSnapshot {
             reporting_agent_type: None,
             output_set_status: false,
+            startup_question: false,
             subagent_wait: None,
             status: SessionStatus::Idle,
             agent_type: Some(AgentType::ClaudeCode),
@@ -1428,6 +1430,7 @@ mod tests {
         quiet.live = Some(dot_agent_deck::state::SessionSnapshot {
             reporting_agent_type: None,
             output_set_status: false,
+            startup_question: false,
             subagent_wait: None,
             status: SessionStatus::Idle,
             agent_type: Some(AgentType::ClaudeCode),
@@ -1652,6 +1655,7 @@ mod tests {
         record.live = Some(dot_agent_deck::state::SessionSnapshot {
             reporting_agent_type: None,
             output_set_status: false,
+            startup_question: false,
             subagent_wait: None,
             status: SessionStatus::Idle,
             agent_type: Some(AgentType::ClaudeCode),

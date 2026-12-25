@@ -372,6 +372,11 @@ pub fn ring_admitted(
     now: Instant,
     rewake: bool,
 ) -> bool {
+    // Issue #2944: the person just interrupted the agent and may be about to
+    // type; the message waits for them, up to the hold's end.
+    if interrupt_holds(inbox, now) {
+        return false;
+    }
     if !rewake {
         return ring_still_admitted(inbox, config, now);
     }
@@ -379,6 +384,11 @@ pub fn ring_admitted(
         && inbox
             .native_announced_at
             .is_none_or(|at| now >= at + config.arm_grace)
+}
+
+/// Issue #2944: whether an interrupt still holds the agent's messages back.
+fn interrupt_holds(inbox: &DoorbellFacts, now: Instant) -> bool {
+    inbox.interrupt_hold_until.is_some_and(|until| now < until)
 }
 
 /// Whether a native component leaves the doorbell to ring for this agent at
@@ -391,6 +401,7 @@ pub fn ring_still_admitted(inbox: &DoorbellFacts, config: &DoorbellConfig, now: 
     // PRD #1666 §11: an incompatible integration gets no doorbell; its mail
     // waits queued under the card's notice.
     !inbox.blocked
+        && !interrupt_holds(inbox, now)
         && inbox.armed == 0
         && inbox
             .native_announced_at
@@ -1235,8 +1246,13 @@ async fn run_tick(
         // be rung on its own measured proof before it reports.
         let ready = hooked
             || (wanted && refused.is_none() && registry.doorbell_ready_before_hooks(&pane, &agent));
-        let settling =
-            wanted && refused.is_none() && registry.doorbell_settling(&pane, &agent, hooked);
+        let looks = wanted && refused.is_none();
+        // PRD #2905: after a Codex dialog the doorbell waits as it does in
+        // the settle window, so neither a box check nor a ring is admitted
+        // on the composer Codex draws for a moment before its hooks browser.
+        // Read on every tick that looks, so each frame it reads is noted.
+        let after_dialog = looks && registry.doorbell_after_dialog(&pane, &agent, hooked);
+        let settling = looks && (registry.doorbell_settling(&pane, &agent, hooked) || after_dialog);
         let suspended = registry.doorbell_suspended(&agent);
         let dirty =
             (queued || press) && refused.is_none() && registry.doorbell_evidence_dirty(&agent);
@@ -2161,6 +2177,25 @@ mod tests {
         assert!(!unrecognised_after(no_token, false));
     }
 
+    /// Issue #2944: an interrupt holds the ring, a re-wake's included, until
+    /// its hold ends.
+    #[test]
+    fn an_interrupt_holds_the_ring_until_its_hold_ends() {
+        let config = DoorbellConfig::default();
+        let bell = Bell::default();
+        let now = Instant::now();
+        let until = now + Duration::from_secs(60);
+        for rewake in [false, true] {
+            let mut held = facts(&["m1"]);
+            held.rewake = rewake;
+            assert_eq!(decide(&bell, &held, &config, now), ring("m1"), "control");
+            held.inbox.interrupt_hold_until = Some(until);
+            assert_eq!(decide(&bell, &held, &config, now), Action::Nothing);
+            assert!(!ring_admitted(&held.inbox, &config, now, rewake));
+            assert_eq!(decide(&bell, &held, &config, until), ring("m1"));
+        }
+    }
+
     /// A working, compacting, asking or blocked agent explains its waiting
     /// messages; an idle one, one in an error and one with no status do not.
     #[test]
@@ -2216,6 +2251,7 @@ mod tests {
                 armed: 0,
                 native_announced_at: None,
                 blocked: false,
+                interrupt_hold_until: None,
             },
             idle: true,
             held: false,

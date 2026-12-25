@@ -20,6 +20,9 @@ tauri-build = { version = "2.8", features = [] }
 dot-agent-deck = { path = "../.." }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# PRD #2905: What's new hands the crate's running version (`semver::Version`)
+# to `whats_new.rs`. The root package's version, so the lockfile keeps one.
+semver = "1"
 # PRD #1401: `unstable` is what exposes `Window::add_child`, the child webview
 # the in-app pull request browser is drawn in (`pr_browser.rs`). It adds no
 # crate; what it changes is that the main webview, too, is created as a child
