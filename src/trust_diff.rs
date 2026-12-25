@@ -508,8 +508,10 @@ fn compare_text(
     (rows, spaces_drawn)
 }
 
-fn diff<T: Eq + Hash + Ord>(old: &[T], new: &[T], deadline: Instant) -> Vec<DiffOp> {
-    capture_diff_slices_deadline(Algorithm::Myers, old, new, Some(deadline))
+fn diff<T: Eq + Hash>(old: &[T], new: &[T], deadline: Instant) -> Vec<DiffOp> {
+    // `RawMyers` looks for the shortest difference until the deadline;
+    // `Myers` may settle for a longer one before it.
+    capture_diff_slices_deadline(Algorithm::RawMyers, old, new, Some(deadline))
 }
 
 fn push_skipped(rows: &mut Vec<DiffRow>, count: usize) {
@@ -1081,5 +1083,14 @@ mod tests {
         };
         let (rows, _) = prompt_rows(&text(1), &text(2));
         assert!(!rows.is_empty());
+    }
+
+    /// A repeated line next to the change: the comparison may place the removed
+    /// line on either side of the one that stayed, and the rows still come in
+    /// order with nothing counted as left out.
+    #[test]
+    fn a_removed_line_beside_a_repeated_one_leaves_nothing_out() {
+        let (rows, _) = prompt_rows("gone\nsame", "same\nsame");
+        assert_eq!(rows, ["- gone", "  same", "+ same"]);
     }
 }

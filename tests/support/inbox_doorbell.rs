@@ -276,11 +276,12 @@ pub fn pane(daemon: &impl Endpoint, name: &str) -> Pane {
 /// holds or a dim `<empty>`), redrawn whole on every key and resize, and the
 /// pane selects that profile through its selector and the script's own path,
 /// so the doorbell types into it. `"profile": false` in `extra` leaves the
-/// pane unprofiled, which the doorbell holds as `cannot_type`.
+/// pane unprofiled, which the doorbell holds as `cannot_type`, and `"script"`
+/// replaces the stand-in's Python with another that writes the same files.
 pub fn pane_with(daemon: &impl Endpoint, name: &str, extra: Value) -> Pane {
     let script = daemon.home().join(format!("{name}.py"));
     // Raw mode preserves CR versus LF and disables kernel echo.
-    std::fs::write(&script, r#"import os, sys, tty, termios, time, json, select
+    std::fs::write(&script, extra["script"].as_str().unwrap_or(r#"import os, sys, tty, termios, time, json, select
 tty.setraw(0, termios.TCSANOW)
 base = sys.argv[1]
 with open(base + '.env', 'w') as f: json.dump({k: os.environ[k] for k in ['DOT_AGENT_DECK_INBOX_SPOOL'] if k in os.environ}, f)
@@ -348,7 +349,7 @@ while True:
         else:
             line.append(c)
     redraw()
-"#).unwrap();
+"#)).unwrap();
     let base = daemon.home().join(name);
     let quote = |path: &std::path::Path| path.to_string_lossy().replace('\'', "'\\''");
     let command = format!("exec python3 '{}' '{}'", quote(&script), quote(&base));
@@ -361,7 +362,7 @@ while True:
         env.push(json!(["DOT_AGENT_DECK_TEST_COMPOSER_BINARY", script]));
     }
     for (key, value) in extra.as_object().into_iter().flatten() {
-        if key == "profile" {
+        if key == "profile" || key == "script" {
             continue;
         }
         if key == "env" {
@@ -493,13 +494,31 @@ pub fn work_done_task(daemon: &impl Endpoint, pane: &Pane, mode: Value, report: 
 pub const SYNTHETIC_DECK_BUILD: &str = "";
 
 pub fn status(daemon: &impl Endpoint, pane: &Pane, event: &str, agent_type: &str) {
-    let req = json!({"session_id":format!("doorbell-{}", pane.agent),
+    let metadata = if event == "quota_blocked" {
+        json!({"quota_blocked_kind":"usage_limit","quota_blocked_detail":"synthetic quota"})
+    } else {
+        json!({})
+    };
+    report(daemon, pane, event, agent_type, metadata, None);
+}
+
+/// [`status`] with the event's `metadata` and, for a prompt, its text.
+pub fn report(
+    daemon: &impl Endpoint,
+    pane: &Pane,
+    event: &str,
+    agent_type: &str,
+    metadata: Value,
+    prompt: Option<&str>,
+) {
+    let mut req = json!({"session_id":format!("doorbell-{}", pane.agent),
         "pane_id":pane.id,"agent_id":pane.agent,"token":pane.token,
         "deck_build":SYNTHETIC_DECK_BUILD,
         "agent_type":agent_type,"event_type":event,"timestamp":chrono::Utc::now(),
-        "cwd":daemon.cwd(),"metadata":if event == "quota_blocked" {
-            json!({"quota_blocked_kind":"usage_limit","quota_blocked_detail":"synthetic quota"})
-        } else { json!({}) }});
+        "cwd":daemon.cwd(),"metadata":metadata});
+    if let Some(prompt) = prompt {
+        req["user_prompt"] = json!(prompt);
+    }
     let mut socket = connect(daemon, &req).into_inner();
     // EOF is an ingestion barrier, not an unbounded timing guess.
     socket.shutdown(std::net::Shutdown::Write).unwrap();

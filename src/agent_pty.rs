@@ -9074,6 +9074,8 @@ pub struct AgentPtyRegistry {
     focus_applied: tokio::sync::watch::Sender<u64>,
     /// Issue #714: see [`Self::codex_rollout_arms`].
     codex_rollout_arms: crate::codex_rollout_tail::CodexRolloutArms,
+    /// Issue #2944: see [`Self::claude_turns`].
+    claude_turns: crate::claude_interrupt::ClaudeTurns,
     /// PRD #1666: see [`AgentPtyRegistry::inbox`].
     inbox: std::sync::OnceLock<Arc<crate::inbox_hub::InboxHub>>,
     /// PRD #1889: see [`AgentPtyRegistry::work`].
@@ -11727,6 +11729,7 @@ impl AgentPtyRegistry {
             focus_pass: Mutex::new(()),
             focus_applied: tokio::sync::watch::Sender::new(0),
             codex_rollout_arms: crate::codex_rollout_tail::CodexRolloutArms::default(),
+            claude_turns: crate::claude_interrupt::ClaudeTurns::default(),
             inbox: std::sync::OnceLock::new(),
             work: crate::work_tracking::WorkTracker::default(),
             permissions: crate::agent_permissions::AgentPermissions::default(),
@@ -11939,6 +11942,18 @@ impl AgentPtyRegistry {
     /// object both already share.
     pub fn codex_rollout_arms(&self) -> &crate::codex_rollout_tail::CodexRolloutArms {
         &self.codex_rollout_arms
+    }
+
+    /// Issue #2944: the Claude Code turns the hook loop has seen, which the
+    /// daemon's interrupt monitor watches (`crate::claude_interrupt`).
+    pub fn claude_turns(&self) -> &crate::claude_interrupt::ClaudeTurns {
+        &self.claude_turns
+    }
+
+    /// Issue #2944: a counter that moves with each write a person makes to
+    /// `pane_id`, `0` before the first.
+    pub fn person_input_seq(&self, pane_id: &str) -> u64 {
+        self.pane_input.lock().unwrap().human_input_seq(pane_id)
     }
 
     /// Record the hook-ingestion socket the owning daemon bound, so

@@ -777,18 +777,20 @@ fn claude_058_live_a_turn_ended_by_an_api_error_still_wakes_for_the_next_message
     claude.assert_witnessed(&next, true);
 }
 
-/// Scenario: Run interactive Haiku idle in a deck pane the deck installs its editor helper into, with the busy bound shortened to five seconds, and post a task that has it run a long-running command through its Bash tool, typing nothing into the pane: Claude Code's own wake hands it over and starts the turn. Once the card reads busy, press Esc in the pane, which interrupts the turn without Claude Code's `Stop` hook, so no wake-up is left armed and the card keeps reading busy. Then post a directive task naming a sentinel, still typing nothing: once the agent has sent nothing for the bound, the deck must check the input box the Esc touched and ring its doorbell, Claude Code's prompt hook hands the task over, and Haiku writes the sentinel once and the task is acknowledged with one delivery (issue #2385). SKIP when the deck's Claude Code facts are not Go or the deck cannot check the box here.
+/// Scenario: Run interactive Haiku idle in a deck pane the deck installs its editor helper into, and post a task that has it run a long-running command through its Bash tool. Once the card reads busy, press Esc in the pane: the card must go to Idle within seconds although Claude Code runs no hook for an interrupt (issue #2944). Then post a directive task naming a sentinel, typing nothing: nothing is typed or handed over while the interrupt's hold (shortened to 20 seconds) lasts, and once it is over the doorbell rings, Haiku writes the sentinel once and the task is acknowledged with one delivery. SKIP when the deck's Claude Code facts are not Go or the deck cannot check the box here.
 #[spec("inbox/claude/059")]
 #[test]
 #[cfg(target_os = "linux")]
-fn claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message() {
+fn claude_059_live_a_turn_interrupted_with_esc_reads_idle_and_holds_the_next_message() {
     skip_unless!(common::check_claude_available());
     skip_unless!(claude_facts_admit_installed_release());
     // Esc is a keystroke into the pane, so the deck treats the input box as
     // touched until it has checked it: run where it can (the deck's editor
-    // helper installed), as a Linux deck runs Claude Code.
+    // helper installed), as a Linux deck runs Claude Code. The busy bound
+    // stays at its fifteen-minute default, so it is not what rings here.
     skip_unless!(installed::checkable());
-    let claude = Claude::installed_with(&[("DOT_AGENT_DECK_INBOX_BUSY_STALL_AFTER_MS", "5000")]);
+    let hold = Duration::from_secs(20);
+    let claude = Claude::installed_with(&[("DOT_AGENT_DECK_INBOX_INTERRUPT_HOLD_MS", "20000")]);
 
     // The turn a deck message starts, which the user interrupts.
     let first = claude.post(
@@ -804,6 +806,12 @@ fn claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message(
         "the first task must be handed over and its Bash tool start; {}",
         claude.evidence()
     );
+    // The control: the running turn reads busy before the Esc.
+    assert!(
+        matches!(live_status(&claude).as_str(), "thinking" | "working"),
+        "the running turn reads busy; {}",
+        claude.evidence()
+    );
     let mut esc = common::AttachInput::attach(claude.deck.attach_socket_path(), &claude.pane.agent);
     esc.write("\x1b");
     assert!(
@@ -814,21 +822,25 @@ fn claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message(
         "Esc must interrupt the turn; {}",
         claude.evidence()
     );
+    let interrupted = std::time::Instant::now();
     drop(esc);
-    // The precondition the stall needs: the interrupted turn ran no `Stop`
-    // hook, so nothing is armed to take the next message and the card still
-    // reads busy.
-    let status = live_status(&claude);
-    let armed = claude.listing()["armed"].as_u64().unwrap_or(0);
-    eprintln!("after Esc: status={status} armed={armed}");
+
+    // The user's symptom: the card must not keep reading busy.
+    let idle = common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+        live_status(&claude) == "idle"
+    });
+    eprintln!(
+        "after Esc: status={} in {:?}",
+        live_status(&claude),
+        interrupted.elapsed()
+    );
     assert!(
-        armed == 0 && matches!(status.as_str(), "thinking" | "working"),
-        "after Esc the card must still read busy with no wake-up armed (status {status}, \
-         armed {armed}); {}",
+        idle,
+        "the card must read Idle once the turn was interrupted, but reads {}; {}",
+        live_status(&claude),
         claude.evidence()
     );
 
-    // The user's symptom: the next message must still reach the agent.
     let name = "esc-interrupted-next-7c2e41.txt";
     // Measured: right after an interrupt Haiku tends to ask before acting on
     // the next task, or to run the rung line's fetch instead, so the task
@@ -843,9 +855,85 @@ fn claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message(
         "the deck's doorbell woke the interrupted agent; {}",
         claude.evidence()
     );
+    // The interrupt was recorded no more than the ten seconds above after it
+    // was seen, and never before it, so a ring this early skipped the hold.
+    let waited = interrupted.elapsed();
+    eprintln!("the doorbell rang {waited:?} after the interrupt");
+    assert!(
+        waited >= hold - Duration::from_secs(3),
+        "the next message was typed {waited:?} after the interrupt, inside its hold; {}",
+        claude.evidence()
+    );
     // Claude Code's prompt hook hands the task over with the rung line.
     claude.assert_witnessed(&next, false);
     claude.done(&next, name, false);
+}
+
+/// Scenario: Type a prompt into interactive Haiku in its deck pane, press Enter, and press Esc as soon as the card reads busy, before Claude Code has shown any output. Claude Code puts the prompt back in its input box and records no interrupt, and the card must go to Idle within seconds (issue #2985). Then press Enter to send it again and type a draft while that turn runs: the card must keep reading busy.
+#[spec("inbox/claude/060")]
+#[test]
+fn claude_060_live_an_esc_before_any_output_reads_idle() {
+    const PROMPT: &str = "Write a 900 word story about a lighthouse, without any tools.";
+    skip_unless!(common::check_claude_available());
+    let claude = Claude::new();
+    let busy = || matches!(live_status(&claude).as_str(), "thinking" | "working");
+    // Keys sent before the box is drawn can be lost.
+    assert!(
+        common::wait_until(budget(), || claude.input_box().is_some()),
+        "the input box is drawn; {}",
+        claude.evidence()
+    );
+    let mut keys =
+        common::AttachInput::attach(claude.deck.attach_socket_path(), &claude.pane.agent);
+    keys.write(PROMPT);
+    let in_box = || claude.input_box().is_some_and(|text| text.contains(PROMPT));
+    assert!(
+        common::wait_until(budget(), in_box),
+        "the prompt is typed; {}",
+        claude.evidence()
+    );
+    keys.write("\r");
+    assert!(
+        common::wait_until(budget(), || busy() && !in_box()),
+        "the turn starts; {}",
+        claude.evidence()
+    );
+    keys.write("\x1b");
+    assert!(
+        common::wait_until(budget(), in_box),
+        "an Esc before any output puts the prompt back in the box; {}",
+        claude.evidence()
+    );
+    let stopped = std::time::Instant::now();
+    let idle = common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+        live_status(&claude) == "idle"
+    });
+    eprintln!(
+        "after Esc: status={} in {:?}",
+        live_status(&claude),
+        stopped.elapsed()
+    );
+    assert!(
+        idle,
+        "the card must read Idle once the turn was stopped, but reads {}; {}",
+        live_status(&claude),
+        claude.evidence()
+    );
+
+    // The control: a draft hides the footer's hint while the turn runs on.
+    keys.write("\r");
+    assert!(
+        common::wait_until(budget(), || busy() && !in_box()),
+        "the prompt is sent again; {}",
+        claude.evidence()
+    );
+    keys.write("and a sequel");
+    assert!(
+        !common::wait_until(Duration::from_secs(2), || !busy()),
+        "typing ahead must not end the turn, but the card reads {}; {}",
+        live_status(&claude),
+        claude.evidence()
+    );
 }
 
 /// Scenario: Run interactive Haiku in a project whose own `UserPromptSubmit` hook blocks the first prompt carrying a deck doorbell line, kill the scratch pane's waiter, and post a directive task naming a sentinel (SKIP when the deck's Claude Code facts are not Go). The doorbell rings and that prompt is blocked, so Claude runs no turn and puts the line back in its input box; the card must read Idle again with the doorbell held as awaiting a prompt. Pressing Enter in the pane sends the line, Haiku writes the sentinel once, and the task is acknowledged with two deliveries.
