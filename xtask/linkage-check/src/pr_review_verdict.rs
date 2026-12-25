@@ -1498,9 +1498,7 @@ for r in reg['reviewers']:
     s = r['signal']
     if s.get('settle_minutes') is not None and r['login'] in INDEPENDENT_REVIEWERS:
         want[r['login']] = (s['settle_minutes'] * 60, s['first_review_settle_minutes'] * 60)
-        # `summary_contains` arrives with issue #3000's change to the registry.
-        ours = REVIEW_AND_SUMMARY_TITLES[r['login']]
-        titles[r['login']] = (s['contains'], s.get('summary_contains', ours[1]))
+        titles[r['login']] = (s['contains'], s['summary_contains'])
 assert want, 'reviewers.json has no settle rule for an independent reviewer'
 assert SUMMARY_SETTLE_SECONDS == want, (SUMMARY_SETTLE_SECONDS, want)
 assert REVIEW_AND_SUMMARY_TITLES == titles, (REVIEW_AND_SUMMARY_TITLES, titles)

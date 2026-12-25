@@ -863,3 +863,47 @@ fn review_findings_016_a_resolving_commit_that_cannot_be_read_is_an_error_and_a_
     assert!(out.status.success(), "{text}");
     assert!(text.contains("UNANSWERED=Qodo 1 "), "{text}");
 }
+
+/// Issue #3000: after a push that left the diff unchanged, Qodo names the head
+/// in its summary comment alone. The findings of the review it did post still
+/// stand, so they are listed rather than passed over as NO_REVIEW.
+#[test]
+fn review_findings_017_a_head_only_the_summary_names_is_read_from_the_older_review() {
+    if !tools_present() {
+        return;
+    }
+    let sb = Sandbox::new().with_registry(&registry_with_only("Qodo"));
+    let items = qodo_item(1, "Informational", "Open since the last review");
+    let summary = json!({
+        "user": {"login": "qodo-code-review[bot]", "type": "Bot"},
+        "updated_at": "2026-11-09T12:00:00Z",
+        "body": format!(
+            "<h3>PR Summary by Qodo</h3>\n<!-- https://github.com/o/r/commit/{HEAD} -->"
+        ),
+    });
+    sb.answer("comments", &json!([summary, qodo_comment(OLD, &items, "")]));
+    let text = stdout(&sb.run());
+    assert!(
+        text.contains(&format!("OLDER_REVIEW=Qodo {OLD}\n")),
+        "{text}"
+    );
+    assert!(!text.contains("NO_REVIEW="), "{text}");
+    assert!(
+        text.contains("UNANSWERED=Qodo 1 Informational: Open since the last review\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("UNANSWERED_COUNT=1\nFINDINGS=unanswered\n"),
+        "{text}"
+    );
+
+    // A review that failed names no commit, so there is no review to read.
+    let failed = json!({
+        "user": {"login": "qodo-code-review[bot]", "type": "Bot"},
+        "updated_at": "2026-11-09T10:00:00Z",
+        "body": "<h3>Code Review by Qodo</h3>\nSorry, something went wrong",
+    });
+    sb.answer("comments", &json!([summary, failed]));
+    let text = stdout(&sb.run());
+    assert!(text.contains("NO_REVIEW=Qodo\n"), "{text}");
+}
