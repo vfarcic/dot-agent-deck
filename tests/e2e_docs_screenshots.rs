@@ -4528,6 +4528,7 @@ impl ConnectedClusterDeck {
 }
 
 /// The screen's words with an overlay's borders and line breaks taken out.
+#[cfg(target_os = "linux")]
 fn in_box(grid: &str) -> String {
     grid.replace('│', " ")
         .split_whitespace()
