@@ -18,6 +18,7 @@ from pr_review_common import (  # noqa: E402
     check_status,
     deny_sort_key,
     describe_independent_review,
+    diff_comparer,
     GhError,
     fail,
     gh_json,
@@ -165,7 +166,7 @@ def main():
     owner = repo.split("/")[0]
     prs = gh_json(
         "pr", "list", "--repo", repo, "--state", "open", "--limit", "100",
-        "--json", "number,author,isDraft,headRefOid,headRepositoryOwner,reviewDecision",
+        "--json", "number,author,isDraft,headRefOid,baseRefName,headRepositoryOwner,reviewDecision",
     ) or []
 
     # Maintainer pull requests first, so a burst of bot pull requests can never
@@ -238,7 +239,7 @@ def main():
             # independent review covers the head; `insufficient_retry_due` has the
             # bound and why it is safe to count from the comments alone. The budget
             # is checked first because it is one read, and a head with no retry
-            # left -- or a settled verdict -- needs none of the three reads below
+            # left -- or a settled verdict -- needs none of the evidence reads below
             # (Qodo and Greptile on PR #1765).
             verdicts_at_head = None
             if mode == "review" and has_current_verdict and not focus_unreviewed:
@@ -268,6 +269,7 @@ def main():
                     pr_comments(repo, number),
                     pr_review_comments(repo, number),
                     pr_reviews(repo, number),
+                    same_diff=diff_comparer(repo, pr["baseRefName"]),
                 )
 
             if verdicts_at_head is not None:

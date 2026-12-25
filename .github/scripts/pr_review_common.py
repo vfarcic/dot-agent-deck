@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime
+from urllib.parse import quote
 
 # The contexts the `main-protected` ruleset requires, as a LAST-RESORT FALLBACK.
 #
@@ -556,6 +557,27 @@ INDEPENDENT_REVIEWERS = ("qodo-code-review[bot]", "greptile-apps[bot]")
 # when the review is complete (reviewers.json's note on it).
 SUMMARY_SETTLE_SECONDS = {"qodo-code-review[bot]": (15 * 60, 1 * 60)}
 
+# Issue #3008: `(review title, summary title)` for a reviewer that posts two
+# comments able to name a head, of which only the first is a review of it. Qodo's
+# "PR Summary by Qodo" named #2938's head while its code review had failed, and on
+# three heads of #2732 and #2919 it named a changed diff 15 to 44 minutes before
+# the code review did. So the summary counts only as a stand-in, under the rule
+# `wait-reviews.sh` applies since issue #3000: see `_summary_stands_in`.
+#
+# Copied from reviewers.json's `contains` and `summary_contains` for the reason
+# above, and pinned by the same linkage-check test. Matched as the comment's
+# HEADING, where `wait-reviews.sh` looks anywhere in the body: Qodo also posts
+# replies that quote a finding, and a summary can describe a change to this very
+# rule, so either can contain the other comment's title.
+REVIEW_AND_SUMMARY_TITLES = {
+    "qodo-code-review[bot]": ("Code Review by Qodo", "PR Summary by Qodo"),
+}
+
+# How Qodo's review comment closes, naming the commit it reviewed.
+_REVIEWED_COMMIT = re.compile(
+    r"<!-- https://github\.com/[^/\s]+/[^/\s]+/commit/([0-9a-f]{40}) -->"
+)
+
 
 def _epoch(timestamp):
     """A GitHub ISO-8601 timestamp as epoch seconds, or None when unreadable."""
@@ -587,22 +609,157 @@ def _summary_settled(login, comment, now):
     return now - updated >= settle
 
 
-def independent_review_at(sha, comments, review_comments, reviews, now=None):
+def _is_titled(comment, title):
+    """Does this comment open with `title` as its heading?"""
+    return (comment.get("body") or "").lstrip().startswith(f"<h3>{title}</h3>")
+
+
+def _summary_stands_in(sha, login, comments, now, same_diff):
+    """The older commit whose review still covers `sha`, or None (issue #3008).
+
+    After a push that leaves the pull request's diff unchanged, such as a
+    rebase, Qodo can name the new head in its summary comment alone. The summary
+    then stands in for the review it already made, when all of these hold:
+
+      * no review comment names the head: once one does, it decides;
+      * the summary names the head, and its last edit is the settle period old
+        (no first-review grace, which is for a review posted in one step);
+      * a review comment names the commit it reviewed, so a review that failed
+        or has not landed does not pass;
+      * `same_diff(reviewed, sha)` says the diff is the same at both. It is
+        asked last because it costs two reads; without one the answer is no.
+    """
+    review_title, summary_title = REVIEW_AND_SUMMARY_TITLES[login]
+    mine = [c for c in comments if ((c.get("user") or {}).get("login")) == login]
+    reviews = [c.get("body") or "" for c in mine if _is_titled(c, review_title)]
+    if same_diff is None or any(sha in body for body in reviews):
+        return None
+    reviewed = [m for body in reviews for m in _REVIEWED_COMMIT.findall(body)]
+    if not reviewed:
+        return None
+    settle, _first_review_settle = SUMMARY_SETTLE_SECONDS[login]
+    for comment in mine:
+        updated = _epoch(comment.get("updated_at"))
+        if (
+            _is_titled(comment, summary_title)
+            and sha in comment["body"]
+            and updated is not None
+            and now - updated >= settle
+        ):
+            return reviewed[-1] if same_diff(reviewed[-1], sha) else None
+    return None
+
+
+def normalised_diff(raw):
+    """A pull request's own change, less what a rebase moves. Pure; takes bytes.
+
+    Returns `(lines, blobs)`. `lines` is the diff without the line numbers of its
+    hunks and without blob ids, except a binary file's, which are all that shows
+    its content changed. `blobs` maps `(file header, base blob)` to the resulting
+    blob. Blob ids are cut to seven characters, because GitHub abbreviates the
+    same id to different lengths in two compares.
+
+    The same normalisation as `read_diff` in `wait-reviews.sh`; keep the two in
+    step. Bytes, because a diff need not be UTF-8 and decoding with universal
+    newlines would hide a change of line endings.
+    """
+    lines, blobs = [], {}
+    file_header, held = b"", None
+    for line in raw.split(b"\n"):
+        if line.startswith(b"index "):
+            base, _, result = line.split(b" ")[1].partition(b"..")
+            held = (base[:7], result[:7])
+            blobs[file_header, held[0]] = held[1]
+            continue
+        if line.startswith(b"diff --git "):
+            file_header = line
+        if held and line.startswith(b"Binary files "):
+            lines.append(b"index " + b" ".join(held))
+        held = None
+        lines.append(re.sub(rb"^@@ -[0-9,]+ \+[0-9,]+ @@", b"@@", line))
+    return lines, blobs
+
+
+def diffs_match(raw_a, raw_b):
+    """Do two compare diffs make the same change? Pure (issue #3008).
+
+    The same changed lines, context lines and hunk headings, and, for a file whose
+    base version is the same in both, the same resulting blob: repeated text can
+    make two different edits print the same lines. An empty diff matches nothing,
+    since it shows no reviewed change.
+
+    What it can still miss is an edit moved, in a push that also changes that
+    file's base, between two places with identical context and hunk heading.
+    """
+    if not raw_a.strip() or not raw_b.strip():
+        return False
+    lines_a, blobs_a = normalised_diff(raw_a)
+    lines_b, blobs_b = normalised_diff(raw_b)
+    return lines_a == lines_b and all(
+        blobs_b.get(key, result) == result for key, result in blobs_a.items()
+    )
+
+
+# What GitHub answers for a compare it will never serve: a commit it no longer
+# has, or a diff over its size limit.
+_COMPARE_REFUSED = re.compile(r"\(HTTP (404|406|422)\)")
+
+
+def diff_comparer(repo, base):
+    """`same_diff(a, b)` for a pull request into `base`, over `gh`.
+
+    A compare GitHub refuses for good is "not shown to be unchanged", so the head
+    waits for a review. Any other failure raises `GhError` like every other read
+    here: the selector skips the pull request for this run and the vote job goes
+    red, and neither records an answer nobody read.
+    """
+    def compare(sha):
+        args = (
+            "gh", "api", f"repos/{repo}/compare/{quote(base, safe='')}...{sha}",
+            "-H", "Accept: application/vnd.github.diff",
+        )
+        result = subprocess.run(args, capture_output=True, check=False)
+        if result.returncode != 0:
+            why = result.stderr.decode(errors="replace").strip()
+            raise GhError(f"{' '.join(args)} failed ({result.returncode}): {why}")
+        return result.stdout
+
+    def same_diff(a, b):
+        try:
+            return diffs_match(compare(a), compare(b))
+        except GhError as exc:
+            if not _COMPARE_REFUSED.search(str(exc)):
+                raise
+            print(f"note: cannot compare {a[:8]} with {b[:8]}, so its diff counts as changed: {exc}")
+            return False
+
+    return same_diff
+
+
+def independent_review_at(sha, comments, review_comments, reviews, now=None, same_diff=None):
     """Did an independent reviewer look at THIS head? The reviewer's login, or None.
 
     The vote job's question, answered by `independent_review_evidence`, which
     also says where the evidence is.
     """
-    evidence = independent_review_evidence(sha, comments, review_comments, reviews, now)
+    evidence = independent_review_evidence(
+        sha, comments, review_comments, reviews, now, same_diff
+    )
     return evidence["login"] if evidence else None
 
 
-def independent_review_evidence(sha, comments, review_comments, reviews, now=None):
+def independent_review_evidence(
+    sha, comments, review_comments, reviews, now=None, same_diff=None
+):
     """Did an independent reviewer look at THIS head, and through what? (issue #1270)
 
     Returns `{"login", "artefact"}` or None. `artefact` names the shape that
     matched -- "submitted review", "inline review comment" or "summary
-    comment".
+    comment", the last with the older reviewed commit when it only stands in.
+
+    `same_diff(reviewed, sha)` answers whether the pull request's diff is the
+    same at two commits (`diff_comparer`); it is called only when Qodo's summary
+    is the one thing that could cover the head, and without it that never does.
 
     Issue #1754 is why the artefact is returned rather than only the login: the
     selector hands this to the agent, which had been re-deriving coverage and
@@ -637,7 +794,10 @@ def independent_review_evidence(sha, comments, review_comments, reviews, now=Non
         is necessary but, for Qodo, not enough (issue #2564): the marker moves
         to a new head before that head's review is finished, so the comment
         counts only once it has settled (`SUMMARY_SETTLE_SECONDS`), judged
-        against `now`, epoch seconds, which defaults to the current time.
+        against `now`, epoch seconds, which defaults to the current time. For
+        Qodo it must also be the code review comment: its "PR Summary by Qodo"
+        counts only as a stand-in after a push that left the diff unchanged
+        (issue #3008, `_summary_stands_in`).
 
     A REPLY in a review thread (`in_reply_to_id` set) does not count as the
     inline shape: it answers a thread rather than reviewing the head, and
@@ -677,12 +837,22 @@ def independent_review_evidence(sha, comments, review_comments, reviews, now=Non
             return found(login, "inline review comment")
     for comment in comments or ():
         login = ((comment.get("user") or {}).get("login")) or ""
+        titles = REVIEW_AND_SUMMARY_TITLES.get(login)
         if (
             login in INDEPENDENT_REVIEWERS
+            and (titles is None or _is_titled(comment, titles[0]))
             and sha in (comment.get("body") or "")
             and _summary_settled(login, comment, now)
         ):
             return found(login, "summary comment")
+    for login in REVIEW_AND_SUMMARY_TITLES:
+        reviewed = _summary_stands_in(sha, login, comments or (), now, same_diff)
+        if reviewed:
+            return found(
+                login,
+                f"summary comment (its code review is of {reviewed[:8]}, and the pull "
+                "request's diff is unchanged since)",
+            )
     return None
 
 
@@ -697,8 +867,9 @@ def describe_independent_review(evidence):
         return (
             "none: no submitted review, inline review comment or summary comment by "
             f"{' or '.join(INDEPENDENT_REVIEWERS)} covers this head SHA (a Qodo "
-            "summary comment naming the head counts only once its review of the head "
-            "has settled, issue #2564)"
+            "code review comment naming the head counts only once it has settled, "
+            "issue #2564, and its PR summary only when the diff is unchanged since the "
+            "commit it reviewed, issue #3008)"
         )
     # No URL, and no id (issue #1847): see `independent_review_evidence`.
     return f"{evidence['login']}, through its {evidence['artefact']}"
