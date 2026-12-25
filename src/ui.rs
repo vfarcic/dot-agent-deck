@@ -24025,6 +24025,9 @@ fn render_tab_strip(
 /// derive PTY size from the layout (invariant 2). See
 /// `docs/develop/rendering-contract.md`.
 struct FrameLayout {
+    /// Everything laid out here: the frame above the rows [`FooterRows`] paints
+    /// over it afterwards.
+    area: Rect,
     /// Tab-bar row, present only when the tab strip is shown this frame
     /// (`TabBarInfo::show`).
     tab_bar: Option<Rect>,
@@ -24242,6 +24245,7 @@ fn compute_frame_layout(
     };
 
     FrameLayout {
+        area: frame_area,
         tab_bar: tab_bar_rect,
         hints,
         content,
@@ -25802,7 +25806,7 @@ fn render_frame(
             record_drawn_panes(ui, drawn);
         }
 
-        render_overlays(frame, ui);
+        render_overlays(frame, layout.area, ui);
         return;
     }
 
@@ -25872,7 +25876,7 @@ fn render_frame(
             );
             record_drawn_panes(ui, drawn);
         }
-        render_overlays(frame, ui);
+        render_overlays(frame, layout.area, ui);
         return;
     }
 
@@ -25921,7 +25925,7 @@ fn render_frame(
         record_drawn_panes(ui, drawn);
     }
 
-    render_overlays(frame, ui);
+    render_overlays(frame, layout.area, ui);
 }
 
 /// PRD #1666 part 2 (G-fix7e): the frame a modal overlay is laid out in — the
@@ -25935,8 +25939,7 @@ fn render_frame(
 /// button to the notice's rows is laid out over the whole frame as before the
 /// notice existed, covering the notice while it is open; the notice is still
 /// held, and is back once the modal closes.
-fn overlay_area(frame: &mut Frame, ui: &mut UiState) -> Rect {
-    let full = frame.area();
+fn overlay_area(frame: &mut Frame, full: Rect, ui: &mut UiState) -> Rect {
     let above = match ui.restart_notice_area {
         Some(notice) if notice.y > full.y => Rect {
             height: notice.y - full.y,
@@ -25993,8 +25996,19 @@ fn modal_drawing(frame: &mut Frame, area: Rect, ui: &mut UiState) -> Vec<Vec<(u1
     rows.split_off(first)
 }
 
-fn render_overlays(frame: &mut Frame, ui: &mut UiState) {
-    let area = overlay_area(frame, ui);
+/// The fewest rows a dialog's box takes: its borders and one row between them.
+const DIALOG_MIN_ROWS: u16 = 3;
+
+/// Draw the open dialog in `above`, the frame above the [`FooterRows`], which
+/// are painted later and would cover a dialog's last rows. Where `above` has
+/// no room for a box, the dialog takes the whole frame instead.
+fn render_overlays(frame: &mut Frame, above: Rect, ui: &mut UiState) {
+    let full = if above.height < DIALOG_MIN_ROWS {
+        frame.area()
+    } else {
+        above
+    };
+    let area = overlay_area(frame, full, ui);
     // PRD #80 M5/M7: rebuilt below for whichever modal/overlay is shown;
     // cleared here so a click can't hit an affordance from a prior frame once
     // the overlay closes.
@@ -26007,7 +26021,6 @@ fn render_overlays(frame: &mut Frame, ui: &mut UiState) {
     ui.form_button_rects.clear();
     if ui.mode == UiMode::RestartNotice && ui.restart_notice.is_some() {
         // The notice's own list: nothing it would cover needs to stay in view.
-        let full = frame.area();
         // PRD #1790 stage 2: with a line leading to the interrupted work.
         let hint = interrupted_work_view::restart_notice_hint(ui);
         if let Some(notice) = ui.restart_notice.as_mut() {
@@ -54366,13 +54379,23 @@ mod tests {
         height: u16,
         problem: Option<&str>,
     ) -> (Vec<String>, Option<Rect>) {
-        let mut ui = UiState::default();
+        draw_ui_with_link_problem(&mut UiState::default(), state, width, height, problem)
+    }
+
+    /// [`draw_with_link_problem`] for the screen `ui` is on.
+    fn draw_ui_with_link_problem(
+        ui: &mut UiState,
+        state: &AppState,
+        width: u16,
+        height: u16,
+        problem: Option<&str>,
+    ) -> (Vec<String>, Option<Rect>) {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        let filtered = filter_sessions(state, &ui);
+        let filtered = filter_sessions(state, ui);
         let features = Features::test_with(false);
         let (area, footer) =
             FooterRows::reserve(Rect::new(0, 0, width, height), false, false, false, problem);
-        let bar_rows = bottom_bar_rows(&ui, area.width, area.height);
+        let bar_rows = bottom_bar_rows(ui, area.width, area.height);
         terminal
             .draw(|frame| {
                 let noop = crate::embedded_pane::EmbeddedPaneController::for_render_only_tests();
@@ -54390,7 +54413,7 @@ mod tests {
                 render_frame(
                     frame,
                     state,
-                    &mut ui,
+                    ui,
                     &filtered,
                     0,
                     false,
@@ -54481,6 +54504,76 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines[2].ends_with('…'), "{lines:?}");
         assert!(lines[2].chars().count() <= 40, "{lines:?}");
+    }
+
+    /// Scenario: The Substrate form, with a connection check too long for the terminal scrolled to its end, and the startup notice are each open while the attached deck is not ready, so the warning takes three rows under the button bar. The dialog's bottom border and last row stay on screen above the warning, which stays whole.
+    #[test]
+    fn a_link_problem_covers_no_row_of_an_open_dialog() {
+        use crate::cluster_setup::readiness::readiness;
+        use crate::substrate::check::{CheckPiece, PieceId, PieceState};
+        use crate::substrate::settings::{SubstrateSettings, view};
+        let long = "agent-secrets holds the credentials this deck gives its agents. ".repeat(4);
+        let report = crate::substrate::check::SubstrateTestReport::from_pieces(
+            "deck-k7m2q4xa".into(),
+            [PieceId::Credentials, PieceId::Router]
+                .map(|id| CheckPiece {
+                    state: PieceState::Fail,
+                    remedy: Some("Test again.".into()),
+                    ..CheckPiece::skipped(id, long.trim_end())
+                })
+                .to_vec(),
+        );
+        let problem = add_deck_view::readiness_footer(Some(&readiness(&report, None)))
+            .expect("a failing check is a problem");
+        let settings = view(
+            &SubstrateSettings::default(),
+            Path::new("/cfg/substrate.toml"),
+            &crate::substrate::cluster_deck::fixture::install(),
+            vec![],
+        );
+        for (width, height) in [(80, 24), (120, 40), (180, 40)] {
+            let mut form = UiState {
+                mode: UiMode::SubstrateConnection,
+                substrate: substrate_view::SubstrateForm::seeded(
+                    Some(&settings),
+                    Some(&report),
+                    None,
+                    true,
+                ),
+                ..UiState::default()
+            };
+            let mut notice = UiState::default();
+            let text = "A line of the notice.\n\n".repeat(40);
+            let parsed = crate::startup_notice::parse(&text).unwrap().unwrap();
+            startup_notice_view::open(&mut notice, parsed, PathBuf::new());
+            for (ui, last_row) in [(&mut form, "↑/↓ select"), (&mut notice, "[Dismiss")] {
+                let (rows, warning) = draw_ui_with_link_problem(
+                    ui,
+                    &AppState::default(),
+                    width,
+                    height,
+                    Some(&problem),
+                );
+                let shown = rows.join("\n");
+                let warning = usize::from(warning.expect("the warning has rows").y);
+                let (above, below) = rows.split_at(warning);
+                assert!(
+                    above.iter().any(|row| row.contains(last_row)),
+                    "{width}x{height}: no {last_row}:\n{shown}"
+                );
+                assert!(
+                    above
+                        .iter()
+                        .any(|row| row.contains('└') && row.contains('┘')),
+                    "{width}x{height}: no bottom border:\n{shown}"
+                );
+                assert!(below[0].starts_with("⚠ "), "{width}x{height}:\n{shown}");
+                assert!(
+                    !below.iter().any(|row| row.contains(['│', '┘'])),
+                    "{width}x{height}: a dialog's row is under the warning:\n{shown}"
+                );
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

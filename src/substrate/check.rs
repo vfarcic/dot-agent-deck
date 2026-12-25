@@ -735,7 +735,8 @@ pub fn credentials_piece(
                 id,
                 PieceState::Info,
                 format!(
-                    "{serving} The deck cannot tell whether atespace {atespace} may use Secrets in {wanted}: {why}."
+                    "{serving} The deck cannot tell whether atespace {atespace} may use Secrets in {wanted}: {}.",
+                    why.trim_end_matches('.')
                 ),
             );
         }
@@ -840,7 +841,7 @@ pub fn certificate_piece(finding: &CertificateFinding) -> CheckPiece {
         CertificateFinding::Unknown(why) => CheckPiece::new(
             id,
             PieceState::Warn,
-            format!("could not be checked: {why}."),
+            format!("could not be checked: {}.", why.trim_end_matches('.')),
         ),
     }
 }

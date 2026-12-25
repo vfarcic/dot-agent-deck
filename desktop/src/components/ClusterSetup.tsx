@@ -293,7 +293,7 @@ export function ClusterSetup({
 
   /* Check and Install wait until the review answered for what is typed:
      pressed meanwhile, they run when it answers; when it failed, they do not. */
-  const failedWords = (why: string) => `The values could not be checked: ${why}. Check and Install wait until they are; change a field to try again.`;
+  const failedWords = (why: string) => `The values could not be checked: ${why.replace(/\.+$/, "")}. Check and Install wait until they are; change a field to try again.`;
   const reviewWaits = (action: "check" | "install"): boolean => {
     if (reviewCurrent) return false;
     if (reviewFailed) {

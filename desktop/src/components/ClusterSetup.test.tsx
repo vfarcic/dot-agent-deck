@@ -331,11 +331,11 @@ describe("Set it up by hand, the review's and the audit's fixes (PRD #2662 M9d)"
     expect(install).not.toHaveBeenCalled();
     expect(screen.getByTestId("cluster-setup-message")).toHaveTextContent("still being checked");
     // The review fails: still not shown, still refused.
-    await act(async () => { pending?.reject(new Error("the window lost the app")); await Promise.resolve(); });
+    await act(async () => { pending?.reject(new Error("the window lost the app.")); await Promise.resolve(); });
     expect(input("Deck name")).toHaveAttribute("type", "password");
     fireEvent.click(screen.getByTestId("cluster-setup-install"));
     expect(install).not.toHaveBeenCalled();
-    expect(screen.getByTestId("cluster-setup-message")).toHaveTextContent("could not be checked: the window lost the app");
+    expect(screen.getByTestId("cluster-setup-message")).toHaveTextContent("could not be checked: the window lost the app. Check and Install wait");
     // A review that answers hides it.
     fill({ "Deck name": `${TOKEN}x` });
     await act(async () => { pending?.resolve(); await Promise.resolve(); await Promise.resolve(); });

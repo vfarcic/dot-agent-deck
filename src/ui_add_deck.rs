@@ -1037,7 +1037,7 @@ pub(super) fn readiness_footer(readiness: Option<&Readiness>) -> Option<String> 
         waiting @ Readiness::Waiting { lines, .. } => {
             let first = lines
                 .first()
-                .map(|l| format!(": {} — {}", l.title, l.message))
+                .map(|l| format!(": {} — {}", l.title, l.message.trim_end_matches('.')))
                 .unwrap_or_default();
             Some(format!(
                 "{}{first}. Press , for the whole check.",
@@ -2369,6 +2369,28 @@ mod tests {
         };
         let footer = readiness_footer(Some(&waiting)).unwrap();
         assert!(footer.starts_with(&waiting.headline()), "{footer}");
-        assert!(footer.contains("Router — not reachable"), "{footer}");
+        assert!(
+            footer.ends_with(": Router — not reachable. Press , for the whole check."),
+            "{footer}"
+        );
+    }
+
+    /// Scenario: The attached deck's first failing check is a whole sentence, as the check's lines are. The footer ends it with one full stop before it says which key shows the rest.
+    #[test]
+    fn the_readiness_footer_ends_a_sentence_with_one_full_stop() {
+        let waiting = Readiness::Waiting {
+            owner_step: true,
+            lines: vec![ReadinessLine {
+                title: "Credentials".into(),
+                state: PieceState::Fail,
+                message: "The credentials kept there are not given to its agents.".into(),
+                remedy: None,
+            }],
+        };
+        let footer = readiness_footer(Some(&waiting)).unwrap();
+        assert!(
+            footer.ends_with("not given to its agents. Press , for the whole check."),
+            "{footer}"
+        );
     }
 }

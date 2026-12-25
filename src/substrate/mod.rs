@@ -149,6 +149,7 @@ pub fn save_not_sent_sentence(key: &str, why: &str) -> String {
 /// daemon did not confirm, `why` being why there was no answer. Both reload
 /// the stored settings after saying it.
 pub fn save_unconfirmed_sentence(key: &str, why: &str) -> String {
+    let why = why.trim_end_matches('.');
     format!(
         "{key} was not confirmed: {why}. It may or may not have been saved; the settings shown are read again from the deck."
     )

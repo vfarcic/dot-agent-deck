@@ -36,6 +36,7 @@ pub struct OpenError {
 /// What a client shows while the forward to `deck` is down.
 pub fn forward_down_message(deck: &str, reason: &str) -> String {
     let deck = shown_field(deck);
+    let reason = reason.trim_end_matches('.');
     format!(
         "The connection to {deck} through kubectl port-forward ended: {reason}. DOT Deck is starting it again."
     )
@@ -703,5 +704,15 @@ pub(crate) mod tests {
             "your Kubernetes account may not read the Secret dot-agent-deck-k7m2q4xa-link-client in namespace team-a: ask the deck's owner for access"
         );
         assert!(!err.reason.contains("FAKEKEYMATERIAL"));
+    }
+
+    /// kubectl's words can be whole sentences; the message ends them once.
+    #[test]
+    fn a_reason_that_is_a_sentence_ends_with_one_full_stop() {
+        let said = forward_down_message("team-deck", "kubectl said: You must be logged in.");
+        assert!(
+            said.ends_with("You must be logged in. DOT Deck is starting it again."),
+            "{said}"
+        );
     }
 }

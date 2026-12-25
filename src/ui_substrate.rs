@@ -196,7 +196,7 @@ impl Default for SubstrateForm {
 
 impl SubstrateForm {
     /// A form showing what the render seam was given.
-    fn seeded(
+    pub(super) fn seeded(
         settings: Option<&SubstrateSettingsView>,
         report: Option<&SubstrateTestReport>,
         refusal: Option<&str>,
