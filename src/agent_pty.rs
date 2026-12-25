@@ -16443,11 +16443,8 @@ impl AgentPtyRegistry {
         // against, on every platform and whether or not the helper is installed.
         // Any pane may turn out to run Codex by its hooks, so each keeps
         // where to look; the rings read it.
-        let ring_keys = Some(crate::composer_probe::install::ring_keys_at_spawn(
-            opts.command,
-            &opts.env,
-            opts.cwd,
-        ));
+        let ring_keys =
+            crate::composer_probe::install::ring_keys_at_spawn(opts.command, &opts.env, opts.cwd);
         let opts = SpawnOptions {
             command: installed_command.as_deref().or(opts.command),
             ..opts

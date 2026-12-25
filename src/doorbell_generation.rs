@@ -248,8 +248,8 @@ impl GenerationDoorbell {
     }
 
     /// This generation with the key-binding check of its launch.
-    pub fn with_ring_keys(mut self, keys: Option<Arc<CodexRingKeys>>) -> Self {
-        self.ring_keys = keys;
+    pub fn with_ring_keys(mut self, keys: Arc<CodexRingKeys>) -> Self {
+        self.ring_keys = Some(keys);
         self
     }
 

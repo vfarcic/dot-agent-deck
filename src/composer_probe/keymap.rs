@@ -212,14 +212,20 @@ pub fn read_contents(path: &Path, max: u64) -> Result<Option<Vec<u8>>, Unreadabl
     read_plain(path, max)
 }
 
-/// [`read_contents`] with what every platform's standard library gives.
+/// [`read_contents`] with what every platform's standard library gives. On
+/// Windows `is_file()` says only that the path is no folder and no link, so a
+/// path that leads to a device or a pipe is not refused as
+/// [`Unreadable::NotRegular`], and opening or reading it can block. The
+/// caller bounds that: [`super::ring_keys::CodexRingKeys`] reads on a thread
+/// of its own, one read at a time, and a ring stops waiting for it at its
+/// bound and is refused.
 #[cfg(any(test, not(unix)))]
 pub(super) fn read_plain(path: &Path, max: u64) -> Result<Option<Vec<u8>>, Unreadable> {
-    use std::io::{ErrorKind, Read};
+    use std::io::Read;
     let io = |e: std::io::Error| Unreadable::Io(e.kind());
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) if absent(&e, cfg!(windows)) => return Ok(None),
         Err(e) => return Err(io(e)),
     };
     let before = file.metadata().map_err(io)?;
@@ -240,6 +246,20 @@ pub(super) fn read_plain(path: &Path, max: u64) -> Result<Option<Vec<u8>>, Unrea
         return Err(Unreadable::Unstable);
     }
     Ok(Some(contents))
+}
+
+/// Whether the failed open `error` says the file isn't there. Rust also calls
+/// a bad drive, an unreachable server and a missing share `NotFound` on
+/// Windows, where nobody looked for the file: with `windows_rules` only
+/// Windows' own "file not found" and "path not found" count.
+#[cfg(any(test, not(unix)))]
+pub(super) fn absent(error: &std::io::Error, windows_rules: bool) -> bool {
+    if windows_rules {
+        const FILE_NOT_FOUND: i32 = 2;
+        const PATH_NOT_FOUND: i32 = 3;
+        return matches!(error.raw_os_error(), Some(FILE_NOT_FOUND | PATH_NOT_FOUND));
+    }
+    error.kind() == std::io::ErrorKind::NotFound
 }
 
 #[cfg(unix)]

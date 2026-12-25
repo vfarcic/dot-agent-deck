@@ -10,9 +10,9 @@
 //! profile's file, each trusted project's `.codex/config.toml` from the
 //! project root down to Codex's directory, each `-c`, and
 //! `/etc/codex/managed_config.toml` ([`Launch::layers`]). On Windows the
-//! first is `%ProgramData%\OpenAI\Codex\config.toml` and Codex loads no
-//! `managed_config.toml`. Cloud-managed config and macOS managed preferences
-//! are not read.
+//! first is `OpenAI\Codex\config.toml` in Windows' ProgramData folder and
+//! Codex loads no `managed_config.toml`. Cloud-managed config and macOS
+//! managed preferences are not read.
 //!
 //! **Where Codex runs** comes from its process where the deck can read it
 //! ([`running`], Linux), and otherwise from the command the pane was started
@@ -351,15 +351,42 @@ pub const SYSTEM_DIR_VAR: &str = "DOT_AGENT_DECK_E2E_CODEX_SYSTEM_DIR";
 /// don't depend on the machine's own.
 pub fn system_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     if cfg!(any(test, feature = "e2e", debug_assertions)) {
-        env(SYSTEM_DIR_VAR).map_or_else(
+        return env(SYSTEM_DIR_VAR).map_or_else(
             || "/nonexistent/dot-agent-deck/etc-codex".into(),
             Into::into,
-        )
-    } else if cfg!(windows) {
-        let data = env("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-        PathBuf::from(data).join("OpenAI").join("Codex")
-    } else {
-        "/etc/codex".into()
+        );
+    }
+    #[cfg(windows)]
+    return windows_system_dir(crate::platform::paths::program_data_dir());
+    #[cfg(not(windows))]
+    "/etc/codex".into()
+}
+
+/// [`system_dir`] on Windows, in the ProgramData folder Windows names, or
+/// where it names none in the one Codex then takes
+/// (`windows_codex_system_dir`). The `ProgramData` variable is not asked:
+/// Codex doesn't read it.
+#[cfg(any(test, windows))]
+fn windows_system_dir(program_data: Option<PathBuf>) -> PathBuf {
+    program_data
+        .unwrap_or_else(|| r"C:\ProgramData".into())
+        .join("OpenAI")
+        .join("Codex")
+}
+
+/// `dir` as a Windows process started in it reads its own directory: absolute,
+/// with a link or a mapped drive kept as spelled, and without a `\\?\` before
+/// a drive or a share, which Codex takes off
+/// (`normalize_windows_device_path`).
+pub(super) fn windows_folder(dir: &Path) -> PathBuf {
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    // Without the separator a folder may be written with at its end.
+    let dir: PathBuf = dir.components().collect();
+    match dir.to_str() {
+        Some(text) => crate::platform::paths::without_verbatim_prefix(text)
+            .into_owned()
+            .into(),
+        None => dir,
     }
 }
 
@@ -425,12 +452,7 @@ impl Launch {
 
     /// The launch `command` shows, started in `start` with `env`.
     fn of_command(command: &str, env: &dyn Fn(&str) -> Option<OsString>, start: PathBuf) -> Launch {
-        let mut shell = Shell {
-            env,
-            vars: HashMap::new(),
-            cwd: Some(start),
-            resolved: true,
-        };
+        let mut shell = Shell::new(env, start, cfg!(windows));
         shell.run(command, SHELLS_MAX).unwrap_or_else(|| {
             // A launcher whose command doesn't name Codex.
             shell.resolved = false;
@@ -918,9 +940,7 @@ impl<'s> Projects<'s> {
             .flatten()
             .flat_map(|dir| [std::fs::canonicalize(dir).ok(), Some(dir.to_path_buf())])
             .flatten()
-            .find_map(|key| {
-                recorded(self.trusted?, &key.to_string_lossy(), cfg!(windows))?.get("trust_level")
-            });
+            .find_map(|key| recorded(self.trusted?, &key.to_string_lossy(), cfg!(windows)));
         match level.map(toml::Value::as_str) {
             None | Some(Some("untrusted")) => Trust::Skipped,
             Some(Some("trusted")) => Trust::Trusted,
@@ -929,25 +949,31 @@ impl<'s> Projects<'s> {
     }
 }
 
-/// The record of the folder `dir` in `projects`. With `windows_rules`, as
-/// Codex looks it up there (`project_trust_for_lookup_key`): without the
-/// `\\?\` of a canonical path, and in any case of letters.
+/// The `trust_level` that `projects` records for the folder `dir`. A record
+/// without one is no record, as Codex drops those before it looks. With
+/// `windows_rules`, letters match in any case, as in Codex's
+/// `project_trust_for_lookup_key`, and `dir` is looked up as it is given, then
+/// without a `\\?\` before a drive or a share. Codex takes that prefix off a
+/// canonical path only before a drive, and only where the short form is safe
+/// (`dunce`), so either spelling can be the one it recorded.
 fn recorded<'p>(
     projects: &'p toml::Table,
     dir: &str,
     windows_rules: bool,
 ) -> Option<&'p toml::Value> {
     if !windows_rules {
-        return projects.get(dir);
+        return projects.get(dir)?.get("trust_level");
     }
-    let dir = crate::platform::paths::without_verbatim_prefix(dir);
-    projects.get(dir.to_ascii_lowercase().as_str()).or_else(|| {
+    // The lowercase key first, then the smallest that matches.
+    let in_any_case = |dir: &str| {
         projects
             .iter()
-            .filter(|(key, _)| key.eq_ignore_ascii_case(&dir))
-            .min_by_key(|(key, _)| *key)
-            .map(|(_, project)| project)
-    })
+            .filter(|(key, _)| key.eq_ignore_ascii_case(dir))
+            .filter_map(|(key, project)| Some((key, project.get("trust_level")?)))
+            .min_by_key(|(key, _)| (**key != dir.to_ascii_lowercase(), *key))
+            .map(|(_, level)| level)
+    };
+    in_any_case(dir).or_else(|| in_any_case(&crate::platform::paths::without_verbatim_prefix(dir)))
 }
 
 /// Whether `dir` holds `marker` as Codex counts it: a `.git` directory
@@ -1184,7 +1210,9 @@ impl Word {
 /// one: `cd <dir>` and `export NAME=…` ended by `&&` or `;`, then Codex, with
 /// assignments, `env`, `exec`, `npx` or a nested `sh -c` before it. Anything
 /// else leaves `resolved` false, and the rest is read as if it changed
-/// nothing.
+/// nothing. These are `sh`'s rules on every platform; of what `cmd.exe` reads
+/// otherwise, only [`Self::command`]'s `%` and `^` and [`Self::cd`]'s spelling
+/// of a folder are known here.
 #[derive(Clone)]
 struct Shell<'e> {
     env: &'e dyn Fn(&str) -> Option<OsString>,
@@ -1192,9 +1220,25 @@ struct Shell<'e> {
     vars: HashMap<String, Option<String>>,
     cwd: Option<PathBuf>,
     resolved: bool,
+    /// Whether Windows runs the line.
+    windows_rules: bool,
 }
 
-impl Shell<'_> {
+impl<'e> Shell<'e> {
+    fn new(
+        env: &'e dyn Fn(&str) -> Option<OsString>,
+        start: PathBuf,
+        windows_rules: bool,
+    ) -> Shell<'e> {
+        Shell {
+            env,
+            vars: HashMap::new(),
+            cwd: Some(start),
+            resolved: true,
+            windows_rules,
+        }
+    }
+
     /// Run `line`, with at most `depth` shells below this one, up to the
     /// first Codex it starts.
     fn run(&mut self, line: &str, depth: usize) -> Option<Launch> {
@@ -1205,7 +1249,7 @@ impl Shell<'_> {
         loop {
             let Some(c) = chars.next() else {
                 words.extend(word);
-                return self.command(&words, depth);
+                return self.command(words, depth);
             };
             match c {
                 '"' => {
@@ -1250,7 +1294,7 @@ impl Shell<'_> {
                     let followed =
                         matches!(c, '\n' | ';') || c == '&' && chars.next_if_eq(&'&').is_some();
                     self.resolved &= followed;
-                    let found = self.command(&std::mem::take(&mut words), depth);
+                    let found = self.command(std::mem::take(&mut words), depth);
                     if found.is_some() {
                         return found;
                     }
@@ -1282,8 +1326,15 @@ impl Shell<'_> {
     }
 
     /// One simple command: the Codex it starts, or what it changes in this
-    /// shell.
-    fn command(&mut self, words: &[Word], depth: usize) -> Option<Launch> {
+    /// shell. On Windows a word with a `%` or a `^` is one the deck can't
+    /// tell: `cmd.exe` puts a variable's value for `%NAME%`, inside quotes
+    /// too, and takes a `^` as an escape.
+    fn command(&mut self, mut words: Vec<Word>, depth: usize) -> Option<Launch> {
+        if self.windows_rules {
+            for word in &mut words {
+                word.unknown |= word.text.contains(['%', '^']);
+            }
+        }
         match words.split_first() {
             None => return None,
             Some((first, args)) if first.known() == Some("cd") => {
@@ -1301,7 +1352,7 @@ impl Shell<'_> {
         }
         // What comes before a program changes nothing after it.
         let mut child = self.clone();
-        let found = child.program(words, depth);
+        let found = child.program(&words, depth);
         self.resolved &= found.is_some();
         found
     }
@@ -1384,10 +1435,16 @@ impl Shell<'_> {
         }
     }
 
+    /// Move to `dir`: as the kernel names it, or on Windows as spelled
+    /// ([`windows_folder`]).
     fn cd(&mut self, dir: Option<&str>) {
+        let windows_rules = self.windows_rules;
         self.cwd = dir
             .zip(self.cwd.take())
-            .and_then(|(dir, cwd)| std::fs::canonicalize(cwd.join(dir)).ok())
+            .and_then(|(dir, cwd)| match cwd.join(dir) {
+                dir if windows_rules => Some(windows_folder(&dir)),
+                dir => std::fs::canonicalize(dir).ok(),
+            })
             .filter(|dir| dir.is_dir());
         self.resolved &= self.cwd.is_some();
     }
