@@ -54,6 +54,7 @@ from pr_review_common import (  # noqa: E402
     gh_json,
     gh_ok,
     coverage_gap,
+    diff_comparer,
     AUTO_MERGE_ARMED_MARKER,
     independent_review_at,
     INSUFFICIENT_MARKER,
@@ -247,7 +248,7 @@ def main():
         "--repo",
         repo,
         "--json",
-        "headRefOid,isDraft,reviewDecision",
+        "headRefOid,baseRefName,isDraft,reviewDecision",
     )
     if current["headRefOid"] != expected_sha:
         print(
@@ -366,6 +367,7 @@ def main():
             pr_comments(repo, pr_number),
             pr_review_comments(repo, pr_number),
             pr_reviews(repo, pr_number),
+            same_diff=diff_comparer(repo, current["baseRefName"]),
         )
         if reviewer is None:
             # A no-vote outcome, so it withdraws my stale rejection (#1754) --

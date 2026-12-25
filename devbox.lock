@@ -171,100 +171,100 @@
         }
       }
     },
-    "curl@8.23.0": {
-      "last_modified": "2026-11-12T14:50:34Z",
-      "resolved": "github:NixOS/nixpkgs/2074cc672349f14240fb7ea90d509e0b643e9dd4#curl",
+    "curl@8.24.0": {
+      "last_modified": "2026-12-24T13:03:40Z",
+      "resolved": "github:NixOS/nixpkgs/c6886d43ba48ee635b6fdd0959ce725b4d72efd2#curl",
       "source": "devbox-search",
-      "version": "8.23.0",
+      "version": "8.24.0",
       "systems": {
         "aarch64-darwin": {
           "outputs": [
             {
               "name": "bin",
-              "path": "/nix/store/h3gqkwm80m4q4hicnl7xzdv22w30fyw3-curl-8.23.0-bin",
+              "path": "/nix/store/p0178wgn767p9amzmmglzlzgcac1wm7f-curl-8.24.0-bin",
               "default": true
             },
             {
               "name": "man",
-              "path": "/nix/store/2r4gipiviycnp3dpgmz8sy7k9h9siq99-curl-8.23.0-man",
+              "path": "/nix/store/10c4rn16cixjn8p3crkrnx3agiswn6rc-curl-8.24.0-man",
               "default": true
             },
             {
               "name": "dev",
-              "path": "/nix/store/qvsj80f20gnbdqwsjh7ni0w0v0flrhii-curl-8.23.0-dev"
+              "path": "/nix/store/nqg0050h97di92g0s2p81lggdq0dhl25-curl-8.24.0-dev"
             },
             {
               "name": "devdoc",
-              "path": "/nix/store/smwvrraghym7r1b0fa2j9fxkyfmna884-curl-8.23.0-devdoc"
+              "path": "/nix/store/rq5v15y5hp1rcl1cdji9k93m5wgqkr1i-curl-8.24.0-devdoc"
             },
             {
               "name": "out",
-              "path": "/nix/store/h60i6sraqy8ws2ny0fk4z0dmzfsl3y1a-curl-8.23.0"
+              "path": "/nix/store/8aajjcijgfvjarkxq0b4fnnd45j1qx3j-curl-8.24.0"
             }
           ],
-          "store_path": "/nix/store/h3gqkwm80m4q4hicnl7xzdv22w30fyw3-curl-8.23.0-bin"
+          "store_path": "/nix/store/p0178wgn767p9amzmmglzlzgcac1wm7f-curl-8.24.0-bin"
         },
         "aarch64-linux": {
           "outputs": [
             {
               "name": "bin",
-              "path": "/nix/store/ff0l1whvka07jcyc7sdgjlcp9q0nza10-curl-8.23.0-bin",
+              "path": "/nix/store/kdq2q60n59sbcdybmvpjkjwr0zvsring-curl-8.24.0-bin",
               "default": true
             },
             {
               "name": "man",
-              "path": "/nix/store/ynm3hqsd1wkglln52jjm7yavd3nnyc4d-curl-8.23.0-man",
+              "path": "/nix/store/lmba60xb256ln7ff5yf709yiwyiyvbvw-curl-8.24.0-man",
               "default": true
             },
             {
               "name": "debug",
-              "path": "/nix/store/pgm7lxma61nszx8nlqwdf7p53d4p9rjq-curl-8.23.0-debug"
+              "path": "/nix/store/ffqrppdk16p621cmlfwkvr5in06lwp49-curl-8.24.0-debug"
             },
             {
               "name": "dev",
-              "path": "/nix/store/s1l42xl0mgki7g1vpmgak36jg8qcajh5-curl-8.23.0-dev"
+              "path": "/nix/store/c5bzbji2055l7r3zd78gf0c5873xdnqz-curl-8.24.0-dev"
             },
             {
               "name": "devdoc",
-              "path": "/nix/store/hcfrlm7q26iblyjyk3b3nv45ag6infzw-curl-8.23.0-devdoc"
+              "path": "/nix/store/pq0i195jzzc9m7yvy38365g1ha8pfn5l-curl-8.24.0-devdoc"
             },
             {
               "name": "out",
-              "path": "/nix/store/wlvrr34v3blb3gcfrw856007290qk69v-curl-8.23.0"
+              "path": "/nix/store/qmkjk6api885pc40c576wdfcinharqik-curl-8.24.0"
             }
           ],
-          "store_path": "/nix/store/ff0l1whvka07jcyc7sdgjlcp9q0nza10-curl-8.23.0-bin"
+          "store_path": "/nix/store/kdq2q60n59sbcdybmvpjkjwr0zvsring-curl-8.24.0-bin"
         },
         "x86_64-linux": {
           "outputs": [
             {
               "name": "bin",
-              "path": "/nix/store/qmjllrv5znaiy0bfj63160rxc8qs8nxl-curl-8.23.0-bin",
+              "path": "/nix/store/pzirkc56n4pvs94a6kjpvzgggmvjcv45-curl-8.24.0-bin",
               "default": true
             },
             {
               "name": "man",
-              "path": "/nix/store/zm4chb4vw2jl5410a4vfkyac2jc623d4-curl-8.23.0-man",
+              "path": "/nix/store/ivqpml4vy0930cvlgasdmgwb749zvgmp-curl-8.24.0-man",
               "default": true
             },
             {
               "name": "debug",
-              "path": "/nix/store/wcpc7x5mkz7ndaarlamh2b8x0d4vvnvk-curl-8.23.0-debug"
+              "path": "/nix/store/bdwy2xs27l8wsscsasamzca4jagcq0a7-curl-8.24.0-debug"
             },
             {
               "name": "dev",
-              "path": "/nix/store/imzn428l8naqwvf7i740mrk318zqhjcv-curl-8.23.0-dev"
+              "path": "/nix/store/bdmi1skg07h49mkkanj1xb7fk784wpqg-curl-8.24.0-dev"
             },
             {
               "name": "devdoc",
-              "path": "/nix/store/mx5dvs4wsdxq0wss0p7gvjxjja2ndwm2-curl-8.23.0-devdoc"
+              "path": "/nix/store/yfhg5cdfahlabsawr1ahcfn755nh4iwm-curl-8.24.0-devdoc"
             },
             {
               "name": "out",
-              "path": "/nix/store/ykyk7ajsw31ybw4yq72pa4a6xp7jl3zs-curl-8.23.0"
+              "path": "/nix/store/zqahvyzhrx23zxra8zkrxcsx2c6i986i-curl-8.24.0"
             }
           ],
-          "store_path": "/nix/store/qmjllrv5znaiy0bfj63160rxc8qs8nxl-curl-8.23.0-bin"
+          "store_path": "/nix/store/pzirkc56n4pvs94a6kjpvzgggmvjcv45-curl-8.24.0-bin"
         }
       }
     },
