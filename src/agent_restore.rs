@@ -56,7 +56,10 @@
 //!    (`directory-in-use`, review R#3, audit S1);
 //! 8. for a start over of a dispatched unit, the saved task is read through
 //!    the held folder without following a symlink, a regular owner-only file
-//!    of bounded size ([`crate::dispatch_task::read_saved_in`]);
+//!    of bounded size ([`crate::dispatch_task::read_saved_in`]). For the lead
+//!    of a dispatched team it is the unit's ([`task_work`]), and the team's
+//!    configuration in that folder must be there and approved (`team-brief`,
+//!    [`lead_config`]);
 //! 9. the request came from the person: one carrying a pane claim
 //!    ([`CallerClaim`](crate::daemon_protocol::CallerClaim)) is refused, as reclaim's is,
 //!    and so is one whose sending process runs in one of the daemon's panes
@@ -150,7 +153,9 @@
 //! either stops the agent before anything is posted to it
 //! ([`confirm_fresh`], audit B3). Antigravity and a plain shell carry no request and are not
 //! checked. A dispatched unit's saved task is posted as its first inbox
-//! message (reason `saved task`), and no restart note: the agent is new and
+//! message (reason `saved task`; for a team's lead, the line naming the file
+//! that holds its role, its team and the task, [`LeadBrief`]), and no restart
+//! note: the agent is new and
 //! has no conversation to be told about; one that cannot be posted stops the
 //! agent again and leaves the item listed (`task-not-delivered`). Then
 //! `attempt_restored{how: started_over}` and, on the same terms as a
@@ -1850,6 +1855,103 @@ fn saved_task(
     }
 }
 
+/// The work whose saved task the agent of `record` is started over with, in the
+/// unit `item`. A dispatch saves the task under the unit's own work. A single
+/// agent runs under that work; the lead of a dispatched team runs under its
+/// team's, which the unit's launched. A worker is given its own work, under
+/// which no task is saved, so the unit's task never goes to it.
+fn task_work<'a>(record: &'a LaunchRecord, item: &'a WorkId) -> &'a WorkId {
+    if leads_a_team(record) {
+        item
+    } else {
+        &record.work
+    }
+}
+
+fn leads_a_team(record: &LaunchRecord) -> bool {
+    matches!(
+        record.tab_membership(),
+        Some(crate::agent_pty::TabMembership::Orchestration {
+            is_start_role: true,
+            ..
+        })
+    )
+}
+
+/// The configuration of the team `record`'s agent leads, as its folder `dir`
+/// has it now, for [`LeadBrief`]; or why it cannot be used. It has to be
+/// approved, as for every team the deck starts (PRD #1885): its text is what
+/// the lead is told. Blocking.
+fn lead_config(
+    record: &LaunchRecord,
+    dir: &Path,
+) -> Result<crate::project_config::OrchestrationConfig, String> {
+    let name = record.orchestration.as_deref().unwrap_or_default();
+    let config = crate::project_config::load_project_config(dir)
+        .map_err(|error| error.to_string())?
+        .and_then(|mut config| {
+            let at = config.orchestration_index_named(name, dir)?;
+            Some(config.orchestrations.swap_remove(at))
+        })
+        .ok_or_else(|| {
+            format!(
+                "no orchestration '{name}' is in the .dot-agent-deck.toml of {}",
+                crate::project_trust::plain(dir)
+            )
+        })?;
+    let store = crate::project_trust::TrustStore::default_location();
+    match crate::project_trust::check_blocking(&store, dir, &config).refusal() {
+        Some(refusal) => Err(refusal),
+        None => Ok(config),
+    }
+}
+
+/// The refusal [`RestoreRefusal::TeamBrief`], with its reason.
+fn brief_refused(attempt: &AttemptId, why: &str) -> RestoreRefused {
+    let mut refused = RestoreRefused::new(Some(attempt.clone()), RestoreRefusal::TeamBrief);
+    refused.message = crate::untrusted_text::escape_control_and_bidi(&format!(
+        "{} The reason: {why}",
+        refused.message
+    ));
+    refused
+}
+
+/// The file a started-over lead reads its role, its team and its task from,
+/// written as a dispatch writes it: the task alone would leave it working by
+/// itself, with no word of the team it leads (issue #1065). Withdrawn when it
+/// is dropped, unless the start succeeded ([`Self::keep`]).
+struct LeadBrief(Option<crate::orchestrator_context::PublishedContext>);
+
+impl LeadBrief {
+    /// Write it, answering with the message that names it. Blocking.
+    fn write(
+        config: &crate::project_config::OrchestrationConfig,
+        dir: &Path,
+        task: &str,
+    ) -> Result<(Self, String), String> {
+        let prepared = crate::orchestrator_context::prepare_orchestrator_context(
+            config,
+            dir,
+            Some(task),
+            crate::orchestrator_context::Attendance::Unattended,
+        )
+        .map_err(|error| error.detail())?;
+        Ok((Self(Some(prepared.published())), prepared.prompt))
+    }
+
+    fn keep(mut self) -> Option<std::path::PathBuf> {
+        self.0.take().map(|published| published.path)
+    }
+}
+
+impl Drop for LeadBrief {
+    fn drop(&mut self) {
+        if let Some(published) = &self.0 {
+            crate::orchestrator_context::withdraw_published_context(published);
+        }
+    }
+}
+
 /// PR #2646 review G1: of the running agents a forecast says come back
 /// (`back`, each with its place in the forecast), the ones a restore after a
 /// restart would refuse for what can be seen now, and why: a fence marker that
@@ -2694,8 +2796,9 @@ async fn start(
     }
     let cwd = target.record.cwd.clone().unwrap_or_default();
     let expected = target.record.cwd_identity;
-    let work = target.record.work.clone();
+    let work = task_work(&target.record, &fresh_item.id).clone();
     let of_a_team = target.record.orchestration.is_some();
+    let lead = (wants_task && leads_a_team(&target.record)).then(|| target.record.clone());
     let folder = tokio::task::spawn_blocking(move || {
         let dir = match folder_to_start_in(&cwd, expected, of_a_team, auto) {
             Ok(dir) => dir,
@@ -2715,10 +2818,11 @@ async fn start(
         } else {
             None
         };
-        Ok(Ok((dir, task)))
+        let lead = lead.map(|record| lead_config(&record, Path::new(&cwd)));
+        Ok(Ok((dir, task, lead)))
     })
     .await;
-    let (dir, task) = match folder {
+    let (dir, task, lead) = match folder {
         Ok(Ok(Ok(found))) => found,
         Ok(Ok(Err((reason, message)))) => {
             return Started::Refused(RestoreRefused {
@@ -2729,7 +2833,12 @@ async fn start(
         Ok(Err(reason)) => return refuse(reason),
         Err(_) => return refuse(RestoreRefusal::FolderUnsafe),
     };
+    let lead = match lead.transpose() {
+        Ok(lead) => lead,
+        Err(why) => return Started::Refused(brief_refused(&attempt, &why)),
+    };
     if let Some(task) = task.as_deref()
+        && lead.is_none()
         && crate::spawn::admit_seed(daemon.registry, SAVED_TASK_REASON, task).is_err()
     {
         return refuse(RestoreRefusal::TaskUnsafe);
@@ -2810,6 +2919,27 @@ async fn start(
     }
 
     let record = &target.record;
+    let mut brief = None;
+    let task = match (task, lead) {
+        (Some(task), Some(config)) => {
+            let cwd = record.cwd.clone().unwrap_or_default();
+            let written = tokio::task::spawn_blocking(move || {
+                LeadBrief::write(&config, Path::new(&cwd), &task)
+            })
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+            let (written, told) = match written {
+                Ok(written) => written,
+                Err(why) => return Started::Refused(brief_refused(&attempt, &why)),
+            };
+            brief = Some(written);
+            if crate::spawn::admit_seed(daemon.registry, SAVED_TASK_REASON, &told).is_err() {
+                return refuse(RestoreRefusal::TaskUnsafe);
+            }
+            Some(told)
+        }
+        (task, _) => task,
+    };
     let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id.clone())];
     // Round 7: the launch this start makes, named before it exists, in the
     // fence below and in the agent's launch record (the daemon takes it out
@@ -3400,6 +3530,9 @@ async fn start(
                 identity.clone(),
                 record.cwd.as_deref(),
             );
+            if let Some(path) = brief.take().and_then(LeadBrief::keep) {
+                state.record_orchestration_context(&identity, path);
+            }
             if let Some(names) = instance_names {
                 state.adopt_restored_instances(&identity, &names);
             }

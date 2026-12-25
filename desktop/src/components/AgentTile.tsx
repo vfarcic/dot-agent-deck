@@ -25,7 +25,7 @@ import { terminalInputState, type AgentRecordFreshness, type NoTerminalState } f
 import { blockedReasonText } from "../lib/blockedReason";
 import { restoreWarningText } from "../lib/restoreWarning";
 import { attentionReason, inboxAttentionWords, inboxBadge, inboxNotice, inputHeldText, INBOX_ATTENTION_TUI_HINT, INBOX_WORDS } from "../lib/inboxWords";
-import { displayBackgroundWork, displayUptime } from "../lib/displayText";
+import { displayBackgroundWork, displayUptime, plainPath } from "../lib/displayText";
 import { agentTitle } from "../lib/agentNames";
 import { configActionVerb, OVERVIEW_CLOCK_TICK_MS } from "./AgentOverview";
 import { PullRequestBadge } from "./PullRequestBadge";
@@ -730,7 +730,7 @@ export function AgentTile({
           lives here, where it is printed, so nothing matches on it. No `title`
           in that case — there is no path to put in one.
         */}
-        <span title={agent.cwd}>{fixture ? agent.worktree : agent.cwd ?? UNREPORTED}</span>
+        <span title={agent.cwd && plainPath(agent.cwd)}>{fixture ? agent.worktree : agent.cwd == null ? UNREPORTED : plainPath(agent.cwd)}</span>
         {agent.activeTool && <strong>{agent.activeTool}</strong>}
       </footer>
     </article>

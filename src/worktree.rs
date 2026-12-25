@@ -2533,9 +2533,10 @@ mod tests {
 
         // The registry primitive returns a recorded worktree's entry exactly
         // once, then drops it (a re-take finds nothing). The close watcher
-        // only calls `take_worktree` after `worktree_still_in_use` confirms the
-        // last rooted agent has closed, so this once-only take is correct even
-        // for a multi-role tab. The other worktree is untouched.
+        // only calls `take_worktree` while it holds the directory for removal
+        // (`close_agents::hold_for_removal`), which it cannot while another agent
+        // is rooted there, so this once-only take is correct even for a
+        // multi-role tab. The other worktree is untouched.
         let taken = take_worktree(&reg, &wt7).expect("the worktree was recorded");
         assert_eq!(taken.clone_dir, clone);
         assert_eq!(take_worktree(&reg, &wt7), None);

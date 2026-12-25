@@ -700,6 +700,12 @@ async fn create_dispatch_worktree(
     .await
 }
 
+/// `path` as a reply shows it ([`crate::platform::paths::shown`]): a `--dir`
+/// target is kept as `\\?\C:\…` on Windows, which nobody types.
+fn shown(path: &Path) -> String {
+    crate::platform::paths::shown(&path.to_string_lossy())
+}
+
 /// PRD #468: a `dispatch --dir <path>` target as an absolute, symlink-free
 /// path, refused unless it names an existing directory. The CLI calls it
 /// against its own working directory before sending; the daemon calls it again
@@ -711,9 +717,9 @@ pub fn resolve_existing_dir(path: &Path) -> Result<PathBuf, String> {
     if path.as_os_str().is_empty() {
         return Err("--dir needs a path; use `--dir .` for the directory you are in".to_string());
     }
-    let dir = std::fs::canonicalize(path).map_err(|e| format!("--dir {}: {e}", path.display()))?;
+    let dir = std::fs::canonicalize(path).map_err(|e| format!("--dir {}: {e}", shown(path)))?;
     if !dir.is_dir() {
-        return Err(format!("--dir {}: not a directory", path.display()));
+        return Err(format!("--dir {}: not a directory", shown(path)));
     }
     Ok(crate::platform::paths::under_its_drive_letter(path, &dir).unwrap_or(dir))
 }
@@ -740,7 +746,8 @@ fn place_in_existing_dir(dir: &str, recorded: &[PathBuf]) -> Result<ExistingDir,
         return Err(format!("--dir {dir}: the daemon needs an absolute path"));
     }
     let resolved = resolve_existing_dir(Path::new(dir))?;
-    let canonical = std::fs::canonicalize(&resolved).map_err(|e| format!("--dir {dir}: {e}"))?;
+    let canonical = std::fs::canonicalize(&resolved)
+        .map_err(|e| format!("--dir {}: {e}", shown(Path::new(dir))))?;
     let spawn_at = recorded
         .iter()
         .find(|worktree| std::fs::canonicalize(worktree).is_ok_and(|c| c == canonical))
@@ -823,7 +830,7 @@ fn occupied_dir_refusal(
          work there ({names}){files_clause}. Two units in one directory overwrite each other's \
          coordination files, so this dispatch was refused and nothing was started. Wait for \
          them to finish and close them, or dispatch without --dir to start in a new worktree.",
-        dir = dir.display(),
+        dir = shown(dir),
         count = occupants.len(),
         names = names.join(", "),
     ))
@@ -1131,7 +1138,7 @@ fn dispatch_prompt(
              delete it). If you need to leave behind something the report itself cannot \
              carry — a large artifact, a generated file someone will open later — write it \
              under the main checkout instead: {}",
-            main_worktree.display()
+            shown(main_worktree)
         ));
     }
     prompt
@@ -1288,15 +1295,15 @@ pub async fn handle_dispatch_at(
                     return refuse(format!(
                         "another dispatch is starting a unit in {} right now, so this one was \
                          refused and nothing was started for it. Wait for that dispatch's reply.",
-                        dir.display()
+                        shown(dir)
                     ));
                 }
                 Err(crate::agent_pty::DispatchDirRefusal::BeingRemoved(held)) => {
                     return refuse(format!(
                         "{} is being removed (the deck is cleaning up {}), so nothing was \
                          started there",
-                        dir.display(),
-                        held.display()
+                        shown(dir),
+                        shown(&held)
                     ));
                 }
             };
@@ -1314,8 +1321,8 @@ pub async fn handle_dispatch_at(
                     return Some(format!(
                         "{} is being removed (the deck is cleaning up {}), so nothing was \
                          started there",
-                        target.display(),
-                        held.display()
+                        shown(&target),
+                        shown(held)
                     ));
                 }
                 // A removal that finished before the hold was taken has
@@ -1323,7 +1330,7 @@ pub async fn handle_dispatch_at(
                 if !target.is_dir() {
                     return Some(format!(
                         "--dir {}: the directory no longer exists, so nothing was started",
-                        target.display()
+                        shown(&target)
                     ));
                 }
                 occupied_dir_refusal(&records, &target, caller.as_deref(), |p| {
@@ -1334,7 +1341,7 @@ pub async fn handle_dispatch_at(
             .unwrap_or_else(|e| {
                 Some(format!(
                     "the check for live agents in {} could not run ({e}), so nothing was started",
-                    dir.display()
+                    shown(dir)
                 ))
             });
             if let Some(refusal) = refusal {
@@ -1503,7 +1510,7 @@ pub async fn handle_dispatch_at(
             if existing_dir.is_some() {
                 return refuse(format!(
                     "{why} (no worktree or branch was created, and {} was not removed)",
-                    unit_dir.display()
+                    shown(&unit_dir)
                 ));
             }
             let outcome = rollback_dispatched_worktree(
@@ -1692,7 +1699,7 @@ pub async fn handle_dispatch_at(
                     };
                     let mut opened = format!(
                         "{SPAWNED_OPENING} {what} for '{name}' in {}",
-                        unit_dir.display()
+                        shown(&unit_dir)
                     );
                     if let Some(branch) = &branch {
                         opened.push_str(&format!(" on branch {branch}"));
@@ -1728,7 +1735,7 @@ pub async fn handle_dispatch_at(
             message: format!(
                 "dispatch: {e}. Nothing was removed: {} is kept, and once the deck is running \
                  again the unit is listed by `dot-agent-deck interrupted list`.",
-                unit_dir.display()
+                shown(&unit_dir)
             ),
             worktree_dir: unit_dir,
             success: false,
@@ -1743,7 +1750,7 @@ pub async fn handle_dispatch_at(
             message: format!(
                 "dispatch: spawn failed: {e} (no worktree or branch was created, and {} was not \
                  removed)",
-                unit_dir.display()
+                shown(&unit_dir)
             ),
             worktree_dir: unit_dir,
             success: false,
@@ -1794,7 +1801,7 @@ async fn create_and_record_worktree(
                 message: format!(
                     "dispatch: worktree {} is already claimed by another dispatch. \
                      Wait for it to finish, or dispatch under a different name.",
-                    paths.worktree_dir.display()
+                    shown(&paths.worktree_dir)
                 ),
                 unit_id: None,
             });
@@ -1815,7 +1822,7 @@ async fn create_and_record_worktree(
                      `git -C {clone} branch -D {branch}` first if you are done with it.",
                     branch = paths.branch,
                     name = name,
-                    clone = clone_dir.display(),
+                    clone = shown(clone_dir),
                 ),
                 unit_id: None,
             });
@@ -1852,7 +1859,7 @@ fn rollback_note(outcome: &RollbackOutcome, worktree_dir: &Path, branch: &str) -
              in it, and removing it would delete their working directory underneath \
              them. Close them to release it. Branch {branch} is retained too, so this \
              dispatch name stays wedged until then.)",
-            wt = worktree_dir.display(),
+            wt = shown(worktree_dir),
         ),
         // Issue #1958: all the rollback knows is that another close took over
         // the worktree's cleanup. That close may have kept the tree, or may
@@ -1861,7 +1868,7 @@ fn rollback_note(outcome: &RollbackOutcome, worktree_dir: &Path, branch: &str) -
             " (another close took over the cleanup of the worktree {wt}, so this rollback \
              left the worktree and its branch {branch} untouched. If they remain, remove \
              them before reusing this dispatch name.)",
-            wt = worktree_dir.display(),
+            wt = shown(worktree_dir),
         ),
     }
 }
@@ -2171,8 +2178,8 @@ fn unit_config_disagreement(
          the unit reads in {} ({detail}). The unit runs from its own worktree's config, \
          which is cut from a commit: commit the change to .dot-agent-deck.toml and \
          dispatch again",
-        config_dir.display(),
-        unit_dir.display()
+        shown(config_dir),
+        shown(unit_dir)
     )))
 }
 
@@ -3761,7 +3768,8 @@ mod tests {
                 result.message.starts_with(SPAWNED_OPENING)
                     && result.message.contains("orchestration 'continue-team'")
                     && result.message.contains(&format!(
-                        "in {target_arg} on branch feature/analysis (an existing directory"
+                        "in {} on branch feature/analysis (an existing directory",
+                        shown(Path::new(&target_arg))
                     )),
                 "the reply names the directory, its branch and that it is an existing one: {}",
                 result.message
@@ -5925,7 +5933,7 @@ mod tests {
         ];
         let refusal = occupied_dir_refusal(&records, &dir, Some("7"), canonical)
             .expect("another live agent in the directory must be refused");
-        assert!(refusal.contains(&dir.display().to_string()), "{refusal}");
+        assert!(refusal.contains(&shown(&dir)), "{refusal}");
         assert!(refusal.contains("busy-worker"), "{refusal}");
         assert!(
             !refusal.contains("analyst"),
@@ -5940,6 +5948,31 @@ mod tests {
         );
         assert!(!refusal.contains("unrelated.md"), "{refusal}");
         assert!(refusal.contains("without --dir"), "{refusal}");
+    }
+
+    /// PRD #2828: a `--dir` target on Windows is kept in the form its paths take
+    /// once resolved. The replies name it as the user knows it: a drive or a
+    /// share.
+    #[test]
+    fn replies_name_a_windows_folder_in_its_ordinary_spelling() {
+        for (kept, named) in [
+            (r"\\?\C:\work\proj", r"C:\work\proj"),
+            (r"\\?\UNC\server\share\proj", r"\\server\share\proj"),
+        ] {
+            let kept = Path::new(kept);
+            let records = [dir_record("9", "busy", kept, None)];
+            let refusal = occupied_dir_refusal(&records, kept, None, Path::to_path_buf).unwrap();
+            assert!(
+                refusal.starts_with(&format!("{named} already")),
+                "{refusal}"
+            );
+            let left = RollbackOutcome::Retained { live: 1 };
+            let note = rollback_note(&left, kept, "b");
+            assert!(
+                note.contains(&format!("the worktree {named} was")),
+                "{note}"
+            );
+        }
     }
 
     /// Scenario: the caller is a role of an orchestration rooted in the target

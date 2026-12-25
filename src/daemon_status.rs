@@ -237,7 +237,7 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
             inbox_cell(a.inbox.as_ref()),
             wake,
             cell(&a.label),
-            cell(&a.cwd),
+            crate::platform::paths::without_verbatim_prefix(cell(&a.cwd)),
         ));
     }
     out
@@ -325,6 +325,24 @@ mod tests {
             .replace("control", "<pane>")
             .replace("agent-2", "<agent>");
         assert_ne!(driven_norm, control_norm);
+    }
+
+    /// Scenario: an agent runs in a folder a Windows deck recorded in the form
+    /// its paths take once resolved. The table shows the ordinary spelling, and
+    /// the JSON the recorded one, which a program compares.
+    #[test]
+    fn the_table_shows_a_windows_folder_in_its_ordinary_spelling() {
+        for (recorded, named) in [
+            (r"\\?\C:\work\proj", r"C:\work\proj"),
+            (r"\\?\UNC\server\share\proj", r"\\server\share\proj"),
+        ] {
+            let mut agent = record("agent-1", "p", None);
+            agent.cwd = Some(recorded.to_string());
+            let agents = build_status_agents(vec![agent]);
+            let table = format_human(&agents);
+            assert!(table.ends_with(&format!("\t{named}\n")), "{table}");
+            assert_eq!(agents[0].cwd.as_deref(), Some(recorded));
+        }
     }
 
     /// Scenario: a status row built from a live snapshot carrying a seeded

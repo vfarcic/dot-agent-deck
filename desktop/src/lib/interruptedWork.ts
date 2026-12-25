@@ -14,6 +14,8 @@
  * backend passes through as the daemon sent them, snake_case and all.
  */
 
+import { plainPath } from "./displayText";
+
 // ---------------------------------------------------------------------------
 // The daemon's answers.
 // ---------------------------------------------------------------------------
@@ -783,6 +785,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "not-resumed": "The agent started but did not come back into its conversation, so the deck stopped it before sending it anything. You can start it over in this worktree instead.",
   "task-unsafe": "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large).",
   "no-saved-task": "Refused: the unit's saved task is not there.",
+  "team-brief": "Refused: the deck could not write the instructions the team's lead starts with, so nothing was started.",
   "session-in-use": "Refused: another agent the deck runs is in this conversation now, or is being restored into it, or an agent the deck could not confirm it stopped may be in it, so two agents would write to one conversation.",
   "too-many-pending": "Refused: too many restores are waiting for their agents to start. Try again in a minute.",
   "bad-selection": "Refused: the request named an agent twice, named too many agents, or used an id that is too long.",
@@ -933,9 +936,9 @@ export function escapeControlAndBidi(value: string): string {
   return out;
 }
 
-/** `display_value`: escaped, and cut to {@link MAX_SHOWN_CHARS} characters, ending in `…` when it was. */
+/** `display_value`: a Windows path in its ordinary spelling, escaped, and cut to {@link MAX_SHOWN_CHARS} characters, ending in `…` when it was. */
 export function displayValue(value: string | null | undefined): string {
-  const chars = [...escapeControlAndBidi(value ?? "")];
+  const chars = [...escapeControlAndBidi(plainPath(value ?? ""))];
   return chars.length > MAX_SHOWN_CHARS ? `${chars.slice(0, MAX_SHOWN_CHARS).join("")}…` : chars.join("");
 }
 

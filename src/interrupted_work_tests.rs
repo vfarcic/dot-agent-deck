@@ -2510,3 +2510,18 @@ fn a_folder_on_a_disk_without_permissions_gets_its_own_advice() {
         "{said}"
     );
 }
+
+/// Scenario: Interrupted work names a folder a Windows deck recorded in the
+/// form its paths take once resolved. The CLI and the TUI show the ordinary
+/// spelling, as the desktop's `displayValue` does, and leave other values
+/// alone.
+#[test]
+fn a_windows_folder_is_shown_in_its_ordinary_spelling() {
+    for (recorded, shown) in [
+        (r"\\?\C:\work\proj", r"C:\work\proj"),
+        (r"\\?\UNC\server\share\proj", r"\\server\share\proj"),
+        ("/srv/work", "/srv/work"),
+    ] {
+        assert_eq!(display_value(recorded), shown);
+    }
+}

@@ -8825,6 +8825,108 @@ fn journal_restore_014_start_over_replays_only_a_safely_saved_dispatch_task() {
     decks.assert_gone_from_list(&id);
 }
 
+/// Scenario: Dispatch a team, restart the deck and choose Start over for its lead: it starts fresh in its worktree with one message naming a file that holds its role, its team and exactly the unit's task, and its report reaches the restored dispatcher. A worker of that team is refused, since it has no saved task of its own, and so is the lead while the team's configuration is not approved.
+#[spec("journal/restore/014")]
+#[test]
+fn journal_restore_014_a_dispatched_teams_lead_starts_over_with_the_units_task() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-014-team");
+    let (lead, _) = decks.dispatch_team(&dispatcher, "team-014", false);
+    let (_, worker) = decks.delegate_task(&lead, "WORKER-TASK-014");
+    let attempt_of = |started: &Value| string(&decks.attempt(&string(started, "agent")), "attempt");
+    let (lead_attempt, worker_attempt) = (attempt_of(&lead), attempt_of(&worker));
+    let dispatcher_attempt = attempt_of(&dispatcher);
+    decks.restart();
+    let dispatcher = decks.restore_member(&dispatcher, &dispatcher_attempt);
+    let item = decks.item_for(&lead_attempt);
+    assert_eq!(
+        item["kind"], "unit",
+        "the team is a dispatched unit: {item}"
+    );
+    let id = string(&item, "id");
+    let before = decks.starts().len();
+    let refused = inbox::attach(&decks.live, start_over_request(&id, &worker_attempt));
+    assert_eq!(start_over_refusal(&refused), "no-saved-task", "{refused}");
+    let contexts = || {
+        let folder = PathBuf::from(string(&lead, "cwd")).join(".dot-agent-deck");
+        std::fs::read_dir(folder).unwrap().count()
+    };
+    let files = contexts();
+    let repo = decks.repo.to_string_lossy().into_owned();
+    exit(&decks.person(&["trust", "revoke", &repo]), 0);
+    let refused = inbox::attach(&decks.live, start_over_request(&id, &lead_attempt));
+    assert_eq!(start_over_refusal(&refused), "team-brief", "{refused}");
+    assert!(
+        refused.to_string().contains("trust approve"),
+        "it says how to approve the team: {refused}"
+    );
+    decks.live.approve_project_trust(&decks.repo);
+    assert_eq!(decks.starts().len(), before, "nothing was started");
+    assert_eq!(contexts(), files, "no file was left behind");
+
+    let known: Vec<String> = decks.starts().iter().map(|s| string(s, "pane")).collect();
+    exit(
+        &decks.person(&[
+            "interrupted",
+            "start-over",
+            &id,
+            "--agent",
+            &lead_attempt,
+            "--yes",
+        ]),
+        0,
+    );
+    let fresh = RefCell::new(None);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *fresh.borrow_mut() = decks
+                .starts()
+                .into_iter()
+                .find(|s| !known.contains(&string(s, "pane")));
+            fresh.borrow().is_some()
+        }),
+        "the lead must start"
+    );
+    let fresh = decks.wait_start(&string(&fresh.into_inner().unwrap(), "pane"));
+    assert_eq!(fresh["cwd"], lead["cwd"], "in the unit's worktree");
+    assert_ne!(fresh["session"], lead["session"], "a new conversation");
+    let messages: Vec<Value> = decks
+        .inbox(Some(&string(&fresh, "pane")))
+        .into_iter()
+        .filter(|m| m["bind_agent"] == fresh["agent"])
+        .collect();
+    assert_eq!(messages.len(), 1, "one first message: {messages:?}");
+    assert_eq!(messages[0]["from"]["reason"], "saved task", "{messages:?}");
+    let told = string(&messages[0], "text");
+    let named = told
+        .lines()
+        .find_map(|line| line.strip_prefix("Read "))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or_else(|| panic!("the message must name the file: {told}"));
+    let context =
+        std::fs::read_to_string(PathBuf::from(string(&fresh, "cwd")).join(named)).unwrap();
+    assert!(
+        context.contains("coder") && context.contains("dot-agent-deck delegate"),
+        "its role and team: {context}"
+    );
+    let (_, task) = context.split_once("\n## Your task\n\n").unwrap();
+    assert_eq!(task.trim_end(), "TEAM-UNIT-TASK", "exactly the unit's task");
+
+    exit(
+        &decks.actor(
+            &fresh,
+            &["work-done", "--done", "--task", "TEAM-UNIT-REPORT-014"],
+        ),
+        0,
+    );
+    let received = decks.actor(&dispatcher, &["inbox", "fetch"]);
+    assert!(
+        text(&received).contains("TEAM-UNIT-REPORT-014"),
+        "the lead's report must reach its dispatcher: {}",
+        text(&received)
+    );
+}
+
 fn start_over_request(id: &str, attempt: &str) -> Value {
     json!({"op":"start-over-interrupted", "id":id, "agent":attempt, "dry_run":false})
 }

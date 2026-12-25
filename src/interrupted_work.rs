@@ -964,14 +964,16 @@ pub const DAEMON_FAILED: &str = "The deck daemon could not answer:";
 /// name, a branch, a path, a daemon message) one line shows.
 pub const MAX_SHOWN_CHARS: usize = 300;
 
-/// `value` made safe to show on one terminal line, as the CLI and the TUI
-/// show it: control characters (escapes, newlines) and Unicode bidi
-/// controls are written escaped (`\u{1b}`, `\u{202e}`:
-/// [`crate::untrusted_text::escape_control_and_bidi`]), so none can move the
-/// cursor or reorder the text around it, and the result is cut to
-/// [`MAX_SHOWN_CHARS`] characters, ending in `…` when it was.
+/// `value` made safe to show on one terminal line, as the CLI and the TUI show
+/// it: a Windows path in its ordinary spelling
+/// ([`crate::platform::paths::without_verbatim_prefix`]), control characters
+/// (escapes, newlines) and Unicode bidi controls are written escaped
+/// (`\u{1b}`, `\u{202e}`: [`crate::untrusted_text::escape_control_and_bidi`]),
+/// so none can move the cursor or reorder the text around it, and the result
+/// is cut to [`MAX_SHOWN_CHARS`] characters, ending in `…` when it was.
 pub fn display_value(value: &str) -> String {
-    let escaped = crate::untrusted_text::escape_control_and_bidi(value);
+    let plain = crate::platform::paths::without_verbatim_prefix(value);
+    let escaped = crate::untrusted_text::escape_control_and_bidi(&plain);
     let mut chars = escaped.chars();
     let mut out: String = chars.by_ref().take(MAX_SHOWN_CHARS).collect();
     if chars.next().is_some() {
@@ -1635,6 +1637,11 @@ pub enum RestoreRefusal {
     TaskUnsafe,
     /// A dispatched unit's saved task is not there.
     NoSavedTask,
+    /// PRD #2828: the lead of a dispatched team cannot be told its role and
+    /// team: the team's configuration is gone or not approved, or the file
+    /// that tells them could not be written. The message says which. Additive:
+    /// an older client reads it as [`Self::Unknown`] and shows that message.
+    TeamBrief,
     /// Another agent the deck runs now is in the same conversation, or is
     /// being restored into it (audit "later slices" 3).
     SessionInUse,
@@ -1753,6 +1760,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
             "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large)."
         }
         RestoreRefusal::NoSavedTask => "Refused: the unit's saved task is not there.",
+        RestoreRefusal::TeamBrief => {
+            "Refused: the deck could not write the instructions the team's lead starts with, so nothing was started."
+        }
         RestoreRefusal::SessionInUse => {
             "Refused: another agent the deck runs is in this conversation now, or is being restored into it, or an agent the deck could not confirm it stopped may be in it, so two agents would write to one conversation."
         }

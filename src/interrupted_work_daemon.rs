@@ -373,8 +373,8 @@ const FOLDERS_ASKED_AT_ONCE: usize = 8;
 
 /// Ask `place`'s folder whether nobody restores in it, or join the question
 /// already put to it. So a folder that does not answer keeps one thread however
-/// often it is listed, and only those who ask within `within` of its first
-/// question wait for it.
+/// often it is listed, or two when both a team's agent and another ran in it,
+/// and only those who ask within `within` of its first question wait for it.
 fn ask_who_restores_in(place: Place, within: Duration) -> Asked {
     static ASKED: LazyLock<Mutex<HashMap<Place, Asked>>> = LazyLock::new(Mutex::default);
     static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FOLDERS_ASKED_AT_ONCE);

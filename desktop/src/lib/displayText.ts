@@ -274,9 +274,19 @@ export function homeRelative(path: string): string {
     .replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/, "~");
 }
 
+/**
+ * `path` in the spelling a person knows: a Windows deck reports some folders
+ * as `\\?\C:\…` or `\\?\UNC\server\…`. The same rule as the Rust
+ * `without_verbatim_prefix`. For showing only: a folder is compared, and sent
+ * back, as the deck spelled it.
+ */
+export function plainPath(path: string): string {
+  return path.replace(/^\\\\\?\\UNC\\/, "\\\\").replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
+}
+
 /** The display copy of a working directory: sanitised, home-relative, clamped. */
 export function displayPath(path: string, max: number = DISPLAY_LIMITS.path): string {
-  return clampText(homeRelative(sanitizeText(path)), max);
+  return clampText(homeRelative(plainPath(sanitizeText(path))), max);
 }
 
 /**
