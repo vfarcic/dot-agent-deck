@@ -699,14 +699,22 @@ const TURN_HINT_ROWS: u16 = 16;
 /// `(… esc to interrupt)` Claude Code and Codex draw on their spinner line, in
 /// the block of rows drawn right above the composer `profile` finds (its
 /// spinner, and a task list under it), not in the transcript above that
-/// block's first blank row, where an agent's own text could say it. `false`
-/// with no composer. A ring past the busy bound waits while it shows: the
-/// card's busy status went unrefreshed, but the screen says the agent is
-/// still working.
+/// block's first blank row, where an agent's own text could say it. Claude
+/// Code 2.1.358 draws those words under its composer instead, and only while
+/// the composer is empty (measured 2026-12-25, issue #2985), so for Claude Code
+/// they also count there, and so does a spinner line without them
+/// ([`claude_spinner`]). It draws neither while it writes its reply with text
+/// in the composer. `false` with no composer. A ring past the busy bound waits
+/// while it shows: the card's busy status went unrefreshed, but the screen says
+/// the agent is still working.
 pub fn turn_running(profile: &ScreenProfile, grid: &Grid) -> bool {
     let Some(composer) = (profile.composer)(grid) else {
         return false;
     };
+    let claude = profile.id == CLAUDE_PROFILE.id;
+    if claude && claude_footer_hint(grid, &composer) {
+        return true;
+    }
     let rule = |text: &str| !text.trim().is_empty() && text.trim().chars().all(|c| c == '─');
     let mut in_block = false;
     for row in (composer.prompt_row.saturating_sub(TURN_HINT_ROWS)..composer.prompt_row).rev() {
@@ -718,6 +726,9 @@ pub fn turn_running(profile: &ScreenProfile, grid: &Grid) -> bool {
             continue;
         }
         in_block = true;
+        if claude && claude_spinner(&text) {
+            return true;
+        }
         let text = text.to_lowercase();
         if let Some(at) = text.find("esc to interrupt")
             && text[..at].contains('(')
@@ -1384,6 +1395,56 @@ fn claude_ready(grid: &Grid) -> bool {
         .iter()
         .any(|warning| status.trim_start().starts_with(warning));
     !overview && !suggestions && !exit_warning
+}
+
+/// Whether `text`, a row above the composer, is Claude Code's spinner line:
+/// one of its spinner glyphs at column 0, what it is doing with `…` after it,
+/// then nothing or a parenthesis (`✢ Moonwalking… (1s · ↓ 64 tokens ·
+/// thinking)`, 2.1.358). The line a turn leaves when it ends has no `…`
+/// (`✻ Crunched for 3s · done 12:07 AM`).
+fn claude_spinner(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(chars.next(), Some('·' | '✢' | '✳' | '✶' | '✻' | '✽' | '*'))
+        && chars.next() == Some(' ')
+        && chars
+            .as_str()
+            .trim_end()
+            .split_once('…')
+            .is_some_and(|(doing, rest)| {
+                !doing.is_empty() && (rest.is_empty() || rest.starts_with(" ("))
+            })
+}
+
+/// Whether the rows under `composer`'s closing rule say `esc to interrupt`.
+fn claude_footer_hint(grid: &Grid, composer: &Composer) -> bool {
+    (composer.last_row + 1..grid.rows)
+        .find(|&r| claude_rule(grid, r))
+        .is_some_and(|close| {
+            (close + 1..grid.rows).any(|r| grid.row_text(r).contains("esc to interrupt"))
+        })
+}
+
+/// Claude Code's composer as [`claude_stopped_box`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedBox {
+    /// What the composer holds.
+    pub text: String,
+    /// The rows above it, which a reply being written changes.
+    pub above: Vec<String>,
+}
+
+/// Issue #2985: Claude Code's composer on a screen that shows no turn running ([`turn_running`]) and no dialog; `None` with an empty
+/// composer or its placeholder.
+pub fn claude_stopped_box(grid: &Grid) -> Option<StoppedBox> {
+    let composer = claude_composer(grid)?;
+    (!composer.dim
+        && !composer.text.is_empty()
+        && claude_dialog(grid).is_none()
+        && !turn_running(&CLAUDE_PROFILE, grid))
+    .then(|| StoppedBox {
+        above: (0..composer.prompt_row).map(|r| grid.row_text(r)).collect(),
+        text: composer.text,
+    })
 }
 
 /// Claude Code's dialogs show their choices as `❯ 1. …`; none was seen after
