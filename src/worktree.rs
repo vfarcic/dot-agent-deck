@@ -132,10 +132,6 @@ pub fn worktree_still_in_use(records: &[AgentRecord], worktree_dir: &Path) -> bo
 /// connected to); it resolves paths, so it blocks — the counting
 /// form of [`worktree_still_in_use`], which is defined in terms of it so the two
 /// can never disagree about what "rooted in" means.
-///
-/// Issue #575: the dispatch spawn-failure rollback reports the number back to the
-/// caller, because "2 agents are still running in it" tells the user what to close
-/// and a bare "still in use" does not.
 pub fn agents_rooted_in_worktree(records: &[AgentRecord], worktree_dir: &Path) -> usize {
     let canonical = std::cell::OnceCell::new();
     let canonical = || canonical.get_or_init(|| std::fs::canonicalize(worktree_dir).ok());
@@ -149,15 +145,6 @@ pub fn agents_rooted_in_worktree(records: &[AgentRecord], worktree_dir: &Path) -
                 })
         })
         .count()
-}
-
-/// [`agents_rooted_in_worktree`] off the runtime, since it resolves paths. A
-/// check that did not run answers one agent, which keeps the tree.
-pub async fn count_agents_rooted_in(records: Vec<AgentRecord>, worktree_dir: &Path) -> usize {
-    let worktree_dir = worktree_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || agents_rooted_in_worktree(&records, &worktree_dir))
-        .await
-        .unwrap_or(1)
 }
 
 /// Does `worktree_dir` hold uncommitted work? The ONE `git status --porcelain`

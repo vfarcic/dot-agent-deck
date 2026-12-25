@@ -22541,6 +22541,22 @@ impl AgentPtyRegistry {
         Self::dir_in_use_locked(&self.inner.lock(), &dirs)
     }
 
+    /// PRD #2828: how many agents run or are starting in `dir`, for a message.
+    /// Told from the directories recorded at their starts, as
+    /// [`Self::dir_in_use`] is, so it waits for no other agent's. Blocking: it
+    /// resolves `dir`.
+    pub fn agents_in_dir(&self, dir: &std::path::Path) -> usize {
+        let dirs = spellings(dir);
+        let within = |path: &PathBuf| dirs.iter().any(|dir| path_within(path, dir));
+        let inner = self.inner.lock();
+        let live = inner.agents.values().filter(|agent| {
+            !agent.exited.load(Ordering::SeqCst) && agent.rooted_dirs().any(|d| within(&d))
+        });
+        let unconfirmed = inner.unconfirmed_agents.values().map(|a| &a.root_dirs);
+        let recorded = unconfirmed.chain(inner.pending_spawn_dirs.values());
+        live.count() + recorded.filter(|dirs| dirs.iter().any(within)).count()
+    }
+
     /// Issue #1612: authorise deleting `dir`. `None` when anything this
     /// registry runs or is starting is rooted in it ([`Self::dir_in_use`]);
     /// otherwise a hold that, until it is dropped, refuses every spawn whose

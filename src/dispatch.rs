@@ -1907,8 +1907,7 @@ enum RollbackOutcome {
 /// path in `daemon_protocol` takes before its own removal, so the two call sites
 /// cannot drift on what "rooted in" means, and no agent starts in the tree while
 /// it is being removed. When it is refused,
-/// [`agents_rooted_in_worktree`](crate::worktree::agents_rooted_in_worktree)
-/// counts the agents the message tells the user to close. Note the hazard here differs in kind from #236's (the
+/// [`AgentPtyRegistry::agents_in_dir`] counts the agents the message tells the user to close. Note the hazard here differs in kind from #236's (the
 /// tab-close path's "never force-remove a dirty tree"): this is about live
 /// processes, not uncommitted content, which is why `Force` is still correct once
 /// the tree is genuinely empty of agents.
@@ -1938,17 +1937,19 @@ async fn rollback_dispatched_worktree(
     branch: &str,
 ) -> RollbackOutcome {
     // Held until this returns, so nothing starts in the tree while it is
-    // removed. Taken from the folders the registry recorded, so it waits for no
-    // other agent's folder; only the message's count resolves those.
+    // removed. It and the count compare the folders the registry recorded, so
+    // neither waits for another agent's folder.
     let Some(_removal_hold) = crate::close_agents::hold_for_removal(registry, worktree_dir).await
     else {
-        // An agent that is still starting is in no record yet, hence at least one.
-        let live = crate::worktree::count_agents_rooted_in(
-            registry.agent_records_for_worktree_cleanup(),
-            worktree_dir,
-        )
-        .await
-        .max(1);
+        // At least one: what refused the hold may be gone by now, or be a pane
+        // between two agents.
+        let live = {
+            let (registry, dir) = (Arc::clone(registry), worktree_dir.to_path_buf());
+            tokio::task::spawn_blocking(move || registry.agents_in_dir(&dir))
+                .await
+                .unwrap_or(1)
+                .max(1)
+        };
         tracing::warn!(
             worktree = %worktree_dir.display(),
             live,
@@ -4271,8 +4272,8 @@ mod tests {
     /// Scenario: a dispatch's spawn failed, and an agent starts in its worktree
     /// while the rollback is between its check and the removal. The start is
     /// refused, or the worktree stays, and once the rollback is done nothing
-    /// holds the folder. An agent on its way there before the check keeps the
-    /// worktree, its branch and its record.
+    /// holds the folder. Two agents on their way there before the check keep the
+    /// worktree, its branch and its record, and both are counted.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_rollback_never_removes_the_tree_under_an_agent_started_meanwhile() {
@@ -4328,12 +4329,14 @@ mod tests {
         let starting = registry
             .reserve_spawn_in_for_test(&worktree_dir)
             .expect("the hold ends with the rollback");
+        let second = registry.reserve_spawn_in_for_test(&worktree_dir).unwrap();
         let outcome =
             rollback_dispatched_worktree(&registry, &worktrees, &worktree_dir, &repo, branch).await;
-        assert_eq!(outcome, RollbackOutcome::Retained { live: 1 });
+        assert_eq!(outcome, RollbackOutcome::Retained { live: 2 });
         assert!(worktree_dir.exists() && branch_exists(tmp.path(), &repo, branch));
         assert!(worktrees.lock().unwrap().contains_key(&worktree_dir));
         registry.release_spawn_for_test(&starting);
+        registry.release_spawn_for_test(&second);
     }
 
     /// PR #2431 round 5: a single-agent dispatch `name`, with a caller and a
