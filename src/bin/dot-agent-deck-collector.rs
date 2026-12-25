@@ -1543,7 +1543,7 @@ mod linux {
                 total: GENEROUS,
             };
             let work = InProgress::Sampling(sampling, exporter);
-            tokio::time::timeout(BOUND, shutdown(Instant::now(), work, budget))
+            let _ = tokio::time::timeout(BOUND, shutdown(Instant::now(), work, budget))
                 .await
                 .expect("the shutdown outlived its bound");
             let mut points = Vec::new();
@@ -1571,7 +1571,7 @@ mod linux {
                 exporter_to(endpoint),
             );
             let stopped = Instant::now();
-            tokio::time::timeout(BOUND, shutdown(stopped, work, budget))
+            let _ = tokio::time::timeout(BOUND, shutdown(stopped, work, budget))
                 .await
                 .expect("the shutdown outlived its bound");
             let took = stopped.elapsed();
@@ -1612,7 +1612,7 @@ mod linux {
                 stop,
                 budget,
             );
-            tokio::time::timeout(BOUND, looped)
+            let _ = tokio::time::timeout(BOUND, looped)
                 .await
                 .expect("the loop outlived its bound");
             let took = signalled.await.unwrap().elapsed();
