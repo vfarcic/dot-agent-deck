@@ -352,6 +352,15 @@ pub fn install(
     request: &InstallRequest,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Outcome, String> {
+    install_reading(request, &|path| std::fs::read_to_string(path), progress)
+}
+
+/// [`install`], reading the written values file back with `read`.
+fn install_reading(
+    request: &InstallRequest,
+    read: &dyn Fn(&Path) -> std::io::Result<String>,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Outcome, String> {
     let mut report = |step: Step, update: StepUpdate| progress(Progress { step, update });
     let fail = |report: &mut dyn FnMut(Step, StepUpdate), step: Step, why: String| {
         report(step, StepUpdate::Failed(why.clone()));
@@ -433,7 +442,7 @@ pub fn install(
 
     // 3. Install, or show the command.
     if request.route == Route::ShowCommand {
-        let values = match written_values(&request.values_file) {
+        let values = match written_values(&request.values_file, read) {
             Ok(values) => values,
             Err(why) => return fail(&mut report, Step::Prepare, why),
         };
@@ -447,6 +456,15 @@ pub fn install(
         }));
     }
     report(Step::Helm, StepUpdate::Running);
+    if !prepared.helm_first.is_empty() {
+        report(
+            Step::Helm,
+            StepUpdate::Note("clearing an earlier install that was interrupted".into()),
+        );
+        if let Err(why) = run_helm(&prepared.helm_first) {
+            return fail(&mut report, Step::Helm, why);
+        }
+    }
     match run_helm(&prepared.helm_args) {
         Ok(()) => report(
             Step::Helm,
@@ -510,8 +528,11 @@ pub fn install(
 
 /// The values file `prepare` just wrote, to show beside the command that
 /// reads it, or why it could not be read.
-fn written_values(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| {
+fn written_values(
+    path: &Path,
+    read: &dyn Fn(&Path) -> std::io::Result<String>,
+) -> Result<String, String> {
+    read(path).map_err(|e| {
         format!(
             "the values file {} was written and could not be read back: {e}. The command that installs the deck reads it, so it is not shown.",
             crate::cluster_deck_cli::shown_value(&path.to_string_lossy())
@@ -560,16 +581,48 @@ pub(crate) fn wait_started(
 /// Run `helm` with `args`, within its time and output limits; what it said
 /// when it fails is shown as text from outside.
 pub(crate) fn run_helm(args: &[String]) -> Result<(), String> {
-    run_helm_with(&Tool::Helm.program(), args)
+    helm_output(&Tool::Helm.program(), args)
+        .map(|_| ())
+        .map_err(|e| match e {
+            HelmError::Missing => format!("{e}, or use Prepare and show the command"),
+            HelmError::Failed(why) => why,
+        })
 }
 
 /// [`run_helm`] with `program` for `helm` (PRD #2662 M9e: a test's stand-in).
 pub(crate) fn run_helm_with(program: &std::ffi::OsStr, args: &[String]) -> Result<(), String> {
-    helm_output(program, args).map(|_| ())
+    helm_output(program, args)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Why a `helm` command gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HelmError {
+    /// `helm` is not on this computer.
+    Missing,
+    /// It ran, or was stopped; the reason, escaped and cut.
+    Failed(String),
+}
+
+impl HelmError {
+    /// Whether the cluster refused the request for lack of permission.
+    pub(crate) fn is_forbidden(&self) -> bool {
+        matches!(self, Self::Failed(said) if said.contains("forbidden"))
+    }
+}
+
+impl std::fmt::Display for HelmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("helm was not found: install it"),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
 }
 
 /// [`run_helm_with`], answering what `helm` printed.
-pub(crate) fn helm_output(program: &std::ffi::OsStr, args: &[String]) -> Result<String, String> {
+pub(crate) fn helm_output(program: &std::ffi::OsStr, args: &[String]) -> Result<String, HelmError> {
     let run = async {
         let mut child = tokio::process::Command::new(program)
             .args(args)
@@ -580,10 +633,9 @@ pub(crate) fn helm_output(program: &std::ffi::OsStr, args: &[String]) -> Result<
             .spawn()
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
-                    "helm was not found: install it, or use Prepare and show the command"
-                        .to_string()
+                    HelmError::Missing
                 }
-                _ => format!("helm could not be started: {e}"),
+                _ => HelmError::Failed(format!("helm could not be started: {e}")),
             })?;
         let (out, err) = (child.stdout.take(), child.stderr.take());
         let finish = async {
@@ -605,11 +657,11 @@ pub(crate) fn helm_output(program: &std::ffi::OsStr, args: &[String]) -> Result<
             }
             Ok(Ok((_, stderr, status))) => {
                 let said = String::from_utf8_lossy(&stderr);
-                return Err(if said.trim().is_empty() {
+                return Err(HelmError::Failed(if said.trim().is_empty() {
                     format!("helm exited with {status}")
                 } else {
                     format!("helm said: {}", outside_text(said.trim()))
-                });
+                }));
             }
             Ok(Err(e)) => format!("helm stopped: {}", e.to_string().replace("kubectl", "helm")),
             Err(_) => format!(
@@ -618,12 +670,12 @@ pub(crate) fn helm_output(program: &std::ffi::OsStr, args: &[String]) -> Result<
             ),
         };
         crate::cluster_deck_cli::stop_and_wait(&mut child).await;
-        Err(why)
+        Err(HelmError::Failed(why))
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("helm could not be started: {e}"))?
+        .map_err(|e| HelmError::Failed(format!("helm could not be started: {e}")))?
         .block_on(run)
 }
 
@@ -850,15 +902,75 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("v.yaml");
         std::fs::write(&file, "deck:\n").unwrap();
-        assert_eq!(written_values(&file).unwrap(), "deck:\n");
+        let read = |path: &Path| std::fs::read_to_string(path);
+        assert_eq!(written_values(&file, &read).unwrap(), "deck:\n");
         std::fs::remove_file(&file).unwrap();
-        let why = written_values(&file).unwrap_err();
+        let why = written_values(&file, &read).unwrap_err();
         assert!(
             why.contains("v.yaml") && why.contains("could not be read back"),
             "{why}"
         );
-        let why = written_values(&dir.path().join(TOKEN).join("v.yaml")).unwrap_err();
+        let why = written_values(&dir.path().join(TOKEN).join("v.yaml"), &read).unwrap_err();
         assert!(!why.contains("glpat-"), "{why}");
+    }
+
+    /// The command that installs the deck reads the values file, so one that
+    /// was written and cannot be read back fails Prepare and shows no command.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_values_file_fails_prepare_and_shows_no_command() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const KUBECTL: &str = r#"#!/bin/sh
+case " $* " in
+  *" auth can-i "*) echo yes ;;
+  *" version "*) echo '{"serverVersion":{"gitVersion":"v1.36.1"}}' ;;
+  *" get clustertrustbundles "*) echo servicedns.podcert.ate.dev/identity ;;
+  *" get deployment ate-api-server "*) echo 'ghcr.io/agent-substrate/ateapi:v1.0.1@sha256:0123' ;;
+  *" get namespace "*) echo 'team-a|true' ;;
+  *" get storageclasses "*) echo '{"items":[{"metadata":{"name":"standard","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}]}' ;;
+  *" get workerpools.ate.dev "*) echo '{"items":[]}' ;;
+  *" create --filename=- "*) cat > /dev/null ;;
+esac
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let kubectl = dir.path().join("kubectl");
+        crate::test_isolation::write_script(&kubectl, KUBECTL).unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var(crate::cluster_link::kubectl::KUBECTL_ENV, &kubectl) };
+        let request = InstallRequest {
+            form: SetupForm {
+                context: "kind-dot".into(),
+                namespace: "team-a".into(),
+                name: "team-deck".into(),
+                cpu: "2".into(),
+                memory: "8Gi".into(),
+                ..SetupForm::default()
+            },
+            route: Route::ShowCommand,
+            allow_unknown_substrate_version: false,
+            values_file: dir.path().join("v.yaml"),
+            remotes: dir.path().join("remotes.toml"),
+            start_timeout: Duration::from_secs(1),
+        };
+        let shown = install_reading(&request, &|path| std::fs::read_to_string(path), &mut |_| ());
+        assert!(matches!(shown, Ok(Outcome::ShowCommand(_))), "{shown:?}");
+        let mut seen = Vec::new();
+        let why = install_reading(
+            &request,
+            &|_| Err(std::io::ErrorKind::PermissionDenied.into()),
+            &mut |p| seen.push(p),
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("could not be read back") && !why.contains("helm upgrade"),
+            "{why}"
+        );
+        let last = seen.last().unwrap();
+        assert!(
+            last.step == Step::Prepare && matches!(last.update, StepUpdate::Failed(_)),
+            "{last:?}"
+        );
     }
 
     #[test]

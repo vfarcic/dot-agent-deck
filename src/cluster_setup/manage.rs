@@ -100,9 +100,9 @@ impl Programs {
 pub enum InstalledBy {
     /// `helm`, by this computer or anyone's: a release of this name.
     Helm { release: String },
-    /// Its workload names a Helm release of this name that is not shown to be
-    /// this deck's: `why` says what was found. Nothing touches the release.
-    OtherRelease { release: String, why: String },
+    /// Its workload names a Helm release that is not shown to be this deck's.
+    /// Nothing touches the release.
+    OtherRelease(Doubt),
     /// Argo CD, which renders the chart and leaves no Helm release.
     ArgoCd,
     /// Flux, which labels what it applies.
@@ -118,7 +118,7 @@ impl InstalledBy {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Helm { .. } => "Helm",
-            Self::OtherRelease { .. } => "a Helm release that is not this deck's",
+            Self::OtherRelease(_) => "a Helm release that is not this deck's",
             Self::ArgoCd => "Argo CD",
             Self::Flux => "Flux",
             Self::Render => "a plain render",
@@ -131,6 +131,35 @@ impl InstalledBy {
         matches!(self, Self::ArgoCd | Self::Flux | Self::Render)
     }
 }
+
+/// Why a Helm release is not shown to be a deck's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doubt {
+    /// What was found, or why it could not be checked.
+    pub why: String,
+    /// What a person does about it, naming no command against the release.
+    pub next: String,
+    /// Whether Helm's record was read and says the release is another's.
+    pub another: bool,
+}
+
+/// What Helm has under the name a deck would be installed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameInHelm {
+    /// No release.
+    Free,
+    /// This deck's own release, and the deck is installed.
+    Installed,
+    /// This deck's own, from an install that failed, with no deck running:
+    /// Helm installs over it.
+    Failed,
+    /// This deck's own, from an install that was interrupted, with no deck
+    /// running: Helm refuses to install over it until it is uninstalled.
+    Interrupted,
+}
+
+/// The status Helm leaves on a release whose install was interrupted.
+const PENDING_INSTALL: &str = "pending-install";
 
 /// How the deck whose workload is `statefulset` (the JSON `kubectl get`
 /// prints, null when it is not there) came into the cluster; `release_exists`
@@ -199,20 +228,7 @@ pub fn installed_by(programs: &Programs, entry: &ClusterDeckEntry) -> Result<Ins
     let target = target_of(entry);
     let statefulset = workload(programs, &target, &entry.id)?;
     let found = classify(&statefulset, |release| {
-        let selector = format!("owner=helm,name={release}");
-        programs
-            .kubectl(&target)
-            .json(&[
-                "get",
-                "secrets",
-                "--namespace",
-                &target.namespace,
-                "--selector",
-                &selector,
-                "--output",
-                "json",
-            ])
-            .map(|list| list["items"].as_array().is_some_and(|i| !i.is_empty()))
+        release_exists(programs, &target, release)
             .map_err(|e| format!("looking for the deck's Helm release failed: {e}"))
     })?;
     let InstalledBy::Helm { release } = found else {
@@ -220,10 +236,78 @@ pub fn installed_by(programs: &Programs, entry: &ClusterDeckEntry) -> Result<Ins
     };
     Ok(
         match release_is_the_decks(programs, &target, &entry.id, &release) {
-            Ok(()) => InstalledBy::Helm { release },
-            Err(why) => InstalledBy::OtherRelease { release, why },
+            Ok(_) => InstalledBy::Helm { release },
+            Err(doubt) => InstalledBy::OtherRelease(doubt),
         },
     )
+}
+
+/// Whether Helm has a release named `release` in `target`'s namespace, in
+/// any state.
+fn release_exists(
+    programs: &Programs,
+    target: &Target,
+    release: &str,
+) -> Result<bool, KubectlError> {
+    let selector = format!("owner=helm,name={release}");
+    programs
+        .kubectl(target)
+        .json(&[
+            "get",
+            "secrets",
+            "--namespace",
+            &target.namespace,
+            "--selector",
+            &selector,
+            "--output",
+            "json",
+        ])
+        .map(|list| list["items"].as_array().is_some_and(|i| !i.is_empty()))
+}
+
+/// What Helm has under `target`'s name, which `helm upgrade --install` would
+/// upgrade. `id` is the deck prepared under that name, if one is. A release
+/// that is not shown to be that deck's is refused, in words that end with
+/// what to do and have no full stop.
+pub fn name_in_helm(
+    programs: &Programs,
+    target: &Target,
+    id: Option<&str>,
+) -> Result<NameInHelm, String> {
+    const RENAME: &str = "choose another name for this deck";
+    let shown = target.shown();
+    let (name, namespace) = (&shown.name, &shown.namespace);
+    let exists = release_exists(programs, target, &target.name).map_err(|e| {
+        format!(
+            "whether namespace {namespace} has a Helm release named {name} could not be read: {e}. Check that you may list Secrets there, then try again"
+        )
+    })?;
+    if !exists {
+        return Ok(NameInHelm::Free);
+    }
+    let taken = format!(
+        "namespace {namespace} already has a Helm release named {name} that is not this deck's, and installing would replace it"
+    );
+    let Some(id) = id else {
+        return Err(format!("{taken}: {RENAME}"));
+    };
+    match release_is_the_decks(programs, target, id, &target.name) {
+        Ok(status) => {
+            let unfinished = match status.as_str() {
+                "failed" => NameInHelm::Failed,
+                PENDING_INSTALL => NameInHelm::Interrupted,
+                _ => return Ok(NameInHelm::Installed),
+            };
+            let ready = &workload(programs, target, id)?["status"]["readyReplicas"];
+            Ok(if ready.as_u64().unwrap_or(0) > 0 {
+                NameInHelm::Installed
+            } else {
+                unfinished
+            })
+        }
+        Err(doubt) if doubt.another => Err(format!("{taken} ({}): {RENAME}", doubt.why)),
+        Err(doubt) => Err(format!("{}. {}, or {RENAME}", doubt.why, doubt.next)),
+    }
 }
 
 /// The chart a deck is installed with, as a release's record names it.
@@ -231,43 +315,70 @@ const CHART_NAME: &str = "dot-agent-deck";
 
 /// Whether `release` is deck `id`'s, by Helm's own record of it: it is of the
 /// deck's chart, and its manifest holds the deck's StatefulSet and no object
-/// without the deck's id. An error says what was found instead.
+/// without the deck's id. Answers the release's status.
 fn release_is_the_decks(
     programs: &Programs,
     target: &Target,
     id: &str,
     release: &str,
-) -> Result<(), String> {
+) -> Result<String, Doubt> {
+    use super::install::HelmError;
     use crate::cluster_deck_cli::outside_name;
     let shown = outside_name(release);
+    let (major, minor) = super::tools::HELM_AT_LEAST;
+    let unread = |why: String, next: String| Doubt {
+        why: format!("whether the Helm release {shown} is this deck's could not be checked: {why}"),
+        next,
+        another: false,
+    };
+    let look = || {
+        format!(
+            "Check that helm {major}.{minor} or later reaches the cluster from this computer, then try again"
+        )
+    };
+    let another = |why: String| Doubt {
+        why,
+        next: format!(
+            "Find out how this deck was installed and make the change that way, or ask whoever installed it to put the deck's own release in the annotation {HELM_RELEASE_ANNOTATION} of its StatefulSet"
+        ),
+        another: true,
+    };
     let ask = |what: &str, extra: &[&str]| {
         let mut args: Vec<String> = vec!["get".into(), what.into(), release.into()];
         args.extend(helm_flags(target));
         args.extend(extra.iter().map(|arg| arg.to_string()));
-        super::install::helm_output(&programs.helm, &args).map_err(|e| {
-            format!("whether the Helm release {shown} is this deck's could not be checked: {e}")
+        super::install::helm_output(&programs.helm, &args).map_err(|e| match &e {
+            HelmError::Missing => unread(
+                "helm was not found".into(),
+                format!("Install helm {major}.{minor} or later on this computer, then try again"),
+            ),
+            e if e.is_forbidden() => unread(
+                e.to_string(),
+                format!(
+                    "Ask the cluster's administrator for permission to read Secrets in namespace {}, where Helm keeps its releases, then try again",
+                    target.shown().namespace
+                ),
+            ),
+            e => unread(e.to_string(), look()),
         })
     };
-    let metadata = ask("metadata", &["--output", "json"])?;
-    let chart = serde_json::from_str::<serde_json::Value>(&metadata)
-        .ok()
-        .and_then(|m| m["chart"].as_str().map(str::to_string))
-        .ok_or_else(|| {
-            format!("whether the Helm release {shown} is this deck's could not be checked: helm named no chart for it")
-        })?;
+    let metadata: serde_json::Value =
+        serde_json::from_str(&ask("metadata", &["--output", "json"])?).unwrap_or_default();
+    let chart = metadata["chart"]
+        .as_str()
+        .ok_or_else(|| unread("helm named no chart for it".into(), look()))?;
     if chart != CHART_NAME {
-        return Err(format!(
-            "the Helm release {shown}, which the deck's StatefulSet names, is of the chart {}, not {CHART_NAME}: it is another app's",
-            outside_name(&chart)
-        ));
+        return Err(another(format!(
+            "the Helm release {shown} is of the chart {}, not {CHART_NAME}: it is another app's",
+            outside_name(chart)
+        )));
     }
-    if manifest_is_the_decks(&ask("manifest", &[])?, id) {
-        Ok(())
-    } else {
-        Err(format!(
-            "the Helm release {shown}, which the deck's StatefulSet names, does not hold this deck (id {id}) alone: it is another deck's or another app's"
-        ))
+    if !manifest_is_the_decks(&ask("manifest", &[])?, id) {
+        return Err(another(format!(
+            "the Helm release {shown} does not hold this deck (id {id}) alone: it is another deck's or another app's"
+        )));
     }
+    Ok(metadata["status"].as_str().unwrap_or_default().to_string())
 }
 
 /// Whether the release `manifest` holds deck `id`'s StatefulSet, and every
@@ -527,11 +638,13 @@ pub fn remove(
             owner: owner::remove_commands(&target, &entry.id, None),
         });
     }
-    if let InstalledBy::OtherRelease { why, .. } = &installed {
-        let _ = failed(progress, RemoveStep::Access, why.clone());
+    if let InstalledBy::OtherRelease(doubt) = &installed {
+        let _ = failed(progress, RemoveStep::Access, doubt.why.clone());
         return Ok(RemoveOutcome::NotItsRelease {
             message: format!(
-                "Nothing was removed: {why}.\n{}",
+                "Nothing was removed: {}. {}.\n{}",
+                doubt.why,
+                doubt.next,
                 by_hand(entry, &target, &installed)
             ),
         });
@@ -557,7 +670,8 @@ pub fn remove(
             let _ = failed(progress, RemoveStep::Agents, why.clone());
             return Ok(RemoveOutcome::NoAnswer {
                 message: format!(
-                    "Nothing was removed: {why}.\n{}",
+                    "Nothing was removed: {}.\n{}",
+                    why.trim_end_matches('.'),
                     by_hand(entry, &target, &installed)
                 ),
             });
@@ -637,7 +751,7 @@ fn by_hand(entry: &ClusterDeckEntry, target: &Target, installed: &InstalledBy) -
             format!("helm {}", quoted(&uninstall_args(&shown, release)))
         }
         // Never the release: only what carries this deck's id.
-        InstalledBy::OtherRelease { .. } => format!(
+        InstalledBy::OtherRelease(_) => format!(
             "kubectl {} --namespace {} delete statefulsets,serviceaccounts,configmaps,secrets --selector {}={}",
             target.cluster_flags(),
             shell_quote(&shown.namespace),
@@ -686,7 +800,7 @@ fn helm_flags(target: &Target) -> Vec<String> {
 }
 
 /// What `helm uninstall` is run with.
-fn uninstall_args(target: &Target, release: &str) -> Vec<String> {
+pub(crate) fn uninstall_args(target: &Target, release: &str) -> Vec<String> {
     let mut args: Vec<String> = vec!["uninstall".into(), release.into()];
     args.extend(helm_flags(target));
     args.push("--wait".into());
@@ -699,7 +813,7 @@ fn uninstall_access(programs: &Programs, target: &Target) -> Result<Option<Strin
     let kubectl = programs.kubectl(target);
     let mut missing = Vec::new();
     for resource in ["statefulsets", "serviceaccounts", "configmaps", "secrets"] {
-        match kubectl.can_i("delete", resource, Some(&target.namespace)) {
+        match kubectl.can_i("delete", resource, None, Some(&target.namespace)) {
             Ok(true) => {}
             Ok(false) => missing.push(resource),
             Err(e) => return Err(format!("checking your access failed: {e}")),
@@ -1088,26 +1202,41 @@ fn change_within(
     note: &mut dyn FnMut(String),
 ) -> Result<String, String> {
     let entry = &request.entry;
-    let release = match installed_by(programs, entry)? {
-        InstalledBy::Helm { release } => release,
-        InstalledBy::Missing => {
-            return Err(format!(
-                "{} is no longer in the cluster.",
-                shown_field(&entry.name)
-            ));
+    let name = shown_field(&entry.name);
+    let unchanged = |why: &str, next: &str| {
+        let why = why.trim_end_matches('.');
+        Err(format!("{name} was not changed: {why}. {next}."))
+    };
+    let release = match installed_by(programs, entry) {
+        Ok(InstalledBy::Helm { release }) => release,
+        Ok(InstalledBy::Missing) => {
+            return unchanged(
+                "it is no longer in the cluster",
+                "Install it again, or use Remove deck to take it off this computer's list",
+            );
         }
-        InstalledBy::OtherRelease { why, .. } => {
-            return Err(format!(
-                "{} was not changed: {why}.",
-                shown_field(&entry.name)
-            ));
+        Ok(InstalledBy::OtherRelease(doubt)) => return unchanged(&doubt.why, &doubt.next),
+        Ok(InstalledBy::Render) => {
+            return unchanged(
+                "it was installed by a plain render and has no Helm release",
+                "Render the chart again with the change and apply it the way it was applied before",
+            );
         }
-        other => {
-            return Err(format!(
-                "{} was installed by {} and has no Helm release: change it through that tool instead.",
-                shown_field(&entry.name),
-                other.label()
-            ));
+        Ok(tool) => {
+            let tool = tool.label();
+            return unchanged(
+                &format!("it was installed by {tool} and has no Helm release"),
+                &format!("Make the change in the repository {tool} applies it from"),
+            );
+        }
+        Err(why) => {
+            return unchanged(
+                &why,
+                &format!(
+                    "Check that kubectl reaches the cluster and that you may read StatefulSets and Secrets in namespace {}, then try again",
+                    shown_field(&entry.namespace)
+                ),
+            );
         }
     };
     let target = target_of(entry);
@@ -1508,10 +1637,11 @@ mod tests {
             text.contains("`helm list --kube-context '(hidden: it looks like a credential)' --namespace team-a`"),
             "{text}"
         );
-        let other = InstalledBy::OtherRelease {
-            release: TOKEN.into(),
+        let other = InstalledBy::OtherRelease(Doubt {
             why: "w".into(),
-        };
+            next: "n".into(),
+            another: true,
+        });
         let text = by_hand(&entry, &target, &other);
         assert!(
             !text.contains("glpat-")
@@ -1642,7 +1772,9 @@ echo "the stand-in kubectl refuses: $*" >&2; exit 3
 dir="$(dirname "$0")"
 printf 'helm %s\n' "$*" >> "$dir/calls"
 case "$1" in
-  get) cat "$dir/$2"; exit 0 ;;
+  get)
+    if [ -e "$dir/$2.err" ]; then cat "$dir/$2.err" >&2; exit 1; fi
+    cat "$dir/$2"; exit 0 ;;
   uninstall) rm -f "$dir/set"; exit 0 ;;
   upgrade) exit 0 ;;
 esac
@@ -2281,6 +2413,12 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
             ] {
                 let (_, finished) = cluster.run(&action, || panic!("the deck is not asked"));
                 assert!(!finished.ok && finished.text.contains(said), "{finished:?}");
+                assert!(
+                    finished.text.contains("team-deck was not changed: ")
+                        && !finished.text.contains("helm uninstall")
+                        && !finished.text.contains("helm upgrade"),
+                    "{finished:?}"
+                );
             }
             let calls = cluster.calls();
             assert!(
@@ -2291,6 +2429,156 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
             );
             assert!(cluster.listed());
         }
+    }
+
+    /// An upgrade or a credentials change that is refused says what to do
+    /// about that reason, and offers no Helm command.
+    #[test]
+    fn a_refused_change_says_what_to_do_next() {
+        type Plant = fn(&Cluster);
+        /// Its name, how the deck was installed, what is planted, and what
+        /// the refusal says: why, and what to do.
+        type Case = (
+            &'static str,
+            &'static str,
+            Plant,
+            &'static str,
+            &'static str,
+        );
+        let cases: [Case; 6] = [
+            (
+                "helm is missing",
+                "helm",
+                |c| std::fs::remove_file(c.root.join("helm")).unwrap(),
+                "helm was not found",
+                "Install helm 3.14 or later on this computer, then try again.",
+            ),
+            (
+                "Helm's record may not be read",
+                "helm",
+                |c| {
+                    std::fs::write(c.root.join("metadata.err"), "Error: secrets is forbidden: User \"dev\" cannot list resource \"secrets\"\n").unwrap()
+                },
+                "secrets is forbidden",
+                "Ask the cluster's administrator for permission to read Secrets in namespace team-a",
+            ),
+            (
+                "helm get fails",
+                "helm",
+                |c| {
+                    std::fs::write(
+                        c.root.join("manifest.err"),
+                        "Error: Kubernetes cluster unreachable\n",
+                    )
+                    .unwrap()
+                },
+                "Error: Kubernetes cluster unreachable",
+                "Check that helm 3.14 or later reaches the cluster from this computer, then try again.",
+            ),
+            (
+                "another app's release",
+                "helm",
+                |c| std::fs::write(c.root.join("metadata"), r#"{"chart":"shop"}"#).unwrap(),
+                "it is another app's",
+                "Find out how this deck was installed and make the change that way",
+            ),
+            (
+                "Argo CD",
+                "argo",
+                |_| (),
+                "it was installed by Argo CD and has no Helm release",
+                "Make the change in the repository Argo CD applies it from.",
+            ),
+            (
+                "gone",
+                "helm",
+                |c| std::fs::remove_file(c.root.join("set")).unwrap(),
+                "it is no longer in the cluster",
+                "Install it again",
+            ),
+        ];
+        for (name, how, plant, why, next) in cases {
+            let cluster = Cluster::with(how);
+            cluster.runs("0.1.0", true);
+            plant(&cluster);
+            for action in [
+                Action::Upgrade(vec![entry()]),
+                Action::Credentials(entry(), Vec::new()),
+            ] {
+                let (_, finished) = cluster.run(&action, || panic!("the deck is not asked"));
+                let text = &finished.text;
+                assert!(
+                    !finished.ok && text.contains(why) && text.contains(next),
+                    "{name}: {text}"
+                );
+                assert!(
+                    !text.contains("Prepare and show") && !text.contains("helm upgrade"),
+                    "{name}: {text}"
+                );
+            }
+            let calls = cluster.calls();
+            assert!(
+                !calls.iter().any(|c| c.starts_with("helm upgrade")),
+                "{name}: {calls:#?}"
+            );
+        }
+    }
+
+    /// What Helm has under a new deck's name decides whether it can be
+    /// installed: nothing, or this deck's own unfinished install, and never
+    /// a release that is not shown to be this deck's. A running deck is not
+    /// an unfinished install, whatever Helm's record says.
+    #[test]
+    fn a_name_helm_holds_for_another_release_is_refused() {
+        let ours = |status: &str| format!(r#"{{"chart":"dot-agent-deck","status":"{status}"}}"#);
+        let look = |cluster: &Cluster, id: Option<&str>| {
+            let target = target_of(&entry());
+            name_in_helm(&cluster.programs, &target, id)
+        };
+        let prepared = Some("k7m2q4xa");
+        let cluster = Cluster::with("helm");
+        std::fs::remove_file(cluster.root.join("releases")).unwrap();
+        assert_eq!(look(&cluster, None), Ok(NameInHelm::Free));
+        assert_eq!(look(&cluster, prepared), Ok(NameInHelm::Free));
+
+        let cluster = Cluster::with("helm");
+        for (status, running, found) in [
+            ("deployed", true, NameInHelm::Installed),
+            ("failed", false, NameInHelm::Failed),
+            ("failed", true, NameInHelm::Installed),
+            ("pending-install", false, NameInHelm::Interrupted),
+            ("pending-install", true, NameInHelm::Installed),
+        ] {
+            std::fs::write(cluster.root.join("metadata"), ours(status)).unwrap();
+            if running {
+                std::fs::write(cluster.root.join("set"), "{}").unwrap();
+                cluster.runs("0.1.0", true);
+            } else {
+                let _ = std::fs::remove_file(cluster.root.join("set"));
+            }
+            assert_eq!(look(&cluster, prepared), Ok(found), "{status} {running}");
+        }
+
+        let why = look(&cluster, None).unwrap_err();
+        assert!(
+            why.contains("already has a Helm release named team-deck that is not this deck's")
+                && why.ends_with("choose another name for this deck"),
+            "{why}"
+        );
+        std::fs::write(cluster.root.join("manifest"), manifest("bcdefghi")).unwrap();
+        let why = look(&cluster, prepared).unwrap_err();
+        assert!(
+            why.contains("does not hold this deck (id k7m2q4xa) alone")
+                && why.ends_with("choose another name for this deck"),
+            "{why}"
+        );
+        std::fs::remove_file(cluster.root.join("helm")).unwrap();
+        let why = look(&cluster, prepared).unwrap_err();
+        assert!(
+            why.contains("helm was not found. Install helm 3.14 or later on this computer")
+                && why.ends_with("or choose another name for this deck"),
+            "{why}"
+        );
     }
 
     /// Without the access to uninstall, nothing is asked or removed; a deck

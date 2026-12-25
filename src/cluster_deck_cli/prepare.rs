@@ -8,6 +8,8 @@
 //! 2. Substrate's version ([`super::check::accept_substrate`]): one this
 //!    build does not support is refused, and so is one that cannot be read
 //!    unless the person accepts it. Nothing is written before this.
+//!    Nor before a Helm release of the deck's name that is not this deck's is
+//!    refused ([`name_in_helm`]), since the command would replace it.
 //! 3. The namespace, created when missing, and its label
 //!    `ate.dev/api-access=true`, which lets the deck's pod reach Substrate's
 //!    control API.
@@ -24,6 +26,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::cluster_setup::manage::{NameInHelm, Programs, name_in_helm, uninstall_args};
 use crate::substrate::credential_list::CredentialList;
 
 use super::keys::{LinkKeys, refusal};
@@ -64,6 +67,10 @@ pub struct Prepared {
     /// The same command's arguments after `helm`, each one value, for a
     /// client that runs it.
     pub helm_args: Vec<String>,
+    /// The arguments of the `helm` command to run before it, which clears an
+    /// earlier install of this deck that did not finish; empty when there is
+    /// none. [`Self::helm`] shows both.
+    pub helm_first: Vec<String>,
     pub owner: String,
     /// What to do with what the shown commands hide; `None` when they hide
     /// nothing.
@@ -141,7 +148,10 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
     };
 
     let shown = target.shown();
-    prepared.id = match existing_deck_id(&target)? {
+    let existing = existing_deck_id(&target)?;
+    let release = name_in_helm(&Programs::this_computer(), &target, existing.as_deref())
+        .map_err(|why| format!("Name: {why}. Nothing was created."))?;
+    prepared.id = match existing {
         Some(id) => {
             prepared.done.push(format!(
                 "Kept deck id {id}: namespace {} already has a deck named {}.",
@@ -291,6 +301,15 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         options.values_file.to_string_lossy().into_owned(),
     ]);
     (prepared.helm, prepared.hidden) = shown_helm(&args);
+    if release == NameInHelm::Interrupted {
+        prepared.helm_first = uninstall_args(&target, &target.name);
+        let (first, _) = shown_helm(&prepared.helm_first);
+        prepared.helm = format!("{first} && {}", prepared.helm);
+        prepared.done.push(
+            "An earlier install of this deck was interrupted: the command below clears it first."
+                .into(),
+        );
+    }
     prepared.helm_args = args;
     prepared.owner = target.owner_command();
     Ok(prepared)

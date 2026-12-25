@@ -491,6 +491,7 @@ case " $* " in
   *" get clustertrustbundles "*) echo servicedns.podcert.ate.dev/identity ;;
   *" get deployment ate-api-server "*) echo 'ghcr.io/agent-substrate/ateapi:v1.0.1@sha256:0123' ;;
   *" get namespace "*) printf 'team-a|true' ;;
+  *" get secrets "*" owner=helm,"*) ;;
   *" get secrets "*) printf 'dot-agent-deck-k7m2q4xa-link-server\ndot-agent-deck-k7m2q4xa-link-client\n' ;;
   *) echo "the stand-in kubectl refuses: $*" >&2; exit 3 ;;
 esac

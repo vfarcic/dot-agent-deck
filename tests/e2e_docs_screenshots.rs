@@ -21,13 +21,13 @@
 
 dot_agent_deck_test_harness::link!();
 #[cfg(target_os = "linux")]
-#[cfg(target_os = "linux")]
 #[path = "support/cluster_reads.rs"]
 mod cluster_reads;
 #[cfg(target_os = "linux")]
 #[path = "support/cluster_terminal.rs"]
 #[allow(dead_code)] // The captures read its screen and send it nothing.
 mod cluster_terminal;
+#[cfg(target_os = "linux")]
 #[path = "support/direct_host_restart.rs"]
 #[allow(dead_code)] // The captures find their hosts themselves.
 mod direct_host_restart;

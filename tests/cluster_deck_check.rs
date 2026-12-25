@@ -228,6 +228,34 @@ fn install_018_check_says_each_problem_on_its_own_line() {
         ),
         (
             (
+                "reading the pod and the Services, and the port-forward",
+                Box::new(|c: &Reads| {
+                    c.set(
+                        "denied",
+                        "get pods\nlist services\ncreate pods/portforward\n",
+                    );
+                }),
+                "you may not get Pods in namespace team-a, or list Services in namespace team-a, or port-forward to Pods in namespace team-a",
+            ),
+            "FAIL] Permission to install",
+            1,
+            &[],
+        ),
+        (
+            (
+                "another app's Helm release of the name",
+                set(
+                    "releases",
+                    r#"{"items":[{"metadata":{"name":"sh.helm.release.v1.team-deck.v1"}}]}"#,
+                ),
+                "already has a Helm release named team-deck that is not this deck's, and installing would replace it: choose another name",
+            ),
+            "FAIL] Name",
+            1,
+            &[],
+        ),
+        (
+            (
                 "the label",
                 Box::new(|c: &Reads| {
                     c.set("namespace", "team-a|");

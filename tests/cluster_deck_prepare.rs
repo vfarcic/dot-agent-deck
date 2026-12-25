@@ -14,7 +14,8 @@ use std::process::Output;
 /// `calls`; its standard input in `stdin-<n>`. The pretend cluster: `ns` (the
 /// namespace exists), `label` (its api-access label), `secrets` (the Secrets'
 /// names), `ids` (the deck ids the labels name), `install` (the install file
-/// in the deck's ConfigMap, once it is installed). `fail-create` makes the
+/// in the deck's ConfigMap, once it is installed), `releases` (the Secrets
+/// Helm keeps for a release of the deck's name). `fail-create` makes the
 /// Secrets' create fail: with the server's refusal it names (`forbidden`,
 /// `exists`, `notfound`, `unauthorized`, `connect`), or else repeating its
 /// input, as a server error might. `with-key` adds to that refusal excerpts
@@ -32,6 +33,8 @@ case "$args" in
   *" get namespace "*) if [ -e "$dir/ns" ]; then printf 'team-a|%s' "$(cat "$dir/label" 2>/dev/null)"; fi ;;
   *" create namespace "*) touch "$dir/ns" ;;
   *" label namespace "*) printf true > "$dir/label" ;;
+  *" get secrets "*" owner=helm,"*) cat "$dir/releases" 2>/dev/null || true ;;
+  *" get statefulset "*) ;;
   *" get secrets "*) cat "$dir/secrets" 2>/dev/null || true ;;
   *" get configmap "*) cat "$dir/install" 2>/dev/null || true ;;
   *" create --filename=- "*)
@@ -100,7 +103,10 @@ impl Cluster {
             .args(args)
             .env_clear()
             .env("HOME", &self.root)
-            .env("PATH", "/usr/bin:/bin")
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.root.join("bin").display()),
+            )
             .env("DOT_AGENT_DECK_KUBECTL", self.root.join("bin/kubectl"))
             .env("DOT_AGENT_DECK_STATE_DIR", self.root.join("state"))
             .output()
@@ -283,7 +289,7 @@ fn install_004_prepare_run_again_keeps_the_id_and_the_keys() {
         .iter()
         .map(|c| c[1].clone())
         .collect();
-    assert_eq!(again, ["get"; 5], "only reads the second time");
+    assert_eq!(again, ["get"; 6], "only reads the second time");
     assert_eq!(cluster.read("secrets").lines().count(), 2);
 }
 
@@ -761,5 +767,59 @@ fn creds_017_prepare_writes_the_credentials_it_is_given() {
         );
         assert!(refusing.calls().is_empty(), "{flags:?}: kubectl ran");
         assert!(!refusing.values().exists(), "{flags:?}: a values file");
+    }
+}
+
+/// `prepare` creates nothing and shows no command when Helm holds the name for
+/// another release; run again after this deck's own install was interrupted,
+/// its command clears that install first, and after one that failed it does not.
+#[test]
+fn prepare_refuses_a_name_helm_holds_for_another_release() {
+    let release = r#"{"items":[{"metadata":{"name":"sh.helm.release.v1.team-deck.v1"}}]}"#;
+    let cluster = Cluster::new();
+    std::fs::write(cluster.state("releases"), release).unwrap();
+    let out = cluster.prepare(&[]);
+    let said = text(&out);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("Helm release named team-deck that is not this deck's")
+            && said.contains("choose another name")
+            && said.contains("Nothing was created"),
+        "{said}"
+    );
+    assert!(!said.contains("helm upgrade"), "{said}");
+    assert!(!cluster.values().exists());
+    for call in cluster.calls() {
+        assert!(
+            !call.iter().any(|word| word == "create" || word == "label"),
+            "{call:?}"
+        );
+    }
+
+    let cluster = Cluster::new();
+    let first = text(&cluster.prepare(&[]));
+    assert!(
+        first.contains("helm upgrade --install") && !first.contains("helm uninstall"),
+        "{first}"
+    );
+    std::fs::write(cluster.state("releases"), release).unwrap();
+    let id = cluster.read("ids").lines().next().unwrap().to_string();
+    let helm = cluster.root.join("bin/helm");
+    for (status, clears) in [("pending-install", true), ("failed", false)] {
+        std::fs::write(
+            &helm,
+            format!(
+                "#!/bin/sh\ncase \"$1 $2\" in\n  'get metadata') echo '{{\"chart\":\"dot-agent-deck\",\"status\":\"{status}\"}}' ;;\n  'get manifest') printf 'kind: StatefulSet\\nmetadata:\\n  name: dot-agent-deck-{id}\\n  labels:\\n    deck.devopstoolkit.ai/id: \"{id}\"\\n' ;;\n  *) exit 2 ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&helm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = cluster.prepare(&[]);
+        let said = text(&out);
+        assert!(out.status.success(), "{status}: {said}");
+        let install = said.find("helm upgrade --install").expect(&said);
+        let clear = said.find("helm uninstall team-deck");
+        assert_eq!(clear.is_some(), clears, "{status}: {said}");
+        assert!(clear.is_none_or(|clear| clear < install), "{said}");
     }
 }

@@ -619,16 +619,21 @@ impl Kubectl {
             .map_err(|_| KubectlError::Failed("kubectl's answer is not JSON".into()))
     }
 
-    /// Ask the cluster whether this user may `verb` `resource`, in
-    /// `namespace` or cluster-wide: `kubectl auth can-i`, which exits 1 for
-    /// a plain "no".
+    /// Ask the cluster whether this user may `verb` `resource`, or its
+    /// `subresource`, in `namespace` or cluster-wide: `kubectl auth can-i`,
+    /// which exits 1 for a plain "no". A subresource has an option of its own
+    /// since kubectl reads `pods/x` as the pod named x.
     pub fn can_i(
         &self,
         verb: &str,
         resource: &str,
+        subresource: Option<&str>,
         namespace: Option<&str>,
     ) -> Result<bool, KubectlError> {
         let mut args: Vec<String> = ["auth", "can-i", verb, resource].map(String::from).into();
+        if let Some(subresource) = subresource {
+            args.push(format!("--subresource={subresource}"));
+        }
         if let Some(namespace) = namespace {
             args.push(format!("--namespace={namespace}"));
         }

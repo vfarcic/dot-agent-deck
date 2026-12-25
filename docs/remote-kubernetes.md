@@ -4,7 +4,7 @@ A DOT Deck (`dot-agent-deck`) installed in a Kubernetes cluster runs its AI codi
 
 ## What you need
 
-- **`kubectl` on your computer**, on your `PATH`. To use one elsewhere, set `DOT_AGENT_DECK_KUBECTL` to its path. DOT Deck has no Kubernetes client of its own: everything it asks the cluster goes through your `kubectl`, with your kubeconfig.
+- **`kubectl` on your computer**, on your `PATH`. To use one elsewhere, set `DOT_AGENT_DECK_KUBECTL` to its path. It runs with your kubeconfig.
 - **The deck, installed in the cluster.** `dot-agent-deck cluster-deck check` says whether the cluster can take one ([Check a cluster before you install](#check-a-cluster-before-you-install)), and `dot-agent-deck cluster-deck prepare --context <context> --namespace <namespace> --name <name> …` prepares its namespace and writes the chart's values, then prints the `helm` command that installs it. Add a `--credential` for each model or git credential its agents use, since that list is fixed at install ([Run Agents in Agent Substrate](substrate.md)). The `--name` given there is the name `remote add` looks for.
 - **A kubeconfig context that reaches the deck's namespace** and may list its pods, read its Secrets and port-forward to its pod. Whoever installed the deck can tell you the context, the namespace and the name it was installed with.
 
@@ -83,9 +83,9 @@ The command writes nothing to the cluster. It prints one line for each of these,
 | --- | --- |
 | **Cluster** | `kubectl` reaches the cluster of that context and is signed in. |
 | **Substrate** | Agent Substrate is installed, in a version this DOT Deck works with. |
-| **Permission to install** | You may read and write what the install needs in the namespace: Secrets, ConfigMaps, ServiceAccounts and StatefulSets. |
+| **Permission to install** | You may do in the namespace what the install and the connection to the deck need: read and write Secrets, ConfigMaps, ServiceAccounts and StatefulSets, read Pods and Services, and port-forward to Pods (`create` on `pods/portforward`). |
 | **Storage** | The deck's own volume has a StorageClass: the cluster's default, or the one you pass with `--storage-class`. |
-| **Name** | No deck of that name is in the namespace. Other decks there are listed with their ids. |
+| **Name** | The namespace has no deck of that name, and no other Helm release of that name, which the install would replace. After an install of this deck that did not finish, you can install again. Other decks there are listed with their ids. |
 | **Agent size** | A CPU and memory size that lets two agents share one of the cluster's workers, as the `--cpu` and `--memory` to give `prepare`. It is a suggestion and never fails. |
 | **Credentials** | One line for each `--credential` you pass, as you will pass it to `prepare`: whether its Secret is there with the keys it needs. A Secret you have not created yet is a warning. |
 
@@ -147,10 +147,10 @@ dot-agent-deck cluster-deck verify --context prod --namespace agent-decks --name
 Run it after the install, after an upgrade, and when the deck does not answer. It writes nothing, and works the same for a deck installed with `helm` and for one a GitOps tool such as Argo CD or Flux applies. It prints a line for each of these and exits with 1 when one fails:
 
 - **Deck** and **Pod**: the deck is installed and its pod runs. When it does not, the line says why, such as an image that cannot be pulled, no room in the cluster, or the last thing the deck said before it stopped.
-- **Containers**, **Security context** and **Mounts**: the pod has the one container, the security context, the volumes and the mounts DOT Deck's chart gives it, whether a changed chart or something else in the cluster changed them.
+- **Containers**, **Security context** and **Mounts**: the pod has the one container, the security context, the volumes and the mounts DOT Deck's chart gives it.
 - **Network**: no Service selects the deck's pod, since the deck is reached through `kubectl port-forward` only. When one does, the line also names the Ingresses that send to it.
 - **Link keys**: the two Secrets that protect the connection exist, and no tool such as Helm, Argo CD or Flux owns them.
-- **Credentials**: one line for each credential the deck was installed with: whether its Secret is there with the keys it needs, and whether the deck may use it, which is the Substrate owner's step from `cluster-deck owner-commands`. A missing Secret or key fails, a missing owner's step is a warning that names the command, and a Secret your account may not read is noted as not checked. When the owner's grant takes only Secrets with certain labels, the line says whether the Secret carries them, and warns with what to change when it does not. It reads the names of a Secret's keys, never their values.
+- **Credentials**: one line for each credential the deck was installed with: whether its Secret is there with the keys it needs, and whether the deck may use it, which is the Substrate owner's step from `cluster-deck owner-commands`. A missing Secret or key fails, a missing owner's step is a warning that names the command, and a Secret your account may not read is noted as not checked. It reads the names of a Secret's keys, never their values.
 
 `verify` does not compare the deck's image or command, the roles its account has, or network endpoints someone made by hand without a selector.
 
@@ -181,13 +181,13 @@ Removing a deck deletes every one of its agents and their sandboxes, uninstalls 
 
 From an agent's pane, `remote remove --uninstall`, `remote upgrade` of a deck in a cluster and `cluster-deck credentials` are refused, and so are **Remove deck**, **Upgrade** and **Apply** in a TUI or a desktop app started there, with a message asking the agent to ask you to do it.
 
-Once you confirm, the deck starts no more agents or dispatches, and its Substrate settings read **Being removed** in both clients. It waits, up to a minute, for sandboxes Substrate is still deleting. When it ends, the deck prints the commands a Substrate owner runs to finish: delete the deck's atespace, which succeeds only when it is empty, and take the deck out of the router's allow-list and the credentials grant. `dot-agent-deck cluster-deck owner-commands --remove` prints them again only while the deck's workload or its link keys are still in the cluster, since it reads the deck's id from them; once Remove has deleted both, use the commands Remove printed.
+Once you confirm, the deck starts no more agents or dispatches, and its Substrate settings read **Being removed** in both clients. It waits, up to a minute, for sandboxes Substrate is still deleting. When it ends, the deck prints the commands a Substrate owner runs to finish: delete the deck's atespace, which succeeds only when it is empty, and take the deck out of the router's allow-list and the credentials grant. Keep them: `dot-agent-deck cluster-deck owner-commands --remove` cannot print them again once Remove has deleted the deck and its keys.
 
 When something stops it, nothing after that step runs, and running Remove again carries on from where it stopped:
 
 - **Removal is incomplete**: something the deck could not delete is listed with why and the command that deletes it by hand; the deck stays installed.
 - **A deck installed from a repository** (Argo CD, Flux, or a plain render applied with `kubectl`): its agents are deleted and it starts no more, but it is not uninstalled. Remove it from the repository its tool applies, then press Remove again to delete its keys and this entry.
-- **The Helm release is not this deck's**: the deck names a Helm release that `helm` shows to be another app's, or that could not be checked. Nothing was removed and the release is left alone; the message says what was found and gives the commands that delete this deck by hand. **Upgrade** and **Change credentials** refuse for the same reason.
+- **The Helm release is not this deck's**: the deck names a Helm release that `helm` shows to be another app's, or that could not be checked. Nothing was removed and the release is left alone; the message says what was found and gives the commands that delete this deck by hand. **Upgrade** and **Change credentials** refuse for the same reason ([When an upgrade or a credentials change is refused](#when-an-upgrade-or-a-credentials-change-is-refused)).
 - **The removal did not reach the deck, or the deck refused it**: nothing was removed, and the message gives the `helm uninstall` command and the commands a Substrate owner runs to remove it by hand.
 - **The deck's answer was lost**: the deck may have deleted some or all of its agents, and once it has begun it starts no agent. Nothing was uninstalled. Press Remove again: the deck carries on and says what is left. The message also gives the commands to remove it by hand.
 - **The deck's entry on this computer changed after you were asked**, for example because another window removed it: nothing was changed. Open the deck again and try again; Upgrade and Change credentials do the same.
@@ -198,7 +198,7 @@ When something stops it, nothing after that step runs, and running Remove again 
 **If the deck is managed another way, for example through GitOps with Argo CD or Flux, do not upgrade it here: upgrade it through that tool.** Upgrade runs `helm upgrade` with your Kubernetes access, keeping the deck's values, to this client's version, and waits until the new pod has replaced the old one and the deck runs.
 
 - **Desktop app:** press **Upgrade** on the deck's section of the Dashboard, shown when the deck is older than the app, or choose **Upgrade** in its **⋯** menu. **Upgrade decks in a cluster**, in the same menu, upgrades every deck in a cluster on this computer's list. Each shows the warning once first.
-- **TUI:** attached to the deck, `u` upgrades it and `U` upgrades every deck in a cluster on this computer's list, each after the warning. The warning stays at the top while `↑`/`↓` and `PgUp`/`PgDn` scroll a long list of decks or a long result.
+- **TUI:** attached to the deck, `u` upgrades it and `U` upgrades every deck in a cluster on this computer's list, each after the warning. `↑`/`↓` and `PgUp`/`PgDn` scroll a long list or result.
 - **Command line:** `dot-agent-deck remote upgrade <name>` asks first, and `--yes` skips the question. `remote upgrade --all` includes decks in clusters; with `--json`, which asks nothing, each one is listed as skipped, saying to upgrade it by name, and the command exits non-zero. `remote upgrade <name> --json` for a deck in a cluster is refused before anything runs.
 
 In both clients, `Enter` confirms and `Esc` cancels. A window too small to show the whole warning says so, and nothing can be confirmed until it is bigger.
@@ -217,16 +217,25 @@ The deck's credentials are one list, fixed at install. Changing it replaces the 
 
 Each row names a Kubernetes Secret, never its value. After a change, a Substrate owner runs `dot-agent-deck cluster-deck owner-commands` again, so the deck may use each new Secret.
 
+## When an upgrade or a credentials change is refused
+
+When **Upgrade** or **Change credentials** cannot run, both clients say `<name> was not changed`, why, and what to do:
+
+- **`helm` was not found**: install `helm` 3.14 or later on this computer.
+- **Access was denied**: ask the cluster's administrator for permission to read Secrets in the deck's namespace.
+- **The Helm release is not this deck's**: make the change the way the deck was installed, or ask whoever installed it to correct the release its StatefulSet names.
+- **The deck was installed by Argo CD, Flux or a plain render**: make the change there.
+
 ## When the connection fails
 
 Both clients say what went wrong in the same words: the TUI below its button bar, or before it starts when `connect` cannot open the deck, and the desktop app on the deck's banner, with **Reconnect**. **Reconnect** opens the deck afresh, reading its certificate and key from the cluster again, so it is also what to press after the deck's keys were replaced. Text that `kubectl` wrote is shown after `kubectl said:`, as plain text.
 
 - **`kubectl was not found.`** Install `kubectl` and make sure it is on your `PATH`, or set `DOT_AGENT_DECK_KUBECTL` to its path, then connect again.
-- **`The connection to <name> through kubectl port-forward ended: <reason>. DOT Deck is starting it again.`** The port-forward stopped, for example because the deck's pod restarted or your network dropped. DOT Deck starts it again on its own, waiting a little longer after each failed try, and the notice goes away once the deck answers.
-- **`cannot open <name>: …`** names why, such as a context that does not exist or a pod that is not running. Fix what it names: check the context and namespace with `kubectl --context <context> --namespace <namespace> get pods`. When reading the deck's link Secret is what failed, DOT Deck says why in its own words (your account may not read it, it is not in that namespace, the cluster did not accept your credentials, or `kubectl` could not reach the cluster) and does not repeat what `kubectl` said about the Secret.
+- **`The connection to <name> through kubectl port-forward ended: <reason>. DOT Deck is starting it again.`** The port-forward stopped, for example because the deck's pod restarted or your network dropped. DOT Deck starts it again on its own, and the notice goes away once the deck answers.
+- **`cannot open <name>: …`** names why, such as a context that does not exist or a pod that is not running. Fix what it names: check the context and namespace with `kubectl --context <context> --namespace <namespace> get pods`.
 - **`… answered, but not as a deck in a cluster`**: the name or the id points at something other than a deck in a cluster. Check the registration with `dot-agent-deck remote list`.
-- **`the socket path <path> is too long`**: DOT Deck keeps a small socket for each open deck in your runtime directory, and the operating system limits how long a socket's path can be. Set `XDG_RUNTIME_DIR` to a shorter directory that only you can use, such as `/run/user/<your user id>`, then connect again.
+- **`the socket path <path> is too long`**: set `XDG_RUNTIME_DIR` to a shorter directory that only you can use, such as `/run/user/<your user id>`, then connect again.
 
 ## How the connection is protected
 
-The connection from your computer to the deck is encrypted, and each end accepts only the other's own certificate, so a connection that reaches anything other than this deck is refused before a byte of your work crosses it. The certificate and key your computer presents are read from the cluster through `kubectl` each time the deck is opened and kept in memory only: DOT Deck writes neither to a file and puts neither on a command line.
+The connection from your computer to the deck is encrypted, and each end accepts only the other's own certificate, so a connection that reaches anything other than this deck is refused. The certificate and key your computer presents are read from the cluster through `kubectl` each time the deck is opened and kept in memory only: DOT Deck writes neither to a file and puts neither on a command line.

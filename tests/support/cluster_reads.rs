@@ -16,7 +16,7 @@ pub const ID: &str = "k7m2q4xa";
 
 /// Each question is answered from the file named here, or refused with the
 /// text of `<file>.err`. `denied` lists what `auth can-i` says no to, one
-/// `<verb> <resource>` per line. `calls` records every call.
+/// `<verb> <resource>[/<subresource>]` per line. `calls` records every call.
 const STUB: &str = r#"#!/bin/bash
 dir="$(dirname "$0")/../cluster"
 printf '%s\n' "$*" >> "$dir/calls"
@@ -25,6 +25,8 @@ ns=$(printf '%s\n' "$@" | sed -n 's/^--namespace=//p')
 case "$args" in
   *" auth can-i "*)
     asked=$(printf '%s' "$args" | sed 's/.* auth can-i \([^ ]* [^ ]*\) .*/\1/')
+    sub=$(printf '%s\n' "$@" | sed -n 's/^--subresource=/\//p')
+    asked="$asked$sub"
     if [ -e "$dir/can-i.err" ]; then cat "$dir/can-i.err" >&2; exit 1; fi
     if grep -qxF "$asked" "$dir/denied" 2>/dev/null; then echo no; exit 1; fi
     echo yes; exit 0 ;;
@@ -40,6 +42,7 @@ case "$args" in
   *" get pod "*) f=pod ;;
   *" get services "*) f=services ;;
   *" get ingresses.networking.k8s.io "*) f=ingresses ;;
+  *" get secrets "*" owner=helm,"*) f=releases ;;
   *" get secrets "*) f=secrets ;;
   *" get secret "*) f="secret-$ns-$(printf '%s' "$args" | sed 's/.* get secret \([^ ]*\) .*/\1/')" ;;
   *" get configmap k8s-credential-provider-namespace-policy "*) f=policy ;;

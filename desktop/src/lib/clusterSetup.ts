@@ -346,7 +346,7 @@ function fixtureCheckLines(form: SetupForm): CheckLine[] {
   return [
     { title: "Cluster", state: "pass", mark: "ok  ", message: `${form.context} answered: Kubernetes v1.36.0, kubectl v1.36.0` },
     { title: "Substrate", state: "pass", mark: "ok  ", message: "Agent Substrate v1.0.1 is installed" },
-    { title: "Permission to install", state: "pass", mark: "ok  ", message: `you may read and write what the install needs in namespace ${form.namespace}` },
+    { title: "Permission to install", state: "pass", mark: "ok  ", message: `you may do what the install and the connection to the deck need in namespace ${form.namespace}` },
     { title: "Storage", state: "pass", mark: "ok  ", message: "the default storage class standard is used" },
     { title: "Name", state: "pass", mark: "ok  ", message: `no deck named ${form.name} in namespace ${form.namespace}` },
     { title: "Agent size", state: "info", mark: "note", message: "the largest worker pool's nodes have 8 CPU and 32Gi: 2 CPU and 8Gi per agent fit four agents on each" },

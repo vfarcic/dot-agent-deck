@@ -4,7 +4,8 @@
 //! the user's `kubectl`: the cluster answers,
 //! Substrate is there and of a version this build supports, the user may
 //! create what `prepare` and the chart create, the deck's volume has a
-//! StorageClass, the name is free, and a suggested agent size from the
+//! StorageClass, the name is free (of decks, and of a Helm release that is not
+//! this deck's), and a suggested agent size from the
 //! cluster's WorkerPools. It writes nothing.
 //!
 //! Substrate has no version call (v1.0.1), so its version is the tag of its
@@ -23,6 +24,7 @@ use super::{
     Kubectl, KubectlError, Line, Report, Target, credentials, deck_ids, field, namespace_state,
     outside_name, outside_names, outside_text,
 };
+use crate::cluster_setup::manage::{NameInHelm, Programs, name_in_helm};
 use crate::substrate::check::PieceState;
 use crate::substrate::credential_list::CredentialList;
 use crate::substrate::settings::{parse_bytes, parse_cpu_millicores};
@@ -341,6 +343,17 @@ pub fn accept_substrate(kubectl: &Kubectl, allowed: bool) -> Result<(), String> 
     }
 }
 
+/// One permission the cluster is asked about.
+struct Question<'a> {
+    verb: &'a str,
+    resource: &'a str,
+    subresource: Option<&'a str>,
+    /// The namespace it is asked in, or none for a cluster-wide one.
+    namespace: Option<&'a str>,
+    /// What it lets the user do, as the line says it.
+    what: String,
+}
+
 fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
     let title = "Permission to install";
     let namespace = target.namespace.as_str();
@@ -357,27 +370,30 @@ fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
     };
     let named = format!("namespace/{namespace}");
     let inside = Some(namespace);
-    let mut asked: Vec<(&str, &str, Option<&str>, String)> = Vec::new();
+    let mut asked: Vec<Question> = Vec::new();
     if !exists {
-        asked.push((
-            "create",
-            "namespaces",
-            None,
-            "create namespaces".to_string(),
-        ));
+        asked.push(Question {
+            verb: "create",
+            resource: "namespaces",
+            subresource: None,
+            namespace: None,
+            what: "create namespaces".to_string(),
+        });
     }
     if !labelled {
-        asked.push((
-            "patch",
-            &named,
-            None,
-            format!("label namespace {shown_namespace}"),
-        ));
+        asked.push(Question {
+            verb: "patch",
+            resource: &named,
+            subresource: None,
+            namespace: None,
+            what: format!("label namespace {shown_namespace}"),
+        });
     }
     // `prepare` and `helm upgrade --install` both use them: `prepare` looks
     // for the link's Secrets by name and by label, and Helm keeps its release
     // in a Secret it updates, reads each object before it writes it, and
-    // applies it with a patch.
+    // applies it with a patch. `verify`, which the install waits for, reads
+    // the pod and the Services, and `remote add` finds the pod by its labels.
     for (resource, shown, verbs) in [
         (
             "secrets",
@@ -395,24 +411,34 @@ fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
             "StatefulSets",
             &["get", "list", "create", "patch"],
         ),
+        ("pods", "Pods", &["get", "list"]),
+        ("services", "Services", &["list"]),
     ] {
         for verb in verbs {
-            asked.push((
+            asked.push(Question {
                 verb,
                 resource,
-                inside,
-                format!("{verb} {shown} in namespace {shown_namespace}"),
-            ));
+                subresource: None,
+                namespace: inside,
+                what: format!("{verb} {shown} in namespace {shown_namespace}"),
+            });
         }
     }
+    // The link. kubectl 1.34 and 1.36 were both refused with `get` alone and
+    // both connected with `create` alone, on Kubernetes 1.37.
+    asked.push(Question {
+        verb: "create",
+        resource: "pods",
+        subresource: Some("portforward"),
+        namespace: inside,
+        what: format!("port-forward to Pods in namespace {shown_namespace}"),
+    });
     // At once: each question is one run of kubectl, and a sign-in plugin can
     // take a second of each.
     let answers: Vec<Result<bool, KubectlError>> = std::thread::scope(|scope| {
         let running: Vec<_> = asked
             .iter()
-            .map(|(verb, resource, namespace, _)| {
-                scope.spawn(|| kubectl.can_i(verb, resource, *namespace))
-            })
+            .map(|q| scope.spawn(|| kubectl.can_i(q.verb, q.resource, q.subresource, q.namespace)))
             .collect();
         running
             .into_iter()
@@ -424,7 +450,7 @@ fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
             .collect()
     });
     let mut missing = Vec::new();
-    for ((_, _, _, what), answer) in asked.iter().zip(answers) {
+    for (Question { what, .. }, answer) in asked.iter().zip(answers) {
         match answer {
             Ok(true) => {}
             Ok(false) => missing.push(what.as_str()),
@@ -441,7 +467,9 @@ fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
         return Line::new(
             PieceState::Pass,
             title,
-            format!("you may read and write what the install needs in namespace {shown_namespace}"),
+            format!(
+                "you may do what the install and the connection to the deck need in namespace {shown_namespace}"
+            ),
         );
     }
     Line::new(
@@ -563,7 +591,18 @@ fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
     };
     let (same, others): (Vec<&FoundDeck>, Vec<&FoundDeck>) =
         installed.iter().partition(|deck| deck.name == target.name);
-    if !same.is_empty() {
+    let prepared = match deck_ids(target) {
+        Ok(ids) => ids,
+        Err(e) => return failed(e),
+    };
+    let release = name_in_helm(
+        &Programs::this_computer(),
+        target,
+        prepared.first().map(String::as_str),
+    );
+    let retry =
+        prepared.len() == 1 && matches!(release, Ok(NameInHelm::Failed | NameInHelm::Interrupted));
+    if !same.is_empty() && !retry {
         let ids: Vec<String> = same.iter().map(|deck| outside_name(&deck.id)).collect();
         return Line::new(
             PieceState::Fail,
@@ -579,9 +618,9 @@ fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
             hint(target)
         ));
     }
-    let prepared = match deck_ids(target) {
-        Ok(ids) => ids,
-        Err(e) => return failed(e),
+    let release = match release {
+        Ok(release) => release,
+        Err(why) => return Line::new(PieceState::Fail, title, why),
     };
     let mut message = match prepared.as_slice() {
         [] => format!("{name} is free in namespace {namespace}"),
@@ -590,6 +629,15 @@ fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
             ids.join(", id ")
         ),
     };
+    match release {
+        NameInHelm::Failed => {
+            message.push_str(". An earlier install of it failed, and installing again finishes it")
+        }
+        NameInHelm::Interrupted => message.push_str(
+            ". An earlier install of it was interrupted, and is cleared before installing again",
+        ),
+        NameInHelm::Free | NameInHelm::Installed => {}
+    }
     if !others.is_empty() {
         let others: Vec<String> = others
             .iter()
