@@ -993,6 +993,30 @@ mod tests {
 
     const TURN: &str = "turn-714";
 
+    /// With a real second account: a rollout another user owns is refused,
+    /// although this user can read it.
+    #[cfg(windows)]
+    #[test]
+    fn another_users_rollout_is_refused_second_account() {
+        let Some(other) = crate::platform::second_account::SecondAccount::create() else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(std::env::var_os("ProgramData").unwrap());
+        let name = |who: &str| dir.join(format!("dad-rollout-{who}-{}.jsonl", std::process::id()));
+        let (theirs, ours) = (name("theirs"), name("ours"));
+        other
+            .run(|| std::fs::write(&theirs, "{}\n"))
+            .expect("the other account writes its file");
+        std::fs::write(&ours, "{}\n").unwrap();
+        let readable = std::fs::read_to_string(&theirs);
+        let opened = [&theirs, &ours].map(|p| open_canonical(p).is_ok());
+        for file in [&theirs, &ours] {
+            let _ = std::fs::remove_file(file);
+        }
+        assert_eq!(readable.unwrap(), "{}\n", "this user can read it");
+        assert_eq!(opened, [false, true]);
+    }
+
     /// A rollout swapped for a link after its path was resolved is refused,
     /// though the link leads to a rollout that opens by its own name.
     #[test]

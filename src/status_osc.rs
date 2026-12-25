@@ -59,28 +59,55 @@ pub const AUTH_SETTLE: Duration = Duration::from_millis(1500);
 /// which the deck's input-box check tracks.
 pub const QUERY_REPLY: &[u8] =
     b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
-/// [`QUERY_REPLY`] as it is written into a pane's input.
-///
-/// On Windows that is not the reply itself: ConPTY's input parser drops an OSC
-/// sequence. So each character goes as the key event ConPTY reads one from
-/// (win32 input mode), and a program that reads its console's input as VT gets
-/// the characters.
-pub fn query_reply_input() -> Vec<u8> {
-    #[cfg(windows)]
-    return as_key_events(QUERY_REPLY);
-    #[cfg(not(windows))]
-    QUERY_REPLY.to_vec()
+/// [`QUERY_REPLY`] for an agent that is answered before it asks
+/// ([`QueryReply::Ahead`]): what the deck reads of its startup question, and no
+/// more, because a longer answer takes longer to go in.
+pub const AHEAD_REPLY: &[u8] = b"\x1b]7501;?:states=blocked:kinds=permission\x1b\\";
+
+/// An answer the deck owes an agent's support query
+/// ([`Osc7501Scanner::take_query`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryReply {
+    /// It asked.
+    Asked,
+    /// It is about to ask, in a terminal that would get ahead of the answer
+    /// ([`crate::agent_registry::StatusOsc7501::before_query`]).
+    Ahead,
+}
+
+impl QueryReply {
+    /// The answer as it is written into a pane's input.
+    ///
+    /// On Windows that is not the reply itself: ConPTY's input parser drops an
+    /// OSC sequence. So each character goes as the key event ConPTY reads one
+    /// from (win32 input mode), and a program that reads its console's input as
+    /// VT gets the characters.
+    pub fn input(self) -> Vec<u8> {
+        match self {
+            #[cfg(windows)]
+            Self::Asked => as_key_events(QUERY_REPLY, true),
+            #[cfg(not(windows))]
+            Self::Asked => QUERY_REPLY.to_vec(),
+            Self::Ahead => as_key_events(AHEAD_REPLY, false),
+        }
+    }
 }
 
 /// `text` as win32 input mode key events (`CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`),
-/// a press and a release for each byte, with no virtual key: it is the
-/// character that counts. Each event is 16 bytes long, so a reader that takes
-/// its input 256 or 4096 bytes at a time cuts none of a reply it reads from
-/// the start: conhost can take an ESC at the end of what it read for the key.
-#[cfg(any(windows, test))]
-fn as_key_events(text: &[u8]) -> Vec<u8> {
+/// a press for each byte, and a release with `releases`, with no virtual key: it
+/// is the character that counts, and the press carries it. Each event is 16
+/// bytes long, so a reader that takes its input 256 or 4096 bytes at a time cuts
+/// none of a reply it reads from the start: conhost can take an ESC at the end
+/// of what it read for the key.
+fn as_key_events(text: &[u8], releases: bool) -> Vec<u8> {
     text.iter()
-        .flat_map(|c| format!("\x1b[0;0;{c:03};1;0;1_\x1b[0;0;{c:03};0;0;1_").into_bytes())
+        .flat_map(|c| {
+            let mut event = format!("\x1b[0;0;{c:03};1;0;1_");
+            if releases {
+                event.push_str(&format!("\x1b[0;0;{c:03};0;0;1_"));
+            }
+            event.into_bytes()
+        })
         .collect()
 }
 
@@ -193,7 +220,15 @@ pub struct Osc7501Scanner {
     /// Whether the agent's support query is to be answered, and whether one
     /// has been read since [`Self::take_query`].
     answers: bool,
-    asked: bool,
+    asked: Option<QueryReply>,
+    /// What the agent writes before it asks, where the answer has to be on its
+    /// way by then ([`crate::agent_registry::StatusOsc7501::before_query`]).
+    /// Taken when it is read: the query after it is answered already.
+    announces: Option<&'static [u8]>,
+    /// The last bytes read, where `announces` may have begun.
+    tail: Vec<u8>,
+    /// The next query was answered before it was asked.
+    answered_ahead: bool,
 }
 
 impl Osc7501Scanner {
@@ -205,15 +240,25 @@ impl Osc7501Scanner {
             truncated: false,
             startup: None,
             answers: false,
-            asked: false,
+            asked: None,
+            announces: None,
+            tail: Vec::new(),
+            answered_ahead: false,
         }
     }
 
     /// The scanner `osc` asks for.
     pub fn for_agent(osc: &crate::agent_registry::StatusOsc7501) -> Self {
+        Self::for_agent_in(osc, cfg!(windows))
+    }
+
+    /// [`Self::for_agent`] for a pane whose terminal is ConPTY, or one whose
+    /// terminal answers nothing before the deck does.
+    fn for_agent_in(osc: &crate::agent_registry::StatusOsc7501, conpty: bool) -> Self {
         Self {
             startup: osc.startup_only.then(StartupQuestion::default),
             answers: osc.answers_query,
+            announces: osc.before_query.filter(|_| conpty && osc.answers_query),
             ..Self::new(osc.app)
         }
     }
@@ -232,16 +277,17 @@ impl Osc7501Scanner {
         }
     }
 
-    /// Whether the agent has asked, since the last call, if its terminal reads
-    /// these sequences, and is to be answered ([`QUERY_REPLY`]).
-    pub fn take_query(&mut self) -> bool {
-        std::mem::take(&mut self.asked)
+    /// The answer owed to the agent that has asked, since the last call, if its
+    /// terminal reads these sequences, or is about to.
+    pub fn take_query(&mut self) -> Option<QueryReply> {
+        self.asked.take()
     }
 
     /// Scan `data`, carrying a sequence open at its end into the next call,
     /// and push each complete sequence for this scanner's app onto `out`, in
     /// byte order.
     pub fn scan(&mut self, data: &[u8], out: &mut Vec<OscSignal>) {
+        self.look_for_announcement(data);
         let mut i = 0;
         while i < data.len() {
             if self.phase == Phase::Ground {
@@ -257,6 +303,27 @@ impl Osc7501Scanner {
             let byte = data[i];
             i += 1;
             self.step(byte, out);
+        }
+    }
+
+    /// Read `data` for what the agent writes before it asks.
+    fn look_for_announcement(&mut self, data: &[u8]) {
+        let Some(announces) = self.announces else {
+            return;
+        };
+        if self.startup.as_ref().is_some_and(|s| s.over) {
+            self.announces = None;
+            return;
+        }
+        self.tail.extend_from_slice(data);
+        if self.tail.windows(announces.len()).any(|w| w == announces) {
+            self.announces = None;
+            self.tail = Vec::new();
+            self.asked = Some(QueryReply::Ahead);
+            self.answered_ahead = true;
+        } else {
+            let past = self.tail.len().saturating_sub(announces.len() - 1);
+            self.tail.drain(..past);
         }
     }
 
@@ -325,7 +392,14 @@ impl Osc7501Scanner {
         let body = std::mem::take(&mut self.body);
         let truncated = std::mem::take(&mut self.truncated);
         if body == b"?" {
-            self.asked |= self.answers && self.startup.as_ref().is_none_or(|s| !s.over);
+            if std::mem::take(&mut self.answered_ahead) {
+                return;
+            }
+            // Asked without the announcement: it can come no more.
+            self.announces = None;
+            if self.answers && self.startup.as_ref().is_none_or(|s| !s.over) {
+                self.asked = Some(QueryReply::Asked);
+            }
             return;
         }
         let Some(signal) = parse_body(&body, truncated) else {
@@ -600,7 +674,7 @@ mod tests {
     /// and then released, in events of one length.
     #[test]
     fn a_reply_as_key_events_spells_the_same_bytes() {
-        let events = as_key_events(QUERY_REPLY);
+        let events = as_key_events(QUERY_REPLY, true);
         assert_eq!(events.len(), QUERY_REPLY.len() * 32);
         for (pair, byte) in events.chunks(32).zip(QUERY_REPLY) {
             for (event, down) in pair.chunks(16).zip(["1", "0"]) {
@@ -618,6 +692,13 @@ mod tests {
                 );
             }
         }
+        // The presses alone, which are what a program reads.
+        let presses: Vec<u8> = events
+            .chunks(32)
+            .flat_map(|pair| &pair[..16])
+            .copied()
+            .collect();
+        assert_eq!(as_key_events(QUERY_REPLY, false), presses);
     }
 
     fn scan_all(chunks: &[&[u8]]) -> Vec<OscSignal> {
@@ -843,6 +924,54 @@ mod tests {
         Osc7501Scanner::for_agent(&crate::agent_registry::spec(agent).status_osc7501.unwrap())
     }
 
+    /// PRD #2828: what Claude Code 2.1.358 writes as it starts, up to its query.
+    const CLAUDE_ASKS: [&[u8]; 3] = [
+        b"\x1b[r\x1b[?25h",
+        b"\x1b[?25l\x1b[?2004h\x1b[?2031h\x1b[?1004h",
+        b"\x1b[>0q\x1b[?u\x1b]7501;?\x07",
+    ];
+
+    /// PRD #2828: ConPTY answers the query after Claude Code's own itself, so
+    /// there the answer goes ahead of the question, once, however the output is
+    /// cut. Elsewhere it waits for the question.
+    #[test]
+    fn claude_codes_query_is_answered_ahead_only_in_conpty() {
+        let osc = crate::agent_registry::spec(&crate::event::AgentType::ClaudeCode)
+            .status_osc7501
+            .unwrap();
+        let asked = |conpty: bool, chunks: &[&[u8]]| -> Vec<Option<QueryReply>> {
+            let mut scanner = Osc7501Scanner::for_agent_in(&osc, conpty);
+            chunks
+                .iter()
+                .map(|chunk| {
+                    scanner.scan(chunk, &mut Vec::new());
+                    scanner.take_query()
+                })
+                .collect()
+        };
+        let (ahead, on_asking) = (Some(QueryReply::Ahead), Some(QueryReply::Asked));
+        assert_eq!(asked(true, &CLAUDE_ASKS), [None, ahead, None]);
+        assert_eq!(asked(false, &CLAUDE_ASKS), [None, None, on_asking]);
+
+        let whole = CLAUDE_ASKS.concat();
+        for at in 1..whole.len() {
+            let answers = asked(true, &[&whole[..at], &whole[at..]]);
+            assert_eq!(answers.iter().flatten().count(), 1, "cut at {at}");
+        }
+        // Asked again, it is answered again; and a query nothing announced is
+        // answered when it comes.
+        let query = CLAUDE_ASKS[2];
+        assert_eq!(asked(true, &[&whole, query]), [ahead, on_asking]);
+        assert_eq!(asked(true, &[query, CLAUDE_ASKS[1]]), [on_asking, None]);
+        // A shell turns bracketed paste on too, and asks nothing.
+        assert_eq!(asked(true, &[b"\x1b[?2004h$ \x1b[?2004h"]), [None]);
+
+        let mut started = Osc7501Scanner::for_agent_in(&osc, true);
+        started.session_started();
+        started.scan(&whole, &mut Vec::new());
+        assert_eq!(started.take_query(), None, "its session runs");
+    }
+
     fn asks_trust() -> StatusUpdate {
         StatusUpdate::Permission(Some(TRUST_QUESTION.into()))
     }
@@ -863,10 +992,10 @@ mod tests {
     #[test]
     fn claude_code_is_read_for_its_trust_question_alone() {
         let mut scanner = startup_scanner(&crate::event::AgentType::ClaudeCode);
-        assert!(!scanner.take_query());
+        assert_eq!(scanner.take_query(), None);
         assert!(updates(&mut scanner, b"\x1b]7501;?\x07").is_empty());
-        assert!(scanner.take_query());
-        assert!(!scanner.take_query(), "one query is answered once");
+        assert_eq!(scanner.take_query(), Some(QueryReply::Asked));
+        assert_eq!(scanner.take_query(), None, "one query is answered once");
         assert_eq!(updates(&mut scanner, CLAUDE_TRUST), vec![asks_trust()]);
         assert_eq!(
             updates(&mut scanner, b"\x1b]7501;state=clear\x07"),
@@ -878,7 +1007,7 @@ mod tests {
             "its hooks report a question of the session's"
         );
         assert!(updates(&mut scanner, b"\x1b]7501;?\x07").is_empty());
-        assert!(!scanner.take_query());
+        assert_eq!(scanner.take_query(), None);
     }
 
     /// Scenario: Codex reports its folder-trust question under a record of its
@@ -958,7 +1087,7 @@ mod tests {
             ),
             vec![StatusUpdate::Idle, StatusUpdate::Working]
         );
-        assert!(!agy.take_query());
+        assert_eq!(agy.take_query(), None);
     }
 
     /// Scenario: a question under a made-up record is up when Codex starts its
@@ -994,7 +1123,7 @@ mod tests {
         let mut scanner = startup_scanner(&crate::event::AgentType::ClaudeCode);
         scanner.session_started();
         assert!(updates(&mut scanner, b"\x1b]7501;?\x07").is_empty());
-        assert!(!scanner.take_query());
+        assert_eq!(scanner.take_query(), None);
         assert!(updates(&mut scanner, CLAUDE_TRUST).is_empty());
     }
 

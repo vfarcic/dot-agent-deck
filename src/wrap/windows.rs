@@ -86,7 +86,8 @@ impl Launch {
         // directly, as the launch shim does: no `cmd.exe` reading, and none of
         // the refusals a batch file needs (PRD #2828).
         if is_batch_file(&found)
-            && let Some((target, script)) = crate::telemetry::shim::npm_starts(&found)
+            && let Some((target, script)) =
+                crate::telemetry::shim::npm_starts(&found, path.as_deref())
             && let Some(script) = match &script {
                 None => Some(None),
                 Some(script) => script.to_str().map(Some),

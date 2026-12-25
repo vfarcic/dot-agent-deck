@@ -107,6 +107,18 @@ describe("the automatic restore's reasons", () => {
     expect(rust).toContain(`pub const AUTO_RESTORE_REASON_FOLDER_OPEN: &str = "${left.reason}";`);
   });
 
+  /** Scenario: an agent of a team left on a FAT disk is told with the daemon's own sentence, as the TUI does, and never to restore it, which the deck refuses there. */
+  it("does not send a person to restore a team's agent on a FAT disk", () => {
+    const message = "Refused: move the project to a disk formatted with NTFS: E:\\proj";
+    const left = { attempt: "r/coder", outcome: "not_restored", reason: "team-folder" };
+    expect(words.autoOutcomeReason({ ...left, message })).toBe(message);
+    expect(words.autoOutcomeReason(left)).toBe(words.RESTORE_TEAM_FOLDER);
+    expect(words.restoreReasonSentence(left.reason)).toBe(words.RESTORE_TEAM_FOLDER);
+    expect(words.RESTORE_TEAM_FOLDER).not.toContain("Restore it");
+    expect(rust).toContain(`pub const RESTORE_REASON_TEAM_FOLDER: &str = "${left.reason}";`);
+    expect(rust).toContain(`pub const RESTORE_TEAM_FOLDER: &str = "${words.RESTORE_TEAM_FOLDER}";`);
+  });
+
   /** Scenario: an item's details say what the automatic restore did with an agent it did not bring back with its conversation, and why, as the TUI's do. */
   it("builds an item's detail line", () => {
     const outcomes = [

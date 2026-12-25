@@ -12205,8 +12205,8 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 
 ##### startup-trust/windows/001 — On Windows the deck's answer to Claude Code's status query reaches it, and its trust question shows Needs Input.
 - **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_doorbell.rs`, Windows only): the built deck as `daemon serve` on named pipes and a real ConPTY pane; no LLM, no `e2e` feature gate.
-- **Agent:** none (the stand-in of `inbox/windows-doorbell/001`, which first asks as Claude Code 2.1.353 does, reading its console's input in VT input mode; no agent executable or credential).
-- **Asserts:** the answer the stand-in reads is `QUERY_REPLY` byte for byte; the card reads Needs Input while its trust question is up, with nothing typed there; once it is answered the card reads Idle, no key has reached the input box, and a message arrives as in `inbox/windows-doorbell/001`.
+- **Agent:** none (the stand-in of `inbox/windows-doorbell/001`, which first writes what Claude Code 2.1.358 writes up to its query, with the shortest pause measured before it and `CSI c` after it, and takes no answer after ConPTY's own to `CSI c`, reading its console's input in VT input mode; no agent executable or credential).
+- **Asserts:** the answer the stand-in reads before ConPTY's is `AHEAD_REPLY` byte for byte; the card reads Needs Input while its trust question is up, with nothing typed there; once it is answered the card reads Idle, no key has reached the input box, and a message arrives as in `inbox/windows-doorbell/001`.
 - **Does not assert:** a real Claude Code; a key of the user's that answers the question.
 - **Platform coverage:** windows.
 

@@ -737,7 +737,9 @@ const CMD_EXE_SYNTAX: [char; 11] = ['\r', '\n', '&', '|', '<', '>', '(', ')', '^
 /// read alike: a backslash or another quote right beside one.
 ///
 /// [`CMD_EXE_SYNTAX`] counts outside quotes, and of it `%` and a line break
-/// inside them too.
+/// inside them too. A parenthesis counts only in the first word: `cmd.exe`
+/// groups by one where a command begins, and hands on one in an argument, as in
+/// `claude --allowedTools Bash(node:*)`.
 pub fn words_without_cmd_exe(command: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
@@ -754,6 +756,7 @@ pub fn words_without_cmd_exe(command: &str) -> Option<Vec<String>> {
             }
             '%' | '\r' | '\n' => return None,
             ' ' | '\t' if !quoted => words.extend(word.take()),
+            '(' | ')' if !words.is_empty() => word.get_or_insert_default().push(c),
             c if !quoted && CMD_EXE_SYNTAX.contains(&c) => return None,
             c => word.get_or_insert_default().push(c),
         }
@@ -4584,6 +4587,19 @@ mod tests {
             ),
             (r#"codex -c model="a b""#, &["codex", "-c", "model=a b"]),
             (r"codex C:\x\ go", &["codex", r"C:\x\", "go"]),
+            (
+                "claude --allowedTools Bash(node:*) (x) )",
+                &["claude", "--allowedTools", "Bash(node:*)", "(x)", ")"],
+            ),
+            (
+                r#"claude --allowedTools "Bash(npm run *)" Bash(node:*)"#,
+                &[
+                    "claude",
+                    "--allowedTools",
+                    "Bash(npm run *)",
+                    "Bash(node:*)",
+                ],
+            ),
         ] {
             assert_eq!(
                 words_without_cmd_exe(line).as_deref(),
@@ -4611,6 +4627,15 @@ mod tests {
             "@claude",
             "Echo hi",
             "claude\ncalc",
+            "(claude)",
+            "(claude go)",
+            ") claude",
+            "claude(x) go",
+            "claude Bash(node:*) & calc",
+            "claude Bash(a|b)",
+            "claude Bash(a>b)",
+            "claude Bash(^a)",
+            "claude Bash(%A%)",
         ] {
             assert_eq!(words_without_cmd_exe(line), None, "{line:?}");
         }

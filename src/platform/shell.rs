@@ -310,11 +310,15 @@ pub fn cmd_exe_refusal_here() -> Option<String> {
 #[cfg(windows)]
 pub fn is_network_path(path: &std::path::Path) -> bool {
     use std::path::{Component, Prefix};
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
-    )
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        // `\\.\UNC\server\share`, and `\\?\unc\…`, which Windows reads alike.
+        Prefix::DeviceNS(name) | Prefix::Verbatim(name) => name.eq_ignore_ascii_case("UNC"),
+        _ => false,
+    }
 }
 
 /// `folder` as a message names it.
@@ -342,6 +346,32 @@ pub fn shell_command(shell: &str, command: &str) -> std::io::Result<std::process
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2828: a share is one however its path spells it.
+    #[cfg(windows)]
+    #[test]
+    fn every_spelling_of_a_share_is_a_network_path() {
+        for share in [
+            r"\\server\share\proj",
+            r"//server/share/proj",
+            r"\\?\UNC\server\share\proj",
+            r"\\?\unc\server\share\proj",
+            r"\\.\UNC\server\share\proj",
+            r"\\.\unc\server\share",
+        ] {
+            let share = std::path::Path::new(share);
+            assert!(is_network_path(share), "{}", share.display());
+            assert!(crate::platform::fsperm::is_on_network(share));
+        }
+        for local in [
+            r"C:\proj",
+            r"\\?\C:\proj",
+            r"\\.\C:\UNC",
+            r"UNC\server\share",
+        ] {
+            assert!(!is_network_path(std::path::Path::new(local)), "{local}");
+        }
+    }
 
     /// Audit N1: what `CommandLineToArgvW` would split after a quote, wherever
     /// the blank is, and a line break, are found; text without them is not.

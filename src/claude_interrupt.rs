@@ -384,6 +384,31 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    /// With a real second account: a transcript another user owns is refused,
+    /// although this user can read it.
+    #[cfg(windows)]
+    #[test]
+    fn another_users_transcript_is_refused_second_account() {
+        let Some(other) = crate::platform::second_account::SecondAccount::create() else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(std::env::var_os("ProgramData").unwrap());
+        let name =
+            |who: &str| dir.join(format!("dad-transcript-{who}-{}.jsonl", std::process::id()));
+        let (theirs, ours) = (name("theirs"), name("ours"));
+        other
+            .run(|| std::fs::write(&theirs, "{}\n"))
+            .expect("the other account writes its file");
+        std::fs::write(&ours, "{}\n").unwrap();
+        let readable = std::fs::read_to_string(&theirs);
+        let opened = [&theirs, &ours].map(|p| open_transcript(p.to_str().unwrap()).is_some());
+        for file in [&theirs, &ours] {
+            let _ = std::fs::remove_file(file);
+        }
+        assert_eq!(readable.unwrap(), "{}\n", "this user can read it");
+        assert_eq!(opened, [false, true]);
+    }
+
     fn at(second: u32) -> DateTime<Utc> {
         format!("2026-12-24T10:00:{second:02}Z").parse().unwrap()
     }

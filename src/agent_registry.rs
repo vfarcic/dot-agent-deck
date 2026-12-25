@@ -2213,8 +2213,13 @@ pub struct StatusOsc7501 {
     pub enable_env: Option<(&'static str, &'static str)>,
     /// The agent emits them once its terminal answers its support query, which
     /// the daemon then does for a pane started as it
-    /// ([`crate::status_osc::QUERY_REPLY`]).
+    /// ([`crate::status_osc::QueryReply`]).
     pub answers_query: bool,
+    /// What the agent writes just before that query, in one piece. On Windows
+    /// the daemon answers then, before it is asked: ConPTY answers the query
+    /// that ends the agent's list (`CSI c`) itself, in about 2 ms, and the
+    /// agent takes no answer after that one (PRD #2828).
+    pub before_query: Option<&'static [u8]>,
     /// PRD #2905: the agent's hooks report its session, so its sequences are
     /// read only for a question it asks before the session starts
     /// ([`crate::status_osc`]), and only in a pane started as it: in a shell,
@@ -2808,6 +2813,11 @@ pub static CLAUDE_CODE: AgentSpec = AgentSpec {
         app: "claude-code",
         enable_env: None,
         answers_query: true,
+        // Measured on 2.1.358 on Linux: written once its console reads single
+        // keys, 1.85 to 3.8 ms before the query. An answer sent up to 1 ms
+        // after it was taken in 28 of 28 starts, one 3 ms after it in 3 of 8;
+        // one sent before it was lost or shown.
+        before_query: Some(b"\x1b[?2004h\x1b[?2031h"),
         startup_only: true,
     }),
     resume: Some(&CLAUDE_RESUME),
@@ -3002,6 +3012,7 @@ pub static CODEX: AgentSpec = AgentSpec {
         app: "codex",
         enable_env: None,
         answers_query: false,
+        before_query: None,
         startup_only: true,
     }),
     // #2492: Codex sends its first hook only with its first prompt, resumed
@@ -3305,6 +3316,7 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
         app: "antigravity",
         enable_env: Some(("AGY_CLI_OSC7501", "on")),
         answers_query: false,
+        before_query: None,
         startup_only: false,
     }),
     // PRD #1790 stage 3 (#2629). Measured on `agy` 1.5.21: resumed, it

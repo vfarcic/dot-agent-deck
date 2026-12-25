@@ -368,11 +368,20 @@ mod windows {
         serde_json::from_slice(&output.stdout).unwrap_or_default()
     }
 
-    /// Ask as Claude Code 2.1.353 does in a folder it has not started in: first
+    /// The shortest time seen between the two writes [`ask_whether_to_trust`]
+    /// begins with: 1.85 ms, over 56 starts of Claude Code 2.1.358 on Linux
+    /// without its debug log.
+    const BEFORE_IT_ASKS: Duration = Duration::from_micros(1850);
+
+    /// Ask as Claude Code 2.1.358 does in a folder it has not started in: first
     /// whether its terminal reads OSC 7501, then, only of one that says so,
-    /// whether to trust the folder, until the file `trusted` is there. What came
-    /// in for the first question, up to a string terminator, is in `answer`, and
-    /// what came in after that in `at-the-question`.
+    /// whether to trust the folder, until the file `trusted` is there.
+    ///
+    /// It ends its queries with `CSI c`, which every terminal answers, and takes
+    /// that answer to mean that no other is coming. ConPTY gives it itself, about
+    /// 2 ms after the write, before the deck has seen the query. So what came in
+    /// for the first question is in `answer` up to there, and what came in after
+    /// that in `at-the-question`.
     fn ask_whether_to_trust(dir: &Path, console: &Console) {
         let wait = |mut done: Box<dyn FnMut(&str) -> bool>, limit: u64| {
             let started = Instant::now();
@@ -382,10 +391,26 @@ mod windows {
             }
             taken
         };
-        console.write("\x1b]7501;?\x07");
-        // Claude Code waits about a second; a loaded test machine gets longer.
-        let answer = wait(Box::new(|taken| taken.ends_with("\x1b\\")), 20);
-        append(dir, "answer.partial", &answer);
+        console.write("\x1b[?25l\x1b[?2004h\x1b[?2031h\x1b[?1004h");
+        // Not a sleep, which Windows rounds up to 15 ms.
+        let set_up = Instant::now();
+        while set_up.elapsed() < BEFORE_IT_ASKS {
+            std::hint::spin_loop();
+        }
+        console.write("\x1b[>0q\x1b[?u\x1b]7501;?\x07");
+        console.write("\x1b[c");
+        let ends = |taken: &str| {
+            let at = taken.find("\x1b[?")?;
+            let answer = &taken[at + 3..];
+            let end = answer.find(|c: char| !c.is_ascii_digit() && c != ';')?;
+            answer[end..]
+                .starts_with('c')
+                .then_some((at, at + 3 + end + 1))
+        };
+        let taken = wait(Box::new(move |taken| ends(taken).is_some()), 20);
+        let (end, after) = ends(&taken).unwrap_or((taken.len(), taken.len()));
+        let answer = &taken[..end];
+        append(dir, "answer.partial", answer);
         std::fs::rename(dir.join("answer.partial"), dir.join("answer")).expect("the answer");
         if !answer.starts_with("\x1b]7501;?:") {
             return;
@@ -395,7 +420,11 @@ mod windows {
         );
         let trusted = dir.join("trusted");
         let typed = wait(Box::new(move |_| trusted.exists()), 200);
-        append(dir, "at-the-question", &typed);
+        append(
+            dir,
+            "at-the-question",
+            &format!("{}{typed}", &taken[after..]),
+        );
         console.write("\x1b]7501;state=clear\x07");
     }
 

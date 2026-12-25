@@ -102,7 +102,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::install;
 #[cfg(windows)]
-pub(crate) use windows::npm_starts;
+pub(crate) use windows::{NpmLauncher, no_node, npm_launcher, npm_starts};
 #[cfg(windows)]
 use windows::{is_shim, launcher_is_certain, resolve, run};
 

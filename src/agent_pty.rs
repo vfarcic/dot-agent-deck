@@ -2305,7 +2305,8 @@ fn windows_program(cmd: &CommandBuilder, word: &str) -> Result<std::path::PathBu
 /// [`start_windows_command`] for a child whose folder is the network path
 /// `folder`, where `cmd.exe` runs in `C:\Windows` instead (PRD #2828). A
 /// command that is one program with its arguments is started without `cmd.exe`,
-/// npm's launchers through what they start. Anything else is refused, the
+/// npm's launchers through what they start, with the Node on the agent's own
+/// `PATH`. Anything else is refused, the
 /// `cmd.exe` of a pane without a command included. `launch` is that command as
 /// it would be started, `None` for such a pane.
 ///
@@ -2320,6 +2321,7 @@ fn start_command_on_the_network(
 ) -> Result<(), AgentPtyError> {
     use crate::platform::exe_lookup::is_batch_file;
     use crate::platform::shell::{no_cmd_exe_on_the_network, shown_folder};
+    use crate::telemetry::shim::{NpmLauncher, no_node, npm_launcher};
     use crate::wrap::{LaunchCommand, is_cmd_exe, words_without_cmd_exe};
 
     let refused =
@@ -2343,7 +2345,11 @@ fn start_command_on_the_network(
     let direct = |cmd: &CommandBuilder, word: &str| {
         let program = windows_program(cmd, word)?;
         if is_batch_file(&program) {
-            crate::telemetry::shim::npm_starts(&program).ok_or_else(refused)
+            match npm_launcher(&program, cmd.get_env("PATH")) {
+                Some(NpmLauncher::Starts(program, script)) => Ok((program, script)),
+                Some(NpmLauncher::NoNode) => Err(AgentPtyError::Spawn(no_node(&program))),
+                None => Err(refused()),
+            }
         } else if is_cmd_exe(&program) {
             Err(refused())
         } else {
@@ -2751,9 +2757,15 @@ fn spawn_with_dir(
     }
     #[cfg(windows)]
     {
+        // Without a folder, `portable-pty` starts the child in its
+        // `USERPROFILE`, where that is a folder.
         let folder = cmd
             .get_cwd()
             .map(std::path::PathBuf::from)
+            .or_else(|| {
+                let home = std::path::PathBuf::from(cmd.get_env("USERPROFILE")?);
+                home.is_dir().then_some(home)
+            })
             .filter(|dir| crate::platform::shell::is_network_path(dir));
         if let Some(folder) = folder {
             agent_argv = Some(cmd.get_argv().clone());
@@ -3054,8 +3066,8 @@ struct PushCost {
     /// [`AgentBus::take_status_signals`] hands over.
     status_signals: bool,
     /// PRD #2905: the push completed the agent's OSC 7501 support query,
-    /// which the daemon answers ([`answer_status_query`]).
-    status_query: bool,
+    /// which the daemon answers with this ([`answer_status_query`]).
+    status_query: Option<crate::status_osc::QueryReply>,
 }
 
 struct AgentBusState {
@@ -3535,7 +3547,7 @@ impl AgentBus {
                 state.status_signals.extend(found);
                 (any, asked)
             }
-            None => (false, false),
+            None => (false, None),
         };
         state.output_total += arc.len() as u64;
         for &b in arc.iter() {
@@ -4456,28 +4468,47 @@ struct QueryReplies {
 /// PRD #2905: answer generation `agent_id`'s OSC 7501 support query as a
 /// terminal does, with [`crate::status_osc::QUERY_REPLY`]. The daemon answers
 /// rather than a client, since an agent can start with none attached. Best
-/// effort: an agent that gets no answer reports nothing, as before. `_turn` is
+/// effort: an agent that gets no answer reports nothing, as before. `turn` is
 /// held until the reply is written or refused.
-async fn answer_status_query(
-    registry: Weak<AgentPtyRegistry>,
-    agent_id: String,
-    _turn: QueryReplyTurn,
+///
+/// Called on the pane's reader thread, which queues the reply itself where the
+/// writer is free: an answer that goes ahead of the query has a few
+/// milliseconds ([`crate::status_osc::QueryReply::Ahead`]).
+fn answer_status_query(
+    registry: &Weak<AgentPtyRegistry>,
+    agent_id: &str,
+    reply: crate::status_osc::QueryReply,
+    turn: QueryReplyTurn,
+    runtime: &tokio::runtime::Handle,
 ) {
-    let writer = {
-        let Some(registry) = registry.upgrade() else {
-            return;
-        };
+    let writer = registry.upgrade().and_then(|registry| {
         let inner = registry.inner.lock();
-        inner.agents.get(&agent_id).map(|a| Arc::clone(&a.writer))
-    };
+        inner.agents.get(agent_id).map(|a| Arc::clone(&a.writer))
+    });
     let Some(writer) = writer else {
         return;
     };
-    let job = writer.lock().await.queue_terminal_reply();
-    if let Some(mut job) = job {
-        let written = job.done().await.is_some_and(|(_, ok)| ok);
-        tracing::debug!(agent_id, written, "status osc: answered the agent's query");
-    }
+    let queued = writer
+        .try_lock()
+        .ok()
+        .map(|writer| writer.queue_terminal_reply(reply));
+    let agent_id = agent_id.to_string();
+    runtime.spawn(async move {
+        let _turn = turn;
+        let job = match queued {
+            Some(job) => job,
+            None => writer.lock().await.queue_terminal_reply(reply),
+        };
+        if let Some(mut job) = job {
+            let written = job.done().await.is_some_and(|(_, ok)| ok);
+            tracing::debug!(
+                agent_id,
+                written,
+                ?reply,
+                "status osc: answered the agent's query"
+            );
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4503,15 +4534,11 @@ fn pump_reader(
             registry.request_reprojection(pane, &agent_id);
         }
         // PRD #2905: the agent asked whether its terminal reads its status.
-        if cost.status_query
+        if let Some(reply) = cost.status_query
             && let Some(runtime) = &runtime_handle
             && let Some(turn) = QueryReplyTurn::take(&bus)
         {
-            runtime.spawn(answer_status_query(
-                registry.clone(),
-                agent_id.clone(),
-                turn,
-            ));
+            answer_status_query(&registry, &agent_id, reply, turn, runtime);
         }
         // PRD #211: the agent's own status reports, handed to the daemon in
         // the order they were written.
@@ -7085,9 +7112,9 @@ impl PaneWriter {
     /// PRD #2905: queue the deck's answer to the agent's OSC 7501 support
     /// query. It starts under a deck line's conditions, and is not typing: it
     /// moves neither the input epoch nor the pane's input record.
-    fn queue_terminal_reply(&self) -> Option<DeckJob> {
+    fn queue_terminal_reply(&self, reply: crate::status_osc::QueryReply) -> Option<DeckJob> {
         self.queue_deck_job_as(
-            crate::status_osc::query_reply_input(),
+            reply.input(),
             Arc::default(),
             ByteSource::TerminalReply,
             None,
@@ -41293,6 +41320,7 @@ while time.monotonic() < deadline:
                     1 => Some(0),
                     _ => None,
                 },
+                ended: |_| false,
             },
         )
     }

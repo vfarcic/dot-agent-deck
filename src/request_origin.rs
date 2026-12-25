@@ -224,12 +224,16 @@ pub struct Lookups {
     pub session_of: fn(u32) -> Option<u32>,
     /// A process's parent; `None` when it cannot be read.
     pub parent_of: fn(u32) -> Option<u32>,
+    /// Whether a process exited and only a handle somebody holds keeps its
+    /// number ([`crate::platform::proc::ended_and_held`]).
+    pub ended: fn(u32) -> bool,
 }
 
 /// This platform's process table.
 pub const PLATFORM: Lookups = Lookups {
     session_of: crate::platform::proc::session_of,
-    parent_of: crate::platform::proc::parent_pid_of,
+    parent_of: crate::platform::proc::parent_even_ended_of,
+    ended: crate::platform::proc::ended_and_held,
 };
 
 /// How many parents [`classify_with`] follows before answering
@@ -414,15 +418,17 @@ fn place_reading(
 trait Table {
     fn session_of(&mut self, pid: u32) -> Option<u32>;
     fn parent_of(&mut self, pid: u32) -> Option<u32>;
+    fn ended(&mut self, pid: u32) -> bool;
 }
 
-/// What one walk read, each pid's session and parent read at most once, so
+/// What one walk read, each fact about a pid read at most once, so
 /// the walk sees one answer per process and can be judged again against a
 /// later snapshot without reading again ([`place_settled`]).
 #[derive(Debug, Default)]
 struct Reads {
     session: HashMap<u32, Option<u32>>,
     parent: HashMap<u32, Option<u32>>,
+    ended: HashMap<u32, bool>,
 }
 
 /// Reads the process table through `lookups`, keeping each answer in `reads`.
@@ -440,6 +446,11 @@ impl Table for Recording<'_> {
     fn parent_of(&mut self, pid: u32) -> Option<u32> {
         let read = self.lookups.parent_of;
         *self.reads.parent.entry(pid).or_insert_with(|| read(pid))
+    }
+
+    fn ended(&mut self, pid: u32) -> bool {
+        let read = self.lookups.ended;
+        *self.reads.ended.entry(pid).or_insert_with(|| read(pid))
     }
 }
 
@@ -464,6 +475,13 @@ impl Table for Replay<'_> {
         self.reads.parent.get(&pid).copied().unwrap_or_else(|| {
             self.missed = true;
             None
+        })
+    }
+
+    fn ended(&mut self, pid: u32) -> bool {
+        self.reads.ended.get(&pid).copied().unwrap_or_else(|| {
+            self.missed = true;
+            false
         })
     }
 }
@@ -512,6 +530,10 @@ fn walk(peer: u32, panes: &PaneProcesses, host: Host, table: &mut impl Table) ->
             // host that hides processes, and gone on one that does not.
             return if current == peer {
                 Placement::Unverified(UnverifiedReason::PeerGone)
+            } else if table.ended(current) {
+                // PRD #2828: an ancestor that exited, held open by somebody.
+                // It is no pane's process, or the walk had ended at it above.
+                Placement::Person
             } else if host.hides_other_users {
                 Placement::Unsupported(UnsupportedReason::HiddenAncestor)
             } else {
@@ -782,6 +804,7 @@ pub mod test_lookups {
             .map(|lookups| Lookups {
                 session_of: lookups.session_of,
                 parent_of: lookups.parent_of,
+                ended: lookups.ended,
             })
     }
 }
@@ -961,6 +984,7 @@ mod tests {
     const LOOKUPS: Lookups = Lookups {
         session_of: |pid| table(pid).map(|(_, sid)| sid),
         parent_of: |pid| table(pid).map(|(parent, _)| parent),
+        ended: |_| false,
     };
 
     fn panes() -> PaneProcesses {
@@ -974,6 +998,26 @@ mod tests {
         // The daemon's own ancestry is not a pane.
         assert_eq!(classify_with(Some(500), &panes(), &LOOKUPS), Origin::Person);
         assert_eq!(classify_with(Some(800), &panes(), &LOOKUPS), Origin::Person);
+    }
+
+    /// PRD #2828: on Windows an exited process that somebody holds open keeps
+    /// its number, and nothing says any more who started it. What it left
+    /// behind is a person's, unless it was a pane's own process. An ancestor
+    /// that is merely gone, and a caller that has itself exited, are neither.
+    #[test]
+    fn what_an_exited_ancestor_left_is_a_persons_unless_it_was_a_panes() {
+        let table = |ended: fn(u32) -> bool| Lookups {
+            session_of: |_| None,
+            parent_of: |pid| (pid == 30).then_some(20),
+            ended,
+        };
+        let held = table(|pid| pid == 20);
+        let pane = |pid| PaneProcesses::running([pid]);
+        assert_eq!(classify_with(Some(30), &pane(600), &held), Origin::Person);
+        assert_eq!(classify_with(Some(30), &pane(20), &held), Origin::Pane);
+        assert_eq!(classify_with(Some(20), &pane(600), &held), Origin::Unknown);
+        let gone = table(|_| false);
+        assert_eq!(classify_with(Some(30), &pane(600), &gone), Origin::Unknown);
     }
 
     #[test]
@@ -1124,6 +1168,7 @@ mod tests {
         let looping = Lookups {
             session_of: |_| None,
             parent_of: |pid| Some(pid + 1),
+            ended: |_| false,
         };
         assert_eq!(
             classify_with(Some(10), &PaneProcesses::default(), &looping),
@@ -1154,6 +1199,7 @@ mod tests {
     const HIDDEN: Lookups = Lookups {
         session_of: |pid| hidden_table(pid).map(|(_, sid)| sid),
         parent_of: |pid| hidden_table(pid).map(|(parent, _)| parent),
+        ended: |_| false,
     };
 
     const HIDING: Host = Host {
@@ -1200,6 +1246,7 @@ mod tests {
         let looping = Lookups {
             session_of: |_| None,
             parent_of: |pid| Some(pid + 1),
+            ended: |_| false,
         };
         assert_eq!(
             place_with(Some(10), &panes, &looping, Host::WALKABLE),
@@ -1294,6 +1341,7 @@ mod tests {
             }
             parent
         },
+        ended: |_| false,
     };
 
     /// `peer` placed while its parent exits mid-walk, and placed by a walk

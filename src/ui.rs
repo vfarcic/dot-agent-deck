@@ -6483,7 +6483,7 @@ fn surface_one_orchestration(
                     st.insert_placeholder_session_learned(
                         role.pane_id.clone(),
                         Some(surface.cwd.clone()),
-                        None,
+                        role_config.resolved_agent_type(),
                         agent_id,
                         learned_from,
                     );
@@ -14949,17 +14949,16 @@ fn dispatch_action(
                                 .collect();
                             {
                                 let mut st = state.blocking_write();
-                                // PRD #76 M2.13: `open_orchestration_tab`
-                                // already tags each role's daemon-bound
-                                // spawn with `AgentType::from_command(...)`,
-                                // so a reconnect's hydration carries the
-                                // right type. The local placeholder stays
-                                // at `None` until each role's first
-                                // `SessionStart` hook fires.
-                                for ((id, agent_id), attached_on) in role_pane_ids
+                                // The type `open_orchestration_tab` started
+                                // each role as, so its card names the agent
+                                // before the agent's first report. One that
+                                // waits at a question of its own, such as
+                                // whether to trust the folder, sends none.
+                                for (((id, agent_id), attached_on), role) in role_pane_ids
                                     .iter()
                                     .zip(role_agent_ids.iter())
                                     .zip(role_attached_on)
+                                    .zip(&orch_config.roles)
                                 {
                                     st.register_pane(id.clone());
                                     let learned_from = attached_on
@@ -14967,7 +14966,7 @@ fn dispatch_action(
                                     st.insert_placeholder_session_learned(
                                         id.clone(),
                                         Some(dir_str.clone()),
-                                        None,
+                                        role.resolved_agent_type(),
                                         agent_id.clone(),
                                         learned_from,
                                     );
@@ -15121,10 +15120,10 @@ fn dispatch_action(
                     // PRD #76 M2.13: infer agent_type from the form's command
                     // (the canonical "what runs in this pane" hint). The
                     // inferred type goes into the daemon-bound spawn options so
-                    // a remote reconnect's hydration carries it; the local
-                    // placeholder stays at `None` until the first `SessionStart`
-                    // hook fires (pre-M2.13 contract).
+                    // a remote reconnect's hydration carries it, and onto the
+                    // card, which names the agent before its first report.
                     let spawn_agent_type = new_pane_spawn_agent_type(&req);
+                    let card_agent_type = spawn_agent_type.clone();
                     // PRD #211: a user-started Antigravity start counts towards
                     // the experimental notice, once the daemon accepts it.
                     let starts_antigravity = spawn_agent_type == Some(AgentType::Antigravity);
@@ -15216,7 +15215,7 @@ fn dispatch_action(
                                 st.insert_placeholder_session_learned(
                                     new_id.clone(),
                                     Some(dir_str.clone()),
-                                    None,
+                                    card_agent_type,
                                     new_agent_id,
                                     learned_from,
                                 );
@@ -19249,10 +19248,11 @@ fn restore_orchestration_tab(
         .collect();
     {
         let mut st = state.blocking_write();
-        for ((id, agent_id), attached_on) in role_pane_ids
+        for (((id, agent_id), attached_on), role) in role_pane_ids
             .iter()
             .zip(role_agent_ids.iter())
             .zip(role_attached_on)
+            .zip(&orch_config.roles)
         {
             // Issue #929: a role restore did not start keeps its
             // card through a placeholder on its dead-slot id, as
@@ -19267,7 +19267,7 @@ fn restore_orchestration_tab(
             st.insert_placeholder_session_learned(
                 id.clone(),
                 Some(saved_pane.dir.clone()),
-                None,
+                role.resolved_agent_type(),
                 agent_id.clone(),
                 learned_from,
             );
@@ -54350,6 +54350,54 @@ mod tests {
             status.is_some_and(|m| m.starts_with("Orchestration failed:")),
             "any other failure is reported as before, got {status:?}"
         );
+    }
+
+    /// Scenario: a saved, approved team whose lead runs Claude Code is restored,
+    /// and the lead reports nothing yet, as one that waits at Claude Code's
+    /// question whether to trust the folder. Its card is Claude Code's, not one
+    /// that says no agent runs there (PRD #2828).
+    #[test]
+    fn a_restored_leads_card_names_its_agent_before_it_reports() {
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path().to_str().unwrap().to_owned();
+        std::fs::write(
+            project.path().join(crate::project_config::CONFIG_FILE_NAME),
+            "[[orchestrations]]\nname = 'team'\n[[orchestrations.roles]]\nname = 'lead'\n\
+             command = 'claude'\nstart = true\n",
+        )
+        .unwrap();
+        let saved_pane = config::SavedPane {
+            dir: dir.clone(),
+            name: "lead".into(),
+            command: "claude".into(),
+            mode: None,
+            orchestration: Some(config::OrchestrationSnapshot {
+                version: config::ORCHESTRATION_SNAPSHOT_VERSION,
+                roles: vec!["lead".into()],
+                start_role_index: 0,
+                orchestrator_prompt: String::new(),
+                config_name: "team".into(),
+                project_path: dir.clone(),
+                started_role_indices: vec![0],
+                display_title: None,
+            }),
+        };
+        let snap = saved_pane.orchestration.as_ref().unwrap();
+        let (team, _) = resolve_orchestration_for_restore(snap, &dir).unwrap();
+        let ctrl = Arc::new(TrustingPaneController::new(project.path(), &team));
+        *ctrl.approved.lock().unwrap() = true;
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let mut tabs = TabManager::new(ctrl.clone() as Arc<dyn PaneController>);
+        let pending = PendingTrustRestore {
+            saved_pane: saved_pane.clone(),
+            view: ctrl.view.clone(),
+        };
+        let area = Rect::new(0, 0, 120, 40);
+        restore_held_orchestration(&mut ui, &*ctrl, &state, &mut tabs, area, pending);
+        let state = state.blocking_read();
+        let cards: Vec<_> = state.sessions.values().map(|s| &s.agent_type).collect();
+        assert_eq!(cards, [&AgentType::ClaudeCode]);
     }
 
     /// Scenario: a saved, approved team's project is on a disk that suits no

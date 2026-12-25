@@ -703,7 +703,10 @@ async fn create_dispatch_worktree(
 /// PRD #468: a `dispatch --dir <path>` target as an absolute, symlink-free
 /// path, refused unless it names an existing directory. The CLI calls it
 /// against its own working directory before sending; the daemon calls it again
-/// on the path it receives, which the CLI made absolute.
+/// on the path it receives, which the CLI made absolute. A folder of a drive
+/// connected to a share keeps its drive letter
+/// ([`crate::platform::paths::under_its_drive_letter`]): the unit is started in
+/// it by this spelling.
 pub fn resolve_existing_dir(path: &Path) -> Result<PathBuf, String> {
     if path.as_os_str().is_empty() {
         return Err("--dir needs a path; use `--dir .` for the directory you are in".to_string());
@@ -712,7 +715,7 @@ pub fn resolve_existing_dir(path: &Path) -> Result<PathBuf, String> {
     if !dir.is_dir() {
         return Err(format!("--dir {}: not a directory", path.display()));
     }
-    Ok(dir)
+    Ok(crate::platform::paths::under_its_drive_letter(path, &dir).unwrap_or(dir))
 }
 
 /// PRD #468: a checked `--dir` target.
@@ -722,7 +725,8 @@ struct ExistingDir {
     /// config read compare against and read from.
     canonical: PathBuf,
     /// Where the unit is rooted: the spelling of a worktree the deck records
-    /// for removal that names the same directory, else [`Self::canonical`].
+    /// for removal that names the same directory, else as
+    /// [`resolve_existing_dir`] spells it.
     /// The removal guards compare a recorded worktree with the agents rooted in
     /// it by spelling, so a unit rooted at another spelling of the same
     /// directory would not hold it against that worktree's cleanup, and the
@@ -737,12 +741,13 @@ fn place_in_existing_dir(dir: &str, recorded: &[PathBuf]) -> Result<ExistingDir,
     if !Path::new(dir).is_absolute() {
         return Err(format!("--dir {dir}: the daemon needs an absolute path"));
     }
-    let canonical = resolve_existing_dir(Path::new(dir))?;
+    let resolved = resolve_existing_dir(Path::new(dir))?;
+    let canonical = std::fs::canonicalize(&resolved).map_err(|e| format!("--dir {dir}: {e}"))?;
     let spawn_at = recorded
         .iter()
         .find(|worktree| std::fs::canonicalize(worktree).is_ok_and(|c| c == canonical))
         .cloned()
-        .unwrap_or_else(|| canonical.clone());
+        .unwrap_or(resolved);
     Ok(ExistingDir {
         canonical,
         spawn_at,

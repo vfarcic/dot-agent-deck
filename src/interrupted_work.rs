@@ -318,6 +318,10 @@ pub enum RestoreReason {
     /// person still can. Additive: an older client reads it as
     /// [`Self::Unknown`].
     FolderOpen,
+    /// PRD #2828: on Windows, it belongs to a team and its folder is on a disk
+    /// where no team starts, so neither the deck nor a person brings it back
+    /// there. Additive, as [`Self::FolderOpen`] is.
+    TeamFolder,
     /// PRD #2828: the deck runs as administrator and the agent did not, or its
     /// launch record does not say, so the deck does not bring it back on its
     /// own. A person still can. Additive, as [`Self::FolderOpen`] is.
@@ -1422,6 +1426,7 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
         RestoreReason::SessionInUse => FORECAST_SESSION_IN_USE,
         RestoreReason::OutsideLauncher => FORECAST_OUTSIDE_LAUNCHER,
         RestoreReason::FolderOpen => AUTO_RESTORE_FOLDER_OPEN,
+        RestoreReason::TeamFolder => RESTORE_TEAM_FOLDER,
         RestoreReason::FolderOnNetwork => {
             "The agent's folder is on the network, and on Windows the deck does not bring an agent back there."
         }
@@ -1574,6 +1579,9 @@ pub enum RestoreRefusal {
     /// of the computer can change, which keeps the deck's own restore out. A
     /// person's is not refused for it.
     FolderOpen,
+    /// PRD #2828: on Windows, it belongs to a team and the folder is on a disk
+    /// where no team starts. Additive, as [`Self::FolderOnNetwork`] is.
+    TeamFolder,
     /// PRD #2828: on Windows, the folder is on the network, where the deck
     /// brings no agent back. Additive: an older client reads it as
     /// [`Self::Unknown`] and shows the message sent with it.
@@ -1692,6 +1700,7 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
             "Refused: another account could change the agent's folder, or the path to it."
         }
         RestoreRefusal::FolderOpen => AUTO_RESTORE_FOLDER_OPEN,
+        RestoreRefusal::TeamFolder => RESTORE_TEAM_FOLDER,
         RestoreRefusal::FolderOnNetwork => {
             "Refused: the agent's folder is on the network, and on Windows the deck does not bring an agent back there. Start the agent again yourself in that folder, or move the project to a disk of this computer."
         }
@@ -2106,6 +2115,11 @@ pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was not started through the deck
 pub const AUTO_RESTORE_REASON_FOLDER_OPEN: &str = "folder-open";
 /// PRD #2828: why such an agent is not brought back on its own.
 pub const AUTO_RESTORE_FOLDER_OPEN: &str = "Another account on this computer can change the agent's folder, so the deck does not bring the agent back on its own. Restore it yourself, or close the folder to other accounts first.";
+/// PRD #2828: the outcome code of a team's agent whose folder is on a disk where
+/// no team starts. Its outcome's message names the folder.
+pub const RESTORE_REASON_TEAM_FOLDER: &str = "team-folder";
+/// PRD #2828: why such an agent does not come back, for the deck or a person.
+pub const RESTORE_TEAM_FOLDER: &str = "The agent belongs to a team, and the deck starts no team on a disk that keeps no file permissions, such as FAT or exFAT. Move the project to a disk formatted with NTFS and start the team there.";
 /// PRD #2828: why an agent that did not run as administrator is not brought
 /// back by a deck that does.
 pub const AUTO_RESTORE_ELEVATED: &str = "The deck runs as administrator, and as far as it knows this agent did not, so the deck does not bring it back on its own: it would run as administrator too. Restore it yourself if you want that.";
@@ -2361,8 +2375,10 @@ pub fn auto_outcome_reason(outcome: &AutoRestoreOutcome) -> Option<String> {
         return None;
     }
     // PRD #2828: the daemon's own words name the folder.
-    if outcome.reason.as_deref() == Some(AUTO_RESTORE_REASON_FOLDER_OPEN)
-        && let Some(message) = &outcome.message
+    if matches!(
+        outcome.reason.as_deref(),
+        Some(AUTO_RESTORE_REASON_FOLDER_OPEN | RESTORE_REASON_TEAM_FOLDER)
+    ) && let Some(message) = &outcome.message
     {
         return Some(display_value(message));
     }

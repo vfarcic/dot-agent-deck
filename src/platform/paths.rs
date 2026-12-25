@@ -125,6 +125,46 @@ pub fn without_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// `canonical`, the resolved form of `given`, under the drive letter `given`
+/// names it by, when that drive is connected to a share: `Z:\proj`, not the
+/// `\\?\UNC\server\share\proj` it resolves to (PRD #2828). `cmd.exe` works in the
+/// first and not in the second, so an agent is started in the first. `None` for
+/// any other folder, and for one a link leads to outside that drive.
+#[cfg(windows)]
+pub fn under_its_drive_letter(
+    given: &std::path::Path,
+    canonical: &std::path::Path,
+) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    if !super::shell::is_network_path(canonical) {
+        return None;
+    }
+    let given = super::held_dir::startable(&std::path::absolute(given).ok()?);
+    let Some(Component::Prefix(prefix)) = given.components().next() else {
+        return None;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return None;
+    };
+    let drive = PathBuf::from(format!("{}:\\", char::from(letter)));
+    let below = canonical
+        .strip_prefix(std::fs::canonicalize(&drive).ok()?)
+        .ok()?;
+    let spelled = drive.join(below);
+    std::fs::canonicalize(&spelled)
+        .is_ok_and(|again| again == canonical)
+        .then_some(spelled)
+}
+
+/// Only Windows has drive letters.
+#[cfg(not(windows))]
+pub fn under_its_drive_letter(
+    _given: &std::path::Path,
+    _canonical: &std::path::Path,
+) -> Option<PathBuf> {
+    None
+}
+
 /// `path` for a message to a person: without the `\\?\` prefix
 /// ([`without_verbatim_prefix`]), and with what a terminal would obey escaped.
 pub fn shown(path: &str) -> String {

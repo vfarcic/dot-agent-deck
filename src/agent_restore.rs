@@ -1903,9 +1903,10 @@ pub(crate) fn forecast_refusals(
             refused.push((*at, RestoreReason::IncompleteRead));
         } else if in_use {
             refused.push((*at, RestoreReason::SessionInUse));
-        } else if let Some(reason) = record_of(attempt)
-            .and_then(|record| folder_refusal(record.cwd.as_deref()?, record.cwd_identity))
-        {
+        } else if let Some(reason) = record_of(attempt).and_then(|record| {
+            let of_a_team = record.orchestration.is_some();
+            folder_refusal(record.cwd.as_deref()?, record.cwd_identity, of_a_team)
+        }) {
             refused.push((*at, reason));
         }
     }
@@ -1924,14 +1925,40 @@ fn marker_names(marker: &claim::Marker, attempt: &AttemptId) -> bool {
     marker.to.as_ref() == Some(attempt)
 }
 
+/// The folder `cwd` an agent is started in, held open, or why it is not, with
+/// the sentence that names the folder where there is one: [`verified_folder`],
+/// for an agent `of_a_team` also what every start of a team asks (PRD #2828),
+/// and for the deck's own restore (`auto`) [`folder_open_to_others`]. Blocking.
+fn folder_to_start_in(
+    cwd: &str,
+    expected: Option<crate::launch_records::FolderIdentity>,
+    of_a_team: bool,
+    auto: bool,
+) -> Result<crate::project_resolve::VerifiedProjectDir, (RestoreRefusal, Option<String>)> {
+    let dir = verified_folder(cwd, expected).map_err(|reason| (reason, None))?;
+    if let Some(why) = of_a_team
+        .then(|| crate::orchestrator_context::team_folder_refusal(Path::new(cwd)))
+        .flatten()
+    {
+        return Err((RestoreRefusal::TeamFolder, Some(format!("Refused: {why}"))));
+    }
+    if let Some(why) = auto.then(|| folder_open_to_others(&dir)).flatten() {
+        return Err((RestoreRefusal::FolderOpen, Some(why)));
+    }
+    Ok(dir)
+}
+
 /// Why the deck's own restore would refuse the folder `cwd`
-/// ([`verified_folder`], [`folder_open_to_others`]), as the forecast says it.
+/// ([`folder_to_start_in`]), as the forecast says it.
 fn folder_refusal(
     cwd: &str,
     expected: Option<crate::launch_records::FolderIdentity>,
+    of_a_team: bool,
 ) -> Option<RestoreReason> {
-    match verified_folder(cwd, expected) {
-        Ok(dir) => folder_open_to_others(&dir).map(|_| RestoreReason::FolderOpen),
+    match folder_to_start_in(cwd, expected, of_a_team, true).map_err(|(reason, _)| reason) {
+        Ok(_) => None,
+        Err(RestoreRefusal::FolderOpen) => Some(RestoreReason::FolderOpen),
+        Err(RestoreRefusal::TeamFolder) => Some(RestoreReason::TeamFolder),
         Err(RestoreRefusal::FolderMoved) => Some(RestoreReason::FolderMoved),
         Err(RestoreRefusal::FolderMissing) => Some(RestoreReason::FolderMissing),
         Err(RestoreRefusal::FolderUnknown) => Some(RestoreReason::FolderUnknown),
@@ -2653,20 +2680,11 @@ async fn start(
     let work = target.record.work.clone();
     let of_a_team = target.record.orchestration.is_some();
     let folder = tokio::task::spawn_blocking(move || {
-        let dir = verified_folder(&cwd, expected)?;
-        // PRD #2828: a team's agent comes back only where a team can start.
-        if let Some(why) = of_a_team
-            .then(|| crate::orchestrator_context::team_folder_refusal(Path::new(&cwd)))
-            .flatten()
-        {
-            return Ok(Err((
-                RestoreRefusal::FolderUnsafe,
-                format!("Refused: {why}"),
-            )));
-        }
-        if let Some(why) = auto.then(|| folder_open_to_others(&dir)).flatten() {
-            return Ok(Err((RestoreRefusal::FolderOpen, why)));
-        }
+        let dir = match folder_to_start_in(&cwd, expected, of_a_team, auto) {
+            Ok(dir) => dir,
+            Err((reason, Some(why))) => return Ok(Err((reason, why))),
+            Err((reason, None)) => return Err(reason),
+        };
         let task = if wants_task {
             match saved_task(&dir, &work) {
                 Ok(task) => Some(task),
@@ -4657,6 +4675,43 @@ mod tests {
                 forecast(root.path(), &launch),
                 vec![(0, RestoreReason::FolderMissing)]
             );
+        }
+
+        /// Scenario: an agent of a team and an agent on its own ran in a folder on a disk that suits no team. The forecast says of the team's agent that it does not come back there, and a restore of it is refused with the disk's own reason, for the deck and for a person. The other agent comes back.
+        #[test]
+        fn a_teams_agent_on_a_disk_that_suits_no_team_is_refused() {
+            use crate::orchestrator_context::TEAM_FOLDER_REFUSAL;
+            let (root, path) = project();
+            let single = record(&path);
+            let mut of_a_team = single.clone();
+            of_a_team.orchestration = Some("team".into());
+            let start = |record: &LaunchRecord, auto: bool| {
+                folder_to_start_in(
+                    record.cwd.as_deref().unwrap(),
+                    record.cwd_identity,
+                    record.orchestration.is_some(),
+                    auto,
+                )
+                .map(|_| ())
+            };
+            assert_eq!(forecast(root.path(), &of_a_team), vec![]);
+            assert_eq!(start(&of_a_team, true), Ok(()));
+
+            let why = "move the project to an NTFS disk: it is on a FAT one";
+            TEAM_FOLDER_REFUSAL.with(|refusal| *refusal.borrow_mut() = Some(why.into()));
+            assert_eq!(
+                forecast(root.path(), &of_a_team),
+                vec![(0, RestoreReason::TeamFolder)]
+            );
+            for auto in [true, false] {
+                assert_eq!(
+                    start(&of_a_team, auto),
+                    Err((RestoreRefusal::TeamFolder, Some(format!("Refused: {why}"))))
+                );
+                assert_eq!(start(&single, auto), Ok(()));
+            }
+            assert_eq!(forecast(root.path(), &single), vec![]);
+            TEAM_FOLDER_REFUSAL.with(|refusal| *refusal.borrow_mut() = None);
         }
 
         /// Scenario: Give an agent's launch record a different device number and a different birth time while its project keeps its inode, as another directory with the same inode number on another device would look after a reboot. The stop forecast must refuse it as folder-moved, and the record must not share a folder with one taken now.

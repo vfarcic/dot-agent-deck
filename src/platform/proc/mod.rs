@@ -248,11 +248,12 @@ pub(crate) use windows::lingering_launcher;
 #[cfg(windows)]
 pub use windows::{
     AgentProcessGroup, Detached, JobState, PinnedProcess, children_of, command_line_of,
-    current_ppid, end_job, executable_of, exit_with_ancestors, force_kill_child_and_wait,
-    force_kill_child_group, force_kill_pid, foreground_pgid, job_state, not_a_deck, parent_pid_of,
-    pin_process, process_has_ended, process_is_gone, process_parents, process_start_of,
-    process_table, process_table_async, send_sigterm_to_child_group, spawn_detached,
-    terminate_child_with_grace_and_wait, terminate_pid,
+    current_ppid, end_job, ended_and_held, executable_of, exit_with_ancestors,
+    force_kill_child_and_wait, force_kill_child_group, force_kill_pid, foreground_pgid, job_state,
+    not_a_deck, parent_even_ended_of, parent_pid_of, pin_process, process_has_ended,
+    process_is_gone, process_parents, process_start_of, process_table, process_table_async,
+    send_sigterm_to_child_group, spawn_detached, terminate_child_with_grace_and_wait,
+    terminate_pid,
 };
 
 /// The process that started this one, or `None` when it is gone on a system
@@ -788,6 +789,20 @@ pub fn placement_parent_of(pid: u32) -> Option<u32> {
 #[cfg(windows)]
 pub use windows::placement_parent_of;
 
+/// [`parent_pid_of`], for a walk that looks for one process above another. The
+/// Windows variant also answers a parent that exited and is still held open.
+#[cfg(unix)]
+pub fn parent_even_ended_of(pid: u32) -> Option<u32> {
+    parent_pid_of(pid)
+}
+
+/// Whether process `pid` exited and only a handle somebody holds keeps its
+/// number: Windows alone has that.
+#[cfg(unix)]
+pub fn ended_and_held(_pid: u32) -> bool {
+    false
+}
+
 /// PR #1735 second review: whether [`parent_pid_of`] reads parents on this
 /// platform: Linux (`/proc`), macOS (`proc_pidinfo`) and Windows (a Toolhelp
 /// snapshot). Elsewhere it always answers `None`, so [`descends_from`] can
@@ -796,11 +811,16 @@ pub use windows::placement_parent_of;
 pub const ANCESTRY_LOOKUP: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
 
 /// PRD #1666 hardening M2: whether process `pid` is `root` or descends from
-/// it, walking parents with [`parent_pid_of`]. `None` when the walk cannot be
-/// completed — the platform cannot read a parent, or a process on the way
-/// exited — so the caller can tell "no" from "cannot say".
+/// it, walking parents with [`parent_even_ended_of`]. `None` when the walk
+/// cannot be completed — the platform cannot read a parent, or a process on the
+/// way exited — so the caller can tell "no" from "cannot say". A process above
+/// `pid` that exited and is still held open ([`ended_and_held`]) is compared
+/// with `root` too, and has none above it.
 pub fn descends_from(pid: u32, root: u32) -> Option<bool> {
-    descends_from_with(pid, root, parent_pid_of)
+    descends_from_with(pid, root, |current| {
+        parent_even_ended_of(current)
+            .or_else(|| (current != pid && ended_and_held(current)).then_some(0))
+    })
 }
 
 /// [`descends_from`] over any parent lookup. A walk that runs out of steps
