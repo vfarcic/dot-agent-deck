@@ -869,6 +869,73 @@ fn claude_059_live_a_turn_interrupted_with_esc_reads_idle_and_holds_the_next_mes
     claude.done(&next, name, false);
 }
 
+/// Scenario: Type a prompt into interactive Haiku in its deck pane, press Enter, and press Esc as soon as the card reads busy, before Claude Code has shown any output. Claude Code puts the prompt back in its input box and records no interrupt, and the card must go to Idle within seconds (issue #2985). Then press Enter to send it again and type a draft while that turn runs: the card must keep reading busy.
+#[spec("inbox/claude/060")]
+#[test]
+fn claude_060_live_an_esc_before_any_output_reads_idle() {
+    const PROMPT: &str = "Write a 900 word story about a lighthouse, without any tools.";
+    skip_unless!(common::check_claude_available());
+    let claude = Claude::new();
+    let busy = || matches!(live_status(&claude).as_str(), "thinking" | "working");
+    // Keys sent before the box is drawn can be lost.
+    assert!(
+        common::wait_until(budget(), || claude.input_box().is_some()),
+        "the input box is drawn; {}",
+        claude.evidence()
+    );
+    let mut keys =
+        common::AttachInput::attach(claude.deck.attach_socket_path(), &claude.pane.agent);
+    keys.write(PROMPT);
+    let in_box = || claude.input_box().is_some_and(|text| text.contains(PROMPT));
+    assert!(
+        common::wait_until(budget(), in_box),
+        "the prompt is typed; {}",
+        claude.evidence()
+    );
+    keys.write("\r");
+    assert!(
+        common::wait_until(budget(), || busy() && !in_box()),
+        "the turn starts; {}",
+        claude.evidence()
+    );
+    keys.write("\x1b");
+    assert!(
+        common::wait_until(budget(), in_box),
+        "an Esc before any output puts the prompt back in the box; {}",
+        claude.evidence()
+    );
+    let stopped = std::time::Instant::now();
+    let idle = common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+        live_status(&claude) == "idle"
+    });
+    eprintln!(
+        "after Esc: status={} in {:?}",
+        live_status(&claude),
+        stopped.elapsed()
+    );
+    assert!(
+        idle,
+        "the card must read Idle once the turn was stopped, but reads {}; {}",
+        live_status(&claude),
+        claude.evidence()
+    );
+
+    // The control: a draft hides the footer's hint while the turn runs on.
+    keys.write("\r");
+    assert!(
+        common::wait_until(budget(), || busy() && !in_box()),
+        "the prompt is sent again; {}",
+        claude.evidence()
+    );
+    keys.write("and a sequel");
+    assert!(
+        !common::wait_until(Duration::from_secs(2), || !busy()),
+        "typing ahead must not end the turn, but the card reads {}; {}",
+        live_status(&claude),
+        claude.evidence()
+    );
+}
+
 /// Scenario: Run interactive Haiku in a project whose own `UserPromptSubmit` hook blocks the first prompt carrying a deck doorbell line, kill the scratch pane's waiter, and post a directive task naming a sentinel (SKIP when the deck's Claude Code facts are not Go). The doorbell rings and that prompt is blocked, so Claude runs no turn and puts the line back in its input box; the card must read Idle again with the doorbell held as awaiting a prompt. Pressing Enter in the pane sends the line, Haiku writes the sentinel once, and the task is acknowledged with two deliveries.
 #[spec("inbox/claude/053")]
 #[test]
