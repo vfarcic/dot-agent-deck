@@ -892,9 +892,10 @@ fn a_relayed_status_names_no_nested_run() {
     );
 }
 
-/// Scenario: Relay status hooks naming the link's pane, another pane, or no pane, with a temporary transcript path attached to an otherwise valid hook. Only the owner's statuses arrive with its identity, and no actor-supplied rollout path or turn identifier reaches the daemon's hook socket.
+/// Scenario: Relay status hooks naming the link's pane, another pane, or no pane, with a temporary transcript path attached to an otherwise valid hook. Only the owner's statuses arrive with its identity, and no actor-supplied transcript path, rollout path or turn identifier reaches the daemon's hook socket.
 #[test]
 fn relayed_status_is_bound_to_the_links_own_pane() {
+    use crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY;
     use crate::codex_rollout_tail::{
         CODEX_TRANSCRIPT_PATH_METADATA_KEY, CODEX_TURN_ID_METADATA_KEY,
     };
@@ -923,6 +924,7 @@ fn relayed_status_is_bound_to_the_links_own_pane() {
         event(serde_json::json!({"metadata": {
             CODEX_TRANSCRIPT_PATH_METADATA_KEY: rollout.to_string_lossy(),
             CODEX_TURN_ID_METADATA_KEY: "remote-turn",
+            CLAUDE_TRANSCRIPT_PATH_METADATA_KEY: rollout.to_string_lossy(),
         }})),
         event(serde_json::json!({"pane_id": "p1", "token": "t1", "agent_id": "a1"})),
         event(serde_json::json!({"pane_id": "other"})),
@@ -946,6 +948,7 @@ fn relayed_status_is_bound_to_the_links_own_pane() {
         for key in [
             CODEX_TRANSCRIPT_PATH_METADATA_KEY,
             CODEX_TURN_ID_METADATA_KEY,
+            CLAUDE_TRANSCRIPT_PATH_METADATA_KEY,
         ] {
             assert!(
                 line["metadata"].get(key).is_none(),

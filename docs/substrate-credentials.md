@@ -69,14 +69,14 @@ Both clients show the list, read-only and marked **set at install**: one line pe
 ## Subscriptions and cloud identities
 
 - **A Claude subscription: Claude Code only.** Run `claude setup-token` on your machine, put the token in a Secret and list it as `claude-subscription` ([Put a key in the cluster](#put-a-key-in-the-cluster)). With `anthropic` listed too, Claude Code uses the subscription and OpenCode the API key. A token sent this way has not been tested with Anthropic: if Claude Code shows `Please run /login`, it was refused, so check the Secret, or list only `anthropic`.
-- **Codex and OpenCode logins: not offered.** They use API keys ([Which credential each agent gets](#which-credential-each-agent-gets)).
-- **Cloud identities: not available.** With Substrate 1.0.1, a sandbox cannot use the cluster's cloud identity to reach a model provider, such as Amazon Bedrock or Google Vertex AI through workload identity. Claude Code can also reach Bedrock with a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`; the deck does not set that up, and that route has not been tested with the deck.
+- **Codex and OpenCode logins: not offered.** They use API keys.
+- **Cloud identities: not available.** With Substrate 1.0.1, a sandbox cannot use the cluster's cloud identity to reach a model provider, such as Amazon Bedrock or Google Vertex AI through workload identity.
 
 ## What an agent can reach
 
 An agent in Substrate reaches these hosts, and is blocked from every other:
 
-- the hosts its credentials go to, the host of each `git:<host>` row included ([Which credential each agent gets](#which-credential-each-agent-gets));
+- the hosts its credentials go to, the host of each `git:<host>` row included;
 - common package registries: `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `proxy.golang.org`, `sum.golang.org`, `github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com`, `ghcr.io` and `deb.debian.org`;
 - the hosts in the deck's `network.allow` setting;
 - the hosts allowed for that agent from its card.
@@ -106,7 +106,7 @@ Allow a site in either client or from the CLI:
 
 **Allow for this agent** lets that agent reach the site from then on; agents started later do not get it. **Allow on this deck** adds the site to `network.allow`, so every agent on this deck in Substrate reaches it, the ones running now included.
 
-When a site cannot be allowed for an agent, it stays blocked and that agent's list does not change: the list and the CLI say why, such as the agent's list being full or the cluster refusing the change. **Allow on this deck** first checks that every running agent in Substrate has room for the site, and saves nothing when one has not.
+When a site cannot be allowed for an agent, it stays blocked, and the list and the CLI say why, such as the agent's list being full. **Allow on this deck** first checks that every running agent in Substrate has room for the site, and saves nothing when one has not.
 
 A running agent the cluster refuses after **Allow on this deck** keeps its list: the message names it, its card says `Network not updated` (after its blocked sites, if any), and its **Blocked hosts** list says why, in both clients. The deck tries that agent again later on its own; to let it reach one site before then, use **Allow for this agent**.
 
@@ -116,7 +116,7 @@ Sites allowed for an agent stay allowed when the agent is restarted in its pane.
 
 ## What a sleeping agent's snapshot holds, and who can read it
 
-When an agent in Substrate goes to sleep, Substrate saves its whole sandbox, memory included, as a snapshot, and restores it on wake. A snapshot holds the agent's conversation, the files it wrote and its terminal. It holds no model or git credential set up on this page, because the agent only ever has the placeholders. A subscription or login placed inside the sandbox would be in it; the deck does not place one.
+When an agent in Substrate goes to sleep, Substrate saves its whole sandbox, memory included, as a snapshot, and restores it on wake. A snapshot holds the agent's conversation, the files it wrote and its terminal. It holds no model or git credential set up on this page, because the agent only ever has the placeholders.
 
 Snapshots are kept in the object storage Substrate is installed with, under the deck's atespace, and a copy sits on the worker node until Substrate removes it. These can read a snapshot:
 
@@ -125,4 +125,4 @@ Snapshots are kept in the object storage Substrate is installed with, under the 
 - Substrate's control plane;
 - anyone with the editor role on the deck's atespace, who can start a new sandbox from a sleeping agent's snapshot, memory included.
 
-Substrate 1.0.1 does not encrypt snapshots per sandbox. The deck cannot narrow who reads them: that is the cluster operator's to decide, through who gets the bucket, the worker nodes and the atespace's editor role. To keep an agent from ever being snapshotted, set `sleep_after` to `off` ([Sleeping agents](substrate.md#sleeping-agents)).
+Substrate 1.0.1 does not encrypt snapshots per sandbox. The cluster operator decides who reads them, through who gets the bucket, the worker nodes and the atespace's editor role. To keep an agent from ever being snapshotted, set `sleep_after` to `off` ([Sleeping agents](substrate.md#sleeping-agents)).

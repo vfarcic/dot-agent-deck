@@ -3928,16 +3928,19 @@ fn queue_codex_rollout_arm(registry: &AgentPtyRegistry, event: &AgentEvent) {
     registry.codex_rollout_arms().push(command);
 }
 
-/// PRD #2662 (audit S1): drop the Codex rollout path and turn from an event
-/// naming a pane whose live agent runs in an agent host (a Substrate actor).
-/// They name a file and a turn in the actor, and this daemon would otherwise
-/// read them as its own: the rollout tailer ([`queue_codex_rollout_arm`],
-/// which refuses such a pane as well) and the run's usage reader.
-fn strip_remote_pane_rollout_metadata(event: &mut AgentEvent, registry: &AgentPtyRegistry) {
+/// PRD #2662 (audit S1): drop the Claude Code transcript path, and the Codex
+/// rollout path and turn, from an event naming a pane whose live agent runs in
+/// an agent host (a Substrate actor). They name files and a turn in the actor,
+/// and this daemon would otherwise read them as its own: the interrupt monitor
+/// ([`note_claude_turn`]) and the rollout tailer
+/// ([`queue_codex_rollout_arm`]), which refuse such a pane as well, and the
+/// run's usage reader.
+fn strip_remote_pane_log_metadata(event: &mut AgentEvent, registry: &AgentPtyRegistry) {
     use crate::codex_rollout_tail::{
         CODEX_TRANSCRIPT_PATH_METADATA_KEY, CODEX_TURN_ID_METADATA_KEY,
     };
     let keys = [
+        crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY,
         CODEX_TRANSCRIPT_PATH_METADATA_KEY,
         CODEX_TURN_ID_METADATA_KEY,
     ];
@@ -3956,12 +3959,14 @@ fn strip_remote_pane_rollout_metadata(event: &mut AgentEvent, registry: &AgentPt
 
 /// Issue #2944: note a Claude Code hook event for the interrupt monitor
 /// (`crate::claude_interrupt`), before it is applied. Only from the pane's
-/// live owner, as [`queue_codex_rollout_arm`] does.
+/// live owner, as [`queue_codex_rollout_arm`] does, and not from an agent in a
+/// Substrate actor, whose transcript is not on this machine (PRD #2662).
 fn note_claude_turn(registry: &AgentPtyRegistry, event: &AgentEvent) {
     if event.agent_type == crate::event::AgentType::ClaudeCode
         && let (Some(pane_id), Some(agent_id)) =
             (event.pane_id.as_deref(), event.agent_id.as_deref())
         && registry.is_live_owner(pane_id, agent_id)
+        && !registry.live_owner_runs_remotely(pane_id)
     {
         registry
             .claude_turns()
@@ -10496,10 +10501,10 @@ async fn run_hook_loop_with_limits(
                                 );
                                 continue;
                             }
-                            // PRD #2662 (audit S1): a rollout path or turn an
-                            // agent in a Substrate actor names is the actor's,
-                            // so neither the tailer nor run usage reads it here.
-                            strip_remote_pane_rollout_metadata(&mut event, &pty_registry);
+                            // PRD #2662 (audit S1): a transcript, rollout path
+                            // or turn an agent in a Substrate actor names is
+                            // the actor's, so nothing here reads it.
+                            strip_remote_pane_log_metadata(&mut event, &pty_registry);
                             // An outside agent's rollout is not this daemon's to
                             // tail; the arm is for panes it spawned.
                             if !unproven {
@@ -11663,7 +11668,7 @@ mod hook_ingestion_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: A local Codex pane receives hooks from its live owner, a different owner and a wrapper classifier; only the live owner's hooks arm and disarm its rollout reader. A Substrate pane's live owner sends the same metadata naming a real temporary rollout file, but no rollout command is queued on the daemon.
+    /// Scenario: A local Codex pane receives hooks from its live owner, a different owner and a wrapper classifier; only the live owner's hooks arm and disarm its rollout reader. A Substrate pane's live owner sends the same metadata naming a real temporary rollout file, but no rollout command is queued on the daemon, and its Claude Code transcript path starts no turn for the interrupt monitor.
     #[test]
     fn codex_rollout_arm_needs_the_live_owner() {
         use crate::codex_rollout_tail::{
@@ -11715,6 +11720,21 @@ mod hook_ingestion_tests {
                 if req.turn_id.as_deref() == Some("t1") && turn_id == "t1"),
             "{queued:?}"
         );
+        // A Claude Code prompt from the same local owner starts a turn the
+        // interrupt monitor reads (issue #2944): the control for the remote
+        // pane below.
+        let claude_prompt = |agent: &str, transcript: &str| {
+            let mut event = prompt(agent);
+            event.agent_type = AgentType::ClaudeCode;
+            event.user_prompt = Some("go".to_string());
+            event.metadata.insert(
+                crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY.to_string(),
+                transcript.to_string(),
+            );
+            event
+        };
+        note_claude_turn(&registry, &claude_prompt(&owner, "/x/s.jsonl"));
+        assert_eq!(registry.claude_turns().running(|_, _| true).len(), 1);
         registry.shutdown_all();
 
         // A remote pane waiting for its host is still live. The transport
@@ -11765,11 +11785,19 @@ mod hook_ingestion_tests {
         );
         queue_codex_rollout_arm(&registry, &remote_prompt);
         let queued = registry.codex_rollout_arms().drain();
+        // Nor does Claude Code's transcript path start a turn the interrupt
+        // monitor would read (issue #2944), and the event loses it.
+        let mut claude = claude_prompt(&remote_owner, &rollout.to_string_lossy());
+        note_claude_turn(&registry, &claude);
+        let running = registry.claude_turns().running(|_, _| true);
+        strip_remote_pane_log_metadata(&mut claude, &registry);
         registry.shutdown_all();
         assert!(
             queued.is_empty(),
             "a Substrate status armed the daemon-local rollout reader: {queued:?}"
         );
+        assert!(running.is_empty(), "{running:?}");
+        assert!(claude.metadata.is_empty(), "{:?}", claude.metadata);
     }
 
     /// Scenario (re-audit R3): a Codex turn `t1` is armed, and its `Stop`

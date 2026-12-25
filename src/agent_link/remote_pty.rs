@@ -3859,13 +3859,15 @@ fn bind_to_owner(
 }
 
 /// The status-event metadata the daemon reads as naming something on its own
-/// machine: the Codex rollout it would read for a turn's failure and the
-/// run's usage, and the turn it would watch there. An agent in an actor has
-/// neither on the daemon's disk, so a path it names could only be a file of
+/// machine: the Claude Code transcript it would read for an interrupted turn,
+/// the Codex rollout it would read for a turn's failure and the run's usage,
+/// and the turn it would watch there. An agent in an actor has none of them
+/// on the daemon's disk, so a path it names could only be a file of
 /// the daemon's own. And the run of an agent started inside another, with its
 /// parent ([`crate::telemetry::nested`]): the launch shim on the daemon's
 /// machine mints those, and an actor has none.
-const DAEMON_LOCAL_METADATA_KEYS: [&str; 4] = [
+const DAEMON_LOCAL_METADATA_KEYS: [&str; 5] = [
+    crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY,
     crate::codex_rollout_tail::CODEX_TRANSCRIPT_PATH_METADATA_KEY,
     crate::codex_rollout_tail::CODEX_TURN_ID_METADATA_KEY,
     crate::telemetry::nested::RUN_METADATA_KEY,

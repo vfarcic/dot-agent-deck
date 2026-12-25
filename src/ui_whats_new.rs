@@ -23,7 +23,8 @@
 //!   the deck's own ([`whats_new::ask_dir`]), seeded with
 //!   [`whats_new::ask_seed_for_notes`] of the whole list; Escape starts
 //!   nothing. With no usable folder the form says so
-//!   ([`whats_new::ASK_NO_FOLDER`]) and starts nothing. The list has no
+//!   ([`whats_new::ASK_NO_FOLDER`]) and starts nothing, as on a deck in a
+//!   cluster ([`whats_new::ASK_NOT_IN_A_CLUSTER`]). The list has no
 //!   selection: it shows every item in full and scrolls when it is taller than
 //!   its popup.
 
@@ -250,7 +251,12 @@ pub(super) fn scroll(ui: &mut UiState, by: isize) {
 /// happens while the list is closed or empty, where Ask your agent is not
 /// offered.
 pub(super) fn ask(ui: &mut UiState) {
-    ask_in(ui, whats_new::ask_dir())
+    let dir = if ui.deck_in_cluster == Some(true) {
+        Err(whats_new::ASK_NOT_IN_A_CLUSTER)
+    } else {
+        whats_new::ask_dir()
+    };
+    ask_in(ui, dir)
 }
 
 /// [`ask`] with the folder `ask_dir` answered.
@@ -617,7 +623,8 @@ mod tests {
     /// to fill in, for a plain agent named `whats-new` in the folder it was
     /// given, seeded with every entry of every release. Command holds the
     /// configured default, else the last command when that is an agent, else
-    /// Claude Code. With no folder the form says why and Enter starts nothing.
+    /// Claude Code. With no folder, or on a deck in a cluster, the form says why
+    /// and Enter starts nothing.
     #[test]
     fn whats_new_tui_002_ask_opens_a_command_only_form_for_the_whole_list() {
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
@@ -677,6 +684,16 @@ mod tests {
         let action = handle_new_pane_form_key(enter, &mut ui);
         assert!(matches!(action, Action::Continue), "nothing starts");
         assert_eq!(ui.mode, UiMode::NewPaneForm, "the form stays open");
+
+        // PRD #2662: a deck in a cluster has no folder of this machine's.
+        ui.deck_in_cluster = Some(true);
+        ui.whats_new.list = Some(one_item_list());
+        ui.mode = UiMode::WhatsNew;
+        ask(&mut ui);
+        let form = ui.new_pane_form.as_ref().expect("the form opened");
+        assert_eq!(form.refusal(), Some(whats_new::ASK_NOT_IN_A_CLUSTER));
+        let action = handle_new_pane_form_key(enter, &mut ui);
+        assert!(matches!(action, Action::Continue), "nothing starts");
     }
 
     /// Scenario: on the Ask your agent form Tab and Shift+Tab stay on Command,

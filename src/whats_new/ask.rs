@@ -112,6 +112,11 @@ pub const ASK_INTRO: &str = "Starts an agent to explain everything in this What'
 pub const ASK_NO_FOLDER: &str = "Ask your agent did not start: DOT Deck could not create or use \
      the folder it starts the agent in.";
 
+/// What the TUI's form says on a deck in a cluster (PRD #2662), whose agents
+/// start from a repository and not in a folder of this machine.
+pub const ASK_NOT_IN_A_CLUSTER: &str = "Ask your agent did not start: it starts its agent on the \
+     machine DOT Deck runs on, and this deck runs in a cluster.";
+
 /// The name of the folder [`ask_dir`] answers, beside the seen-state file.
 const ASK_DIR_NAME: &str = "whats-new-agent";
 

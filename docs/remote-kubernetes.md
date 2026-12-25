@@ -51,7 +51,7 @@ Open **Add a deck**, keep **Kubernetes cluster (Substrate)** selected and choose
 | **Agent CPU**, **Agent memory** | none; the check suggests a size that lets two agents share a worker |
 | **Advanced**: **Storage class**, **Credentials** | the cluster's default class; any number of credentials, each a purpose (`anthropic`, `claude-subscription`, `openai`, `git:<host>`) and its Secret |
 
-In the TUI, `Up` / `Down` choose a row, `Enter` edits it and `Enter` again keeps it, `Left` / `Right` change the cluster or a credential's purpose, `p` types a purpose such as `git:gitlab.example.com`, and `d` removes a credential. In the desktop app you type into the fields, open **Advanced** to see the storage class and the credentials, and use **Add a credential** and the bin beside a row; a purpose is typed or chosen from the list. In both, a value that looks like a key is refused and not shown: the desktop app's field empties and reads `(hidden: it looks like a credential)`. The desktop app masks what you type until DOT Deck has looked at it, and **Check** and **Install** wait for that.
+In the TUI, `Up` / `Down` choose a row, `Enter` edits it and `Enter` again keeps it, `Left` / `Right` change the cluster or a credential's purpose, `p` types a purpose such as `git:gitlab.example.com`, and `d` removes a credential. In the desktop app you type into the fields, open **Advanced** to see the storage class and the credentials, and use **Add a credential** and the bin beside a row; a purpose is typed or chosen from the list. In both, a value that looks like a key is refused and not shown: the desktop app's field empties and reads `(hidden: it looks like a credential)`.
 
 `a`, `c`, `i`, `o` and `m` do the same in both clients; in the desktop app a letter key works when the keyboard is not in a field.
 
@@ -61,7 +61,7 @@ In the TUI, `Up` / `Down` choose a row, `Enter` edits it and `Enter` again keeps
 
 `Escape` goes back a screen, and does nothing while the install runs.
 
-Once the deck is added, the screen shows whether it is ready, and checks again every 15 seconds until it is: until a Substrate owner has run the commands `cluster-deck owner-commands` prints, it says **Waiting for the Substrate owner's step** and names the command. `o` (**Open it now**) opens the new deck: the TUI closes and opens it in its place, as `dot-agent-deck connect <name>` does, and the desktop app moves its **Daemon** selector to it (within a few seconds of adding it the deck is listed there; until then the screen says to try again in a moment).
+Once the deck is added, the screen shows whether it is ready, and checks again every 15 seconds until it is: until a Substrate owner has run the commands `cluster-deck owner-commands` prints, it says **Waiting for the Substrate owner's step** and names the command. `o` (**Open it now**) opens the new deck: the TUI closes and opens it in its place, as `dot-agent-deck connect <name>` does, and the desktop app moves its **Daemon** selector to it.
 
 A deck in a cluster that is not ready yet says so, and is checked again every minute until it is: on the TUI's bottom line when the TUI is attached to it, and in the desktop app on the deck's section of the Dashboard, with the lines that do not pass and the owner's command.
 
@@ -128,7 +128,7 @@ dot-agent-deck connect team-deck
 
 `dot-agent-deck connect` with no name opens the only deck you registered, or lists your ssh remotes and your decks in clusters and reads a number.
 
-The TUI opens on the deck in the cluster, with its agents, as it does on a deck on your computer. It stays connected for as long as it runs; quitting the TUI closes the connection and leaves the deck and its agents running.
+The TUI opens on the deck in the cluster, with its agents, as it does on a deck on your computer.
 
 **Ctrl+C offers Detach and Cancel, and no Stop.** The cluster keeps the deck running, so no client stops or restarts it: Detach closes the TUI and leaves the deck and its agents running in the cluster.
 
@@ -218,7 +218,7 @@ Each row names a Kubernetes Secret, never its value. After a change, a Substrate
 
 ## When the connection fails
 
-Both clients say what went wrong in the same words: the TUI on up to three lines of their own below its button bar, across the whole width (fewer in a small terminal, ending in `…` when the message is cut short), or before it starts when `connect` cannot open the deck; and the desktop app on the deck's banner, with **Reconnect**. **Reconnect** opens the deck afresh, reading its certificate and key from the cluster again, so it is also what to press after the deck's keys were replaced. Text that `kubectl` wrote is shown after `kubectl said:`, as plain text.
+Both clients say what went wrong in the same words: the TUI below its button bar, or before it starts when `connect` cannot open the deck, and the desktop app on the deck's banner, with **Reconnect**. **Reconnect** opens the deck afresh, reading its certificate and key from the cluster again, so it is also what to press after the deck's keys were replaced. Text that `kubectl` wrote is shown after `kubectl said:`, as plain text.
 
 - **`kubectl was not found.`** Install `kubectl` and make sure it is on your `PATH`, or set `DOT_AGENT_DECK_KUBECTL` to its path, then connect again.
 - **`The connection to <name> through kubectl port-forward ended: <reason>. DOT Deck is starting it again.`** The port-forward stopped, for example because the deck's pod restarted or your network dropped. DOT Deck starts it again on its own, waiting a little longer after each failed try, and the notice goes away once the deck answers.
@@ -229,5 +229,3 @@ Both clients say what went wrong in the same words: the TUI on up to three lines
 ## How the connection is protected
 
 The connection from your computer to the deck is encrypted, and each end accepts only the other's own certificate, so a connection that reaches anything other than this deck is refused before a byte of your work crosses it. The certificate and key your computer presents are read from the cluster through `kubectl` each time the deck is opened and kept in memory only: DOT Deck writes neither to a file and puts neither on a command line.
-
-The deck also checks, when it starts and on each connection check, whether its own account may request certificates from the cluster, which would let it pass as any part of Substrate. When it may, or when the check cannot be answered, the Substrate settings in both clients list the warning as a problem, without anyone running the check; [The connection check](substrate.md#the-connection-check) lists it with the other pieces.

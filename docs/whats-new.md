@@ -46,7 +46,7 @@ Starting it (**Create agent** in the desktop app; `Enter` or **[Submit]** in the
 
 Cancelling the form (**Cancel** or `Esc`) starts nothing. The list stays dismissed either way: open it again with **Show what's new** in the desktop app's **Settings → What's new**, or `W` in the TUI.
 
-In the desktop app, the agent starts on this machine's daemon, the only one this form uses. If that daemon cannot take a new agent, the form says `Ask your agent starts its agent on the daemon on this machine, which cannot take a new agent now.`; start the deck's daemon on this machine, or choose **This machine** or **All daemons** in [Settings → Daemons](desktop/daemons.md), and try again.
+In the desktop app, the agent starts on this machine's daemon, the only one this form uses. If that daemon cannot take a new agent, the form says `Ask your agent starts its agent on the daemon on this machine, which cannot take a new agent now.`; start the deck's daemon on this machine, or choose **This machine** or **All daemons** in [Settings → Daemons](desktop/daemons.md), and try again. In the TUI, a deck installed in a cluster ([Run Agents in Agent Substrate](substrate.md)) cannot start this agent, and the form says so: use the desktop app, or `dot-agent-deck whats-new` in a terminal.
 
 ## From the command line
 
