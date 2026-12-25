@@ -36,10 +36,7 @@ pub mod verify;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::LazyLock;
 use std::time::Duration;
-
-use regex::Regex;
 
 use crate::deck_list::{HIDDEN_CREDENTIAL, hides};
 use crate::substrate::check::PieceState;
@@ -219,44 +216,154 @@ impl Target {
     }
 }
 
-/// The patterns [`point_commands`] reads a command with.
-struct CommandPatterns {
-    /// `kubectl`, any cluster options, then `ate` or `describe` (group 1) and
-    /// the space after it (group 2).
-    start: Regex,
-    /// The space and the word (group 1) a command goes on with.
-    word: Regex,
-    /// A cluster option with its value and the space before it, as `kubectl
-    /// ate` has them.
-    ate_option: Regex,
-    /// The same for `kubectl describe`, whose namespace is one too.
-    describe_option: Regex,
+/// The options that say which cluster `kubectl ate` reaches.
+const ATE_CLUSTER_OPTIONS: &[&str] = &["--context", "--kubeconfig"];
+
+/// The same for `kubectl describe`, whose namespace is one too.
+const DESCRIBE_CLUSTER_OPTIONS: &[&str] = &[
+    "--context",
+    "--kubeconfig",
+    "--cluster",
+    "--server",
+    "--namespace",
+    "-n",
+    "-s",
+];
+
+/// The length of the line continuation `text` starts with.
+fn continuation(text: &str) -> Option<usize> {
+    ["\\\n", "\\\r\n"]
+        .iter()
+        .find(|c| text.starts_with(**c))
+        .map(|c| c.len())
 }
 
-static COMMAND_PATTERNS: LazyLock<CommandPatterns> = LazyLock::new(|| {
-    let gap = r"(?:[ \t]|\\\r?\n)+";
-    // What stands in for a hidden value counts as part of a word, although
-    // it holds spaces and parentheses.
-    let word = format!(
-        r#"(?:{}|'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\.|[^\s'"`;|&()\\])+"#,
-        regex::escape(HIDDEN_CREDENTIAL)
-    );
-    let long = |names: &str| format!("--(?:{names})(?:=(?:{word})?|{gap}{word})");
-    let ate = long("context|kubeconfig");
-    let describe = format!(
-        "(?:{}|-[ns](?:{gap})?{word})",
-        long("context|kubeconfig|cluster|server|namespace")
-    );
-    let regex = |pattern: String| Regex::new(&pattern).expect("a fixed pattern");
-    CommandPatterns {
-        start: regex(format!(
-            r"\bkubectl(?:{gap}{describe})*{gap}(ate|describe)({gap})"
-        )),
-        word: regex(format!("^{gap}({word})")),
-        ate_option: regex(format!("^{gap}{ate}")),
-        describe_option: regex(format!("^{gap}{describe}")),
+/// The length of what `text` starts with that splits two words: spaces and
+/// tabs, and line continuations among them.
+fn gap(text: &str) -> Option<usize> {
+    let mut end = 0;
+    let mut blank = false;
+    loop {
+        if let Some(len) = continuation(&text[end..]) {
+            end += len;
+        } else if text[end..].starts_with([' ', '\t']) {
+            end += 1;
+            blank = true;
+        } else {
+            return blank.then_some(end);
+        }
     }
-});
+}
+
+/// The length of the quoted part `text` starts with and what is in it, or,
+/// when its line ends before the quote does, the length up to there.
+fn quoted(text: &str) -> Result<(usize, String), usize> {
+    let mut chars = text.char_indices();
+    let quote = chars.next().map(|(_, c)| c);
+    let mut read = String::new();
+    while let Some((at, c)) = chars.next() {
+        if Some(c) == quote {
+            return Ok((at + 1, read));
+        }
+        if c == '\n' {
+            return Err(at);
+        }
+        if c == '\\' && quote == Some('"') {
+            if let Some(len) = continuation(&text[at..]) {
+                chars.nth(len - 2);
+            } else if let Some((_, escaped)) = chars.next() {
+                read.push(escaped);
+            }
+        } else {
+            read.push(c);
+        }
+    }
+    Err(text.len())
+}
+
+/// The words a command goes on with, split where a shell splits them.
+struct Words<'a> {
+    /// What is not read yet.
+    rest: &'a str,
+    /// What follows the line of a quote that is still open where that line
+    /// ends. No word is read after one.
+    after_open_quote: Option<&'a str>,
+}
+
+impl<'a> Words<'a> {
+    /// The next word as it is written, with the space before it, and as a
+    /// shell reads it. `None` where the command ends: at a line break, a
+    /// backtick, a parenthesis, `;`, `|`, `&` or a quote left open.
+    fn next(&mut self) -> Option<(&'a str, String)> {
+        let begin = gap(self.rest)?;
+        let (mut at, mut end) = (begin, begin);
+        let mut read = String::new();
+        loop {
+            let here = &self.rest[at..];
+            if let Some(len) = continuation(here) {
+                at += len;
+                continue;
+            }
+            // What stands in for a hidden value is a part of a word, although
+            // it holds spaces and parentheses.
+            if here.starts_with(HIDDEN_CREDENTIAL) {
+                read.push_str(HIDDEN_CREDENTIAL);
+                at += HIDDEN_CREDENTIAL.len();
+                end = at;
+                continue;
+            }
+            let mut chars = here.chars();
+            match chars.next() {
+                None | Some(' ' | '\t' | '\n' | '`' | ';' | '|' | '&' | '(' | ')') => break,
+                Some('\'' | '"') => match quoted(here) {
+                    Ok((len, inside)) => {
+                        read.push_str(&inside);
+                        at += len;
+                    }
+                    Err(len) => {
+                        self.after_open_quote = Some(&here[len..]);
+                        break;
+                    }
+                },
+                Some('\\') => {
+                    let Some(escaped) = chars.next() else { break };
+                    read.push(escaped);
+                    at += 1 + escaped.len_utf8();
+                }
+                Some(c) => {
+                    read.push(c);
+                    at += c.len_utf8();
+                }
+            }
+            end = at;
+        }
+        if end == begin {
+            return None;
+        }
+        let (word, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        Some((word, read))
+    }
+
+    /// Reads past the option that comes next, with its value, when it is one
+    /// of `names`.
+    fn skip_option(&mut self, names: &[&str]) -> bool {
+        let before = self.rest;
+        let word = self.next().map(|(_, word)| word).unwrap_or_default();
+        for name in names {
+            match word.strip_prefix(name) {
+                Some("") => {
+                    self.next();
+                    return true;
+                }
+                Some(value) if value.starts_with('=') || !name.starts_with("--") => return true,
+                _ => {}
+            }
+        }
+        self.rest = before;
+        false
+    }
+}
 
 /// `said` with the start of each `kubectl ate` command replaced by `ate` and
 /// of each `kubectl describe` command by `describe`, and the cluster options
@@ -265,37 +372,67 @@ static COMMAND_PATTERNS: LazyLock<CommandPatterns> = LazyLock::new(|| {
 /// [`HIDDEN_CREDENTIAL`].
 ///
 /// It reads `said` once, from its beginning to its end, and never what it
-/// puts in. A command goes on until something that is not a word of it (a
-/// backtick, a parenthesis, `;`, `|`, `&`, a line break), a `--`, or the next
-/// command.
+/// puts in. A command goes on until its words end ([`Words::next`]) or the
+/// next `kubectl`. After a `--` its words are another program's, so they stay
+/// as they are, a `kubectl` among them included. So does the rest of a line
+/// with a quote left open, which a shell reads as inside that quote.
 fn point_commands(said: &str, ate: &str, describe: &str) -> (String, bool) {
-    let patterns = &*COMMAND_PATTERNS;
+    const KUBECTL: &str = "kubectl";
     let mut out = String::with_capacity(said.len());
     let mut hides_a_part = false;
     let mut rest = said;
-    while let Some(found) = patterns.start.captures(rest) {
-        let (start, option) = match &found[1] {
-            "ate" => (ate, &patterns.ate_option),
-            _ => (describe, &patterns.describe_option),
+    while let Some(at) = rest.find(KUBECTL) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let after = &rest[KUBECTL.len()..];
+        let inside_a_word = out.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let mut words = Words {
+            rest: after,
+            after_open_quote: None,
         };
-        out.push_str(&rest[..found.get_match().start()]);
-        out.push_str(start);
-        hides_a_part |= start.contains(HIDDEN_CREDENTIAL);
-        rest = &rest[found.get_match().end() - found[2].len()..];
-        loop {
-            if let Some(dropped) = option.find(rest) {
-                rest = &rest[dropped.end()..];
+        while words.skip_option(DESCRIBE_CLUSTER_OPTIONS) {}
+        let options_end = words.rest;
+        let has_options = options_end.len() < after.len();
+        let (_, verb) = words.next().unwrap_or_default();
+        // Without an option or an argument it is the name of a command.
+        let is_command = !inside_a_word && (has_options || gap(words.rest).is_some());
+        let (start, options) = match verb.as_str() {
+            "ate" if is_command => (ate, ATE_CLUSTER_OPTIONS),
+            "describe" if is_command => (describe, DESCRIBE_CLUSTER_OPTIONS),
+            // Another command keeps its options.
+            _ if has_options && !inside_a_word => {
+                words.rest = options_end;
+                (&rest[..rest.len() - options_end.len()], &[][..])
+            }
+            // It may be a word of a sentence.
+            _ => {
+                out.push_str(KUBECTL);
+                rest = after;
                 continue;
             }
-            let Some(next) = patterns.word.captures(rest) else {
+        };
+        out.push_str(start);
+        hides_a_part |= !options.is_empty() && start.contains(HIDDEN_CREDENTIAL);
+        let mut forwarded = false;
+        loop {
+            if !forwarded && words.skip_option(options) {
+                continue;
+            }
+            let before = words.rest;
+            let Some((word, read)) = words.next() else {
                 break;
             };
-            if matches!(&next[1], "--" | "kubectl") {
+            if !forwarded && gap(word).is_some_and(|gap| &word[gap..] == KUBECTL) {
+                words.rest = before;
                 break;
             }
-            let (word, after) = rest.split_at(next.get_match().end());
+            forwarded |= read == "--";
             out.push_str(word);
-            rest = after;
+        }
+        rest = words.rest;
+        if let Some(next_line) = words.after_open_quote {
+            out.push_str(&rest[..rest.len() - next_line.len()]);
+            rest = next_line;
         }
     }
     out.push_str(rest);
@@ -949,6 +1086,448 @@ mod tests {
             )
         );
         assert_eq!(hidden.pointed_with_note("No command."), "No command.");
+    }
+
+    /// What a command runs after `--` stays as it is up to where the command
+    /// ends, and only a space, a tab or a line continuation splits words.
+    #[test]
+    fn forwarded_words_stay_and_an_option_s_value_is_dropped_whole() {
+        let target = target();
+        for (said, pointed) in [
+            (
+                "`kubectl ate exec a-1 -- kubectl describe pod --context c`, kubectl describe pod",
+                "`kubectl ate --context kind-dev exec a-1 -- kubectl describe pod --context c`, kubectl --context kind-dev --namespace team-a describe pod",
+            ),
+            (
+                "kubectl ate --context other\u{a0}east get actors",
+                "kubectl ate --context kind-dev get actors",
+            ),
+            (
+                "kubectl ate get \"--context=other one\" actors",
+                "kubectl ate --context kind-dev get actors",
+            ),
+            (
+                "kubectl ate --context=oth\\\ner get actors",
+                "kubectl ate --context kind-dev get actors",
+            ),
+            (
+                "kubectl ate get 'a kubectl ate b\nkubectl ate get c",
+                "kubectl ate --context kind-dev get 'a kubectl ate b\nkubectl ate --context kind-dev get c",
+            ),
+            // A quote after a kubectl that is no such command hides nothing.
+            (
+                "this kubectl doesn't know it: kubectl ate get c",
+                "this kubectl doesn't know it: kubectl ate --context kind-dev get c",
+            ),
+        ] {
+            assert_eq!(target.pointed(said), pointed, "{said}");
+        }
+    }
+
+    /// Numbers from a fixed seed (SplitMix64), so a failure comes back.
+    struct Picks(u64);
+
+    impl Picks {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) % n as u64) as usize
+        }
+
+        fn of<'a>(&mut self, from: &[&'a str]) -> &'a str {
+            from[self.below(from.len())]
+        }
+
+        /// Not validated: more than a target from a deck list can hold.
+        fn target(&mut self) -> Target {
+            const VALUES: &[&str] = &[
+                "prod-east",
+                "",
+                "--",
+                "ate",
+                "kubectl",
+                "two words",
+                "it's --context x",
+                "a ate --context c",
+                "'",
+                "\"",
+                "`; kubectl ate x",
+                "kubectl ate ",
+                "kubectl describe kubectl ate prod",
+                "/home/dev/kubectl describe x/config",
+                "no\u{a0}break",
+                "é\u{202e}日本",
+                "line\nbreak\\",
+                "prod:glpat-aaaaaaaaaaaaaaaaaaaa",
+            ];
+            Target {
+                kubeconfig: (self.below(2) == 0).then(|| self.of(VALUES).into()),
+                context: self.of(VALUES).into(),
+                namespace: self.of(VALUES).into(),
+                name: "team-deck".into(),
+            }
+        }
+    }
+
+    /// The options a `verb` command of `target` has once it is pointed.
+    fn options_of(target: &Target, verb: &str) -> String {
+        let flags = target.cluster_flags();
+        match verb {
+            "ate" => flags,
+            _ => format!(
+                "{flags} --namespace {}",
+                shell_quote(&target.shown().namespace)
+            ),
+        }
+    }
+
+    /// Texts put together from known parts, so what each must become is known
+    /// without reading it: prose and forwarded words stay byte for byte, and
+    /// each command has the target's options and none of its own.
+    #[test]
+    fn generated_commands_get_the_target_s_options_and_nothing_else_changes() {
+        const CASES: usize = 4_000;
+        const PROSE: &[&str] = &[
+            "Run ",
+            "it's ",
+            "\u{202e}é日本\u{a0}",
+            " --context c -- ",
+            "kubectl get pods --context c; ",
+            "\"",
+            "helm --kubeconfig 'k' (",
+            "",
+        ];
+        const GAPS: &[&str] = &[" ", "\t", "  ", " \\\n", "\\\r\n  "];
+        const WORDS: &[&str] = &[
+            "get",
+            "actors",
+            "-a",
+            "--x=v",
+            "a\u{a0}b",
+            "日本\u{202e}",
+            "'kubectl ate --context c x'",
+            "\"kubectl describe \\\" --context c\"",
+            "--contexts",
+            "a\\ b",
+            "''",
+            "describe",
+        ];
+        const VALUES: &[&str] = &[
+            "other",
+            "'other one'",
+            "\"a \\\" b\"",
+            "other\u{a0}east",
+            "\u{2003}é\u{202e}x",
+            "oth\\ er",
+            "oth\\\ner",
+            "'kubectl ate '",
+            "\"kubectl describe x\"",
+            "a'b c'\"d e\"",
+            "kubectl",
+            "--",
+            HIDDEN_CREDENTIAL,
+        ];
+        const FORWARDED: &[&str] = &[
+            "kubectl ate get",
+            "kubectl describe pod",
+            "kubectl",
+            "--context c",
+            "--kubeconfig=k",
+            "--",
+            "-n b",
+            "sh -c 'kubectl ate x'",
+            "é\u{a0}",
+        ];
+        const ENDS: &[&str] = &[
+            ";",
+            "|",
+            "&",
+            "\n",
+            "`",
+            "(",
+            ")",
+            " 'open kubectl ate --context c x\n",
+            "\"open kubectl describe -n b x\n",
+        ];
+        let mut picks = Picks(2662);
+        for case in 0..CASES {
+            let target = picks.target();
+            let (mut said, mut pointed) = (String::new(), String::new());
+            for _ in 0..=picks.below(3) {
+                let prose = picks.of(PROSE);
+                said.push_str(prose);
+                pointed.push_str(prose);
+                let verb = picks.of(&["ate", "describe"]);
+                let mut names = vec!["--context", "--kubeconfig"];
+                if verb == "describe" {
+                    names.extend(["--namespace", "--cluster", "--server", "-n", "-s"]);
+                }
+                let option = |picks: &mut Picks| {
+                    let (gap, name) = (picks.of(GAPS), picks.of(&names));
+                    let between = match picks.below(2) {
+                        0 => "=",
+                        _ => picks.of(GAPS),
+                    };
+                    format!("{gap}{name}{between}{}", picks.of(VALUES))
+                };
+                said.push_str("kubectl");
+                for _ in 0..picks.below(3) {
+                    said.push_str(&option(&mut picks));
+                }
+                said.push_str(&format!("{}{verb}", picks.of(GAPS)));
+                let options = options_of(&target, verb);
+                pointed.push_str(&match verb {
+                    "ate" => format!("kubectl ate {options}"),
+                    _ => format!("kubectl {options} describe"),
+                });
+                let first = format!("{}get", picks.of(GAPS));
+                said.push_str(&first);
+                pointed.push_str(&first);
+                for _ in 0..picks.below(5) {
+                    if picks.below(2) == 0 {
+                        said.push_str(&option(&mut picks));
+                    } else {
+                        let word = format!("{}{}", picks.of(GAPS), picks.of(WORDS));
+                        said.push_str(&word);
+                        pointed.push_str(&word);
+                    }
+                }
+                let mut tail = String::new();
+                if picks.below(2) == 0 {
+                    tail.push_str(" --");
+                    for _ in 0..picks.below(4) {
+                        tail.push_str(&format!("{}{}", picks.of(GAPS), picks.of(FORWARDED)));
+                    }
+                }
+                tail.push_str(picks.of(ENDS));
+                said.push_str(&tail);
+                pointed.push_str(&tail);
+            }
+            assert_eq!(target.pointed(&said), pointed, "case {case}: {said:?}");
+            assert_eq!(target.pointed(&pointed), pointed, "case {case}, again");
+        }
+    }
+
+    /// `text` without the start and the cluster options of its commands, and
+    /// each command's verb with those options: a second reading of a command,
+    /// with patterns, to hold [`point_commands`] against.
+    struct Reading {
+        word: regex::Regex,
+        gap: regex::Regex,
+        /// Continuations alone too, which split nothing.
+        gaps: regex::Regex,
+        escape: regex::Regex,
+    }
+
+    impl Reading {
+        fn new() -> Self {
+            let next = r"\\\r?\n";
+            let gap = format!(r"(?:{next})*[ \t](?:[ \t]|{next})*");
+            let hidden = regex::escape(HIDDEN_CREDENTIAL);
+            let part = format!(
+                r#"(?:{hidden}|'[^'\n]*'|"(?:{next}|\\[^\n]|[^"\\\n])*"|\\[^\r\n]|[^ \t\n'"`;|&()\\])"#
+            );
+            let regex = |pattern: String| regex::Regex::new(&pattern).unwrap();
+            Self {
+                word: regex(format!("^{gap}({part}(?:(?:{next})*{part})*)")),
+                gap: regex(format!("^{gap}")),
+                gaps: regex(format!(r"^(?:[ \t]|{next})*")),
+                escape: regex(format!(r#"{next}|'([^'\n]*)'|\\([^\n])|""#)),
+            }
+        }
+
+        fn word<'a>(&self, text: &'a str) -> Option<(&'a str, &'a str, String)> {
+            let found = self.word.captures(text)?;
+            let raw = found.get(1).unwrap().as_str();
+            // Good enough for a name: a `'` inside double quotes is in none.
+            let read = self.escape.replace_all(raw, "$1$2").into_owned();
+            Some((&text[found[0].len()..], raw, read))
+        }
+
+        fn option<'a>(&self, text: &'a str, verb: &str) -> Option<&'a str> {
+            let (rest, _, read) = self.word(text)?;
+            let (name, value) = match read.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (read.as_str(), false),
+            };
+            let short = verb != "ate" && (read.starts_with("-n") || read.starts_with("-s"));
+            let known = ["--context", "--kubeconfig"].contains(&name)
+                || verb != "ate" && ["--cluster", "--server", "--namespace"].contains(&name);
+            if short && read.len() > 2 || known && value {
+                Some(rest)
+            } else if short || known {
+                Some(self.word(rest).map_or(rest, |(rest, ..)| rest))
+            } else {
+                None
+            }
+        }
+
+        /// The end of the line a quote is left open in, when `text`, where a
+        /// command's words end, has one.
+        fn open_quote<'a>(&self, text: &'a str) -> Option<&'a str> {
+            let quote = &text[self.gaps.find(text).map_or(0, |gaps| gaps.end())..];
+            if self.word(text).is_some() || !quote.starts_with(['\'', '"']) {
+                return None;
+            }
+            let mut end = 0;
+            for line in quote.split_inclusive('\n') {
+                end += line.trim_end_matches('\n').len();
+                let body = line.trim_end_matches('\n').trim_end_matches('\r');
+                let slashes = body.len() - body.trim_end_matches('\\').len();
+                if quote.starts_with('\'') || slashes % 2 == 0 || !line.ends_with('\n') {
+                    break;
+                }
+                end += 1;
+            }
+            Some(&quote[end..])
+        }
+
+        fn read(&self, text: &str) -> (String, Vec<(String, String)>) {
+            let (mut kept, mut commands) = (String::new(), Vec::new());
+            let mut rest = text;
+            while let Some(at) = rest.find("kubectl") {
+                kept.push_str(&rest[..at]);
+                let inside = kept.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                let begin = &rest[at + 7..];
+                rest = begin;
+                if inside {
+                    kept.push_str("kubectl");
+                    continue;
+                }
+                while let Some(after) = self.option(rest, "") {
+                    rest = after;
+                }
+                let mut options = begin[..begin.len() - rest.len()].to_string();
+                let verb = self.word(rest).filter(|(after, _, read)| {
+                    ["ate", "describe"].contains(&read.as_str())
+                        && (!options.is_empty() || self.gap.is_match(after))
+                });
+                let verb = match verb {
+                    Some((after, _, verb)) => {
+                        rest = after;
+                        kept.push_str(&format!("<{verb}>"));
+                        Some(verb)
+                    }
+                    None => {
+                        kept.push_str(&format!("kubectl{options}"));
+                        if options.is_empty() {
+                            continue;
+                        }
+                        None
+                    }
+                };
+                let mut forwarded = false;
+                let mut quote_at = None;
+                while let Some((after, raw, read)) = self.word(rest) {
+                    if !forwarded
+                        && let Some(verb) = &verb
+                        && let Some(after) = self.option(rest, verb)
+                    {
+                        options.push_str(&rest[..rest.len() - after.len()]);
+                        rest = after;
+                        continue;
+                    }
+                    if !forwarded && raw == "kubectl" {
+                        // Not split from it: a quote is left open there.
+                        quote_at = (!self.gap.is_match(after)).then_some(after);
+                        break;
+                    }
+                    forwarded |= read == "--";
+                    kept.push_str(&rest[..rest.len() - after.len()]);
+                    rest = after;
+                }
+                if let Some(verb) = verb {
+                    commands.push((verb, options.trim().to_string()));
+                }
+                if let Some(after) = self.open_quote(quote_at.unwrap_or(rest)) {
+                    kept.push_str(&rest[..rest.len() - after.len()]);
+                    rest = after;
+                }
+            }
+            kept.push_str(rest);
+            (kept, commands)
+        }
+    }
+
+    /// Any text at all, and any target: nothing panics, pointing a pointed
+    /// text changes nothing, each command has the target's options once and no
+    /// other, and the rest is the text byte for byte.
+    #[test]
+    fn any_text_keeps_its_own_words_and_names_only_the_target_s_cluster() {
+        const CASES: usize = 20_000;
+        const PIECES: &[&str] = &[
+            "kubectl ate ",
+            "kubectl describe ",
+            "kubectl ate get",
+            "kubectl",
+            "ate",
+            "describe",
+            " ",
+            " ",
+            " ",
+            "\t",
+            "--context",
+            " --context ",
+            " --context=",
+            " --kubeconfig ",
+            " \"--context=a b\"",
+            " --x=v",
+            " -n ",
+            " -nb",
+            " --namespace=",
+            " -- ",
+            "--",
+            "=",
+            "'",
+            "'",
+            "\"",
+            "\"",
+            "`",
+            ";",
+            "|",
+            "&",
+            "(",
+            ")",
+            "\n",
+            "\r\n",
+            "\\",
+            "\\\n",
+            " \\\n ",
+            "\\\r\n",
+            "\u{a0}",
+            "\u{2003}",
+            "\u{202e}",
+            "é",
+            "日本",
+            "🦀",
+            "x",
+            "get",
+            "'kubectl ate x'",
+            "'a b'",
+            "glpat-aaaaaaaaaaaaaaaaaaaa",
+            HIDDEN_CREDENTIAL,
+        ];
+        let reading = Reading::new();
+        let mut picks = Picks(2732);
+        let mut commands_seen = 0;
+        for case in 0..CASES {
+            let target = picks.target();
+            let said: String = (0..picks.below(24)).map(|_| picks.of(PIECES)).collect();
+            let pointed = target.pointed(&said);
+            let at = format!("case {case}: {said:?}\nbecame {pointed:?}\nfor {target:?}");
+            assert_eq!(target.pointed(&pointed), pointed, "again, {at}");
+            let (kept_before, before) = reading.read(&crate::deck_list::hide_credentials(&said));
+            let (kept, commands) = reading.read(&pointed);
+            assert_eq!(kept, kept_before, "{at}");
+            assert_eq!(commands.len(), before.len(), "{at}");
+            for (verb, options) in &commands {
+                assert_eq!(*options, options_of(&target, verb), "{at}");
+            }
+            commands_seen += commands.len();
+        }
+        assert!(commands_seen > CASES / 2, "{commands_seen} commands");
     }
 
     /// A refused option's command that lists what to choose from names the
