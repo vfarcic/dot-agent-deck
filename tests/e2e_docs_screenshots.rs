@@ -2017,6 +2017,38 @@ fn docs_screenshot_star_prompt() {
     });
 }
 
+/// Scenario: Start the deck with a startup notice — the desktop preview's
+/// sample text — and capture it over the empty dashboard as
+/// `startup-notice-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_startup_notice() {
+    html_dir();
+    let dir = common::harness_tempdir().expect("startup notice dir");
+    let notice = dir.path().join("notice.md");
+    std::fs::write(
+        &notice,
+        "# A sample notice\n\nThis is where a release says something **every user** should \
+         know before relying on it.\n\n- What does not work yet.\n- What to run: \
+         `dot-agent-deck --version`.\n\nSomething wrong? \
+         [Open an issue](https://github.com/vfarcic/dot-agent-deck/issues/new).\n",
+    )
+    .expect("write the startup notice");
+    let deck = launch_with(|builder| {
+        builder
+            .with_env("DOT_AGENT_DECK_STARTUP_NOTICE", "1")
+            .with_env(
+                "DOT_AGENT_DECK_TEST_STARTUP_NOTICE",
+                notice.to_string_lossy(),
+            )
+    });
+    capture(&deck, "startup-notice", |grid| {
+        grid.contains("Notice from DOT Deck")
+            && grid.contains("Something wrong? Open an issue.")
+            && grid.contains("[Dismiss Esc] [Don't show again d]")
+    });
+}
+
 /// The release the `self-upgrade` scene offers and the one its copy runs: the
 /// desktop half of the scenario shows the same pair.
 const SELF_UPGRADE_LATEST: &str = "0.47.0";

@@ -75,6 +75,20 @@ The desktop app's and the TUI's lists use the same first two lines when they ope
 - `kind` is `new`, `changed` or `removed`;
 - `since` and `instead` are `null` when there is none, so `since` is `null` for both `running` and `all`.
 
+## Startup notices
+
+A release can carry a notice: a short text about something to know before you rely on it, such as support for a system that is still a preview. When there is one for your system, the desktop app and the TUI show it in a **Notice from DOT Deck** dialog when they start, on a first install too, and before anything about What's new. Most releases carry none.
+
+| In the desktop app | In the TUI | What it does |
+| --- | --- | --- |
+| `Esc` or **Dismiss** | `Esc` or **[Dismiss Esc]** | Close the notice until the next start. |
+| `d` or **Don't show again** | `d` or **[Don't show again d]** | Hide this notice for good, in both clients on this machine. A different notice in a later release still shows. |
+| Click a link | Click a link, or `Tab` to it and press `Enter` | Open it in your browser. The notice stays open. |
+
+In the TUI, `j` and `k`, the arrow keys, `PageUp` and `PageDown` or the mouse wheel scroll a notice taller than the terminal. The notice takes no answer for its first moment on screen, so typing already under way cannot close it.
+
+To never be shown a notice, set `DOT_AGENT_DECK_STARTUP_NOTICE=0` where the client starts ([Environment variables](configuration-environment.md#features)). If a notice you hid comes back with the same text, DOT Deck could not save that: check that your user can write to its configuration folder (`~/.config/dot-agent-deck/` on Linux and macOS, `%APPDATA%\dot-agent-deck\` on Windows).
+
 ## If something goes wrong
 
 - **The list never appears after an upgrade.** It shows until it is dismissed: if you already dismissed it in the other client, or closed it there, it stays hidden. Open it with **Show what's new**, `W` or `dot-agent-deck whats-new`.

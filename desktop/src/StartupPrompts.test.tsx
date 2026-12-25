@@ -5,6 +5,7 @@ import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECT
 import { announceNewAgentStart, type NoticeStart } from "./lib/antigravityNotice";
 import { type ProjectTrust } from "./lib/projectTrust";
 import type { WhatsNewLaunch } from "./lib/whatsNew";
+import type { StartupNoticeLaunch } from "./lib/startupNotice";
 import { clickArmed } from "./test/clickArmed";
 import type { DeckDirectoryListing, DeckRuntimeState } from "./types";
 
@@ -15,7 +16,8 @@ vi.mock("./components/TerminalViewport", () => ({
 import { DeckShell } from "./App";
 
 /**
- * PRD #2905 — the prompts that open by themselves over the app: What's new,
+ * PRD #2905 — the prompts that open by themselves over the app: the startup
+ * notice (PRD #2974, `StartupNotice.test.tsx`), What's new,
  * the star reminder, the Antigravity notice and the trust review a deck asks
  * for. At most one is up at a time, whichever of them become due in the same
  * instant (`hooks/useStartupTurn.ts`), and one that waits comes up once the
@@ -127,6 +129,23 @@ const PAIRS: [PromptName, PromptName][] = [
 
 describe("the prompts that open by themselves", () => {
   beforeEach(() => window.localStorage.clear());
+
+  /** Scenario: the app starts with What's new due, and the answer about the startup notice comes late. Nothing opens until it does; then the notice opens alone, and What's new follows once it is dismissed. */
+  it("waits for the startup notice and opens it first", async () => {
+    const list = PROMPTS.whatsNew();
+    const notice = heldCall<StartupNoticeLaunch>();
+    const runtime = { startupNoticeLaunch: notice.call, startupNoticeClose: vi.fn(async () => undefined) };
+    render(<DeckShell runtime={runtimeOf(list.runtime, runtime)} initialView={{ kind: "overview" }} />);
+    await list.asked();
+    await act(async () => { list.due(); });
+    expect(onScreen()).toEqual([]);
+    await act(async () => { notice.answer({ blocks: [{ type: "paragraph", content: [{ type: "text", text: "Hello.", strong: false, emphasis: false, strike: false, code: false }] }], problem: null }); });
+    const dialog = screen.getByTestId("startup-notice-dialog");
+    expect(onScreen()).toEqual([]);
+    await clickArmed(within(dialog).getByRole("button", { name: /Dismiss$/ }));
+    await waitFor(() => expect(onScreen()).toEqual(["whatsNew"]));
+    expect(screen.queryByTestId("startup-notice-dialog")).toBeNull();
+  });
 
   /** Scenario: the app starts with two of its prompts pending, and both become due in the same instant. Only the first of the two opens; a trust review that waits says so in its marker. Once the user answers the one on screen, the other opens, alone. Every pair that can arrive that way is tried, with their answers arriving in either order. */
   it.each(PAIRS.filter(([first, second]) => first !== "whatsNew" || second !== "star").flatMap(([first, second]) => [[first, second, first], [first, second, second]] as const))("opens %s alone when %s is due in the same instant (%s's answer first)", async (first, second, earlier) => {

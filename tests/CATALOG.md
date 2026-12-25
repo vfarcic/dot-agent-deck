@@ -659,7 +659,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### config-trust/prompt/005 — A review of changed text opens on what changed.
 - **Layer:** L1 (`trust_prompt::render_to_buffer` + ratatui `TestBackend` + `insta`, `tests/render_trust_prompt.rs`), views built as in `config-trust/prompt/003`.
 - **Agent:** none.
-- **Asserts:** the summary line; a changed command as `-` and `+` rows under `this is what runs as you`, with its unchanged fields only named; an added and a removed role with what they run; an unchanged role only named; one changed word in a forty-line prompt on the first screen with three lines of context on each side and the counts left out; an order-only change with both orders and no role marked; a long line wrapped with its marker on every row and nothing cut, in an 80-column popup whose footer still shows every key; a line of halfwidth katakana, drawn wider than its characters add up to, not cut at the popup's edge on the change or in the full text; and, without the approved text (an older daemon), the full text with no summary and no `f`. One snapshot pins the layout.
+- **Asserts:** the summary line; a changed command as `-` and `+` rows under `this is what runs as you`, with its unchanged fields only named; an added and a removed role with what they run; an unchanged role only named; one changed word in a forty-line prompt on the first screen with three lines of context on each side and the counts left out; a line removed beside a repeated one, as its `-` and `+` rows around the line that stayed, with nothing counted as left out; an order-only change with both orders and no role marked; a long line wrapped with its marker on every row and nothing cut, in an 80-column popup whose footer still shows every key; a line of halfwidth katakana, drawn wider than its characters add up to, not cut at the popup's edge on the change or in the full text; and, without the approved text (an older daemon), the full text with no summary and no `f`. One snapshot pins the layout.
 - **Does not assert:** the comparison's rules (`trust_diff` unit tests); the `f` key (`config-trust/prompt/006`, the `ui.rs` `prompt_008` unit test); the desktop dialog (`desktop/src/lib/projectTrust.test.tsx`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -10554,6 +10554,47 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none.
 - **Asserts:** as 99.0.0, `--since 0.52.4` lists the first embedded entry, the removal from the desktop app, with `dot-agent-deck docs desktop/settings`.
 - **Does not assert:** the exact embedded text, which the release step and later entries change.
+- **Platform coverage:** mac+linux.
+
+### The startup notice in the TUI (PRD #2974)
+
+#### startup-notice/render
+
+##### startup-notice/render/001 — A notice's Markdown is drawn as headings, lists, emphasis, links, quotes and code.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_startup_notice.rs`), one notice holding every kind of text on a 90x34 screen.
+- **Agent:** none.
+- **Asserts:** the snapshot: the title `Notice from DOT Deck`, each part on rows of its own, `[Dismiss Esc]` and `[Don't show again d]`; no Markdown mark is left in the text; no scroll hint when it fits.
+- **Does not assert:** colours and modifiers, the keys and clicks (`src/ui_startup_notice_tests.rs`).
+- **Platform coverage:** mac+linux+windows.
+
+##### startup-notice/render/002 — A notice taller than the terminal scrolls above its buttons.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_startup_notice.rs`), the same notice on a 60x16 screen, at the top and scrolled past the end.
+- **Agent:** none.
+- **Asserts:** both buttons and `j/k scroll` are on screen in both; the border counts the rows below at the top and none at the end, where the last line is shown.
+- **Does not assert:** the keys that scroll (`src/ui_startup_notice_tests.rs`), the mouse wheel.
+- **Platform coverage:** mac+linux+windows.
+
+#### startup-notice/tui
+
+##### startup-notice/tui/001 — The notice opens before What's new, and Dismiss brings it back at the next start.
+- **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`): the real binary with a notice file and an upgrade's What's new state.
+- **Agent:** none.
+- **Asserts:** the notice is on screen with its Markdown as text and both buttons, and without the What's new hint; Escape closes it and the hint shows; a second launch shows the notice again.
+- **Does not assert:** the desktop app's dialog (`desktop/src/StartupNotice.test.tsx`), the star reminder's turn.
+- **Platform coverage:** mac+linux.
+
+##### startup-notice/tui/002 — Don't show again holds across starts until the text changes.
+- **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`).
+- **Agent:** none.
+- **Asserts:** `d` closes the notice; the next launch's dashboard has none; a launch with a different text shows it.
+- **Does not assert:** the desktop app reading the same record, a record that cannot be written (`src/ui_startup_notice_tests.rs`).
+- **Platform coverage:** mac+linux.
+
+##### startup-notice/tui/003 — A notice for another system, or the off switch, shows nothing.
+- **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`).
+- **Agent:** none.
+- **Asserts:** the dashboard shows no notice for `platforms: windows` on this system, nor with `DOT_AGENT_DECK_STARTUP_NOTICE=0`.
+- **Does not assert:** a notice shown on Windows (unit tests of `src/startup_notice.rs` cover each system's name).
 - **Platform coverage:** mac+linux.
 
 ### What's new in the TUI (PRD #2905)

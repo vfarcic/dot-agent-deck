@@ -1228,6 +1228,15 @@ desktopScenario("star-prompt", async (page) => {
   await expect(dialog.getByRole("button", { name: "s Star" })).toBeInViewport();
 });
 
+// PRD #2974 — the startup notice the TUI `startup-notice` image shows, with the
+// preview's sample text (`?startup-notice=1`), over the empty dashboard.
+desktopScenario("startup-notice", async (page) => {
+  await page.goto("/?fixture=1&state=empty&startup-notice=1");
+  const dialog = page.getByRole("dialog", { name: "Notice from DOT Deck" });
+  await expect(dialog.getByRole("heading", { name: "A sample notice" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "d Don't show again" })).toBeInViewport();
+});
+
 /**
  * PRD #2905 — a preview seam: `DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES` names a
  * JSON file holding a What's new list (the desktop's `WhatsNewNotes`, which is

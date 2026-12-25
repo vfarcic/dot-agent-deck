@@ -20,6 +20,7 @@ import { STAR_THANKS, type StarChoice } from "./starPrompt";
 import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
+import { startupNoticeFrom, type NoticeBlock, type NoticeRun, type StartupNoticeLaunch } from "./startupNotice";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
 import { askFrom, launchFrom, notesFrom, type WhatsNewAsk, type WhatsNewLaunch, type WhatsNewNotes, type WhatsNewRelease } from "./whatsNew";
 import { fleetMessageLine, fleetPressLine } from "./fleetViewLines";
@@ -111,6 +112,21 @@ const FIXTURE_WHATS_NEW: WhatsNewNotes = {
     ],
   }],
 };
+
+/** PRD #2974 — the browser preview's startup notice, a sample with each kind of text a notice is likely to hold. */
+const FIXTURE_STARTUP_NOTICE: NoticeBlock[] = (() => {
+  const run = (text: string, style: Partial<NoticeRun> = {}): NoticeRun => ({ text, strong: false, emphasis: false, strike: false, code: false, ...style });
+  const text = (words: string, style?: Partial<NoticeRun>) => ({ type: "text" as const, ...run(words, style) });
+  return [
+    { type: "heading", level: 1, content: [text("A sample notice")] },
+    { type: "paragraph", content: [text("This is where a release says something "), text("every user", { strong: true }), text(" should know before relying on it.")] },
+    { type: "list", start: null, items: [
+      [{ type: "paragraph", content: [text("What does not work yet.")] }],
+      [{ type: "paragraph", content: [text("What to run: "), text("dot-agent-deck --version", { code: true }), text(".")] }],
+    ] },
+    { type: "paragraph", content: [text("Something wrong? "), { type: "link", href: "https://github.com/vfarcic/dot-agent-deck/issues/new", content: [run("Open an issue")] }, text(".")] },
+  ];
+})();
 
 /**
  * The preview's `ask_command` (`src/whats_new/ask.rs`), which the packaged app
@@ -1392,6 +1408,13 @@ export interface DeckBridge {
    * (`ASK_NO_FOLDER`).
    */
   whatsNewAsk?(): Promise<WhatsNewAsk>;
+  /**
+   * PRD #2974 — the startup notice due at this start, if any. Optional so a
+   * test double need not serve it; a runtime without it never shows one.
+   */
+  startupNoticeLaunch?(): Promise<StartupNoticeLaunch>;
+  /** PRD #2974 — the user closed the notice, for good when `hide`. Rejects with why that could not be saved. */
+  startupNoticeClose?(hide: boolean): Promise<void>;
   /**
    * Issue #2663 — open the installation docs in the user's browser. Resolves
    * the sentence to show when the browser did not open.
@@ -2877,6 +2900,7 @@ class FixtureDeckBridge implements DeckBridge {
   private starAnswered = false;
   /** PRD #2905 — a dismissed What's new list stays dismissed until the preview reloads. */
   private whatsNewDismissed = false;
+  private startupNoticeClosed = false;
   /** PRD #1223 M4 — the command each fixture deck last started a plain agent with, as the live crate keeps it: per deck, in memory. */
   private lastCommands = new Map<string, string>();
   /** PRD #1487 M5 — decks with a fixture upgrade running, and the restart questions waiting on an answer. */
@@ -3626,6 +3650,18 @@ class FixtureDeckBridge implements DeckBridge {
   async whatsNewAsk(): Promise<WhatsNewAsk> {
     await Promise.resolve();
     return { intro: FIXTURE_WHATS_NEW_INTRO, directory: "/home/dev", problem: null };
+  }
+
+  /** PRD #2974 — `?startup-notice=1` plays a start with {@link FIXTURE_STARTUP_NOTICE} due; any other preview has none. */
+  async startupNoticeLaunch(): Promise<StartupNoticeLaunch> {
+    await Promise.resolve();
+    const due = !this.startupNoticeClosed && new URLSearchParams(window.location.search).get("startup-notice") === "1";
+    return { blocks: due ? structuredClone(FIXTURE_STARTUP_NOTICE) : null, problem: null };
+  }
+
+  async startupNoticeClose(): Promise<void> {
+    await Promise.resolve();
+    this.startupNoticeClosed = true;
   }
 
   async newAgentOrchestrations(deckId: string, path: string): Promise<NewAgentOrchestrations> {
@@ -5816,6 +5852,15 @@ export class TauriDeckBridge implements DeckBridge {
     return askFrom(await invoke<unknown>("desktop_whats_new_ask"));
   }
 
+  async startupNoticeLaunch(): Promise<StartupNoticeLaunch> {
+    const invoke = await this.getInvoke();
+    return startupNoticeFrom(await invoke<unknown>("desktop_startup_notice_launch"));
+  }
+
+  async startupNoticeClose(hide: boolean): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke<null>("desktop_startup_notice_close", { hide });
+  }
 
   async openInstallDocs(): Promise<string | undefined> {
     const invoke = await this.getInvoke();

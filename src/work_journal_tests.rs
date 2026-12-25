@@ -1245,7 +1245,15 @@ fn record_never_blocks_on_a_stalled_writer_and_drops_when_the_queue_is_full() {
 #[test]
 fn dropping_the_last_handle_writes_what_was_queued_and_frees_the_run() {
     let state = state();
-    let first = open(state.path(), "first");
+    // The writer syncs each write, which a busy disk can hold past the
+    // default bound: what is tested is that the drop waits, not the disk.
+    let first = WorkJournal::try_open_with(
+        state.path(),
+        "first",
+        &deck(),
+        options_with(|o| o.shutdown_drain = Duration::from_secs(60)),
+    )
+    .unwrap();
     for n in 1..=20 {
         first.record(closed(work(n)));
     }
