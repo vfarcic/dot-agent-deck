@@ -505,7 +505,7 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
         return {
           outcome: "shown",
           shown: {
-            helm: `helm upgrade --install ${name} oci://ghcr.io/vfarcic/charts/dot-agent-deck --kube-context ${form.context} --namespace ${form.namespace} --values ${fixtureValuesFile(form)}`,
+            helm: `helm install ${name} oci://ghcr.io/vfarcic/charts/dot-agent-deck --kube-context ${form.context} --namespace ${form.namespace} --values ${fixtureValuesFile(form)}`,
             valuesFile: fixtureValuesFile(form),
             values: `name: ${name}\nid: k7m2q4xa\nsize:\n  cpu: "${form.cpu}"\n  memory: ${form.memory}\n`,
             add: `dot-agent-deck remote add ${name} --kubernetes --context ${form.context} --namespace ${form.namespace}`,

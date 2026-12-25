@@ -142,7 +142,9 @@ fn setup_071_set_it_up_by_hand_checks_and_installs_through_the_tui() {
     let helm_calls =
         std::fs::read_to_string(reads.root.join("cluster/helm-calls")).expect("helm ran");
     assert!(
-        helm_calls.contains("upgrade --install team-deck")
+        helm_calls.contains("install team-deck")
+            && !helm_calls.contains("upgrade")
+            && !helm_calls.contains("uninstall")
             && helm_calls.contains("--kube-context kind-dev")
             && helm_calls.contains("--namespace team-a")
             && helm_calls.contains("--values "),

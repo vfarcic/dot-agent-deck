@@ -13,8 +13,8 @@ expression: text
  │  The namespace, the deck's keys and its values file are ready. Install the deck with this      │ 
  │  command, or commit the values file where your GitOps tool reads it:                           │ 
  │                                                                                                │ 
- │    helm upgrade --install team-deck oci://ghcr.io/vfarcic/charts/dot-agent-deck --version      │ 
- │      0.1.0 --kube-context kind-dot --namespace dot-agent-deck --values                         │ 
+ │    helm install team-deck oci://ghcr.io/vfarcic/charts/dot-agent-deck --version 0.1.0          │ 
+ │      --kube-context kind-dot --namespace dot-agent-deck --values                               │ 
  │      /home/dev/.config/dot-agent-deck/cluster-values/dot-agent-deck.team-deck.kind-dot.yaml    │ 
  │                                                                                                │ 
  │  Values file:                                                                                  │ 

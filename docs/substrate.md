@@ -207,7 +207,7 @@ What you see, in the TUI and in the desktop app alike:
 - What you typed just before the restart may or may not have reached the agent; what you type after it arrives once.
 - Its card shows the status it last reported, such as Needs Input or Idle, until it reports a new one. While it was working, the card says Thinking, without the tool it was running.
 - Messages sent to the agent that it had not confirmed are not sent again. The line below the restart line names them: `May not have arrived, not sent again: …`. Ask their senders to send them again if they are still needed.
-- The sites you allowed for the agent alone stay allowed. Restarting the agent's pane starts it again in the same folder of its clone, with what it left there.
+- The sites you allowed for the agent alone stay allowed. If the deck could not save an allow, it said so, and the site is allowed only until the restart: allow it again. Restarting the agent's pane starts it again in the same folder of its clone, with what it left there.
 - A `dot-agent-deck` command the agent was running against the deck can fail. Its message says that the deck may already have done it, so the agent should check before it runs it again. A command the agent starts while the deck is coming back waits a few seconds for it.
 - An agent whose sandbox restarted while the deck was away cannot be taken back. The same goes for an agent whose pane was being restarted as the deck went, for one whose sandbox runs an agent image too old to be taken back, and for one whose image the new DOT Deck cannot talk to. Its pane ends at `Substrate · link lost` and says why, and its sandbox is kept.
 - An agent that had ended by itself before the deck restarted is listed again as ended, with its sandbox kept.

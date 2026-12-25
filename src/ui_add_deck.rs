@@ -2120,7 +2120,7 @@ mod tests {
         assert_eq!(ui.add_deck.screen, Screen::Settings);
 
         ui.add_deck.screen = Screen::Shown(ShownCommand {
-            helm: "helm upgrade --install team-deck oci://ghcr.io/vfarcic/charts/dot-agent-deck --version 0.1.0 --kube-context kind-dot --namespace dot-agent-deck --values /home/dev/.config/dot-agent-deck/cluster-values/dot-agent-deck.team-deck.kind-dot.yaml".into(),
+            helm: "helm install team-deck oci://ghcr.io/vfarcic/charts/dot-agent-deck --version 0.1.0 --kube-context kind-dot --namespace dot-agent-deck --values /home/dev/.config/dot-agent-deck/cluster-values/dot-agent-deck.team-deck.kind-dot.yaml".into(),
             values_file: "/home/dev/.config/dot-agent-deck/cluster-values/dot-agent-deck.team-deck.kind-dot.yaml".into(),
             values: "deck:\n  id: k7m2q4xa\nsize:\n  cpu: \"2\"\n  memory: 4Gi\n".into(),
             add: "dot-agent-deck remote add team-deck --kubernetes --context kind-dot --namespace dot-agent-deck".into(),
@@ -2283,7 +2283,7 @@ mod tests {
         assert_eq!(button.route(), Route::ShowCommand);
 
         ui.add_deck.screen = Screen::Shown(ShownCommand {
-            helm: "helm upgrade --install team-deck x --kube-context kind\u{202e}dot".into(),
+            helm: "helm install team-deck x --kube-context kind\u{202e}dot".into(),
             values_file: "/home/dev/v.yaml".into(),
             values: "deck:\n  name: \u{1b}[2Jteam\n".into(),
             add: "dot-agent-deck remote add team-deck --context kind\u{202e}dot".into(),

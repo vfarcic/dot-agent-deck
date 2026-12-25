@@ -9,7 +9,8 @@
 //!    build does not support is refused, and so is one that cannot be read
 //!    unless the person accepts it. Nothing is written before this.
 //!    Nor before a Helm release of the deck's name that is not this deck's is
-//!    refused ([`name_in_helm`]), since the command would replace it.
+//!    refused, or one of this deck's that something may still be changing
+//!    ([`name_in_helm`]).
 //! 3. The namespace, created when missing, and its label
 //!    `ate.dev/api-access=true`, which lets the deck's pod reach Substrate's
 //!    control API.
@@ -26,7 +27,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::cluster_setup::manage::{NameInHelm, Programs, name_in_helm, uninstall_args};
+use crate::cluster_setup::manage::{NameInHelm, Programs, name_in_helm};
 use crate::substrate::credential_list::CredentialList;
 
 use super::keys::{LinkKeys, refusal};
@@ -67,10 +68,6 @@ pub struct Prepared {
     /// The same command's arguments after `helm`, each one value, for a
     /// client that runs it.
     pub helm_args: Vec<String>,
-    /// The arguments of the `helm` command to run before it, which clears an
-    /// earlier install of this deck that did not finish; empty when there is
-    /// none. [`Self::helm`] shows both.
-    pub helm_first: Vec<String>,
     pub owner: String,
     /// What to do with what the shown commands hide; `None` when they hide
     /// nothing.
@@ -150,6 +147,10 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
     let shown = target.shown();
     let existing = existing_deck_id(&target)?;
     let release = name_in_helm(&Programs::this_computer(), &target, existing.as_deref())
+        .and_then(|found| match found {
+            NameInHelm::Unfinished(why) => Err(why),
+            found => Ok(found),
+        })
         .map_err(|why| format!("Name: {why}. Nothing was created."))?;
     prepared.id = match existing {
         Some(id) => {
@@ -284,7 +285,15 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
             .push(format!("Listed {}.", credentials.describe(row)));
     }
 
-    let mut args: Vec<String> = vec!["upgrade".into(), "--install".into(), target.name.clone()];
+    // A free name is installed and never upgraded: Helm then refuses a name
+    // taken by the time the command runs, whichever storage it keeps releases
+    // in. Only a release verified as this deck's is upgraded.
+    let verb: &[&str] = match release {
+        NameInHelm::Free => &["install"],
+        _ => &["upgrade", "--install"],
+    };
+    let mut args: Vec<String> = verb.iter().map(|word| word.to_string()).collect();
+    args.push(target.name.clone());
     match &options.chart {
         Some(chart) => args.push(chart.clone()),
         None => args.extend([CHART.into(), "--version".into(), chart_version()]),
@@ -301,15 +310,6 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         options.values_file.to_string_lossy().into_owned(),
     ]);
     (prepared.helm, prepared.hidden) = shown_helm(&args);
-    if release == NameInHelm::Interrupted {
-        prepared.helm_first = uninstall_args(&target, &target.name);
-        let (first, _) = shown_helm(&prepared.helm_first);
-        prepared.helm = format!("{first} && {}", prepared.helm);
-        prepared.done.push(
-            "An earlier install of this deck was interrupted: the command below clears it first."
-                .into(),
-        );
-    }
     prepared.helm_args = args;
     prepared.owner = target.owner_command();
     Ok(prepared)
@@ -410,14 +410,14 @@ mod tests {
     #[test]
     fn the_shown_helm_command_hides_what_the_deck_list_hides() {
         let args = |context: &str| -> Vec<String> {
-            ["upgrade", "--install", "team", "--kube-context", context]
+            ["install", "team", "--kube-context", context]
                 .map(String::from)
                 .to_vec()
         };
         let (command, note) = shown_helm(&args("prod:glpat-aaaaaaaaaaaaaaaaaaaa"));
         assert_eq!(
             command,
-            "helm upgrade --install team --kube-context '(hidden: it looks like a credential)'"
+            "helm install team --kube-context '(hidden: it looks like a credential)'"
         );
         assert!(
             note.unwrap()
@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(
             shown_helm(&args("kind-dot")),
             (
-                "helm upgrade --install team --kube-context kind-dot".to_string(),
+                "helm install team --kube-context kind-dot".to_string(),
                 None
             )
         );

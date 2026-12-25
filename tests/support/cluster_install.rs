@@ -357,8 +357,7 @@ impl Install {
     pub fn add_deck(&self, name: &str, plain: bool) -> String {
         let helm = self.prepare(name, &[]);
         if plain {
-            let render =
-                self.with_images(&helm.replacen("helm upgrade --install", "helm template", 1));
+            let render = self.with_images(&helm.replacen("helm install", "helm template", 1));
             let line = format!(
                 "set -o pipefail; {render} | kubectl --kubeconfig {} --context {} --namespace {} apply --filename -",
                 quote(self.cluster.kubeconfig.to_str().unwrap()),
@@ -421,7 +420,7 @@ impl Install {
         printed
             .lines()
             .map(str::trim)
-            .find(|l| l.starts_with("helm upgrade --install"))
+            .find(|l| l.starts_with("helm install ") || l.starts_with("helm upgrade --install "))
             .unwrap_or_else(|| panic!("prepare prints the helm command:\n{printed}"))
             .to_string()
     }

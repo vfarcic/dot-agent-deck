@@ -389,7 +389,7 @@ fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
             what: format!("label namespace {shown_namespace}"),
         });
     }
-    // `prepare` and `helm upgrade --install` both use them: `prepare` looks
+    // `prepare` and the `helm` command it prints both use them: `prepare` looks
     // for the link's Secrets by name and by label, and Helm keeps its release
     // in a Secret it updates, reads each object before it writes it, and
     // applies it with a patch. `verify`, which the install waits for, reads
@@ -600,8 +600,10 @@ fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
         target,
         prepared.first().map(String::as_str),
     );
-    let retry =
-        prepared.len() == 1 && matches!(release, Ok(NameInHelm::Failed | NameInHelm::Interrupted));
+    if let Ok(NameInHelm::Unfinished(why)) = &release {
+        return Line::new(PieceState::Fail, title, why.clone());
+    }
+    let retry = prepared.len() == 1 && release == Ok(NameInHelm::Failed);
     if !same.is_empty() && !retry {
         let ids: Vec<String> = same.iter().map(|deck| outside_name(&deck.id)).collect();
         return Line::new(
@@ -629,14 +631,8 @@ fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
             ids.join(", id ")
         ),
     };
-    match release {
-        NameInHelm::Failed => {
-            message.push_str(". An earlier install of it failed, and installing again finishes it")
-        }
-        NameInHelm::Interrupted => message.push_str(
-            ". An earlier install of it was interrupted, and is cleared before installing again",
-        ),
-        NameInHelm::Free | NameInHelm::Installed => {}
+    if release == NameInHelm::Failed {
+        message.push_str(". An earlier install of it failed, and installing again finishes it");
     }
     if !others.is_empty() {
         let others: Vec<String> = others

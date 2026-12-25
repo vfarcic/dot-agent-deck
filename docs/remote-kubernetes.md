@@ -85,7 +85,7 @@ The command writes nothing to the cluster. It prints one line for each of these,
 | **Substrate** | Agent Substrate is installed, in a version this DOT Deck works with. |
 | **Permission to install** | You may do in the namespace what the install and the connection to the deck need: read and write Secrets, ConfigMaps, ServiceAccounts and StatefulSets, read Pods and Services, and port-forward to Pods (`create` on `pods/portforward`). |
 | **Storage** | The deck's own volume has a StorageClass: the cluster's default, or the one you pass with `--storage-class`. |
-| **Name** | The namespace has no deck of that name, and no other Helm release of that name, which the install would replace. After an install of this deck that did not finish, you can install again. Other decks there are listed with their ids. |
+| **Name** | The namespace has no deck of that name, and no other Helm release of that name, which the install would replace. After an install of this deck failed, you can install again. If one was interrupted, the line gives the command that clears it. Other decks there are listed with their ids. |
 | **Agent size** | A CPU and memory size that lets two agents share one of the cluster's workers, as the `--cpu` and `--memory` to give `prepare`. It is a suggestion and never fails. |
 | **Credentials** | One line for each `--credential` you pass, as you will pass it to `prepare`: whether its Secret is there with the keys it needs. A Secret you have not created yet is a warning. |
 

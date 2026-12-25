@@ -4,7 +4,7 @@
 //! 1. **Check** the cluster (`cluster-deck check`); a failed line stops here.
 //! 2. **Prepare** the namespace, the deck's keys and its values file
 //!    (`cluster-deck prepare`).
-//! 3. **Install** the chart with `helm upgrade --install`, or, on the
+//! 3. **Install** the chart with `helm`, or, on the
 //!    **Prepare and show the command** route, stop and give the command and
 //!    the values file to run or commit. That route still writes the
 //!    namespace, the keys and the values file, so a client says what it
@@ -30,7 +30,7 @@ use crate::cluster_deck_cli::{Report, check, outside_text, prepare, verify};
 use crate::cluster_link::registry::ClusterDeckEntry;
 use crate::substrate::check::PieceState;
 
-/// How long `helm upgrade --install` may take; it does not wait for the pod.
+/// How long the `helm` command may take; it does not wait for the pod.
 const HELM_TIMEOUT: Duration = Duration::from_secs(300);
 /// How much `helm` may print before it is stopped.
 const HELM_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
@@ -323,7 +323,7 @@ fn values_file_named(remotes: &Path, form: &SetupForm) -> PathBuf {
 /// file and what follows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShownCommand {
-    /// `helm upgrade --install …`, naming its context.
+    /// The `helm` command that installs the deck, naming its context.
     pub helm: String,
     pub values_file: PathBuf,
     /// The values file's text, to commit where a GitOps tool reads it.
@@ -456,15 +456,6 @@ fn install_reading(
         }));
     }
     report(Step::Helm, StepUpdate::Running);
-    if !prepared.helm_first.is_empty() {
-        report(
-            Step::Helm,
-            StepUpdate::Note("clearing an earlier install that was interrupted".into()),
-        );
-        if let Err(why) = run_helm(&prepared.helm_first) {
-            return fail(&mut report, Step::Helm, why);
-        }
-    }
     match run_helm(&prepared.helm_args) {
         Ok(()) => report(
             Step::Helm,
@@ -474,6 +465,14 @@ fn install_reading(
                 target.shown().namespace
             )),
         ),
+        Err(why) if why.contains("a name that is still in use") => {
+            let shown = target.shown();
+            let why = format!(
+                "namespace {} has a Helm release named {} that the check did not find, so nothing was installed. Choose another name for this deck, or run the check again.",
+                shown.namespace, shown.name
+            );
+            return fail(&mut report, Step::Helm, why);
+        }
         Err(why) => return fail(&mut report, Step::Helm, why),
     }
 
@@ -914,13 +913,16 @@ mod tests {
         assert!(!why.contains("glpat-"), "{why}");
     }
 
-    /// The command that installs the deck reads the values file, so one that
-    /// was written and cannot be read back fails Prepare and shows no command.
+    /// A pretend cluster for the whole install: stand-ins for `kubectl` and
+    /// `helm` in a folder that comes first on `PATH`, answering from files
+    /// there. `calls` records what `helm` was asked.
     #[cfg(unix)]
-    #[test]
-    fn an_unreadable_values_file_fails_prepare_and_shows_no_command() {
-        use std::os::unix::fs::PermissionsExt as _;
+    struct Pretend(tempfile::TempDir);
+
+    #[cfg(unix)]
+    impl Pretend {
         const KUBECTL: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
 case " $* " in
   *" auth can-i "*) echo yes ;;
   *" version "*) echo '{"serverVersion":{"gitVersion":"v1.36.1"}}' ;;
@@ -929,30 +931,119 @@ case " $* " in
   *" get namespace "*) echo 'team-a|true' ;;
   *" get storageclasses "*) echo '{"items":[{"metadata":{"name":"standard","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}]}' ;;
   *" get workerpools.ate.dev "*) echo '{"items":[]}' ;;
+  *" get secrets "*" owner=helm,"*) cat "$dir/releases" 2>/dev/null ;;
+  *" get secrets,statefulsets "*) cat "$dir/id" 2>/dev/null ;;
+  *" get secrets "*) cat "$dir/keys" 2>/dev/null ;;
+  *" get statefulset "*) cat "$dir/set" 2>/dev/null ;;
   *" create --filename=- "*) cat > /dev/null ;;
 esac
+exit 0
 "#;
-        let dir = tempfile::tempdir().unwrap();
-        let kubectl = dir.path().join("kubectl");
-        crate::test_isolation::write_script(&kubectl, KUBECTL).unwrap();
-        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // SAFETY: nextest runs each test in a process of its own.
-        unsafe { std::env::set_var(crate::cluster_link::kubectl::KUBECTL_ENV, &kubectl) };
-        let request = InstallRequest {
-            form: SetupForm {
-                context: "kind-dot".into(),
-                namespace: "team-a".into(),
-                name: "team-deck".into(),
-                cpu: "2".into(),
-                memory: "8Gi".into(),
-                ..SetupForm::default()
-            },
-            route: Route::ShowCommand,
-            allow_unknown_substrate_version: false,
-            values_file: dir.path().join("v.yaml"),
-            remotes: dir.path().join("remotes.toml"),
-            start_timeout: Duration::from_secs(1),
-        };
+
+        const HELM: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+echo "$1 $2" >> "$dir/calls"
+case "$1 $2" in
+  "get metadata") cat "$dir/metadata" ;;
+  "get manifest") cat "$dir/manifest" ;;
+  "install "*)
+    if [ -e "$dir/install.err" ]; then cat "$dir/install.err" >&2; exit 1; fi ;;
+  "upgrade "*) ;;
+  *) echo "the stand-in helm refuses: $*" >&2; exit 3 ;;
+esac
+"#;
+
+        fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir = tempfile::tempdir().unwrap();
+            for (name, script) in [("kubectl", Self::KUBECTL), ("helm", Self::HELM)] {
+                let path = dir.path().join(name);
+                crate::test_isolation::write_script(&path, script).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let mut path = std::ffi::OsString::from(dir.path());
+            path.push(":");
+            path.push(std::env::var_os("PATH").unwrap_or_default());
+            // SAFETY: nextest runs each test in a process of its own.
+            unsafe {
+                std::env::set_var(
+                    crate::cluster_link::kubectl::KUBECTL_ENV,
+                    dir.path().join("kubectl"),
+                );
+                std::env::set_var("PATH", path);
+            }
+            Self(dir)
+        }
+
+        /// `team-deck` was prepared as deck `k7m2q4xa`, and Helm holds a
+        /// release of its name, `status`, of `chart`.
+        fn with_release(chart: &str, status: &str) -> Self {
+            let cluster = Self::new();
+            cluster.set("id", "k7m2q4xa\n");
+            cluster.set(
+                "keys",
+                "dot-agent-deck-k7m2q4xa-link-server\ndot-agent-deck-k7m2q4xa-link-client\n",
+            );
+            cluster.set(
+                "releases",
+                r#"{"items":[{"metadata":{"name":"sh.helm.release.v1.team-deck.v1"}}]}"#,
+            );
+            cluster.set(
+                "metadata",
+                &serde_json::json!({"chart": chart, "status": status}).to_string(),
+            );
+            cluster.set("manifest", "kind: StatefulSet\nmetadata:\n  name: dot-agent-deck-k7m2q4xa\n  labels:\n    deck.devopstoolkit.ai/id: \"k7m2q4xa\"\n");
+            cluster
+        }
+
+        fn set(&self, name: &str, content: &str) {
+            std::fs::write(self.0.path().join(name), content).unwrap();
+        }
+
+        fn request(&self, route: Route) -> InstallRequest {
+            InstallRequest {
+                form: SetupForm {
+                    context: "kind-dot".into(),
+                    namespace: "team-a".into(),
+                    name: "team-deck".into(),
+                    cpu: "2".into(),
+                    memory: "8Gi".into(),
+                    ..SetupForm::default()
+                },
+                route,
+                allow_unknown_substrate_version: false,
+                values_file: self.0.path().join("v.yaml"),
+                remotes: self.0.path().join("remotes.toml"),
+                start_timeout: Duration::from_millis(100),
+            }
+        }
+
+        /// Run the install: the step it failed at, why, and the `helm`
+        /// commands that change something, in order. The pretend deck never
+        /// starts, so an install that went through fails at that step.
+        fn install(&self) -> (Step, String, Vec<String>) {
+            let mut seen = Vec::new();
+            let why = install(&self.request(Route::Helm), &mut |p| seen.push(p)).unwrap_err();
+            let last = seen.last().unwrap();
+            assert!(matches!(last.update, StepUpdate::Failed(_)), "{last:?}");
+            let calls = std::fs::read_to_string(self.0.path().join("calls")).unwrap_or_default();
+            let changes = calls
+                .lines()
+                .filter_map(|call| call.split(' ').next())
+                .filter(|verb| *verb != "get")
+                .map(str::to_string)
+                .collect();
+            (last.step, why, changes)
+        }
+    }
+
+    /// The command that installs the deck reads the values file, so one that
+    /// was written and cannot be read back fails Prepare and shows no command.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_values_file_fails_prepare_and_shows_no_command() {
+        let cluster = Pretend::new();
+        let request = cluster.request(Route::ShowCommand);
         let shown = install_reading(&request, &|path| std::fs::read_to_string(path), &mut |_| ());
         assert!(matches!(shown, Ok(Outcome::ShowCommand(_))), "{shown:?}");
         let mut seen = Vec::new();
@@ -971,6 +1062,75 @@ esac
             last.step == Step::Prepare && matches!(last.update, StepUpdate::Failed(_)),
             "{last:?}"
         );
+    }
+
+    /// A name nothing holds is installed, never upgraded, also after a
+    /// `prepare` alone; this deck's own failed install is upgraded in place.
+    #[cfg(unix)]
+    #[test]
+    fn a_free_name_is_installed_and_a_failed_install_is_upgraded() {
+        let free = Pretend::new();
+        let (step, why, changes) = free.install();
+        assert_eq!(step, Step::Start, "{why}");
+        assert_eq!(changes, ["install"]);
+
+        let prepared = Pretend::with_release("dot-agent-deck", "failed");
+        std::fs::remove_file(prepared.0.path().join("releases")).unwrap();
+        let (step, why, changes) = prepared.install();
+        assert_eq!(step, Step::Start, "{why}");
+        assert_eq!(changes, ["install"]);
+
+        let failed = Pretend::with_release("dot-agent-deck", "failed");
+        let (step, why, changes) = failed.install();
+        assert_eq!(step, Step::Start, "{why}");
+        assert_eq!(changes, ["upgrade"]);
+    }
+
+    /// A name Helm says is taken when the install runs is told in our words,
+    /// as Helm 3.20 and Helm 4.3 each say it.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_taken_when_the_install_runs_is_refused() {
+        for said in [
+            "Error: INSTALLATION FAILED: cannot re-use a name that is still in use\n",
+            "Error: INSTALLATION FAILED: release name check failed: cannot reuse a name that is still in use\n",
+        ] {
+            let taken = Pretend::new();
+            taken.set("install.err", said);
+            let (step, why, changes) = taken.install();
+            assert_eq!(step, Step::Helm, "{why}");
+            assert_eq!(changes, ["install"]);
+            assert_eq!(
+                why,
+                "namespace team-a has a Helm release named team-deck that the check did not find, so nothing was installed. Choose another name for this deck, or run the check again."
+            );
+        }
+    }
+
+    /// An install never changes a release that something may still be
+    /// changing, or another app's, whatever its status: it stops at the check
+    /// with what to do.
+    #[cfg(unix)]
+    #[test]
+    fn an_install_leaves_unfinished_and_other_releases_alone() {
+        for status in [
+            "pending-install",
+            "pending-upgrade",
+            "pending-rollback",
+            "uninstalling",
+        ] {
+            for (chart, said) in [
+                ("dot-agent-deck", "clear it with helm uninstall team-deck"),
+                ("shop", "choose another name"),
+            ] {
+                let cluster = Pretend::with_release(chart, status);
+                let (step, why, changes) = cluster.install();
+                assert_eq!(step, Step::Check, "{chart} {status}: {why}");
+                assert!(why.contains(said), "{chart} {status}: {why}");
+                assert_eq!(changes, [""; 0], "{chart} {status}");
+                assert!(!cluster.0.path().join("v.yaml").exists());
+            }
+        }
     }
 
     #[test]

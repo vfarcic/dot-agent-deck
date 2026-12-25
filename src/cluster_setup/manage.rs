@@ -144,7 +144,7 @@ pub struct Doubt {
 }
 
 /// What Helm has under the name a deck would be installed with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NameInHelm {
     /// No release.
     Free,
@@ -153,13 +153,19 @@ pub enum NameInHelm {
     /// This deck's own, from an install that failed, with no deck running:
     /// Helm installs over it.
     Failed,
-    /// This deck's own, from an install that was interrupted, with no deck
-    /// running: Helm refuses to install over it until it is uninstalled.
-    Interrupted,
+    /// This deck's own, which something is changing, or was when it stopped:
+    /// Helm installs over it only once it is uninstalled, which is the
+    /// person's to decide. Says what to do, with no full stop.
+    Unfinished(String),
 }
 
-/// The status Helm leaves on a release whose install was interrupted.
-const PENDING_INSTALL: &str = "pending-install";
+/// The statuses of a release something is changing, or was when it stopped.
+const UNFINISHED: [&str; 4] = [
+    "pending-install",
+    "pending-upgrade",
+    "pending-rollback",
+    "uninstalling",
+];
 
 /// How the deck whose workload is `statefulset` (the JSON `kubectl get`
 /// prints, null when it is not there) came into the cluster; `release_exists`
@@ -265,10 +271,9 @@ fn release_exists(
         .map(|list| list["items"].as_array().is_some_and(|i| !i.is_empty()))
 }
 
-/// What Helm has under `target`'s name, which `helm upgrade --install` would
-/// upgrade. `id` is the deck prepared under that name, if one is. A release
-/// that is not shown to be that deck's is refused, in words that end with
-/// what to do and have no full stop.
+/// What Helm has under `target`'s name. `id` is the deck prepared under that
+/// name, if one is. A release that is not shown to be that deck's is refused,
+/// in words that end with what to do and have no full stop.
 pub fn name_in_helm(
     programs: &Programs,
     target: &Target,
@@ -293,21 +298,48 @@ pub fn name_in_helm(
     };
     match release_is_the_decks(programs, target, id, &target.name) {
         Ok(status) => {
-            let unfinished = match status.as_str() {
-                "failed" => NameInHelm::Failed,
-                PENDING_INSTALL => NameInHelm::Interrupted,
-                _ => return Ok(NameInHelm::Installed),
-            };
-            let ready = &workload(programs, target, id)?["status"]["readyReplicas"];
-            Ok(if ready.as_u64().unwrap_or(0) > 0 {
+            let unfinished = UNFINISHED.contains(&status.as_str());
+            if !unfinished && status != "failed" {
+                return Ok(NameInHelm::Installed);
+            }
+            let set = workload(programs, target, id)?;
+            if unfinished {
+                let made = !set.is_null();
+                return Ok(NameInHelm::Unfinished(wait_or_clear(target, &status, made)));
+            }
+            let ready = set["status"]["readyReplicas"].as_u64().unwrap_or(0) > 0;
+            Ok(if ready {
                 NameInHelm::Installed
             } else {
-                unfinished
+                NameInHelm::Failed
             })
         }
         Err(doubt) if doubt.another => Err(format!("{taken} ({}): {RENAME}", doubt.why)),
         Err(doubt) => Err(format!("{}. {}, or {RENAME}", doubt.why, doubt.next)),
     }
+}
+
+/// What to do about this deck's own release in one of the [`UNFINISHED`]
+/// statuses. `made` says whether the deck's StatefulSet is there: its volume
+/// is deleted with it.
+fn wait_or_clear(target: &Target, status: &str, made: bool) -> String {
+    let shown = target.shown();
+    let (runs, volume) = if made {
+        (
+            format!(
+                " If the deck runs, add it to this computer with {}.",
+                target.add_command()
+            ),
+            ", which also deletes the deck's volume with everything saved in it",
+        )
+    } else {
+        Default::default()
+    };
+    format!(
+        "another install or removal of {} may still be running: its Helm release is {status}. Wait for it, then try again.{runs} If nothing is running, clear it with helm {}{volume}, then install again",
+        shown.name,
+        quoted(&uninstall_args(&shown, &shown.name))
+    )
 }
 
 /// The chart a deck is installed with, as a release's record names it.
@@ -800,7 +832,7 @@ fn helm_flags(target: &Target) -> Vec<String> {
 }
 
 /// What `helm uninstall` is run with.
-pub(crate) fn uninstall_args(target: &Target, release: &str) -> Vec<String> {
+fn uninstall_args(target: &Target, release: &str) -> Vec<String> {
     let mut args: Vec<String> = vec!["uninstall".into(), release.into()];
     args.extend(helm_flags(target));
     args.push("--wait".into());
@@ -2525,9 +2557,10 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
     }
 
     /// What Helm has under a new deck's name decides whether it can be
-    /// installed: nothing, or this deck's own unfinished install, and never
-    /// a release that is not shown to be this deck's. A running deck is not
-    /// an unfinished install, whatever Helm's record says.
+    /// installed: nothing, or this deck's own failed install, and never a
+    /// release that is not shown to be this deck's. One that something may
+    /// still be changing is left to the person, who is told when clearing it
+    /// deletes the deck's volume.
     #[test]
     fn a_name_helm_holds_for_another_release_is_refused() {
         let ours = |status: &str| format!(r#"{{"chart":"dot-agent-deck","status":"{status}"}}"#);
@@ -2546,8 +2579,6 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
             ("deployed", true, NameInHelm::Installed),
             ("failed", false, NameInHelm::Failed),
             ("failed", true, NameInHelm::Installed),
-            ("pending-install", false, NameInHelm::Interrupted),
-            ("pending-install", true, NameInHelm::Installed),
         ] {
             std::fs::write(cluster.root.join("metadata"), ours(status)).unwrap();
             if running {
@@ -2558,6 +2589,30 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
             }
             assert_eq!(look(&cluster, prepared), Ok(found), "{status} {running}");
         }
+
+        for status in UNFINISHED {
+            for made in [false, true] {
+                std::fs::write(cluster.root.join("metadata"), ours(status)).unwrap();
+                let _ = std::fs::remove_file(cluster.root.join("set"));
+                if made {
+                    std::fs::write(cluster.root.join("set"), "{}").unwrap();
+                    cluster.runs("0.1.0", false);
+                }
+                let Ok(NameInHelm::Unfinished(why)) = look(&cluster, prepared) else {
+                    panic!("{status} is left to the person")
+                };
+                assert!(
+                    why.contains("may still be running")
+                        && why.contains(&format!("is {status}. Wait for it"))
+                        && why.contains("clear it with helm uninstall team-deck")
+                        && why.contains("--kube-context kind-dot --namespace team-a"),
+                    "{why}"
+                );
+                assert_eq!(why.contains("deletes the deck's volume"), made, "{why}");
+                assert_eq!(why.contains("remote add team-deck"), made, "{why}");
+            }
+        }
+        std::fs::write(cluster.root.join("metadata"), ours("failed")).unwrap();
 
         let why = look(&cluster, None).unwrap_err();
         assert!(

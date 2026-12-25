@@ -22126,14 +22126,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/install/003 — `cluster-deck prepare` creates what the chart needs; keys go only to kubectl's input.
 - **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
 - **Agent:** none.
-- **Asserts:** against an empty pretend cluster, `prepare` creates the namespace, labels it `ate.dev/api-access=true`, creates both link Secrets through kubectl's standard input and writes a values file with the deck's name, a new eight-character id, the default size and the storage class; it prints a `helm upgrade --install` command and the `owner-commands` command, each naming the context; every kubectl call names the context, and no private key appears in any kubectl argument, any file outside the pretend cluster, or the output.
+- **Asserts:** against an empty pretend cluster, `prepare` creates the namespace, labels it `ate.dev/api-access=true`, creates both link Secrets through kubectl's standard input and writes a values file with the deck's name, a new eight-character id, the default size and the storage class; it prints a `helm install` command and the `owner-commands` command, each naming the context; every kubectl call names the context, and no private key appears in any kubectl argument, any file outside the pretend cluster, or the output.
 - **Does not assert:** a real cluster (the manual KinD install in M9b's report) or the keys' TLS handshake (the link's own tests).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/install/004 — `prepare` run again keeps the deck id and its keys.
 - **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
 - **Agent:** none.
-- **Asserts:** a second `prepare` of the same deck says it kept the id and the Secrets, only reads (three `get` calls), sends no key and writes the same values file.
+- **Asserts:** a second `prepare` of the same deck says it kept the id and the Secrets, only reads, sends no key and writes the same values file.
 - **Does not assert:** two `prepare` runs at once.
 - **Platform coverage:** mac+linux.
 

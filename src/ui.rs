@@ -25519,6 +25519,7 @@ fn draw_frame<B: ratatui::backend::Backend>(
             &sources.snapshot.hook_binary_notices,
             protocol_refusal,
             link_problem.as_deref(),
+            ui,
         );
     })?;
     record_flushed_confirmation(ui, completed.buffer);
@@ -26001,9 +26002,11 @@ const DIALOG_MIN_ROWS: u16 = 3;
 
 /// Draw the open dialog in `above`, the frame above the [`FooterRows`], which
 /// are painted later and would cover a dialog's last rows. Where `above` has
-/// no room for a box, the dialog takes the whole frame instead.
+/// no room for a box, the dialog takes the whole frame instead. So does Help,
+/// which does not scroll and needs all the rows of a 40-row terminal:
+/// [`FooterRows::render`] draws it again over the rows it paints.
 fn render_overlays(frame: &mut Frame, above: Rect, ui: &mut UiState) {
-    let full = if above.height < DIALOG_MIN_ROWS {
+    let full = if above.height < DIALOG_MIN_ROWS || ui.mode == UiMode::Help {
         frame.area()
     } else {
         above
@@ -34130,7 +34133,8 @@ impl FooterRows {
     }
 
     /// Paint the reserved rows. `features` must be the snapshot the
-    /// reservation used (Greptile P2), so the gate and the label agree.
+    /// reservation used (Greptile P2), so the gate and the label agree. An
+    /// open Help is drawn over them ([`render_overlays`]).
     fn render(
         &self,
         frame: &mut Frame,
@@ -34138,6 +34142,7 @@ impl FooterRows {
         hook_notices: &[crate::hook_binary::HookBinaryNotice],
         protocol_refusal: Option<crate::state::ProtocolRefusal>,
         link_problem: Option<&str>,
+        ui: &mut UiState,
     ) {
         if let (Some(problem), Some(area)) = (link_problem, self.link_problem) {
             let lines: Vec<Line> = link_problem_lines(problem, area.width, area.height.into())
@@ -34165,6 +34170,11 @@ impl FooterRows {
                     .style(Style::default().fg(Color::Yellow)),
                 area,
             );
+        }
+        if ui.mode == UiMode::Help {
+            let full = frame.area();
+            let area = overlay_area(frame, full, ui);
+            draw_modal(frame, area, ui);
         }
     }
 }
@@ -54423,7 +54433,7 @@ mod tests {
                     &layout,
                     Utc::now(),
                 );
-                footer.render(frame, &features, &[], None, problem);
+                footer.render(frame, &features, &[], None, problem, ui);
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -54504,6 +54514,44 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines[2].ends_with('…'), "{lines:?}");
         assert!(lines[2].chars().count() <= 40, "{lines:?}");
+    }
+
+    /// Scenario: Help is opened in a 120x40 terminal while a three-row warning is under the button bar. Every row Help has in a taller terminal is there, its closing hint and button included, and the warning is whole again once Help is closed.
+    #[test]
+    fn help_shows_every_row_over_a_link_problem() {
+        let problem = "The connection to team-deck is being started again. ".repeat(6);
+        let draw = |ui: &mut UiState| {
+            draw_ui_with_link_problem(ui, &AppState::default(), 120, 40, Some(&problem))
+        };
+        let mut ui = UiState {
+            mode: UiMode::Help,
+            ..UiState::default()
+        };
+        let (rows, warning) = draw(&mut ui);
+        let warning = warning.expect("the warning has rows");
+        assert_eq!(warning.height, 3);
+        let shown = rows.join("\n");
+        let tall = render_help_overlay_with_bindings_to_buffer(&ui.keybindings, 120, 60);
+        let mut wanted = 0;
+        for y in 0..60 {
+            let row: String = (0..120).map(|x| tall[(x, y)].symbol()).collect();
+            let row = row.trim();
+            if row.chars().any(char::is_alphanumeric) {
+                wanted += 1;
+                assert!(shown.contains(row), "Help lost {row:?}:\n{shown}");
+            }
+        }
+        assert!(wanted > 30, "Help has its rows");
+        assert!(shown.contains("Press ? or Esc to close"), "{shown}");
+        let (col, row) = find_in_rows(&rows, "[Close").expect("the button is drawn");
+        assert!(matches!(
+            hit_test_button(&ui.modal_button_rects, col + 1, row),
+            Some(Action::ToggleHelp)
+        ));
+
+        ui.mode = UiMode::Normal;
+        let (rows, _) = draw(&mut ui);
+        assert!(rows[usize::from(warning.y)].starts_with("⚠ The connection"));
     }
 
     /// Scenario: The Substrate form, with a connection check too long for the terminal scrolled to its end, and the startup notice are each open while the attached deck is not ready, so the warning takes three rows under the button bar. The dialog's bottom border and last row stay on screen above the warning, which stays whole.
@@ -62855,7 +62903,7 @@ mod tests {
                     &layout,
                     Utc::now(),
                 );
-                footer.render(frame, &features, hook_notices, None, None);
+                footer.render(frame, &features, hook_notices, None, None, ui);
                 late(frame);
             })
             .unwrap();

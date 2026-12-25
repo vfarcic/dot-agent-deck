@@ -230,7 +230,7 @@ fn install_003_prepare_creates_what_the_chart_needs_and_keys_go_only_to_stdin() 
         assert!(values.contains(line), "{line}:\n{values}");
     }
     assert!(
-        said.contains("helm upgrade --install team-deck ")
+        said.contains("helm install team-deck ")
             && said.contains("--kube-context kind-dev --namespace team-a --values "),
         "{said}"
     );
@@ -770,9 +770,10 @@ fn creds_017_prepare_writes_the_credentials_it_is_given() {
     }
 }
 
-/// `prepare` creates nothing and shows no command when Helm holds the name for
-/// another release; run again after this deck's own install was interrupted,
-/// its command clears that install first, and after one that failed it does not.
+/// `prepare` creates nothing and shows no install command when Helm holds the
+/// name for another release, or for this deck's own that something may still
+/// be changing. A free name gets `helm install`, which refuses one taken
+/// meanwhile, and this deck's own failed install `helm upgrade --install`.
 #[test]
 fn prepare_refuses_a_name_helm_holds_for_another_release() {
     let release = r#"{"items":[{"metadata":{"name":"sh.helm.release.v1.team-deck.v1"}}]}"#;
@@ -799,13 +800,17 @@ fn prepare_refuses_a_name_helm_holds_for_another_release() {
     let cluster = Cluster::new();
     let first = text(&cluster.prepare(&[]));
     assert!(
-        first.contains("helm upgrade --install") && !first.contains("helm uninstall"),
+        first.contains("helm install team-deck ") && !first.contains("helm up"),
         "{first}"
     );
     std::fs::write(cluster.state("releases"), release).unwrap();
     let id = cluster.read("ids").lines().next().unwrap().to_string();
     let helm = cluster.root.join("bin/helm");
-    for (status, clears) in [("pending-install", true), ("failed", false)] {
+    for (status, unfinished) in [
+        ("pending-install", true),
+        ("uninstalling", true),
+        ("failed", false),
+    ] {
         std::fs::write(
             &helm,
             format!(
@@ -816,10 +821,23 @@ fn prepare_refuses_a_name_helm_holds_for_another_release() {
         std::fs::set_permissions(&helm, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = cluster.prepare(&[]);
         let said = text(&out);
-        assert!(out.status.success(), "{status}: {said}");
-        let install = said.find("helm upgrade --install").expect(&said);
-        let clear = said.find("helm uninstall team-deck");
-        assert_eq!(clear.is_some(), clears, "{status}: {said}");
-        assert!(clear.is_none_or(|clear| clear < install), "{said}");
+        assert_eq!(out.status.success(), !unfinished, "{status}: {said}");
+        if unfinished {
+            assert!(
+                said.contains("may still be running")
+                    && said.contains("clear it with helm uninstall team-deck --kube-context kind-dev --namespace team-a")
+                    && said.contains("Nothing was created"),
+                "{status}: {said}"
+            );
+            assert!(
+                !said.contains("helm install") && !said.contains("helm up"),
+                "{said}"
+            );
+        } else {
+            assert!(
+                said.contains("helm upgrade --install team-deck ") && !said.contains("helm un"),
+                "{said}"
+            );
+        }
     }
 }

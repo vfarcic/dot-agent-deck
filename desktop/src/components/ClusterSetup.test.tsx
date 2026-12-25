@@ -156,7 +156,7 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
     fireEvent.click(await screen.findByTestId("cluster-setup-confirm"));
     const shown = await screen.findByTestId("cluster-setup-shown");
     expect(shown).toHaveTextContent(WORDS.shownLead);
-    expect(shown).toHaveTextContent("helm upgrade --install team-deck");
+    expect(shown).toHaveTextContent("helm install team-deck");
     expect(shown).toHaveTextContent("Values file: /home/dev/.config/dot-agent-deck/cluster-values/dot-agent-deck.team-deck.3f9c2a7d41e08b56.yaml");
     expect(shown).toHaveTextContent("dot-agent-deck remote add team-deck --kubernetes --context kind-dot --namespace dot-agent-deck");
     expect(shown).toHaveTextContent("dot-agent-deck cluster-deck owner-commands");
