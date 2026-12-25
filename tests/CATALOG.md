@@ -10311,6 +10311,47 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the exact embedded text, which the release step and later entries change.
 - **Platform coverage:** mac+linux.
 
+### The startup notice in the TUI (PRD #2974)
+
+#### startup-notice/render
+
+##### startup-notice/render/001 — A notice's Markdown is drawn as headings, lists, emphasis, links, quotes and code.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_startup_notice.rs`), one notice holding every kind of text on a 90x34 screen.
+- **Agent:** none.
+- **Asserts:** the snapshot: the title `Notice from DOT Deck`, each part on rows of its own, `[Dismiss Esc]` and `[Don't show again d]`; no Markdown mark is left in the text; no scroll hint when it fits.
+- **Does not assert:** colours and modifiers, the keys and clicks (`src/ui_startup_notice_tests.rs`).
+- **Platform coverage:** mac+linux+windows.
+
+##### startup-notice/render/002 — A notice taller than the terminal scrolls above its buttons.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_startup_notice.rs`), the same notice on a 60x16 screen, at the top and scrolled past the end.
+- **Agent:** none.
+- **Asserts:** both buttons and `j/k scroll` are on screen in both; the border counts the rows below at the top and none at the end, where the last line is shown.
+- **Does not assert:** the keys that scroll (`src/ui_startup_notice_tests.rs`), the mouse wheel.
+- **Platform coverage:** mac+linux+windows.
+
+#### startup-notice/tui
+
+##### startup-notice/tui/001 — The notice opens before What's new, and Dismiss brings it back at the next start.
+- **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`): the real binary with a notice file and an upgrade's What's new state.
+- **Agent:** none.
+- **Asserts:** the notice is on screen with its Markdown as text and both buttons, and without the What's new hint; Escape closes it and the hint shows; a second launch shows the notice again.
+- **Does not assert:** the desktop app's dialog (`desktop/src/StartupNotice.test.tsx`), the star reminder's turn.
+- **Platform coverage:** mac+linux.
+
+##### startup-notice/tui/002 — Don't show again holds across starts until the text changes.
+- **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`).
+- **Agent:** none.
+- **Asserts:** `d` closes the notice; the next launch's dashboard has none; a launch with a different text shows it.
+- **Does not assert:** the desktop app reading the same record, a record that cannot be written (`src/ui_startup_notice_tests.rs`).
+- **Platform coverage:** mac+linux.
+
+##### startup-notice/tui/003 — A notice for another system, or the off switch, shows nothing.
+- **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`).
+- **Agent:** none.
+- **Asserts:** the dashboard shows no notice for `platforms: windows` on this system, nor with `DOT_AGENT_DECK_STARTUP_NOTICE=0`.
+- **Does not assert:** a notice shown on Windows (unit tests of `src/startup_notice.rs` cover each system's name).
+- **Platform coverage:** mac+linux.
+
 ### What's new in the TUI (PRD #2905)
 
 #### whats-new/list

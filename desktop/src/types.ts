@@ -2417,6 +2417,13 @@ export interface DeckRuntimeState {
   whatsNewDismiss?: () => Promise<void>;
   whatsNewAsk?: () => Promise<import("./lib/whatsNew").WhatsNewAsk>;
   /**
+   * PRD #2974 — the startup notice due at this start, and that the user closed
+   * it (`hide`: for good). Optional for the same reason; a runtime without
+   * them never shows one.
+   */
+  startupNoticeLaunch?: () => Promise<import("./lib/startupNotice").StartupNoticeLaunch>;
+  startupNoticeClose?: (hide: boolean) => Promise<void>;
+  /**
    * Issue #2663 — open the installation docs in the user's browser, for Add a
    * deck's "no supported agent" note. Resolves the sentence to show when the
    * browser did not open. Optional: a runtime without it leaves the link to

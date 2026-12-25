@@ -997,6 +997,18 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* One Ask your agent for the whole list, beside Dismiss. */
 .whats-new-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
 .whats-new-actions .button { white-space: nowrap; }
+/* PRD #2974 — the startup notice: What's new's card, with a text of any Markdown a notice can hold. */
+.startup-notice-text { min-height: 0; overflow-y: auto; padding-right: 4px; font-size: var(--text-base); line-height: 1.5; overflow-wrap: anywhere; }
+.confirm-dialog .startup-notice-text p { max-width: none; margin: 0 0 10px; color: var(--ink); }
+.startup-notice-text :is(h3, h4, h5, h6) { margin: 12px 0 6px; font-size: var(--text-lg); }
+.startup-notice-text :is(h4, h5, h6) { font-size: var(--text-base); }
+.startup-notice-text > :first-child { margin-top: 0; }
+.startup-notice-text :is(ul, ol) { margin: 0 0 10px; padding-left: 22px; }
+.confirm-dialog .startup-notice-text li > p { margin: 0 0 4px; }
+.startup-notice-text blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 3px solid var(--line); }
+.startup-notice-text pre { margin: 0 0 10px; padding: 8px 10px; overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
+.startup-notice-text hr { margin: 12px 0; border: 0; border-top: 1px solid var(--line); }
+.startup-notice-link { display: inline; padding: 0; border: 0; background: none; color: var(--teal); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
 /* PRD #1886 audit A5 — the stop-deck question. The deck, pane and folder are
    one line each, cut with an ellipsis (never wrapped), so labels of any
    length leave the warning and both choices where they are. In a short

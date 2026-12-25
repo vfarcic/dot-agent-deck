@@ -35,7 +35,7 @@ description = "Upgrade DOT Deck's desktop app and CLI: the update notice, the de
 [[page]]
 slug = "whats-new"
 title = "What's New"
-description = "What DOT Deck shows after an upgrade: the list of new, changed and removed features since the version you last ran, in the desktop app's dialog and the TUI's footer line, dismissing and reopening it (Settings → What's new, W), Ask your agent, and dot-agent-deck whats-new (--since, --all, --json)."
+description = "What DOT Deck shows after an upgrade: the list of new, changed and removed features since the version you last ran, in the desktop app's dialog and the TUI's footer line, dismissing and reopening it (Settings → What's new, W), Ask your agent, and dot-agent-deck whats-new (--since, --all, --json). Also the notice a release can show at startup, and hiding it."
 
 [[page]]
 slug = "session-management"

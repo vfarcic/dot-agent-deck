@@ -53,6 +53,8 @@ mod star_prompt;
 mod substrate;
 mod terminal;
 mod trust_review;
+// PRD #2974: the startup notice, the TUI's in the desktop's dialog.
+mod startup_notice;
 mod whats_new;
 // PRD #1487 M5: the Upgrade action and the local Replace daemon, on the root
 // crate's shared upgrade procedure.
@@ -6536,6 +6538,8 @@ pub fn run() {
             whats_new::desktop_whats_new_notes,
             whats_new::desktop_whats_new_dismiss,
             whats_new::desktop_whats_new_ask,
+            startup_notice::desktop_startup_notice_launch,
+            startup_notice::desktop_startup_notice_close,
             antigravity_notice::desktop_antigravity_notice_start,
             antigravity_notice::desktop_antigravity_notice_choose,
             desktop_open_install_docs,

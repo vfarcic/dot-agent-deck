@@ -622,6 +622,15 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // names no FORBIDDEN_SYMBOL or project-state literal, and contains no
     // `std::env::current_dir` — all zero for it.
     "whats_new",
+    // PRD #2974, on `whats_new`'s terms: the desktop's startup notice shows
+    // the blocks this module parses from the text embedded in the build, and
+    // records Don't show again in the one file both clients share, so the two
+    // cannot disagree (CLAUDE.md rule 22). What it reads: that record,
+    // `startup-notice-state.json` in the user's config directory (or the file
+    // `DOT_AGENT_DECK_STARTUP_NOTICE_STATE` names), and, under the `e2e`
+    // feature only, a notice file a test names. No project, no
+    // FORBIDDEN_SYMBOL, no `current_dir`.
+    "startup_notice",
 ];
 
 /// Symbols that are a client-side project read wherever they appear, including

@@ -435,6 +435,9 @@ export function useDeckRuntime(): DeckRuntimeState {
   const whatsNewNotes = useMemo(() => (typeof bridge.whatsNewNotes === "function" ? () => bridge.whatsNewNotes!() : undefined), [bridge]);
   const whatsNewDismiss = useMemo(() => (typeof bridge.whatsNewDismiss === "function" ? () => bridge.whatsNewDismiss!() : undefined), [bridge]);
   const whatsNewAsk = useMemo(() => (typeof bridge.whatsNewAsk === "function" ? () => bridge.whatsNewAsk!() : undefined), [bridge]);
+  // PRD #2974: the startup notice, on the same terms.
+  const startupNoticeLaunch = useMemo(() => (typeof bridge.startupNoticeLaunch === "function" ? () => bridge.startupNoticeLaunch!() : undefined), [bridge]);
+  const startupNoticeClose = useMemo(() => (typeof bridge.startupNoticeClose === "function" ? (hide: boolean) => bridge.startupNoticeClose!(hide) : undefined), [bridge]);
   // PRD #1487 M5: Upgrade and Replace daemon. Their outcome — kept running,
   // failed while installing — is the dialog's to show, not the global error
   // toast's, so these bypass `runAction` too. A bridge without the verbs (some
@@ -870,6 +873,8 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(whatsNewNotes ? { whatsNewNotes } : {}),
     ...(whatsNewDismiss ? { whatsNewDismiss } : {}),
     ...(whatsNewAsk ? { whatsNewAsk } : {}),
+    ...(startupNoticeLaunch ? { startupNoticeLaunch } : {}),
+    ...(startupNoticeClose ? { startupNoticeClose } : {}),
     getSettings,
     saveSettings,
     ...(subscribeDeckList ? { subscribeDeckList } : {}),

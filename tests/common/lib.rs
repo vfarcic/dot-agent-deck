@@ -1415,6 +1415,9 @@ impl TuiDeck {
             r#"{"last_run":"999.0.0","seen_through":"999.0.0"}"#,
         )
         .expect("seed seen What's new state");
+        // PRD #2974: no startup notice, whatever this release's says: it would
+        // open over every test's dashboard. Its own tests turn it back on.
+        let startup_notice_path = work.join("startup-notice-state.json");
         // Pin the XDG config root inside the isolated HOME. `env_clear` above
         // already drops the host's value, but an agent adapter that resolves its
         // config the XDG way (Devin does — see `devin_hooks_manage`) would then
@@ -1447,6 +1450,13 @@ impl TuiDeck {
                 whats_new_path
                     .to_str()
                     .expect("What's new state path is UTF-8"),
+            ),
+            ("DOT_AGENT_DECK_STARTUP_NOTICE", "0"),
+            (
+                "DOT_AGENT_DECK_STARTUP_NOTICE_STATE",
+                startup_notice_path
+                    .to_str()
+                    .expect("startup notice path is UTF-8"),
             ),
             // M2.1 auditor S3: pin SHELL so portable-pty cannot leak
             // the parent password DB entry on Unix. /bin/sh is

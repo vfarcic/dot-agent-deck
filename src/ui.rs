@@ -433,6 +433,9 @@ pub enum UiMode {
     /// `W`), the footer hint's `[What's new]` button or from Help. Its state
     /// lives in `UiState::whats_new`.
     WhatsNew,
+    /// PRD #2974: the startup notice, opened by itself at startup before the
+    /// other startup prompts. Its state lives in `UiState::startup_notice`.
+    StartupNotice,
 }
 
 /// Describes which panes to render and how to lay them out, based on the active tab.
@@ -2241,6 +2244,8 @@ struct UiState {
     repository_form: Option<repository_view::RepositoryForm>,
     /// PRD #2905: the What's new hint and list ([`whats_new_view`]).
     whats_new: whats_new_view::WhatsNewUi,
+    /// PRD #2974: the startup notice while it is open ([`startup_notice_view`]).
+    startup_notice: startup_notice_view::StartupNoticeUi,
     /// PRD #1885: the open trust prompt (`UiMode::TrustPrompt`).
     trust_prompt: Option<TrustPromptState>,
     /// PRD #1886 part B: the open "Let agents stop the deck?" prompt.
@@ -3283,6 +3288,7 @@ impl UiState {
             blocked: None,
             repository_form: None,
             whats_new: Default::default(),
+            startup_notice: Default::default(),
             trust_prompt: None,
             agent_permission_prompt: None,
             agent_permission_dismissed: None,
@@ -7314,6 +7320,13 @@ pub enum Action {
     AntigravityNoticeLater,
     /// PRD #211: Antigravity notice `[Don't show again]` (== `d`).
     AntigravityNoticeDismiss,
+    /// PRD #2974: the startup notice's `[Dismiss]` (== Esc) and
+    /// `[Don't show again]` (== `d`).
+    StartupNoticeClose {
+        hide: bool,
+    },
+    /// PRD #2974: open a link of the startup notice (== Enter on it).
+    StartupNoticeLink(usize),
     /// PRD #80 M6: filter-row `[Apply]` — commit the filter and return to
     /// Normal, KEEPING the typed filter text (== Enter in filter mode).
     ApplyFilter,
@@ -9593,8 +9606,28 @@ fn cancel_quit_confirm(ui: &mut UiState) {
     ui.mode = if std::mem::take(&mut ui.quit_confirm_over_antigravity_notice) {
         UiMode::AntigravityNotice
     } else {
-        UiMode::Normal
+        mode_after_quit_flow(ui)
     };
+}
+
+/// Put the keyboard in the pane a session restore focused, unless a prompt that
+/// opened earlier in the startup (the star reminder, a trust review) has it:
+/// that one would vanish unanswered.
+fn type_into_restored_pane(ui: &mut UiState) {
+    if ui.mode == UiMode::Normal {
+        ui.mode = UiMode::PaneInput;
+    }
+}
+
+/// Where a quit flow that ended without quitting leaves the user: back on the
+/// startup notice when it was opened over it, since that is still unanswered,
+/// else in command mode.
+fn mode_after_quit_flow(ui: &UiState) -> UiMode {
+    if startup_notice_view::is_open(ui) {
+        UiMode::StartupNotice
+    } else {
+        UiMode::Normal
+    }
 }
 
 /// PRD #92 F1: secondary y/n confirmation when the user picks Stop in
@@ -9617,7 +9650,7 @@ fn handle_stop_confirm_key(key: KeyEvent, ui: &mut UiState) -> Action {
                 ui.stop_confirm_selected = 0;
                 ui.quit_confirm_selected = 0;
                 ui.quit_confirm_over_antigravity_notice = false;
-                ui.mode = UiMode::Normal;
+                ui.mode = mode_after_quit_flow(ui);
                 Action::Continue
             }
             _ => Action::Continue,
@@ -13408,6 +13441,7 @@ fn global_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -
         || mode == UiMode::ManageDeck
         // PRD #2662 M9a: and New agent on a deck in a cluster.
         || mode == UiMode::RepositoryForm
+        || mode == UiMode::StartupNotice
     {
         return None;
     }
@@ -13743,6 +13777,8 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             | UiMode::InterruptedWork
             // PRD #2905: and the What's new list's.
             | UiMode::WhatsNew
+            // PRD #2974: and the startup notice's, its links included.
+            | UiMode::StartupNotice
             // PRD #127 finding #4: the Schedules dialog is a
             // topmost modal too — its [Add]/[Edit]/[Delete]/[Run now]
             // buttons live in `modal_button_rects` and any miss is
@@ -13814,6 +13850,8 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::InterruptedWork
         // PRD #2905: and the What's new list.
         | UiMode::WhatsNew
+        // PRD #2974: and the startup notice.
+        | UiMode::StartupNotice
         // PRD #385 M5: copy mode's pane shows a frozen screen, so the wheel
         // must not scroll the live one behind it (the run loop ignores the
         // mouse in copy mode altogether).
@@ -14077,7 +14115,7 @@ fn perform_stop_and_quit(ui: &mut UiState, pane: &dyn PaneController) -> Flow {
                 format!("{} {STOP_ANYWAY_HINT}", crate::daemon_stop::STOP_UNCHECKED),
                 std::time::Instant::now(),
             ));
-            ui.mode = UiMode::Normal;
+            ui.mode = mode_after_quit_flow(ui);
             ui.stop_confirm_selected = 0;
             ui.quit_confirm_selected = 0;
             ui.quit_confirm_over_antigravity_notice = false;
@@ -14094,7 +14132,7 @@ fn perform_stop_and_quit(ui: &mut UiState, pane: &dyn PaneController) -> Flow {
                 ),
                 std::time::Instant::now(),
             ));
-            ui.mode = UiMode::Normal;
+            ui.mode = mode_after_quit_flow(ui);
             ui.stop_confirm_selected = 0;
             ui.quit_confirm_selected = 0;
             // PRD #211: the quit flow ended here, so a later one does not
@@ -15496,7 +15534,12 @@ fn dispatch_action(
         | Action::AntigravityNoticeOpen
         | Action::AntigravityNoticeLater
         | Action::AntigravityNoticeDismiss
+        | Action::StartupNoticeClose { .. }
+        | Action::StartupNoticeLink(_)
             if reminder_ignores_input(ui) => {}
+        // PRD #2974: the startup notice's buttons and links.
+        Action::StartupNoticeClose { hide } => startup_notice_view::close(ui, hide),
+        Action::StartupNoticeLink(link) => startup_notice_view::open_link(ui, link),
         // star-prompt [Star]: open the repo and stop asking (== `s`).
         Action::StarConfirm => {
             let msg = star_repo_and_report();
@@ -20953,6 +20996,7 @@ fn handle_key_event(
             UiMode::BlockedHosts => blocked_view::handle_key(key, ui),
             UiMode::RepositoryForm => repository_view::handle_key(key, ui),
             UiMode::WhatsNew => whats_new_view::handle_key(key, ui, &kb),
+            UiMode::StartupNotice => startup_notice_view::handle_key(key, ui),
             // Issue #1635: `Ctrl+C` keeps its PRD #40 safety net here too, even
             // while an upgrade runs; the running upgrade's dialog is kept so the
             // upgrade key reopens it on the same run.
@@ -22373,7 +22417,7 @@ pub fn run_tui(
             let ids = embedded.pane_ids();
             if let Some(first_id) = ids.first() {
                 let _ = pane.focus_pane(first_id);
-                ui.mode = UiMode::PaneInput;
+                type_into_restored_pane(&mut ui);
             }
         }
         ui.selected_index = Some(0);
@@ -22444,6 +22488,10 @@ pub fn run_tui(
     // write the same position back.
     ui.session_focus = tab_manager.capture_focus_snapshot();
     restart_startup_hook_note(&mut ui, startup_hook_status.as_deref());
+
+    // PRD #2974: the startup notice, last, because everything above may set
+    // the mode: it opens over that and gives it back when it closes.
+    startup_notice_view::launch(&mut ui);
 
     // Fix31 (audit E29): the render loop runs in a closure, so a terminal
     // I/O error its `?`s return leaves it the way a quit does: through the
@@ -23133,6 +23181,16 @@ pub fn run_tui(
                     if is_scroll && ui.mode == UiMode::WhatsNew {
                         let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
                         whats_new_view::scroll(&mut ui, if up { -1 } else { 1 });
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // PRD #2974: and the startup notice's text.
+                    if is_scroll && ui.mode == UiMode::StartupNotice {
+                        let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
+                        startup_notice_view::scroll(&mut ui, if up { -1 } else { 1 });
                         if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
@@ -26108,6 +26166,9 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     if ui.mode == UiMode::AntigravityNotice {
         confirmation = Some(render_antigravity_notice(frame, area));
     }
+    if ui.mode == UiMode::StartupNotice {
+        confirmation = startup_notice_view::render_overlay(frame, area, ui);
+    }
     if ui.mode == UiMode::ConfigGenPrompt {
         confirmation = Some(render_config_gen_prompt(
             frame,
@@ -26234,7 +26295,9 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
 fn start_wait_when_drawn(ui: &mut UiState, mode: UiMode, later: bool) {
     let now = std::time::Instant::now();
     match mode {
-        UiMode::StarPrompt | UiMode::AntigravityNotice => ui.reminder_opened_at = Some(now),
+        UiMode::StarPrompt | UiMode::AntigravityNotice | UiMode::StartupNotice => {
+            ui.reminder_opened_at = Some(now);
+        }
         UiMode::TrustPrompt => {
             if let Some(prompt) = ui.trust_prompt.as_mut() {
                 prompt.opened_at = now;
@@ -26280,6 +26343,12 @@ fn record_flushed_confirmation(ui: &mut UiState, flushed: &Buffer) {
             }
             ui.confirm_buttons_drawn = buttons_shown;
             ui.modal_button_rects = buttons;
+            // PRD #2974: a link scrolled into view is no new choice, so the
+            // links are not among the buttons read back above.
+            if mode == UiMode::StartupNotice {
+                let links: Vec<_> = startup_notice_view::link_targets(ui).collect();
+                ui.modal_button_rects.extend(links);
+            }
             Some((mode, shown))
         }
         None => None,
@@ -28722,6 +28791,8 @@ fn confirmation_awaits_frame(ui: &UiState) -> bool {
             // PRD #211: nor does input typed before the Antigravity notice
             // was on screen answer it.
             | UiMode::AntigravityNotice
+            // PRD #2974: nor the startup notice.
+            | UiMode::StartupNotice
             // PRD #1885: input typed before the trust prompt was on screen
             // never approves it.
             | UiMode::TrustPrompt
@@ -28774,6 +28845,11 @@ fn refuse_undrawn_choice(key: &KeyEvent, ui: &UiState) -> Option<Action> {
                 _ => return None,
             };
             return (!shown.contains(choice)).then_some(Action::Continue);
+        }
+        // PRD #2974: and for the startup notice's `d`, the choice that lasts.
+        UiMode::StartupNotice => {
+            let refused = key.code == KeyCode::Char('d') && !shown.contains(0);
+            return refused.then_some(Action::Continue);
         }
         UiMode::DirPicker => return refuse_undrawn_pick(key, ui),
         // PRD #1885: `a` approves only once a frame showed its label.
@@ -33891,6 +33967,27 @@ pub fn render_whats_new_list_to_buffer(
         let area = frame.area();
         let kb = KeybindingConfig::default();
         whats_new_view::render_list(frame, area, notes, since, running, scroll, &kb);
+    })
+}
+
+/// L1 test seam (PRD #2974): draw the startup notice in `file`
+/// (`startup-notice.md`'s format), scrolled `scroll` rows down (clamped to the
+/// end), over a `width`×`height` frame.
+#[doc(hidden)]
+pub fn render_startup_notice_to_buffer(
+    file: &str,
+    scroll: usize,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    let notice = crate::startup_notice::parse(file)
+        .expect("the notice parses")
+        .expect("the notice has text");
+    let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+    startup_notice_view::open(&mut ui, notice, PathBuf::new());
+    startup_notice_view::scroll(&mut ui, isize::try_from(scroll).unwrap_or(isize::MAX));
+    draw_to_buffer(width, height, |frame| {
+        startup_notice_view::render_overlay(frame, frame.area(), &mut ui);
     })
 }
 
@@ -53297,6 +53394,7 @@ mod tests {
             UiMode::NewPaneForm,
             UiMode::ScheduledTasks,
             UiMode::HostMetrics,
+            UiMode::StartupNotice,
         ] {
             assert!(
                 overlay_blocks_mouse(&mode),
@@ -66600,6 +66698,10 @@ mod repository_view;
 // PRD #2905: the What's new hint, its list and Ask your agent.
 #[path = "ui_whats_new.rs"]
 mod whats_new_view;
+
+// PRD #2974: the startup notice.
+#[path = "ui_startup_notice.rs"]
+mod startup_notice_view;
 
 /// Issue #1913: a deck restart that reuses an orchestration tab's pane ids.
 #[cfg(all(test, unix))]

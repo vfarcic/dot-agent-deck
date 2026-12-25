@@ -1,0 +1,33 @@
+---
+source: tests/render_startup_notice.rs
+expression: screen
+---
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+  ┌ Notice from DOT Deck ──────────────────────────────────────────────────────────────┐  
+  │ Windows support is a preview                                                       │  
+  │                                                                                    │  
+  │ DOT Deck on Windows is new, and some things do not work yet. Run dot-agent-deck    │  
+  │ --version before you report a problem.                                             │  
+  │                                                                                    │  
+  │ What to know                                                                       │  
+  │                                                                                    │  
+  │ • The installer is not signed, so Windows may warn before it runs. Choose More     │  
+  │   info, then Run anyway.                                                           │  
+  │ • Known problems:                                                                  │  
+  │   1. Panes never rarely restore.                                                   │  
+  │   2. See the Windows page.                                                         │  
+  │                                                                                    │  
+  │ │ Anything else? Open an issue.                                                    │  
+  │                                                                                    │  
+  │ dot-agent-deck --version                                                           │  
+  │                                                                                    │  
+  │ ────────────────────────────────────────────────────────────────────────────────── │  
+  │                                                                                    │  
+  │ Thanks!                                                                            │  
+  │                                                                                    │  
+  │ Tab next link                                                                      │  
+  │ [Dismiss Esc] [Don't show again d]                                                 │  
+  └────────────────────────────────────────────────────────────────────────────────────┘

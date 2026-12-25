@@ -4,6 +4,7 @@ import {
   CircleArrowUp as FlaskConical,
   ShieldCheck,
   Sparkles,
+  Megaphone,
   Star as StarIcon,
   X,
   } from "lucide-react";
@@ -58,12 +59,14 @@ import { CleanupWarning } from "./components/CleanupWarning";
 import { StarPromptGate } from "./components/StarPromptDialog";
 import { AntigravityNoticeGate } from "./components/AntigravityNoticeDialog";
 import { WhatsNewGate } from "./components/WhatsNewDialog";
+import { StartupNoticeGate } from "./components/StartupNoticeDialog";
 import { NewAgentDialog, type NewAgentRuntime, type NewAgentVariant } from "./components/NewAgentDialog";
 import { TrustRequestGate } from "./components/TrustRequestGate";
 import { type TrustRequestNotice } from "./lib/trustRequests";
 import { useStarPrompt } from "./lib/starPrompt";
 import { AgentPermissionGate } from "./components/AgentPermissionDialog";
 import { useAntigravityNotice } from "./lib/antigravityNotice";
+import { useStartupNotice } from "./lib/startupNotice";
 import { useWhatsNew, WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_TITLE, WhatsNewContext, type WhatsNewAsk, type WhatsNewRelease } from "./lib/whatsNew";
 import type { AgentSession, CleanupWarningEntry, DeckRuntimeState, DeckSnapshot, DeckView, PanelTab } from "./types";
 
@@ -726,6 +729,14 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   }, [askWhatsNewList, readWhatsNewAsk]);
   const closeWhatsNewForm = useCallback(() => setWhatsNewForm(undefined), []);
   const star = useStarPrompt(runtime, setStarNotice, !whatsNew.launched);
+  /**
+   * PRD #2974 — the startup notice, before every other startup prompt: they
+   * wait until the crate has said whether one is due. What went wrong with it
+   * goes in a toast slot of its own.
+   */
+  const [startupNoticeToast, setStartupNoticeToast] = useState<string>();
+  const startupNotice = useStartupNotice(runtime, setStartupNoticeToast);
+  const dismissStartupNoticeToast = useCallback(() => setStartupNoticeToast(undefined), []);
   const dismissStarNotice = useCallback(() => setStarNotice(undefined), []);
   /**
    * PRD #211 — the Antigravity experimental notice, shown after a New agent
@@ -1125,7 +1136,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
           mounted together, so there is at most one toast. The cleanup
           warnings ride with it but outlive it (issue #1234).
         */}
-        <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotices} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} whatsNew={whatsNewToast} onDismissWhatsNew={dismissWhatsNewToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} />
+        <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotices} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} whatsNew={whatsNewToast} onDismissWhatsNew={dismissWhatsNewToast} startupNotice={startupNoticeToast} onDismissStartupNotice={dismissStartupNoticeToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} />
       </>
   );
   /*
@@ -1147,7 +1158,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const reopenWhatsNew = whatsNew.reopen;
   const whatsNewContext = useMemo(() => ({ show: () => { setOverlay("settings", false); reopenWhatsNew(); } }), [reopenWhatsNew, setOverlay]);
   /* PRD #2905 review — what every startup dialog waits behind, a list reopened from Settings (on its way or open) included; the star reminder also waits for the connection banner, What's new does not (`WhatsNewGate`). That only one of them opens at a time is each gate's `useStartupTurn`, not a condition here. */
-  const startupDialogsClear = !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !whatsNew.reopened && !overlaysOpen.settings && !prBrowser;
+  const startupDialogsClear = startupNotice.launched && !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !whatsNew.reopened && !overlaysOpen.settings && !prBrowser;
   const starReady = !connectionBanner && startupDialogsClear;
   return (
     <WhatsNewContext.Provider value={whatsNewContext}>
@@ -1163,7 +1174,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay("settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} addDeckOpening={addDeckOpening} onCloseAddDaemon={closeAddDaemon} onAddDeckStarted={openAddDeckAgent} />
         {clusterManage && runtime.clusterSetup && <ClusterManageDialog api={runtime.clusterSetup} opening={clusterManage} onClose={() => setClusterManage(undefined)} />}
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
-        {/* PRD #2905: the dialogs that open by themselves — the Antigravity notice, What's new, the trust review and the star reminder, in that order — open one at a time: `useStartupTurn`, which each gate below asks. */}
+        <StartupNoticeGate blocks={startupNotice.blocks} ready={startupDialogsClear} onClose={startupNotice.close} onOpenLink={startupNotice.openLink} />
+        {/* PRD #2905: the dialogs that open by themselves — the startup notice, the Antigravity notice, What's new, the trust review and the star reminder, in that order — open one at a time: `useStartupTurn`, which each gate below asks. */}
         {/* One gate, so one dialog: the startup list, or the list Settings → What's new asked for, which is shown at once and replaces the startup list (PR #2919 review). */}
         <WhatsNewGate notes={whatsNew.notes} asked={whatsNew.asked} ready={startupDialogsClear} onDismiss={whatsNew.dismiss} onAsk={whatsNewFormRuntime ? askAboutWhatsNew : undefined} />
         {whatsNewForm && whatsNewFormRuntime && (
@@ -1423,7 +1435,7 @@ interface RestartNoticeEntry { key: string; text: string; dismiss: () => void }
 /** PRD #1790 stage 2 — the restart notices' interrupted work line: its words, and what its Show opens. */
 interface RestartInterrupted { text: string; context: Pick<AppControls, "showInterruptedWork"> }
 
-function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart, restartInterrupted, worktrees, onDismissWorktree, star, onDismissStar, antigravity, onDismissAntigravity, whatsNew, onDismissWhatsNew, trust, onDismissTrust }: { message?: string; detail?: string; onDismiss: () => void; warnings?: readonly CleanupWarningEntry[]; onDismissWarning?: (id: number) => void; restart?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; worktrees?: readonly WorktreeKeptEntry[]; onDismissWorktree?: (id: number) => void; star?: string; onDismissStar?: () => void; antigravity?: string; onDismissAntigravity?: () => void; whatsNew?: string; onDismissWhatsNew?: () => void; trust?: TrustRequestNotice; onDismissTrust?: () => void }) {
+function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart, restartInterrupted, worktrees, onDismissWorktree, star, onDismissStar, antigravity, onDismissAntigravity, whatsNew, onDismissWhatsNew, startupNotice, onDismissStartupNotice, trust, onDismissTrust }: { message?: string; detail?: string; onDismiss: () => void; warnings?: readonly CleanupWarningEntry[]; onDismissWarning?: (id: number) => void; restart?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; worktrees?: readonly WorktreeKeptEntry[]; onDismissWorktree?: (id: number) => void; star?: string; onDismissStar?: () => void; antigravity?: string; onDismissAntigravity?: () => void; whatsNew?: string; onDismissWhatsNew?: () => void; startupNotice?: string; onDismissStartupNotice?: () => void; trust?: TrustRequestNotice; onDismissTrust?: () => void }) {
   /* The newest entries are at the bottom, so an overflowing stack is kept
      scrolled there whenever something is added or the message changes. */
   const stack = useRef<HTMLDivElement>(null);
@@ -1432,12 +1444,12 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
   const restartText = restart?.map((notice) => notice.text).join("\n");
   useEffect(() => {
     if (stack.current) stack.current.scrollTop = stack.current.scrollHeight;
-  }, [newestWarning, newestWorktree, message, restartText, star, antigravity, whatsNew, trust]);
+  }, [newestWarning, newestWorktree, message, restartText, star, antigravity, whatsNew, startupNotice, trust]);
   /* Issue #2555: the stack is a modal peer, reachable over the agent's pane.
      Show navigates to the dashboard and opens a dialog there, which is the way
      out of a pane but not of a dialog drawn above one, so it waits for those. */
   const showReachable = useNoOverlayAbove(OVERLAY_LAYER.pane);
-  if (!message && !warnings?.length && !restart?.length && !worktrees?.length && !star && !antigravity && !whatsNew && !trust) return null;
+  if (!message && !warnings?.length && !restart?.length && !worktrees?.length && !star && !antigravity && !whatsNew && !startupNotice && !trust) return null;
   return (
     <div className="toast-stack" ref={stack} {...NOTICE_PEER_PROPS}>
       {worktrees?.map((kept) => (
@@ -1498,6 +1510,14 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
           <Sparkles size={15} />
           <div className="toast-body"><span>{displayText(whatsNew, DISPLAY_LIMITS.message)}</span></div>
           <button aria-label="Dismiss What's new message" onClick={onDismissWhatsNew}><X size={14} /></button>
+        </div>
+      )}
+      {/* PRD #2974: the startup notice's problems, a link that did not open among them. */}
+      {startupNotice && (
+        <div className="toast" data-testid="startup-notice-toast" role="status">
+          <Megaphone size={15} />
+          <div className="toast-body"><span>{displayText(startupNotice, DISPLAY_LIMITS.message)}</span></div>
+          <button aria-label="Dismiss startup notice message" onClick={onDismissStartupNotice}><X size={14} /></button>
         </div>
       )}
       {/* Issue #2330: what an in-deck approval request's review did, in a slot of its own so an action's sentence never replaces it unseen. */}

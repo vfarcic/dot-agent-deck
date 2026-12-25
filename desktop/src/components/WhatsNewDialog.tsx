@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, MessageSquare, Sparkles } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
+import { useMoreBelow } from "../hooks/useMoreBelow";
 import { useReminderKeys } from "../hooks/useReminderKeys";
 import { useStartupTurn } from "../hooks/useStartupTurn";
 import type { Click } from "../lib/pressStarts";
@@ -36,33 +36,6 @@ export function WhatsNewGate({ notes, asked = false, ready, onDismiss, onAsk }: 
   const nothingOpen = useOverlayStackEmpty();
   const open = useStartupTurn("whatsNew", { due: notes !== null, mayOpen: ready && nothingOpen, forced: asked });
   return notes !== null && open ? <WhatsNewDialog notes={notes} onDismiss={onDismiss} onAsk={onAsk} /> : null;
-}
-
-/**
- * Whether a scroller holds more than it shows, and whether some of that is
- * still below: read when it mounts, scrolls or changes size, and whenever
- * `content` changes.
- */
-function useMoreBelow(content: unknown): { ref: React.RefObject<HTMLDivElement | null>; overflows: boolean; moreBelow: boolean; measure: () => void } {
-  const ref = useRef<HTMLDivElement>(null);
-  const [overflows, setOverflows] = useState(false);
-  const [moreBelow, setMoreBelow] = useState(false);
-  const measure = useCallback(() => {
-    const node = ref.current;
-    if (!node) return;
-    /* A pixel's slack: scrollTop is fractional on a scaled display. */
-    setOverflows(node.scrollHeight - node.clientHeight > 1);
-    setMoreBelow(node.scrollHeight - node.clientHeight - node.scrollTop > 1);
-  }, []);
-  useEffect(() => {
-    measure();
-    const node = ref.current;
-    if (!node || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [content, measure]);
-  return { ref, overflows, moreBelow, measure };
 }
 
 /** `Esc` dismisses, once the keys arm. */

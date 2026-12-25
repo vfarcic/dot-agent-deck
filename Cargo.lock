@@ -1287,6 +1287,7 @@ dependencies = [
  "portable-pty",
  "prost",
  "prost-types",
+ "pulldown-cmark",
  "ratatui",
  "rcgen",
  "regex",

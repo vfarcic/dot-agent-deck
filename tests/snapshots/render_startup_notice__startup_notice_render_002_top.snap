@@ -1,0 +1,19 @@
+---
+source: tests/render_startup_notice.rs
+expression: top
+---
+                                                            
+  ┌ Notice from DOT Deck ────────────────────────────────┐  
+  │ Windows support is a preview                         │  
+  │                                                      │  
+  │ DOT Deck on Windows is new, and some things do not   │  
+  │ work yet. Run dot-agent-deck --version before you    │  
+  │ report a problem.                                    │  
+  │                                                      │  
+  │ What to know                                         │  
+  │                                                      │  
+  │ • The installer is not signed, so Windows may warn   │  
+  │                                                      │  
+  │ j/k scroll · Tab next link                           │  
+  │ [Dismiss Esc] [Don't show again d]                   │  
+  └ ↓ 12 more ───────────────────────────────────────────┘
