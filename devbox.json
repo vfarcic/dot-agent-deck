@@ -8,7 +8,7 @@
     "openstackclient":              "10.5.0",
     "gh":                           "2.108.0",
     "asciinema":                    "3.2.1",
-    "cargo-nextest":                "0.9.151",
+    "cargo-nextest":                "0.9.152",
     "rustc":                        "1.99.1",
     "cargo":                        "1.99.1",
     "clippy":                       "1.99.1",
