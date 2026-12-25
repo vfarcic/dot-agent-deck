@@ -128,7 +128,9 @@ pub fn worktree_still_in_use(records: &[AgentRecord], worktree_dir: &Path) -> bo
     agents_rooted_in_worktree(records, worktree_dir) > 0
 }
 
-/// How many live agents in `records` are rooted in `worktree_dir` — the counting
+/// How many live agents in `records` are rooted in `worktree_dir`, under this or
+/// another spelling of it (a link, or a drive letter for the share it is
+/// connected to); it resolves paths, so it blocks — the counting
 /// form of [`worktree_still_in_use`], which is defined in terms of it so the two
 /// can never disagree about what "rooted in" means.
 ///
@@ -136,10 +138,27 @@ pub fn worktree_still_in_use(records: &[AgentRecord], worktree_dir: &Path) -> bo
 /// caller, because "2 agents are still running in it" tells the user what to close
 /// and a bare "still in use" does not.
 pub fn agents_rooted_in_worktree(records: &[AgentRecord], worktree_dir: &Path) -> usize {
+    let canonical = std::cell::OnceCell::new();
+    let canonical = || canonical.get_or_init(|| std::fs::canonicalize(worktree_dir).ok());
     records
         .iter()
-        .filter(|r| worktree_of_record(r).as_deref() == Some(worktree_dir))
+        .filter_map(worktree_of_record)
+        .filter(|rooted| {
+            rooted == worktree_dir
+                || canonical().as_ref().is_some_and(|worktree| {
+                    std::fs::canonicalize(rooted).is_ok_and(|rooted| rooted == *worktree)
+                })
+        })
         .count()
+}
+
+/// [`agents_rooted_in_worktree`] off the runtime, since it resolves paths. A
+/// check that did not run answers one agent, which keeps the tree.
+pub async fn count_agents_rooted_in(records: Vec<AgentRecord>, worktree_dir: &Path) -> usize {
+    let worktree_dir = worktree_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || agents_rooted_in_worktree(&records, &worktree_dir))
+        .await
+        .unwrap_or(1)
 }
 
 /// Does `worktree_dir` hold uncommitted work? The ONE `git status --porcelain`
@@ -494,7 +513,7 @@ pub async fn cleanup_after_stop(
     worktrees: &WorktreeRegistry,
     worktree: &Path,
 ) -> Option<KeptWorktree> {
-    if worktree_still_in_use(live_records, worktree) {
+    if count_agents_rooted_in(live_records.to_vec(), worktree).await > 0 {
         return None;
     }
     let entry = take_worktree(worktrees, worktree)?;
@@ -3619,6 +3638,25 @@ mod tests {
     // --- L3: origin attribution ---
 
     // --- S1: shared-worktree last-close detection ---
+
+    /// Scenario: an agent is rooted in a worktree by a link to it, as one on
+    /// Windows can be by a drive letter where the worktree is recorded as the
+    /// share's path. The worktree is still in use, so the close of another agent
+    /// there does not remove it (PRD #2828).
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_an_agent_names_by_another_spelling_is_still_in_use() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (real, link) = (tmp.path().join("real"), tmp.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        for (rooted, worktree) in [(&link, &real), (&real, &link)] {
+            let agent = record(rooted.to_str(), None);
+            assert!(worktree_still_in_use(&[agent], worktree));
+        }
+        let elsewhere = record(tmp.path().to_str(), None);
+        assert!(!worktree_still_in_use(&[elsewhere], &real));
+    }
 
     #[test]
     fn worktree_still_in_use_tracks_live_siblings() {

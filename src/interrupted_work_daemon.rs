@@ -849,13 +849,14 @@ async fn reclaim_with(
         tokio::spawn(async move {
             let worktree = checked.worktree.clone();
             let clone = checked.clone.clone();
-            let Some(_hold) = registry.hold_dir_for_removal(&worktree) else {
+            let Some(_hold) = crate::close_agents::hold_for_removal(&registry, &worktree).await
+            else {
                 return Removal::InUse;
             };
             let _raw_hold = if raw == worktree {
                 None
             } else {
-                match registry.hold_dir_for_removal(&raw) {
+                match crate::close_agents::hold_for_removal(&registry, &raw).await {
                     Some(hold) => Some(hold),
                     None => return Removal::InUse,
                 }

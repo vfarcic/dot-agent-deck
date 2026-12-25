@@ -2441,19 +2441,12 @@ struct UiState {
     /// Issue #308: maps pane_id → the agent type its config DECLARED
     /// (`agent = "…"` on the role), for panes that made a declaration.
     ///
-    /// Kept beside `SessionState.agent_type` rather than written into it,
-    /// because the two answer different questions. `SessionState.agent_type`
-    /// is the OBSERVED identity: it stays `AgentType::None` until something
-    /// running in the pane reports. Two TUI gates used to time a typed prompt
-    /// off it, which is why a declaration was never seeded into it; PRD #1666
-    /// removed them with the typed delivery.
-    ///
-    /// A declaration is nonetheless real knowledge, and the whole point of
-    /// issue #308 is that the card should show it immediately. So it lands
-    /// here, is read only by [`render_session_card`], and changes nothing but
-    /// what is drawn. The same split PRD #225 made between
-    /// `RunningAgent::agent_type` (observed, badge) and `spawn_agent_type`
-    /// (launch), one layer up.
+    /// The card shows `SessionState.agent_type`, and falls back to this only
+    /// while that is `AgentType::None` ([`render_session_card`]). A role this
+    /// TUI starts, restores or adds to an open tab gets a card that carries
+    /// `resolved_agent_type`, the declaration included, so it names the agent
+    /// before the agent reports (PRD #2828). This covers a role's card that
+    /// has no type of its own. It changes nothing but what is drawn.
     ///
     /// **Lifecycle.** Entries are removed on exactly the paths that remove
     /// [`Self::pane_metadata`]: closing a pane (`Action::ClosePane`) and
@@ -54398,6 +54391,142 @@ mod tests {
         let state = state.blocking_read();
         let cards: Vec<_> = state.sessions.values().map(|s| &s.agent_type).collect();
         assert_eq!(cards, [&AgentType::ClaudeCode]);
+    }
+
+    /// Submit `req` as the new-pane form does, and answer the agent type of each
+    /// card there is then, in pane order, before any agent reports.
+    fn cards_after_submitting(req: NewPaneRequest) -> Vec<AgentType> {
+        let pc = Arc::new(CapturingPaneController::new());
+        let mut tabs = TabManager::new(pc.clone());
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let _ = dispatch_action(
+            Action::SpawnPane(Box::new(req)),
+            &mut default_ui(),
+            pc.as_ref(),
+            &state,
+            &mut tabs,
+            &AppState::default(),
+            &[],
+            None,
+            Rect::new(0, 0, 200, 50),
+        );
+        cards_by_pane(&state)
+    }
+
+    /// The agent type of each card, in pane order.
+    fn cards_by_pane(state: &SharedState) -> Vec<AgentType> {
+        let state = state.blocking_read();
+        let mut cards: Vec<_> = state.sessions.values().collect();
+        cards.sort_by(|a, b| a.pane_id.cmp(&b.pane_id));
+        cards.iter().map(|card| card.agent_type.clone()).collect()
+    }
+
+    /// A team whose lead's command names its agent, and whose worker's command
+    /// does not, so it declares it.
+    const TEAM_OF_TWO_AGENTS: &str = "[[orchestrations]]\nname = 'team'\n\
+        [[orchestrations.roles]]\nname = 'lead'\ncommand = 'claude'\nstart = true\n\
+        [[orchestrations.roles]]\nname = 'worker'\ncommand = 'devbox run agent'\n\
+        agent = 'codex'\n";
+
+    /// Write [`TEAM_OF_TWO_AGENTS`] in `dir` and read it back.
+    fn team_of_two_agents(dir: &Path) -> OrchestrationConfig {
+        std::fs::write(
+            dir.join(crate::project_config::CONFIG_FILE_NAME),
+            TEAM_OF_TWO_AGENTS,
+        )
+        .unwrap();
+        let config = load_project_config(dir).unwrap().unwrap();
+        config.orchestrations.into_iter().next().unwrap()
+    }
+
+    /// Scenario: the new-pane form starts a team, and none of its agents has
+    /// reported yet. Each card names its role's agent: the lead's from its
+    /// command, the worker's from what the role declares (PRD #2828).
+    #[test]
+    fn a_new_teams_cards_name_their_agents_before_they_report() {
+        let project = tempfile::tempdir().unwrap();
+        let team = team_of_two_agents(project.path());
+        crate::project_trust::approve_orchestration_for_test(project.path(), &team);
+        let cards = cards_after_submitting(NewPaneRequest {
+            dir: project.path().to_path_buf(),
+            name: "team".into(),
+            command: String::new(),
+            orchestration_config: Some(team),
+            seed_prompt: None,
+            authoring_kind: None,
+        });
+        assert_eq!(cards, [AgentType::ClaudeCode, AgentType::Codex]);
+    }
+
+    /// Scenario: the new-pane form starts one agent, which has not reported yet.
+    /// Its card names it. A pane started with no command is no agent's, and its
+    /// card says so (PRD #2828).
+    #[test]
+    fn a_new_agents_card_names_it_before_it_reports() {
+        let project = tempfile::tempdir().unwrap();
+        let started_with = |command: &str| {
+            cards_after_submitting(NewPaneRequest {
+                dir: project.path().to_path_buf(),
+                name: "one".into(),
+                command: command.into(),
+                orchestration_config: None,
+                seed_prompt: None,
+                authoring_kind: None,
+            })
+        };
+        assert_eq!(started_with("claude"), [AgentType::ClaudeCode]);
+        assert_eq!(started_with(""), [AgentType::None]);
+    }
+
+    /// Scenario: a team's tab is open with its lead when the deck starts the
+    /// worker, which has not reported yet. The worker joins the tab, and its card
+    /// names the agent its role declares (PRD #2828).
+    #[test]
+    fn a_role_added_to_an_open_team_names_its_agent_before_it_reports() {
+        let project = tempfile::tempdir().unwrap();
+        let team = team_of_two_agents(project.path());
+        let cwd = project.path().to_str().unwrap().to_owned();
+        let deck = crate::daemon_client::Incarnation::from(Some("a".to_string()));
+        let embedded = Arc::new(EmbeddedPaneController::for_render_only_tests());
+        embedded.insert_attached_pane_for_tests("worker-pane", "2", Some(deck.clone()));
+        let mut tabs = TabManager::new(embedded.clone() as Arc<dyn PaneController>);
+        let identity = crate::state::OrchestrationIdentity {
+            id: "unit".into(),
+            name: "team".into(),
+        };
+        tabs.open_orchestration_tab_with_existing_role_panes(
+            &team,
+            &cwd,
+            vec![
+                Some("lead-pane".into()),
+                Some(dead_slot_pane_id(&identity, 1)),
+            ],
+            None,
+            Some("unit"),
+        )
+        .unwrap();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        state
+            .blocking_write()
+            .learn_stream_incarnation(deck.clone());
+        let surface = OrchestrationSurface {
+            name: "team".into(),
+            cwd,
+            display_title: None,
+            orchestration_id: Some("unit".into()),
+            roles: vec![crate::event::OrchestrationSurfaceRole {
+                pane_id: "worker-pane".into(),
+                role_index: 1,
+                role_name: "worker".into(),
+                is_start_role: false,
+                on_demand_instance: false,
+            }],
+            context_path: None,
+        };
+        let mut ui = default_ui();
+        surface_one_orchestration(&state, &embedded, &mut tabs, surface, &deck, &mut ui);
+        assert_eq!(tabs.tab_count(), 2, "the worker got a tab of its own");
+        assert_eq!(cards_by_pane(&state), [AgentType::Codex]);
     }
 
     /// Scenario: a saved, approved team's project is on a disk that suits no

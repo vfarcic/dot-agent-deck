@@ -368,20 +368,20 @@ mod windows {
         serde_json::from_slice(&output.stdout).unwrap_or_default()
     }
 
-    /// The shortest time seen between the two writes [`ask_whether_to_trust`]
-    /// begins with: 1.85 ms, over 56 starts of Claude Code 2.1.358 on Linux
-    /// without its debug log.
-    const BEFORE_IT_ASKS: Duration = Duration::from_micros(1850);
-
     /// Ask as Claude Code 2.1.358 does in a folder it has not started in: first
     /// whether its terminal reads OSC 7501, then, only of one that says so,
     /// whether to trust the folder, until the file `trusted` is there.
     ///
-    /// It ends its queries with `CSI c`, which every terminal answers, and takes
-    /// that answer to mean that no other is coming. ConPTY gives it itself, about
-    /// 2 ms after the write, before the deck has seen the query. So what came in
-    /// for the first question is in `answer` up to there, and what came in after
-    /// that in `at-the-question`.
+    /// Claude Code ends its queries with `CSI c` and takes the answer to that one
+    /// to mean that no other is coming. ConPTY gives it itself, about 0.1 ms
+    /// after the write on GitHub's Windows runner and 1.8 to 2.4 ms after it on a
+    /// Windows Server 2025 VM. So the deck answers what Claude Code writes before
+    /// its queries, and this waits for that answer before it asks, however long
+    /// the machine takes. Claude Code does not wait: whether the answer is in time
+    /// for it depends on the machine, and this does not show it.
+    ///
+    /// The answer is in `answer`, and whatever else came in, but for ConPTY's own
+    /// answer, in `at-the-question`.
     fn ask_whether_to_trust(dir: &Path, console: &Console) {
         let wait = |mut done: Box<dyn FnMut(&str) -> bool>, limit: u64| {
             let started = Instant::now();
@@ -392,39 +392,34 @@ mod windows {
             taken
         };
         console.write("\x1b[?25l\x1b[?2004h\x1b[?2031h\x1b[?1004h");
-        // Not a sleep, which Windows rounds up to 15 ms.
-        let set_up = Instant::now();
-        while set_up.elapsed() < BEFORE_IT_ASKS {
-            std::hint::spin_loop();
+        let ends = |taken: &str| taken.find("\x1b\\").map(|at| at + 2);
+        let taken = wait(Box::new(move |taken| ends(taken).is_some()), 20);
+        let (answer, early) = taken.split_at(ends(&taken).unwrap_or(taken.len()));
+        append(dir, "answer.partial", answer);
+        std::fs::rename(dir.join("answer.partial"), dir.join("answer")).expect("the answer");
+        if !answer.starts_with("\x1b]7501;?:") {
+            return;
         }
         console.write("\x1b[>0q\x1b[?u\x1b]7501;?\x07");
         console.write("\x1b[c");
-        let ends = |taken: &str| {
+        let conptys = |taken: &str| {
             let at = taken.find("\x1b[?")?;
             let answer = &taken[at + 3..];
             let end = answer.find(|c: char| !c.is_ascii_digit() && c != ';')?;
             answer[end..]
                 .starts_with('c')
-                .then_some((at, at + 3 + end + 1))
+                .then_some(at..at + 3 + end + 1)
         };
-        let taken = wait(Box::new(move |taken| ends(taken).is_some()), 20);
-        let (end, after) = ends(&taken).unwrap_or((taken.len(), taken.len()));
-        let answer = &taken[..end];
-        append(dir, "answer.partial", answer);
-        std::fs::rename(dir.join("answer.partial"), dir.join("answer")).expect("the answer");
-        if !answer.starts_with("\x1b]7501;?:") {
-            return;
+        let mut rest = wait(Box::new(move |taken| conptys(taken).is_some()), 20);
+        if let Some(conptys) = conptys(&rest) {
+            rest.replace_range(conptys, "");
         }
         console.write(
             "\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07",
         );
         let trusted = dir.join("trusted");
         let typed = wait(Box::new(move |_| trusted.exists()), 200);
-        append(
-            dir,
-            "at-the-question",
-            &format!("{}{typed}", &taken[after..]),
-        );
+        append(dir, "at-the-question", &format!("{early}{rest}{typed}"));
         console.write("\x1b]7501;state=clear\x07");
     }
 

@@ -207,14 +207,6 @@ success-output = "immediate"
 filter = 'test(=probe_046_attached_dashboard_shows_clears_and_retires_held_typing)'
 success-output = "immediate"
 
-# `startup-trust/windows/001` has the deck answer an agent in the 1.85 ms before
-# ConPTY does (PRD #2828). Measured on a `windows-2025` runner: the answer took
-# 0.4 to 0.6 ms with nothing else running and more than 2 ms in 39 of 40 rounds
-# with every core busy, which the docs name as the limit it is. So it runs alone.
-[[profile.default.overrides]]
-filter = 'test(startup_trust_windows_001_the_decks_answer_reaches_claude_code)'
-threads-required = "num-test-threads"
-
 # `orchestration/delegate/012` compares a 650 ms stand-in readiness window
 # against a 1000 ms buffer, with a strict 500–900 ms measurement precondition.
 # A contended fast run observed 2.895 s with 88% I/O starvation; the same

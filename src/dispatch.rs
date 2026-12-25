@@ -726,12 +726,10 @@ struct ExistingDir {
     canonical: PathBuf,
     /// Where the unit is rooted: the spelling of a worktree the deck records
     /// for removal that names the same directory, else as
-    /// [`resolve_existing_dir`] spells it.
-    /// The removal guards compare a recorded worktree with the agents rooted in
-    /// it by spelling, so a unit rooted at another spelling of the same
-    /// directory would not hold it against that worktree's cleanup, and the
-    /// last close of the earlier unit could remove the directory under it
-    /// (Qodo on PR #2424; a symlinked parent such as macOS `/var`).
+    /// [`resolve_existing_dir`] spells it. The registry of worktrees is keyed
+    /// by spelling, so only a unit rooted at the recorded one finds the entry
+    /// when it closes (Qodo on PR #2424; a symlinked parent such as macOS
+    /// `/var`).
     spawn_at: PathBuf,
 }
 
@@ -1278,12 +1276,13 @@ pub async fn handle_dispatch_at(
     // by which time the unit's agents are in the registry the next check
     // reads: so two `--dir` dispatches into one directory cannot both pass,
     // and a worktree cleanup counts the directory as in use meanwhile instead
-    // of removing it under the starting unit (Qodo on PR #2424). The hold is
-    // taken on the unit's own spelling, which is what removals compare.
+    // of removing it under the starting unit (Qodo on PR #2424). It is held in
+    // the unit's own spelling and in its canonical form, so a dispatch or a
+    // removal that names it another way finds it held.
     let _hold = match &existing_dir {
         None => None,
         Some(dir) => {
-            let hold = match ctx.registry.hold_dir_for_dispatch(&unit_dir) {
+            let hold = match ctx.registry.hold_dir_for_dispatch(&unit_dir, dir) {
                 Ok(hold) => hold,
                 Err(crate::agent_pty::DispatchDirRefusal::AlreadyHeld) => {
                     return refuse(format!(
@@ -1302,10 +1301,9 @@ pub async fn handle_dispatch_at(
                 }
             };
             let records = ctx.registry.agent_records_for_worktree_cleanup();
-            // Read after the hold: a removal holding another spelling of the
-            // target (its worktree entry already taken, so the spelling choice
-            // above could not find it) was taken before the hold, and is
-            // caught below by resolving it (Qodo on PR #2424).
+            // Read after the hold and resolved below: a removal whose
+            // directory had no canonical form when it was taken is held only as
+            // that removal spelled it (Qodo on PR #2424).
             let removing = ctx.registry.removal_holds();
             let caller = ctx.caller.as_ref().map(|c| c.agent_id.clone());
             let target = dir.clone();
@@ -1940,10 +1938,11 @@ async fn rollback_dispatched_worktree(
     clone_dir: &Path,
     branch: &str,
 ) -> RollbackOutcome {
-    let live = crate::worktree::agents_rooted_in_worktree(
-        &registry.agent_records_for_worktree_cleanup(),
+    let live = crate::worktree::count_agents_rooted_in(
+        registry.agent_records_for_worktree_cleanup(),
         worktree_dir,
-    );
+    )
+    .await;
     if live > 0 {
         tracing::warn!(
             worktree = %worktree_dir.display(),
@@ -5906,10 +5905,10 @@ mod tests {
         let tmp = crate::test_temp::tempdir().unwrap();
         let dir = canonical(tmp.path());
         let first = registry
-            .hold_dir_for_dispatch(&dir)
+            .hold_dir_for_dispatch(&dir, &dir)
             .expect("a free directory is held");
         assert_eq!(
-            registry.hold_dir_for_dispatch(&dir).err(),
+            registry.hold_dir_for_dispatch(&dir, &dir).err(),
             Some(crate::agent_pty::DispatchDirRefusal::AlreadyHeld),
             "a second dispatch is refused"
         );
@@ -5931,20 +5930,90 @@ mod tests {
             .hold_dir_for_removal(&dir)
             .expect("an unused directory can be held for removal");
         assert_eq!(
-            registry.hold_dir_for_dispatch(&dir.join("sub")).err(),
+            registry
+                .hold_dir_for_dispatch(&dir.join("sub"), &dir.join("sub"))
+                .err(),
             Some(crate::agent_pty::DispatchDirRefusal::BeingRemoved(
                 dir.clone()
             )),
             "a directory inside one being removed is refused"
         );
         drop(removal);
-        assert!(registry.hold_dir_for_dispatch(&dir).is_ok());
+        assert!(registry.hold_dir_for_dispatch(&dir, &dir).is_ok());
+    }
+
+    /// Scenario: one `--dir` dispatch is starting a unit in a directory when a
+    /// second names it by another spelling, here through a link, as a drive
+    /// letter names a share on Windows. The second is refused, whichever
+    /// spelling came first, and a removal finds the directory in use under
+    /// either (PRD #2828).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dir_being_started_is_held_under_its_other_spelling_too() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_repo_in(tmp.path(), &repo);
+        let real = canonical(tmp.path()).join("real");
+        std::fs::create_dir_all(real.join("wt")).unwrap();
+        let link = canonical(tmp.path()).join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (real, link) = (real.join("wt"), link.join("wt"));
+        let registry = Arc::new(AgentPtyRegistry::new());
+
+        for (first, second) in [(&link, &real), (&real, &link)] {
+            let held = registry.hold_dir_for_dispatch(first, &real).unwrap();
+            assert_eq!(
+                registry.hold_dir_for_dispatch(second, &real).err(),
+                Some(crate::agent_pty::DispatchDirRefusal::AlreadyHeld),
+                "{} while {} is held",
+                second.display(),
+                first.display()
+            );
+            for spelled in [first, second] {
+                assert!(registry.dir_in_use(spelled), "{}", spelled.display());
+                assert!(registry.hold_dir_for_removal(spelled).is_none());
+            }
+            drop(held);
+            assert!(!registry.dir_in_use(first) && !registry.dir_in_use(second));
+
+            let removal = registry.hold_dir_for_removal(first).unwrap();
+            assert!(registry.hold_dir_for_dispatch(second, &real).is_err());
+            drop(removal);
+        }
+
+        // The command itself, while a dispatch holds the link's spelling.
+        let (event_tx, _rx) = tokio::sync::broadcast::channel(64);
+        let ctx = DispatchContext {
+            caller_work: None,
+            working_dir: repo.clone(),
+            registry: registry.clone(),
+            event_tx,
+            worktrees: new_worktree_registry(),
+            default_command: None,
+            state: None,
+            caller: None,
+        };
+        let _held = registry.hold_dir_for_dispatch(&link, &real).unwrap();
+        let result = handle_dispatch_at(
+            &ctx,
+            "second",
+            "task",
+            Some(&crate::event::DispatchShape::SingleAgent),
+            LaunchChoice::default(),
+            Some(&real.to_string_lossy()),
+        )
+        .await;
+        assert!(
+            !result.success && result.message.contains("another dispatch is starting"),
+            "{}",
+            result.message
+        );
+        assert!(registry.agent_records().is_empty(), "nothing was started");
     }
 
     /// Scenario: a cleanup already holds a worktree for removal under a
     /// symlinked spelling, its registry entry taken, when a `--dir` dispatch
-    /// arrives with the resolved path. The lexical hold check cannot see it,
-    /// so the dispatch is refused by resolving the removal's spelling.
+    /// arrives with the resolved path. The dispatch is refused.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_dir_dispatch_is_refused_while_another_spelling_is_being_removed() {

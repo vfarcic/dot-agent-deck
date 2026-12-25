@@ -2217,8 +2217,9 @@ pub struct StatusOsc7501 {
     pub answers_query: bool,
     /// What the agent writes just before that query, in one piece. On Windows
     /// the daemon answers then, before it is asked: ConPTY answers the query
-    /// that ends the agent's list (`CSI c`) itself, in about 2 ms, and the
-    /// agent takes no answer after that one (PRD #2828).
+    /// that ends the agent's list (`CSI c`) itself, after about 0.1 ms on
+    /// GitHub's Windows runner and 1.8 to 2.4 ms on a Windows Server 2025 VM,
+    /// and the agent takes no answer after that one (PRD #2828).
     pub before_query: Option<&'static [u8]>,
     /// PRD #2905: the agent's hooks report its session, so its sequences are
     /// read only for a question it asks before the session starts
@@ -2814,9 +2815,11 @@ pub static CLAUDE_CODE: AgentSpec = AgentSpec {
         enable_env: None,
         answers_query: true,
         // Measured on 2.1.358 on Linux: written once its console reads single
-        // keys, 1.85 to 3.8 ms before the query. An answer sent up to 1 ms
-        // after it was taken in 28 of 28 starts, one 3 ms after it in 3 of 8;
-        // one sent before it was lost or shown.
+        // keys, 1.85 to 3.8 ms before the query (56 starts without its debug
+        // log). An answer sent 0 or 1 ms after it was taken in 16 of 16 starts
+        // without that log, one 3 ms after it in 3 of 8; one sent as it was
+        // seen, with the log on, in 12 of 12. One sent before it was lost or
+        // shown.
         before_query: Some(b"\x1b[?2004h\x1b[?2031h"),
         startup_only: true,
     }),

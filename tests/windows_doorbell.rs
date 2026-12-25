@@ -854,7 +854,7 @@ fn windows_doorbell_012_an_interrupted_turn_reads_idle_and_holds_the_next_messag
     assert_eq!(agent.enters(), 2, "{}", agent.state());
 }
 
-/// Scenario: Claude Code starts in a folder it does not trust yet and first asks its terminal whether it reads status reports, in a list of questions the console itself answers the last of. The deck's answer reaches it byte for byte before that one, so it reports the question it waits at, and its card reads Needs Input. Nothing is typed at the question; once it is answered the session starts, the card reads Idle, and a message arrives.
+/// Scenario: Claude Code starts in a folder it does not trust yet and is about to ask its terminal whether it reads status reports. The deck answers before it is asked, and the answer arrives byte for byte, once, so the agent reports the question it waits at, and its card reads Needs Input. Nothing is typed at the question; once it is answered the session starts, the card reads Idle, and a message arrives.
 #[spec("startup-trust/windows/001")]
 #[test]
 fn startup_trust_windows_001_the_decks_answer_reaches_claude_code() {
@@ -876,7 +876,7 @@ fn startup_trust_windows_001_the_decks_answer_reaches_claude_code() {
     assert_eq!(
         written(&dir, "answer").as_bytes(),
         dot_agent_deck::status_osc::AHEAD_REPLY,
-        "the deck's answer did not arrive, as it was sent, before ConPTY's own"
+        "the deck's answer did not arrive, as it was sent, before it was asked"
     );
     let agent = Agent {
         daemon: &daemon,

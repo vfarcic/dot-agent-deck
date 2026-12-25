@@ -1,0 +1,3 @@
+## A worktree is kept while an agent works in it under another path
+
+When you closed the agent a dispatched worktree was made for, the deck could remove the worktree although another agent still worked there, if that agent had been started through a different path to the same folder, such as a symbolic link. Now the deck sees that it is one folder and keeps it. On Windows this includes a folder on the network that one agent opened by its drive letter and another by `\\server\share`, and two `dispatch --dir` commands that name one folder in these two ways at the same moment no longer both start.

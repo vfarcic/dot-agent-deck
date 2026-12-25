@@ -29,7 +29,7 @@
 //! raw `StopAgent`, or read another agent's token (`docs/develop/hook-provenance.md`).
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1826,7 +1826,7 @@ async fn close_one(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .contains_key(worktree);
-                recorded && !registry.dir_in_use(worktree)
+                recorded && !dir_in_use(registry, worktree).await
             }
             (_, None) => false,
         };
@@ -1856,6 +1856,28 @@ async fn close_one(
     }
     drop(gates);
     Attempt::Done(out)
+}
+
+/// [`AgentPtyRegistry::dir_in_use`] off the runtime, since it resolves `dir`.
+/// A check that did not run answers yes, which keeps the tree.
+async fn dir_in_use(registry: &Arc<AgentPtyRegistry>, dir: &Path) -> bool {
+    let (registry, dir) = (Arc::clone(registry), dir.to_path_buf());
+    tokio::task::spawn_blocking(move || registry.dir_in_use(&dir))
+        .await
+        .unwrap_or(true)
+}
+
+/// [`AgentPtyRegistry::hold_dir_for_removal`] off the runtime, since it
+/// resolves `dir`. A check that did not run gets no hold.
+pub(crate) async fn hold_for_removal(
+    registry: &Arc<AgentPtyRegistry>,
+    dir: &Path,
+) -> Option<crate::agent_pty::DirRemovalHold> {
+    let (registry, dir) = (Arc::clone(registry), dir.to_path_buf());
+    tokio::task::spawn_blocking(move || registry.hold_dir_for_removal(&dir))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// The worktree a target owns: its unit's, else the one its first member was
@@ -1909,7 +1931,7 @@ pub async fn cleanup_worktree(
         // is rooted in the tree, and a keep latches before its agent's record
         // goes, so a cleanup that gets the hold finds the entry already taken
         // by any keep admitted for an agent still running there.
-        let Some(_removal_hold) = registry.hold_dir_for_removal(&worktree) else {
+        let Some(_removal_hold) = hold_for_removal(&registry, &worktree).await else {
             // Something still runs in it; the entry stays for the close that
             // stops it.
             return (WorktreeVerdictKind::StillInUse, Vec::new());

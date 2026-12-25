@@ -11071,13 +11071,15 @@ struct RegistryInner {
     /// spawn whose working directory lies inside one, so a spawn can never
     /// start in a directory between the removal's last "unused" check and the
     /// deletion. A list rather than a set so two holds on one directory each
-    /// release only their own entry. See [`DirRemovalHold`].
+    /// release only their own entry. Each is here under both its spellings
+    /// ([`spellings`]). See [`DirRemovalHold`].
     removal_holds: Vec<PathBuf>,
     /// PRD #468: directories a `dispatch --dir` is checking and starting a
     /// unit in, from before its interlock check until its spawn returns. Each
     /// counts as in use ([`AgentPtyRegistry::dir_in_use`]), so a removal does
     /// not take one while the unit is starting there, and a second `--dir`
-    /// dispatch into one is refused. See [`DispatchDirHold`].
+    /// dispatch into one is refused. Each is here as the unit is rooted in it
+    /// and in its canonical form. See [`DispatchDirHold`].
     dispatch_dir_holds: Vec<PathBuf>,
     /// PRD #1589 D4: orchestration instances a `close` is taking down. While an
     /// instance is here, [`AgentPtyRegistry::reserve_spawn`] refuses any spawn
@@ -11306,14 +11308,14 @@ impl Drop for ReleaseAbandonedTurns<'_> {
 /// Held from that check through the deletion it authorises and released on
 /// every exit, including a panic. While it is held no spawn can reserve a
 /// working directory inside the held one, so the check cannot go stale under
-/// the deletion that acts on it. Borrows the registry: the deletion it guards
-/// runs in the caller's own task.
-pub struct DirRemovalHold<'a> {
-    registry: &'a AgentPtyRegistry,
-    dir: PathBuf,
+/// the deletion that acts on it.
+pub struct DirRemovalHold {
+    registry: Arc<AgentPtyRegistry>,
+    /// The entries this hold added, one for each spelling.
+    dirs: Vec<PathBuf>,
 }
 
-impl Drop for DirRemovalHold<'_> {
+impl Drop for DirRemovalHold {
     fn drop(&mut self) {
         // A poisoned lock leaves the hold behind, which refuses spawns into one
         // directory for the rest of the daemon's life: the fail-safe direction
@@ -11322,9 +11324,8 @@ impl Drop for DirRemovalHold<'_> {
             .registry
             .inner
             .lock_in_drop(crate::lock_rank::OnPoison::Skip)
-            && let Some(at) = inner.removal_holds.iter().position(|d| *d == self.dir)
         {
-            inner.removal_holds.swap_remove(at);
+            release_dirs(&mut inner.removal_holds, &self.dirs);
         }
     }
 }
@@ -11334,7 +11335,8 @@ impl Drop for DirRemovalHold<'_> {
 /// exit from the dispatch, a cancelled one included.
 pub struct DispatchDirHold {
     registry: Arc<AgentPtyRegistry>,
-    dir: PathBuf,
+    /// The entries this hold added, one for each spelling.
+    dirs: Vec<PathBuf>,
 }
 
 impl Drop for DispatchDirHold {
@@ -11345,9 +11347,8 @@ impl Drop for DispatchDirHold {
             .registry
             .inner
             .lock_in_drop(crate::lock_rank::OnPoison::Skip)
-            && let Some(at) = inner.dispatch_dir_holds.iter().position(|d| *d == self.dir)
         {
-            inner.dispatch_dir_holds.swap_remove(at);
+            release_dirs(&mut inner.dispatch_dir_holds, &self.dirs);
         }
     }
 }
@@ -11674,6 +11675,27 @@ fn path_within(path: &std::path::Path, dir: &std::path::Path) -> bool {
     path.starts_with(dir)
 }
 
+/// Take one entry for each of `dirs` out of `held`.
+fn release_dirs(held: &mut Vec<PathBuf>, dirs: &[PathBuf]) {
+    for dir in dirs {
+        if let Some(at) = held.iter().position(|d| d == dir) {
+            held.swap_remove(at);
+        }
+    }
+}
+
+/// `dir` as given, and in its canonical form when that is spelled differently
+/// and `dir` exists: a symlink's target, or `\\?\UNC\server\share\proj` for
+/// `Z:\proj` on a drive connected to that share. Two spellings of one existing
+/// directory have the second in common, so comparing these by path
+/// ([`path_within`]) finds it under either. Blocking, so never called under the
+/// registry lock.
+fn spellings(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = vec![dir.to_path_buf()];
+    out.extend(std::fs::canonicalize(dir).ok().filter(|c| c != dir));
+    out
+}
+
 /// Issue #1612: the working directories a spawn with these options roots
 /// itself in — its `cwd`, and an orchestration role's orchestration cwd, which
 /// is the worktree every role of a dispatched orchestration shares.
@@ -11712,13 +11734,9 @@ fn spawn_dirs(cwd: Option<&str>, tab_membership: Option<&TabMembership>) -> Vec<
                 None => dir,
             }
         };
-        let canonical = std::fs::canonicalize(&dir).ok();
-        out.push(dir);
-        if let Some(canonical) = canonical
-            && !out.contains(&canonical)
-        {
-            out.push(canonical);
-        }
+        let mut spelled = spellings(&dir).into_iter();
+        out.extend(spelled.next());
+        out.extend(spelled.find(|canonical| !out.contains(canonical)));
     }
     out
 }
@@ -22464,24 +22482,27 @@ impl AgentPtyRegistry {
     /// Issue #1612: whether anything this registry runs or is starting is
     /// rooted in `dir` — a live agent, an unconfirmed child, a reserved spawn
     /// not yet published, or a pane in its respawn window, whose working
-    /// directory or orchestration cwd is `dir` or lies inside it.
-    /// Confirmed-exited agents do not count, matching [`Self::agent_records`].
-    fn dir_in_use_locked(inner: &RegistryInner, dir: &std::path::Path) -> bool {
-        let agent_in_dir = inner.agents.values().any(|a| {
-            !a.exited.load(Ordering::SeqCst) && a.rooted_dirs().any(|d| path_within(&d, dir))
-        });
+    /// directory or orchestration cwd is the directory `dirs` spells, or lies
+    /// inside it. Confirmed-exited agents do not count, matching
+    /// [`Self::agent_records`].
+    fn dir_in_use_locked(inner: &RegistryInner, dirs: &[PathBuf]) -> bool {
+        let within = |path: &std::path::Path| dirs.iter().any(|dir| path_within(path, dir));
+        let agent_in_dir = inner
+            .agents
+            .values()
+            .any(|a| !a.exited.load(Ordering::SeqCst) && a.rooted_dirs().any(|d| within(&d)));
         agent_in_dir
             || inner
                 .unconfirmed_agents
                 .values()
-                .any(|agent| agent.root_dirs.iter().any(|d| path_within(d, dir)))
+                .any(|agent| agent.root_dirs.iter().any(|d| within(d)))
             || inner
                 .pending_spawn_dirs
                 .values()
                 .chain(inner.respawning_dirs.values())
                 .flatten()
-                .any(|d| path_within(d, dir))
-            || inner.dispatch_dir_holds.iter().any(|d| path_within(d, dir))
+                .any(|d| within(d))
+            || inner.dispatch_dir_holds.iter().any(|d| within(d))
     }
 
     /// PRD #1790 stage 2: every directory something this registry runs or is
@@ -22513,9 +22534,11 @@ impl AgentPtyRegistry {
     /// Issue #1612: [`Self::dir_in_use_locked`], asked under one acquisition of
     /// the registry lock. A spawn publishing in between cannot fall between its
     /// reservation and its record, because its reservation is released under
-    /// the same acquisition that publishes it.
+    /// the same acquisition that publishes it. Blocking: it resolves `dir`
+    /// first ([`spellings`]).
     pub fn dir_in_use(&self, dir: &std::path::Path) -> bool {
-        Self::dir_in_use_locked(&self.inner.lock(), dir)
+        let dirs = spellings(dir);
+        Self::dir_in_use_locked(&self.inner.lock(), &dirs)
     }
 
     /// Issue #1612: authorise deleting `dir`. `None` when anything this
@@ -22530,16 +22553,18 @@ impl AgentPtyRegistry {
     /// its working directory deleted under it by a caller that deletes only
     /// while it holds this. It says nothing about a process another daemon, or
     /// no daemon at all, starts in `dir`, and directories are compared by path
-    /// ([`path_within`]).
-    pub fn hold_dir_for_removal(&self, dir: &std::path::Path) -> Option<DirRemovalHold<'_>> {
+    /// ([`path_within`]), as given and in their canonical form ([`spellings`]).
+    /// Blocking: it resolves `dir` before it takes the lock.
+    pub fn hold_dir_for_removal(self: &Arc<Self>, dir: &std::path::Path) -> Option<DirRemovalHold> {
+        let dirs = spellings(dir);
         let mut inner = self.inner.lock();
-        if Self::dir_in_use_locked(&inner, dir) {
+        if Self::dir_in_use_locked(&inner, &dirs) {
             return None;
         }
-        inner.removal_holds.push(dir.to_path_buf());
+        inner.removal_holds.extend(dirs.iter().cloned());
         Some(DirRemovalHold {
-            registry: self,
-            dir: dir.to_path_buf(),
+            registry: Arc::clone(self),
+            dirs,
         })
     }
 
@@ -22549,35 +22574,40 @@ impl AgentPtyRegistry {
     /// ([`Self::hold_dir_for_removal`]). Taken under the lock removals and
     /// spawns reserve under, so a removal that starts after it finds the
     /// directory in use, and one already holding it is seen here. Directories
-    /// are compared by path ([`path_within`]), so pass the spelling the
-    /// worktree registry records when there is one.
+    /// are compared by path ([`path_within`]), `dir` as the unit is rooted in it
+    /// and as `canonical`, its canonical form: a second dispatch may name it by
+    /// a drive letter where the first named the share.
     pub fn hold_dir_for_dispatch(
         self: &Arc<Self>,
         dir: &std::path::Path,
+        canonical: &std::path::Path,
     ) -> Result<DispatchDirHold, DispatchDirRefusal> {
+        let mut dirs = vec![dir.to_path_buf()];
+        if canonical != dir {
+            dirs.push(canonical.to_path_buf());
+        }
         let mut inner = self.inner.lock();
         if let Some(held) = inner
             .removal_holds
             .iter()
-            .find(|held| path_within(dir, held))
+            .find(|held| dirs.iter().any(|dir| path_within(dir, held)))
         {
             return Err(DispatchDirRefusal::BeingRemoved(held.clone()));
         }
-        if inner.dispatch_dir_holds.iter().any(|d| d == dir) {
+        if inner.dispatch_dir_holds.iter().any(|d| dirs.contains(d)) {
             return Err(DispatchDirRefusal::AlreadyHeld);
         }
-        inner.dispatch_dir_holds.push(dir.to_path_buf());
+        inner.dispatch_dir_holds.extend(dirs.iter().cloned());
         Ok(DispatchDirHold {
             registry: Arc::clone(self),
-            dir: dir.to_path_buf(),
+            dirs,
         })
     }
 
-    /// PRD #468: the directories removals hold right now, as each removal
-    /// spelled it. [`Self::hold_dir_for_dispatch`] compares them by path; a
-    /// `--dir` dispatch also resolves these off the runtime, to catch a
-    /// removal holding another spelling of its target (a symlinked parent)
-    /// whose worktree entry the removal has already taken.
+    /// PRD #468: the directories removals hold right now, each as the removal
+    /// spelled it and in the canonical form it had then.
+    /// [`Self::hold_dir_for_dispatch`] compares them by path; a `--dir` dispatch
+    /// also resolves these again, off the runtime.
     pub fn removal_holds(&self) -> Vec<PathBuf> {
         self.inner.lock().removal_holds.clone()
     }

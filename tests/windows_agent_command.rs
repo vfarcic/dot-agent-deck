@@ -804,29 +804,22 @@ fn an_npm_agent_in_a_network_folder_runs_with_its_own_node() {
     assert_eq!(ran.args[1..], ["go"]);
 }
 
-/// Scenario: Connect a share to a drive letter and choose a folder on it, as the
-/// desktop app's folder list does and as `dispatch --dir` does. Both keep the
-/// drive letter, and a line only `cmd.exe` can run starts there, in that folder.
-#[test]
-fn a_folder_chosen_on_a_mapped_drive_starts_a_shell_line() {
-    use dot_agent_deck::directory_listing::{DirectoryListingOptions, list_directories};
+/// A share connected to a drive letter, until this is dropped.
+struct Mapped(String);
 
-    /// A share connected to a free drive letter.
-    struct Mapped(String);
-    impl Drop for Mapped {
-        fn drop(&mut self) {
-            let _ = Command::new("net")
-                .args(["use", &self.0, "/delete", "/y"])
-                .output();
-        }
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        let _ = Command::new("net")
+            .args(["use", &self.0, "/delete", "/y"])
+            .output();
     }
+}
 
-    let machine = Machine::new();
-    let tools = machine.folder("tools");
-    put(&tools, "agent", Kind::Exe);
-    let share = machine.project_on_the_network();
-    let share = share.to_str().unwrap();
-    let (root, below) = share.split_at(share.find('$').unwrap() + 1);
+/// Connect the administrative share `folder` is on to a free drive letter, and
+/// answer the folder under that letter.
+fn on_a_drive_letter(folder: &Path) -> (Mapped, PathBuf) {
+    let folder = folder.to_str().unwrap();
+    let (root, below) = folder.split_at(folder.find('$').unwrap() + 1);
     let mapped = ('G'..='Y')
         .map(|letter| format!("{letter}:"))
         .find(|drive| {
@@ -838,7 +831,22 @@ fn a_folder_chosen_on_a_mapped_drive_starts_a_shell_line() {
         })
         .map(Mapped)
         .expect("connect a share to a drive letter");
-    let chosen = PathBuf::from(format!("{}{below}", mapped.0));
+    let folder = PathBuf::from(format!("{}{below}", mapped.0));
+    (mapped, folder)
+}
+
+/// Scenario: Connect a share to a drive letter and choose a folder on it, as the
+/// desktop app's folder list does and as `dispatch --dir` does. Both keep the
+/// drive letter, and a line only `cmd.exe` can run starts there, in that folder.
+#[test]
+fn a_folder_chosen_on_a_mapped_drive_starts_a_shell_line() {
+    use dot_agent_deck::directory_listing::{DirectoryListingOptions, list_directories};
+
+    let machine = Machine::new();
+    let tools = machine.folder("tools");
+    put(&tools, "agent", Kind::Exe);
+    let share = machine.project_on_the_network();
+    let (_mapped, chosen) = on_a_drive_letter(&share);
     assert!(
         chosen
             .canonicalize()
@@ -866,6 +874,91 @@ fn a_folder_chosen_on_a_mapped_drive_starts_a_shell_line() {
             .unwrap_or_else(|why| panic!("{}: {why}", cwd.display()));
         assert_eq!(ran.args, ["one"]);
         assert_eq!(ran.cwd, chosen);
+    }
+}
+
+/// Scenario: One folder has two spellings, on a mapped drive and on the share the
+/// drive is connected to. While one `dispatch --dir` starts a unit in it by one of
+/// them, a second by the other is refused, and so is its removal. An agent that
+/// runs in a folder below it, or in it, keeps it from being removed under the other
+/// spelling too.
+#[test]
+fn a_folder_on_a_mapped_drive_is_the_one_on_its_share() {
+    use dot_agent_deck::dispatch::{DispatchContext, LaunchChoice, handle_dispatch_at};
+    use dot_agent_deck::event::DispatchShape;
+    use dot_agent_deck::worktree::{new_worktree_registry, worktree_still_in_use};
+
+    let machine = Machine::new();
+    let registry = &machine.registry;
+    let share = machine.project_on_the_network();
+    let (_mapped, drive) = on_a_drive_letter(&share);
+    std::fs::create_dir(machine.project().join("inner")).unwrap();
+    let canonical = share.canonicalize().unwrap();
+    assert_eq!(drive.canonicalize().unwrap(), canonical);
+    assert_ne!(share, canonical);
+
+    let (event_tx, _events) = tokio::sync::broadcast::channel(16);
+    let ctx = DispatchContext {
+        working_dir: machine.project(),
+        registry: registry.clone(),
+        event_tx,
+        worktrees: new_worktree_registry(),
+        default_command: None,
+        state: None,
+        caller: None,
+        caller_work: None,
+    };
+    let windows = std::env::var("SystemRoot").unwrap();
+    let ping = format!(r"{windows}\System32\ping.exe -n 60 127.0.0.1");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (first, second) in [(&drive, &share), (&share, &drive)] {
+        // As the first dispatch holds it: by the drive letter, or resolved.
+        let unit = dot_agent_deck::dispatch::resolve_existing_dir(first).unwrap();
+        let held = registry.hold_dir_for_dispatch(&unit, &canonical).unwrap();
+        let refused = runtime.block_on(handle_dispatch_at(
+            &ctx,
+            "second",
+            "task",
+            Some(&DispatchShape::SingleAgent),
+            LaunchChoice::default(),
+            second.to_str(),
+        ));
+        assert!(
+            !refused.success && refused.message.contains("another dispatch is starting"),
+            "{}: {}",
+            second.display(),
+            refused.message
+        );
+        assert!(registry.agent_records().is_empty(), "nothing was started");
+        assert!(registry.hold_dir_for_removal(second).is_none());
+        drop(held);
+        drop(registry.hold_dir_for_removal(second).expect("it is free"));
+
+        let runs_in = |folder: &Path| {
+            registry
+                .spawn_agent(SpawnOptions {
+                    command: Some(&ping),
+                    cwd: folder.to_str(),
+                    ..SpawnOptions::default()
+                })
+                .unwrap_or_else(|why| panic!("{}: {why}", folder.display()))
+        };
+        // A close that could not see the process end is asked again.
+        let close = |id: &str| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while let Err(why) = registry.close_agent(id) {
+                assert!(Instant::now() < deadline, "{why}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let below = runs_in(&first.join("inner"));
+        assert!(registry.dir_in_use(second), "{}", second.display());
+        assert!(registry.hold_dir_for_removal(second).is_none());
+        close(&below);
+        let there = runs_in(first);
+        let records = registry.agent_records_for_worktree_cleanup();
+        assert!(worktree_still_in_use(&records, second));
+        close(&there);
     }
 }
 
