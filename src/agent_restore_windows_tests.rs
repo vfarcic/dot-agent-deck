@@ -190,4 +190,10 @@ fn a_folder_on_the_network_is_refused_as_one() {
         folder_refusal(&share, None, false),
         Some(RestoreReason::FolderOnNetwork)
     );
+    for of_a_team in [true, false] {
+        assert_eq!(
+            folder_nobody_restores_in(&share, of_a_team),
+            Some(RestoreReason::FolderOnNetwork)
+        );
+    }
 }

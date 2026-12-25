@@ -2836,6 +2836,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** an agent the open list no longer has, which is still shown by its id.
 - **Platform coverage:** all.
 
+##### journal/restore/301 — An agent nobody can bring back in its folder is not offered Restore.
+
+- **Layer:** L1 `TestBackend` through `run_interrupted_work_seam` (`tests/render_interrupted_work.rs`), fast tier; list and details. The desktop's half is in `desktop/src/components/InterruptedWork.test.tsx`; the daemon's is `a_teams_agent_on_a_disk_that_suits_no_team_is_not_said_to_come_back` (`src/interrupted_work_daemon_tests.rs`), which gives the verdict in the list and in a show.
+- **Agent:** none; injected items with the verdicts `team-folder` and `folder-on-network` (PRD #2828).
+- **Asserts:** the details give the reason and not `Can be restored with its conversation.`; neither the list nor the details offer Restore (`s` in the TUI, the button in the desktop app), and `s` asks nothing; with another agent of the item that can come back, Restore is offered and asks about that one.
+- **Does not assert:** a real FAT disk.
+- **Platform coverage:** all.
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).

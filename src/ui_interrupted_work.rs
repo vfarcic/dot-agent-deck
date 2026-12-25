@@ -1622,9 +1622,10 @@ fn ask_restore(ui: &mut UiState) {
         View::Details { id, .. } => iw.item(id),
         _ => None,
     };
-    // PR #2497 review: an item that lists no agent has nothing to ask about,
+    // PR #2497 review: an item that lists no agent has nothing to ask about
+    // (nor has one whose agents nobody can bring back, PRD #2828),
     // so `s` does nothing for it, as its hints offer no `s`.
-    let Some(item) = item.filter(|item| !item.agents.is_empty()) else {
+    let Some(item) = item.filter(|item| words::offers_restore(item)) else {
         return;
     };
     if iw.restore_capable == Some(false) {
@@ -2365,7 +2366,7 @@ fn hints(iw: &InterruptedWork, overflow: bool) -> String {
                 if item.kind != ItemKind::Agent {
                     parts.push(format!("r {}", lower(words::RECLAIM_ACTION)));
                 }
-                if !item.agents.is_empty() {
+                if words::offers_restore(item) {
                     parts.push(format!("s {}", lower(words::RESTORE_ACTION)));
                 }
                 parts.push(format!("d {}", lower(words::DISMISS_ACTION)));
@@ -2381,7 +2382,7 @@ fn hints(iw: &InterruptedWork, overflow: bool) -> String {
             if !asked && iw.item(id).is_some_and(|item| !item.reports.is_empty()) {
                 parts.push("Enter show reports".to_string());
             }
-            if iw.item(id).is_some_and(|item| !item.agents.is_empty()) {
+            if iw.item(id).is_some_and(words::offers_restore) {
                 parts.push(format!("s {}", lower(words::RESTORE_ACTION)));
             }
             if let Some(show) = show.as_deref().filter(|_| *asked) {

@@ -815,6 +815,20 @@ export function offersChoice(verdict: RestoreVerdict): boolean {
   return verdict.kind === "resume" || verdict.kind === "start_over";
 }
 
+/** PRD #2828 — whether nobody can bring the agent back in its folder: a team's on a FAT disk, or any on the network. */
+const refusedForAll = (verdict: RestoreVerdict): boolean => verdict.kind === "none" && (verdict.reason === "team-folder" || verdict.reason === "folder-on-network");
+
+/**
+ * `offers_restore`: whether Restore is offered for `item`. It lists an agent,
+ * and not one nobody can bring back in its folder with no other agent to bring
+ * back or start over. For any other agent that cannot come back, the question
+ * says why.
+ */
+export function offersRestore(item: InterruptedItem | undefined): boolean {
+  const verdicts = item?.agents?.map((agent) => agent.restore) ?? [];
+  return verdicts.length > 0 && (verdicts.some(offersChoice) || !verdicts.some(refusedForAll));
+}
+
 /**
  * The agent the restore question asks about, as the TUI picks it: the item's
  * first agent that is offered a choice, else its first agent; `undefined`

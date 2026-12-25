@@ -195,7 +195,8 @@ pub struct ItemAgent {
     pub orchestration_id: Option<String>,
     /// Whether it can be restored, from the journal and the launch records
     /// alone: the folder, the old process and the saved task are checked
-    /// when a restore or start-over is asked for.
+    /// when a restore or start-over is asked for. In a daemon's reply also from
+    /// the folder's disk, where nobody can bring an agent back on it (PRD #2828).
     pub restore: RestoreVerdict,
 }
 
@@ -1514,10 +1515,34 @@ pub const START_OVER_NEEDS_YES: &str =
 pub const RESTORE_DAEMON_REPLACED: &str = "Refused: the deck daemon was restarted or replaced while you were answering, so nothing was started. Ask again.";
 /// The running daemon does not advertise the restore verbs.
 pub const RESTORE_UNSUPPORTED: &str = "The running deck daemon does not support restoring agents. Stop it with `dot-agent-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
-/// PR #2497 review: restore asked for an item that lists no agent. The TUI
+/// PR #2497 review: restore asked for an item that lists no agent, or none
+/// that can come back ([`offers_restore`]). The TUI
 /// offers neither `s` nor its hint for such an item; the desktop's Interrupted
 /// work view answers with this.
 pub const NO_AGENT_TO_RESTORE: &str = "This item lists no agent to restore.";
+
+/// Whether a client offers Restore for `item`: it lists an agent, and not one
+/// that nobody can bring back in its folder (PRD #2828) with no other agent to
+/// bring back or start over. For any other agent that cannot come back, the
+/// question says why.
+pub fn offers_restore(item: &InterruptedItem) -> bool {
+    let choice = |agent: &ItemAgent| {
+        matches!(
+            agent.restore,
+            RestoreVerdict::Resume | RestoreVerdict::StartOver { .. }
+        )
+    };
+    let refused_for_all = |agent: &ItemAgent| {
+        matches!(
+            agent.restore,
+            RestoreVerdict::NotRestorable {
+                reason: RestoreReason::TeamFolder | RestoreReason::FolderOnNetwork
+            }
+        )
+    };
+    !item.agents.is_empty()
+        && (item.agents.iter().any(choice) || !item.agents.iter().any(refused_for_all))
+}
 
 /// PRD #1790 stage 3: which note a restored agent receives first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

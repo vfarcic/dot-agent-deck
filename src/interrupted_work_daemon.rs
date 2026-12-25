@@ -128,6 +128,7 @@
 //! out ([`DismissOutcome::fit`]). The closes are written before the answer is
 //! fitted, so fitting changes what the answer names, never what was done.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -136,10 +137,10 @@ use std::time::Duration;
 use crate::agent_pty::AgentPtyRegistry;
 use crate::interrupted_work::{
     CloseSets, DismissOutcome, DismissedItem, GIT_FACTS_RESERVE, GitFacts, InterruptedItem,
-    InterruptedList, InterruptedShow, ItemKind, MAX_REPLY_BYTES, MAX_SHOWN_REPORT_BYTES,
+    InterruptedList, InterruptedShow, ItemAgent, ItemKind, MAX_REPLY_BYTES, MAX_SHOWN_REPORT_BYTES,
     MAX_SHOWN_REPORTS, PrFact, REPORT_NOT_OF_ITEM, ReclaimOutcome, ReclaimVerdict, RefusalReason,
-    Resolved, ShownReport, derive, fit_list, fit_show_page, reclaim_sentence, resolve,
-    still_interrupted,
+    Resolved, RestoreVerdict, ShownReport, derive, fit_list, fit_show_page, reclaim_sentence,
+    resolve, still_interrupted,
 };
 use crate::interrupted_work_probe::{self as probe, Deadline};
 use crate::launch_records::LaunchRead;
@@ -293,12 +294,59 @@ async fn list_with(
                 .retain(|outcome| !handled.contains(&outcome.attempt));
         }
     }
+    let agents = list.items.iter_mut().flat_map(|item| &mut item.agents);
+    say_nobody_restores_there(agents).await;
     let reserve = if git { GIT_FACTS_RESERVE } else { 0 };
     fit_list(&mut list, MAX_REPLY_BYTES, reserve);
     if git {
         add_git_facts(&mut list.items, gh, Deadline::after(LIST_ENRICHMENT_BUDGET)).await;
     }
     Ok(list)
+}
+
+/// PRD #2828: say of each of `agents` that has a restore or a start over to
+/// offer, and whose folder is on a disk where the deck brings no agent back for
+/// anybody ([`crate::agent_restore::folder_nobody_restores_in`]), that it cannot
+/// come back, and why. For what a client shows: a restore asks the folder
+/// itself. Only Windows has such folders. A folder that does not answer within
+/// [`GIT_FACT_TIMEOUT`] leaves every verdict as it was.
+async fn say_nobody_restores_there(agents: impl Iterator<Item = &mut ItemAgent>) {
+    if !cfg!(any(windows, test)) {
+        return;
+    }
+    let place = |agent: &ItemAgent| Some((agent.folder.clone()?, agent.orchestration_id.is_some()));
+    let offered: Vec<&mut ItemAgent> = agents
+        .filter(|agent| {
+            matches!(
+                agent.restore,
+                RestoreVerdict::Resume | RestoreVerdict::StartOver { .. }
+            )
+        })
+        .collect();
+    let places: HashSet<(String, bool)> = offered.iter().filter_map(|agent| place(agent)).collect();
+    if places.is_empty() {
+        return;
+    }
+    let asked = tokio::task::spawn_blocking(move || {
+        let refused = places.into_iter().filter_map(|(folder, of_a_team)| {
+            #[cfg(test)]
+            let why = seams::nobody_restores_in(Path::new(&folder), of_a_team);
+            #[cfg(not(test))]
+            let why = None;
+            let why = why
+                .or_else(|| crate::agent_restore::folder_nobody_restores_in(&folder, of_a_team))?;
+            Some(((folder, of_a_team), why))
+        });
+        refused.collect::<HashMap<_, _>>()
+    });
+    let Ok(Ok(refused)) = tokio::time::timeout(GIT_FACT_TIMEOUT, asked).await else {
+        return;
+    };
+    for agent in offered {
+        if let Some(reason) = place(agent).and_then(|place| refused.get(&place).copied()) {
+            agent.restore = RestoreVerdict::NotRestorable { reason };
+        }
+    }
 }
 
 /// One item and its kept reports' bodies, framed as untrusted text: the
@@ -323,7 +371,7 @@ pub async fn show_page(
     report: Option<String>,
     reports_from: Option<usize>,
 ) -> Result<InterruptedShow, String> {
-    blocking(registry, move |journal, retained| {
+    let (snap, mut item) = blocking(registry, move |journal, retained| {
         let snap = snapshot(&journal, retained.as_deref())
             .map_err(|e| format!("the deck could not read its work journal: {e}"))?;
         let item = match resolve(&snap.list, &id) {
@@ -335,6 +383,11 @@ pub async fn show_page(
                 return Err(crate::interrupted_work::REFUSED_AMBIGUOUS.to_string());
             }
         };
+        Ok::<_, String>((snap, item))
+    })
+    .await??;
+    say_nobody_restores_there(item.agents.iter_mut()).await;
+    blocking(registry, move |_, retained| {
         let bodies = shown_bodies_page(&item, report.as_deref(), reports_from)?;
         Ok(fit_show_page(
             item,
@@ -1248,6 +1301,26 @@ mod seams {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(worktree.to_path_buf(), Box::new(hook));
+    }
+
+    static TEAM_FOLDERS: LazyLock<Mutex<Vec<PathBuf>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+    /// PRD #2828: `folder` is on a disk that suits no team, on any host.
+    #[cfg(unix)]
+    pub(super) fn arm_unsuitable_for_team(folder: &Path) {
+        TEAM_FOLDERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(folder.to_path_buf());
+    }
+
+    pub(super) fn nobody_restores_in(
+        folder: &Path,
+        of_a_team: bool,
+    ) -> Option<crate::interrupted_work::RestoreReason> {
+        let folders = TEAM_FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+        (of_a_team && folders.iter().any(|one| one == folder))
+            .then_some(crate::interrupted_work::RestoreReason::TeamFolder)
     }
 
     static METADATA_STALL: LazyLock<Mutex<HashMap<PathBuf, std::time::Duration>>> =

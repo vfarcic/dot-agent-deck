@@ -1948,6 +1948,19 @@ fn folder_to_start_in(
     Ok(dir)
 }
 
+/// PRD #2828: why nobody brings an agent back in the folder `cwd`, neither with
+/// its conversation nor started over, where the folder's disk is the reason:
+/// what a person's restore ([`folder_to_start_in`]) refuses it for. `None` for a
+/// folder refused for another reason, which may be gone when it is asked.
+/// Blocking.
+pub(crate) fn folder_nobody_restores_in(cwd: &str, of_a_team: bool) -> Option<RestoreReason> {
+    match folder_to_start_in(cwd, None, of_a_team, false) {
+        Err((RestoreRefusal::TeamFolder, _)) => Some(RestoreReason::TeamFolder),
+        Err((RestoreRefusal::FolderOnNetwork, _)) => Some(RestoreReason::FolderOnNetwork),
+        _ => None,
+    }
+}
+
 /// Why the deck's own restore would refuse the folder `cwd`
 /// ([`folder_to_start_in`]), as the forecast says it.
 fn folder_refusal(
@@ -4711,6 +4724,12 @@ mod tests {
                 assert_eq!(start(&single, auto), Ok(()));
             }
             assert_eq!(forecast(root.path(), &single), vec![]);
+            let cwd = single.cwd.as_deref().unwrap();
+            assert_eq!(
+                folder_nobody_restores_in(cwd, true),
+                Some(RestoreReason::TeamFolder)
+            );
+            assert_eq!(folder_nobody_restores_in(cwd, false), None);
             TEAM_FOLDER_REFUSAL.with(|refusal| *refusal.borrow_mut() = None);
         }
 
