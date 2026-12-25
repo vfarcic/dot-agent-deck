@@ -43,7 +43,7 @@ For what the deletion orphaned, run the static tools `/code-cleanup` uses, `.cla
 - **Old config files keep loading.** A file that still names the feature is read as if the entry were not there, with at most a warning.
 - **Older clients, daemons and agents get a harmless answer.** Prefer withdrawing the feature's capability from `DAEMON_CAPABILITIES`, in the same commit as its handlers, over a `PROTOCOL_VERSION` bump. That is safe only if every client that sends the request checks the capability first, so verify it. CLAUDE.md rules 12 and 18 govern the change, including the cross-version run.
 - **Commands that installed hooks, plugins or extensions call** stay accepted as hidden no-ops, because those files are updated separately from the binary.
-- **Append-only and historical records** stay as they are: `CONTRACT_BREAKS` entries, `CHANGELOG.md`, and published What's new entries.
+- **Append-only and historical records** stay as they are: `CONTRACT_BREAKS` entries, `CHANGELOG.md`, and the wording of published What's new entries. One exception: when an old entry's `page` names a docs page you delete, point it at a surviving page, because the build refuses an entry whose page is not published, and a site redirect does not satisfy it.
 
 Give each one a comment that says what it is for, so that a later cleanup does not take it for a leftover.
 
