@@ -3709,20 +3709,24 @@ fn assert_interrupted_endpoint_stays_restricted(op: &str) {
     });
     plane.restart_with_auto_restore(if op == "send-saved-task" { "on" } else { "off" });
     let list_request = json!({"op":"list-interrupted-work", "git":false});
-    let before = if op == "send-saved-task" {
-        let observed = RefCell::new(Value::Null);
-        assert!(
-            common::wait_until(common::child_boot_budget(), || {
-                *observed.borrow_mut() = plane.person(list_request.clone());
-                observed.borrow()["interrupted_work"]["auto_restore"]["phase"] == "settled"
-            }),
-            "automatic start-over must settle: {}",
-            observed.borrow()
-        );
-        observed.into_inner()
+    // The deck answers clients before its start-up restore publishes a status,
+    // so wait for the final phase: a status that appears between the reads
+    // below would look like a change the refused request made.
+    let final_phase = if op == "send-saved-task" {
+        "settled"
     } else {
-        plane.person(list_request.clone())
+        "off"
     };
+    let observed = RefCell::new(Value::Null);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *observed.borrow_mut() = plane.person(list_request.clone());
+            observed.borrow()["interrupted_work"]["auto_restore"]["phase"] == final_phase
+        }),
+        "{op}: the start-up restore must reach {final_phase}: {}",
+        observed.borrow()
+    );
+    let before = observed.into_inner();
     let items = &before["interrupted_work"]["items"];
     let id = items
         .as_array()
