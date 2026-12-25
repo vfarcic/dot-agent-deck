@@ -89,6 +89,24 @@ pub fn not_started_after_from_env() -> Duration {
         )
 }
 
+/// Issue #2944: how long after the person interrupted an agent's turn its
+/// waiting messages are held back, unless the person prompts it first. They
+/// interrupted it to say something else, and a message handed over at once
+/// would start the agent on other work before they could.
+pub const INTERRUPT_HOLD: Duration = Duration::from_secs(60);
+
+/// Overrides [`INTERRUPT_HOLD`], in milliseconds.
+pub const ENV_INTERRUPT_HOLD_MS: &str = "DOT_AGENT_DECK_INBOX_INTERRUPT_HOLD_MS";
+
+/// [`INTERRUPT_HOLD`] or its override.
+pub fn interrupt_hold_from_env() -> Duration {
+    std::env::var(ENV_INTERRUPT_HOLD_MS)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map_or(INTERRUPT_HOLD, crate::inbox::override_millis)
+}
+
 /// PRD #1666 G3: how many exited generations the turn clocks remember. A
 /// turn edge delayed past its generation's exit is refused while that key is
 /// still among them; the oldest is forgotten when the ring is full. The
@@ -358,6 +376,11 @@ pub(super) struct Receipts {
     pub(super) turns: HashMap<AgentKey, TurnClock>,
     /// Generations that exited, newest last, at most [`EXITED_TURN_KEYS`].
     pub(super) exited_turns: VecDeque<AgentKey>,
+    /// Issue #2944: [`INTERRUPT_HOLD`], or its override.
+    pub(super) interrupt_hold: Duration,
+    /// Issue #2944: when the person last interrupted each generation, while
+    /// that still holds its messages back ([`Self::interrupt_hold_until`]).
+    pub(super) interrupts: HashMap<AgentKey, Instant>,
 }
 
 impl Receipts {
@@ -375,6 +398,8 @@ impl Receipts {
             last_check: None,
             turns: HashMap::new(),
             exited_turns: VecDeque::new(),
+            interrupt_hold: interrupt_hold_from_env(),
+            interrupts: HashMap::new(),
         }
     }
 
@@ -423,6 +448,14 @@ impl Receipts {
             return None;
         }
         Some(ended.map_or(cap, |ended| (ended + STOP_ARM_GRACE).min(cap)))
+    }
+
+    /// Issue #2944: until when `key`'s waiting messages are held back since
+    /// the person interrupted its turn, if they are.
+    pub(super) fn interrupt_hold_until(&self, key: &AgentKey) -> Option<Instant> {
+        self.interrupts
+            .get(key)
+            .map(|interrupted| *interrupted + self.interrupt_hold)
     }
 
     /// The generation's floor blocks delivery (§11).
@@ -516,6 +549,14 @@ impl Receipts {
             })
             .filter(|until| *until > now)
             .min();
+        // Issue #2944: what an interrupt held back is handed over when its
+        // hold runs out.
+        let interrupt_hold = self
+            .interrupts
+            .keys()
+            .filter_map(|key| self.interrupt_hold_until(key))
+            .filter(|until| *until > now)
+            .min();
         // PRD #1666 G3: a not-started attention falls due on its own instant.
         let not_started = self
             .gens
@@ -536,6 +577,7 @@ impl Receipts {
             retry,
             not_started,
             once_hold,
+            interrupt_hold,
         ]
         .into_iter()
         .flatten()
@@ -1050,6 +1092,13 @@ pub(super) fn dispatch(st: &mut HubState, key: &AgentKey, now: Instant, out: &mu
     {
         return;
     }
+    // Issue #2944: nor anything within the hold of an interrupt, except what
+    // the user pressed themselves (a verbatim message). The clock hands the
+    // rest over once the hold runs out.
+    let interrupted = st
+        .receipts
+        .interrupt_hold_until(key)
+        .is_some_and(|until| now < until);
     // PR #1735 review 4307236310, auditor R9T-A02: nothing is issued unless
     // the stream's queue gives the hand-out's line its room first, under this
     // lock, since a line that does not fit is dropped after its attempts were
@@ -1058,7 +1107,10 @@ pub(super) fn dispatch(st: &mut HubState, key: &AgentKey, now: Instant, out: &mu
     let Some(permit) = room(&link.tx) else {
         return;
     };
-    let ids = candidates(st, key);
+    let mut ids = candidates(st, key);
+    if interrupted {
+        ids.retain(|id| st.verbatim.contains(id));
+    }
     if ids.is_empty() {
         return;
     }
@@ -1786,6 +1838,32 @@ pub(super) fn expire_staging(st: &mut HubState, now: Instant, out: &mut Outbox) 
     !due.is_empty()
 }
 
+/// Issue #2944: the person interrupted `key`'s turn at `now`. One interrupt
+/// can be reported twice (Codex's hook, then its session log), so a report
+/// with no turn started since the last one leaves the hold as it is.
+pub(super) fn note_interrupt(st: &mut HubState, key: &AgentKey, now: Instant) {
+    if st.receipts.exited_turns.contains(key) {
+        return;
+    }
+    let hold = st.receipts.interrupt_hold;
+    st.receipts
+        .interrupts
+        .retain(|_, interrupted| now < *interrupted + hold);
+    let started = st
+        .receipts
+        .turns
+        .get(key)
+        .and_then(|clock| clock.started_at);
+    let repeated = st
+        .receipts
+        .interrupts
+        .get(key)
+        .is_some_and(|last| started.is_none_or(|started| started <= *last));
+    if !repeated {
+        st.receipts.interrupts.insert(key.clone(), now);
+    }
+}
+
 /// PRD #1666 G3: generation `key` reported a turn edge the registry accepted
 /// from its live owner, or kept for its reserved spawn, numbered `seen.seq`.
 /// A turn starting makes the clock busy; one under way ending makes it idle
@@ -1861,6 +1939,7 @@ pub(super) fn lapse_checks(st: &HubState, now: Instant) -> Vec<Check> {
 /// [`EXITED_TURN_KEYS`] most recent.
 pub(super) fn forget_turns(st: &mut HubState, key: &AgentKey) {
     st.receipts.turns.remove(key);
+    st.receipts.interrupts.remove(key);
     if !st.receipts.exited_turns.contains(key) {
         if st.receipts.exited_turns.len() >= EXITED_TURN_KEYS {
             st.receipts.exited_turns.pop_front();

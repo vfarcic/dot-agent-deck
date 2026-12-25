@@ -493,13 +493,31 @@ pub fn work_done_task(daemon: &impl Endpoint, pane: &Pane, mode: Value, report: 
 pub const SYNTHETIC_DECK_BUILD: &str = "";
 
 pub fn status(daemon: &impl Endpoint, pane: &Pane, event: &str, agent_type: &str) {
-    let req = json!({"session_id":format!("doorbell-{}", pane.agent),
+    let metadata = if event == "quota_blocked" {
+        json!({"quota_blocked_kind":"usage_limit","quota_blocked_detail":"synthetic quota"})
+    } else {
+        json!({})
+    };
+    report(daemon, pane, event, agent_type, metadata, None);
+}
+
+/// [`status`] with the event's `metadata` and, for a prompt, its text.
+pub fn report(
+    daemon: &impl Endpoint,
+    pane: &Pane,
+    event: &str,
+    agent_type: &str,
+    metadata: Value,
+    prompt: Option<&str>,
+) {
+    let mut req = json!({"session_id":format!("doorbell-{}", pane.agent),
         "pane_id":pane.id,"agent_id":pane.agent,"token":pane.token,
         "deck_build":SYNTHETIC_DECK_BUILD,
         "agent_type":agent_type,"event_type":event,"timestamp":chrono::Utc::now(),
-        "cwd":daemon.cwd(),"metadata":if event == "quota_blocked" {
-            json!({"quota_blocked_kind":"usage_limit","quota_blocked_detail":"synthetic quota"})
-        } else { json!({}) }});
+        "cwd":daemon.cwd(),"metadata":metadata});
+    if let Some(prompt) = prompt {
+        req["user_prompt"] = json!(prompt);
+    }
     let mut socket = connect(daemon, &req).into_inner();
     // EOF is an ingestion barrier, not an unbounded timing guess.
     socket.shutdown(std::net::Shutdown::Write).unwrap();
