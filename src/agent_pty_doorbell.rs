@@ -1989,10 +1989,15 @@ impl AgentPtyRegistry {
     }
 
     /// Issue #2985: what Claude Code's input box in `pane_id` holds while its
-    /// latest clean frame shows no turn running and no dialog. `None`
+    /// latest clean frame shows no turn running and no dialog, and the rows
+    /// above it. `None`
     /// otherwise, for an empty box, and for any other agent. Not subject to
     /// whether the doorbell types into the agent: nothing is typed on it.
-    pub fn claude_stopped_box(&self, pane_id: &str, agent_id: &str) -> Option<String> {
+    pub fn claude_stopped_box(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+    ) -> Option<crate::doorbell_screen::StoppedBox> {
         let generation = self.doorbell_generation(pane_id, agent_id)?;
         if generation.agent != Some(crate::event::AgentType::ClaudeCode) {
             return None;

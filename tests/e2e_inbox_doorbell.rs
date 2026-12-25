@@ -429,7 +429,7 @@ fn claude_screen(daemon: &impl Endpoint, pane: &inbox::Pane, above: &str, typed:
     );
 }
 
-/// Scenario: Three Claude Code panes each run a turn that has shown no output yet. In the first the person presses Esc and Claude Code puts the prompt back in its input box, recording nothing in its log: the card must go from Thinking to Idle. In the second the person types ahead, first the same words as the prompt and then others, which hides the footer's `esc to interrupt` while the turn runs on: it must keep reading Thinking. The third shows the first's screen with nobody having pressed a key: it must keep reading Thinking too.
+/// Scenario: Three Claude Code panes each run a turn that has shown no output yet. In the first the person presses Esc and Claude Code puts the prompt back in its input box, recording nothing in its log: the card must go from Thinking to Idle. In the second the person types ahead, first the same words as the prompt and then others, which hides the footer's `esc to interrupt` while the turn runs on, and Claude Code draws no running-turn line once it writes its reply: it must keep reading Thinking while the reply grows. The third shows the first's screen with nobody having pressed a key: it must keep reading Thinking too.
 #[spec("inbox/doorbell/072")]
 #[test]
 fn doorbell_072_an_esc_before_any_output_reads_idle() {
@@ -476,7 +476,7 @@ fn doorbell_072_an_esc_before_any_output_reads_idle() {
     );
     let stays_busy = |pane: &inbox::Pane, why: &str| {
         assert!(
-            !common::wait_until(Duration::from_millis(1500), || card_status(&daemon, pane)
+            !common::wait_until(Duration::from_secs(3), || card_status(&daemon, pane)
                 != "thinking"),
             "{why}, but the card reads {}",
             card_status(&daemon, pane)
@@ -484,7 +484,21 @@ fn doorbell_072_an_esc_before_any_output_reads_idle() {
     };
     stays_busy(&typing, "a draft like the prompt under a running turn");
     stays_busy(&untouched, "nobody pressed a key");
-    // While Claude Code writes its reply it draws no running-turn line at all.
+    // While Claude Code writes its reply it draws no running-turn line at all,
+    // and the log has no answer until the reply's first block is complete.
+    let writing = std::time::Instant::now();
+    let mut line = 0;
+    while writing.elapsed() < Duration::from_secs(4) {
+        line += 1;
+        let reply = format!("● Once upon a time, line {line}");
+        claude_screen(&daemon, &typing, &reply, PROMPT);
+        assert_eq!(
+            card_status(&daemon, &typing),
+            "thinking",
+            "a draft like the prompt while the reply is written"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     claude_screen(&daemon, &typing, "● Once upon a time", "and then a sequel");
     stays_busy(&typing, "a draft while the reply is written");
 }

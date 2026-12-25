@@ -26,10 +26,13 @@
 //!   as a turn still waiting for its first output has it. So such a turn also
 //!   ends when the person has pressed a key since it started, the log's last
 //!   conversation record is still its prompt, and the screen shows no running
-//!   turn and that same prompt in the input box ([`holds_prompt`]). The
+//!   turn and that same prompt in the input box ([`holds_prompt`]), with the
+//!   rows above the box unchanged for [`STILL_FOR`]. The
 //!   running-turn line going away is not enough: Claude Code 2.1.358 stops
 //!   drawing `esc to interrupt` as soon as the person types ahead, and draws
-//!   no spinner while it writes its reply (measured 2026-12-25).
+//!   no spinner while it writes its reply (measured 2026-12-25). Nor is the
+//!   prompt in the box: the person can type it again meanwhile, and the log
+//!   has no answer until the reply's first block is complete.
 
 use std::collections::HashMap;
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -39,6 +42,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
+use crate::doorbell_screen::StoppedBox;
 use crate::event::{AgentEvent, AgentType, EventType};
 
 /// `AgentEvent.metadata` key on a Claude Code event carrying the hook
@@ -53,6 +57,13 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// How long after a person's last input to a pane its transcript is read.
 pub const WATCH_AFTER_INPUT: Duration = Duration::from_secs(15);
+
+/// How long the rows above the input box must stand unchanged before a prompt
+/// back in the box counts as a stopped turn. While Claude Code 2.1.358 wrote a
+/// reply with the same prompt typed in the box, they stood for at most 0.46 s
+/// (two runs of Sonnet 5.6 and one of Opus 5.6, sampled at 50 ms on
+/// 2026-12-25); after an Esc they did not change.
+pub const STILL_FOR: Duration = Duration::from_millis(1500);
 
 /// The most read from the end of a transcript in one look.
 pub const TAIL_BYTES: u64 = 256 * 1024;
@@ -228,6 +239,9 @@ struct Watch {
     read_len: Option<u64>,
     /// The prompt that look found still unanswered ([`unanswered_prompt`]).
     unanswered: Option<String>,
+    /// The rows above the box while it has held that prompt with no turn
+    /// running, and since when they have stood.
+    still: Option<(Vec<String>, Instant)>,
 }
 
 /// Which running turns to look at, and what their transcripts say.
@@ -260,11 +274,13 @@ impl InterruptWatcher {
                         until: now + WATCH_AFTER_INPUT,
                         read_len: None,
                         unanswered: None,
+                        still: None,
                     });
                 if watch.input_seq != seq || watch.turn != turn.turn {
                     if watch.turn != turn.turn {
                         watch.read_len = None;
                         watch.unanswered = None;
+                        watch.still = None;
                     }
                     watch.input_seq = seq;
                     watch.turn = turn.turn;
@@ -278,11 +294,12 @@ impl InterruptWatcher {
     /// The turns of `due` the person interrupted: those their transcripts
     /// record as interrupted, and those stopped before any output, where
     /// `stopped_box` answers what the turn's input box holds while the screen
-    /// shows no turn running. File IO.
+    /// shows no turn running, which has to stand for [`STILL_FOR`]. File IO.
     pub fn read(
         &mut self,
         due: Vec<RunningTurn>,
-        stopped_box: impl Fn(&RunningTurn) -> Option<String>,
+        now: Instant,
+        stopped_box: impl Fn(&RunningTurn) -> Option<StoppedBox>,
     ) -> Vec<RunningTurn> {
         due.into_iter()
             .filter(|turn| {
@@ -304,10 +321,25 @@ impl InterruptWatcher {
                     }
                     watch.unanswered = last.as_ref().and_then(unanswered_prompt);
                 }
-                watch.input_seq != turn.input_seq
-                    && watch.unanswered.as_deref().is_some_and(|prompt| {
-                        stopped_box(turn).is_some_and(|shown| holds_prompt(&shown, prompt))
-                    })
+                let shown = (watch.input_seq != turn.input_seq)
+                    .then_some(watch.unanswered.as_deref())
+                    .flatten()
+                    .and_then(|prompt| {
+                        stopped_box(turn).filter(|shown| holds_prompt(&shown.text, prompt))
+                    });
+                let Some(shown) = shown else {
+                    watch.still = None;
+                    return false;
+                };
+                match &watch.still {
+                    Some((above, since)) if *above == shown.above => {
+                        now.duration_since(*since) >= STILL_FOR
+                    }
+                    _ => {
+                        watch.still = Some((shown.above, now));
+                        false
+                    }
+                }
             })
             .collect()
     }
@@ -674,7 +706,7 @@ mod tests {
         let mut watcher = InterruptWatcher::default();
         let mut look = |path: &str| {
             let due = watcher.due(vec![running(path, 1)], Instant::now(), |_| 0);
-            watcher.read(due, |_| None).len()
+            watcher.read(due, Instant::now(), |_| None).len()
         };
         let good = path.to_str().unwrap();
         for bad in [
@@ -697,9 +729,10 @@ mod tests {
 
     /// Issue #2985: a prompt with no answer recorded, back in the input box
     /// with no turn running on screen, ends the turn once the person has
-    /// pressed a key since it started. Without that key, with another text in
-    /// the box, with the turn still running on screen or with anything
-    /// recorded after the prompt, it does not.
+    /// pressed a key since it started and the screen has stood still. Without
+    /// that key, with another text in the box, with the turn still running on
+    /// screen, with anything recorded after the prompt or while the rows above
+    /// the box change, it does not.
     #[test]
     fn a_prompt_put_back_in_the_box_ends_the_turn_after_the_persons_key() {
         let dir = tempfile::tempdir().unwrap();
@@ -708,20 +741,36 @@ mod tests {
         let answered = [prompt(), record("assistant", 4, json!([]))];
         let tool = record("user", 3, json!([{"type": "tool_result", "content": "x"}]));
         let back = Some("write a  story");
-        for (why, records, seq, shown, ends) in [
-            ("stopped", vec![prompt()], 1, back, true),
-            ("no key", vec![prompt()], 0, back, false),
-            ("a draft", vec![prompt()], 1, Some("write a"), false),
-            ("still running", vec![prompt()], 1, None, false),
-            ("answered", answered.to_vec(), 1, back, false),
-            ("a tool's result", vec![tool], 1, back, false),
+        for (why, records, seq, shown, writing, ends) in [
+            ("stopped", vec![prompt()], 1, back, false, true),
+            ("no key", vec![prompt()], 0, back, false, false),
+            ("a draft", vec![prompt()], 1, Some("write a"), false, false),
+            ("still running", vec![prompt()], 1, None, false, false),
+            ("answered", answered.to_vec(), 1, back, false, false),
+            ("a tool's result", vec![tool], 1, back, false, false),
+            (
+                "a reply being written",
+                vec![prompt()],
+                1,
+                back,
+                true,
+                false,
+            ),
         ] {
             std::fs::write(&path, log(&records)).unwrap();
             let mut watcher = InterruptWatcher::default();
-            for look in 0..2 {
+            let start = Instant::now();
+            for look in 0..6 {
+                let now = start + POLL_INTERVAL * look;
                 let turn = vec![running(path.to_str().unwrap(), 1)];
-                let due = watcher.due(turn, Instant::now(), |_| seq);
-                let found = watcher.read(due, |_| shown.map(str::to_string));
+                let due = watcher.due(turn, now, |_| seq);
+                let found = watcher.read(due, now, |_| {
+                    shown.map(|text| StoppedBox {
+                        text: text.to_string(),
+                        above: vec![if writing { look } else { 0 }.to_string()],
+                    })
+                });
+                let ends = ends && POLL_INTERVAL * look >= STILL_FOR;
                 assert_eq!(found.len(), usize::from(ends), "{why}, look {look}");
             }
         }
@@ -735,6 +784,13 @@ mod tests {
             <command-name>/story</command-name>\n<command-args>a lighthouse</command-args>";
         let pasted = "\n\n<pasted_content id=\"ca92\">\none\ntwo\nthree\n\
             </pasted_content id=\"ca92\">\n\n summarise this";
+        // An image with no text beside it is still recorded with its marker.
+        let image = unanswered_prompt(&record(
+            "user",
+            3,
+            json!([{"type": "text", "text": "[Image #1]"}, {"type": "image", "source": {}}]),
+        ))
+        .unwrap();
         let one_line = "\n\n<pasted_content id=\"982f\">\nword word \n\
             </pasted_content id=\"982f\">\n";
         for (shown, prompt) in [
@@ -744,6 +800,7 @@ mod tests {
             ("one two three summarise this", pasted),
             ("[Pasted text #12]", one_line),
             ("[Image #2] what is this", "[Image #1] what is this"),
+            ("[Image #2]", &image),
         ] {
             assert!(holds_prompt(shown, prompt), "{shown:?} is {prompt:?}");
         }

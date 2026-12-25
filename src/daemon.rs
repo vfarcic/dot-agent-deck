@@ -3864,7 +3864,7 @@ async fn poll_claude_interrupts(
     }
     let registry = Arc::clone(registry);
     tokio::task::spawn_blocking(move || {
-        let interrupted = watcher.read(due, |turn| {
+        let interrupted = watcher.read(due, std::time::Instant::now(), |turn| {
             registry.claude_stopped_box(&turn.pane_id, &turn.agent_id)
         });
         (watcher, interrupted)

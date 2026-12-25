@@ -1241,16 +1241,27 @@ fn claude_footer_hint(grid: &Grid, composer: &Composer) -> bool {
         })
 }
 
-/// Issue #2985: the text in Claude Code's composer on a screen that shows no
-/// turn running ([`turn_running`]) and no dialog; `None` with an empty
+/// Claude Code's composer as [`claude_stopped_box`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedBox {
+    /// What the composer holds.
+    pub text: String,
+    /// The rows above it, which a reply being written changes.
+    pub above: Vec<String>,
+}
+
+/// Issue #2985: Claude Code's composer on a screen that shows no turn running ([`turn_running`]) and no dialog; `None` with an empty
 /// composer or its placeholder.
-pub fn claude_stopped_box(grid: &Grid) -> Option<String> {
+pub fn claude_stopped_box(grid: &Grid) -> Option<StoppedBox> {
     let composer = claude_composer(grid)?;
     (!composer.dim
         && !composer.text.is_empty()
         && claude_dialog(grid).is_none()
         && !turn_running(&CLAUDE_PROFILE, grid))
-    .then_some(composer.text)
+    .then(|| StoppedBox {
+        above: (0..composer.prompt_row).map(|r| grid.row_text(r)).collect(),
+        text: composer.text,
+    })
 }
 
 /// Claude Code's dialogs show their choices as `❯ 1. …`; none was seen after
