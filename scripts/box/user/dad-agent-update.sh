@@ -22,7 +22,8 @@
 #   - an agent with any process running, or a prefix another install is
 #     changing (bootstrap.sh, install-pinned-opencode.sh, an `npm --prefix`
 #     naming it), is skipped and tried again next run: replacing an install
-#     under a running agent can break it mid-session;
+#     under a running agent can break it mid-session (Codex's own app-server
+#     daemon does not count: it is a separate install);
 #   - an agent already on its newest release is left alone, once its binary
 #     answers `--version` with that release; OpenCode follows the newest release
 #     in the major it has (the deck's support for a new major comes first);
