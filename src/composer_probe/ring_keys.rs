@@ -1326,14 +1326,13 @@ impl<'e> Shell<'e> {
     }
 
     /// One simple command: the Codex it starts, or what it changes in this
-    /// shell. On Windows a word with a `%` or a `^` is one the deck can't
-    /// tell: `cmd.exe` puts a variable's value for `%NAME%`, inside quotes
-    /// too, and takes a `^` as an escape.
-    fn command(&mut self, mut words: Vec<Word>, depth: usize) -> Option<Launch> {
+    /// shell. On Windows a command with a `%` or a `^` is one the deck can't
+    /// follow: `cmd.exe` puts a variable's value for `%NAME%`, inside quotes
+    /// too, and takes a `^` as an escape. Its words are kept as written, so a
+    /// binding they show is still found.
+    fn command(&mut self, words: Vec<Word>, depth: usize) -> Option<Launch> {
         if self.windows_rules {
-            for word in &mut words {
-                word.unknown |= word.text.contains(['%', '^']);
-            }
+            self.resolved &= !words.iter().any(|word| word.text.contains(['%', '^']));
         }
         match words.split_first() {
             None => return None,

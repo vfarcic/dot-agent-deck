@@ -173,6 +173,28 @@ fn a_windows_command_with_a_variable_or_a_caret_is_not_followed() {
         assert!(resolved(&command, false), "unix: {command}");
     }
     assert!(resolved(&format!("CODEX_HOME={home} codex -p work"), true));
+    // What such a command does show still counts.
+    for codex in [
+        "codex -c tui.keymap.list.accept=^b",
+        "%APPDATA%/npm/codex -c tui.keymap.list.accept=b",
+    ] {
+        let command = format!("CODEX_HOME={home} {codex}");
+        for windows_rules in [true, false] {
+            let reading = Shell::new(&|_| None, std::env::temp_dir(), windows_rules)
+                .run(&command, SHELLS_MAX)
+                .map(|launch| launch.read(&Path::new(&home).join("no-system-folder")));
+            assert!(
+                matches!(
+                    reading,
+                    Some(Reading {
+                        found: Found::Bound(_, Source::CommandLine),
+                        resolved,
+                    }) if resolved != windows_rules
+                ),
+                "{command}, windows: {windows_rules}: {reading:?}"
+            );
+        }
+    }
 }
 
 #[test]
