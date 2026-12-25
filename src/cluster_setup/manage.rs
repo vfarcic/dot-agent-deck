@@ -1148,15 +1148,15 @@ fn wait_rolled_out(
         let Some(waiting) = waiting else {
             return Ok(());
         };
+        if waiting != last {
+            note(waiting.clone());
+            last.clone_from(&waiting);
+        }
         if std::time::Instant::now() >= deadline {
             return Err(format!(
                 "the deck's new pod did not replace the old one within {} seconds: {waiting}",
                 timeout.as_secs()
             ));
-        }
-        if waiting != last {
-            note(waiting.clone());
-            last = waiting;
         }
         std::thread::sleep(poll.min(deadline.saturating_duration_since(std::time::Instant::now())));
     }
@@ -1846,6 +1846,25 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
             )
             .is_ok()
         );
+    }
+
+    /// A wait whose time is up by the first answer, as on a slow computer,
+    /// still notes what it waited for.
+    #[test]
+    fn a_wait_with_no_time_left_still_notes_the_reason() {
+        let cluster = Cluster::with("helm");
+        cluster.runs(&client_version(), false);
+        let mut notes = Vec::new();
+        wait_rolled_out(
+            &cluster.programs,
+            &target_of(&entry()),
+            "k7m2q4xa",
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            &mut |note| notes.push(note),
+        )
+        .unwrap_err();
+        assert_eq!(notes, ["the old pod is being replaced by the new one"]);
     }
 
     /// An upgrade that did not finish leaves the new version's label on the
