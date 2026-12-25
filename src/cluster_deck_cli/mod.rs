@@ -36,7 +36,10 @@ pub mod verify;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::LazyLock;
 use std::time::Duration;
+
+use regex::Regex;
 
 use crate::deck_list::{HIDDEN_CREDENTIAL, hides};
 use crate::substrate::check::PieceState;
@@ -160,31 +163,35 @@ impl Target {
     }
 
     /// `said`, which this target's deck answered, as it is shown: what the
-    /// deck list hides is hidden, and each command it names is pointed at
-    /// this target's cluster ([`Self::cluster_flags`]). The deck cannot do
-    /// that: it does not know how this computer reaches its cluster, and
-    /// without it a copied command would run on the current context.
+    /// deck list hides is hidden, and each `kubectl ate` and `kubectl
+    /// describe` command it names is pointed at this target's cluster
+    /// ([`Self::cluster_flags`]), and nowhere else ([`point_commands`]). The
+    /// deck cannot do that: it does not know how this computer reaches its
+    /// cluster, and without it a copied command would run on the current
+    /// context.
     pub fn pointed(&self, said: &str) -> String {
-        let flags = self.cluster_flags();
-        let namespace = shell_quote(&self.shown().namespace);
-        crate::deck_list::hide_credentials(said)
-            .replace("kubectl ate ", &format!("kubectl ate {flags} "))
-            .replace(
-                "kubectl describe ",
-                &format!("kubectl {flags} --namespace {namespace} describe "),
-            )
+        self.point(said).0
     }
 
     /// [`Self::pointed`], then what to do with a part of this target that a
     /// command in it hides.
     pub fn pointed_with_note(&self, said: &str) -> String {
-        let hidden = |text: &str| text.matches(HIDDEN_CREDENTIAL).count();
-        let text = self.pointed(said);
-        if hidden(&text) > hidden(&crate::deck_list::hide_credentials(said)) {
+        let (text, hides_a_part) = self.point(said);
+        if hides_a_part {
             format!("{}. {}", text.trim_end_matches('.'), hidden_words())
         } else {
             text
         }
+    }
+
+    /// [`Self::pointed`], and whether an option it added hides a part of this
+    /// target.
+    fn point(&self, said: &str) -> (String, bool) {
+        let flags = self.cluster_flags();
+        let namespace = shell_quote(&self.shown().namespace);
+        let ate = format!("kubectl ate {flags}");
+        let describe = format!("kubectl {flags} --namespace {namespace} describe");
+        point_commands(&crate::deck_list::hide_credentials(said), &ate, &describe)
     }
 
     /// The command that prints the Substrate owner's step for this deck, as
@@ -210,6 +217,89 @@ impl Target {
             shell_quote(&shown.namespace)
         )
     }
+}
+
+/// The patterns [`point_commands`] reads a command with.
+struct CommandPatterns {
+    /// `kubectl`, any cluster options, then `ate` or `describe` (group 1) and
+    /// the space after it (group 2).
+    start: Regex,
+    /// The space and the word (group 1) a command goes on with.
+    word: Regex,
+    /// A cluster option with its value and the space before it, as `kubectl
+    /// ate` has them.
+    ate_option: Regex,
+    /// The same for `kubectl describe`, whose namespace is one too.
+    describe_option: Regex,
+}
+
+static COMMAND_PATTERNS: LazyLock<CommandPatterns> = LazyLock::new(|| {
+    let gap = r"(?:[ \t]|\\\r?\n)+";
+    // What stands in for a hidden value counts as part of a word, although
+    // it holds spaces and parentheses.
+    let word = format!(
+        r#"(?:{}|'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\.|[^\s'"`;|&()\\])+"#,
+        regex::escape(HIDDEN_CREDENTIAL)
+    );
+    let long = |names: &str| format!("--(?:{names})(?:=(?:{word})?|{gap}{word})");
+    let ate = long("context|kubeconfig");
+    let describe = format!(
+        "(?:{}|-[ns](?:{gap})?{word})",
+        long("context|kubeconfig|cluster|server|namespace")
+    );
+    let regex = |pattern: String| Regex::new(&pattern).expect("a fixed pattern");
+    CommandPatterns {
+        start: regex(format!(
+            r"\bkubectl(?:{gap}{describe})*{gap}(ate|describe)({gap})"
+        )),
+        word: regex(format!("^{gap}({word})")),
+        ate_option: regex(format!("^{gap}{ate}")),
+        describe_option: regex(format!("^{gap}{describe}")),
+    }
+});
+
+/// `said` with the start of each `kubectl ate` command replaced by `ate` and
+/// of each `kubectl describe` command by `describe`, and the cluster options
+/// the command already had left out: a later one would win over those the new
+/// start has. The second value says whether a start put in holds
+/// [`HIDDEN_CREDENTIAL`].
+///
+/// It reads `said` once, from its beginning to its end, and never what it
+/// puts in. A command goes on until something that is not a word of it (a
+/// backtick, a parenthesis, `;`, `|`, `&`, a line break), a `--`, or the next
+/// command.
+fn point_commands(said: &str, ate: &str, describe: &str) -> (String, bool) {
+    let patterns = &*COMMAND_PATTERNS;
+    let mut out = String::with_capacity(said.len());
+    let mut hides_a_part = false;
+    let mut rest = said;
+    while let Some(found) = patterns.start.captures(rest) {
+        let (start, option) = match &found[1] {
+            "ate" => (ate, &patterns.ate_option),
+            _ => (describe, &patterns.describe_option),
+        };
+        out.push_str(&rest[..found.get_match().start()]);
+        out.push_str(start);
+        hides_a_part |= start.contains(HIDDEN_CREDENTIAL);
+        rest = &rest[found.get_match().end() - found[2].len()..];
+        loop {
+            if let Some(dropped) = option.find(rest) {
+                rest = &rest[dropped.end()..];
+                continue;
+            }
+            let Some(next) = patterns.word.captures(rest) else {
+                break;
+            };
+            if matches!(&next[1], "--" | "kubectl") {
+                break;
+            }
+            let (word, after) = rest.split_at(next.get_match().end());
+            out.push_str(word);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    (out, hides_a_part)
 }
 
 /// A context and maybe a kubeconfig, each checked through [`field`].
@@ -767,6 +857,98 @@ mod tests {
             namespace: "team-a".into(),
             name: "team-deck".into(),
         }
+    }
+
+    /// A target whose values hold the text of a command is put in whole: what
+    /// is put in is not read for commands again.
+    #[test]
+    fn a_target_that_reads_like_a_command_is_put_in_whole() {
+        let target = Target {
+            kubeconfig: Some("/home/dev/kubectl ate kubectl describe x/config".into()),
+            context: "kubectl describe kubectl ate prod".into(),
+            ..target()
+        };
+        let flags = "--kubeconfig '/home/dev/kubectl ate kubectl describe x/config' --context 'kubectl describe kubectl ate prod'";
+        assert_eq!(
+            target.pointed("Run `kubectl ate get actors -a demo` or see (kubectl describe pod), then kubectl ate get actors"),
+            format!(
+                "Run `kubectl ate {flags} get actors -a demo` or see (kubectl {flags} --namespace team-a describe pod), then kubectl ate {flags} get actors"
+            )
+        );
+    }
+
+    /// A command that names a cluster already names this target's instead,
+    /// once, wherever and however its own options were given.
+    #[test]
+    fn a_command_that_names_a_cluster_names_only_the_target_s() {
+        let target = Target {
+            kubeconfig: Some("/home/dev/prod-config".into()),
+            context: "prod-east".into(),
+            ..target()
+        };
+        let flags = "--kubeconfig /home/dev/prod-config --context prod-east";
+        let ate = format!("kubectl ate {flags} get actors -a demo");
+        for said in [
+            "kubectl ate get actors -a demo",
+            "kubectl ate --context other get actors -a demo",
+            "kubectl ate --context=other --kubeconfig '/tmp/its config' get actors -a demo",
+            "kubectl ate get actors --context \"other one\" -a demo --kubeconfig=/tmp/c",
+            "kubectl --context other ate get actors -a demo",
+            "kubectl ate --context kubectl get actors -a demo",
+            "kubectl ate \\\n  --context other get actors -a demo",
+            ate.as_str(),
+        ] {
+            assert_eq!(target.pointed(said), ate, "{said}");
+        }
+        let describe = format!("kubectl {flags} --namespace team-a describe pod deck-0");
+        for said in [
+            "kubectl describe pod deck-0",
+            "kubectl --context other -n theirs describe pod deck-0",
+            "kubectl describe --context other pod deck-0 --namespace=theirs",
+            "kubectl describe pod deck-0 -n theirs --kubeconfig /tmp/c",
+            "kubectl describe -ntheirs pod deck-0 --cluster other --server https://h:1",
+            describe.as_str(),
+        ] {
+            assert_eq!(target.pointed(said), describe, "{said}");
+        }
+
+        // Two commands are two; what follows a command, and what a command
+        // runs in a sandbox, keep their own words.
+        assert_eq!(
+            target.pointed(
+                "kubectl ate --context a get actors -a demo or kubectl describe -n b pod deck-0; helm --context c"
+            ),
+            format!("{ate} or {describe}; helm --context c")
+        );
+        assert_eq!(
+            target.pointed("`kubectl ate exec a-1 -- run --context c`, not --context d"),
+            format!("`kubectl ate {flags} exec a-1 -- run --context c`, not --context d")
+        );
+    }
+
+    /// The line that says what to put in for a hidden value follows a command
+    /// this target's own value is hidden in, also when the command had a
+    /// hidden value of its own, which is left out.
+    #[test]
+    fn a_hidden_value_of_the_target_is_explained_and_a_command_s_own_is_dropped() {
+        const TOKEN: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        let said = format!("kubectl ate --context {TOKEN} get actors -a demo");
+        assert_eq!(
+            target().pointed_with_note(&said),
+            "kubectl ate --context kind-dev get actors -a demo"
+        );
+        let hidden = Target {
+            context: format!("prod:{TOKEN}"),
+            ..target()
+        };
+        assert_eq!(
+            hidden.pointed_with_note(&said),
+            format!(
+                "kubectl ate --context '{HIDDEN_CREDENTIAL}' get actors -a demo. {}",
+                hidden_words()
+            )
+        );
+        assert_eq!(hidden.pointed_with_note("No command."), "No command.");
     }
 
     /// A refused option's command that lists what to choose from names the
