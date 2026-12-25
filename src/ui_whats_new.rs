@@ -44,6 +44,18 @@ pub(super) struct WhatsNewUi {
     list: Option<List>,
 }
 
+#[cfg(test)]
+impl WhatsNewUi {
+    /// With a list due, for the startup notice's tests.
+    pub(super) fn with_hint(since: Since, running: &str) -> Self {
+        Self {
+            running: whats_new::parse_version(running),
+            hint: Some(since),
+            list: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct List {
     notes: Vec<ReleaseNotes>,
@@ -70,8 +82,12 @@ pub(super) fn launch(ui: &mut UiState) {
     ui.whats_new.running = Some(launch.running);
 }
 
-/// The hint's sentence, while it shows.
+/// The hint's sentence, while it shows. It waits behind the startup notice
+/// (PRD #2974), so the two are never on screen together.
 pub(super) fn hint_sentence(ui: &UiState) -> Option<String> {
+    if startup_notice_view::is_open(ui) {
+        return None;
+    }
     let since = ui.whats_new.hint.as_ref()?;
     let running = ui.whats_new.running.as_ref()?;
     Some(match since {

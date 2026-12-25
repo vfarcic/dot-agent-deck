@@ -316,32 +316,44 @@ enum Read {
 const MAX_STATE_BYTES: u64 = 4 * 1024;
 
 fn read_state(path: &Path) -> Read {
-    read_capped(path)
+    read_capped(path, MAX_STATE_BYTES)
         .and_then(|text| serde_json::from_str::<WhatsNewState>(&text).ok())
         .map_or(Read::Nothing, Read::State)
 }
 
 /// The file's text, or `None` when it is missing, unreadable, not UTF-8,
-/// longer than [`MAX_STATE_BYTES`] or not a regular file (opening a FIFO
+/// longer than `max` bytes or not a regular file (opening a FIFO
 /// nothing writes to would block the client's start). Reads at most one byte
-/// past the cap.
-fn read_capped(path: &Path) -> Option<String> {
+/// past the cap. The startup notice's record is read with it too.
+pub(crate) fn read_capped(path: &Path, max: u64) -> Option<String> {
     use std::io::Read as _;
     if !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
     let file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
-    file.take(MAX_STATE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_STATE_BYTES {
+    file.take(max + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > max {
         return None;
     }
     String::from_utf8(bytes).ok()
 }
 
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a client waits for the other one's lock on a shared record.
+pub(crate) const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Write a client's shared record to `path`, atomically (a sibling file
+/// renamed over it, the star reminder's `write_config_atomically`). `what`
+/// names the record in the error. Refused when something other than a regular
+/// file is there: the writer opens what it replaces, which on a FIFO nothing
+/// reads would block.
+pub(crate) fn write_state(path: &Path, what: &str, text: &str) -> Result<(), String> {
+    let failed = |why: String| format!("Failed to write the {what} at {}: {why}", path.display());
+    if std::fs::metadata(path).is_ok_and(|there| !there.is_file()) {
+        return Err(failed("it is not a regular file".into()));
+    }
+    crate::config::write_config_atomically(path, text.as_bytes()).map_err(|e| failed(e.to_string()))
+}
 
 impl WhatsNewState {
     /// The state at [`state_path`].
@@ -552,30 +564,16 @@ impl WhatsNewState {
         }
     }
 
-    /// Write the state to its file, atomically (a sibling file renamed over
-    /// it, the star reminder's `write_config_atomically`). Refused when
-    /// something other than a regular file is there: the writer opens what it
-    /// replaces, which on a FIFO nothing reads would block.
+    /// Write the state to its file ([`write_state`]).
     pub fn save(&self) -> Result<(), String> {
         let path = self.path();
-        if std::fs::metadata(&path).is_ok_and(|there| !there.is_file()) {
-            return Err(format!(
-                "Failed to write the What's new state at {}: it is not a regular file",
-                path.display()
-            ));
-        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create the What's new state directory: {e}"))?;
         }
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize the What's new state: {e}"))?;
-        crate::config::write_config_atomically(&path, text.as_bytes()).map_err(|e| {
-            format!(
-                "Failed to write the What's new state at {}: {e}",
-                path.display()
-            )
-        })
+        write_state(&path, "What's new state", &text)
     }
 
     /// Read the file under the clients' shared lock, apply `change`, save.

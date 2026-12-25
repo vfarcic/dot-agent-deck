@@ -242,6 +242,7 @@ Every process of the runtime scenario gets an environment built from an allowlis
 | `DOT_AGENT_DECK_LOG` | **resolved separately from the state dir.** Without it an otherwise-isolated daemon appends into the operator's real `~/.local/state/dot-agent-deck/deck.log` |
 | `DOT_AGENT_DECK_EXPERIMENTAL` | pinned explicitly (off by default, `--experimental` to turn it on) rather than inherited |
 | `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0` | false green 2 above |
+| `DOT_AGENT_DECK_STARTUP_NOTICE=0` | a build's [startup notice](startup-notice.md) would take the keys typed at the dashboard |
 | `DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS` | a second backstop for a stand-in that escapes its process group; the PID namespace is the first |
 | `GIT_CONFIG_NOSYSTEM=1` | git inside the run reads no system config |
 | `DAD_XVER_SANDBOX=$S` | the run's unique marker: part of every sandbox process's identity, and what the post-run census looks for |

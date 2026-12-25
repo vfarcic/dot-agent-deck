@@ -274,6 +274,8 @@ pub mod submitted_prompt;
 pub mod system_browser;
 // PRD #2174: the star reminder's words, shared by the TUI and the desktop app.
 pub mod star_prompt;
+// PRD #2974: the notice both clients show at startup, from `startup-notice.md`.
+pub mod startup_notice;
 pub mod tab;
 pub mod tab_layout;
 pub mod task_completion;

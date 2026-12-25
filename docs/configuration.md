@@ -19,6 +19,7 @@ Settings that belong to a daemon come from the files on that daemon's machine an
 | `star-prompt-state.json` | the [star reminder](desktop/index.md#the-star-reminder)'s state | both clients | beside `config.toml` | `DOT_AGENT_DECK_STAR_PROMPT` |
 | `antigravity-notice-state.json` | the [Antigravity experimental notice](agent-hooks.md#antigravity-cli)'s state | both clients | beside `config.toml` | `DOT_AGENT_DECK_ANTIGRAVITY_NOTICE` |
 | `whats-new-state.json` | which [What's new](whats-new.md) list you have seen | both clients | beside `config.toml` | `DOT_AGENT_DECK_WHATS_NEW_STATE`, which also moves the folder [Ask your agent](whats-new.md#ask-your-agent) starts in |
+| `startup-notice-state.json` | which [startup notices](whats-new.md#startup-notices) you hid | both clients | beside `config.toml` | `DOT_AGENT_DECK_STARTUP_NOTICE_STATE` |
 
 On macOS and Linux the directory is `~/.config/dot-agent-deck/` whatever `XDG_CONFIG_HOME` says, except for `schedules.toml`, which uses an absolute `XDG_CONFIG_HOME`. On Windows it is `%APPDATA%\dot-agent-deck`. Each override variable takes the file's full path.
 
