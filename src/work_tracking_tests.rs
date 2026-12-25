@@ -580,10 +580,25 @@ async fn a_spawn_is_handed_its_work_and_a_respawn_keeps_it() {
         .expect("the work is pinned on the generation");
     assert_eq!(work_env(&first), vec![work.to_string()]);
 
+    // The first agent's reader waits 200 ms for the respawn's outcome and then
+    // records the end as unknown, which a slow start of the successor outlasts
+    // (seen on macOS CI). So it is held until the respawn has returned, and the
+    // successor is published past that bound, so that the hold is needed.
+    let (reached, release) = registry.hold_termination_for_test(&first);
+    let (publish_reached, release_publish) = registry.pause_next_publish_for_test();
+    let slow_start = std::thread::spawn(move || {
+        let bound = Duration::from_secs(10);
+        reached.recv_timeout(bound).expect("the first agent ended");
+        publish_reached.recv_timeout(bound).expect("published");
+        std::thread::sleep(Duration::from_millis(400));
+        release_publish.send(()).expect("release the successor");
+    });
     let second = registry
         .respawn_agent_for_pane("wj-pane", "cat")
         .await
         .expect("respawn");
+    slow_start.join().expect("the slow start");
+    release.send(()).expect("release the first agent's reader");
     assert_ne!(first, second);
     assert_eq!(
         work_env(&second),

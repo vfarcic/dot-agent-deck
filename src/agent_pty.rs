@@ -23362,6 +23362,23 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// Hold `agent_id`'s reader before it decides how the agent ended, which it
+    /// waits [`TERMINATION_WAIT`] for: the first channel says it is there, the
+    /// second lets it go on.
+    #[cfg(test)]
+    pub(crate) fn hold_termination_for_test(
+        &self,
+        agent_id: &str,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached_tx, reached) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        self.termination_holds
+            .lock()
+            .unwrap()
+            .insert(agent_id.to_string(), (reached_tx, release_rx));
+        (reached, release)
+    }
+
     /// Issue #2028 test seam: the next close of `agent_id` reports (on the
     /// returned receiver) once it removed the record and released the
     /// registry lock, then waits for the returned sender to send or drop
