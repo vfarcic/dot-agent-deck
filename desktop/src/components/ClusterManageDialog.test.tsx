@@ -52,7 +52,7 @@ describe("Remove deck, Upgrade and Change credentials (PRD #2662 M9e)", () => {
     const result = await screen.findByTestId("cluster-manage-result");
     expect(result).toHaveClass("is-failed");
     expect(result).toHaveTextContent("Removal is incomplete");
-    expect(within(result).getByText("kubectl ate delete actor a-1 -a dot-agent-deck-k7m2q4xa")).toBeVisible();
+    expect(within(result).getByText("kubectl ate --context prod delete actor a-1 -a dot-agent-deck-k7m2q4xa")).toBeVisible();
   });
 
   it("desktop/cluster-setup/012: a deck that is not on this computer is not asked about", async () => {

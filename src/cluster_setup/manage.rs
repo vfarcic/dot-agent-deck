@@ -335,8 +335,11 @@ impl RemoveStep {
 pub enum RemoveOutcome {
     /// Removed; `owner` is what a Substrate owner runs now.
     Removed { owner: String },
-    /// The deck could not delete everything: the install stays.
-    Incomplete(DeckRemoval),
+    /// The deck of `target` could not delete everything: the install stays.
+    Incomplete {
+        removal: DeckRemoval,
+        target: Target,
+    },
     /// The deck's agents are deleted, and it came from a repository: remove
     /// it there, then Remove again.
     FromRepository { message: String },
@@ -355,9 +358,9 @@ impl RemoveOutcome {
     pub fn render(&self) -> String {
         match self {
             Self::Removed { owner } => format!("{NOT_DELETED}\n\n{owner}"),
-            Self::Incomplete(removal) => format!(
+            Self::Incomplete { removal, target } => format!(
                 "{}\nThe deck stays installed until nothing is left.",
-                removal.render()
+                removal.render(target)
             ),
             Self::FromRepository { message }
             | Self::NoAnswer { message }
@@ -478,7 +481,7 @@ pub fn remove(
     };
     if !removal.complete() {
         let _ = failed(progress, RemoveStep::Agents, removal.headline());
-        return Ok(RemoveOutcome::Incomplete(removal));
+        return Ok(RemoveOutcome::Incomplete { removal, target });
     }
     done(progress, RemoveStep::Agents, removal.headline());
     let InstalledBy::Helm { release } = installed else {
@@ -1713,10 +1716,11 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
         let cluster = Cluster::with("helm");
         let (outcome, asked) = cluster.remove(Ok(one_left()));
         assert!(asked);
-        let Ok(RemoveOutcome::Incomplete(left)) = outcome else {
+        let Ok(RemoveOutcome::Incomplete { removal, target }) = outcome else {
             panic!("{outcome:?}")
         };
-        assert_eq!(left.left.len(), 1);
+        assert_eq!(removal, one_left());
+        assert_eq!(target, target_of(&entry()));
         let calls = cluster.calls();
         assert!(!uninstalled(&calls) && !keys_deleted(&calls), "{calls:#?}");
         assert!(cluster.listed());
@@ -1941,6 +1945,35 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
             assert!(cluster.calls().is_empty(), "{:#?}", cluster.calls());
             assert_eq!(cluster.list(), now);
         }
+    }
+
+    /// The list cannot be read once a change is confirmed, and its folder is
+    /// named like a token: each change says so without the name, and runs
+    /// nothing.
+    #[test]
+    fn a_list_that_cannot_be_read_is_named_without_a_token_in_its_path() {
+        const TOKEN: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        let mut cluster = Cluster::with("helm");
+        let folder = cluster.root.join(TOKEN);
+        std::fs::create_dir(&folder).unwrap();
+        cluster.remotes = folder.join("remotes.toml");
+        std::fs::write(registry_path(&cluster.remotes), "deck = 1").unwrap();
+        for action in [
+            Action::Remove(entry()),
+            Action::Upgrade(vec![entry()]),
+            Action::Credentials(entry(), Vec::new()),
+        ] {
+            let (lines, finished) = cluster.run(&action, || panic!("the deck is not asked"));
+            assert!(!finished.ok && lines.is_empty(), "{finished:?} {lines:?}");
+            assert!(!finished.text.contains("glpat"), "{finished:?}");
+            assert!(
+                finished
+                    .text
+                    .contains("/(hidden: it looks like a credential)/"),
+                "{finished:?}"
+            );
+        }
+        assert!(cluster.calls().is_empty(), "{:#?}", cluster.calls());
     }
 
     /// While a removal runs, the deck's entry is replaced by another deck of

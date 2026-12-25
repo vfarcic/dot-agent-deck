@@ -1341,7 +1341,11 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         ui.manage_deck.as_mut().unwrap().rx = Some(rx);
         tx.send(Message::Finished(Finished {
-            text: manage::RemoveOutcome::Incomplete(removal).render(),
+            text: manage::RemoveOutcome::Incomplete {
+                removal,
+                target: manage::target_of(&entry()),
+            }
+            .render(),
             ok: false,
             forgotten: false,
         }))
@@ -1355,7 +1359,7 @@ mod tests {
         );
         for needle in [
             "the template (hidden: it looks like a credential)",
-            "kubectl ate delete actor-template '(hidden: it looks like a credential)' -a dot-agent-deck-k7m2q4xa",
+            "kubectl ate --context kind-dot delete actor-template '(hidden: it looks like a credential)' -a dot-agent-deck-k7m2q4xa",
             "put in the value you saved for this deck",
         ] {
             assert!(words.contains(needle), "{needle}: {text}");
@@ -1365,7 +1369,8 @@ mod tests {
     /// Scenario: Substrate's control API refuses the deck's delete of a
     /// sandbox. The TUI's removal result says the removal is incomplete and
     /// the deck stays, shows Substrate's reason and the command a Substrate
-    /// owner runs, and never shows the deck's token.
+    /// owner runs, pointed at the deck's saved kubeconfig and context, and
+    /// never shows the deck's token.
     #[cfg(unix)]
     #[spec("cluster/setup/093")]
     #[test]
@@ -1396,10 +1401,19 @@ mod tests {
             .await
         });
         assert!(!removal.complete(), "{removal:?}");
-        let outcome = manage::RemoveOutcome::Incomplete(removal);
+        // Saved for the deck, whatever the current context is.
+        let entry = ClusterDeckEntry {
+            kubeconfig: Some("/home/dev/prod-config".into()),
+            context: "prod-east".into(),
+            ..entry()
+        };
+        let outcome = manage::RemoveOutcome::Incomplete {
+            removal,
+            target: manage::target_of(&entry),
+        };
         let mut ui = opened(
             Kind::Remove {
-                entry: entry(),
+                entry,
                 agents: Some(1),
             },
             Stage::Running,
@@ -1419,7 +1433,7 @@ mod tests {
         assert!(words.contains("The deck stays installed"), "{text}");
         assert!(words.contains("may not delete actors here"), "{text}");
         assert!(
-            words.contains("kubectl ate delete actor a-1 -a dot-agent-deck-k7m2q4xa"),
+            words.contains("kubectl ate --kubeconfig /home/dev/prod-config --context prod-east delete actor a-1 -a dot-agent-deck-k7m2q4xa"),
             "{text}"
         );
         assert!(!words.contains("eyJhbGci"), "{text}");

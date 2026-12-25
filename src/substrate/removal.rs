@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cluster_deck_cli::{hidden_words, outside_name, shell_quote, shown_value};
+use crate::cluster_deck_cli::{Target, hidden_words, outside_name, shell_quote, shown_value};
 use crate::deck_list::{HIDDEN_CREDENTIAL, hide_credentials};
 
 /// The file on the deck's volume that says it is being removed. Written once
@@ -391,6 +391,8 @@ pub struct Left {
     /// Why it is left, in the deck's or Substrate's words.
     pub why: String,
     /// The command a Substrate owner can run to delete it, when there is one.
+    /// It names no cluster, which the deck cannot know as the client does:
+    /// [`DeckRemoval::render`] adds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
 }
@@ -429,18 +431,22 @@ impl DeckRemoval {
     /// The headline, then each thing left with its reason and command, and
     /// what to do with a part a command hides. What the deck list hides is
     /// hidden here too: the deck that answered may be an older one, which
-    /// sent the names as Substrate has them.
-    pub fn render(&self) -> String {
+    /// sent the names as Substrate has them. Each `kubectl ate` in it is
+    /// pointed at the cluster of `target`, the deck that was removed, so
+    /// that a copied command does not run on the current context.
+    pub fn render(&self, target: &Target) -> String {
+        let ate = format!("kubectl ate {} ", target.cluster_flags());
+        let shown = |said: &str| hide_credentials(said).replace("kubectl ate ", &ate);
         let mut text = self.headline();
         let mut hidden = false;
         for left in &self.left {
             text.push_str(&format!(
                 "\n- {}: {}",
                 hide_credentials(&left.what),
-                hide_credentials(&left.why)
+                shown(&left.why)
             ));
             if let Some(command) = &left.command {
-                let command = hide_credentials(command);
+                let command = shown(command);
                 hidden |= command.contains(HIDDEN_CREDENTIAL);
                 text.push_str(&format!("\n  {command}"));
             }
@@ -968,6 +974,7 @@ mod tests {
     #[tokio::test]
     async fn a_name_shaped_like_a_token_is_never_shown() {
         const NAME: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        let target = target("kind-dot");
         let mut answers = Vec::new();
         let mut s = space(&[(NAME, Some("glpat-aaaaaaaaaaaaaaaaaaaa is in use"))], &[]);
         let pending = [Pending::actor(NAME), Pending::template(NAME)];
@@ -1001,14 +1008,71 @@ mod tests {
         for answer in answers {
             assert!(!answer.complete(), "{answer:?}");
             let left = serde_json::to_string(&answer.left).unwrap();
-            for text in [answer.render(), left] {
+            for text in [answer.render(&target), left] {
                 assert!(!text.contains("glpat") && !text.contains("aaaa"), "{text}");
                 assert!(text.contains(HIDDEN_CREDENTIAL), "{text}");
             }
-            assert!(answer.render().ends_with(&hidden_words()), "{answer:?}");
+            assert!(
+                answer.render(&target).ends_with(&hidden_words()),
+                "{answer:?}"
+            );
         }
         let plain = quick(&mut space(&[("a-1", Some("no"))], &[]), "ns-a", &[]).await;
-        assert!(!plain.render().contains("put in the value"), "{plain:?}");
+        assert!(
+            !plain.render(&target).contains("put in the value"),
+            "{plain:?}"
+        );
+    }
+
+    fn target(context: &str) -> Target {
+        Target {
+            kubeconfig: Some("/home/dev/prod config".into()),
+            context: context.into(),
+            namespace: "team-a".into(),
+            name: "team-deck".into(),
+        }
+    }
+
+    /// Every command shown for what is left, the one inside a reason
+    /// included, names the deck's saved cluster; what the deck answers names
+    /// none. A saved context that is hidden says what to put in.
+    #[tokio::test]
+    async fn every_shown_command_names_the_decks_cluster() {
+        let pending = [Pending::template("t-late")];
+        let mut s = space(&[("a-1", Some("no"))], &[]);
+        let mut left = quick(&mut s, "ns-a", &pending).await;
+        let mut s = space(&[], &[]);
+        s.list_fails = Some(Listing::Failed("no".into()));
+        left.left.extend(quick(&mut s, "ns-a", &[]).await.left);
+        assert!(
+            !serde_json::to_string(&left).unwrap().contains("--context"),
+            "{left:?}"
+        );
+        let text = left.render(&target("prod-east"));
+        let flags = "--kubeconfig '/home/dev/prod config' --context prod-east";
+        for command in [
+            "delete actor a-1 -a ns-a",
+            "delete atespace ns-a",
+            "get actor-template t-late -a ns-a",
+            "get actors -a ns-a",
+        ] {
+            let command = format!("kubectl ate {flags} {command}");
+            assert!(text.contains(&command), "{command}:\n{text}");
+        }
+        assert_eq!(
+            text.matches("kubectl ate ").count(),
+            text.matches(flags).count(),
+            "{text}"
+        );
+        assert!(!text.contains("put in the value"), "{text}");
+
+        let text = left.render(&target("prod:glpat-aaaaaaaaaaaaaaaaaaaa"));
+        assert!(!text.contains("glpat"), "{text}");
+        assert!(
+            text.contains(&format!("--context '{HIDDEN_CREDENTIAL}' delete actor a-1"))
+                && text.ends_with(&hidden_words()),
+            "{text}"
+        );
     }
 
     /// A create with no answer counts as left even when the list is empty,

@@ -3521,7 +3521,7 @@ pub fn list(remotes_path: &Path, out: &mut dyn std::io::Write) -> Result<(), Rem
             "No remotes configured. Use `dot-agent-deck remote add <name> <host>` to add one."
         )
         .map_err(|source| RemoteConfigError::Io {
-            path: remotes_path.display().to_string(),
+            path: crate::deck_list::shown_path(remotes_path),
             source,
         })?;
         return Ok(());
@@ -3555,7 +3555,7 @@ pub fn list(remotes_path: &Path, out: &mut dyn std::io::Write) -> Result<(), Rem
 
     let write_io = |result: std::io::Result<()>| -> Result<(), RemoteConfigError> {
         result.map_err(|source| RemoteConfigError::Io {
-            path: remotes_path.display().to_string(),
+            path: crate::deck_list::shown_path(remotes_path),
             source,
         })
     };

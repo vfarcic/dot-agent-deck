@@ -978,7 +978,10 @@ mod tests {
                     helm(),
                     format!("✗ {}: {}", RemoveStep::Agents.label(), stuck.headline()),
                 ],
-                RemoveOutcome::Incomplete(stuck),
+                RemoveOutcome::Incomplete {
+                    removal: stuck,
+                    target: target.clone(),
+                },
             ),
         });
         assert_eq!(
@@ -1151,7 +1154,11 @@ mod tests {
             }],
         };
         let shown = ManagedDto::from(manage::Finished {
-            text: manage::RemoveOutcome::Incomplete(removal).render(),
+            text: manage::RemoveOutcome::Incomplete {
+                removal,
+                target: manage::target_of(&deck("team-deck", "k7m2q4xa")),
+            }
+            .render(),
             ok: false,
             forgotten: false,
         })
@@ -1385,12 +1392,34 @@ mod tests {
         }
     }
 
+    /// The list of decks cannot be read, and its folder is named like a
+    /// token: the error a question or a change is rejected with hides it.
+    #[test]
+    fn a_list_that_cannot_be_read_is_rejected_without_a_token_in_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("glpat-aaaaaaaaaaaaaaaaaaaa");
+        std::fs::create_dir(&folder).unwrap();
+        let list = folder.join("cluster-decks.toml");
+        std::fs::write(&list, "deck = 1").unwrap();
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var("DOT_AGENT_DECK_CLUSTER_DECKS", &list) };
+        let refused = registered_decks().unwrap_err();
+        assert!(!refused.contains("glpat"), "{refused}");
+        assert!(
+            refused.contains("(hidden: it looks like a credential)")
+                && refused.contains("cluster-decks.toml"),
+            "{refused}"
+        );
+    }
+
     /// An agent's app changes nothing, and a removal the deck never got or
     /// never answered says which, with the commands to run by hand, and
-    /// keeps the deck on the list.
+    /// keeps the deck on the list. One that is incomplete shows commands for
+    /// the deck's saved cluster, whatever the current context is.
     #[cfg(unix)]
     #[test]
     fn a_change_ends_as_the_tui_s_does() {
+        use dot_agent_deck::substrate::removal::{DeckRemoval, Left};
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let remotes = dir.path().join("remotes.toml");
@@ -1405,9 +1434,18 @@ mod tests {
             kubectl: kubectl.into(),
             helm: dir.path().join("no-helm").into(),
         };
-        let decks = [deck("team-deck", "k7m2q4xa")];
+        let current = dir.path().join("current-config");
+        std::fs::write(&current, "current-context: kind-dev\n").unwrap();
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var("KUBECONFIG", &current) };
+        let decks = [ClusterDeckEntry {
+            kubeconfig: Some("/home/dev/prod-config".into()),
+            context: "prod-east".into(),
+            ..deck("team-deck", "k7m2q4xa")
+        }];
         dot_agent_deck::cluster_link::registry::add(&remotes, decks[0].clone()).unwrap();
-        let remove = |agent: fn() -> bool, failed: Option<manage::AskFailed>| {
+        let remove = |agent: fn() -> bool,
+                      answer: Option<Result<DeckRemoval, manage::AskFailed>>| {
             let mut lines = Vec::new();
             let done = manage_now(
                 ManageRequest::Remove {
@@ -1417,7 +1455,7 @@ mod tests {
                 agent,
                 &programs,
                 &remotes,
-                &mut |_| Err(failed.clone().expect("the deck is not asked")),
+                &mut |_| answer.clone().expect("the deck is not asked"),
                 &mut |line| lines.push(line),
             )
             .unwrap();
@@ -1430,8 +1468,10 @@ mod tests {
             refused,
             dot_agent_deck::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT
         );
-        let (lines, not_sent) =
-            remove(|| false, Some(manage::AskFailed::NotSent("no link".into())));
+        let (lines, not_sent) = remove(
+            || false,
+            Some(Err(manage::AskFailed::NotSent("no link".into()))),
+        );
         assert!(lines[0].starts_with("✓ Check your access"), "{lines:?}");
         assert!(lines[1].starts_with("✗ Delete the agents"), "{lines:?}");
         assert!(
@@ -1441,12 +1481,27 @@ mod tests {
         assert!(not_sent.contains("helm uninstall team-deck"), "{not_sent}");
         let (_, lost) = remove(
             || false,
-            Some(manage::AskFailed::Unknown("it went away".into())),
+            Some(Err(manage::AskFailed::Unknown("it went away".into()))),
         );
         assert!(
             lost.contains("its answer was lost (it went away)"),
             "{lost}"
         );
         assert!(lost.contains("Nothing was uninstalled"), "{lost}");
+        let left = DeckRemoval {
+            atespace: "dot-agent-deck-k7m2q4xa".into(),
+            deleted: 0,
+            left: vec![Left {
+                what: "the sandbox a-1".into(),
+                why: "refused".into(),
+                command: Some("kubectl ate delete actor a-1 -a dot-agent-deck-k7m2q4xa".into()),
+            }],
+        };
+        let (_, incomplete) = remove(|| false, Some(Ok(left)));
+        assert!(
+            incomplete.contains("kubectl ate --kubeconfig /home/dev/prod-config --context prod-east delete actor a-1 -a dot-agent-deck-k7m2q4xa"),
+            "{incomplete}"
+        );
+        assert!(!incomplete.contains("kind-dev"), "{incomplete}");
     }
 }

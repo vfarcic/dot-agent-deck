@@ -24098,7 +24098,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### cluster/setup/093 — A delete Substrate refuses is shown in the TUI with its reason and the owner's command.
 - **Layer:** L1 (`src/ui_manage_deck.rs`, the deck's control API client against a stand-in server that refuses with `FailedPrecondition` and a reason).
 - **Agent:** none.
-- **Asserts:** the removal is incomplete; the result screen says the deck stays installed and shows Substrate's reason and `kubectl ate delete actor …`, and not the deck's token.
+- **Asserts:** the removal is incomplete; the result screen says the deck stays installed and shows Substrate's reason and `kubectl ate … delete actor …` with the deck's saved kubeconfig and context, and not the deck's token.
 - **Does not assert:** a real Substrate, or the client's later steps (`src/cluster_setup/manage.rs`'s stand-in tests).
 - **Platform coverage:** mac+linux.
 

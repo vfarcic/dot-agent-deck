@@ -121,11 +121,15 @@ pub fn describe_parse_error(contents: &str, error: &toml::de::Error) -> String {
     )
 }
 
-/// `path` as a registry error shows it: control and bidi characters escaped,
-/// and its start left out when it is very long.
+/// `path` as a registry error shows it: what a deck list hides hidden
+/// ([`hide_credentials`]), control and bidi characters escaped, and its start
+/// left out when it is very long. For display only: what is read or written
+/// is the path itself.
 pub fn shown_path(path: &Path) -> String {
     const MAX_CHARS: usize = 300;
-    let shown = crate::untrusted_text::escape_control_and_bidi(&path.display().to_string());
+    let shown = crate::untrusted_text::escape_control_and_bidi(&hide_credentials(
+        &path.display().to_string(),
+    ));
     match shown.chars().count().checked_sub(MAX_CHARS) {
         None | Some(0) => shown,
         Some(over) => format!("…{}", shown.chars().skip(over).collect::<String>()),
@@ -1021,7 +1025,7 @@ fn registry_dir(path: &Path) -> &Path {
 fn acquire_edit_lock(path: &Path) -> Result<Option<std::fs::File>, RemoteConfigError> {
     let lock_path = edit_lock_path(path);
     let locked = |reason: String| RemoteConfigError::Locked {
-        path: path.display().to_string(),
+        path: shown_path(path),
         reason,
     };
 
@@ -1074,7 +1078,7 @@ fn acquire_edit_lock(path: &Path) -> Result<Option<std::fs::File>, RemoteConfigE
                 eprintln!(
                     "Editing {} without the cross-process lock, which this filesystem does not \
                      support: {error}",
-                    path.display()
+                    shown_path(path)
                 );
                 return Ok(None);
             }
@@ -1288,7 +1292,7 @@ where
     let dir = registry_dir(path);
     crate::platform::fsperm::create_owner_only_dir(dir).map_err(|source| {
         RemoteConfigError::Io {
-            path: dir.display().to_string(),
+            path: shown_path(dir),
             source,
         }
     })?;
@@ -1307,7 +1311,7 @@ where
     }
     toml::from_str::<RemotesFile>(&rendered).map_err(|_| {
         unwritable(
-            &path.display().to_string(),
+            &shown_path(path),
             "the edit would leave the file unreadable, so nothing was written",
         )
     })?;
@@ -1336,7 +1340,7 @@ pub fn while_locked<T>(remotes: &Path, f: impl FnOnce() -> T) -> Result<T, Remot
     let dir = registry_dir(path);
     crate::platform::fsperm::create_owner_only_dir(dir).map_err(|source| {
         RemoteConfigError::Io {
-            path: dir.display().to_string(),
+            path: shown_path(dir),
             source,
         }
     })?;
@@ -1562,13 +1566,13 @@ fn publish_path(path: &Path) -> Result<std::path::PathBuf, RemoteConfigError> {
             std::fs::canonicalize(path).map_err(|source| {
                 if source.kind() == std::io::ErrorKind::NotFound {
                     unwritable(
-                        &path.display().to_string(),
+                        &shown_path(path),
                         "it is a symlink to a file that does not exist, so nothing was written. \
                          Create the file it points at, or remove the link",
                     )
                 } else {
                     RemoteConfigError::Io {
-                        path: path.display().to_string(),
+                        path: shown_path(path),
                         source,
                     }
                 }
@@ -1577,7 +1581,7 @@ fn publish_path(path: &Path) -> Result<std::path::PathBuf, RemoteConfigError> {
         Ok(_) => Ok(path.to_path_buf()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
         Err(source) => Err(RemoteConfigError::Io {
-            path: path.display().to_string(),
+            path: shown_path(path),
             source,
         }),
     }
@@ -1632,7 +1636,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
     };
     crate::platform::fsperm::create_owner_only_dir(parent).map_err(|source| {
         RemoteConfigError::Io {
-            path: parent.display().to_string(),
+            path: shown_path(parent),
             source,
         }
     })?;
@@ -1674,7 +1678,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(source) => {
                 return Err(RemoteConfigError::Io {
-                    path: tmp_path.display().to_string(),
+                    path: shown_path(&tmp_path),
                     source,
                 });
             }
@@ -1682,7 +1686,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
     }
     let Some((tmp_path, mut tmp_file)) = opened else {
         return Err(RemoteConfigError::Io {
-            path: parent.display().to_string(),
+            path: shown_path(parent),
             source: std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 "every temp file name tried for the save was already taken",
@@ -1704,7 +1708,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
     if let Err(source) = crate::platform::fsperm::set_file_owner_only(&tmp_file) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(RemoteConfigError::Io {
-            path: tmp_path.display().to_string(),
+            path: shown_path(&tmp_path),
             source,
         });
     }
@@ -1713,7 +1717,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
         // Best-effort cleanup; ignore secondary errors.
         let _ = std::fs::remove_file(&tmp_path);
         return Err(RemoteConfigError::Io {
-            path: tmp_path.display().to_string(),
+            path: shown_path(&tmp_path),
             source,
         });
     }
@@ -1722,7 +1726,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
     std::fs::rename(&tmp_path, path).map_err(|source| {
         let _ = std::fs::remove_file(&tmp_path);
         RemoteConfigError::Io {
-            path: path.display().to_string(),
+            path: shown_path(path),
             source,
         }
     })
@@ -1731,6 +1735,29 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder named like a token is hidden in every error about a list in
+    /// it, one that cannot be read and one that cannot be locked; the file
+    /// itself is read at its own path.
+    #[test]
+    fn a_token_in_a_list_s_path_is_in_no_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("glpat-aaaaaaaaaaaaaaaaaaaa");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("remotes.toml");
+        std::fs::write(&path, "remotes = 1").unwrap();
+        assert_eq!(read_registry(&path).unwrap().unwrap(), "remotes = 1");
+        let unread = RemotesFile::load(&path).unwrap_err().to_string();
+        std::fs::create_dir(edit_lock_path(&path)).unwrap();
+        let locked = while_locked(&path, || ()).unwrap_err().to_string();
+        for error in [unread, locked] {
+            assert!(!error.contains("glpat"), "{error}");
+            assert!(
+                error.contains(HIDDEN_CREDENTIAL) && error.contains("remotes.toml"),
+                "{error}"
+            );
+        }
+    }
 
     /// PRD #2662: a line break's two pieces are looked at one by one. The first
     /// 40 characters are a token by themselves and are hidden; the one after

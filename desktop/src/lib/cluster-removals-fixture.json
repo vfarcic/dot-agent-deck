@@ -3,7 +3,7 @@
     "lines": [
       "Removal is incomplete: 1 thing is left. Remove again to carry on.",
       "- actor a-1: the deck may not delete actors here",
-      "  kubectl ate delete actor a-1 -a dot-agent-deck-k7m2q4xa",
+      "  kubectl ate --context prod delete actor a-1 -a dot-agent-deck-k7m2q4xa",
       "The deck stays installed until nothing is left."
     ],
     "steps": [
