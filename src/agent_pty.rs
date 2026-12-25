@@ -33192,7 +33192,7 @@ mod spawn_tests {
         holder
     }
 
-    /// Scenario: Plan §2.3's deadline with the doorbell tick's real admission check, the one that reads the inbox. A test thread holds the inbox hub's lock (a) from before the ring until past its deadline, and (b) from just after the ring's line is typed into a model editor that stops drawing until past its deadline. Each ring returns by the deadline with the writer free while the hub is still held: (a) with nothing written (deadline) and no byte in the pane, (b) unresolved with the cell suspended, the line in the pane and no Enter after it. (c) A hold released well before the deadline lets the ring submit. (d) A hold during which the agent reports working refuses the ring once the hub is free (not admitted), nothing written.
+    /// Scenario: Plan §2.3's deadline with the doorbell tick's real admission check, the one that reads the inbox. A test thread holds the inbox hub's lock (a) from before the ring until past its deadline, and (b) from just after the ring's line is typed into a model editor that stops drawing until past its deadline. Each ring returns by the deadline with the writer free while the hub is still held: (a) with nothing written (deadline) and no byte in the pane, (b) unresolved with the cell suspended, the line in the pane and no Enter after it. (c) A hold released well before the deadline lets the ring submit. (d) A hold during which the agent reports working, or during which only a Codex pane's output is read as working (issue #2995), refuses the ring once the hub is free (not admitted), nothing written.
     #[spec("inbox/doorbell/050")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn doorbell_050_the_real_admission_check_never_holds_the_writer_on_the_hub() {
@@ -33290,41 +33290,64 @@ mod spawn_tests {
         registry.shutdown_all();
 
         // (d) The pane changes while the hub is held: asked again, the app
-        // state refuses the ring.
-        let registry = Arc::new(AgentPtyRegistry::new());
-        let editor = ModelEditor::spawn(&registry, "pane-ring-hub-changed", OnEnter::Submit);
-        let state = idle_with_mail(&editor).await;
-        let (check, message) = production_check(&editor, &state).await;
-        let holder = hold_hub(&registry, Duration::from_millis(600));
-        let pending = ring(&editor, check, message);
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        state.write().await.apply_event(crate::event::AgentEvent {
-            session_id: format!("{}-session", editor.pane),
-            agent_type: crate::event::AgentType::ClaudeCode,
-            event_type: crate::event::EventType::Thinking,
-            tool_name: None,
-            tool_detail: None,
-            cwd: None,
-            timestamp: chrono::Utc::now(),
-            user_prompt: None,
-            metadata: Default::default(),
-            pane_id: Some(editor.pane.clone()),
-            agent_id: Some(editor.id.clone()),
-            agent_version: None,
-            schema_version: None,
-            live_target: None,
-            background: None,
-            background_revision: None,
-        });
-        let (report, _) = pending.await.unwrap();
-        assert_eq!(
-            report.outcome,
-            RingOutcome::Txn(Outcome::NothingWritten(NotTyped::NotAdmitted)),
-            "{report:?}"
-        );
-        assert!(editor.typed().is_empty(), "{:?}", editor.typed());
-        holder.join().unwrap();
-        registry.shutdown_all();
+        // state refuses the ring. Issue #2995: a Codex pane's output, read as
+        // activity where no hook reports a prompt, refuses it too while no
+        // byte is written.
+        for output_only in [false, true] {
+            let registry = Arc::new(AgentPtyRegistry::new());
+            let editor = ModelEditor::spawn(&registry, "pane-ring-hub-changed", OnEnter::Submit);
+            let state = idle_with_mail(&editor).await;
+            let (check, message) = production_check(&editor, &state).await;
+            let holder = hold_hub(&registry, Duration::from_millis(600));
+            let pending = ring(&editor, check, message);
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let (agent_type, metadata) = if output_only {
+                use crate::event::*;
+                let metadata = [
+                    (
+                        WRAPPER_OUTPUT_CLASSIFIED_METADATA_KEY,
+                        WRAPPER_OUTPUT_CLASSIFIED_METADATA_VALUE,
+                    ),
+                    (
+                        WRAPPER_PROMPT_REPORTS_UNAVAILABLE_METADATA_KEY,
+                        WRAPPER_PROMPT_REPORTS_UNAVAILABLE_METADATA_VALUE,
+                    ),
+                ];
+                (
+                    AgentType::Codex,
+                    metadata.map(|(k, v)| (k.to_string(), v.to_string())).into(),
+                )
+            } else {
+                (crate::event::AgentType::ClaudeCode, Default::default())
+            };
+            state.write().await.apply_event(crate::event::AgentEvent {
+                session_id: format!("{}-session", editor.pane),
+                agent_type,
+                event_type: crate::event::EventType::Thinking,
+                tool_name: None,
+                tool_detail: None,
+                cwd: None,
+                timestamp: chrono::Utc::now(),
+                user_prompt: None,
+                metadata,
+                pane_id: Some(editor.pane.clone()),
+                agent_id: Some(editor.id.clone()),
+                agent_version: None,
+                schema_version: None,
+                live_target: None,
+                background: None,
+                background_revision: None,
+            });
+            let (report, _) = pending.await.unwrap();
+            assert_eq!(
+                report.outcome,
+                RingOutcome::Txn(Outcome::NothingWritten(NotTyped::NotAdmitted)),
+                "output only: {output_only}: {report:?}"
+            );
+            assert!(editor.typed().is_empty(), "{:?}", editor.typed());
+            holder.join().unwrap();
+            registry.shutdown_all();
+        }
     }
 
     /// Scenario: The model editor stops drawing, so the deck's line is typed and never echoed and the attempt will end suspended; while that ring holds the writer, a second ring for the same generation is started and waits for the writer. Once the first ring releases the writer with the cell suspended, the second is not admitted (suspended) and types nothing: the pane holds only the first line.

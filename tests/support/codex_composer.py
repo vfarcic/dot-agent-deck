@@ -23,6 +23,16 @@ Files beside `base` (argv[1]) steer it, each read on every loop:
   .browser_on_rest open the hooks browser on reading the first byte after a
                   whole token head, before that byte is acted on, so the
                   browser takes it and everything after it (issue #2955)
+  .hook_on_head   a hook event: run the deck's Codex hook for it the moment
+                  the composer holds a whole token head, before the head is
+                  drawn (removed when done, issue #2995)
+  .hook_on_rest   the same on a whole line that starts with a token head, and
+                  0.4 s after reading it, so what the head's own drawing made
+                  the wrapper report has gone out first
+  .turn_on_head   start a turn on a whole token head, in the same write as
+                  the head: from then on a `Working` row with a counter is
+                  redrawn above the composer, which keeps taking keys. No
+                  hook reports it
   .keep           an Enter keeps the draft (Codex's paste-burst Enter)
   .swallow        an Enter empties the composer and submits nothing
   .extra          a transcript row to draw above the composer (dim `›`)
@@ -35,6 +45,7 @@ Files beside `base` (argv[1]) steer it, each read on every loop:
                   transcript
 At 24 rows or fewer it draws no logo before the first prompt, as Codex does
 at 24 x 80, so that frame has no width witness.
+`-C <dir>` on its command line makes it work in <dir>, as Codex's own does.
 It writes .pid, .bytes (every byte read), .inputs (each read with its
 CLOCK_MONOTONIC time), .dialog_bytes, .turns (each submitted line), .hooks
 (what the prompt hook printed) and, once the browser opened, .browser_state
@@ -128,6 +139,8 @@ def positionals(argv):
     for arg in rest:
         if arg == '-c':
             next(rest, None)
+        elif arg == '-C':
+            os.chdir(next(rest))
         else:
             out.append(arg)
     return out
@@ -274,6 +287,7 @@ class HooksBrowser:
 
 
 browser = None
+turn = None  # when the turn `.turn_on_head` starts began
 transcript = []
 MARKER = b'\x1b[?2026h\x1b[1;1H\x1b[J'
 DIALOGS = {
@@ -442,6 +456,9 @@ def redraw():
         out += b'\x1b[?2026l'
         os.write(1, bytes(out))
         return
+    if turn is not None:
+        out += at(row, 0) + ('Working (%.1fs, esc to interrupt)' % (time.monotonic() - turn)).encode()
+        row += 2
     prompt_row = row
     out += at(prompt_row, 0) + b'\x1b[1m\xe2\x80\xba\x1b[0m '
     lines = wrapped(composer, cols - 2)
@@ -490,6 +507,13 @@ def is_head(text):
             and all(0x61 <= c <= 0x7a for c in text[1:7]))
 
 
+def hook_once(name):
+    event = text_of(name)
+    if event:
+        os.remove(base + name)
+        run_hook(event, {'tool_name': 'Bash', 'tool_input': {'command': 'true'}})
+
+
 typed = Input()
 if not external_edit:
     # Codex turns it on before its first frame; ExternalEdit does it itself.
@@ -510,6 +534,8 @@ while True:
     if not select.select([0], [], [], 0.025)[0]:
         read = typed.idle()
         if not read:
+            if turn is not None:
+                redraw()
             continue
     else:
         chunk = os.read(0, 4096)
@@ -571,6 +597,13 @@ while True:
         with open(base + '.dialog', 'w') as f:
             f.write('trust')
         seen = (dialog_now(), text_of('.extra'), flag('.hidden'))
+    if is_head(bytes(composer)):
+        hook_once('.hook_on_head')
+        if flag('.turn_on_head') and turn is None:
+            turn = time.monotonic()
+    elif is_head(bytes(composer[:8])) and flag('.hook_on_rest'):
+        time.sleep(0.4)
+        hook_once('.hook_on_rest')
     if submitted is not None:
         transcript.append(submitted)
         turns.write(json.dumps({'time': time.monotonic(), 'line': submitted.decode('utf-8', 'replace')}) + '\n')
