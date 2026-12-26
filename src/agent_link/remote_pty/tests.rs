@@ -188,6 +188,29 @@ fn bounded<T: Send + 'static>(what: &str, step: impl FnOnce() -> T + Send + 'sta
         .unwrap_or_else(|e| panic!("{what}: not done within {STEP:?} ({e})"))
 }
 
+/// Read `stream` into `seen` until its other end finishes sending, keeping
+/// what came before an error. It asks again every few milliseconds rather than
+/// blocking: macOS can leave a thread that is blocked in `recv` on a Unix
+/// socket asleep after the other end's half-close, with the end of file
+/// already there to read.
+fn read_to_eof(
+    stream: &mut std::os::unix::net::UnixStream,
+    seen: &mut String,
+) -> std::io::Result<()> {
+    stream.set_nonblocking(true)?;
+    let mut buf = [0u8; 4096];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => return stream.set_nonblocking(false),
+            Ok(n) => seen.push_str(&String::from_utf8_lossy(&buf[..n])),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Scenario: Start a Claude pane on an in-process agent host, resize it and type a command, then send its Thinking hook alongside a hook claiming to be Codex. Output and the genuine status arrive, no relayed status claims another agent type, and stopping the pane ends its output and cleans up the launch.
 #[test]
 fn a_remote_pty_runs_an_agent_on_its_host() {
@@ -204,8 +227,8 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     let (relayed_tx, relayed) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut line = Vec::new();
-        stream.read_to_end(&mut line).unwrap();
+        let mut line = String::new();
+        read_to_eof(&mut stream, &mut line).unwrap();
         stream.write_all(b"answered\n").unwrap();
         let _ = relayed_tx.send(line);
     });
@@ -269,7 +292,6 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     // A status hook connection inside the host is relayed into the
     // daemon's socket, and its answer comes back.
     let mut hook = crate::agent_host::test_support::connect_blocking(&relay);
-    let hook_deadline = Instant::now() + STEP;
     let status = status_line("remote-1");
     let mut other_type: serde_json::Value = serde_json::from_str(&status).unwrap();
     other_type["agent_type"] = "codex".into();
@@ -277,29 +299,11 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     hook.write_all(format!("{status}\n{other_type}\n").as_bytes())
         .unwrap();
     hook.shutdown(std::net::Shutdown::Write).unwrap();
-    // The answer, read to its end within one step in all: each read waits
-    // only for what is left of it.
-    let mut answer = Vec::new();
-    let mut buf = [0u8; 1024];
-    loop {
-        let left = hook_deadline.saturating_duration_since(Instant::now());
-        assert!(
-            !left.is_zero(),
-            "the hook's answer did not end within {STEP:?}: {answer:?}"
-        );
-        // macOS refuses the option once the other end has closed, when the
-        // read answers at once with what is left; any other refusal fails.
-        crate::hook::timeouts_set(hook.set_read_timeout(Some(left)), || {
-            crate::hook::peer_hung_up(&hook)
-        })
-        .expect("bound the read");
-        match hook.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => answer.extend_from_slice(&buf[..n]),
-            Err(e) => panic!("the hook's answer did not end within {STEP:?} ({e}): {answer:?}"),
-        }
-    }
-    let answer = String::from_utf8_lossy(&answer).into_owned();
+    let answer = bounded("the end of the hook's answer", move || {
+        let mut answer = String::new();
+        read_to_eof(&mut hook, &mut answer).unwrap();
+        answer
+    });
     let got: Vec<serde_json::Value> = relayed
         .recv_timeout(STEP)
         .unwrap_or_else(|e| {
@@ -309,9 +313,9 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
                  who dropped it"
             )
         })
-        .split(|b| *b == b'\n')
+        .lines()
         .filter(|line| !line.is_empty())
-        .map(|line| serde_json::from_slice(line).expect("a status JSON line"))
+        .map(|line| serde_json::from_str(line).expect("a status JSON line"))
         .collect();
     assert!(got.contains(&serde_json::from_str(&status).unwrap()));
     assert_eq!(answer, "answered\n");
@@ -398,7 +402,7 @@ fn a_relayed_dispatch_or_other_message_is_refused() {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let mut got = String::new();
-            let _ = stream.read_to_string(&mut got);
+            let _ = read_to_eof(&mut stream, &mut got);
             sink.lock().unwrap().push(got);
         }
     });
@@ -436,7 +440,7 @@ fn a_relayed_dispatch_or_other_message_is_refused() {
             hook.write_all(line.as_bytes()).unwrap();
             hook.shutdown(std::net::Shutdown::Write).unwrap();
             let mut answer = String::new();
-            hook.read_to_string(&mut answer).unwrap();
+            read_to_eof(&mut hook, &mut answer).unwrap();
             answer
         })
     };
@@ -532,7 +536,7 @@ fn a_refused_hook_takes_no_relay_slot() {
         hook.write_all(line.as_bytes()).unwrap();
         hook.shutdown(std::net::Shutdown::Write).unwrap();
         let mut answer = String::new();
-        let _ = hook.read_to_string(&mut answer);
+        let _ = read_to_eof(&mut hook, &mut answer);
         answer
     };
     for _ in 0..super::RELAYS_PER_PANE {
@@ -1013,7 +1017,7 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let mut got = String::new();
-            let _ = stream.read_to_string(&mut got);
+            let _ = read_to_eof(&mut stream, &mut got);
             sink.lock().unwrap().push(got);
         }
     });
@@ -1079,7 +1083,7 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
         hook
     });
     let _current = bounded("the end of the successor's hook answer", move || {
-        current.read_to_end(&mut Vec::new()).unwrap();
+        read_to_eof(&mut current, &mut String::new()).unwrap();
         current
     });
     assert_eq!(
@@ -1112,7 +1116,7 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
         hook
     });
     let _hook = bounded("the end of the retired host's answer", move || {
-        let _ = hook.read_to_string(&mut String::new());
+        let _ = read_to_eof(&mut hook, &mut String::new());
         hook
     });
     std::thread::sleep(Duration::from_millis(300));
@@ -1880,7 +1884,7 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let mut text = String::new();
-            let _ = stream.read_to_string(&mut text);
+            let _ = read_to_eof(&mut stream, &mut text);
             for line in text.lines().filter(|l| !l.is_empty()) {
                 let _ = got_tx.send(serde_json::from_str(line).unwrap());
             }
