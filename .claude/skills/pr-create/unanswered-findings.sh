@@ -226,7 +226,8 @@ read_greptile() {
     return
   fi
   awk '
-    index($0, "Findings</h2>") { on = 1; next }
+    # The heading may hold a link after its text (issue #3018).
+    /^<h[1-6]>Findings *</ { on = 1; next }
     on && /^<h[1-6]>/ { exit }
     on && /^[0-9]+\. / && index($0, "**") {
       num = $0; sub(/\..*/, "", num)
