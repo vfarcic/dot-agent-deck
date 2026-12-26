@@ -332,15 +332,16 @@ pub fn control_failure(error: &ControlError, address: &str) -> CheckPiece {
             format!("The control API refused the token: {m}"),
             MOUNT_REMEDY,
         ),
-        ControlError::PermissionDenied(m) | ControlError::NotFound(m) | ControlError::Other(m) => {
-            CheckPiece::fail(
-                id,
-                format!(
-                    "The control API at {address} answered with an error, so the token is not confirmed: {m}"
-                ),
-                "Check that the address the deck was installed with is Substrate's control API; if it is, test again.",
-            )
-        }
+        ControlError::PermissionDenied(m)
+        | ControlError::NotFound(m)
+        | ControlError::NoRoom(m)
+        | ControlError::Other(m) => CheckPiece::fail(
+            id,
+            format!(
+                "The control API at {address} answered with an error, so the token is not confirmed: {m}"
+            ),
+            "Check that the address the deck was installed with is Substrate's control API; if it is, test again.",
+        ),
     }
 }
 

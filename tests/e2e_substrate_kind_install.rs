@@ -641,7 +641,8 @@ fn kind_042_a_loopback_capture_in_the_deck_pod_sees_only_ciphertext() {
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
 
-    let reply = repository::request(&address, start_body(&answering("KIND042-READY"), "kind042"));
+    let reply =
+        repository::approve_and_start(&address, start_body(&answering("KIND042-READY"), "kind042"));
     assert_eq!(reply["ok"], true, "start: {reply}");
     let id = reply["id"].as_str().unwrap().to_string();
     let client = DaemonClient::new(address.clone());
@@ -836,7 +837,8 @@ fn kind_050_certificate_grants_warn_by_name_and_agents_still_start() {
         "the settings list the warning: {problems}"
     );
 
-    let reply = repository::request(&address, start_body(&answering("KIND050-READY"), "kind050"));
+    let reply =
+        repository::approve_and_start(&address, start_body(&answering("KIND050-READY"), "kind050"));
     assert_eq!(reply["ok"], true, "an agent still starts: {reply}");
     let id = reply["id"].as_str().unwrap().to_string();
     let client = DaemonClient::new(address.clone());
@@ -924,7 +926,7 @@ fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
         );
         let mut body = start_body(&script, &format!("kind045-{pane}"));
         body["agent_type"] = serde_json::json!(agent_type);
-        let reply = repository::request(&address, body);
+        let reply = repository::approve_and_start(&address, body);
         assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
         reply["id"].as_str().unwrap().to_string()
     };
@@ -1852,7 +1854,7 @@ fn actors(install: &Install) -> Vec<serde_json::Value> {
 
 /// Start a stand-in through the link, and wait until it prints `ready`.
 fn start_ready(rt: &tokio::runtime::Runtime, address: &Path, pane: &str, ready: &str) -> String {
-    let reply = repository::request(address, start_body(&answering(ready), pane));
+    let reply = repository::approve_and_start(address, start_body(&answering(ready), pane));
     assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
     let id = reply["id"].as_str().unwrap().to_string();
     let mut attached = rt
@@ -1888,7 +1890,7 @@ fn kind_048_a_removed_deck_leaves_an_empty_atespace_from_every_stopping_point() 
     // The deck lets an agent sleep only once it reports that it is idle: this
     // one says it finished, as an agent's hook does, right after its first
     // line (KinD run of M9e: a plain shell loop never sleeps).
-    let reply = repository::request(
+    let reply = repository::approve_and_start(
         &address,
         start_body(
             &format!(
@@ -1985,7 +1987,7 @@ fn kind_048_a_removed_deck_leaves_an_empty_atespace_from_every_stopping_point() 
     second.wait_rollout();
     let link = link_connection(&rt, &second);
     let address = link.connect_address().to_path_buf();
-    let refused = repository::request(
+    let refused = repository::approve_and_start(
         &address,
         start_body(&answering("KIND048B-AGAIN"), "kind048b-again"),
     );
@@ -2203,7 +2205,7 @@ fn kind_055_changed_credentials_replace_the_pod_and_reach_new_agents() {
             "stty -echo; printf 'READY-%s\\n' {pane}; while read -r ask; do for h in {HOSTS}; do curl -s -m 20 -o /dev/null -H 'authorization: {OWN}' \"http://$h.{}/$ask\"; done; printf 'ASKED-%s\\n' \"$ask\"; done",
             install.stub,
         );
-        let reply = repository::request(address, start_body(&script, pane));
+        let reply = repository::approve_and_start(address, start_body(&script, pane));
         assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
         let id = reply["id"].as_str().unwrap().to_string();
         let mut attached = rt

@@ -44,6 +44,8 @@ pub enum ControlError {
     PermissionDenied(String),
     /// The atespace (or other resource) does not exist.
     NotFound(String),
+    /// No worker has room for the actor.
+    NoRoom(String),
     /// Any other answer.
     Other(String),
 }
@@ -56,6 +58,7 @@ impl std::fmt::Display for ControlError {
             | Self::Unauthenticated(s)
             | Self::PermissionDenied(s)
             | Self::NotFound(s)
+            | Self::NoRoom(s)
             | Self::Other(s) => s,
         };
         f.write_str(text)
@@ -220,7 +223,7 @@ impl BearerToken {
             text.push_str(": ");
             text.push_str(&why);
         }
-        ControlError::Other(text)
+        ControlError::NoRoom(text)
     }
 }
 
@@ -1051,7 +1054,7 @@ mod error_text_tests {
         );
 
         let mut control = refused(Code::ResourceExhausted, "the quota is 10 actors").await;
-        let no_room = Err(ControlError::Other(format!(
+        let no_room = Err(ControlError::NoRoom(format!(
             "the cluster has no room for the agent: {}",
             framed("the quota is 10 actors")
         )));

@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use super::ateapi_v1 as api;
 use super::cluster_deck::ClusterDeck;
-use super::control::Control;
+use super::control::{Control, ControlError};
 use super::credentials::Access;
 use super::kube;
 use super::router::{self, RouterIdentity};
@@ -539,11 +539,59 @@ pub async fn provision(
         .create_actor_egress_policy(&r.atespace, actor, plan.egress(&r.atespace, &[])?)
         .await
         .map_err(|e| format!("the agent's egress policy could not be created: {e}"))?;
-    control
-        .resume_actor(&r.atespace, actor)
-        .await
-        .map_err(|e| e.to_string())?;
+    place(&mut control, &r.atespace, actor).await?;
     wait_running(&mut control, &r.atespace, actor, RUNNING_LIMIT, "start").await
+}
+
+/// How long after the deck deleted an actor Substrate may still count it on
+/// its worker: a delete is answered before the worker is free again, and the
+/// start that follows a repository's reading comes some 20 ms later (KinD
+/// run of M9f).
+const FREEING: Duration = Duration::from_secs(5);
+
+/// When this process last deleted an actor.
+static LAST_DELETED: Mutex<Option<tokio::time::Instant>> = Mutex::new(None);
+
+/// Give the actor `actor` a worker and start it, waiting for one the deck's
+/// own last delete is about to free ([`FREEING`]).
+async fn place(control: &mut Control, atespace: &str, actor: &str) -> Result<(), String> {
+    let deleted = *LAST_DELETED.lock().unwrap_or_else(|e| e.into_inner());
+    let resume = ControlStates {
+        control,
+        atespace,
+        actor,
+    };
+    place_until(resume, deleted.map(|at| at + FREEING))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Where [`place_until`] asks for a worker.
+trait Placement {
+    fn resume(&mut self) -> impl std::future::Future<Output = Result<(), ControlError>> + Send;
+}
+
+impl Placement for ControlStates<'_> {
+    async fn resume(&mut self) -> Result<(), ControlError> {
+        self.control.resume_actor(self.atespace, self.actor).await
+    }
+}
+
+/// Ask for a worker, again while there is no room and `until` has not passed.
+async fn place_until(
+    mut placement: impl Placement,
+    until: Option<tokio::time::Instant>,
+) -> Result<(), ControlError> {
+    loop {
+        match placement.resume().await {
+            Err(ControlError::NoRoom(_))
+                if until.is_some_and(|until| tokio::time::Instant::now() < until) =>
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            answered => return answered,
+        }
+    }
 }
 
 /// Wait until the actor `actor` runs, within `limit`; one that crashes
@@ -778,6 +826,8 @@ impl SubstrateTransport {
             runtime.shutdown_background();
             match outcome {
                 Ok(Ok(())) => {
+                    *LAST_DELETED.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(tokio::time::Instant::now());
                     tracing::info!(%actor, "substrate: deleted the agent's actor");
                     Ok(())
                 }
@@ -962,10 +1012,7 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
     fn resume(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let mut control = self.made()?.control().await?;
-            control
-                .resume_actor(self.atespace(), &self.actor)
-                .await
-                .map_err(|e| e.to_string())?;
+            place(&mut control, self.atespace(), &self.actor).await?;
             wait_running(
                 &mut control,
                 self.atespace(),
@@ -1038,6 +1085,36 @@ mod tests {
 
     use super::super::cluster_deck::fixture;
     use super::*;
+
+    /// Scenario: Substrate has no worker free when the deck starts an agent. Right after the deck deleted another agent it asks again until that one's worker is free, gives up with Substrate's reason once that takes too long, and with no agent deleted it says so at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_waits_for_the_worker_the_decks_own_delete_frees() {
+        struct Full {
+            until: tokio::time::Instant,
+            asked: usize,
+        }
+        impl Placement for &mut Full {
+            async fn resume(&mut self) -> Result<(), ControlError> {
+                self.asked += 1;
+                if tokio::time::Instant::now() < self.until {
+                    return Err(ControlError::NoRoom("no worker".into()));
+                }
+                Ok(())
+            }
+        }
+        let now = tokio::time::Instant::now();
+        let full = |until| Full { until, asked: 0 };
+        let mut briefly = full(now + Duration::from_millis(250));
+        assert_eq!(place_until(&mut briefly, Some(now + FREEING)).await, Ok(()));
+        assert_eq!(briefly.asked, 4);
+        let no_room = Err(ControlError::NoRoom("no worker".into()));
+        let mut stays = full(now + 10 * FREEING);
+        assert_eq!(place_until(&mut stays, Some(now + FREEING)).await, no_room);
+        assert!(now.elapsed() < 2 * FREEING);
+        let mut none_deleted = full(now + 10 * FREEING);
+        assert_eq!(place_until(&mut none_deleted, None).await, no_room);
+        assert_eq!(none_deleted.asked, 1);
+    }
 
     /// Scenario: The control API token's file sits on a mount that stalls, so its read never returns while each caller gives up after its deadline, as the link's repeated state questions after a failed suspend do. Only one read is started however many callers give up, the next caller after the mount recovers takes that read's answer, and a later caller starts a fresh read (audit A8-1).
     #[tokio::test]
