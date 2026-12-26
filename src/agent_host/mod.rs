@@ -1056,16 +1056,20 @@ pub(crate) mod test_support {
     /// A shell prefix for a generation's command that relays each
     /// `(listen, to)` pair in the background: a connection to `listen` is
     /// carried to `to` from inside the generation, so the host serves it
-    /// (audit M1 serves only the running generation's processes).
+    /// (audit M1 serves only the running generation's processes). It never
+    /// blocks in `recv`, which macOS can leave asleep at the end of a stream.
     pub(crate) fn relays(pairs: &[(&std::path::Path, &std::path::Path)]) -> String {
-        const RELAY: &str = r#"import socket,sys,threading
+        const RELAY: &str = r#"import select,socket,sys,threading
 srv=socket.socket(socket.AF_UNIX)
 srv.bind(sys.argv[1])
 srv.listen(16)
 def pipe(a,b):
     while True:
+        select.select([a],[],[],0.05)
         try:
-            d=a.recv(65536)
+            d=a.recv(65536,socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            continue
         except OSError:
             d=b""
         if not d:

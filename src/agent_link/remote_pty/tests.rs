@@ -89,19 +89,32 @@ fn with_hook_relay(served: &Served, command: &str) -> (String, std::path::PathBu
     )
 }
 
-fn read_until(reader: &mut dyn Read, seen: &mut String, needle: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut buf = [0u8; 4096];
+/// Read into `seen` until it holds `needle`, for at most [`STEP`] in all.
+/// Each read runs on a thread of its own, which gives the reader back: a read
+/// that never returns fails the test rather than holding it.
+fn read_until(reader: &mut Box<dyn Read + Send>, seen: &mut String, needle: &str) {
+    let deadline = Instant::now() + STEP;
     while !seen.contains(needle) {
-        assert!(Instant::now() < deadline, "no {needle:?} in {seen:?}");
-        let n = reader.read(&mut buf).expect("reads");
-        assert!(n > 0, "EOF before {needle:?}: {seen:?}");
-        seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+        let mut taken = std::mem::replace(reader, Box::new(std::io::empty()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            let got = taken.read(&mut buf).map(|n| buf[..n].to_vec());
+            let _ = tx.send((taken, got));
+        });
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok((back, got)) = rx.recv_timeout(left) else {
+            panic!("no {needle:?} within {STEP:?}: {seen:?}");
+        };
+        *reader = back;
+        let got = got.expect("reads");
+        assert!(!got.is_empty(), "EOF before {needle:?}: {seen:?}");
+        seen.push_str(&String::from_utf8_lossy(&got));
     }
 }
 
-/// How long one step of [`a_remote_pty_runs_an_agent_on_its_host`] may take:
-/// each takes well under a second on Linux and macOS alike, so a step past
+/// How long one step of a test here may take: each takes well under a second
+/// on Linux and macOS alike, or a few where the agent sleeps, so a step past
 /// this is stuck, and the test fails naming it rather than running into
 /// nextest's timeout with nothing said.
 const STEP: Duration = Duration::from_secs(30);
@@ -175,6 +188,29 @@ fn bounded<T: Send + 'static>(what: &str, step: impl FnOnce() -> T + Send + 'sta
         .unwrap_or_else(|e| panic!("{what}: not done within {STEP:?} ({e})"))
 }
 
+/// Read `stream` into `seen` until its other end finishes sending, keeping
+/// what came before an error. It asks again every few milliseconds rather than
+/// blocking: macOS can leave a thread that is blocked in `recv` on a Unix
+/// socket asleep after the other end's half-close, with the end of file
+/// already there to read.
+fn read_to_eof(
+    stream: &mut std::os::unix::net::UnixStream,
+    seen: &mut String,
+) -> std::io::Result<()> {
+    stream.set_nonblocking(true)?;
+    let mut buf = [0u8; 4096];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => return stream.set_nonblocking(false),
+            Ok(n) => seen.push_str(&String::from_utf8_lossy(&buf[..n])),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Scenario: Start a Claude pane on an in-process agent host, resize it and type a command, then send its Thinking hook alongside a hook claiming to be Codex. Output and the genuine status arrive, no relayed status claims another agent type, and stopping the pane ends its output and cleans up the launch.
 #[test]
 fn a_remote_pty_runs_an_agent_on_its_host() {
@@ -191,8 +227,8 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     let (relayed_tx, relayed) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut line = Vec::new();
-        stream.read_to_end(&mut line).unwrap();
+        let mut line = String::new();
+        read_to_eof(&mut stream, &mut line).unwrap();
         stream.write_all(b"answered\n").unwrap();
         let _ = relayed_tx.send(line);
     });
@@ -256,7 +292,6 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     // A status hook connection inside the host is relayed into the
     // daemon's socket, and its answer comes back.
     let mut hook = crate::agent_host::test_support::connect_blocking(&relay);
-    let hook_deadline = Instant::now() + STEP;
     let status = status_line("remote-1");
     let mut other_type: serde_json::Value = serde_json::from_str(&status).unwrap();
     other_type["agent_type"] = "codex".into();
@@ -264,29 +299,11 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     hook.write_all(format!("{status}\n{other_type}\n").as_bytes())
         .unwrap();
     hook.shutdown(std::net::Shutdown::Write).unwrap();
-    // The answer, read to its end within one step in all: each read waits
-    // only for what is left of it.
-    let mut answer = Vec::new();
-    let mut buf = [0u8; 1024];
-    loop {
-        let left = hook_deadline.saturating_duration_since(Instant::now());
-        assert!(
-            !left.is_zero(),
-            "the hook's answer did not end within {STEP:?}: {answer:?}"
-        );
-        // macOS refuses the option once the other end has closed, when the
-        // read answers at once with what is left; any other refusal fails.
-        crate::hook::timeouts_set(hook.set_read_timeout(Some(left)), || {
-            crate::hook::peer_hung_up(&hook)
-        })
-        .expect("bound the read");
-        match hook.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => answer.extend_from_slice(&buf[..n]),
-            Err(e) => panic!("the hook's answer did not end within {STEP:?} ({e}): {answer:?}"),
-        }
-    }
-    let answer = String::from_utf8_lossy(&answer).into_owned();
+    let answer = bounded("the end of the hook's answer", move || {
+        let mut answer = String::new();
+        read_to_eof(&mut hook, &mut answer).unwrap();
+        answer
+    });
     let got: Vec<serde_json::Value> = relayed
         .recv_timeout(STEP)
         .unwrap_or_else(|e| {
@@ -296,9 +313,9 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
                  who dropped it"
             )
         })
-        .split(|b| *b == b'\n')
+        .lines()
         .filter(|line| !line.is_empty())
-        .map(|line| serde_json::from_slice(line).expect("a status JSON line"))
+        .map(|line| serde_json::from_str(line).expect("a status JSON line"))
         .collect();
     assert!(got.contains(&serde_json::from_str(&status).unwrap()));
     assert_eq!(answer, "answered\n");
@@ -385,7 +402,7 @@ fn a_relayed_dispatch_or_other_message_is_refused() {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let mut got = String::new();
-            let _ = stream.read_to_string(&mut got);
+            let _ = read_to_eof(&mut stream, &mut got);
             sink.lock().unwrap().push(got);
         }
     });
@@ -413,16 +430,19 @@ fn a_relayed_dispatch_or_other_message_is_refused() {
         child, mut reader, ..
     } = pty;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
 
     let host_hook = relay;
     let send = |line: String| {
-        let mut hook = crate::agent_host::test_support::connect_blocking(&host_hook);
-        hook.write_all(line.as_bytes()).unwrap();
-        hook.shutdown(std::net::Shutdown::Write).unwrap();
-        let mut answer = String::new();
-        hook.read_to_string(&mut answer).unwrap();
-        answer
+        let host_hook = host_hook.clone();
+        bounded("a hook's exchange with the host", move || {
+            let mut hook = crate::agent_host::test_support::connect_blocking(&host_hook);
+            hook.write_all(line.as_bytes()).unwrap();
+            hook.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut answer = String::new();
+            read_to_eof(&mut hook, &mut answer).unwrap();
+            answer
+        })
     };
     let dispatch = serde_json::json!({
         "message_type": "dispatch",
@@ -508,7 +528,7 @@ fn a_refused_hook_takes_no_relay_slot() {
         child, mut reader, ..
     } = pty;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
 
     let host_hook = relay;
     let send = move |line: String| {
@@ -516,7 +536,7 @@ fn a_refused_hook_takes_no_relay_slot() {
         hook.write_all(line.as_bytes()).unwrap();
         hook.shutdown(std::net::Shutdown::Write).unwrap();
         let mut answer = String::new();
-        let _ = hook.read_to_string(&mut answer);
+        let _ = read_to_eof(&mut hook, &mut answer);
         answer
     };
     for _ in 0..super::RELAYS_PER_PANE {
@@ -533,7 +553,9 @@ fn a_refused_hook_takes_no_relay_slot() {
     }
 
     let started = Instant::now();
-    let answer = send("{\"message_type\":\"dispatch\",\"pane_id\":\"remote-3\"}\n".into());
+    let answer = bounded("the refused hook's exchange with the host", move || {
+        send("{\"message_type\":\"dispatch\",\"pane_id\":\"remote-3\"}\n".into())
+    });
     let took = started.elapsed();
     assert_eq!(answer, "", "closed with no answer");
     assert!(
@@ -695,7 +717,7 @@ fn dropping_the_child_ends_the_session_while_the_writer_is_held() {
         ..
     } = pty;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
 
     crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
     // An attached client's handle on the writer outlives the agent.
@@ -775,7 +797,7 @@ fn a_session_ends_though_a_read_it_abandoned_never_finishes() {
         ..
     } = pty;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
 
     crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
     drop((child, master, writer, reader));
@@ -814,7 +836,7 @@ fn a_held_session_starts_the_next_generation_on_the_same_host() {
         ..
     } = first;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "first-generation");
+    read_until(&mut reader, &mut seen, "first-generation");
 
     let hold = launch.hold().expect("a live session can be held");
     crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
@@ -834,7 +856,7 @@ fn a_held_session_starts_the_next_generation_on_the_same_host() {
         ..
     } = second;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "second-generation");
+    read_until(&mut reader, &mut seen, "second-generation");
     drop(hold);
     assert!(
         !cleaned.load(Ordering::SeqCst),
@@ -995,7 +1017,7 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let mut got = String::new();
-            let _ = stream.read_to_string(&mut got);
+            let _ = read_to_eof(&mut stream, &mut got);
             sink.lock().unwrap().push(got);
         }
     });
@@ -1031,8 +1053,11 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
         ..
     } = pty;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
-    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    read_until(&mut reader, &mut seen, "ready");
+    let mut child = bounded("the kill's exit coming back over the link", move || {
+        crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+        child
+    });
     assert!(child.try_wait().unwrap().is_some(), "exited");
 
     let successor_host = serve_host();
@@ -1050,11 +1075,17 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
         ("DOT_AGENT_DECK_PANE_CAPABILITY".into(), "t".into()),
     ];
     let mut successor_pty = successor.start(start).unwrap();
-    read_until(&mut *successor_pty.reader, &mut String::new(), "SUCCESSOR");
-    let mut current = crate::agent_host::test_support::connect_blocking(&successor_relay);
-    writeln!(current, "{}", status_line("remote-4")).unwrap();
-    current.shutdown(std::net::Shutdown::Write).unwrap();
-    current.read_to_end(&mut Vec::new()).unwrap();
+    read_until(&mut successor_pty.reader, &mut String::new(), "SUCCESSOR");
+    let mut current = bounded("sending the successor's hook", move || {
+        let mut hook = crate::agent_host::test_support::connect_blocking(&successor_relay);
+        writeln!(hook, "{}", status_line("remote-4")).unwrap();
+        hook.shutdown(std::net::Shutdown::Write).unwrap();
+        hook
+    });
+    let _current = bounded("the end of the successor's hook answer", move || {
+        read_to_eof(&mut current, &mut String::new()).unwrap();
+        current
+    });
     assert_eq!(
         received.lock().unwrap().len(),
         1,
@@ -1065,7 +1096,6 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
     // The retired generation's host, reached from outside any generation it
     // runs: what a process the retired generation left behind would do.
     let host_hook = served.dir.path().join("run").join("h.sock");
-    let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
     let command = |token| {
         serde_json::json!({"message_type":"delegate",
         "pane_id":"remote-4", "token":token, "to":["worker"],
@@ -1073,18 +1103,22 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
     };
     // The host may close it unread (audit M1), so the writes and the read
     // may fail; what counts is that nothing reaches the daemon.
-    let _ = hook.write_all(
-        format!(
-            "{}\n{}\n{}\n",
-            status_line("remote-4"),
-            command("retired-token"),
-            command("t")
-        )
-        .as_bytes(),
+    let late = format!(
+        "{}\n{}\n{}\n",
+        status_line("remote-4"),
+        command("retired-token"),
+        command("t")
     );
-    let _ = hook.shutdown(std::net::Shutdown::Write);
-    let mut answer = String::new();
-    let _ = hook.read_to_string(&mut answer);
+    let mut hook = bounded("sending the retired host's late hook", move || {
+        let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
+        let _ = hook.write_all(late.as_bytes());
+        let _ = hook.shutdown(std::net::Shutdown::Write);
+        hook
+    });
+    let _hook = bounded("the end of the retired host's answer", move || {
+        let _ = read_to_eof(&mut hook, &mut String::new());
+        hook
+    });
     std::thread::sleep(Duration::from_millis(300));
     assert!(
         received.lock().unwrap().is_empty(),
@@ -1290,7 +1324,7 @@ fn a_slow_identity_is_not_cut_short_by_the_dial_limit() {
         child, mut reader, ..
     } = pty;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     assert_eq!(launch.link_state(), super::LinkState::Connected);
     drop((child, reader));
 }
@@ -1339,10 +1373,10 @@ fn a_large_paste_to_a_slow_reader_arrives_whole() {
         ..
     } = pty;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "READY");
+    read_until(&mut reader, &mut seen, "READY");
     let typed = paste.clone();
     let typing = std::thread::spawn(move || writer.write_all(&typed).map(|()| writer));
-    read_until(&mut *reader, &mut seen, "WROTE");
+    read_until(&mut reader, &mut seen, "WROTE");
     let _writer = typing.join().unwrap().expect("the whole paste was taken");
     assert_eq!(
         std::fs::read(&out).unwrap(),
@@ -1375,7 +1409,7 @@ fn a_kill_gets_through_while_input_is_backed_up() {
         ..
     } = pty;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "READY");
+    read_until(&mut reader, &mut seen, "READY");
     let typing = std::thread::spawn(move || writer.write_all(&vec![b'x'; 4 << 20]));
     // Long enough for the window to fill and the writer to wait.
     std::thread::sleep(Duration::from_millis(500));
@@ -1567,7 +1601,7 @@ mod e2e_only {
             ),
         ];
         let mut pty = launch.start(start).unwrap();
-        read_until(&mut *pty.reader, &mut String::new(), "READY");
+        read_until(&mut pty.reader, &mut String::new(), "READY");
         let mut command = crate::agent_host::test_support::connect_blocking(&relay);
         command
             .set_read_timeout(Some(Duration::from_secs(15)))
@@ -1641,7 +1675,7 @@ mod e2e_only {
             child, mut reader, ..
         } = pty;
         let mut seen = String::new();
-        read_until(&mut *reader, &mut seen, "READY");
+        read_until(&mut reader, &mut seen, "READY");
         assert_eq!(launch.link_state(), super::super::LinkState::Connected);
         // Hold the link down: the host drops it and refuses new ones.
         std::fs::write(
@@ -1851,7 +1885,7 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let mut text = String::new();
-            let _ = stream.read_to_string(&mut text);
+            let _ = read_to_eof(&mut stream, &mut text);
             for line in text.lines().filter(|l| !l.is_empty()) {
                 let _ = got_tx.send(serde_json::from_str(line).unwrap());
             }
@@ -2327,7 +2361,7 @@ fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
 
     // Asleep: no dial for as long as it sleeps.
@@ -2365,7 +2399,7 @@ fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
     // The terminal's echo and then `cat`'s copy: a copy still on its way
     // would be activity, which the next sleep gives way to.
     read_until(
-        &mut *reader,
+        &mut reader,
         &mut seen,
         "typed-while-asleep\r\ntyped-while-asleep\r\n",
     );
@@ -2413,7 +2447,7 @@ fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
         Some("the cluster has no room for the agent")
     );
     read_until(
-        &mut *reader,
+        &mut reader,
         &mut seen,
         "the agent could not be woken: the cluster has no room for the agent",
     );
@@ -2440,7 +2474,7 @@ fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
     launch.wake(WakeTrigger::Person);
     wait_calls(&sleeper, "resume", resumes + 2);
     read_until(
-        &mut *reader,
+        &mut reader,
         &mut seen,
         "could not be woken: no room: SENTINEL x",
     );
@@ -2478,7 +2512,7 @@ fn a_failed_delivery_wake_is_retried_after_its_backoff_without_another_ask() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     assert!(launch.try_sleep());
     wait_link(&launch, LinkState::Asleep);
@@ -2526,7 +2560,7 @@ fn a_suspend_whose_answer_was_lost_but_committed_is_asleep_and_keeps_its_wake() 
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     *sleeper.fail_suspend.lock().unwrap() = Some("DeadlineExceeded: the call took too long".into());
     sleeper.answer_after_failed_suspend(crate::agent_link::transport::AfterFailedSuspend::Asleep);
@@ -2584,7 +2618,7 @@ fn a_delivery_inside_a_person_wakes_backoff_is_retried_after_it() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     assert!(launch.try_sleep());
     wait_link(&launch, LinkState::Asleep);
@@ -2629,7 +2663,7 @@ fn a_delivery_while_a_person_wake_is_in_flight_is_retried_if_that_wake_fails() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     assert!(launch.try_sleep());
     wait_link(&launch, LinkState::Asleep);
@@ -2675,7 +2709,7 @@ fn a_retired_delivery_disarms_the_links_wake_retries() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     assert!(launch.try_sleep());
     wait_link(&launch, LinkState::Asleep);
@@ -2739,7 +2773,7 @@ fn a_delivery_arriving_while_the_link_checks_a_retired_one_is_still_retried() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     assert!(launch.try_sleep());
     wait_link(&launch, LinkState::Asleep);
@@ -2809,7 +2843,7 @@ fn a_persons_wake_does_not_wait_for_a_hanging_state_question() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     *sleeper.fail_suspend.lock().unwrap() = Some("DeadlineExceeded: the call took too long".into());
     sleeper.answer_after_failed_suspend(AfterFailedSuspend::Unknown);
@@ -2854,7 +2888,7 @@ fn a_suspend_whose_outcome_cannot_be_read_is_not_dialled_and_is_asked_again() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     *sleeper.fail_suspend.lock().unwrap() = Some("DeadlineExceeded: the call took too long".into());
     sleeper.answer_after_failed_suspend(AfterFailedSuspend::Unknown);
@@ -2907,7 +2941,7 @@ fn a_wake_reaches_a_running_host_through_the_router_when_the_control_plane_is_go
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     let gone = "Unavailable: the control endpoint cannot be reached".to_string();
     *sleeper.fail_suspend.lock().unwrap() = Some(gone.clone());
@@ -2942,7 +2976,7 @@ fn a_wake_reaches_a_running_host_through_the_router_when_the_control_plane_is_go
     assert!(!launch.sleeping(), "the agent reads awake");
     writer.write_all(b"typed-after-wake\n").unwrap();
     writer.flush().unwrap();
-    read_until(&mut *reader, &mut seen, "typed-after-wake");
+    read_until(&mut reader, &mut seen, "typed-after-wake");
     let reconciles = sleeper.count("reconcile");
     std::thread::sleep(Duration::from_millis(1200));
     assert_eq!(
@@ -2972,7 +3006,7 @@ fn a_wake_that_neither_the_control_plane_nor_the_router_can_perform_fails_and_is
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     let gone = "Unavailable: the control endpoint cannot be reached".to_string();
     *sleeper.fail_suspend.lock().unwrap() = Some(gone.clone());
@@ -3040,7 +3074,7 @@ fn a_wake_that_reaches_a_restarted_host_through_the_router_fails_for_good() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     let gone = "Unavailable: the control endpoint cannot be reached".to_string();
     *sleeper.fail_suspend.lock().unwrap() = Some(gone.clone());
@@ -3097,7 +3131,7 @@ fn a_wake_during_the_first_question_after_a_failed_suspend_goes_ahead() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     *sleeper.fail_suspend.lock().unwrap() = Some("DeadlineExceeded: the call took too long".into());
     sleeper.answer_after_failed_suspend(AfterFailedSuspend::Unknown);
@@ -3153,7 +3187,7 @@ fn a_copys_wait_stops_once_the_connection_closes_for_a_sleep() {
         ..
     } = launch.start(start).expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     let session = launch.session.lock().unwrap().upgrade().unwrap();
     let link_down = |session: &super::LinkSession| {
@@ -3263,7 +3297,7 @@ fn sleep_004_a_stop_while_asleep_does_not_wake_and_a_restart_does() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     assert!(launch.try_sleep());
     wait_link(&launch, LinkState::Asleep);
@@ -3298,7 +3332,7 @@ fn sleep_004_a_stop_while_asleep_does_not_wake_and_a_restart_does() {
         .start(start_command("echo first-generation; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "first-generation");
+    read_until(&mut reader, &mut seen, "first-generation");
     wait_link(&launch, LinkState::Connected);
     assert!(launch.try_sleep());
     wait_link(&launch, LinkState::Asleep);
@@ -3312,7 +3346,7 @@ fn sleep_004_a_stop_while_asleep_does_not_wake_and_a_restart_does() {
         .start(start_command("echo second-generation; exec cat"))
         .expect("the next generation starts on the woken host");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "second-generation");
+    read_until(&mut reader, &mut seen, "second-generation");
     wait_link(&launch, LinkState::Connected);
     assert!(!cleaned.load(Ordering::SeqCst));
     drop(hold);
@@ -3337,7 +3371,7 @@ fn sleep_018_a_wake_or_a_restart_counts_as_activity() {
         .start(start_command("echo first-generation; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "first-generation");
+    read_until(&mut reader, &mut seen, "first-generation");
     wait_link(&launch, LinkState::Connected);
 
     // Review R5-1: a wake of an awake agent is activity.
@@ -3384,7 +3418,7 @@ fn sleep_018_a_wake_or_a_restart_counts_as_activity() {
         .expect("the next generation starts");
     wait_calls(&sleeper, "resume", resumes + 1);
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "second-generation");
+    read_until(&mut reader, &mut seen, "second-generation");
     wait_link(&launch, LinkState::Connected);
     drop(hold);
     drop((child, reader));
@@ -3408,7 +3442,7 @@ fn sleep_021_a_sleep_decided_before_activity_is_refused() {
         .start(start_command("echo ready; exec cat"))
         .expect("starts");
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
 
     let mark = launch.activity_mark().expect("running");
@@ -3423,7 +3457,7 @@ fn sleep_021_a_sleep_decided_before_activity_is_refused() {
     let mark = launch.activity_mark().unwrap();
     writer.write_all(b"typed\n").unwrap();
     // Both the terminal's echo and `cat`'s copy, so none is still to come.
-    read_until(&mut *reader, &mut seen, "typed\r\ntyped\r\n");
+    read_until(&mut reader, &mut seen, "typed\r\ntyped\r\n");
     assert!(!launch.try_sleep_since(mark), "keystrokes since");
     assert_eq!(sleeper.count("suspend-start"), 0, "nothing was suspended");
     assert_eq!(launch.link_state(), LinkState::Connected);
@@ -3532,7 +3566,7 @@ fn waiter_rig() -> WaiterRig {
         ..
     } = pty;
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    read_until(&mut reader, &mut seen, "ready");
     wait_link(&launch, LinkState::Connected);
     let pid_of = |name: &str| -> u32 {
         let at = seen.find(&format!("{name}=")).expect("the relay pids") + name.len() + 1;
