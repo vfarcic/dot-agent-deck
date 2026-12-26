@@ -47,8 +47,8 @@ const PR_REVIEW_ICON: Record<PullRequestReview, Icon> = {
  * "Pull request #1234: open, review required; CI: 24 passing" — so the icons
  * carry no meaning only colour shows.
  *
- * A button when it can open the in-app browser (the shell offers one and the
- * PR has a github.com address), plain text otherwise.
+ * A button when it can open the pull request in the user's browser (the shell
+ * offers it and the PR has a github.com address), plain text otherwise.
  */
 export function PullRequestBadge({ pullRequest, testId, onOpen }: { pullRequest: AgentPullRequest; testId?: string; onOpen?: () => void }) {
   const label = pullRequestLabel(pullRequest);
@@ -73,7 +73,7 @@ export function PullRequestBadge({ pullRequest, testId, onOpen }: { pullRequest:
     <button
       type="button"
       className={className}
-      title={`${label} — open it in the app`}
+      title={`${label} — open it in your browser`}
       aria-label={label}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={onOpen}

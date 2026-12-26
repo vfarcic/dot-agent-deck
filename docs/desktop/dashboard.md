@@ -105,22 +105,13 @@ When an agent works on a branch with a GitHub pull request, a badge shows on its
 
 The badge appears by itself when the agent's working directory is a git repository with a GitHub `origin`, on a branch other than the default one, and that branch has a pull request. It updates within about a minute. If it is missing, see [Troubleshooting → An agent has a pull request but no badge](../troubleshooting.md#an-agent-has-a-pull-request-but-no-badge).
 
-### Read a pull request in the app
+Click the badge to open the pull request in your browser, where you are signed in to GitHub already. If the browser does not start, the app says why and shows the address.
 
-1. Click the badge. GitHub's page opens inside the app.
-2. Read, comment and review as on github.com.
-3. The toolbar has **Back**, **Open in browser** (opens the page in your system browser and closes it in the app) and ✕.
-4. `Escape` closes the page, after closing whatever GitHub menu or field has it first.
-
-Links to other sites open in your system browser.
-
-### Signing in to GitHub in the app
-
-The page has its own GitHub sign-in, separate from your browser's, and the app remembers it. Sign-ins that leave GitHub (SAML single sign-on, Google or Apple) open in your system browser instead: use **Open in browser** to work on the pull request there. To sign out, use [Settings → GitHub](settings.md#github).
+Earlier versions opened pull requests inside the app, with a GitHub sign-in of their own. The app no longer does, and deletes that sign-in the first time it starts after the upgrade; your browser's sign-in is not affected.
 
 ### In the TUI
 
-The TUI shows the badge on the card's bottom border as glyphs, for example `#1234 ⊙ ✓ ◉` ([Session Management → Pull request badge](../session-management.md#pull-request-badge)), and `o` opens the selected card's pull request in your system browser. The desktop app has no `o` key.
+The TUI shows the badge on the card's bottom border as glyphs, for example `#1234 ⊙ ✓ ◉` ([Session Management → Pull request badge](../session-management.md#pull-request-badge)), and `o` opens the selected card's pull request in your browser too. The desktop app has no `o` key.
 
 ## Generate a config with an agent
 

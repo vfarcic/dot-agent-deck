@@ -7,7 +7,7 @@
 //!
 //! * [`canonical_pull_request_url`] parses it and accepts only
 //!   `https://github.com/<owner>/<repo>/pull/<number>` — the same shape the
-//!   desktop's in-app browser opens on — and rebuilds the URL from those four
+//!   desktop app opens in the browser — and rebuilds the URL from those four
 //!   parts, each restricted to characters GitHub allows in them. No query,
 //!   fragment, credentials, port or percent-escape survives into the result.
 //! * [`browser_command`] treats `$BROWSER` as a program and its arguments,

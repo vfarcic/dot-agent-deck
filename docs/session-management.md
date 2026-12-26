@@ -160,7 +160,7 @@ The review glyph sits on a filled cell in its colour, the CI glyph does not: in 
 
 An agent gets a badge when its directory is a git repository with a GitHub `origin`, on a branch other than the default, with a pull request; a merged or closed one counts only if the branch's latest commit is in it. Changes show within about a minute.
 
-Press `o` on the selected card to open the pull request in your browser (`open_pull_request` in [Keyboard Shortcuts](keyboard-shortcuts.md)); without a browser, as on a remote host, the status line shows its address. If a badge is missing, see [Troubleshooting → An agent has a pull request but no badge](troubleshooting.md#an-agent-has-a-pull-request-but-no-badge). The desktop app shows the badge on the agent's row and pane and opens it inside the app ([Desktop app → Dashboard → Pull requests](desktop/dashboard.md#pull-requests)).
+Press `o` on the selected card to open the pull request in your browser (`open_pull_request` in [Keyboard Shortcuts](keyboard-shortcuts.md)); without a browser, as on a remote host, the status line shows its address. If a badge is missing, see [Troubleshooting → An agent has a pull request but no badge](troubleshooting.md#an-agent-has-a-pull-request-but-no-badge). The desktop app shows the badge on the agent's row and pane, and a click on it opens the pull request in your browser ([Desktop app → Dashboard → Pull requests](desktop/dashboard.md#pull-requests)).
 
 ### Diagnostic markers on a card
 

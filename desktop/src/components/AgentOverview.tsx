@@ -28,7 +28,7 @@ import { DeckSelector } from "./DeckSelector";
 import { AddDeckOpener } from "./AddDeck";
 import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
 import { PullRequestBadge } from "./PullRequestBadge";
-import { OpenFleetReference, OpenPullRequest } from "../lib/prBrowser";
+import { OpenFleetReference, OpenPullRequest } from "../lib/githubLinks";
 import { orchestrationTitle } from "../lib/agentNames";
 import { restoreWarningText } from "../lib/restoreWarning";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath, displayText, displayTitle, displayUptime, domIdentity, plainPath, rendersBlank } from "../lib/displayText";
@@ -1789,7 +1789,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     openAgentView(overviewControls, { deckId: agent.deckId, agentId: agent.agentId, from: "overview", incarnation: agent.incarnation });
   }, [overviewControls]);
   const view = useOverviewView({ order: stepOrder, openAgent: openStepped, pane: agentPane, fleetShown });
-  /* Issue #2616 — what a Fleet view's checked references open: the shell's browser for an issue, pull request or CI, and an agent's pane as the dashboard opens it. */
+  /* Issue #2616 — what a Fleet view's checked references open: the user's browser for an issue, pull request or CI, and an agent's pane as the dashboard opens it. */
   const openFleetReference = useContext(OpenFleetReference);
   const openFleetAgent = useCallback((deckId: string, agentId: string): string | undefined => {
     const agent = decks.find((deck) => deck.snapshot.connection.deckId === deckId)?.agents.find((candidate) => candidate.id === agentId);
@@ -3519,8 +3519,8 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
             {roleName && !rendersBlank(roleName) && roleLabel?.toLowerCase() !== agent.displayName.toLowerCase() && <em className="overview-role-name">{roleName}</em>}
             {/*
               PRD #1401 — the same badge the agent's tile and screen show, and
-              the same click: it opens the PR in the in-app browser directly,
-              over this screen, rather than opening the agent first. It is a
+              the same click: it opens the PR in the user's browser directly,
+              rather than opening the agent first. It is a
               button, so a click on it never also opens the agent's pane (see
               `clickLandedOnRowControl`).
             */}

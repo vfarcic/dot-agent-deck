@@ -1417,6 +1417,12 @@ export interface DeckBridge {
    */
   openWebPage?(url: string): Promise<string | undefined>;
   /**
+   * Issue #3015 — open a pull request, issue or commit page on github.com in
+   * the user's browser; the crate refuses any other address. Resolves the
+   * sentence to show when nothing opened.
+   */
+  openGithubPage?(url: string): Promise<string | undefined>;
+  /**
    * Issue #1198 — which of the app's experimental surfaces to show: the
    * desktop process's own flag, read through its `features::show_desktop_*`
    * wrappers. The runtime asks ONCE at startup (`useDeckRuntime`), and the
@@ -5549,6 +5555,12 @@ export class TauriDeckBridge implements DeckBridge {
   async openWebPage(url: string): Promise<string | undefined> {
     const invoke = await this.getInvoke();
     const message = await invoke<unknown>("desktop_open_web_page", { url });
+    return typeof message === "string" ? message : undefined;
+  }
+
+  async openGithubPage(url: string): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    const message = await invoke<unknown>("desktop_open_github_page", { url });
     return typeof message === "string" ? message : undefined;
   }
 

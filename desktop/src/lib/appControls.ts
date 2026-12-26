@@ -1,7 +1,6 @@
 import type { DeckView, SavedTaskTarget } from "../types";
 import type { OverviewMode } from "./overviewMode";
 import type { AgentStep } from "../hooks/useOverviewView";
-import type { FleetReferenceTarget } from "./prBrowser";
 import type { DeckMove } from "./deckOrder";
 
 /**
@@ -135,42 +134,6 @@ export type AppControls = {
    * saying why it did not.
    */
   confirmGenerateConfig: (target: AgentViewTarget) => string | undefined;
-  /**
-   * PRD #1401 — open GitHub's page for one agent's pull request in the app's
-   * own browser, over the screen. Answers `undefined` when it opened, or the
-   * sentence saying why not (the agent has no pull request, or none the app
-   * can open). The badge's click.
-   *
-   * **Served by the SHELL**, which owns the browser: it opens over the deck's
-   * pane and the overview's alike.
-   */
-  openPullRequest: (target: { deckId: string; agentId: string }) => string | undefined;
-  /**
-   * Issue #2616 — open the in-app browser on an issue, pull request or
-   * default branch CI a Fleet view names, at the address the deck checked.
-   * Served by the shell, which owns the browser; the overview reaches it
-   * through `OpenFleetReference`, behind `openFleetReference`.
-   */
-  openCheckedFleetReference: (target: FleetReferenceTarget) => string | undefined;
-  /**
-   * PRD #1401 — hand the page the browser is showing to the system browser,
-   * and close the in-app one once the system browser has it: the toolbar's
-   * Open in browser. Answers the sentence when
-   * no pull request is open, and otherwise the hand-off in flight, which
-   * settles to `undefined` when it happened or to the sentence saying why
-   * not — in which case the in-app page stays open and says so too.
-   */
-  openPullRequestInBrowser: () => string | Promise<string | undefined>;
-  /**
-   * PRD #1401 — close the in-app browser, back to exactly the screen under it.
-   *
-   * Answers the close in flight, which settles to `undefined` once the page
-   * has closed, or to the sentence saying why it did not — in which case the
-   * browser stays open, says so too, and the next close tries again.
-   */
-  closePullRequest: () => Promise<string | undefined>;
-  /** PRD #1401 — the browser toolbar's Back: one step back in the page's history. */
-  pullRequestBack: () => void;
   /*
    * How the dashboard is looked at, served by the OVERVIEW. Each answers
    * `undefined` when it happened, or the sentence saying why not.
@@ -182,12 +145,6 @@ export type AppControls = {
   /** Show only the agents that need the user, or every agent. */
   setNeedsYouFilter: (on: boolean) => string | undefined;
 };
-
-/**
- * PRD #1401 — the pull request browser's members, which the SHELL serves: the
- * browser opens over the deck's pane and the overview's alike.
- */
-export type PullRequestContext = Pick<AppControls, "openPullRequest" | "openPullRequestInBrowser" | "closePullRequest" | "pullRequestBack" | "openCheckedFleetReference">;
 
 /**
  * Show the sentence a control's member refused with, when it refused.

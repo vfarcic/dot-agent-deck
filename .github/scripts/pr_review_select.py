@@ -13,6 +13,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pr_review_common import (  # noqa: E402
+    INTEGRITY_FILTERED_AUTHORS,
+    describe_earlier_verdicts,
+    pr_changed_paths,
     DENY_PATHS,
     bot_rejection_is_stale,
     check_status,
@@ -31,7 +34,6 @@ from pr_review_common import (  # noqa: E402
     pr_review_comments,
     pr_reviews,
     retry_budget_left,
-    retry_can_change_the_verdict,
     trusted_verdicts_at,
     unresolved_threads,
 )
@@ -248,13 +250,6 @@ def main():
                     # Idempotence: nothing to add for a head that already has a verdict.
                     skipped.append((number, f"already has a verdict for {sha[:8]}"))
                     continue
-                if not retry_can_change_the_verdict(author):
-                    skipped.append((
-                        number,
-                        f"already has a verdict for {sha[:8]}; a retry would repeat the "
-                        f"INSUFFICIENT the integrity filter fixes for {author} (#1847)",
-                    ))
-                    continue
 
             # Issue #1754: the review pass computes independent coverage HERE, from
             # the unfiltered API, and hands it to the agent. The agent's own reads go
@@ -273,7 +268,7 @@ def main():
                 )
 
             if verdicts_at_head is not None:
-                if not insufficient_retry_due(verdicts_at_head, evidence, author):
+                if not insufficient_retry_due(verdicts_at_head, evidence):
                     skipped.append((
                         number,
                         f"already has a verdict for {sha[:8]}; its INSUFFICIENT is retried "
@@ -321,7 +316,13 @@ def main():
             vote_notes[number] = vote_note(author in vote_authors, denied)
             if mode == "review":
                 # Only the review job reads it; the vote job recomputes coverage.
-                items[-1]["independent_review"] = describe_independent_review(evidence)
+                items[-1]["independent_review"] = describe_independent_review(evidence, author)
+                if has_current_verdict and evidence and author in INTEGRITY_FILTERED_AUTHORS:
+                    # Issue #3031: the filter hides this workflow's own earlier
+                    # verdicts from the agent here, so hand over what they left open.
+                    items[-1]["independent_review"] += describe_earlier_verdicts(
+                        trusted_verdicts_at(repo, number, sha), pr_changed_paths(repo, number)
+                    )
             if len(items) >= max_prs:
                 break
         except GhError as exc:

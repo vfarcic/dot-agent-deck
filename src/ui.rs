@@ -29862,8 +29862,7 @@ fn render_help_overlay(
             &n(KbAction::InboxAttention),
             "Deck messages: Retry or Cancel",
         ),
-        // PRD #1401: the terminal has no in-app browser, so this hands the PR
-        // to the system browser.
+        // PRD #1401: hands the PR to the system browser.
         help_key_line(&n(KbAction::OpenPullRequest), "Open pull request"),
         // Issue #1635: opens the upgrade dialog while the footer's update
         // badge shows.

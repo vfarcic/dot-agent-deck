@@ -24,9 +24,11 @@ mod generation;
 mod interrupted_work;
 // The local deck's address, read in one place so the tests have one seam to move
 // it with instead of the process-wide environment variable (issue #1078).
+mod github_page;
 mod local_deck;
-/// PRD #1401: the in-app pull request browser.
-mod pr_browser;
+mod old_github_sign_in;
+#[cfg(test)]
+mod webview_boundary_tests;
 // Tests only: the counted sweep that keeps `dto::DeckScope` from decaying into
 // a convention (issue #1116). No item outside `#[cfg(test)]`, so it adds
 // nothing to a normal build.
@@ -2731,6 +2733,18 @@ async fn desktop_open_web_page(webview: Webview, url: String) -> Result<Option<S
     .map_err(|error| format!("Could not open the page: {error}"))
 }
 
+/// Issue #3015: open a pull request, issue or commit page on github.com in the
+/// user's browser: a pull request badge, or a page a Fleet view names. Any
+/// other address is refused ([`github_page::open`]). Answers the sentence to
+/// show when nothing opened, and nothing when the browser was started.
+#[tauri::command]
+async fn desktop_open_github_page(webview: Webview, url: String) -> Result<Option<String>, String> {
+    ensure_main_webview(&webview)?;
+    tokio::task::spawn_blocking(move || github_page::open(&url))
+        .await
+        .map_err(|error| format!("Could not open the page: {error}"))
+}
+
 /// [`desktop_new_agent_options`] minus the webview. Resolves its deck exactly
 /// as [`list_directories_on`] does.
 async fn new_agent_options_on(
@@ -5396,68 +5410,6 @@ fn window_focus(event: &tauri::WindowEvent) -> Option<bool> {
     }
 }
 
-/// PRD #1401 — open the in-app pull request browser on `url` over `bounds`
-/// (the agent screen's frame, in the window's logical pixels), or move the open
-/// one there. Only a github.com pull request URL is accepted. Answers the
-/// open's generation, which the closed event carries.
-#[tauri::command]
-async fn desktop_pr_browser_open(
-    webview: Webview,
-    url: String,
-    bounds: pr_browser::Bounds,
-) -> Result<u64, String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::open(webview.app_handle(), &url, bounds).await
-}
-
-/// PRD #1401 — the frame moved: put the open browser over it again.
-#[tauri::command]
-async fn desktop_pr_browser_bounds(
-    webview: Webview,
-    bounds: pr_browser::Bounds,
-) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::set_bounds(webview.app_handle(), bounds)
-}
-
-/// PRD #1401 — hide the open browser while one of the app's dialogs is over
-/// it, and show it again after.
-#[tauri::command]
-async fn desktop_pr_browser_visible(webview: Webview, visible: bool) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::set_visible(webview.app_handle(), visible)
-}
-
-/// PRD #1401 — the toolbar's Back.
-#[tauri::command]
-async fn desktop_pr_browser_back(webview: Webview) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::back(webview.app_handle())
-}
-
-/// PRD #1401 — Open in browser: the page on screen in the system browser,
-/// then close the in-app one.
-#[tauri::command]
-async fn desktop_pr_browser_open_external(webview: Webview) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::open_external(webview.app_handle()).await
-}
-
-/// PRD #1401 — close the browser: the toolbar's Close and `Escape` in the
-/// app.
-#[tauri::command]
-async fn desktop_pr_browser_close(webview: Webview) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::close(webview.app_handle())
-}
-
-/// PRD #1401 — Settings → Sign out of GitHub: clear the browser's profile.
-#[tauri::command]
-async fn desktop_pr_browser_sign_out(webview: Webview) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::sign_out(webview.app_handle()).await
-}
-
 /// Whether a window event means the dashboard's document is gone for good,
 /// for state that document owns ([`main_document_ended`]).
 ///
@@ -5541,6 +5493,7 @@ pub fn run() {
         // default level makes this a no-op rather than a special case.
         .setup(|app| {
             init_features();
+            old_github_sign_in::delete_in_background(app.handle());
             let stored = settings::load_snapshot().settings;
             // PRD #741 M7: the stored deck selection goes into force before the
             // first snapshot, so the app connects to the deck the user chose
@@ -5594,15 +5547,6 @@ pub fn run() {
             {
                 main_document_ended(&state);
             }
-            // PRD #1401: the document that owned the pull request browser's
-            // toolbar is gone, so the browser goes with it rather than staying
-            // drawn over a page that no longer knows it is there.
-            if webview.label() == "main"
-                && payload.event() == tauri::webview::PageLoadEvent::Started
-                && let Err(error) = pr_browser::close(webview.app_handle())
-            {
-                eprintln!("dot-agent-deck-desktop: {error}");
-            }
         });
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let app = app.on_web_content_process_terminate(|webview| {
@@ -5635,6 +5579,7 @@ pub fn run() {
             antigravity_notice::desktop_antigravity_notice_choose,
             desktop_open_install_docs,
             desktop_open_web_page,
+            desktop_open_github_page,
             desktop_list_directories,
             desktop_generate_config,
             desktop_agent_opened,
@@ -5679,13 +5624,6 @@ pub fn run() {
             self_upgrade::desktop_self_upgrade_check,
             self_upgrade::desktop_self_upgrade_run,
             self_upgrade::desktop_self_upgrade_relaunch,
-            desktop_pr_browser_open,
-            desktop_pr_browser_bounds,
-            desktop_pr_browser_visible,
-            desktop_pr_browser_back,
-            desktop_pr_browser_open_external,
-            desktop_pr_browser_close,
-            desktop_pr_browser_sign_out,
         ])
         .build({
             let mut context = app_context();
