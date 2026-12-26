@@ -69,7 +69,7 @@ The task is sent once, and offered until the agent exits or the daemon restarts 
 | You turned it off: the notice reads `The deck restarted; these agents were stopped: …` | Restore by hand. |
 | You stopped the deck while it was bringing agents back. | The rest come back at the next start. |
 
-The deck tries each agent once and brings back at most 64 per restart. On native Windows, a shutdown and some ways of starting an agent change what comes back: see [Getting agents back on native Windows](windows.md#getting-agents-back-on-native-windows).
+The deck tries each agent once and brings back at most 64 per restart. On native Windows, also see [Getting agents back on native Windows](windows.md#getting-agents-back-on-native-windows).
 
 ### Turn off bringing agents back
 
