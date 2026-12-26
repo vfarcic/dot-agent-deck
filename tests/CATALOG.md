@@ -19781,14 +19781,14 @@ These desktop Rust and Vitest tests live outside the root Rust spec scanner, as 
 
 These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[spec]` scanner. They use the native driver harness, and network scenarios are explicitly opted into locally rather than included in the deterministic desktop CI run.
 
-##### desktop/pull-request/001 — A real GitHub PR renders and closes from the agent screen and the overview row.
+##### desktop/pull-request/001 — A real GitHub PR opens in the system browser from the agent screen and the overview row.
 
 - **Test:** `desktop/driver/pull-request.live.test.ts`, `pull_request_001`.
 - **Layer:** native Tauri/WebKitGTK driver with real GitHub network access; local opt-in using `DAD_DRIVER_REAL_GITHUB=1`, skipped by default.
-- **Agent:** a shell plus a synthetic session-start hook, matching `session/pr/001`'s session setup; real `gh` lookup on PR #1601's branch, in a synthetic repository whose branch tip is the PR's real head commit (fetched at depth 1: the PR is merged, and a merged PR is the branch's only when its head is the branch's tip), and the real native child webview. No LLM is started.
-- **Asserts:** the native child has nonzero dimensions matching the overlay frame; OCR of the composed X display inside that frame finds the real PR title; Back, Open in browser and Close are visible and usable; Close and Escape from both the toolbar and focused GitHub page remove the overlay and native view; the system-browser handoff receives the real PR URL. The same checks run from the agent pane and the overview row as a control.
-- **Does not assert:** macOS WKWebView or Windows WebView2 placement; GitHub login or cookie persistence; real-agent work. The system browser is replaced by a URL recorder, while the embedded GitHub page is real.
-- **Platform coverage:** Verified on Linux WebKitGTK only, under Xvfb at 96 DPI; macOS WKWebView is not covered and the reported macOS blank/unclosable page was not reproduced here. In addition to the driver tier's prerequisites, this local scenario needs authenticated `gh`, network access to GitHub and PR #1601, Tesseract (`DAD_DRIVER_TESSERACT` or PATH), `/usr/bin/python3` with PyGObject/Gdk 3, and `xdotool` (`DAD_DRIVER_XDOTOOL` or PATH). Nix WebKitGTK also needs its `glib-networking` modules supplied in `GIO_EXTRA_MODULES` for HTTPS. From the repository root, run `DAD_DRIVER_REAL_GITHUB=1 bash desktop/scripts/driver-test.sh` to build and run the driver suite including this scenario; use `--no-build` only with an existing driver-seam-enabled embedded bundle. Evidence, including passing runs, is saved under the gitignored `desktop/driver-results/pull-request-live-<pid>/`.
+- **Agent:** a shell plus a synthetic session-start hook, matching `session/pr/001`'s session setup; real `gh` lookup on PR #1601's branch, in a synthetic repository whose branch tip is the PR's real head commit (fetched at depth 1: the PR is merged, and a merged PR is the branch's only when its head is the branch's tip). No LLM is started.
+- **Asserts:** clicking the badge in the agent's pane, and then the one on its overview row, hands the system browser the real PR URL once each; the pane stays open under the first click, and no failure notice shows.
+- **Does not assert:** the page a real browser shows: the system browser is replaced by a URL recorder through `$BROWSER`. Real-agent work.
+- **Platform coverage:** Linux WebKitGTK only. In addition to the driver tier's prerequisites it needs authenticated `gh`, network access to GitHub, PR #1601 and `/usr/bin/python3`. From the repository root, run `DAD_DRIVER_REAL_GITHUB=1 bash desktop/scripts/driver-test.sh`; use `--no-build` only with an existing driver-seam-enabled embedded bundle.
 
 ## Test Case Catalog (continued: tool-operation completion)
 
@@ -20503,11 +20503,11 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 
 The desktop half of Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–023 are in `desktop/src/components/fleet-view-items.test.tsx`, 026 is in `desktop/src/components/fleet-view-openers.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet-view` and `pnpm test:browser fleet-view`. **Agent:** none. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
 
-##### desktop/fleet-view/017 — Checked issue and pull request titles open their in-app pages.
+##### desktop/fleet-view/017 — Checked issue and pull request titles open their pages in the user's browser.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
-- **Agent:** none; synthetic listing and native browser host.
-- **Asserts:** DeckRef draws the lookup's title rather than a composition's title; an issue and a PR each open the app's browser on the checked URL, without an external-browser handoff.
-- **Does not assert:** a native webview loading GitHub or network lookups.
+- **Agent:** none; synthetic listing and a recorded `openGithubPage`.
+- **Asserts:** DeckRef draws the lookup's title rather than a composition's title; an issue and a PR each open the checked URL in the user's browser.
+- **Does not assert:** launching a browser or network lookups.
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/018 — Unchecked references and composition URLs open no page.
@@ -20557,10 +20557,10 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** daemon acknowledgement, native Fleet-message restart refusal or standing preferences.
 - **Platform coverage:** browser-independent React behavior.
 
-##### desktop/fleet-view/026 — A checked issue reference that resolved to a pull request opens it in the app.
+##### desktop/fleet-view/026 — A checked issue reference that resolved to a pull request opens it.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-openers.test.tsx`).
 - **Agent:** none.
-- **Asserts:** clicking an issue reference the deck checked at its own repository's pull request page opens that page in the in-app GitHub browser with no stale-reference warning, also when the repository name differs only in case; a reference checked at a pull request page with another number or repository, at one whose repository the check does not name, or at a page below the pull request opens no page.
+- **Asserts:** clicking an issue reference the deck checked at its own repository's pull request page opens that page in the user's browser with no stale-reference warning, also when the repository name differs only in case; a reference checked at a pull request page with another number or repository, at one whose repository the check does not name, or at a page below the pull request opens no page; a page whose browser does not start says why under its dispatcher, until a click works.
 - **Does not assert:** native page loading.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -20728,10 +20728,10 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** the step's layout (the `fleet-view-page-review` docs screenshot shows it) or its keyboard handling.
 - **Platform coverage:** browser-independent React behavior.
 
-##### desktop/fleet-view/053 — A page's deck targets open in the app.
+##### desktop/fleet-view/053 — A page's deck targets open.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
 - **Agent:** none; facts keyed by target in the dispatcher's `checkedRefs`.
-- **Asserts:** `data-fleet-open="agent:<id>"` opens that agent's pane; `pr:<n>` and `issue:<n>` open the checked page in the in-app browser; unknown or malformed targets (`agent:nobody`, `pr:abc`, `pr:`, `deck:whatever`) open nothing and say "Nothing was opened"; an `agent:` target whose listed fact is for another agent opens nothing and draws no badge; `agent:<id>`, `agent:<pane id>` and `agent:<name>` in another case (with no space) open the agent whose fact names it by its display name; `pr&#58;41` and `  pr:41 ` open the pull request checked as `pr:41`, and a badge named ` pr:41 ` gets that fact; an agent target of exactly 64 characters, `agent:` included, opens its agent, while `agent:Build Worker` and a 65-character agent target open nothing, each with a fact under that very key naming the agent; target keys, and the whole-key id rule for every kind, follow the deck's rules (`desktop/src/lib/fleetPage.test.ts`). an https target still opens in the browser.
+- **Asserts:** `data-fleet-open="agent:<id>"` opens that agent's pane; `pr:<n>` and `issue:<n>` open the checked page in the user's browser; unknown or malformed targets (`agent:nobody`, `pr:abc`, `pr:`, `deck:whatever`) open nothing and say "Nothing was opened"; an `agent:` target whose listed fact is for another agent opens nothing and draws no badge; `agent:<id>`, `agent:<pane id>` and `agent:<name>` in another case (with no space) open the agent whose fact names it by its display name; `pr&#58;41` and `  pr:41 ` open the pull request checked as `pr:41`, and a badge named ` pr:41 ` gets that fact; an agent target of exactly 64 characters, `agent:` included, opens its agent, while `agent:Build Worker` and a 65-character agent target open nothing, each with a fact under that very key naming the agent; target keys, and the whole-key id rule for every kind, follow the deck's rules (`desktop/src/lib/fleetPage.test.ts`). an https target still opens in the browser.
 - **Does not assert:** the daemon's checking of the targets a page names, or a real GitHub page.
 - **Platform coverage:** browser-independent React behavior.
 

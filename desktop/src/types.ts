@@ -1938,6 +1938,12 @@ export interface DeckRuntimeState {
    * the browser did not open. Optional: a runtime without it opens nothing.
    */
   openWebPage?: (url: string) => Promise<string | undefined>;
+  /**
+   * Issue #3015 — open a pull request, issue or commit page on github.com in
+   * the user's browser. Resolves the sentence to show when nothing opened.
+   * Optional: a runtime without it opens nothing.
+   */
+  openGithubPage?: (url: string) => Promise<string | undefined>;
   /** The desktop app's own settings, and where they live (PRD #803). */
   getSettings: () => Promise<import("./lib/bridge").DesktopSettingsSnapshotDto>;
   /**
