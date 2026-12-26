@@ -33785,7 +33785,7 @@ mod spawn_tests {
         typed_line(typed).is_some()
     }
 
-    /// Scenario: (a) While the deck's line is in the model editor's composer and its Enter not yet sent, a test thread holds the generation's output lock past the transaction's deadline and the ring's caller is dropped. The writer is free for a human write within the deadline plus 50 ms, no Enter or later byte is written, the attempt is suspended before the writer is released, and the human's bytes follow the line. (b) The same with the input-mode store's lock held.
+    /// Scenario: (a) Once the deck's line has reached the model editor, and before the editor draws it, a test thread holds the generation's output lock past the transaction's deadline and the ring's caller is dropped. The writer is free for a human write within the deadline plus 50 ms, no Enter or later byte is written, the attempt is suspended before the writer is released, and the human's bytes follow the line. (b) The same with the input-mode store's lock held.
     #[spec("inbox/doorbell/050")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn doorbell_050_a_lock_held_past_the_deadline_never_blocks_the_writer() {
@@ -33794,6 +33794,38 @@ mod spawn_tests {
             let registry = Arc::new(AgentPtyRegistry::new());
             let pane = format!("pane-ring-held-{which}");
             let editor = ModelEditor::spawn(&registry, &pane, OnEnter::Submit);
+            // Another thread holds the lock across the deadline, from before the
+            // editor draws the deck's line: the Enter waits for that, so it
+            // cannot go before the lock is held.
+            let (held_tx, held_rx) = std::sync::mpsc::channel();
+            let hold_lock = {
+                let bus = Arc::clone(&editor.bus);
+                let mode = Arc::clone(&registry.inner.lock().agents[&editor.id].input_mode);
+                let typed = editor.typed.clone();
+                move || {
+                    let deadline = Instant::now() + Duration::from_secs(8);
+                    while !line_in(&std::fs::read(&typed).unwrap_or_default()) {
+                        assert!(Instant::now() < deadline, "the line was never typed");
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+                    let holder = std::thread::spawn(move || {
+                        let hold = TXN_MAX + Duration::from_millis(500);
+                        if which == "bus" {
+                            let _guard = bus.state.lock().unwrap();
+                            let _ = locked_tx.send(());
+                            std::thread::sleep(hold);
+                        } else {
+                            let _guard = mode.lock().unwrap();
+                            let _ = locked_tx.send(());
+                            std::thread::sleep(hold);
+                        }
+                    });
+                    locked_rx.recv().unwrap();
+                    let _ = held_tx.send(holder);
+                }
+            };
+            editor.control.lock().unwrap().at_text = Some((1, Box::new(hold_lock)));
             let started = Instant::now();
             let ring = {
                 let registry = Arc::clone(&registry);
@@ -33810,27 +33842,7 @@ mod spawn_tests {
                         .await
                 })
             };
-            typed_until(&editor, line_in).await;
-            // Hold the lock from another thread across the deadline.
-            let (held_tx, held_rx) = std::sync::mpsc::channel();
-            let holder = {
-                let bus = Arc::clone(&editor.bus);
-                let mode = Arc::clone(&registry.inner.lock().agents[&editor.id].input_mode);
-                let which = which.to_string();
-                std::thread::spawn(move || {
-                    let hold = TXN_MAX + Duration::from_millis(500);
-                    if which == "bus" {
-                        let _guard = bus.state.lock().unwrap();
-                        let _ = held_tx.send(());
-                        std::thread::sleep(hold);
-                    } else {
-                        let _guard = mode.lock().unwrap();
-                        let _ = held_tx.send(());
-                        std::thread::sleep(hold);
-                    }
-                })
-            };
-            held_rx.recv().unwrap();
+            let holder = held_rx.recv_timeout(Duration::from_secs(8)).unwrap();
             ring.abort();
             registry
                 .write_user_bytes(&editor.pane, &editor.id, b"HUMAN")

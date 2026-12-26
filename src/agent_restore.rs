@@ -1923,10 +1923,14 @@ fn brief_refused(attempt: &AttemptId, why: &str) -> RestoreRefused {
 struct LeadBrief(Option<crate::orchestrator_context::PublishedContext>);
 
 impl LeadBrief {
-    /// Write it, answering with the message that names it. Blocking.
+    /// Write it into the folder `dir`, answering with the message that names it.
+    /// The lead is started in `held`, so the file has to be in that folder: a
+    /// link on the way to `dir` can lead elsewhere since it was opened (Qodo on
+    /// PR #2945). Blocking.
     fn write(
         config: &crate::project_config::OrchestrationConfig,
         dir: &Path,
+        held: &crate::project_resolve::VerifiedProjectDir,
         task: &str,
     ) -> Result<(Self, String), String> {
         let prepared = crate::orchestrator_context::prepare_orchestrator_context(
@@ -1936,7 +1940,15 @@ impl LeadBrief {
             crate::orchestrator_context::Attendance::Unattended,
         )
         .map_err(|error| error.detail())?;
-        Ok((Self(Some(prepared.published())), prepared.prompt))
+        let published = prepared.published();
+        let name = published.path.file_name().and_then(|name| name.to_str());
+        let there = published.identity.is_some()
+            && name.and_then(|name| held.coordination_file(name)) == published.identity;
+        let brief = Self(Some(published));
+        if !there {
+            return Err("the agent's folder was replaced while it was being started".to_string());
+        }
+        Ok((brief, prepared.prompt))
     }
 
     fn keep(mut self) -> Option<std::path::PathBuf> {
@@ -2822,7 +2834,7 @@ async fn start(
         Ok(Ok((dir, task, lead)))
     })
     .await;
-    let (dir, task, lead) = match folder {
+    let (mut dir, task, lead) = match folder {
         Ok(Ok(Ok(found))) => found,
         Ok(Ok(Err((reason, message)))) => {
             return Started::Refused(RestoreRefused {
@@ -2924,10 +2936,15 @@ async fn start(
         (Some(task), Some(config)) => {
             let cwd = record.cwd.clone().unwrap_or_default();
             let written = tokio::task::spawn_blocking(move || {
-                LeadBrief::write(&config, Path::new(&cwd), &task)
+                let written = LeadBrief::write(&config, Path::new(&cwd), &dir, &task);
+                (written, dir)
             })
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()));
+            .await;
+            let (written, held) = match written {
+                Ok(done) => done,
+                Err(why) => return Started::Refused(brief_refused(&attempt, &why.to_string())),
+            };
+            dir = held;
             let (written, told) = match written {
                 Ok(written) => written,
                 Err(why) => return Started::Refused(brief_refused(&attempt, &why)),
@@ -4542,6 +4559,49 @@ mod windows_tests;
 mod tests {
     use super::*;
     use crate::project_resolve::folder_links::{link_folder, unlink_folder};
+
+    /// Scenario: a team lead's folder was opened through a link, and the link
+    /// leads to another folder by the time the lead's instructions are written.
+    /// They are refused and left in neither folder; with the link back, they are
+    /// written where the lead starts, and removed again unless they are kept.
+    #[test]
+    fn a_leads_instructions_are_only_written_where_it_starts() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (own, other) = (tmp.path().join("own"), tmp.path().join("other"));
+        for folder in [&own, &other] {
+            std::fs::create_dir_all(folder.join(".dot-agent-deck")).unwrap();
+        }
+        std::fs::write(
+            own.join(".dot-agent-deck.toml"),
+            "[[orchestrations]]\nname = \"t\"\n[[orchestrations.roles]]\nname = \"lead\"\n\
+             command = \"cat\"\nstart = true\n",
+        )
+        .unwrap();
+        let config = crate::project_config::load_project_config(&own)
+            .unwrap()
+            .unwrap()
+            .orchestrations
+            .remove(0);
+        let held =
+            crate::project_resolve::VerifiedProjectDir::open(&own.canonicalize().unwrap()).unwrap();
+        let written = |folder: &Path| {
+            std::fs::read_dir(folder.join(".dot-agent-deck"))
+                .unwrap()
+                .count()
+        };
+        let link = tmp.path().join("link");
+        link_folder(&other, &link);
+        assert!(LeadBrief::write(&config, &link, &held, "task").is_err());
+        assert_eq!((written(&own), written(&other)), (0, 0));
+
+        unlink_folder(&link);
+        link_folder(&own, &link);
+        let (brief, told) = LeadBrief::write(&config, &link, &held, "task").unwrap();
+        assert!(told.starts_with("Read .dot-agent-deck/"), "{told}");
+        assert_eq!((written(&own), written(&other)), (1, 0));
+        drop(brief);
+        assert_eq!(written(&own), 0);
+    }
 
     /// R6: a kindless record of a scheduled fire's pane (a plain agent item
     /// with a launcher) comes back as an agent's pane, even when its command
