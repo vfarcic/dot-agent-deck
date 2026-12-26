@@ -1894,7 +1894,7 @@ fn approved_team(
         .inspect_err(|why| tracing::warn!(why, "restore: the lead's team could not be read"))?;
     let store = crate::project_trust::TrustStore::default_location();
     let check = crate::project_trust::check_blocking(&store, dir, &config);
-    match check.refusal() {
+    match check.restore_refusal(&config.name) {
         Some(refusal) => {
             crate::project_trust::log_refusal("restore", &check);
             Err(refusal)

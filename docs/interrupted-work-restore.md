@@ -112,7 +112,7 @@ When a check fails, the deck starts nothing. An agent that started but did not c
 | The deck could not confirm that the agent started a new conversation | Start the agent yourself, or dismiss the item. |
 | The deck could not confirm that all of it stopped | Find and stop that agent's processes, then try again. |
 | The unit's saved task is not there, or cannot be read safely | Start the agent yourself and give it the task. |
-| `Refused: the lead's team is not approved.` or `Refused: the team's lead was not started.` | Do what the reason after it says ([approving a team](project-trust.md)), then try again. |
+| `Refused: the lead's team cannot be used.` or `Refused: the team's lead was not started.` | The reason follows. [Approve the team](project-trust.md), or put it back in `.dot-agent-deck.toml` or correct that file, then try again. |
 | The worktree is no longer there | Dismiss the item. |
 | The restart did not stop this agent | Read the report, then dismiss the item. |
 | An older version of the deck started this team member without recording its role, so it cannot come back in its team. | Reclaim or dismiss it, and start the orchestration again. |

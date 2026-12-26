@@ -652,6 +652,70 @@ impl TrustCheck {
             &self.verdict,
         ))
     }
+
+    /// [`Self::refusal`] for a lead that is brought back in the folder it was
+    /// in, `loaded_name` being its team's name in the config there. That folder
+    /// cannot be renamed: a running lead is in it, and an interrupted one would
+    /// not be found again. So where no command can hold it, the person approves
+    /// the team in the New Agent form, which gives the folder to no shell.
+    /// Blocking.
+    pub fn restore_refusal(&self, loaded_name: &str) -> Option<String> {
+        self.restore_refusal_for(loaded_name, cfg!(windows))
+    }
+
+    /// [`Self::restore_refusal`] with the host as a parameter.
+    fn restore_refusal_for(&self, loaded_name: &str, windows_host: bool) -> Option<String> {
+        if self.verdict.is_approved() {
+            return None;
+        }
+        let from_the_form =
+            match from_terminal_for(&self.config_dir, &self.orchestration, windows_host) {
+                FromTerminal::Run { .. } => None,
+                FromTerminal::First(_) => self.where_the_form_approves(loaded_name),
+            };
+        let how = match from_the_form {
+            Some((folder, name)) => format!(
+                "Approve it in the deck: open the New Agent form on the folder {}, choose \
+                 '{name}' and approve it. That also starts the team there: close that one, then \
+                 try again.",
+                plain(&folder)
+            ),
+            None => how_to_approve_for(
+                ApproveAfter::Refused,
+                &self.config_dir,
+                &self.orchestration,
+                windows_host,
+            ),
+        };
+        Some(refusal_with(
+            &self.project,
+            &self.orchestration,
+            &self.verdict,
+            &how,
+        ))
+    }
+
+    /// The folder on which the New Agent form approves exactly this text, and
+    /// the orchestration's name there: the project's, while its config has the
+    /// same team, else the one the text was read in, since an approval covers
+    /// one text. `None` when the form lists neither.
+    fn where_the_form_approves(&self, loaded_name: &str) -> Option<(PathBuf, String)> {
+        let in_project = || {
+            let config = read_config(&self.project).ok()?;
+            let same = config.orchestrations.iter().find(|orchestration| {
+                approval_name(&self.project, &self.project, &orchestration.name)
+                    == self.orchestration
+                    && role_texts(orchestration) == self.roles
+            })?;
+            Some((self.project.clone(), same.name.clone()))
+        };
+        let listed = |(folder, _): &(PathBuf, String)| {
+            crate::authoring_seeds::is_safe_authoring_path(&plain(folder))
+        };
+        in_project()
+            .filter(listed)
+            .or_else(|| Some((self.config_dir.clone(), loaded_name.to_string())).filter(listed))
+    }
 }
 
 /// The refusal text: names the orchestration, the project, whether it was never
@@ -669,14 +733,23 @@ pub fn refusal_text(
     orchestration: &str,
     verdict: &TrustVerdict,
 ) -> String {
+    refusal_with(
+        project,
+        orchestration,
+        verdict,
+        &how_to_approve(ApproveAfter::Refused, config_dir, orchestration),
+    )
+}
+
+/// [`refusal_text`] with what the person does as `how`.
+fn refusal_with(project: &Path, orchestration: &str, verdict: &TrustVerdict, how: &str) -> String {
     let Some(state) = verdict_phrase(verdict) else {
         return String::new();
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{orchestration}' of project {} {state}, so nothing from it was \
-         started. {}",
+         started. {how}",
         plain(project),
-        how_to_approve(ApproveAfter::Refused, config_dir, orchestration)
     ))
 }
 
@@ -1772,6 +1845,52 @@ prompt_template = "Be brief."
             verdict(&store, &forged, "team"),
             TrustVerdict::NeverApproved
         );
+    }
+
+    /// PRD #2828: a lead that is brought back stays in its folder, so when no
+    /// command can hold that folder its refusal does not say to rename it, but
+    /// names a folder to approve the team on in the New Agent form. That is the
+    /// project's while its team is the lead's, and approving it there covers the
+    /// lead's worktree. Once the two differ it does not, and the worktree is
+    /// named, whose approval does.
+    #[test]
+    fn a_lead_in_a_hostile_folder_is_approved_from_the_form() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let store = TrustStore::at(scratch.path().join("state"));
+        let repo = scratch.path().join("repo");
+        write_config(&repo, TEAM);
+        git(&repo, scratch.path(), &["init", "--quiet"]);
+        crate::worktree_owner::pin_fixture_eol(&repo, scratch.path());
+        git(&repo, scratch.path(), &["add", "."]);
+        git(&repo, scratch.path(), &["commit", "--quiet", "-m", "init"]);
+        let unit = scratch.path().join("repo-$unit");
+        let path = unit.to_string_lossy().into_owned();
+        let args = ["worktree", "add", "--quiet", "-b", "unit", &path];
+        git(&repo, scratch.path(), &args);
+        let main = std::fs::canonicalize(&repo).unwrap();
+        let refusal = |windows| {
+            let check = inspect(&store, &unit, "team").unwrap();
+            check.restore_refusal_for("team", windows)
+        };
+        let form_on = |folder: &Path| format!("New Agent form on the folder {},", plain(folder));
+
+        let told = refusal(true).unwrap();
+        assert!(told.contains(&form_on(&main)), "{told}");
+        assert!(!told.contains("rename"), "{told}");
+        assert!(told.contains("close that one, then try again"), "{told}");
+        approve_now(&store, &repo, "team");
+        assert_eq!(refusal(true), None, "what it says to do is enough");
+
+        write_config(&unit, &TEAM.replace("claude", "claude --yolo"));
+        let told = refusal(true).unwrap();
+        assert!(told.contains(&form_on(&unit)), "{told}");
+        approve_now(&store, &unit, "team");
+        assert_eq!(refusal(true), None, "what it says to do is enough");
+
+        // Where a command can hold the folder, it is still the command.
+        write_config(&unit, TEAM);
+        let told = refusal(false).unwrap();
+        assert!(told.contains(APPROVE_VERB), "{told}");
     }
 
     /// Qodo's finding on PR #2256: an orchestration with no `name` is loaded

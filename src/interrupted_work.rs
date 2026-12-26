@@ -1861,7 +1861,7 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         RestoreRefusal::RestoreBusy => {
             "Refused: another restore or start over is in progress. Try again in a moment."
         }
-        RestoreRefusal::TeamNotApproved => "Refused: the lead's team is not approved.",
+        RestoreRefusal::TeamNotApproved => "Refused: the lead's team cannot be used.",
         RestoreRefusal::Unknown => REFUSED_UNKNOWN,
     }
 }
@@ -1915,7 +1915,8 @@ impl RestoreRefused {
     }
 
     /// The refusal [`RestoreRefusal::TeamNotApproved`], its message ending
-    /// with why and how to approve the team.
+    /// with why: the team is missing, cannot be read, or is not approved, with
+    /// how to approve it.
     pub fn team_not_approved(attempt: Option<AttemptId>, why: &str) -> Self {
         Self::because(attempt, RestoreRefusal::TeamNotApproved, why)
     }

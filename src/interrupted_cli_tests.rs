@@ -1387,6 +1387,10 @@ fn a_refused_start_over_of_a_teams_lead_says_why() {
     let gone = "no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login";
     let shown = said(gone);
     assert!(shown.trim_end().ends_with(gone), "{shown}");
+    assert!(
+        !shown.contains("not approved"),
+        "approving is not what is missing: {shown}"
+    );
 
     let hostile = words::StartOverOutcome {
         refused: Some(words::RestoreRefused {

@@ -251,6 +251,7 @@ describe("the interrupted work wording", () => {
     expect(said(unapproved)).toContain(command);
     const gone = `${opening} Reason: no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login`;
     expect(said(gone)).toBe(gone);
+    expect(gone).not.toContain("not approved");
     const unwritten = `${words.restoreRefusalSentence("team-brief")} Reason: the disk is full`;
     expect(said(unwritten, "team-brief")).toBe(unwritten);
     const long = said(`why\u001b[2J${"x".repeat(5_000)}`);

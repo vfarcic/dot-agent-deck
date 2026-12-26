@@ -59,7 +59,7 @@ When you interrupt an agent's turn with `Esc` or `Ctrl+C`, its card turns **Idle
 - **Antigravity** reports an interrupted turn the same way as a finished one, and **Devin** documents no signal for one, so a message waiting for either can arrive sooner.
 - If you stop Claude Code before it has answered anything, it puts your prompt back in its input box. The deck does not type over it, so messages can wait past the 60 seconds, until you send that prompt or another one.
 - A message the agent already had in its own queue when you interrupted it is not taken back.
-- A button you press on a card is sent without this wait.
+- A button you press in the Fleet view is sent without this wait.
 
 ### Long turns
 
