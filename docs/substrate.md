@@ -117,7 +117,7 @@ An agent in Substrate, or a team of them, starts from a git repository, not from
 
 **The deck asks again** when something that decides what the agents may do changes: a role, a command, a credential, the agent's settings, or a script or `devbox.json`, `package.json` and the like that the command runs. Other changes since the last start, such as a prompt, are only listed.
 
-**Revoke trust** (`r`), in the same review, leaves running agents alone and starts nothing new from the repository until a person starts it again. When an agent needs an approval, the deck shows `1 approval waiting`: click it, or press `p` in the TUI, to open the same review with **Approve** and **Deny**.
+**Revoke trust** (`r`), in the same review, leaves running agents alone and starts nothing new from the repository until a person starts it again. When an agent needs an approval, the deck shows `1 approval waiting`: click it, or press `p` on the dashboard, to open the same review with **Approve** and **Deny**.
 
 The deck creates a sandbox for the agent in its atespace, from `image` or else `agent_image`, and you type to it, read it and stop it from its pane. The agent's clone is `/deck/work/<repository>` in its sandbox. Submodules and Git LFS files are not fetched. When the clone fails, [the agent does not start](#when-an-agent-does-not-start) and its pane shows git's reason. When a stored Substrate setting is not valid, the agent does not start and you see which one.
 
@@ -131,7 +131,7 @@ The agent's commits and files exist only in its sandbox until it pushes them, so
 
 **Closing the agent** or its pane, from either client or with `dot-agent-deck close`, deletes its sandbox and everything not pushed. The TUI and the desktop app ask first: `The agent's sandbox and everything in it will be deleted.` The deck does not check for work that was not pushed.
 
-Nothing else deletes a sandbox once its agent has started. Restarting or upgrading the deck leaves the agents running ([When the deck restarts](#when-the-deck-restarts)). An agent that ends without being closed keeps its sandbox until you close it, whether it exited, its sandbox restarted, or the deck lost it (for example after an upgrade to a DOT Deck that cannot talk to its image). Such an agent stays on the deck, in the TUI and in the desktop app:
+A team that does not start completely closes the roles that had started, which deletes their sandboxes; the message names them, and any it could not close. Nothing else deletes a sandbox once its agent has started. Restarting or upgrading the deck leaves the agents running ([When the deck restarts](#when-the-deck-restarts)). An agent that ends without being closed keeps its sandbox until you close it, whether it exited, its sandbox restarted, or the deck lost it (for example after an upgrade to a DOT Deck that cannot talk to its image). Such an agent stays on the deck, in the TUI and in the desktop app:
 
 - Its badge reads `Substrate · ended`, or `Substrate · link lost` when the deck lost it, and its card says why and that its sandbox was kept.
 - Its pane takes no input.

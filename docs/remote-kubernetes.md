@@ -20,7 +20,7 @@ DOT Deck can install a deck in a cluster for you, by an agent or by hand, and ad
 
 The agent asks which cluster and context, the namespace and name, which credentials the deck's agents need and their default size, and how you install things (the `helm` command, or a GitOps repository). It runs the check, `prepare`, the install, `verify` and `remote add --kubernetes`, and ends with the Substrate owner's step. Its instructions tell it to ask you before each command that changes the cluster, and to store a credential by piping it from your file or variable into `kubectl create secret`, which keeps the value out of command arguments, files and the conversation. Never paste a key into its pane.
 
-**DOT Deck refuses a start command that lets the agent run commands without asking**, such as Claude Code's `--dangerously-skip-permissions` or Codex's `--yolo`, and names the option. It also refuses one it cannot read for sure:
+**DOT Deck refuses a start command with an option that lets the agent run commands without asking**, such as Claude Code's `--dangerously-skip-permissions` or Codex's `--yolo`, and names the option. It also refuses one it cannot read for sure:
 
 - It has to start an agent DOT Deck knows by its own name: `claude`, `opencode`, `pi`, `codex`, `devin` or `agy`, directly or through `sudo`, `env`, `nohup`, `devbox run`, `sh -c` or a package runner such as `npx`. A script of your own (`./start.sh`) is refused.
 - After a package runner, give the agent's name or its own npm package: `npx claude` or `npx @anthropic-ai/claude-code@latest`.
@@ -92,7 +92,7 @@ The exit code is 0 when no line failed, 1 when one did, and 3 when a line is a w
 dot-agent-deck remote list --discover --context prod
 ```
 
-This lists the decks installed in the cluster, whoever installed them, with each one's name, namespace, id and whether it is running, and the `remote add` command that adds it to this computer. It names a namespace it could not search. Add `--kubeconfig <path>` to use another kubeconfig.
+This lists the decks in the namespaces your account can search, whoever installed them, with each one's name, namespace, id and whether it is running, and the `remote add` command that adds it to this computer. It names a namespace it could not search. Add `--kubeconfig <path>` to use another kubeconfig.
 
 ## Register the deck
 
@@ -140,8 +140,8 @@ dot-agent-deck cluster-deck verify --context prod --namespace agent-decks --name
 Run it after the install, after an upgrade, and when the deck does not answer. It writes nothing, and works for a deck installed with `helm` or by a GitOps tool. It prints a line for each of these and exits with 1 when one fails:
 
 - **Deck** and **Pod**: the deck is installed and its pod runs. When it does not, the line says why, such as an image that cannot be pulled, no room in the cluster, or the last thing the deck said before it stopped.
-- **Containers**, **Security context** and **Mounts**: the pod is as DOT Deck's chart makes it.
-- **Network**: no Service or Ingress leads to the deck's pod, since the deck is reached through `kubectl port-forward` only.
+- **Containers**, **Security context** and **Mounts**: the pod has the container, the security context and the mounts of DOT Deck's chart. Its image and command are not compared.
+- **Network**: no Service selects the deck's pod, since the deck is reached through `kubectl port-forward`.
 - **Link keys**: the two Secrets that protect the connection exist, and no tool such as Helm, Argo CD or Flux owns them.
 - **Credentials**: one line for each credential the deck was installed with: whether its Secret is there with the keys it needs, and whether the deck may use it, which is the Substrate owner's step from `cluster-deck owner-commands`. A missing Secret or key fails, a missing owner's step is a warning that names the command, and a Secret your account may not read is noted as not checked. It reads the names of a Secret's keys, never their values.
 
@@ -192,7 +192,7 @@ When something stops it, nothing after that step runs, and running Remove again 
 
 In both clients, `Enter` confirms and `Esc` cancels, once the window is big enough to show the whole warning.
 
-A deck that already runs this version or a newer one is left as it is. Running agents come back after the pod is replaced, as they do after any restart.
+A deck whose pod runs this version is left as it is, and a newer one is not downgraded. Running agents come back after the pod is replaced, as they do after any restart.
 
 If the deck's workload was changed with `kubectl`, for example with `kubectl label`, Helm can refuse to upgrade it. The message names the field, and for a label or an annotation the `kubectl` command that undoes the change; run it, then try again.
 
