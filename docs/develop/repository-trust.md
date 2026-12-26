@@ -16,11 +16,15 @@ A single agent goes through the same steps as a team of one role. The New agent 
 
 ## One repository, one URL
 
-`src/substrate/repository.rs` turns every spelling into one canonical URL: HTTPS, the host in lower case, no user, no port 443. On github.com, gitlab.com and bitbucket.org the path is in lower case and loses `.git`. On any other host the path is kept byte for byte, because two spellings can be two repositories there. The clone and the trust store both use it. GitHub and GitLab were measured to serve the lower-case path without a redirect; Bitbucket answered 401 for both spellings, so its half of the rule is not confirmed.
+`src/substrate/repository.rs` turns every spelling into one canonical URL: HTTPS, the host in lower case, no user, the port as a number and left out when it is 443. On github.com, gitlab.com and bitbucket.org the path is in lower case and loses `.git`. On any other host the path is kept byte for byte, because two spellings can be two repositories there. The clone and the trust store both use it. GitHub and GitLab were measured to serve the lower-case path without a redirect; Bitbucket answered 401 for both spellings, so its half of the rule is not confirmed.
 
 ## Reading without running
 
-`src/substrate/bootstrap.rs` makes a sandbox of its own for each reading. The agent host in it (`src/agent_host/repo_read.rs`) fetches the commit and reads files out of git's objects. Nothing is checked out. Hooks, filters, submodules, redirects and every protocol but HTTPS are off, and the sandbox gets the deck's git credentials and no other.
+`src/substrate/bootstrap.rs` makes a sandbox of its own for each reading. The agent host in it (`src/agent_host/repo_read.rs`) fetches the commit and reads files out of git's objects. Nothing is checked out. Hooks, filters, submodules, redirects and every protocol but HTTPS are off. The sandbox reaches the repository's own host and no other, with the deck's git credential for that host when it has one (`src/substrate/actors.rs::reaching_only`). A host the deck's own network settings do not allow is refused before that.
+
+What cannot be compared exactly is refused, with the path and what to do: a path or a link's target that is not UTF-8 among the files that count, and a path that passes through more than 20 links. A link that leads out of the repository, or to nothing in it, is compared as its own text.
+
+What a reading takes from a repository is cleaned before the deck shows it or puts it in an error (`src/substrate/repository_trust.rs::shown`): control characters are written out, and text that looks like a credential is hidden. The deck keeps the command as it stands, to run it and to compare it. A team or a role whose name would be changed by that is refused, because clients send the name back. A project file that is not valid is reported by its line, without the parser's words.
 
 The sandbox is written to the actor map before it exists, marked as never started, and deleted after the reading, a failed one included. A daemon that dies in between leaves the entry, and the next one deletes the sandbox.
 
@@ -29,11 +33,16 @@ The sandbox is written to the actor map before it exists, marked as never starte
 `src/substrate/repository_trust.rs` keeps one entry for each repository and what was started from it, in `repository-trust.json` in the state directory. A start asks when one of these differs from what was approved, a narrowing included:
 
 - the set of roles
-- a role's agent, command or credentials
+- a role's agent or command
+- a credential the role gets: its kind, host, Secret reference, header, prefix or variables. Its value is not read, so a new value in the same Secret does not ask
 - a file its agent takes permissions from, byte for byte
 - a file the command hands its agent in an option or a variable, such as `--settings ci/settings.json`
 
-What a role is only told (its prompt, its description, sizes, timeouts, delegation) does not ask. The next start carries a notice of it, once.
+When a role declares one agent and its command starts another, the files of both count.
+
+What a role is only told (its prompt, its description, `clear`) does not ask, and neither do the team's `on_demand` and `worker_response_timeout_minutes`. The next start carries a notice of a change, once.
+
+`src/substrate/command_paths.rs` finds the files a command names. It splits the command as the shell does, so quotes, `cd`, `VAR=value` and `sh -c '…'` are read. Where a value cannot be known without running the shell, as with `$X`, `$(…)` or `ci/*.json`, or where it leads out of the repository's folder with `..`, the start is refused and the reason says to write the path out. A path elsewhere in the sandbox, such as `/etc/x.json`, is not the repository's and is not compared.
 
 Two limits. A script the command runs is not followed, so a change inside it does not ask. A change of a file's mode alone is not compared.
 
@@ -56,9 +65,11 @@ The documentation leaves these open: whether Codex follows symbolic links for pl
 
 ## A run
 
-A prepared start is a folder, `repository-runs/<id>` in the state directory: `run.json` with the commit, the approved permissions and the task, and a copy of the project file. The id is 128 random bits and is what each `StartAgent` names. The folder with the project file is the team's `orchestration_cwd`, so everything that reads a team's configuration reads it at the pinned commit, and `src/state.rs::trust_check` leaves these folders to this module.
+A prepared start is a folder, `repository-runs/<id>` in the state directory: `run.json` with the commit, the approved permissions and the task, and a copy of the project file. The id is 128 random bits and is what each `StartAgent` names. The folder with the project file is the team's `orchestration_cwd`, so everything that reads a team's configuration reads it at the pinned commit, and `src/state.rs::trust_check` leaves these folders to this module. It does so on a cluster deck, for the folders of runs in that deck's own state directory. A deck on a machine asks for its own approval in any folder.
 
-`repository_runs::admit` is where a launch is let through (`src/substrate/launch.rs::build`): a role a person starts, one that a delegate starts on demand and one restarted in its pane without a sandbox. It refuses a repository start with no run, and a run whose approval was revoked or replaced by one with other permissions. Delegating to a worker that is already running asks nothing.
+`repository_runs::admit` is where a launch is let through (`src/substrate/launch.rs::build`): a role a person starts, one that a delegate starts on demand and one restarted in its pane without a sandbox. It refuses a repository start with no run, and a run whose approval was revoked or replaced by one with other permissions. Of what the client sent for the environment, the launch keeps the pane's id. The shell and the other variables are the deck's.
+
+An agent that has a sandbox can be run in it again: a `clear = true` worker for its next task, or a role somebody restarts. That goes on while the repository's team is approved, in this version or another, so a team that runs is not stopped by an approval of a newer one. Once the trust is taken back it is refused, before the running agent or its task is touched, and a person has to start the team from the New agent form once (`repository_runs::may_run_again`). The actor map keeps what each agent was approved as, so this holds after the deck restarts. Delegating to a worker that is running and keeps its conversation asks nothing.
 
 A run nothing has used for an hour is deleted when the deck starts or prepares another.
 

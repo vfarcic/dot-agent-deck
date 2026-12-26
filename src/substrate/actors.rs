@@ -289,6 +289,17 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// This plan for a sandbox that reaches `host` alone, with the credential
+    /// for it when there is one.
+    pub(super) fn reaching_only(mut self, host: &str) -> Self {
+        self.settings.network = super::settings::NetworkSettings {
+            allow: Some(host.to_string()),
+            defaults: Some("off".to_string()),
+        };
+        self.credentials.retain(|grant| grant.host == host);
+        self
+    }
+
     /// What the agent may reach: its credentials' hosts, the deck's
     /// list and `agent` (hosts a person allowed for it).
     pub fn egress_inputs<'a>(&'a self, agent: &'a [String]) -> super::egress::Inputs<'a> {
@@ -1183,6 +1194,37 @@ mod tests {
             pane: "1".into(),
             credentials: Vec::new(),
         }
+    }
+
+    /// Scenario: A deck lets its agents reach a package index and the usual sites, and holds git credentials for two hosts and an API key. The sandbox that reads a repository on one of the hosts reaches that host alone, with its git credential alone; the one that reads from a host with no credential gets none.
+    #[spec("substrate/trust/010")]
+    #[test]
+    fn trust_010_a_reading_reaches_its_repositorys_host_alone() {
+        use super::super::credentials::{Credential, granted};
+        let list = super::super::credential_list::listed(&[
+            ("git:github.com", "team/github"),
+            ("git:git.example.com", "team/other"),
+            ("openai", "team/openai/key"),
+        ]);
+        let plan = || {
+            let mut plan = plan_on(fixture::without_files());
+            plan.credentials = granted(None, &list);
+            plan.settings.network.allow = Some("pypi.org".into());
+            plan
+        };
+        assert!(plan().allow_list(&[]).len() > 3);
+        let reading = plan().reaching_only("github.com");
+        assert_eq!(reading.allow_list(&[]), ["github.com"]);
+        let held: Vec<_> = reading.credentials.iter().map(|g| &g.credential).collect();
+        assert_eq!(held, [&Credential::GitBasic]);
+        let policy = format!("{:?}", reading.egress("a", &[]).unwrap());
+        assert!(policy.contains("github.com"), "{policy}");
+        for other in ["pypi.org", "api.github.com", "git.example.com", "openai"] {
+            assert!(!policy.contains(other), "{policy}");
+        }
+        let reading = plan().reaching_only("public.example.com");
+        assert_eq!(reading.allow_list(&[]), ["public.example.com"]);
+        assert_eq!(reading.credentials, []);
     }
 
     /// The transport of an actor `deck` made, reading the control API token

@@ -19,16 +19,26 @@ pub(crate) fn build(
     opts: &mut SpawnOptions<'_>,
 ) -> Result<RemoteLaunch, String> {
     // PRD #2662 M9f: what a repository starts is what was approved for it.
-    super::repository_runs::admit(registry, opts)?;
-    on_a_host(registry, opts, registry.credentials())
+    let approved = super::repository_runs::admit(registry, opts)?;
+    let launch = on_a_host(registry, opts, registry.credentials(), For::AnAgent)?;
+    Ok(launch.with_approved(approved))
+}
+
+/// What a sandbox is made for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    AnAgent,
+    /// Reading its repository, and nothing else.
+    Reading,
 }
 
 /// A host that only reads a repository, and what its git runs with.
 pub(crate) type ReaderHost = (Arc<RemoteLaunch>, Vec<(String, String)>);
 
 /// PRD #2662 M9f: the launch of a host that only reads the repository
-/// `source` names ([`super::bootstrap`]), and what its git runs with: the
-/// deck's git credentials, and no other. Blocking.
+/// `source` names ([`super::bootstrap`]), and what its git runs with. It
+/// reaches the repository's own host alone, with the deck's git credential
+/// for that host when there is one. Blocking.
 pub(crate) fn build_reader(
     registry: &Arc<AgentPtyRegistry>,
     source: &repository::RepositorySource,
@@ -41,7 +51,8 @@ pub(crate) fn build_reader(
         repository: Some(source.clone()),
         ..SpawnOptions::default()
     };
-    let launch = on_a_host(registry, &mut opts, registry.credentials().for_git())?;
+    let git = registry.credentials().for_git();
+    let launch = on_a_host(registry, &mut opts, git, For::Reading)?;
     Ok((launch, opts.env))
 }
 
@@ -53,6 +64,7 @@ fn on_a_host(
     registry: &Arc<AgentPtyRegistry>,
     opts: &mut SpawnOptions<'_>,
     credentials: super::credential_list::CredentialList,
+    made_for: For,
 ) -> Result<RemoteLaunch, String> {
     if opts.authoring_kind.is_some()
         || matches!(opts.tab_membership, Some(TabMembership::Mode { .. }))
@@ -112,7 +124,7 @@ fn on_a_host(
         .agent_type
         .clone()
         .or_else(|| crate::event::AgentType::from_command(opts.command));
-    let plan = actors::Plan {
+    let mut plan = actors::Plan {
         credentials: credentials::granted(agent_type.as_ref(), &credentials),
         settings,
         deck_id: registry.inbox().deck().to_string(),
@@ -121,10 +133,20 @@ fn on_a_host(
     };
     // PRD #2662 M5a: a network too long for one policy is refused here.
     plan.egress("", &[])?;
-    let allow = plan.allow_list(&[]);
+    let mut allow = plan.allow_list(&[]);
+    // Asked of the deck's whole network first: a reading reaches no host the
+    // deck's agents do not.
+    let host = checkout
+        .as_ref()
+        .map(|c| repository::host_of(&c.url).to_string());
     let checkout = checkout
         .map(|checkout| repository::reachable(checkout, &allow))
         .transpose()?;
+    if made_for == For::Reading {
+        plan = plan.reaching_only(&host.unwrap_or_default());
+        allow = plan.allow_list(&[]);
+    }
+    let access = plan.credentials.clone();
     let transport = Arc::new(
         actors::SubstrateTransport::new(plan)
             .map_err(|e| format!("cannot make a session key for the agent: {e}"))?,
@@ -135,7 +157,7 @@ fn on_a_host(
         opts.env
             .push((name.to_string(), actors::TRUST_BUNDLE_FILE.to_string()));
     }
-    credentials::add_placeholders(&mut opts.env, agent_type.as_ref(), &credentials);
+    credentials::add_placeholders_of(&mut opts.env, agent_type.as_ref(), &access);
     let cleanup = transport.cleanup();
     let session_key = transport.session_key().to_string();
     // PRD #2662 M4: the agent sleeps as its suspended actor.
@@ -214,6 +236,7 @@ pub(crate) fn resumed(
 ) -> RemoteLaunch {
     let launch = launch
         .with_own_hosts(saved.allowed.clone())
+        .with_approved(saved.approved.clone())
         .with_unconfirmed(saved.unconfirmed.clone());
     match &saved.checkout {
         Some(checkout) => launch.with_checkout(checkout.clone()),

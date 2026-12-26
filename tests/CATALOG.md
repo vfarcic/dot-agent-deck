@@ -23475,35 +23475,35 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/001 — One repository has one canonical URL.
 - **Layer:** fast unit (`src/substrate/repository.rs`).
 - **Agent:** none.
-- **Asserts:** the HTTPS and SSH spellings of a repository give one URL, with the host in lower case and port 443 left out; on github.com, gitlab.com and bitbucket.org the path is in lower case without `.git`, and on any other host it is kept byte for byte; the canonical URL of a canonical URL is itself.
+- **Asserts:** the HTTPS and SSH spellings of a repository give one URL, with the host in lower case, the port read as a number and 443 left out; on github.com, gitlab.com and bitbucket.org the path is in lower case without `.git`, and on any other host it is kept byte for byte; the canonical URL of a canonical URL is itself.
 - **Does not assert:** a clone from a real git host.
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/trust/002 — An agent host reads a repository without checking it out.
 - **Layer:** fast unit (`src/agent_host/repo_read.rs`), against local git repositories.
 - **Agent:** none.
-- **Asserts:** a branch, or the default one, is resolved to its commit, and that commit is read again after the branch moved; the project file and the wanted files come out of git's objects with no file of the repository written; files are found in any folder, in plugin folders, by path and through links inside the repository; a link that leads out is listed as one; a project file that is no plain file, a missing branch and too long a chain of links are refused with a reason; git speaks HTTPS alone.
+- **Asserts:** a branch, or the default one, is resolved to its commit, and that commit is read again after the branch moved; the project file and the wanted files come out of git's objects with no file of the repository written; files are found in any folder, in plugin folders, by path and through links inside the repository; a link that leads out is listed as one; a project file that is no plain file, a missing branch, too long a chain of links and, among the files that count, a path or a link's target that is not UTF-8 are refused with a reason; git speaks HTTPS alone.
 - **Does not assert:** a real git host or Substrate's gateway.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/trust/003 — What decides an agent's permissions is named for each supported agent.
-- **Layer:** fast unit (`src/substrate/repository_trust.rs`).
+- **Layer:** fast unit (`src/substrate/repository_trust.rs`, `src/substrate/command_paths.rs`).
 - **Agent:** none; file names from each CLI's own documentation, linked from `docs/develop/repository-trust.md`.
-- **Asserts:** for each supported agent, which files of a repository count, in its top folder and in a package, and which do not, those that only instruct the agent and another agent's among them; a command with no known agent counts every agent's; a file the command hands its agent counts, and a script it runs does not.
+- **Asserts:** for each supported agent, which files of a repository count, in its top folder and in a package, and which do not, those that only instruct the agent and another agent's among them; a command with no known agent counts every agent's; the files of a declared agent and of the command's own both count; a file the command hands its agent counts, read as the shell passes it, and a script it runs does not; a path only a shell can work out, or one that leaves the repository, is refused.
 - **Does not assert:** that a CLI reads the files its documentation names.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/trust/004 — A trusted repository asks again on any change to what decides permissions, and on nothing else.
 - **Layer:** fast unit (`src/substrate/repository_trust.rs`).
 - **Agent:** none.
-- **Asserts:** each change asks once and says what changed, a narrowing, a new credential and a role added or removed among them; what a role is told starts with a notice instead, once; noting that notice grants nothing; revoking covers everything started from the repository and no other repository; a trust file that cannot be read refuses; the digest covers the repository, the commit, the team, its permissions and what its roles are told.
+- **Asserts:** each change asks once and says what changed, a narrowing, a new credential, another Secret or variable for one and a role added or removed among them; what a role is told, `on_demand` and the workers' timeout start with a notice instead, once; noting that notice grants nothing; revoking covers everything started from the repository and no other repository; a trust file that cannot be read refuses; the digest covers the repository, the commit, the team, its permissions and what its roles are told.
 - **Does not assert:** who may approve (`substrate/trust/006`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/trust/005 — The sandbox a repository is read in is always deleted.
 - **Layer:** fast unit (`src/substrate/bootstrap.rs`), with a host in memory.
 - **Agent:** none.
-- **Asserts:** the host is asked for the commit first and then for the files at that commit; the sandbox is in the actor map as never started while it exists, and is deleted and forgotten after a success, git's error, a project file that is not valid, a host too old to be asked and a reading that takes too long; one that Substrate would not delete stays in the map and is deleted by the next daemon.
+- **Asserts:** the host is asked for the commit first and then for the files at that commit; the sandbox is in the actor map as never started while it exists, and is deleted and forgotten after a success, git's error, a project file that is not valid, a host too old to be asked and a reading that takes too long; one that Substrate would not delete stays in the map and is deleted by the next daemon; what a failed reading says repeats no value from the repository.
 - **Does not assert:** a real actor (`substrate/kind/038`).
 - **Platform coverage:** mac+linux.
 
@@ -23517,7 +23517,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/007 — A prepared team starts what was approved, at its commit.
 - **Layer:** fast unit (`src/substrate/repository_runs.rs`), with a host in memory.
 - **Agent:** none.
-- **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was revoked or replaced starts nothing; a single agent is one role; two teams of one name, and a name no team has, are refused.
+- **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was revoked or replaced starts nothing; a single agent is one role; two teams of one name, a name no team has and an unsafe name are refused; nothing of the client's environment but the pane's id is left; what a repository says is cleaned where it is shown and not where it is run; a machine deck's folder is never a run.
 - **Does not assert:** a role running (`substrate/trust/008`).
 - **Platform coverage:** mac+linux.
 
@@ -23527,6 +23527,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** a new team is refused without approval and starts no agent; approved, both roles show the approved commit though the branch moved on, and the lead is given its task; a changed prompt is a notice, an added role asks again, and after a revocation the prepared team starts nothing.
 - **Does not assert:** a real actor (`substrate/kind/038`) or a client's screens.
 - **Platform coverage:** linux.
+
+##### substrate/trust/009 — A team whose repository's trust was taken back runs on and starts nothing more.
+- **Layer:** L0 unit (`src/state.rs`), on a launch whose host is never reached.
+- **Agent:** none (`cat` stand-ins).
+- **Asserts:** a task for a `clear = true` worker and a restart of its pane are refused, with the reason and what a person has to do; the worker runs on and its older task stays queued; an approval of another version of the team is in nobody's way.
+- **Does not assert:** the check after a restart of the deck, which reads the same field from the actor map.
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/010 — The sandbox that reads a repository reaches its host alone.
+- **Layer:** fast unit (`src/substrate/actors.rs`), on the plan an actor is made from.
+- **Agent:** none.
+- **Asserts:** the policy names the repository's host and no other, and holds that host's git credential and no other; a host with no credential gets none.
+- **Does not assert:** that Substrate's gateway enforces the policy.
+- **Platform coverage:** mac+linux.
 
 #### substrate/start
 

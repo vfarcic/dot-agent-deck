@@ -27,6 +27,8 @@ pub mod check;
 pub mod cli;
 pub mod cluster_deck;
 pub mod cluster_state;
+#[cfg(unix)]
+mod command_paths;
 pub mod control;
 pub mod credential_list;
 pub mod credentials;

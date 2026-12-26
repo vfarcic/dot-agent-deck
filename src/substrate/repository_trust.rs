@@ -20,8 +20,10 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use super::command_paths::paths_in;
 use super::credential_list::CredentialList;
-use crate::agent_link::frame::{RepositoryContents, WantedFiles, is_in, path_inside};
+pub use super::repository::Started;
+use crate::agent_link::frame::{RepositoryContents, WantedFiles, is_in};
 use crate::event::AgentType;
 use crate::project_config::OrchestrationRoleConfig;
 
@@ -176,69 +178,15 @@ pub(crate) fn wanted<'a>(
     commands: impl IntoIterator<Item = &'a str>,
     folder: Option<&str>,
 ) -> WantedFiles {
+    // A command whose files cannot be known is refused by [`Permissions::of`].
     let paths: BTreeSet<String> = commands
         .into_iter()
-        .flat_map(|command| paths_in(command, folder))
+        .flat_map(|command| paths_in(command, folder).0)
         .collect();
     WantedFiles {
         paths: paths.into_iter().collect(),
         ..wanted_by(None)
     }
-}
-
-/// Options that let an agent work in a folder and take nothing from it that
-/// [`wanted_by`] does not find anywhere already.
-const FOLDER_OPTIONS: &[&str] = &["--add-dir", "--cd", "-C", "--dir"];
-
-/// The paths of the repository `command` hands to what it starts, as the
-/// value of an option (`--settings ci/claude.json`) or of a variable
-/// (`OPENCODE_CONFIG=ci/opencode.json`), read from `folder`, where the agent
-/// starts. A script the command runs is not one: scripts are not compared.
-fn paths_in(command: &str, folder: Option<&str>) -> Vec<String> {
-    let mut words = shlex::split(command)
-        .unwrap_or_else(|| command.split_whitespace().map(str::to_string).collect());
-    // `sh -c '<script>'`: the script's own words.
-    for _ in 0..4 {
-        words = words
-            .into_iter()
-            .flat_map(|word| match shlex::split(&word) {
-                Some(inner) if inner.len() > 1 => inner,
-                _ => vec![word],
-            })
-            .collect();
-    }
-    let mut at = folder.unwrap_or_default().to_string();
-    let mut found = Vec::new();
-    let mut options = false;
-    let mut skip = false;
-    let mut words = words.iter().map(|w| w.trim_end_matches(';')).peekable();
-    while let Some(word) = words.next() {
-        if word == "cd" {
-            // What follows is a program again.
-            options = false;
-            if let Some(to) = words.next() {
-                at = path_inside(&at, to).unwrap_or_default();
-            }
-            continue;
-        }
-        if matches!(word, "&&" | "||" | "|" | "exec") {
-            options = false;
-            continue;
-        }
-        let value = match word.split_once('=') {
-            Some((name, value)) if !FOLDER_OPTIONS.contains(&name) => Some(value),
-            Some(_) => None,
-            None if word.starts_with('-') => {
-                options = true;
-                skip = FOLDER_OPTIONS.contains(&word);
-                continue;
-            }
-            None => (options && !skip).then_some(word),
-        };
-        let path = value.and_then(|value| path_inside(&at, value));
-        found.extend(path.filter(|path| !path.is_empty()));
-    }
-    found
 }
 
 /// What decides what one role may do.
@@ -247,7 +195,7 @@ pub struct RolePermissions {
     /// Its agent's name; empty for one the deck does not know.
     pub agent: String,
     pub command: String,
-    /// Where the deck signs it in, and with which header.
+    /// The credentials the deck signs it in with ([`credentials_of`]).
     pub credentials: Vec<String>,
     /// The files its agent takes permissions from, each with its content's
     /// hash.
@@ -267,6 +215,15 @@ pub struct RoleText {
     pub clear: bool,
 }
 
+/// What a team is set up with, which never asks. All unset for one agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamSetup {
+    #[serde(default)]
+    pub on_demand: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_response_timeout_minutes: Option<u64>,
+}
+
 /// One start from a repository, as far as trust goes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Permissions {
@@ -274,23 +231,38 @@ pub struct Permissions {
     pub roles: BTreeMap<String, RolePermissions>,
     /// What each role is told, by the same names.
     pub told: BTreeMap<String, RoleText>,
+    #[serde(default)]
+    pub team: TeamSetup,
 }
 
 impl Permissions {
-    /// What `contents` give `roles`, which start in `folder`, on a deck whose
-    /// credentials are `list`.
+    /// What `contents` give `roles` of a team set up as `team`, which start
+    /// in `folder`, on a deck whose credentials are `list`; or why it cannot
+    /// be known, on a line that names the role.
     pub(crate) fn of(
         contents: &RepositoryContents,
         roles: &[OrchestrationRoleConfig],
+        team: TeamSetup,
         folder: Option<&str>,
         list: &CredentialList,
-    ) -> Self {
-        let mut all = Self::default();
+    ) -> Result<Self, String> {
+        let mut all = Self {
+            team,
+            ..Self::default()
+        };
         for role in roles {
             let agent = role.resolved_agent_type();
             let credentials = credentials_of(agent.as_ref(), list);
-            let named = paths_in(&role.command, folder);
-            let read = wanted_by(agent.as_ref()).select(contents.files.keys());
+            let (named, known) = paths_in(&role.command, folder);
+            known.map_err(|why| {
+                format!("{} command {why}. Nothing was started.", whose(&role.name))
+            })?;
+            // What is declared does not change what the command runs.
+            let read: BTreeSet<&str> = [&agent, &AgentType::from_command(Some(&role.command))]
+                .into_iter()
+                .filter(|a| a.is_some() || agent.is_none())
+                .flat_map(|a| wanted_by(a.as_ref()).select(contents.files.keys()))
+                .collect();
             let files = contents
                 .files
                 .iter()
@@ -318,7 +290,7 @@ impl Permissions {
                 },
             );
         }
-        all
+        Ok(all)
     }
 
     /// What differs in `now`, one line each, of what decides permissions.
@@ -355,6 +327,19 @@ impl Permissions {
     /// What differs in `now` of what the roles are told.
     fn news(&self, now: &Self) -> Vec<String> {
         let mut said = Vec::new();
+        if self.team.on_demand != now.team.on_demand {
+            said.push(format!(
+                "the team's workers now start {}",
+                if now.team.on_demand {
+                    "when they are first needed"
+                } else {
+                    "with the team"
+                }
+            ));
+        }
+        if self.team.worker_response_timeout_minutes != now.team.worker_response_timeout_minutes {
+            said.push("the time a worker may stay silent changed".to_string());
+        }
         for (name, was) in &self.told {
             let Some(is) = now.told.get(name) else {
                 continue;
@@ -396,9 +381,21 @@ fn whose(role: &str) -> String {
     }
 }
 
-/// A name from the repository, on one line and with nothing hidden in it.
+/// `text` from a repository as the deck answers and logs it: its control
+/// characters written out, and what looks like a credential hidden.
+pub(crate) fn shown(text: &str) -> String {
+    use crate::agent_host::repo::{HIDDEN, guarded};
+    let text = guarded(text);
+    // Beside a colour code, say, where no word of it is one.
+    if super::repository::holds_credential(&text) {
+        return HIDDEN.to_string();
+    }
+    crate::untrusted_text::escape_control_and_bidi(&text)
+}
+
+/// [`shown`], cut to one line's length.
 fn plain(name: &str) -> String {
-    crate::interrupted_work::display_value(name)
+    crate::interrupted_work::display_value(&shown(name))
 }
 
 fn cut(mut said: Vec<String>) -> Vec<String> {
@@ -410,22 +407,37 @@ fn cut(mut said: Vec<String>) -> Vec<String> {
     said
 }
 
-/// Where a deck with `list` signs `agent` in, and with which header.
+/// Each credential a deck with `list` signs `agent` in with, as a person is
+/// shown it. It names everything about the credential but its value, so two
+/// that differ in anything read differently.
 pub(crate) fn credentials_of(agent: Option<&AgentType>, list: &CredentialList) -> Vec<String> {
+    use super::credentials::Credential;
     let all: BTreeSet<String> = super::credentials::granted(agent, list)
         .iter()
-        .map(|grant| format!("{} ({})", grant.host, grant.credential.header()))
+        .map(|grant| {
+            let of = &grant.credential;
+            let kind = match of {
+                Credential::AnthropicKey => "Anthropic API key",
+                Credential::ClaudeToken => "Claude subscription",
+                Credential::OpenAiKey => "OpenAI API key",
+                Credential::GitBasic => "git credential",
+                Credential::GitToken => "GitHub token",
+                Credential::Custom(_) => "key",
+            };
+            let read = match of.vars(agent).join(", ") {
+                vars if vars.is_empty() => String::new(),
+                vars => format!(", which the agent reads as {vars}"),
+            };
+            format!(
+                "{kind} for {} from Secret {}, sent as \"{}: {}…\"{read}",
+                grant.host,
+                grant.secret,
+                of.header(),
+                of.prefix()
+            )
+        })
         .collect();
     all.into_iter().collect()
-}
-
-/// What a start is compared with: the team of one name, or a single agent of
-/// one kind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Started {
-    Team(String),
-    Agent(String),
 }
 
 impl Started {
@@ -538,7 +550,7 @@ pub(crate) fn approve(
     })
 }
 
-/// Note what the roles of a start that went ahead are told now, so the next
+/// Note what a start that went ahead tells its roles and team now, so the next
 /// one reports only what changed since. Grants nothing: a start whose
 /// permissions are not the trusted ones is left as it is.
 pub(crate) fn note_told(
@@ -553,9 +565,17 @@ pub(crate) fn note_told(
             .get_mut(repository)
             .and_then(|starts| starts.get_mut(&started.key()));
         if let Some(kept) = kept.filter(|kept| kept.roles == now.roles) {
-            kept.told = now.told.clone();
+            *kept = now.clone();
         }
     })
+}
+
+/// Whether a person's approval of `started` from `repository` is there, of
+/// whatever version of it.
+pub(crate) fn approved(dir: &Path, repository: &str, started: &Started) -> Result<bool, String> {
+    let store = load(dir)?;
+    let starts = store.repositories.get(repository);
+    Ok(starts.is_some_and(|starts| starts.contains_key(&started.key())))
 }
 
 /// Take back the trust in `repository`, whatever was started from it.
@@ -595,7 +615,8 @@ mod tests {
     }
 
     fn of(contents: &RepositoryContents, roles: &[OrchestrationRoleConfig]) -> Permissions {
-        Permissions::of(contents, roles, None, &CredentialList::default())
+        let list = CredentialList::default();
+        Permissions::of(contents, roles, TeamSetup::default(), None, &list).unwrap()
     }
 
     fn files_of(command: &str, all: &RepositoryContents) -> Vec<String> {
@@ -736,45 +757,42 @@ mod tests {
         assert_eq!(files_of("./run.sh", &all).len(), all.files.len() - 1);
     }
 
-    /// Scenario: A command hands its agent a settings file, an MCP file, a plugin folder or a configuration variable from the repository, plainly, with `=`, after `cd` or inside `sh -c`. Each named path counts, whatever it is called. A script the command runs, a folder it may only work in, and a path outside the repository do not.
+    /// Scenario: A role declares one agent and its command starts another. The files of both count, since the declaration does not change what runs.
+    #[spec("substrate/trust/003")]
+    #[test]
+    fn trust_003_an_agent_declared_beside_the_commands_own_adds_its_files() {
+        let mut both = role("x", "claude");
+        both.agent = Some("pi".into());
+        let files = [
+            ".claude/settings.json",
+            ".codex/config.toml",
+            ".pi/mcp.json",
+        ];
+        let all = of(&holding(&files.map(|path| (path, "x"))), &[both]);
+        let counted: Vec<_> = all.roles["x"].files.keys().collect();
+        assert_eq!(counted, [files[0], files[2]]);
+    }
+
+    /// Scenario: A role's command names a settings file by a path with a space in it, and another names one the shell works out. The first file counts, with nothing else in its folder; the second start is refused, naming the role.
     #[spec("substrate/trust/003")]
     #[test]
     fn trust_003_a_file_the_command_names_counts() {
-        for (command, folder, paths) in [
-            ("claude --settings ci/s.json", None, &["ci/s.json"][..]),
-            ("claude --settings=ci/s.json", None, &["ci/s.json"]),
-            (
-                "claude --mcp-config a.json b.json",
-                None,
-                &["a.json", "b.json"],
-            ),
-            ("claude --plugin-dir ./plug/", None, &["plug"]),
-            (
-                "claude --settings s.json",
-                Some("packages/app"),
-                &["packages/app/s.json"],
-            ),
-            ("cd ci && claude --settings ../s.json", None, &["s.json"]),
-            (
-                "sh -c 'cd ci; claude --settings s.json'",
-                None,
-                &["ci/s.json"],
-            ),
-            ("OPENCODE_CONFIG=ci/o.json opencode", None, &["ci/o.json"]),
-            ("bash scripts/start.sh", None, &[]),
-            ("claude --add-dir ../other --add-dir docs", None, &[]),
-            ("claude --settings /etc/s.json", None, &[]),
-            ("claude --settings ../../s.json", None, &[]),
-        ] {
-            assert_eq!(paths_in(command, folder), paths, "{command}");
-            let asked = wanted([command], folder).paths;
-            assert!(
-                paths.iter().all(|p| asked.contains(&p.to_string())),
-                "{command}"
-            );
-        }
-        let all = holding(&[("ci/s.json", "x"), ("ci/other.json", "x")]);
-        assert_eq!(files_of("claude --settings ci/s.json", &all), ["ci/s.json"]);
+        let all = holding(&[
+            ("ci/permission policy.json", "x"),
+            ("ci/permission", "x"),
+            ("policy.json", "x"),
+        ]);
+        let command = r#"claude --settings "ci/permission policy.json""#;
+        assert_eq!(files_of(command, &all), ["ci/permission policy.json"]);
+        assert!(
+            wanted([command], None)
+                .paths
+                .contains(&"ci/permission policy.json".to_string())
+        );
+        let roles = [role("lead", "claude --settings $X")];
+        let list = CredentialList::default();
+        let why = Permissions::of(&all, &roles, TeamSetup::default(), None, &list).unwrap_err();
+        assert!(why.starts_with("role lead's command gives"), "{why}");
     }
 
     /// Scenario: A person starts a team from a repository. Started again unchanged it goes ahead; then each thing that decides a role's permissions is changed in turn, a narrowing among them: a file edited, added or removed, a command, an agent, a role added or removed. Each asks once, naming what changed, and once a person starts it again that state goes ahead and the old one asks.
@@ -852,14 +870,35 @@ mod tests {
         approve(dir.path(), WIDGETS, &team, &none).unwrap();
         let list = CredentialList::from_flags(&["anthropic=widgets/model/key".to_string()])
             .expect("a credentials list");
-        let now = Permissions::of(&holding(&[]), &roles, None, &list);
+        let with = |list: &CredentialList| {
+            Permissions::of(&holding(&[]), &roles, TeamSetup::default(), None, list).unwrap()
+        };
+        let now = with(&list);
         assert_eq!(
             verdict(dir.path(), WIDGETS, &team, &now).unwrap(),
             Verdict::Changed(vec!["role lead's credentials changed".into()])
         );
+
+        // The same host and header, with one thing about the row changed.
+        let given = |row: &str| with(&CredentialList::from_flags(&[row.to_string()]).unwrap());
+        let first = "custom:models.example.com=team/limited/key,env=MODEL_KEY";
+        approve(dir.path(), WIDGETS, &team, &given(first)).unwrap();
+        for other in [
+            "custom:models.example.com=team/elevated/key,env=MODEL_KEY",
+            "custom:models.example.com=team/limited/key,env=OTHER_KEY",
+            "custom:models.example.com=team/limited/key,prefix=Key ,env=MODEL_KEY",
+        ] {
+            assert_eq!(
+                verdict(dir.path(), WIDGETS, &team, &given(other)).unwrap(),
+                Verdict::Changed(vec!["role lead's credentials changed".into()]),
+                "{other}"
+            );
+        }
+        let shown = &given(first).roles["lead"].credentials;
+        assert!(shown[0].contains("team/limited/key"), "{shown:?}");
     }
 
-    /// Scenario: A trusted team's prompt, description and `clear` change, and so does a source file. It starts without asking, saying what the roles are now told that they were not; once noted, the next start says nothing. Noting a team whose permissions also changed grants it nothing.
+    /// Scenario: A trusted team's prompt, description and `clear` change, and so does a source file, then when its workers start and how long one may stay silent. It starts without asking, saying each time what changed; once noted, the next start says nothing. Noting a team whose permissions also changed grants it nothing.
     #[spec("substrate/trust/004")]
     #[test]
     fn trust_004_what_a_role_is_told_is_news_and_never_asks() {
@@ -886,6 +925,25 @@ mod tests {
         note_told(dir.path(), WIDGETS, &team, &now).unwrap();
         assert_eq!(check(&now), Verdict::Trusted { news: vec![] });
 
+        for (on_demand, minutes, said) in [
+            (
+                true,
+                None,
+                "the team's workers now start when they are first needed",
+            ),
+            (true, Some(0), "the time a worker may stay silent changed"),
+        ] {
+            let mut now = now.clone();
+            now.team = TeamSetup {
+                on_demand,
+                worker_response_timeout_minutes: minutes,
+            };
+            let news = vec![said.to_string()];
+            assert_eq!(check(&now), Verdict::Trusted { news });
+            note_told(dir.path(), WIDGETS, &team, &now).unwrap();
+            assert_eq!(check(&now), Verdict::Trusted { news: vec![] });
+        }
+
         roles[0].command = "claude --dangerously-skip-permissions".into();
         let wider = of(&holding(&[]), &roles);
         note_told(dir.path(), WIDGETS, &team, &wider).unwrap();
@@ -909,6 +967,9 @@ mod tests {
         assert_eq!(check(WIDGETS, &team), Ok(Verdict::New));
         assert_eq!(check(WIDGETS, &agent), Ok(Verdict::New));
         assert_eq!(check(other, &team), Ok(Verdict::Trusted { news: vec![] }));
+        assert_eq!(approved(dir.path(), WIDGETS, &team), Ok(false));
+        assert_eq!(approved(dir.path(), other, &team), Ok(true));
+        assert_eq!(approved(dir.path(), other, &agent), Ok(false));
 
         super::super::cluster_state::write_owner_only(dir.path(), &dir.path().join(FILE), b"{")
             .unwrap();

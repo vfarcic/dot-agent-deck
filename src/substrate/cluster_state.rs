@@ -128,6 +128,11 @@ pub struct SavedAgent {
     /// holds no credential ([`crate::substrate::repository`] refuses one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<crate::agent_link::frame::Checkout>,
+    /// PRD #2662 M9f: what it was approved as, for one from a repository: the
+    /// next daemon process runs it again only while that is
+    /// ([`super::repository_runs::may_run_again`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<super::repository::ApprovedStart>,
     /// The sites a person allowed for this agent alone, as they are in force
     /// (review of M9a part 2, finding 7): an adopted agent's next network
     /// change is written with them, so its actor keeps reaching them. Host
@@ -904,6 +909,7 @@ mod tests {
             not_deleted: None,
             closing: false,
             checkout: None,
+            approved: None,
             allowed: Vec::new(),
             credentials: Vec::new(),
             status: None,

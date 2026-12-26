@@ -88,7 +88,8 @@ pub struct RepositoryRole {
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Where the deck signs it in, never with what.
+    /// Each credential the deck signs it in with: where, how, and the Secret
+    /// that holds it, never its value.
     #[serde(default)]
     pub credentials: Vec<String>,
     /// The repository's files its agent takes permissions from.
@@ -129,6 +130,24 @@ pub struct PreparedRepositoryStart {
     /// What its roles are told that changed since the last start.
     #[serde(default)]
     pub news: Vec<String>,
+}
+
+/// What a start is compared with: the team of one name, or a single agent of
+/// one kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Started {
+    Team(String),
+    Agent(String),
+}
+
+/// What a running agent was approved as, kept with it in the actor map: a new
+/// run of it in the sandbox it has starts only while that approval is there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedStart {
+    /// The repository's canonical URL.
+    pub url: String,
+    pub started: Started,
 }
 
 const NEEDS_A_REPOSITORY: &str = "this deck runs its agents in sandboxes in its cluster, so it \
@@ -423,16 +442,16 @@ fn https_authority(authority: &str) -> Option<String> {
         None => (authority, None),
     };
     let host = host_name(host)?;
-    match port {
-        None | Some("443") => Some(host),
-        Some(port) => {
-            let number = port.bytes().all(|b| b.is_ascii_digit());
-            let port = port
-                .parse::<u16>()
-                .ok()
-                .filter(|port| number && *port > 0)?;
-            Some(format!("{host}:{port}"))
-        }
+    let Some(port) = port else {
+        return Some(host);
+    };
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match port.parse::<u16>().ok()? {
+        0 => None,
+        443 => Some(host),
+        port => Some(format!("{host}:{port}")),
     }
 }
 
@@ -460,7 +479,7 @@ fn host_name(host: &str) -> Option<String> {
 }
 
 /// The host name of a URL [`clone_url`] made.
-fn host_of(url: &str) -> &str {
+pub(super) fn host_of(url: &str) -> &str {
     let rest = url.strip_prefix("https://").unwrap_or(url);
     rest.split(['/', ':']).next().unwrap_or_default()
 }
@@ -583,6 +602,19 @@ mod tests {
             (
                 "https://bitbucket.org:443/Acme/App.GIT",
                 "https://bitbucket.org/acme/app",
+            ),
+            // A port is a number, however it is written.
+            (
+                "https://github.com:00443/Acme/Widgets",
+                "https://github.com/acme/widgets",
+            ),
+            (
+                "https://git.example.com:0443/acme/app",
+                "https://git.example.com/acme/app",
+            ),
+            (
+                "https://git.example.com:08443/acme/app",
+                "https://git.example.com:8443/acme/app",
             ),
             (
                 "https://Git.Example.com/Acme/App.git",

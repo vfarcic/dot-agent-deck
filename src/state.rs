@@ -6512,15 +6512,18 @@ impl ProjectConfigs {
     /// (nothing from it can be spawned then either).
     pub(crate) fn trust_check(
         &self,
+        registry: &AgentPtyRegistry,
         dir: &str,
         name: &str,
     ) -> Option<crate::project_trust::TrustCheck> {
-        // PRD #2662 M9f: a team from a repository is checked against its
-        // repository's trust, at each start.
+        // PRD #2662 M9f: on a cluster deck, a team from a repository is
+        // checked against its repository's trust, at each start.
         #[cfg(unix)]
-        if crate::substrate::repository_runs::is_run(std::path::Path::new(dir)) {
+        if crate::substrate::repository_runs::is_run(registry, std::path::Path::new(dir)) {
             return None;
         }
+        #[cfg(not(unix))]
+        let _ = registry;
         let orchestration = self
             .by_dir
             .get(dir)?
@@ -6548,12 +6551,13 @@ impl ProjectConfigs {
     /// in-deck request (issue #2348).
     pub(crate) fn trust_refusal(
         &self,
+        registry: &AgentPtyRegistry,
         path: &str,
         dir: &str,
         name: &str,
         caller: Option<&crate::trust_requests::RefusedCaller>,
     ) -> Option<String> {
-        let check = self.trust_check(dir, name)?;
+        let check = self.trust_check(registry, dir, name)?;
         crate::project_trust::log_refusal(path, &check);
         // Issue #2330: in the serving daemon, ask the attached clients for
         // the approval, and say so.
@@ -6569,12 +6573,13 @@ impl ProjectConfigs {
     /// (issue #2348).
     pub(crate) fn delegate_trust_refusal(
         &self,
+        registry: &AgentPtyRegistry,
         caller_pane: &str,
         caller_agent: Option<&str>,
         dir: &str,
         name: &str,
     ) -> Option<String> {
-        let check = self.trust_check(dir, name)?;
+        let check = self.trust_check(registry, dir, name)?;
         let caller = caller_agent
             .map(|agent| crate::trust_requests::RefusedCaller::new(caller_pane, agent, "delegate"));
         let refusal = crate::trust_requests::refusal_for(&check, "delegate", caller.as_ref())?;
@@ -7213,7 +7218,8 @@ async fn dispatch_one_owned(
             let caller = orchestrator_agent_id.as_deref().map(|agent| {
                 crate::trust_requests::RefusedCaller::new(&orchestrator_pane_id, agent, "delegate")
             });
-            trust_refusal = configs.trust_refusal("delegate", c, identity.name(), caller.as_ref());
+            trust_refusal =
+                configs.trust_refusal(&registry, "delegate", c, identity.name(), caller.as_ref());
             lookup_orchestration_role_indexed(
                 &configs,
                 c,
@@ -7320,6 +7326,15 @@ async fn dispatch_one_owned(
     // it was for: posts that arrive during the restart cannot take its room.
     // The room the worker's older tasks free counts as its own. A refusal
     // returns the room, and the saved file is removed unless the post goes in.
+    // PRD #2662 M9f: before the worker's older task is retired for a restart
+    // that would be refused.
+    if trust_refusal.is_none()
+        && instance_of.is_none()
+        && role_config.as_ref().is_some_and(|role| role.clear)
+    {
+        trust_refusal = registry.may_not_run_again(&pane_id).await;
+        pending_post.reason = trust_refusal.clone();
+    }
     // PRD #1885: the file changed between `delegate`'s check and this read, to
     // text nobody approved — nothing is restarted and the task is not
     // delivered, and the orchestrator is told why and how to approve.
@@ -13591,6 +13606,7 @@ impl AppState {
                 }
                 checked.push(cwd);
                 if let Some(refusal) = configs.delegate_trust_refusal(
+                    registry,
                     &signal.pane_id,
                     caller_agent.as_deref(),
                     cwd,
@@ -14747,6 +14763,7 @@ pub async fn handle_restart_role_with_state(
         // command the restart would run.
         if let (Some(c), Some(identity)) = (cwd.as_deref(), orchestration.as_ref())
             && let Some(refusal) = configs.trust_refusal(
+                registry,
                 "pane restart",
                 c,
                 identity.name(),
@@ -14833,6 +14850,14 @@ pub async fn handle_restart_role_with_state(
             resolved.pane_id.clone(),
         )],
     };
+
+    // PRD #2662 M9f: before the tasks it owes are retired.
+    if let Some(why) = registry.may_not_run_again(&resolved.pane_id).await {
+        return RestartRoleResponse {
+            error: Some(format!("role `{}` was not restarted: {why}", signal.role)),
+            ..Default::default()
+        };
+    }
 
     // PRD #1666 S5: a restart is how an orchestrator cancels in-flight work
     // (issue #590), so the tasks still owed to the agent it replaces are retired
@@ -15038,6 +15063,7 @@ pub async fn handle_spawn_role_with_state(
         // an approved orchestration — judged on the read the spawn would run.
         if let Some(c) = cwd.as_deref()
             && let Some(refusal) = configs.trust_refusal(
+                registry,
                 "pane spawn",
                 c,
                 identity.name(),
@@ -22787,6 +22813,91 @@ mod tests {
             told.iter().any(|(subject, body)| subject == "task refused"
                 && body.contains("could not save the task")),
             "{told:?}"
+        );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: A team from a repository runs when the trust in the repository is taken back. Its `clear = true` worker has an older task. A new task for it is refused, and so is restarting its pane: the orchestrator is told that a person has to start the team once, the worker goes on as it was and still owes the older task. While the repository is trusted, in whatever version, nothing is in the way.
+    #[cfg(unix)]
+    #[spec("substrate/trust/009")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn trust_009_a_revoked_team_keeps_what_runs_and_starts_nothing_more() {
+        use crate::agent_link::{remote_pty::RemoteLaunch, transport::DirectTransport};
+        use crate::substrate::repository::{ApprovedStart, Started};
+        use crate::substrate::{cluster_state::ClusterState, repository_trust as trust};
+
+        let dir = clear_role_dir();
+        let cwd = dir.path().to_str().unwrap().to_string();
+        let kept = tempfile::tempdir().unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.set_cluster_state(ClusterState::open(kept.path()).unwrap());
+        let team = ApprovedStart {
+            url: "https://github.com/acme/widgets".into(),
+            started: Started::Team("orch".into()),
+        };
+        let approve = |commands: &str| {
+            let mut now = trust::Permissions::default();
+            now.told.insert(commands.into(), Default::default());
+            trust::approve(kept.path(), &team.url, &team.started, &now).unwrap();
+        };
+        approve("one");
+        let orch = stand_in_in(&registry, "rev-orch", Some(&cwd));
+        registry.run_next_agent_on(
+            RemoteLaunch::new(
+                Arc::new(DirectTransport::Unix(kept.path().join("no-host"))),
+                false,
+                None,
+                Box::new(|| {}),
+            )
+            .with_approved(Some(team.clone())),
+        );
+        let worker = stand_in_in(&registry, "rev-worker", None);
+        let older = registry
+            .inbox()
+            .post_delegate(
+                crate::inbox::Recipient::bound("rev-worker", &worker),
+                "fresh",
+                None,
+                crate::inbox_hub::DelegateLedger::default(),
+                crate::inbox::Content::from_deck("delegate", "task", "the older task"),
+                &|| true,
+            )
+            .expect("posted")
+            .0;
+        approve("two");
+        assert_eq!(registry.may_not_run_again("rev-worker").await, None);
+        assert_eq!(registry.may_not_run_again("rev-orch").await, None);
+
+        trust::revoke(kept.path(), &team.url).unwrap();
+        let newer = dispatch_clear_task(
+            registry.clone(),
+            "rev-orch".into(),
+            orch,
+            "rev-worker".into(),
+            "the newer task".into(),
+            cwd,
+        )
+        .await;
+        assert_eq!(listed_state(&registry, "rev-worker", &newer), None);
+        let told = registry.inbox().bodies_for_test("rev-orch");
+        assert!(
+            told[0].1.contains("start it from the New agent form once"),
+            "{told:?}"
+        );
+        let why = registry
+            .respawn_agent_for_pane("rev-worker", "cat")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("was taken back"), "{why}");
+        assert_eq!(
+            registry.pane_current_agent_id("rev-worker"),
+            Some(worker),
+            "the worker runs on"
+        );
+        assert_eq!(
+            listed_state(&registry, "rev-worker", &older),
+            Some(crate::inbox::StateName::Queued)
         );
         registry.shutdown_all();
     }

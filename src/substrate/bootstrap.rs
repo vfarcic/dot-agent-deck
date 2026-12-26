@@ -4,8 +4,8 @@
 //! The deck has none of git's work in its own pod, so it makes an ordinary
 //! sandbox that runs the agent host and no agent, asks it
 //! ([`crate::agent_host::repo_read`]) and deletes it, whether or not it
-//! answered. The sandbox gets the deck's git credentials and no other. It is
-//! in the deck's actor map from before it exists, as one never started, so
+//! answered. The sandbox reaches the repository's host and no other, with the
+//! deck's git credential for that host. It is in the deck's actor map from before it exists, as one never started, so
 //! the next daemon process deletes it when this one goes first.
 
 use std::collections::VecDeque;
@@ -19,7 +19,7 @@ use crate::agent_link::frame::{RepositoryContents, RepositoryQuestion};
 use crate::agent_link::reader::Reader;
 use crate::agent_link::remote_pty::{FIRST_ATTACH_LIMIT, RemoteLaunch};
 use crate::agent_pty::AgentPtyRegistry;
-use crate::project_config::{ProjectConfig, parse_project_config};
+use crate::project_config::{CONFIG_FILE_NAME, ProjectConfig, parse_project_config};
 
 /// How long one reading may take, its sandbox's start included.
 const LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -155,7 +155,7 @@ async fn read_in_a_sandbox(
     if let Some(state) = state {
         state.ended(&key, &removed);
     }
-    read.map_err(|why| format!("the repository could not be read: {why}"))
+    read.map_err(|why| format!("the repository could not be read: {}", trust::shown(&why)))
 }
 
 async fn ask(
@@ -189,8 +189,20 @@ async fn ask(
             .flat_map(|team| &team.roles)
             .map(|role| role.command.clone())
             .collect(),
-        (For::Team, Err(why)) => return Err(format!("its project file is not valid: {why}")),
+        (For::Team, Err(why)) => {
+            let text = first.config.as_deref().unwrap_or_default();
+            return Err(format!(
+                "its {CONFIG_FILE_NAME} is not valid{}: run `dot-agent-deck validate` on it",
+                place(text, why)
+            ));
+        }
     };
+    // The host named the default branch, and clients are told it.
+    let named = RepositorySource {
+        branch: first.branch.clone(),
+        ..source.clone()
+    };
+    named.checkout()?;
     question.branch = first.branch;
     question.commit = Some(first.commit);
     question.wanted = trust::wanted(
@@ -206,6 +218,15 @@ async fn ask(
         read_for,
         contents,
         config: config.unwrap_or_default(),
+    })
+}
+
+/// Where in `text` it is not valid, for a person. Its own words repeat the
+/// line, which can hold anything.
+fn place(text: &str, why: &toml::de::Error) -> String {
+    let before = why.span().and_then(|span| text.get(..span.start));
+    before.map_or_else(String::new, |before| {
+        format!(" at line {}", before.matches('\n').count() + 1)
     })
 }
 
@@ -232,6 +253,7 @@ fn saved(launch: &RemoteLaunch) -> Option<SavedAgent> {
         not_deleted: None,
         closing: false,
         checkout: None,
+        approved: None,
         allowed: Vec::new(),
         credentials: launch.access().unwrap_or_default(),
         status: None,
@@ -453,7 +475,7 @@ mod tests {
                         ..Default::default()
                     })
                 })),
-                "project file is not valid",
+                "is not valid at line 1",
             ),
             (old, "Upgrade the deck"),
         ] {
@@ -464,6 +486,35 @@ mod tests {
             assert!(why.contains(said), "{why}");
             assert!(deck.deleted.load(Ordering::SeqCst), "{said}");
             assert!(deck.state.agents().is_empty(), "{said}");
+        }
+    }
+
+    /// Scenario: A repository's project file is not valid at a line that holds what looks like a token, and another reading fails with git's words around one. Each answer says what is wrong, the first one where, and neither repeats the token or a colour code beside it.
+    #[spec("substrate/trust/005")]
+    #[tokio::test]
+    async fn trust_005_what_a_failed_reading_says_repeats_no_value() {
+        const TOKEN: &str = "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        for (answer, said) in [
+            (
+                (|_| {
+                    Ok(RepositoryContents {
+                        config: Some(format!("# one\norchestrations = \"\x1b[31m{TOKEN}\"")),
+                        ..Default::default()
+                    })
+                }) as Answer,
+                "at line 2",
+            ),
+            (
+                |_| Err(format!("fatal: \x1b[31mred {TOKEN} is not there")),
+                "is not there",
+            ),
+        ] {
+            let deck = deck(&Host::new(Some(answer)), false);
+            let why = read(&deck.registry, &source(None), For::Team)
+                .await
+                .unwrap_err();
+            assert!(why.contains(said), "{why}");
+            assert!(!why.contains(TOKEN) && !why.contains('\x1b'), "{why}");
         }
     }
 

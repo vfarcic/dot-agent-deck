@@ -897,6 +897,7 @@ pub(super) async fn start_on_demand_instances(
         .map(str::to_owned)
         .or_else(|| registry.pane_current_agent_id(&signal.pane_id));
     if let Some(refusal) = configs.delegate_trust_refusal(
+        registry,
         &signal.pane_id,
         caller_agent.as_deref(),
         &cwd,

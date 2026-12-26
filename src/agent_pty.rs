@@ -2319,6 +2319,7 @@ impl SavedStart<'_> {
             not_deleted: None,
             closing: false,
             checkout: launch.checkout().cloned(),
+            approved: launch.approved().cloned(),
             allowed: Vec::new(),
             credentials: launch.access().unwrap_or_default(),
             status: None,
@@ -19478,6 +19479,9 @@ impl AgentPtyRegistry {
         // volume). Dropped at the end of this function, after the replacement
         // holds the session itself, or with it, when the replacement never
         // started.
+        if let Some(why) = self.may_not_run_again(pane_id_env).await {
+            return Err(AgentPtyError::Spawn(why));
+        }
         let Lift::Checked(checked) = lift(false, None)? else {
             unreachable!("a lift that does not commit lifts nothing")
         };
@@ -20542,6 +20546,34 @@ impl AgentPtyRegistry {
             // Nothing records what the pane was started as.
             authoring_kind: None,
         })
+    }
+
+    /// PRD #2662 M9f: why the agent in `pane` may not be run again in the
+    /// sandbox it has, for one started from a repository whose trust was taken
+    /// back. Nothing is asked of any other agent.
+    pub(crate) async fn may_not_run_again(self: &Arc<Self>, pane: &str) -> Option<String> {
+        #[cfg(unix)]
+        {
+            let approved = {
+                let inner = self.inner.lock();
+                let mut agents = inner.agents.values();
+                let agent = agents.find(|a| a.pane_id_env.as_deref() == Some(pane))?;
+                let launch = agent.placement.clone()?.remote_launch()?;
+                launch.approved()?.clone()
+            };
+            let registry = Arc::clone(self);
+            tokio::task::spawn_blocking(move || {
+                crate::substrate::repository_runs::may_run_again(&registry, &approved)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            .err()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pane;
+            None
+        }
     }
 
     /// The environment the agent in `pane` was started with, and its kind;

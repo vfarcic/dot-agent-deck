@@ -277,6 +277,8 @@ pub struct RemoteLaunch {
     /// PRD #2662 M5b: the repository the agent works on
     /// ([`Self::with_checkout`]).
     checkout: Option<super::frame::Checkout>,
+    /// PRD #2662 M9f: what the agent was approved as ([`Self::with_approved`]).
+    approved: Option<crate::substrate::repository::ApprovedStart>,
     /// PRD #2662 M9a: told the host's boot id at the session's first attach
     /// ([`Self::on_first_attach`]).
     on_attached: Mutex<Option<OnAttached>>,
@@ -518,6 +520,7 @@ impl RemoteLaunch {
             sleeper: None,
             net: Arc::new(NetState::default()),
             checkout: None,
+            approved: None,
             on_attached: Mutex::new(None),
             saved_host: None,
             statuses: Mutex::default(),
@@ -626,6 +629,21 @@ impl RemoteLaunch {
     /// The repository the host clones for the agent, for the actor map.
     pub fn checkout(&self) -> Option<&super::frame::Checkout> {
         self.checkout.as_ref()
+    }
+
+    /// PRD #2662 M9f: what the agent was approved as, for one started from a
+    /// repository, which each new run of it on this host is checked against.
+    pub fn with_approved(
+        mut self,
+        approved: Option<crate::substrate::repository::ApprovedStart>,
+    ) -> Self {
+        self.approved = approved;
+        self
+    }
+
+    /// [`Self::with_approved`]'s.
+    pub fn approved(&self) -> Option<&crate::substrate::repository::ApprovedStart> {
+        self.approved.as_ref()
     }
 
     /// PRD #2662 M9a: where the host is, for the actor map, with the session

@@ -9,13 +9,13 @@
 //! checkout to run in, submodules are not fetched, redirects are not
 //! followed, and git may use no protocol but HTTPS.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
 
-use super::repo::{git, git_with};
+use super::repo::{git, git_bytes, git_with};
 use crate::agent_link::frame::{RepositoryContents, RepositoryQuestion, WantedFiles, path_inside};
 use crate::project_config::CONFIG_FILE_NAME;
 use crate::project_resolve::MAX_PROJECT_CONFIG_BYTES;
@@ -47,7 +47,7 @@ pub fn read(work: &Path, question: &RepositoryQuestion) -> Result<RepositoryCont
     };
     let tree = Tree::of(&dir, &commit)?;
     let mut blobs = Blobs::open(&dir)?;
-    let config = match tree.0.get(CONFIG_FILE_NAME) {
+    let config = match tree.files.get(CONFIG_FILE_NAME) {
         None => None,
         Some(Entry {
             kind: Kind::File,
@@ -58,7 +58,7 @@ pub fn read(work: &Path, question: &RepositoryQuestion) -> Result<RepositoryCont
         ),
         Some(_) => return Err(format!("{CONFIG_FILE_NAME} is not a plain file")),
     };
-    let files = tree.files(&question.wanted, &mut blobs)?;
+    let files = tree.wanted(&question.wanted, &mut blobs)?;
     Ok(RepositoryContents {
         branch,
         commit,
@@ -137,15 +137,46 @@ struct Entry {
     id: String,
 }
 
-/// Every file of a commit, by its path.
-struct Tree(BTreeMap<String, Entry>);
+/// Every file of a commit.
+struct Tree {
+    /// By its path.
+    files: BTreeMap<String, Entry>,
+    /// The paths that are not UTF-8, which nothing can be compared under.
+    odd: Vec<Vec<u8>>,
+}
+
+/// Why a path among what is compared is refused.
+fn not_utf_8(path: &str) -> String {
+    format!(
+        "{path} is not UTF-8 text, or leads to a name that is not, so what is there cannot be \
+         compared: rename it in the repository"
+    )
+}
+
+fn too_many_links(path: &str) -> String {
+    format!(
+        "{path} passes through too many links, or through one that leads back to itself: make it \
+         a plain file or a shorter link"
+    )
+}
+
+/// What every path in the folder `path` starts with.
+fn inside(path: &str) -> String {
+    if path.is_empty() {
+        String::new()
+    } else {
+        format!("{path}/")
+    }
+}
 
 impl Tree {
     fn of(dir: &Path, commit: &str) -> Result<Self, String> {
-        let listed = git(dir, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
-        let mut entries = BTreeMap::new();
-        for line in listed.split('\0').filter(|line| !line.is_empty()) {
-            let (about, path) = line.split_once('\t').ok_or("git listed a file oddly")?;
+        let listed = git_bytes(dir, &[], &["ls-tree", "-r", "-z", "--full-tree", commit])?;
+        let (mut files, mut odd) = (BTreeMap::new(), Vec::new());
+        for line in listed.split(|b| *b == 0).filter(|line| !line.is_empty()) {
+            let tab = line.iter().position(|b| *b == b'\t');
+            let (about, path) = line.split_at(tab.ok_or("git listed a file oddly")?);
+            let about = String::from_utf8_lossy(about);
             let mut about = about.split(' ');
             let (mode, _, id) = (about.next(), about.next(), about.next());
             let kind = match mode {
@@ -154,28 +185,36 @@ impl Tree {
                 _ => Kind::File,
             };
             let id = id.ok_or("git listed a file oddly")?.to_string();
-            // Two names that are not UTF-8 can read the same; neither may
-            // hide the other.
-            let mut path = path.to_string();
-            while entries.contains_key(&path) {
-                path.push(char::REPLACEMENT_CHARACTER);
+            match std::str::from_utf8(&path[1..]) {
+                Ok(path) => {
+                    files.insert(path.to_string(), Entry { kind, id });
+                }
+                Err(_) => odd.push(path[1..].to_vec()),
             }
-            entries.insert(path, Entry { kind, id });
         }
-        Ok(Self(entries))
+        Ok(Self { files, odd })
     }
 
     /// The files of `wanted`, by the path an agent finds each at, with the
     /// SHA-256 of its bytes. A link inside the repository is followed, since
     /// the agent follows it: what it leads to is listed under the link's own
-    /// path. One that leads out of the repository is listed as itself.
-    fn files(
+    /// path. One that leads out of the repository, or to nothing in it, is
+    /// listed as itself. What cannot be listed exactly is an error.
+    fn wanted(
         &self,
         wanted: &WantedFiles,
         blobs: &mut Blobs,
     ) -> Result<BTreeMap<String, String>, String> {
+        let odd: BTreeSet<String> = self
+            .odd
+            .iter()
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
         let mut found = BTreeMap::new();
-        for path in wanted.select(self.0.keys()) {
+        for path in wanted.select(self.files.keys().chain(&odd)) {
+            if odd.contains(path) {
+                return Err(not_utf_8(path));
+            }
             self.add(path, path, 0, blobs, &mut found)?;
         }
         for path in &wanted.paths {
@@ -184,6 +223,28 @@ impl Tree {
             }
         }
         Ok(found)
+    }
+
+    /// The paths in the folder `path`.
+    fn in_folder(&self, path: &str) -> impl Iterator<Item = &String> {
+        let folder = inside(path);
+        self.files
+            .range(folder.clone()..)
+            .map(|(path, _)| path)
+            .take_while(move |path| path.starts_with(&folder))
+    }
+
+    /// Whether the folder `path` holds a path that is not UTF-8.
+    fn odd_in(&self, path: &str) -> bool {
+        let folder = inside(path);
+        self.odd
+            .iter()
+            .any(|odd| odd.starts_with(folder.as_bytes()))
+    }
+
+    /// Where the link `path` leads, as it is written.
+    fn target(&self, path: &str, blobs: &mut Blobs) -> Result<String, String> {
+        String::from_utf8(blobs.whole(&self.files[path].id, 4096)?).map_err(|_| not_utf_8(path))
     }
 
     /// Put what is at `real`, a file or a folder, into `found` as `seen`.
@@ -196,18 +257,15 @@ impl Tree {
         found: &mut BTreeMap<String, String>,
     ) -> Result<(), String> {
         if links > MAX_LINKS {
-            return Err(format!("{seen} is a link that leads back to itself"));
+            return Err(too_many_links(seen));
         }
-        let Some(entry) = self.0.get(real) else {
-            let folder = format!("{real}/");
-            let inside: Vec<&String> = self
-                .0
-                .range(folder.clone()..)
-                .map(|(path, _)| path)
-                .take_while(|path| path.starts_with(&folder))
-                .collect();
-            for path in inside {
-                let seen = format!("{seen}/{}", &path[folder.len()..]);
+        let Some(entry) = self.files.get(real) else {
+            if self.odd_in(real) {
+                return Err(not_utf_8(seen));
+            }
+            let folder = inside(real).len();
+            for path in self.in_folder(real) {
+                let seen = format!("{seen}/{}", &path[folder..]);
                 self.add(&seen, path, links + 1, blobs, found)?;
             }
             return Ok(());
@@ -216,8 +274,7 @@ impl Tree {
             Kind::File => blobs.sha256(&entry.id)?,
             Kind::Module => format!("submodule {}", entry.id),
             Kind::Link => {
-                let to = blobs.whole(&entry.id, 4096)?;
-                let to = String::from_utf8_lossy(&to).into_owned();
+                let to = self.target(real, blobs)?;
                 let target = path_inside(parent(real), &to);
                 match target.map(|t| self.real(&t, blobs)).transpose()?.flatten() {
                     Some(target) => return self.add(seen, &target, links + 1, blobs, found),
@@ -237,29 +294,25 @@ impl Tree {
     /// The path `path` leads to once every folder on the way that is a link
     /// is followed; `None` when nothing in the repository is there.
     fn real(&self, path: &str, blobs: &mut Blobs) -> Result<Option<String>, String> {
-        let mut path = path.to_string();
-        for _ in 0..MAX_LINKS {
-            let link = path
+        let mut at = path.to_string();
+        for _ in 0..=MAX_LINKS {
+            let link = at
                 .match_indices('/')
-                .map(|(at, _)| at)
-                .find(|at| matches!(self.0.get(&path[..*at]), Some(e) if e.kind == Kind::Link));
-            let Some(at) = link else {
-                let folder = format!("{path}/");
-                let folder_there = self
-                    .0
-                    .range(folder.clone()..)
-                    .next()
-                    .is_some_and(|(p, _)| p.starts_with(&folder));
-                return Ok((self.0.contains_key(&path) || folder_there).then_some(path));
+                .map(|(end, _)| end)
+                .find(|end| matches!(self.files.get(&at[..*end]), Some(e) if e.kind == Kind::Link));
+            let Some(end) = link else {
+                let there = self.files.contains_key(&at)
+                    || self.odd_in(&at)
+                    || self.in_folder(&at).next().is_some();
+                return Ok(there.then_some(at));
             };
-            let to = blobs.whole(&self.0[&path[..at]].id, 4096)?;
-            let to = String::from_utf8_lossy(&to).into_owned();
-            let Some(target) = path_inside(parent(&path[..at]), &to) else {
+            let to = self.target(&at[..end], blobs)?;
+            let Some(target) = path_inside(parent(&at[..end]), &to) else {
                 return Ok(None);
             };
-            path = path_inside(&target, &path[at + 1..]).unwrap_or_default();
+            at = path_inside(&target, &at[end + 1..]).unwrap_or_default();
         }
-        Ok(None)
+        Err(too_many_links(path))
     }
 }
 
@@ -528,6 +581,94 @@ mod tests {
         assert!(why.contains("not a plain file"), "{why}");
         let why = read(&f.work, &f.ask(Some("gone"), Default::default())).unwrap_err();
         assert!(why.contains("gone"), "{why}");
+    }
+
+    /// Scenario: A settings file is reached through more linked folders than the host follows. The host cannot follow them all and says so, instead of listing the link as one that leads nowhere; a link to a file that is not there is still listed as itself.
+    #[spec("substrate/trust/002")]
+    #[test]
+    fn trust_002_a_path_through_too_many_links_is_refused() {
+        let f = Fixture::new();
+        f.write("ci/policies/policy.json", "allow a");
+        f.link("ci/a0", "policies");
+        for n in 1..=MAX_LINKS + 1 {
+            f.link(&format!("ci/a{n}"), &format!("a{}", n - 1));
+        }
+        f.link(
+            ".claude/settings.json",
+            &format!("../ci/a{}/policy.json", MAX_LINKS + 1),
+        );
+        f.commit();
+        let why = read(&f.work, &f.ask(None, named(&[".claude"]))).unwrap_err();
+        assert!(why.contains("too many links"), "{why}");
+
+        let f = Fixture::new();
+        f.link(".claude/settings.json", "../ci/gone.json");
+        f.commit();
+        let files = read(&f.work, &f.ask(None, named(&[".claude"])))
+            .unwrap()
+            .files;
+        assert_eq!(files[".claude/settings.json"], "link ../ci/gone.json");
+    }
+
+    /// Scenario: A repository holds a file whose name is not UTF-8. While nothing compared leads to it, the repository is read as usual. Once a settings file links to it, or it lies among an agent's own files or in a folder the command names, the reading is refused with the reason, even when another file has the name it would be shown with.
+    #[cfg(target_os = "linux")]
+    #[spec("substrate/trust/002")]
+    #[test]
+    fn trust_002_a_name_that_is_not_utf_8_is_refused_where_it_counts() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = |prefix: &str| {
+            let mut name = prefix.as_bytes().to_vec();
+            name.extend(b"\xff.json");
+            PathBuf::from(std::ffi::OsStr::from_bytes(&name))
+        };
+        let refused = |f: &Fixture, wanted: WantedFiles| {
+            f.commit();
+            let why = read(&f.work, &f.ask(None, wanted)).unwrap_err();
+            assert!(why.contains("not UTF-8"), "{why}");
+        };
+        let with_odd = |folder: &str| {
+            let f = Fixture::new();
+            f.write(".claude/agents/a.md", "a");
+            f.write(&format!("{folder}/decoy"), "x");
+            std::fs::write(f.remote.join(odd(&format!("{folder}/"))), "allow a").unwrap();
+            f
+        };
+        let claude = || named(&[".claude"]);
+
+        let f = with_odd("ci");
+        f.commit();
+        assert_eq!(
+            read(&f.work, &f.ask(None, claude())).unwrap().files.len(),
+            1
+        );
+        refused(
+            &f,
+            WantedFiles {
+                paths: vec!["ci".into()],
+                ..claude()
+            },
+        );
+
+        refused(&with_odd(".claude"), claude());
+
+        let f = with_odd("ci");
+        f.write("ci/\u{fffd}.json", "a decoy");
+        std::os::unix::fs::symlink(odd("../ci/"), f.remote.join(".claude/settings.json")).unwrap();
+        refused(&f, claude());
+
+        let f = with_odd("ci");
+        f.link(".claude/skills", "../ci");
+        refused(&f, claude());
+
+        // A folder that leads to the repository's own top holds all of it.
+        let f = Fixture::new();
+        f.write(".claude/agents/a.md", "a");
+        f.write("SKILL.md", "top");
+        f.link("tools/top", "..");
+        f.link(".claude/skills/top", "../../tools/top/SKILL.md");
+        f.commit();
+        let files = read(&f.work, &f.ask(None, claude())).unwrap().files;
+        assert_eq!(files[".claude/skills/top"], sha("top"));
     }
 
     /// Scenario: A host is asked about a repository over plain HTTP, over SSH and through a command. Git refuses each protocol without trying it.

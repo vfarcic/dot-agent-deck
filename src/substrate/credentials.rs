@@ -130,7 +130,7 @@ impl Credential {
 
     /// The variables `agent` reads this credential from; empty when the
     /// agent does not use it (git's goes through `GIT_CONFIG_*`, written by
-    /// [`placeholders`]).
+    /// [`placeholders_of`]).
     pub fn vars(&self, agent: Option<&AgentType>) -> Vec<&str> {
         match (self, agent) {
             (Credential::Custom(sent), _) => vec![&sent.env],
@@ -264,28 +264,28 @@ fn git_header_key(host: &str) -> String {
 /// placeholder, which the gateway replaces.
 const GIT_HEADER_VALUE_PREFIX: &str = "Authorization: Basic ";
 
-/// The variables `agent` is started with for `list`, each holding a
+/// The variables `agent` is started with for `access`, each holding a
 /// placeholder; git's header comes as `GIT_CONFIG_*` entries numbered from
 /// `git_config_base` (the count already in the environment).
-pub fn placeholders(
+fn placeholders_of(
     agent: Option<&AgentType>,
-    list: &CredentialList,
+    access: &[Grant],
     git_config_base: usize,
 ) -> Vec<(String, String)> {
     let mut env = Vec::new();
     let mut n = git_config_base;
     for Grant {
         credential, host, ..
-    } in granted(agent, list)
+    } in access
     {
         for var in credential.vars(agent) {
-            env.push((var.to_string(), placeholder(&credential)));
+            env.push((var.to_string(), placeholder(credential)));
         }
-        if credential == Credential::GitBasic {
-            env.push((format!("GIT_CONFIG_KEY_{n}"), git_header_key(&host)));
+        if *credential == Credential::GitBasic {
+            env.push((format!("GIT_CONFIG_KEY_{n}"), git_header_key(host)));
             env.push((
                 format!("GIT_CONFIG_VALUE_{n}"),
-                format!("{GIT_HEADER_VALUE_PREFIX}{}", placeholder(&credential)),
+                format!("{GIT_HEADER_VALUE_PREFIX}{}", placeholder(credential)),
             ));
             n += 1;
         }
@@ -314,13 +314,22 @@ fn git_config_count(env: &[(String, String)]) -> usize {
         .unwrap_or(0)
 }
 
-/// Add [`placeholders`] to `env`, after any `GIT_CONFIG_*` entries it holds.
+/// Add to `env` the placeholders `agent` reads for `list`.
 pub fn add_placeholders(
     env: &mut Vec<(String, String)>,
     agent: Option<&AgentType>,
     list: &CredentialList,
 ) {
-    let mut added = placeholders(agent, list, git_config_count(env));
+    add_placeholders_of(env, agent, &granted(agent, list));
+}
+
+/// Add [`placeholders_of`] to `env`, after any `GIT_CONFIG_*` entries it holds.
+pub(super) fn add_placeholders_of(
+    env: &mut Vec<(String, String)>,
+    agent: Option<&AgentType>,
+    access: &[Grant],
+) {
+    let mut added = placeholders_of(agent, access, git_config_count(env));
     // The count replaces the one already there, in its place.
     if let Some(at) = added.iter().position(|(k, _)| k == "GIT_CONFIG_COUNT")
         && env.iter().any(|(k, _)| k == "GIT_CONFIG_COUNT")
@@ -449,6 +458,14 @@ pub fn deck_git_config(env: &[(String, String)]) -> Vec<(String, String)> {
 mod tests {
     use super::super::credential_list::listed;
     use super::*;
+
+    fn placeholders(
+        agent: Option<&AgentType>,
+        list: &CredentialList,
+        git_config_base: usize,
+    ) -> Vec<(String, String)> {
+        placeholders_of(agent, &granted(agent, list), git_config_base)
+    }
     use spec::spec;
 
     /// The credentials `list` gives `agent`.

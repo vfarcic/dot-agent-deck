@@ -181,6 +181,12 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 /// [`git`], with `config` (`-c <name>=<value>`, …) for this command alone.
 pub(super) fn git_with(dir: &Path, config: &[&str], args: &[&str]) -> Result<String, String> {
+    let said = git_bytes(dir, config, args)?;
+    Ok(String::from_utf8_lossy(&said).trim().to_string())
+}
+
+/// [`git_with`], answering what git wrote as it stands.
+pub(super) fn git_bytes(dir: &Path, config: &[&str], args: &[&str]) -> Result<Vec<u8>, String> {
     let out = crate::git_env::git_at(dir)
         .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(["-c", "http.followRedirects=false"])
@@ -192,7 +198,7 @@ pub(super) fn git_with(dir: &Path, config: &[&str], args: &[&str]) -> Result<Str
         .output()
         .map_err(|e| format!("cannot run git on the agent's host: {e}"))?;
     if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+        return Ok(out.stdout);
     }
     let why = String::from_utf8_lossy(&out.stderr);
     // One line: it ends in a pane's last line.
