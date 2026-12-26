@@ -19,7 +19,7 @@
 //! On Windows a rebind creates the pipe's first instance, which fails while a
 //! connection the previous server accepted is still open, so there a daemon
 //! whose attach server ended stops unless its clients have disconnected by the
-//! last rebind. Windows builds do not ship yet.
+//! last rebind.
 
 use std::future::Future;
 use std::io;

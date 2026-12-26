@@ -112,10 +112,9 @@ tasks:
     cmds:
       - shasum -a 256 dot-agent-deck-* > checksums.txt
 
-  # The four release tasks below run in release-publish.yml's `publish` job
-  # (the Homebrew pair today, the Scoop pair once Windows builds are
-  # published), after the release itself is published, two of them holding
-  # cross-repo tokens. None of them splices a task variable into
+  # The four release tasks below run in release-publish.yml's `publish` job,
+  # after the release itself is published, two of them holding cross-repo
+  # tokens. None of them splices a task variable into
   # its shell text (issue #324): go-task substitutes `{{.VAR}}` before the shell
   # parses the command, so a crafted value would run as code. Each binds its
   # values through `env:` instead, and scripts/release-channel-vars.sh
@@ -236,9 +235,8 @@ tasks:
         git diff --cached --quiet || git commit -m "Update ${DAD_CHANNEL_NAME} formula to ${DAD_RELEASE_VERSION}"
         git push origin main
 
-  # Releases build no Windows `.exe`, and since PR #2857 they no longer run these
-  # two tasks. The manifest earlier ones pushed is still in the bucket and names
-  # a Windows file no release has (PRD #164, docs/develop/windows.md).
+  # release-publish.yml runs these two after the Homebrew ones (PRD #164,
+  # docs/develop/windows.md).
   scoop-manifest:
     desc: Generate Scoop manifest from release binaries (VERSION is the v-prefixed release tag; NAME defaults to dot-agent-deck; pass NAME=dot-agent-deck-beta to publish a parallel pre-release manifest)
     requires:

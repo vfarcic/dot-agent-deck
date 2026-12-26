@@ -6,9 +6,9 @@
 # `desktop-publish`, and `attest` records provenance for all of them. Nothing
 # reads a draft: the upgrade offer in the TUI and the desktop app skips drafts
 # (`src/version.rs`), `releases/latest` never answers with one, and the
-# Homebrew formula and the docs site are published only after this script
-# says yes. So the release becomes visible to every client and to `brew` at
-# one moment, and only once it is complete.
+# Homebrew formula, the Scoop manifest and the docs site are published only
+# after this script says yes. So the release becomes visible to every client,
+# to `brew` and to `scoop` only once it is complete.
 #
 # Before that moment, v0.52.4 was published without its macOS `.dmg` (GitHub
 # gave the bundle no runner), and the desktop app on a Mac offered the upgrade
@@ -52,7 +52,7 @@ export LC_ALL=C
 # collector it packages on its Linux legs, and finalize's manifest. Keep in
 # step with release.yml: `release_publish_gate` in xtask/linkage-check fails
 # when the two disagree.
-CLI_ASSETS="dot-agent-deck-linux-amd64 dot-agent-deck-linux-arm64 dot-agent-deck-darwin-amd64 dot-agent-deck-darwin-arm64 dot-agent-deck-collector-linux-amd64 dot-agent-deck-collector-linux-arm64 checksums.txt"
+CLI_ASSETS="dot-agent-deck-linux-amd64 dot-agent-deck-linux-arm64 dot-agent-deck-darwin-amd64 dot-agent-deck-darwin-arm64 dot-agent-deck-windows-amd64.exe dot-agent-deck-windows-arm64.exe dot-agent-deck-collector-linux-amd64 dot-agent-deck-collector-linux-arm64 checksums.txt"
 # Each desktop platform, as `<platform>=<package>`: the `.dmg` that
 # `desktop-sign` makes from the bundle matrix's macOS leg and the `.deb` from
 # its Linux leg. `desktop-publish` also uploads a byte-identical copy of each

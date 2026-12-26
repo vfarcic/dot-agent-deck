@@ -2,7 +2,7 @@
 
 Upgrading a remote installs a new release of DOT Deck (`dot-agent-deck`) on the host and restarts the host's daemon onto it, asking first when agents are running there. Press **Upgrade** on the remote daemon in the desktop app, or run `dot-agent-deck remote upgrade <name>` on your laptop; `remote upgrade --all` (or `U` in the TUI) upgrades every remote at once.
 
-For registering and connecting to a remote, see [Remote Environments](remote-environments.md).
+For registering and connecting to a remote, see [Remote Environments](remote-environments.md). A native Windows host is not upgraded this way: [upgrade the deck](upgrading.md) on that machine.
 
 ## Upgrade one remote
 

@@ -6,7 +6,7 @@ user-invocable: true
 
 # Publish Docs (no new release)
 
-Builds the docs site from `origin/main` and deploys it to Netlify production, which serves `deck.devopstoolkit.ai` (and `agent-deck.devopstoolkit.ai`, which redirects to it path for path), labelled `docs-main-<short-sha>`. Does **not** create a release, version bump, binary build, Homebrew formula, or GitHub release, and pushes nothing to the repository.
+Builds the docs site from `origin/main` and deploys it to Netlify production, which serves `deck.devopstoolkit.ai` (and `agent-deck.devopstoolkit.ai`, which redirects to it path for path), labelled `docs-main-<short-sha>`. Does **not** create a release, version bump, binary build, Homebrew formula, Scoop manifest, or GitHub release, and pushes nothing to the repository.
 
 ## What a publish builds
 

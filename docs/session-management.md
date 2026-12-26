@@ -85,7 +85,7 @@ While a card reads **Waiting**, the agent takes prompts and messages as an **Idl
 | Background commands, and **Waiting** for them | Yes | Yes | Yes | Yes | Yes | Yes |
 | Background subagents, and **Waiting** for them | Yes | Yes | Yes | No | No | No |
 
-- On Windows, background commands are not counted, so only a subagent started in the turn that just ended can make a card read **Waiting**.
+- On [native Windows](windows.md#what-native-windows-does-not-do-yet), background commands are not counted, so only a subagent started in the turn that just ended can make a card read **Waiting**.
 - Pi, Devin and Antigravity do not report subagents, so their subagents neither show on the line nor keep a card **Waiting**.
 - **Waiting** does not mean the agent will pick up the command's or subagent's result by itself.
 - With the client and the daemon on different releases, such a card can read **Working** with no line, or **Idle** with it, and with an older daemon a card waiting only on subagents reads **Idle**; put both on the same release.
@@ -191,7 +191,7 @@ Both clients show disk, load and memory for the machine the deck's daemon runs o
 | **Load per core** | One-minute load average divided by CPU cores, and the core count; `1.00` or more means fully busy |
 | **Memory used** / **Memory available** | The machine's memory in use and still available |
 
-A figure the machine cannot report reads `unknown`. A daemon on a release without this feature shows **Host metrics are not available from this deck**; upgrade it (for a remote daemon, [Daemons → Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)).
+A figure the machine cannot report reads `unknown`, as **Load per core** does on [native Windows](windows.md#what-native-windows-does-not-do-yet). A daemon on a release without this feature shows **Host metrics are not available from this deck**; upgrade it (for a remote daemon, [Daemons → Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)).
 
 ### Warning and critical figures
 

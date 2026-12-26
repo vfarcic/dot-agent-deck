@@ -29,6 +29,7 @@ pub const AREAS: &[Area] = &[
         slugs: &[
             "getting-started",
             "installation",
+            "windows",
             "agent-hooks",
             "upgrading",
             "whats-new",

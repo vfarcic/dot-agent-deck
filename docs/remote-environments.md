@@ -29,7 +29,7 @@ dot-agent-deck remote add my-vm deck@198.51.100.10
 `remote add` stops at the first failing step and prints why ([Failure modes](#failure-modes)). It:
 
 1. Checks the name, target and version, refusing a name already registered.
-2. Maps `uname -s -m` on the host to a build: `linux-amd64`, `linux-arm64`, `darwin-amd64` or `darwin-arm64`; anything else is refused.
+2. Maps `uname -s -m` on the host to a build: `linux-amd64`, `linux-arm64`, `darwin-amd64` or `darwin-arm64`. On a native Windows host, a preview, it registers the deck you installed there and downloads nothing ([Windows → A native Windows machine as the remote](windows.md#a-native-windows-machine-as-the-remote)). Anything else is refused. Your own machine may be [native Windows](windows.md#remote-machines-from-native-windows) too.
 3. Uses a Homebrew install if one owns the deck there ([Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)); otherwise downloads the release with `curl` into `~/.local/bin/dot-agent-deck`, replacing any file there.
 4. Checks that `<binary> --version` reports the expected version.
 5. Runs `<binary> hooks install` on the host for Claude Code ([Hooks on the remote](#hooks-on-the-remote)).
@@ -230,6 +230,7 @@ ssh could not set up a `RemoteForward` from your `~/.ssh/config` with `ExitOnFor
 | `This dot-agent-deck build does not know its own version` | Your build's `--version` ends in `+unknown`. | Pass `--version <x.y.z>`. |
 | `No remote named '<name>'` | The name is not registered. | `dot-agent-deck remote list`. |
 | `Remote arch is …` | Another OS or architecture. | Use a supported host. |
+| `The remote is Windows …` | The host has no deck on its `Path`, its ssh shell is PowerShell, or you ran `remote upgrade` on it. | Follow the message; the deck is installed and upgraded on the Windows machine itself ([Windows](windows.md#a-native-windows-machine-as-the-remote)). |
 | `Failed to detect remote arch` | `uname -s -m` failed. | Check the host's shell. |
 | `Failed to download dot-agent-deck v<version> …` | No outbound HTTPS to GitHub, no `curl`, no such release, or `~/.local/bin` not writable. | Fix egress, install `curl`, or check the version. |
 | `Installed binary reports … but expected …` | The host has another version (common with `--no-install`). | Drop `--no-install`, or pass the host's version. |

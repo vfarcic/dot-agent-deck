@@ -10800,7 +10800,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/setup/009 — A Windows host without a deck is refused, and nothing is downloaded.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it runs each line as that server does, `cmd.exe /c "<line>"` (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
-- **Asserts:** `remote add` against a cmd.exe host whose `where dot-agent-deck.exe` finds nothing exits 1 with stderr saying installing `waits for Windows releases`, after sending `where dot-agent-deck.exe`; no line containing `curl`, `Invoke-WebRequest`, `move `, `hooks install` or `daemon install` is sent, no deck list is written, and the stand-in is reaped.
+- **Asserts:** `remote add` against a cmd.exe host whose `where dot-agent-deck.exe` finds nothing exits 1 with stderr saying the deck `does not install onto Windows`, after sending `where dot-agent-deck.exe`; no line containing `curl`, `Invoke-WebRequest`, `move `, `hooks install` or `daemon install` is sent, no deck list is written, and the stand-in is reaped.
 - **Does not assert:** the Windows download command (unit-tested against a stub release base), or a real Windows sshd.
 - **Platform coverage:** mac+linux (needs Python 3).
 

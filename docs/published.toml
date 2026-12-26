@@ -23,6 +23,11 @@ title = "Installation"
 description = "Choose a DOT Deck client (the desktop app, the terminal UI or both), then install, verify and uninstall it: the desktop app (.dmg, .deb), the dot-agent-deck binary (Homebrew, release download, Nix or source), how the desktop app gets a daemon, the platforms, and daemon status, stop and restart for the local daemon."
 
 [[page]]
+slug = "windows"
+title = "Windows"
+description = "DOT Deck on Windows: WSL, the fully supported way, or the native Windows preview of the terminal UI, daemon and CLI. Install with Scoop or the .exe, which agents work (Claude Code, OpenCode, Pi, Codex, Devin, Antigravity), teams of agents, what comes back after a restart, what native Windows does not do yet, remote machines from and on Windows, and what behaves differently."
+
+[[page]]
 slug = "agent-hooks"
 title = "Agent Hooks"
 description = "The hooks and plugins DOT Deck installs into AI agents (Claude Code, OpenCode, Codex, Devin, Antigravity) to read their status: hooks install, refresh and uninstall, which copy of the binary they run, the notice when hooks run an older copy, OpenCode 2's --standalone, and setting up the Antigravity CLI (agy)."

@@ -1662,10 +1662,10 @@ jobs:
   # `main`. #1739 switched it off with `if: false` on 2026-10-18 because no
   # release carried a Windows build, and in the two months it was off `main`
   # gained 66 Windows-only lint errors and 99 Windows-only test failures, almost
-  # all from features that landed meanwhile. #164 (the Windows release) needs
-  # this job's test run as its evidence, so it runs before Windows ships rather
-  # than after. A manual run skips it with `build_windows=false`, and
-  # `linux_jobs=false` leaves it on (docs/develop/ci-on-demand.md).
+  # all from features that landed meanwhile. Releases carry Windows builds now
+  # (#164), and this job's test run is their evidence. A manual run skips it
+  # with `build_windows=false`, and `linux_jobs=false` leaves it on
+  # (docs/develop/ci-on-demand.md).
   #
   # `windows-cross-check` (above) stays: it type-checks the workspace for the
   # Windows target in about a minute on Linux, where this job takes far longer.
@@ -1791,25 +1791,26 @@ jobs:
           path: target/nextest/default/junit.xml
           if-no-files-found: warn
 
-  # PRD #164 — the release build of the Windows binaries, which nothing
-  # publishes yet (docs/develop/windows.md): release profile, static C runtime,
-  # a sentinel version found in the file and reported by running it.
-  # `build-windows` above covers none of that, and it is x86_64 only, so this is
-  # the one job that builds ARM64.
+  # PRD #164 — `release.yml`'s two Windows builds, without publishing anything.
+  # Each leg runs the action the release leg runs, on the same runner, with a
+  # sentinel version: release profile, static C runtime, the version found in the
+  # file and reported by running it. `build-windows` above covers none of that,
+  # and it is x86_64 only, so this is the one job that builds ARM64.
   #
-  # On manual runs only. `tag-release.yml` refuses a `main` whose run is red, so
-  # on pushes a failure here would hold back the Linux and macOS release over a
-  # file nobody can download, and each merge would pay for two release builds.
-  # Once the release has Windows legs it belongs on pushes to `main` too, so
-  # that a leg that cannot build is found before a tag;
-  # `release_workflow_wiring.rs` fails until the two agree.
+  # On pushes to `main` and manual runs, not on pull requests. A failed Windows
+  # leg stops the whole release after `prepare` has committed its changelog, and
+  # `tag-release.yml` refuses a `main` whose run is red, so a push run is early
+  # enough to keep that from happening. What it can catch that `build-windows`
+  # cannot is mostly a dependency that stops building for ARM64 or in release
+  # mode, which is too rare to make every pull request wait for two release
+  # builds. Dispatch it on a branch that touches the action or the matrix.
   #
-  # No tests here: `build-windows` runs them, on x86_64. No Rust cache either:
-  # `main`'s caches already fill the repository's limit (see the note above
-  # `jobs:`).
+  # No tests here: `build-windows` runs them, on x86_64. No Rust cache either: a
+  # release leg has none, and `main`'s caches already fill the repository's
+  # limit (see the note above `jobs:`).
   build-windows-release:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)
     strategy:
       # One architecture's failure says nothing about the other's.
       fail-fast: false
@@ -1838,8 +1839,9 @@ jobs:
           target: ${{ matrix.target }}
           version: 0.0.0-windows-release-check.${{ github.run_id }}
       # So that a person can try this build on a Windows desktop without a Rust
-      # toolchain (PRD #164). Not a release: it reports the sentinel version
-      # above (docs/develop/ci-on-demand.md).
+      # toolchain (PRD #164). Here and not in the shared action, because
+      # `release.yml` already keeps its binary. Not a release: it reports the
+      # sentinel version above (docs/develop/ci-on-demand.md).
       - name: Keep the binary for trying on a Windows desktop
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
