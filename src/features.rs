@@ -91,7 +91,7 @@ pub fn show_experimental_footer() -> bool {
 /// gated at the maintainer's explicit request (the PRD's header and its
 /// 2026-11-28 decision). One wrapper per surface (CLAUDE.md #9) so `grep
 /// show_desktop_fleet_view` finds every gate at graduation — see the
-/// `graduate-fleet-view` issue, which also removes Cards. A presentation
+/// `graduate-fleet-view` issue. A presentation
 /// switch read in the desktop process and carried to the webview by the
 /// desktop crate's `desktop_features` command: the daemon's fleet-view
 /// requests and data are not gated.

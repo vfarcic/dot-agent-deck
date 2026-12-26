@@ -494,42 +494,6 @@ none = []
 regex = []
 
 [[question]]
-id = "desktop-agent-cards-01"
-page = "desktop/agent-cards"
-question = "What command does an agent run to publish its agent card to the deck?"
-all = ["dot-agent-deck card publish"]
-any = []
-none = []
-regex = []
-
-[[question]]
-id = "desktop-agent-cards-02"
-page = "desktop/agent-cards-catalog"
-question = "I want to add my own card action by editing my user config file instead of using the editor. What TOML table header do I use for each action?"
-all = ["[[catalog.actions]]"]
-any = []
-none = []
-regex = []
-
-[[question]]
-id = "desktop-agent-cards-03"
-page = "desktop/agent-cards"
-question = "Which card actions does the deck's default catalog offer?"
-all = ["Go ahead", "Merge it"]
-any = []
-none = []
-regex = []
-
-[[question]]
-id = "desktop-agent-cards-04"
-page = "desktop/agent-cards"
-question = "From a shell (for example from the TUI side), which command presses one action on an agent's card?"
-all = []
-any = []
-none = []
-regex = ['dot-agent-deck card act\b']
-
-[[question]]
 id = "fleet-view-01"
 page = "fleet-view"
 question = "Which command does a dispatcher run to send its fleet view to the deck?"

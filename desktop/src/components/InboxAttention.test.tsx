@@ -35,8 +35,7 @@ function snapshot(inbox: Record<string, unknown>): DesktopSnapshotDto {
 
 function tile(agent: AgentSession) {
   render(<AgentTile agent={agent} mode="live"
-    tab="terminal"
-    onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
+    onTerminalInput={vi.fn(async () => {})}
     onTerminalResize={vi.fn(async () => {})} />);
   return within(screen.getByRole("article", { name: "test / Coder" }));
 }

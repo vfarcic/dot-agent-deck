@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useEffect } from "react";
 /*
   The shipped stylesheet, loaded so the assertions below can read COMPUTED
   declarations rather than only class names. Vitest's `css: true` hands it to
@@ -33,7 +34,7 @@ import type { AgentSession, DeckRuntimeState, DeckSnapshot, DeckView } from "../
 const terminalMounted = vi.fn();
 vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId }: { agentId: string }) => {
-    terminalMounted(agentId);
+    useEffect(() => { terminalMounted(agentId); }, [agentId]);
     return <pre data-testid={`terminal-${agentId}`}>terminal</pre>;
   },
 }));

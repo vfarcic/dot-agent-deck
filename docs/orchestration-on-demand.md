@@ -53,7 +53,7 @@ When an instance has been idle for 30 minutes, the deck sends the orchestrator a
 
 - **When:** after 30 minutes idle, then 1 hour, 6 hours and 24 hours after each reminder before it, and then no more for that instance. When the instance gets new work, its schedule starts over.
 - **One reminder for the whole orchestration**, however many instances are idle, and no further one while the last still waits to be read.
-- **Not counted as idle:** an instance that still owes a report or has a message it has not read, is working, is waiting for you (**Needs Input**, or a card it published as `waiting`), is waiting for a command it started, stopped on an error, or is blocked by its provider. For an agent that reports no status to the deck, only a report it owes or a message it has not read counts.
+- **Not counted as idle:** an instance that still owes a report or has a message it has not read, is working, is waiting for you (**Needs Input**, or it said so with `dot-agent-deck waiting`), is waiting for a command it started, stopped on an error, or is blocked by its provider. For an agent that reports no status to the deck, only a report it owes or a message it has not read counts.
 
 If your orchestrator keeps instances you want gone, ask it in its pane to close them, or close them yourself ([Seeing and closing instances yourself](#seeing-and-closing-instances-yourself)).
 

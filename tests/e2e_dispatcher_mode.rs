@@ -1984,7 +1984,8 @@ fn dispatch_waiting_003_real_unit_asking_the_user_tells_the_real_dispatcher() {
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+    // Issue #2895: dispatcher is the first chip; Left ×8 saturates onto it.
+    deck.send_keys(b"\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
     deck.wait_for_string("dispatcher mode");
     let (submit_col, submit_row) = deck.wait_for_in_grid("[Submit]");
     deck.click(submit_col, submit_row);

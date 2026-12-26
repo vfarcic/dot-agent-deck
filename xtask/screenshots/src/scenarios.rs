@@ -192,108 +192,13 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "agent-cards",
-        description: "The desktop Dashboard's Cards view as a tree: an orchestrator opened to show its two roles beside a standalone agent, three needing you, every card with its checkbox and its action icons in a tinted group, Go ahead on three and Merge it on one (PRD #2374, issue #2418, PR #2491 review).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-action-hover",
-        description: "A card's Merge it icon hovered in the desktop Cards view: its tooltip with the action's label and the exact text it sends (PR #2491 review).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-select",
-        description: "The desktop Cards view selecting agents for a batch: the orchestrator root (which selects its two roles) and a standalone agent ticked, and the selection bar at the foot of the Dashboard with its count, Go ahead, Close and Merge it in the action group, and Clear (issue #2399, PR #2491 review).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-select-edit",
-        description: "The desktop selection bar with two cards on one daemon ticked: after the action group and set apart from it, the Edit card actions sliders button under the pointer (PR #2491, 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "table-row-menu",
-        description: "The desktop Table view with the last row of a daemon's section open on its ⋯ menu: Show card and the card's main action, both in full (issue #2379).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-select-edit-menu",
-        description: "The desktop selection bar with a card ticked on each of two daemons: Edit card actions open on its menu naming both daemons (PR #2491, 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-card-tab-terminal",
-        description: "An agent's pane opened from its card in the desktop Cards view, on its Terminal tab: the agent at work in its terminal, and beside Terminal the Card tab with its bell, because the agent needs you (PR #2491 decision 2026-11-26).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-card-tab",
-        description: "The same agent pane on its Card tab, in the terminal's place: the deck-checked status and pull request, the agent's summary, why it needs you, its question with two answers, and its action icons (PR #2491 decision 2026-11-26).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-card-tab-narrow",
-        description: "The same Card tab in a 375-pixel window, scrolled to its Actions with Edit beside the heading (PR #2491 decision 2026-11-26).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch",
-        description: "The desktop Cards view's batch confirmation of Go ahead for four selected agents: three included, each with the exact text it gets, and one skipped with its reason (issue #2399).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch-many",
-        description: "A batch confirmation over every agent of a large tree: the included agents' first names and +N more, and the skipped agents folded into one line counting them by reason (PR #2491 decision 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch-texts",
-        description: "The same large batch with two agents that worded their own Go ahead: each distinct text quoted with its source mark (catalog, agent says), the catalog text's long list of names folded behind +N more, and the heading counting the agents and the 3 different texts (PR #2491 audit K1).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch-texts-unseen",
-        description: "The same confirmation in a 1440 by 500 window, the two texts the agents wrote below the fold: Send disabled with \"Scroll to see all 3 texts\" and Show next text beside it, until each text has been in view (PR #2491 audit K1).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch-many-expanded",
-        description: "The same confirmation with the skipped line pressed: the skipped agents listed, grouped by reason (PR #2491 decision 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch-results",
-        description: "The same batch after Send: each agent's outcome, two queued for the agent and one failed with the daemon's reason (issue #2399).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-press-no-answer",
-        description: "One card's Go ahead sent from its review on a deck that never answered: the review reads \"No answer\", says the deck may still deliver it, and offers only Close (issue #2490).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-actions-editor",
-        description: "The desktop Card actions editor, opened from the daemon's ⋯ menu and titled with its name: the form for a new action, Deploy it, with its text over two lines and its icon grid open on the rocket; the listed actions are below it (PRD #2374 decision 2026-11-24, PR #2491 decision 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-wrapped",
-        description: "The desktop Cards view with two trees open in one row, each in its own box captioned with its root: a dispatcher whose orchestration is opened inside it, and one whose seven agents wrap into two rows, each row hanging from the spine by its own line (issue #2533).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-daemon-menu",
-        description: "A daemon's ⋯ menu on the desktop Dashboard, open on Card actions, with the cards right under the top bar (PR #2491 decision 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
         name: "dashboard-more-menu",
         description: "The desktop Dashboard's ⋯ menu, right of Refresh, open on Needs you only, with the count of agents that need you on the ⋯ (PR #2491 decision 2026-11-25).",
         clients: &[Client::Desktop],
     },
     Scenario {
         name: "dashboard-needs-you-chip",
-        description: "Needs you only on in the desktop Dashboard's Table view: the Needs you only chip beside Filter, and only the agents that need you with the agents above them (PR #2491 decision 2026-11-25).",
+        description: "Needs you only on in the desktop Dashboard's Table view: the Needs you only chip beside Filter, and only the agents that need you (PR #2491 decision 2026-11-25).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -513,7 +418,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "fleet-view-switch",
-        description: "The desktop Dashboard's Table with the Table | Cards | Fleet switch beside it, before Fleet (experimental) is pressed (issue #2953).",
+        description: "The desktop Dashboard's Table with the Table | Fleet switch beside it, before Fleet (experimental) is pressed (issue #2953).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -589,16 +494,6 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "fleet-view-message-keys",
         description: "The Message the dispatcher box under the page with a two-line draft, and the line under it saying Enter sends and Shift+Enter adds a line (issue #2735).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-card-tab-press-waiting",
-        description: "Contract review's Card tab at Sent from this card: an answer pressed while the agent is working waits to be typed into its input box, with its reason and a Cancel (issue #2620).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-card-review-full-text",
-        description: "The review an answer the agent worded opens from its Card tab: the whole text it sends, nothing cut, with Send (issue #2620).",
         clients: &[Client::Desktop],
     },
     Scenario {

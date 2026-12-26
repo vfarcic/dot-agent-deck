@@ -142,12 +142,12 @@ A report longer than 4000 characters is cut, and the turn names a file in the un
 
 ### When a unit waits for you
 
-When a unit stops to ask you something before it has reported, the dispatcher is told, so it can mention it to you and show it in its overview of the units. The turn begins `dispatch: a unit you dispatched is waiting for the user`, names the unit (and the waiting role, for a team), and quotes the question as data: what the unit's card says, or the last lines of its pane. It arrives the same way in the TUI and the desktop app. You answer in the unit's own pane, or from its card (TUI) or tile (desktop app); the dispatcher is told, not asked to answer.
+When a unit stops to ask you something before it has reported, the dispatcher is told, so it can mention it to you and show it in its overview of the units. The turn begins `dispatch: a unit you dispatched is waiting for the user`, names the unit (and the waiting role, for a team), and quotes the question as data: what the unit said it is asking, or the last lines of its pane. It arrives the same way in the TUI and the desktop app. You answer in the unit's own pane, or from its card (TUI) or tile (desktop app); the dispatcher is told, not asked to answer.
 
 The deck counts a unit as waiting for you when:
 
 - its agent shows **Needs Input**: a permission prompt, a question tool or a form ([Which agents report which status](session-management.md#which-agents-report-which-status)), or
-- it publishes its card with status `waiting`, which every unit is told to do before asking you a question in plain text.
+- it ran `dot-agent-deck waiting '<question>'`, which every unit is told to do before asking you a question in plain text.
 
 A unit that is **Idle**, or **Waiting** on a command it started, is not waiting for you. The deck tells the dispatcher once per wait, and only after the wait has lasted 30 seconds, so a prompt you answer at once sends nothing; `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` changes that delay for this report and the orchestrator's waiting reports alike, and `0` turns them off ([Idle Workers & Notifications](idle-workers-and-notifications.md#tune-or-turn-off-the-other-reports)). Once a unit has reported, a later wait sends nothing: you are already working with it in its pane.
 

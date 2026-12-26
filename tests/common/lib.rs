@@ -13009,12 +13009,6 @@ impl EventSub {
         Self::open(attach_socket, false).expect("open SubscribeEvents stream")
     }
 
-    /// [`Self::subscribe`], opted into the agent-card doorbells (PRD #2374),
-    /// which a plain subscription is never sent.
-    pub fn subscribe_with_agent_cards(attach_socket: &Path) -> Self {
-        Self::open(attach_socket, true).expect("open SubscribeEvents stream")
-    }
-
     /// Send a `SubscribeEvents` request, read the `KIND_RESP` ack synchronously
     /// (so the daemon's per-connection broadcast receiver exists before we
     /// return — nothing broadcast afterward can be missed), then spawn a reader
