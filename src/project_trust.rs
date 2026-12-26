@@ -743,6 +743,39 @@ pub fn request_answer_notice(
     )
 }
 
+/// PRD #2662 M9f: [`request_answer_notice`] for `name`, which waited to be
+/// started from the repository at `url`.
+pub fn repository_answer_notice(
+    url: &str,
+    name: &str,
+    verbs: &[String],
+    answer: crate::trust_requests::Answer,
+) -> (&'static str, String) {
+    use crate::trust_requests::Answer;
+    let verbs = verbs.join(" and ");
+    let (subject, body) = match answer {
+        Answer::Approved => (
+            "start approved",
+            format!(
+                "A person approved starting {name} from {url}. Retry your {verbs} now if you \
+                 still need it: the approval itself started nothing."
+            ),
+        ),
+        Answer::Declined | Answer::Withdrawn => (
+            "start declined",
+            format!(
+                "Starting {name} from {url} was not approved: {DECLINED_IN_DECK}. Your {verbs} \
+                 stays refused, so do not retry it. Nothing new starts from that repository \
+                 until a person starts it from the deck's New agent form."
+            ),
+        ),
+    };
+    (
+        subject,
+        crate::untrusted_text::escape_control_and_bidi(&body),
+    )
+}
+
 /// Issue #2330: what [`declined_refusal_text`] says of the user's answer.
 pub const DECLINED_IN_DECK: &str = "the user declined it in the deck";
 

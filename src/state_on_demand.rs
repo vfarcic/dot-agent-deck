@@ -960,6 +960,19 @@ pub(super) async fn start_on_demand_instances(
     let names = OrchestrationRoleNames::of(orchestration);
     let display_title = guard.orchestration_display_title(&identity);
     drop(guard);
+    // PRD #2662 M9f: on a deck in a cluster, only from a repository a person
+    // approved. Here, so a delegate to an instance that runs still goes on.
+    let caller = caller_agent
+        .map(|agent| crate::trust_requests::RefusedCaller::new(&signal.pane_id, agent, "delegate"));
+    if let Some(refusal) = registry
+        .team_waits_for_a_person(&cwd, false, "delegate", caller)
+        .await
+    {
+        return Err(Box::new(DelegateResponse {
+            error: Some(refusal),
+            ..Default::default()
+        }));
+    }
 
     let seat = InstanceSeat {
         orchestrator_pane: &signal.pane_id,

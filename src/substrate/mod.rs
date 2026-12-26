@@ -38,6 +38,7 @@ pub mod kube;
 pub mod launch;
 pub mod removal;
 pub mod repository;
+pub mod repository_review;
 #[cfg(unix)]
 pub(crate) mod repository_runs;
 #[cfg(unix)]

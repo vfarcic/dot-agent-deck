@@ -1962,7 +1962,9 @@ impl std::fmt::Display for RearmedContextRefusal {
 pub struct OrchestratorRearm {
     pub pane_id: String,
     pub agent_id: String,
-    pub recorded: std::path::PathBuf,
+    /// `None` when it records none: only a team started from a repository on a
+    /// deck in a cluster is then told again, from what the deck keeps of it.
+    pub recorded: Option<std::path::PathBuf>,
 }
 
 /// Issue #1395 item 2: delete an ended orchestration's context file off the
@@ -4205,6 +4207,11 @@ enum WorkDoneReportChannel {
     /// PRD #1666 part 3, round 5 (plan D10): a report that names no task, so
     /// the deck marked no task complete. Nothing is written to the role's file.
     Note,
+    /// PRD #2662 M9f: a report whole in its message. The agents of a deck in a
+    /// cluster read no file of the deck's.
+    Whole,
+    /// [`Self::Note`], whole in its message as [`Self::Whole`] is.
+    WholeNote,
 }
 
 /// PRD #1666 S5: a worker's `work-done` report as an inbox message to its
@@ -4249,14 +4256,28 @@ fn compose_work_done_message(
              agent). Do NOT read that path: this task's report did not land there, so any file \
              at it is an EARLIER delegation's report or a partial write."
         ),
-        WorkDoneReportChannel::Note => format!(
+        WorkDoneReportChannel::Note | WorkDoneReportChannel::WholeNote => format!(
             "Worker {safe_role} sent a note. This report names no task, so the deck marked no \
              task complete (dot-agent-deck daemon report, not a message from a person or an \
-             agent). Treat what follows as information about what that worker did. Nothing was \
-             written to {filed_at}, so an earlier task's report there is left intact."
+             agent). Treat what follows as information about what that worker did.{}",
+            match channel {
+                WorkDoneReportChannel::Note => format!(
+                    " Nothing was written to {filed_at}, so an earlier task's report there is \
+                     left intact."
+                ),
+                _ => String::new(),
+            }
         ),
+        WorkDoneReportChannel::Whole => {
+            format!("Worker {safe_role} has completed their task.")
+        }
     };
-    let (body, truncated) = inline_report_text(summary);
+    let (body, truncated) = match channel {
+        WorkDoneReportChannel::Whole | WorkDoneReportChannel::WholeNote => {
+            (summary.to_string(), false)
+        }
+        _ => inline_report_text(summary),
+    };
     let tail = if body.trim().is_empty() {
         " The worker sent no report text with its completion.".to_string()
     } else {
@@ -4360,9 +4381,11 @@ pub(crate) fn instance_stays_open_notice(instance: &str) -> String {
 /// is published as, with the convenience copies today's reports had: a task's
 /// report filed to `.dot-agent-deck/work-done-<role>.md`, and a report too
 /// long to inline saved whole beside it, or, for a dispatched unit, in its
-/// worktree. The deck's own copy is the retained file; these are copies.
+/// worktree. The deck's own copy is the retained file; these are copies. With
+/// `whole` there are none, and a task's report or a note is its message.
 pub(crate) async fn compose_report_post(
     post: ReportPost,
+    whole: bool,
     worker_pane: &str,
     worker_agent: &str,
     report: &str,
@@ -4375,14 +4398,18 @@ pub(crate) async fn compose_report_post(
             on_demand_instance,
         } => {
             let safe = sanitize_role_name(&role);
-            let channel = file_commissioned_report_off_runtime(
-                cwd.clone(),
-                safe.clone(),
-                role.clone(),
-                worker_pane.to_string(),
-                report.to_string(),
-            )
-            .await;
+            let channel = if whole {
+                WorkDoneReportChannel::Whole
+            } else {
+                file_commissioned_report_off_runtime(
+                    cwd.clone(),
+                    safe.clone(),
+                    role.clone(),
+                    worker_pane.to_string(),
+                    report.to_string(),
+                )
+                .await
+            };
             let full = if channel == WorkDoneReportChannel::Unfiled
                 && report_exceeds_inline_bound(report)
             {
@@ -4416,7 +4443,11 @@ pub(crate) async fn compose_report_post(
         ReportPost::Note { role, cwd } => {
             let role = role.unwrap_or_else(|| "worker".to_string());
             let safe = sanitize_role_name(&role);
-            let full = if report_exceeds_inline_bound(report) {
+            let channel = match whole {
+                true => WorkDoneReportChannel::WholeNote,
+                false => WorkDoneReportChannel::Note,
+            };
+            let full = if !whole && report_exceeds_inline_bound(report) {
                 save_full_report_off_runtime(cwd, format!("work-done-{safe}"), report.to_string())
                     .await
             } else {
@@ -4427,7 +4458,7 @@ pub(crate) async fn compose_report_post(
                 worker_agent,
                 &role,
                 &safe,
-                &WorkDoneReportChannel::Note,
+                &channel,
                 report,
                 full.as_deref(),
             );
@@ -7333,7 +7364,16 @@ async fn dispatch_one_owned(
         && instance_of.is_none()
         && role_config.as_ref().is_some_and(|role| role.clear)
     {
-        trust_refusal = registry.may_not_run_again(&pane_id).await;
+        let caller = orchestrator_agent_id.as_deref().map(|agent| {
+            crate::trust_requests::RefusedCaller::new(&orchestrator_pane_id, agent, "delegate")
+        });
+        trust_refusal = registry
+            .team_waits_for_a_person(cwd.as_deref().unwrap_or_default(), true, "delegate", caller)
+            .await;
+        // Its run may be gone while the worker is not.
+        if trust_refusal.is_none() {
+            trust_refusal = registry.may_not_run_again(&pane_id).await;
+        }
         // A task that could not be saved is refused below too. That the volume
         // took a write here does not promise it: one that fills up during the
         // restart ends the older task with nothing in its place, which the
@@ -12892,9 +12932,10 @@ impl AppState {
     /// - **a `/clear`**, a Claude Code `SessionStart` carrying
     ///   [`crate::event::CLEAR_SESSION_START_METADATA_KEY`] = `clear`.
     ///
-    /// Only for the registered orchestrator seat of an orchestration the daemon
-    /// records a context file for: an orchestration a TUI started with `Ctrl+n`
-    /// has none (the TUI published it), and that TUI re-arms it. Not for a Pi
+    /// Only for the registered orchestrator seat. Of an orchestration the daemon
+    /// records no context file for (`recorded` is `None`), it re-arms the
+    /// coordinator only when the team was started from a repository; one a TUI
+    /// started with `Ctrl+n` on a machine is that TUI's to re-arm. Not for a Pi
     /// coordinator, whose role is seeded at spawn rather than posted. The caller
     /// passes only a report it attributed to the pane's own live agent: not
     /// unproven, not the daemon's own, not a subagent's.
@@ -12927,11 +12968,11 @@ impl AppState {
         let recorded = Some(pane_id)
             .filter(|pane| self.orchestrator_pane_ids.contains(*pane))
             .and_then(|pane| self.pane_orchestration_map.get(pane))
-            .and_then(|identity| self.orchestration_context_paths.get(identity))?;
+            .map(|identity| self.orchestration_context_paths.get(identity))?;
         Some(OrchestratorRearm {
             pane_id: pane_id.to_string(),
             agent_id: agent_id.to_string(),
-            recorded: recorded.clone(),
+            recorded: recorded.cloned(),
         })
     }
 
@@ -14866,7 +14907,19 @@ pub async fn handle_restart_role_with_state(
     };
 
     // PRD #2662 M9f: before the tasks it owes are retired.
-    if let Some(why) = registry.may_not_run_again(&resolved.pane_id).await {
+    let caller = registry
+        .pane_current_agent_id(&signal.pane_id)
+        .map(|agent| {
+            crate::trust_requests::RefusedCaller::new(&signal.pane_id, agent, "pane restart")
+        });
+    let team = resolved.cwd.as_deref().unwrap_or_default();
+    let mut waits = registry
+        .team_waits_for_a_person(team, true, "pane restart", caller)
+        .await;
+    if waits.is_none() {
+        waits = registry.may_not_run_again(&resolved.pane_id).await;
+    }
+    if let Some(why) = waits {
         return RestartRoleResponse {
             error: Some(format!("role `{}` was not restarted: {why}", signal.role)),
             ..Default::default()
@@ -15165,6 +15218,28 @@ pub async fn handle_spawn_role_with_state(
         }
         // Read guard drops here — never held across `spawn_agent` below.
     };
+
+    // PRD #2662 M9f: on a deck in a cluster, only from a repository a person
+    // approved.
+    let caller = registry
+        .pane_current_agent_id(&signal.pane_id)
+        .map(|agent| {
+            crate::trust_requests::RefusedCaller::new(&signal.pane_id, agent, "pane spawn")
+        });
+    if let Some(why) = registry
+        .team_waits_for_a_person(
+            resolved.cwd.as_deref().unwrap_or_default(),
+            false,
+            "pane spawn",
+            caller,
+        )
+        .await
+    {
+        return SpawnRoleResponse {
+            error: Some(why),
+            ..Default::default()
+        };
+    }
 
     let pane_id = crate::spawn::next_pane_id(resolved.identity.name(), Some(resolved.role_index));
     let orchestration_id = Some(resolved.identity.id.clone());
@@ -21237,8 +21312,17 @@ mod tests {
             Some(OrchestratorRearm {
                 pane_id: "a0".into(),
                 agent_id: "agent-a0".into(),
-                recorded: recorded.clone(),
+                recorded: Some(recorded.clone()),
             })
+        );
+        assert_eq!(
+            due(
+                &state,
+                &event("b0", EventType::Compacting, AgentType::ClaudeCode)
+            )
+            .map(|rearm| rearm.recorded),
+            Some(None),
+            "one with no recorded file says so"
         );
         assert!(due(&state, &clear("a0", AgentType::ClaudeCode)).is_some());
         assert!(
@@ -21254,10 +21338,6 @@ mod tests {
             (
                 "a worker",
                 event("a1", EventType::Compacting, AgentType::ClaudeCode),
-            ),
-            (
-                "no recorded file",
-                event("b0", EventType::Compacting, AgentType::ClaudeCode),
             ),
             (
                 "a Pi coordinator",

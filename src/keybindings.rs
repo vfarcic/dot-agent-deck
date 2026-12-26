@@ -130,6 +130,7 @@ pub enum Action {
     AddDeck,
     /// PRD #2662 M9e: Remove deck, on a deck in a cluster.
     RemoveDeck,
+    ReviewApproval,
     /// PRD #2905: open the What's new list, at any time.
     WhatsNew,
     /// PRD #2905: dismiss the What's new hint without opening the list.
@@ -517,6 +518,16 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "remove_deck",
         default: "D",
         description: "Remove deck",
+    },
+    // PRD #2662 M9f: the start from a repository that waits for a person, as
+    // the footer's marker opens it. `p` is free in command mode. Last in
+    // canonical order, for the reason `host_metrics` is.
+    ActionSpec {
+        action: Action::ReviewApproval,
+        section: Section::Dashboard,
+        name: "review_approval",
+        default: "p",
+        description: "Review the waiting approval",
     },
     // PRD #2905: the What's new list and its hint after an upgrade. `W` opens
     // the list at any time and `H` hides (dismisses) the hint while the footer

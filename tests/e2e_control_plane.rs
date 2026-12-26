@@ -7,6 +7,8 @@ dot_agent_deck_test_harness::link!();
 #[cfg(target_os = "linux")]
 #[path = "support/direct_host_restart.rs"]
 mod direct_host_restart;
+#[path = "support/directory_repository.rs"]
+mod directory;
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
 #[path = "support/inbox_view.rs"]
@@ -45,7 +47,6 @@ const DECK_LOG: &str = "deck.log";
 const PLACEMENT_LOG_LEVEL: &str = "dot_agent_deck::request_origin=debug";
 
 use dot_agent_deck::agent_link::direct::DIRECT_ENV;
-use dot_agent_deck::substrate::repository::E2E_DIRECTORIES_ENV;
 
 struct Plane {
     daemon: common::DaemonProc,
@@ -88,11 +89,7 @@ impl Plane {
             ),
         )
         .unwrap();
-        let path = format!(
-            "{}:{}",
-            root.path().display(),
-            std::env::var("PATH").unwrap()
-        );
+        let path = directory::path(Some(root.path()));
         let client = root.path().join(name);
         let state = root.path().join("state");
         let log = root.path().join(DECK_LOG);
@@ -132,11 +129,7 @@ impl Plane {
             0
         );
         assert!(self.daemon.wait_for_exit(common::child_boot_budget()));
-        let path = format!(
-            "{}:{}",
-            self.root.path().display(),
-            std::env::var("PATH").unwrap()
-        );
+        let path = directory::path(Some(self.root.path()));
         let next = inbox::daemon(&[
             ("PATH", &path),
             (
@@ -239,6 +232,9 @@ impl Plane {
     }
 
     fn person(&self, request: Value) -> Value {
+        if self.cluster && request["op"] == "start-agent" {
+            return directory::start(&self.daemon.attach_socket, request);
+        }
         inbox::attach(&self.daemon, request)
     }
 
@@ -893,10 +889,7 @@ fn team_role(name: &str, index: usize) -> Value {
 }
 
 fn direct_plane() -> Plane {
-    Plane::with_client(
-        |_| "client.sock".into(),
-        &[(DIRECT_ENV, "1"), (E2E_DIRECTORIES_ENV, "1")],
-    )
+    Plane::with_client(|_| "client.sock".into(), &[(DIRECT_ENV, "1")])
 }
 
 /// A deck that runs its agents in Substrate, or one that runs them here.
@@ -1023,7 +1016,7 @@ fn creds_005_a_sandbox_has_none_of_the_decks_machines_variables() {
             ),
         ];
         if cluster {
-            extra.extend([(DIRECT_ENV, "1"), (E2E_DIRECTORIES_ENV, "1")]);
+            extra.push((DIRECT_ENV, "1"));
         }
         let plane = Plane::with_client(|_| "client.sock".into(), &extra);
         // The stand-in, after writing the environment it was started with.
@@ -1181,10 +1174,7 @@ fn pane_001_every_role_is_marked_on_its_card_and_pane_after_clear() {
 #[cfg(target_os = "linux")]
 #[test]
 fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
-    let plane = Plane::with_client(
-        |_| "client.sock".into(),
-        &[(DIRECT_ENV, "1"), (E2E_DIRECTORIES_ENV, "1")],
-    );
+    let plane = Plane::with_client(|_| "client.sock".into(), &[(DIRECT_ENV, "1")]);
     mail_team(&plane, false);
     for (index, role) in ["orchestrator", "worker"].into_iter().enumerate() {
         let reply = plane.start_request(role, Some(team_role(role, index)));
@@ -1614,7 +1604,7 @@ fn mail_002_long_task_is_content_or_an_actor_local_copy() {
     }
 }
 
-/// Scenario: A Substrate worker writes a long report into a task file in its own home, then passes that file to work-done for a delegated task. The orchestrator must receive all the report content, inline or in a readable daemon-local copy, without needing a path inside the actor.
+/// Scenario: A Substrate worker writes a long report into a task file in its own home, then passes that file to work-done for a delegated task. The orchestrator receives the whole report in its message, which names no file: it can read none of the deck's and none of the worker's.
 #[spec("substrate/mail/002")]
 #[test]
 fn mail_002_actor_task_file_returns_the_complete_long_report() {
@@ -1634,29 +1624,11 @@ fn mail_002_actor_task_file_returns_the_complete_long_report() {
         .collect();
     assert_eq!(reports.len(), 1, "one correlated report: {reports:?}");
     let report = &reports[0];
+    // The orchestrator reads no file of the deck's, so the message holds all.
     let text = report["text"].as_str().unwrap();
-    if !text.contains("LONG-REPORT-END-2662") {
-        let relative = ".dot-agent-deck/work-done-worker.md";
-        let saved = report["spill_path"]
-            .as_str()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                assert!(
-                    text.contains(relative),
-                    "long report must name readable content: {report}"
-                );
-                plane.repo.join(relative)
-            });
-        let host = mail_host(&plane);
-        assert!(
-            !saved.starts_with(host),
-            "the orchestrator cannot read the worker's actor path: {report}"
-        );
-        assert!(
-            std::fs::read_to_string(&saved).unwrap().contains(&body),
-            "the local report copy preserves all content"
-        );
-    }
+    assert!(text.contains(&body), "the whole report: {report}");
+    assert!(report["spill_path"].is_null(), "{report}");
+    assert!(!text.contains(".dot-agent-deck/"), "{report}");
 }
 
 /// Scenario: A Substrate worker's Claude waiter is armed, then the orchestrator delegates a task far longer than a waiter hand-over. The waiter's block must name a copy of the whole task in the worker's own home, which already holds it when the block arrives, and never a path on the deck's machine.
@@ -1780,11 +1752,17 @@ fn substrate_mail_020_a_long_addendum_through_the_waiter_names_a_copy_in_the_age
     );
 }
 
+fn shell_quoted(text: &str) -> String {
+    shlex::try_quote(text).unwrap().into_owned()
+}
+
 fn mail_editor(placement: &str) -> (common::DaemonProc, inbox::Pane) {
     // Status comes from the test process, as in the existing synthetic
     // doorbell tests. Readiness/mode evidence is never supplied by it.
+    let path = directory::path(None);
+    let cluster = [(DIRECT_ENV, "1"), ("PATH", path.as_str())];
     let daemon = inbox::daemon_unbound(match placement {
-        "substrate" => &[(DIRECT_ENV, "1"), (E2E_DIRECTORIES_ENV, "1")],
+        "substrate" => &cluster,
         _ => &[],
     });
     std::fs::write(
@@ -1795,10 +1773,30 @@ fn mail_editor(placement: &str) -> (common::DaemonProc, inbox::Pane) {
     daemon.approve_project_trust(&daemon.home);
     let mut membership = team_role("worker", 1);
     membership["orchestration_cwd"] = json!(daemon.home);
-    let pane = inbox::pane_with(
+    let pane = inbox::pane_started(
         &daemon,
         "worker",
         json!({"tab_membership":membership,"agent_type":"claude_code"}),
+        |mut start| match placement {
+            "substrate" => {
+                // A start from a repository takes no environment, so the
+                // command names the stand-in's profile. It leaves its token
+                // in the folder it starts in, which is its clone there.
+                let env = start["env"].as_array().unwrap().iter();
+                let profile: String = env
+                    .filter(|pair| pair[0].as_str().unwrap().contains("TEST_COMPOSER"))
+                    .map(|pair| {
+                        let value = shell_quoted(pair[1].as_str().unwrap());
+                        format!("export {}={value}; ", pair[0].as_str().unwrap())
+                    })
+                    .collect();
+                let home = shell_quoted(daemon.home.to_str().unwrap());
+                let command = start["command"].as_str().unwrap();
+                start["command"] = json!(format!("cd {home}; {profile}{command}"));
+                directory::start(&daemon.attach_socket, start)
+            }
+            _ => inbox::attach(&daemon, start),
+        },
     );
     let rows = inbox::attach(&daemon, json!({"op":"list-agents"}));
     let worker = rows["agent_records"]
@@ -1992,7 +1990,7 @@ fn placement_003_every_agent_of_a_cluster_deck_runs_in_substrate() {
     plane.placed("plain", None);
 }
 
-/// Scenario: A cluster deck runs a team and then can make no more sandboxes. A person's start of a plain agent, of a role and of a mode, the orchestrator's `pane spawn` and a dispatch are each refused or reported failed with the reason, and no agent starts on the deck's machine instead.
+/// Scenario: A cluster deck runs a team and then can make no more sandboxes. A person's start of a plain agent and of a role and the orchestrator's `pane spawn` are each refused with the reason, and no agent starts on the deck's machine instead.
 #[spec("substrate/placement/003")]
 #[test]
 fn placement_003_a_start_the_cluster_cannot_take_is_refused_and_never_runs_on_the_deck() {
@@ -2025,14 +2023,6 @@ fn placement_003_a_start_the_cluster_cannot_take_is_refused_and_never_runs_on_th
         assert_ne!(refused["ok"], true, "{pane}: {refused}");
         assert!(refused.to_string().contains(cannot), "{pane}: {refused}");
     }
-    let mode = plane.start_request("mode", Some(json!({"kind":"mode","name":"review"})));
-    assert_ne!(mode["ok"], true, "{mode}");
-    assert!(
-        mode.to_string()
-            .contains("a mode works on the deck's own files"),
-        "{mode}"
-    );
-
     plane.person(json!({"op":"stop-agent","id":plane
         .records()
         .iter()
@@ -2043,29 +2033,6 @@ fn placement_003_a_start_the_cluster_cannot_take_is_refused_and_never_runs_on_th
     assert_ne!(spawned["code"], 0, "{spawned}");
     assert!(spawned.to_string().contains(cannot), "{spawned}");
 
-    ok_cli(&plane.cli(
-        "orchestrator",
-        &[
-            "dispatch",
-            "n",
-            "--single",
-            "--command",
-            &plane.command,
-            "--agent",
-            "claude",
-            "--task",
-            "CANNOT-PLACE-2662",
-        ],
-        false,
-        false,
-    ));
-    assert!(
-        common::wait_until(substrate::LIMIT, || pane_messages(&plane, "orchestrator")
-            .iter()
-            .any(|m| m.to_string().contains(cannot))),
-        "the dispatch reports why it started nothing: {:?}",
-        pane_messages(&plane, "orchestrator")
-    );
     assert_eq!(ids(), before, "nothing started on the deck's machine");
     std::fs::set_permissions(&hosts, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
@@ -2080,62 +2047,27 @@ fn placement_004_a_machine_deck_runs_its_agents_here() {
     assert_eq!(plane.records().len(), 3);
 }
 
-/// Scenario: An actor runs dispatch with no directory argument from an unrelated actor-local working directory. The daemon must cut the unit from that pane's recorded project, and the unit's real work-done CLI must return its result to the actor's inbox.
+/// Scenario: An agent of a deck in a cluster dispatches a unit. Nothing starts, and a message in the agent's inbox says that such a deck does not dispatch and what to do instead.
 #[spec("substrate/commands/002")]
 #[test]
-fn commands_002_actor_dispatch_uses_recorded_project_and_returns_its_result() {
+fn commands_002_a_dispatch_on_a_cluster_deck_says_why_it_starts_nothing() {
     let plane = direct_plane();
-    plane.placed("actor-dispatcher", None);
-    let actor_cwd = plane.root.path().join("actor-only-directory");
-    std::fs::create_dir(&actor_cwd).unwrap();
-    let reply = plane.probe(
-        "actor-dispatcher",
-        json!({
-            "args":["dispatch", "actor-unit-2662", "--single", "--command", plane.command,
-                "--agent", "claude", "--task", "ACTOR-DISPATCH-TASK-2662"], "cwd":actor_cwd
-        }),
-    );
-    assert_eq!(
-        reply["code"], 0,
-        "dispatch from an actor must use its daemon-recorded project, not its actor-local cwd: {reply}"
-    );
-    let unit = RefCell::new(None);
-    assert!(
-        common::wait_until(common::child_boot_budget(), || {
-            *unit.borrow_mut() = plane.records().into_iter().find(|r| {
-                r["pane_id_env"] != "actor-dispatcher"
-                    && r["cwd"]
-                        .as_str()
-                        .is_some_and(|p| p.ends_with("repo-dispatch-actor-unit-2662"))
-            });
-            unit.borrow().is_some()
-        }),
-        "a successful dispatch must create its unit from the recorded project: {reply}"
-    );
-    let unit = unit.into_inner().unwrap();
-    plane.assert_place(&unit);
-    let unit_pane = unit["pane_id_env"].as_str().unwrap();
-    plane.ready(unit_pane);
+    plane.placed("dispatcher", None);
     ok_cli(&plane.cli(
-        unit_pane,
-        &[
-            "work-done",
-            "--done",
-            "--task",
-            "ACTOR-DISPATCH-RESULT-2662",
-        ],
+        "dispatcher",
+        &["dispatch", "unit", "--single", "--task", "UNIT-2662"],
         false,
         false,
     ));
+    let why = dot_agent_deck::dispatch::REFUSED_ON_A_CLUSTER_DECK;
     assert!(
-        common::wait_until(common::child_boot_budget(), || pane_messages(
-            &plane,
-            "actor-dispatcher"
-        )
-        .iter()
-        .any(|m| m.to_string().contains("ACTOR-DISPATCH-RESULT-2662"))),
-        "the unit's result must reach the actor caller's inbox"
+        common::wait_until(substrate::LIMIT, || pane_messages(&plane, "dispatcher")
+            .iter()
+            .any(|m| m["text"].as_str().is_some_and(|text| text.contains(why)))),
+        "the dispatch says why it started nothing: {:?}",
+        pane_messages(&plane, "dispatcher")
     );
+    assert_eq!(plane.records().len(), 1, "nothing was started");
 }
 
 /// Scenario: An orchestrator delegates to a worker, first on a machine deck and then on a cluster deck. The worker runs the real task-scoped work-done CLI, which confirms the task and sends one correlated report to its orchestrator, allowing a follow-up delegation.

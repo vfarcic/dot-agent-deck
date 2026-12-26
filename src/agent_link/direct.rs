@@ -97,8 +97,8 @@ pub const NET_REFUSE_FILE: &str = "e2e-net-refuse";
 /// policy waits while the file exists.
 pub const NET_HOLD_FILE: &str = "e2e-net-hold";
 
-/// In the daemon's environment: any value holds every direct host's first
-/// attach (see the module docs).
+/// In the daemon's environment: any value holds the first attach of every
+/// direct host that runs an agent (see the module docs).
 pub const HOLD_FIRST_ATTACH_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_ATTACH";
 
 /// In the daemon's environment: every direct host's start fails for good
@@ -200,9 +200,7 @@ fn host_dir(root: &Path, key: &str) -> std::io::Result<PathBuf> {
 
 /// Start a direct host for the pane `key`, relaying hooks into
 /// `hook_socket`. As in an actor, the agent works on a clone of the repository
-/// `opts` names, in the host's own `work/`; under
-/// [`E2E_DIRECTORIES_ENV`](crate::substrate::repository::E2E_DIRECTORIES_ENV)
-/// it runs in `opts.cwd` itself, which an actor could not.
+/// `opts` names, in the host's own `work/`.
 pub fn provision(
     key: &str,
     opts: &crate::agent_pty::SpawnOptions<'_>,
@@ -218,16 +216,11 @@ pub fn provision(
     let root = crate::config::state_dir().join(HOSTS_DIR);
     let dir = host_dir(&root, &host_key(key)).map_err(|e| fail("no directory", &e))?;
     let log = std::fs::File::create(dir.join("host.log")).map_err(|e| fail("no log", &e))?;
-    if std::env::var_os(HOLD_FIRST_ATTACH_ENV).is_some() {
+    if std::env::var_os(HOLD_FIRST_ATTACH_ENV).is_some() && opts.command != Some(READER) {
         std::fs::write(dir.join(crate::agent_host::E2E_DROP_LINK_FILE), "held")
             .map_err(|e| fail("no hold", &e))?;
     }
-    let own_work = dir.join("work");
-    let work = opts
-        .cwd
-        .filter(|c| checkout.is_none() && Path::new(c).is_dir())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| own_work.clone());
+    let work = dir.join("work");
     // The host admits only this session's first attach: its claim file
     // holds the commitment to the key the session attaches with.
     let session_key = super::random_hex(32).map_err(|e| fail("no session key", &e))?;
@@ -312,9 +305,8 @@ pub fn provision(
         // frozen agent would outlive the `SIGKILL` that follows.
         thaw.thaw();
         stop_host(&mut child);
-        // A checkout goes with its sandbox, as an actor's disk does. Never
-        // `work` itself: without a checkout that is the caller's `cwd`.
-        let _ = std::fs::remove_dir_all(own_work);
+        // The checkout goes with its sandbox, as an actor's disk does.
+        let _ = std::fs::remove_dir_all(work);
     });
     let transport: Arc<dyn super::transport::LinkTransport> = match std::env::var(START_FAIL_ENV) {
         Ok(why) if !why.is_empty() && opts.command != Some(READER) => Arc::new(RefusedStart {
@@ -325,11 +317,8 @@ pub fn provision(
     };
     let launch = RemoteLaunch::new(transport, true, hook_socket, cleanup)
         .with_session_key(session_key)
-        .with_saved_host(saved);
-    let launch = match checkout {
-        Some(checkout) => launch.with_checkout(checkout),
-        None => launch,
-    };
+        .with_saved_host(saved)
+        .with_checkout(checkout);
     Ok(if std::env::var(SLEEP_ENV).as_deref() == Ok("1") {
         launch.with_sleeper(sleeper)
     } else {

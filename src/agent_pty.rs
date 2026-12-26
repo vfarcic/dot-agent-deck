@@ -20548,6 +20548,37 @@ impl AgentPtyRegistry {
         })
     }
 
+    /// PRD #2662 M9f: why nothing may be started for the team in `project`, on
+    /// a deck in a cluster, for the `verb` the agent `caller` names ran; a
+    /// person is asked then, and that agent told the answer. `again` for a
+    /// role that runs again in the sandbox it has.
+    pub(crate) async fn team_waits_for_a_person(
+        self: &Arc<Self>,
+        project: &str,
+        again: bool,
+        verb: &'static str,
+        caller: Option<crate::trust_requests::RefusedCaller>,
+    ) -> Option<String> {
+        #[cfg(unix)]
+        {
+            use crate::substrate::repository_runs::{Asker, team_waits};
+            if !self.deck_kind().is_cluster() {
+                return None;
+            }
+            let (registry, project) = (Arc::clone(self), PathBuf::from(project));
+            tokio::task::spawn_blocking(move || {
+                team_waits(&registry, &project, again, &Asker { verb, caller })
+            })
+            .await
+            .unwrap_or_else(|e| Some(e.to_string()))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (project, again, verb, caller);
+            None
+        }
+    }
+
     /// PRD #2662 M9f: why the agent in `pane` may not be run again in the
     /// sandbox it has, for one started from a repository whose trust was taken
     /// back. Nothing is asked of any other agent.

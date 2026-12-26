@@ -1060,6 +1060,7 @@ async fn save(
     };
     let content = crate::state::compose_report_post(
         post,
+        registry.deck_kind().is_cluster(),
         &ctx.spec.worker_pane,
         &ctx.worker_agent,
         &ctx.report,

@@ -533,7 +533,52 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "substrate-new-agent",
-        description: "New agent on a deck in a cluster: the repository to start from, the agent's size with where each number comes from, and what Start approves.",
+        description: "New agent on a deck in a cluster: the repository to start from, the agent's size with where each number comes from, and that Review shows what would run before anything starts.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "repository-team-form",
+        description: "New agent on a deck in a cluster asking for a team from the repository, with a task for its orchestrator.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "repository-reading",
+        description: "The deck reading the repository after Review, with Cancel.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "repository-refused",
+        description: "A repository the deck could not read: New agent says why, and nothing was started.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "repository-review-new",
+        description: "The review of a team no person approved yet: each role with its agent, command and credential, and what Start approves.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "repository-review-news",
+        description: "The review of an approved team that changed in a way that does not ask again, with Revoke trust beside Start.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "repository-revoked",
+        description: "The same review after Revoke trust: what that does, and the team new again.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "repository-review-changed",
+        description: "The review of a team whose command changed since a person approved it.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "repository-waiting",
+        description: "A start an agent asked for, waiting for a person: the dashboard counts it.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "repository-review-waiting",
+        description: "The review of that waiting start, with Approve and Deny.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -589,6 +634,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "add-deck-settings",
         description: "Set it up by hand for a deck in a cluster, `team-deck` typed as its name: the fields, kubectl and helm found, and a deck already in the cluster with Add.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-custom-credential",
+        description: "Set it up by hand with a credential the list does not name being typed: what it is for and its Secret.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

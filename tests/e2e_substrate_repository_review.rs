@@ -1,0 +1,172 @@
+#![cfg(all(feature = "e2e", target_os = "linux"))]
+
+//! A person starts a team from a repository in the TUI of a cluster deck: the
+//! review of what would run, what starts after it, what is asked again, and a
+//! start an agent asked for. The agents are on direct agent hosts and the
+//! repository behind a git shim.
+dot_agent_deck_test_harness::link!();
+
+#[path = "support/directory_repository.rs"]
+mod directory;
+
+use common::TuiDeck;
+use directory::review;
+use dot_agent_deck::daemon_protocol::AttachRequest;
+use serde_json::{Value, json};
+use spec::spec;
+
+const URL: &str = "https://github.com/acme/widgets";
+
+/// A deck in a cluster and the folder of [`URL`]'s files, which holds a team
+/// of a lead told `prompt` and a coder running `coder`.
+struct Repository {
+    deck: TuiDeck,
+    files: tempfile::TempDir,
+}
+
+impl Repository {
+    fn new() -> Self {
+        let deck = TuiDeck::builder()
+            .with_pty_size(140, 45)
+            .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+            .with_env("PATH", directory::path(None))
+            .without_agent_credentials()
+            .launch_with_fixture("minimal");
+        deck.wait_for_string("No active agents");
+        let repository = Self {
+            deck,
+            files: common::harness_tempdir().unwrap(),
+        };
+        for role in ["lead", "coder"] {
+            let script = format!("echo {role}-IS-UP\nexec cat\n");
+            std::fs::write(repository.files.path().join(format!("{role}.sh")), script).unwrap();
+        }
+        repository.holds("sh coder.sh", "Plan it.");
+        repository
+    }
+
+    fn holds(&self, coder: &str, prompt: &str) {
+        let config = format!(
+            r#"[[orchestrations]]
+name = "checkout"
+[[orchestrations.roles]]
+name = "lead"
+start = true
+agent = "pi"
+command = "sh lead.sh"
+prompt_template = "{prompt}"
+[[orchestrations.roles]]
+name = "coder"
+agent = "pi"
+command = "{coder}"
+"#
+        );
+        std::fs::write(self.files.path().join(".dot-agent-deck.toml"), config).unwrap();
+        directory::serve_as(self.files.path(), URL);
+    }
+
+    /// The review of the team, read to its end.
+    fn reviewed(&self) -> String {
+        review::review_team(&self.deck, URL, "Fix the build.");
+        let first = self.deck.snapshot_grid();
+        review::read_to_the_end(&self.deck);
+        first + &self.deck.snapshot_grid()
+    }
+
+    fn asked(&self, body: Value) -> Value {
+        let body: AttachRequest = serde_json::from_value(body).unwrap();
+        let socket = self.deck.attach_socket_path();
+        serde_json::to_value(common::attach_request_on(socket, &body).unwrap()).unwrap()
+    }
+
+    fn roles(&self) -> Vec<String> {
+        let listed = self.asked(json!({"op":"list-agents"}));
+        let agents = listed["agent_records"].as_array().unwrap().iter();
+        agents
+            .filter_map(|a| a["tab_membership"]["role_name"].as_str())
+            .map(String::from)
+            .collect()
+    }
+}
+
+fn assert_holds(text: &str, wanted: &[&str]) {
+    for one in wanted {
+        assert!(text.contains(one), "{one:?} is not in:\n{text}");
+    }
+}
+
+/// Scenario: On a cluster deck in the TUI, press Ctrl+N, name a repository, choose a team of it with a task, and press Enter. The review shows both roles with their commands, the commit, and that no person approved it, and nothing runs yet. Press `s`: the team's tab opens and shows what the lead prints, and what the coder prints once its card is selected.
+#[spec("substrate/trust/016")]
+#[test]
+fn trust_016_a_person_starts_a_team_from_its_review() {
+    let repository = Repository::new();
+    let shown = repository.reviewed();
+    assert_holds(
+        &shown,
+        &["New:", "sh lead.sh", "sh coder.sh", "Commit", "Start"],
+    );
+    assert!(repository.roles().is_empty(), "nothing runs before Start");
+    repository.deck.send_keys(b"s");
+    repository.deck.wait_for_string("lead-IS-UP");
+    // The tab shows one role's pane; the second card is the coder's.
+    repository.deck.send_keys(b"\x042");
+    repository.deck.wait_for_string("coder-IS-UP");
+    let mut roles = repository.roles();
+    roles.sort();
+    assert_eq!(roles, ["coder", "lead"]);
+}
+
+/// Scenario: A person approved a team. Its lead's prompt changes: the review says so as a change that does not ask again, with Revoke trust, and pressing `r` says that running work carries on, and leaves the team new. The person approves it again, and its coder's command changes to one that is more than words: the review says what changed since the approval.
+#[spec("substrate/trust/017")]
+#[test]
+fn trust_017_the_review_shows_what_changed_and_revokes() {
+    let repository = Repository::new();
+    let deck = &repository.deck;
+    let approve = || directory::approve(deck.attach_socket_path(), URL, "checkout");
+    approve();
+    repository.holds("sh coder.sh", "Plan it, then review it.");
+    let shown = repository.reviewed();
+    assert_holds(
+        &shown,
+        &["without asking", "role lead's prompt", "Revoke trust"],
+    );
+    deck.send_keys(b"r");
+    deck.wait_for_string("was revoked");
+    deck.wait_for_string("New:");
+    deck.send_keys(b"\x1b");
+    deck.wait_for_absence("Review what starts");
+    deck.send_keys(b"\x1b");
+    deck.wait_for_absence("Repository:");
+
+    approve();
+    repository.holds("sh coder.sh; true", "Plan it, then review it.");
+    let shown = repository.reviewed();
+    assert_holds(&shown, &["Changed since", "role coder's command"]);
+    assert!(repository.roles().is_empty(), "nothing was started");
+}
+
+/// Scenario: An agent on a cluster deck asks to start a team no person approved, and is refused. The dashboard counts one waiting approval and opens nothing. Press `p`: the same review opens, with Approve and Deny. Press `a`: nothing starts, nothing waits any longer, and a notice in the agent's inbox tells it the team is approved.
+#[spec("substrate/trust/018")]
+#[test]
+fn trust_018_an_agents_start_waits_until_a_person_opens_it() {
+    let repository = Repository::new();
+    let deck = &repository.deck;
+    let own = common::harness_tempdir().unwrap();
+    std::fs::write(own.path().join("readme.txt"), "The agent's own.\n").unwrap();
+    let own = directory::serve(own.path(), None);
+    directory::ask_as_an_agent(deck.attach_socket_path(), &own, URL, "checkout");
+    deck.wait_for_string("1 approval waiting");
+    assert!(!deck.snapshot_grid().contains("Approval waiting"));
+
+    deck.send_keys(b"p");
+    deck.wait_for_string("Approval waiting");
+    deck.wait_for_string("Role lead");
+    review::read_to_the_end(deck);
+    assert_holds(&deck.snapshot_grid(), &["Approve", "Deny"]);
+    deck.send_keys(b"a");
+    deck.wait_for_absence("Approval waiting");
+    deck.wait_for_absence("1 approval waiting");
+    assert!(repository.roles().is_empty(), "the agent starts it itself");
+    let mail = repository.asked(json!({"op":"list-inbox","pane_id":"planner","bodies":true}));
+    assert_holds(&mail.to_string(), &["approved", URL]);
+}

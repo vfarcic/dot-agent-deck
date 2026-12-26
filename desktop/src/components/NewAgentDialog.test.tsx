@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { approvedProjectTrust } from "../test/projectTrust";
+import { fixtureRepositoryStartApi } from "../lib/repositoryStart";
 import { clickArmed } from "../test/clickArmed";
 import { createFixtureSnapshot, createFixtureStartedAgent } from "../data/fixture";
 import type { AgentSession, ConnectionView, DeckAction, DeckActionResult, DeckDirectoryListing, DeckListingOptions, DeckSnapshot, NewAgentOptions, NewAgentOrchestrations } from "../types";
@@ -1673,13 +1674,14 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
    * Scenario (issue #2895, PRD #2662): reach the form in a git repository on
    * this computer's deck, where dispatcher is preselected, then choose a deck
    * in a cluster, whose daemon lists the dispatcher too. Its form asks for a
-   * git repository and has no Mode, so Start sends a single agent in that
-   * repository and no dispatcher.
+   * git repository and has no Mode, so Review and then Start send a single
+   * agent in that repository and no dispatcher.
    */
   it("leaves the dispatcher default behind on a deck in a cluster", async () => {
     const runtime = gitRuntime(["/home/dev/beta/leaf"], {
       fleet: [deck(LOCAL, { deckKind: "local" }), deck(REMOTE, { clusterDeck: true })],
     });
+    Object.assign(runtime, { repositoryStart: fixtureRepositoryStartApi() });
     renderDialog(runtime);
     await waitFor(() => expect(deckList().querySelector(`[data-deck-id="${LOCAL}"]`)).not.toBeNull());
     fireEvent.click(deckList().querySelector(`[data-deck-id="${LOCAL}"]`)!);
@@ -1690,7 +1692,9 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
     fireEvent.change(await screen.findByRole("textbox", { name: /^Repository$/i }), { target: { value: "https://github.com/acme/widgets" } });
     expect(screen.queryByTestId("new-agent-modes")).toBeNull();
     fireEvent.change(screen.getByTestId("new-agent-command"), { target: { value: "claude" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Start$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Review$/i }));
+    await screen.findByTestId("repository-review-body");
+    await clickArmed(within(screen.getByTestId("repository-review")).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
     const [sent] = vi.mocked(runtime.runAction).mock.calls[0]!;
     expect(sent).toMatchObject({ type: "start_agent", deckId: REMOTE, command: "claude", repository: { url: "https://github.com/acme/widgets" } });
@@ -2834,8 +2838,8 @@ describe("New agent dialog — reviewing project commands (PRD #1885)", () => {
 });
 
 describe("a deck in a cluster (PRD #2662 M9a)", () => {
-  /** Scenario: open New agent on a cluster deck, fill its repository, branch and subdirectory, and override its default memory size. The form shows where each size comes from and says Start approves the repository's settings and hooks on this deck; machine decks retain the directory form in the adjacent control test. */
-  it("substrate/work/004: starts from a repository with size sources and the approval", async () => {
+  /** Scenario: open New agent on a cluster deck, fill its repository, branch and subdirectory, and override its default memory size. The form shows where each size comes from and says that Review shows what would run before anything starts; machine decks retain the directory form in the adjacent control test. */
+  it("substrate/work/004: starts from a repository with size sources and a review first", async () => {
     const runtime = fakeRuntime({ fleet: [deck(LOCAL, { deckKind: "local", clusterDeck: true })] });
     renderDialog(runtime);
     const repository = await screen.findByRole("textbox", { name: /^Repository$/i });
@@ -2846,10 +2850,10 @@ describe("a deck in a cluster (PRD #2662 M9a)", () => {
     expect(screen.getByTestId("new-agent-memory-source")).toHaveTextContent("the deck's default");
     fireEvent.change(screen.getByRole("textbox", { name: /^Memory$/i }), { target: { value: "2Gi" } });
     expect(screen.getByTestId("new-agent-memory-source")).toHaveTextContent("set here");
-    expect(screen.getByTestId("new-agent-approval")).toHaveTextContent("The agent loads the repository's own settings, hooks included. Start approves them on this deck, for later starts too.");
+    expect(screen.getByTestId("new-agent-review-first")).toHaveTextContent("Review shows what would run, before anything starts.");
     expect(screen.queryByTestId("new-agent-directory-list")).toBeNull();
     expect(screen.queryByTestId("new-agent-mode-none")).toBeNull();
     expect(runtime.listDirectories).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: /^Start$/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Review$/i })).toBeEnabled();
   });
 });

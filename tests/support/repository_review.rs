@@ -1,0 +1,49 @@
+//! The review of what a repository's start would run, driven in the TUI as a
+//! person drives it.
+#![allow(dead_code)] // each test binary uses its own part
+
+use crate::common;
+
+/// In the TUI: open New agent, name the repository `url` and a team of its,
+/// with `task` for the orchestrator, and have it reviewed.
+pub fn review_team(deck: &common::TuiDeck, url: &str, task: &str) {
+    deck.send_keys(b"\x0e"); // Ctrl+N
+    deck.wait_for_string("Repository:");
+    type_team(deck, url, "", task);
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Review what starts");
+}
+
+/// Fill in the form that is up for a team of `url` on `branch`, which is its
+/// default one when empty.
+pub fn type_team(deck: &common::TuiDeck, url: &str, branch: &str, task: &str) {
+    // Repository, Branch, Subdirectory, Start (a team), Name, Task.
+    deck.send_keys(format!("{url}\t{branch}\t\t").as_bytes());
+    deck.send_keys(b"\x1b[C");
+    deck.wait_for_string("Task:");
+    deck.send_keys(format!("\t\t{task}").as_bytes());
+    deck.wait_until_grid("the form holds the whole task", |grid| {
+        task.is_empty() || grid.contains(task)
+    });
+}
+
+/// Read the review that is up, to where it takes an answer.
+pub fn read_to_the_end(deck: &common::TuiDeck) {
+    for _ in 0..20 {
+        if !deck.snapshot_grid().contains("Read it to the end first") {
+            break;
+        }
+        deck.send_keys(b"\x1b[6~"); // PgDn
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // A review takes no answer until it has been up a moment without a key.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+}
+
+/// Read the review that is up, and press Start in it.
+pub fn start(deck: &common::TuiDeck) {
+    deck.wait_for_string("Review what starts");
+    read_to_the_end(deck);
+    deck.send_keys(b"s");
+    deck.wait_for_absence("Review what starts");
+}

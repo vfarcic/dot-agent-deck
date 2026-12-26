@@ -2344,10 +2344,7 @@ impl EmbeddedPaneController {
         // Cleanup on `attach` error OR `attach` timeout is best-effort
         // and bounded by `CREATE_PANE_STOP_TIMEOUT`; the original attach
         // error (or synthesized timeout error) is what propagates.
-        let start_bound = match &opts.repository {
-            Some(_) => crate::substrate::repository::START_TIMEOUT,
-            None => create_pane_start_timeout(),
-        };
+        let start_bound = create_pane_start_timeout();
         // `journal/restore/247`: one bound covers the `Hello` that binds the
         // handle and the start itself, so whether the start request was
         // written decides what running out of it means.

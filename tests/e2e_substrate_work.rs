@@ -16,9 +16,6 @@ mod repository;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dot_agent_deck::daemon_client::{DaemonClient, StartAgentOptions};
-use dot_agent_deck::event::AgentType;
-use dot_agent_deck::substrate::repository::RepositorySource;
 use spec::spec;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -45,40 +42,17 @@ fn project(parent: &Path, name: &str) -> PathBuf {
     dir
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
 /// Start `script` in a clone of the fixture repository as `pane`, placed in
 /// Substrate.
-fn start(
-    rt: &tokio::runtime::Runtime,
-    deck: &common::TuiDeck,
-    pane: &str,
-    script: &str,
-) -> Result<String, String> {
+fn start(deck: &common::TuiDeck, pane: &str, script: &str) -> String {
     let file = deck.workdir().join(format!("{pane}.sh"));
     std::fs::write(&file, script).unwrap();
-    rt.block_on(
-        DaemonClient::new(deck.attach_socket_path().into()).start_agent(StartAgentOptions {
-            command: Some(format!(
-                "sh {}",
-                shlex::try_quote(&file.to_string_lossy()).unwrap()
-            )),
-            repository: Some(RepositorySource {
-                url: repository::URL.into(),
-                ..Default::default()
-            }),
-            agent_type: Some(AgentType::Pi),
-            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
-            ..Default::default()
-        }),
-    )
-    .map_err(|e| e.to_string())
+    let command = format!("sh {}", shlex::try_quote(&file.to_string_lossy()).unwrap());
+    let mut body = repository::start_request(&command, pane, repository::URL);
+    body["repository"] = serde_json::json!({"url":repository::URL});
+    let reply = repository::approve_and_start(deck.attach_socket_path(), body);
+    assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
+    reply["id"].as_str().unwrap().into()
 }
 
 /// The pane's direct host's directory.
@@ -112,8 +86,7 @@ fn work_003_the_tui_says_that_closing_deletes_the_sandbox() {
         )
     };
     let before = state();
-    let rt = runtime();
-    let agent = start(&rt, &deck, "work-003", "echo made > made-here; exec cat").expect("starts");
+    let agent = start(&deck, "work-003", "echo made > made-here; exec cat");
     let host = host_dir(&deck, "work-003");
     assert!(common::wait_for_path(
         &host.join("work/widgets/made-here"),
@@ -158,7 +131,7 @@ fn work_003_the_tui_says_that_closing_deletes_the_sandbox() {
     assert_eq!(state(), before);
 }
 
-/// Scenario: Open New agent on a cluster deck: it asks for Repository, Branch, Subdirectory and a size with its source, and says that Start approves the repository's settings and hooks on this deck. Type a branch, subdirectory and memory size, and check that all entered values appear completely. Open New agent on a machine deck as a control: it keeps the directory picker and directory form.
+/// Scenario: Open New agent on a cluster deck: it asks for Repository, Branch, Subdirectory and a size with its source, one agent or a team, and says that Review shows what would run before anything starts. Type a branch, subdirectory and memory size, and check that all entered values appear completely. Open New agent on a machine deck as a control: it keeps the directory picker and directory form.
 #[spec("substrate/work/004")]
 #[test]
 fn work_004_new_agent_uses_repository_on_a_cluster_and_directory_on_a_machine() {
@@ -183,9 +156,8 @@ fn work_004_new_agent_uses_repository_on_a_cluster_and_directory_on_a_machine() 
     // All of the form: a frame arrives in pieces, so one label is no sign
     // that the rest is drawn.
     deck.wait_until_grid(
-        "every field of the cluster form, and Start explaining what it approves",
+        "every field of the cluster form, and what Review does",
         |grid| {
-            let words = grid.to_lowercase();
             [
                 "Repository",
                 "Branch",
@@ -197,14 +169,12 @@ fn work_004_new_agent_uses_repository_on_a_cluster_and_directory_on_a_machine() 
             ]
             .iter()
             .all(|label| grid.contains(label))
-                && ["settings", "hooks", "approv", "later starts"]
-                    .iter()
-                    .all(|word| words.contains(word))
+                && grid.contains("Review shows what would run, before anything starts.")
         },
     );
     let grid = deck.snapshot_grid();
     assert!(!grid.contains("Select Directory"), "{grid}");
-    deck.send_keys(b"https://github.com/acme/widgets\tfeature\tpackages/app\t1\t2Gi");
+    deck.send_keys(b"https://github.com/acme/widgets\tfeature\tpackages/app\t\t1\t2Gi");
     // The CPU row already says "set here" before the later memory keys
     // have been painted. Wait for the complete values the person entered.
     deck.wait_until_grid("the form retains every complete entered value", |grid| {

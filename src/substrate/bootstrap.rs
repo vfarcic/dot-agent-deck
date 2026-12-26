@@ -10,10 +10,9 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use super::cluster_state::SavedAgent;
-use super::repository::RepositorySource;
+use super::repository::{READING_LIMIT, RepositorySource};
 use super::repository_trust as trust;
 use crate::agent_link::frame::{RepositoryContents, RepositoryQuestion};
 use crate::agent_link::reader::Reader;
@@ -21,8 +20,9 @@ use crate::agent_link::remote_pty::{FIRST_ATTACH_LIMIT, RemoteLaunch};
 use crate::agent_pty::AgentPtyRegistry;
 use crate::project_config::{CONFIG_FILE_NAME, ProjectConfig, parse_project_config};
 
-/// How long one reading may take, its sandbox's start included.
-const LIMIT: Duration = Duration::from_secs(10 * 60);
+/// Said when no turn came in that time.
+const BUSY: &str = "the deck is still reading other repositories: try again later. Nothing was \
+     started.";
 
 /// How many sandboxes read at once; another reading waits for its turn.
 const AT_ONCE: usize = 4;
@@ -66,8 +66,12 @@ pub(crate) async fn read(
     // On a task of its own: a client that goes away meanwhile does not take
     // the deletion of the sandbox with it.
     let known = tokio::spawn(async move {
-        let _turn = TURNS.acquire().await.map_err(|e| e.to_string())?;
-        read_in_a_sandbox(&registry, &source, read_for).await
+        let by = tokio::time::Instant::now() + READING_LIMIT;
+        let _turn = tokio::time::timeout_at(by, TURNS.acquire())
+            .await
+            .map_err(|_| BUSY.to_string())?
+            .map_err(|e| e.to_string())?;
+        read_in_a_sandbox(&registry, &source, read_for, by).await
     })
     .await
     .map_err(|e| format!("reading the repository failed: {e}"))??;
@@ -120,6 +124,7 @@ async fn read_in_a_sandbox(
     registry: &Arc<AgentPtyRegistry>,
     source: &RepositorySource,
     read_for: For,
+    by: tokio::time::Instant,
 ) -> Result<Known, String> {
     let (building, from) = (Arc::clone(registry), source.clone());
     let (launch, env) = tokio::task::spawn_blocking(move || building.place_reader(&from))
@@ -137,12 +142,12 @@ async fn read_in_a_sandbox(
         _ => Ok(()),
     };
     let read = match saved {
-        Ok(()) => tokio::time::timeout(LIMIT, ask(&launch, &key, &env, source, read_for))
+        Ok(()) => tokio::time::timeout_at(by, ask(&launch, &key, &env, source, read_for))
             .await
             .unwrap_or_else(|_| {
                 Err(format!(
                     "it took longer than {} minutes",
-                    LIMIT.as_secs() / 60
+                    READING_LIMIT.as_secs() / 60
                 ))
             }),
         Err(why) => Err(why),
@@ -264,8 +269,9 @@ fn saved(launch: &RemoteLaunch) -> Option<SavedAgent> {
 #[cfg(test)]
 mod tests {
     use super::super::cluster_state::{ClusterState, SavedHost};
+    use super::super::repository::READING_CLIENT_LIMIT;
     use super::*;
-    use crate::agent_link::frame::{Frame, Hello, HostState, RepositoryReply};
+    use crate::agent_link::frame::{Frame, Hello, HostState, LinkError, RepositoryReply};
     use crate::agent_link::session;
     use crate::agent_link::transport::{BoxFuture, LinkIo, LinkTransport, Metered};
     use spec::spec;
@@ -278,6 +284,9 @@ mod tests {
     #[derive(Debug, Clone)]
     struct Host {
         reads: bool,
+        /// The error code it refuses the connection with.
+        refuses: Option<&'static str>,
+        dialled: Arc<Mutex<usize>>,
         answer: Option<Answer>,
         asked: Arc<Mutex<Vec<RepositoryQuestion>>>,
     }
@@ -286,6 +295,8 @@ mod tests {
         fn new(answer: Option<Answer>) -> Self {
             Self {
                 reads: true,
+                refuses: None,
+                dialled: Arc::default(),
                 answer,
                 asked: Arc::default(),
             }
@@ -296,6 +307,15 @@ mod tests {
                 .await
                 .unwrap();
             assert!(matches!(session::recv(&mut ws).await, Ok(Frame::Attach(_))));
+            *self.dialled.lock().unwrap() += 1;
+            if let Some(code) = self.refuses {
+                let refused = Frame::Error(LinkError {
+                    code: code.into(),
+                    message: "this agent host speaks link 0".into(),
+                });
+                session::send(&mut ws, &refused).await.unwrap();
+                return;
+            }
             let hello = Frame::Hello(Hello {
                 link: crate::agent_link::frame::LINK_VERSION,
                 host_version: "1".into(),
@@ -524,12 +544,54 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn trust_005_a_reading_that_takes_too_long_deletes_its_sandbox_too() {
         let deck = deck(&Host::new(None), false);
+        let asked = tokio::time::Instant::now();
         let why = read(&deck.registry, &source(None), For::Team)
             .await
             .unwrap_err();
         assert!(why.contains("longer than 10 minutes"), "{why}");
+        assert!(asked.elapsed() < READING_CLIENT_LIMIT);
         assert!(deck.deleted.load(Ordering::SeqCst));
         assert!(deck.state.agents().is_empty());
+    }
+
+    /// Scenario: The deck already reads as many repositories as it does at once. Another reading waits for its turn, and when none comes it says so while the clients still wait for it, having made no sandbox.
+    #[spec("substrate/trust/005")]
+    #[tokio::test(start_paused = true)]
+    async fn trust_005_a_reading_whose_turn_never_comes_says_so_in_time() {
+        let host = Host::new(Some(answers));
+        let deck = deck(&host, false);
+        let _all = TURNS.acquire_many(AT_ONCE as u32).await.unwrap();
+        let asked = tokio::time::Instant::now();
+        let why = read(&deck.registry, &source(None), For::Team)
+            .await
+            .unwrap_err();
+        assert!(why.contains("still reading other repositories"), "{why}");
+        assert!(asked.elapsed() < READING_CLIENT_LIMIT);
+        assert_eq!(*host.dialled.lock().unwrap(), 0);
+    }
+
+    /// Scenario: The agent image's host speaks another version of the link. The reading stops at the first answer, says the image has to be rebuilt, and its sandbox is deleted; a host that refuses for another reason is asked again.
+    #[spec("substrate/trust/005")]
+    #[tokio::test(start_paused = true)]
+    async fn trust_005_an_image_of_another_link_version_is_not_asked_again() {
+        for (code, once, said) in [
+            (
+                LinkError::INCOMPATIBLE,
+                true,
+                "(this agent host speaks link 0): rebuild the image",
+            ),
+            ("busy", false, "could not be reached"),
+        ] {
+            let mut host = Host::new(None);
+            host.refuses = Some(code);
+            let deck = deck(&host, false);
+            let why = read(&deck.registry, &source(None), For::Team)
+                .await
+                .unwrap_err();
+            assert!(why.contains(said), "{why}");
+            assert_eq!(*host.dialled.lock().unwrap() == 1, once, "{code}");
+            assert!(deck.deleted.load(Ordering::SeqCst));
+        }
     }
 
     /// Scenario: Substrate refuses to delete the sandbox a repository was read in. What was read is still used, and the sandbox stays in the actor map with the reason, so the next daemon deletes it.

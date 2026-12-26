@@ -178,7 +178,7 @@ export function normalizeSetReply(value: unknown): SubstrateSetReply {
   return normalizeReply(value, normalizeSettingsView);
 }
 
-type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+export type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 /** The live API, over the Tauri commands. */
 export function tauriSubstrateApi(invoke: () => Promise<Invoke>): SubstrateApi {

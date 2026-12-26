@@ -1089,7 +1089,7 @@ fn project_actions_reason(response: &AttachResponse) -> Option<String> {
 }
 
 /// PRD #2662 M9a: what a deck in a cluster says in place of its projects.
-const CLUSTER_PROJECTS_REASON: &str = "This deck runs its agents in its cluster, where each starts from a repository with New agent, so it offers no projects or orchestrations from its folders. Agents already running on it stay visible and usable.";
+const CLUSTER_PROJECTS_REASON: &str = "This deck runs its agents in its cluster, where one agent or a team starts from a repository with New agent, so it offers no projects from its folders. Agents already running on it stay visible and usable.";
 
 /// Why the desktop's New agent flow cannot start anything on this deck, or
 /// `None` when the deck advertises [`CAP_LIST_DIRECTORIES`] (PRD #1223).
@@ -4719,6 +4719,7 @@ mod tests {
             orchestration: "team".into(),
             digest: digest.into(),
             asked_by: "dispatch \u{202e}evil".into(),
+            repository: None,
         };
         let mut response = AttachResponse::hello(PROTOCOL_VERSION).with_capabilities();
         response.build_version = Some(dot_agent_deck::build_id::local_build_id());

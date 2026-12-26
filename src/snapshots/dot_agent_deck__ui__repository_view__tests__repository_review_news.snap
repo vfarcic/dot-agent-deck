@@ -1,0 +1,45 @@
+---
+source: src/ui_repository_form.rs
+expression: seen(&ui)
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ ┌ Review what starts ────────────────────────────────────────────────────────────────────────────┐ 
+ │ Team: build                                                                                    │ 
+ │ Repository: https://github.com/acme/widgets                                                    │ 
+ │ Branch: main                                                                                   │ 
+ │ Commit: 3f1c0e8a5b7d2946c1e0f3a8b6d4297510acbe88                                               │ 
+ │                                                                                                │ 
+ │ Changed since the last start, without asking:                                                  │ 
+ │   • role lead's prompt changed                                                                 │ 
+ │ Revoke trust: agents that run now carry on, and nothing new starts from this repository until  │ 
+ │ a person starts it again.                                                                      │ 
+ │                                                                                                │ 
+ │ Role lead, the orchestrator                                                                    │ 
+ │   Agent: Claude Code                                                                           │ 
+ │   Command: claude --model haiku                                                                │ 
+ │   Description: The lead of the team.                                                           │ 
+ │   Credential: Claude subscription for api.anthropic.com from Secret agent-logins, sent as      │ 
+ │               "Authorization: Bearer …"                                                        │ 
+ │   Permissions from: .claude/settings.json                                                      │ 
+ │                                                                                                │ 
+ │ Role coder                                                                                     │ 
+ │   Agent: Claude Code                                                                           │ 
+ │   Command: claude --model haiku                                                                │ 
+ │   Description: The coder of the team.                                                          │ 
+ │   Credential: Claude subscription for api.anthropic.com from Secret agent-logins, sent as      │ 
+ │               "Authorization: Bearer …"                                                        │ 
+ │   Permissions from: .claude/settings.json                                                      │ 
+ │                                                                                                │ 
+ │ Already approved on this deck: Start starts it.                                                │ 
+ │                                                                                                │ 
+ │ [Start s] [Revoke trust r] [Back Esc]                                                          │ 
+ │                                                                                                │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────────┘

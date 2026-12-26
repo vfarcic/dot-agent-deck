@@ -23,9 +23,15 @@
 //!   schedule firing every few minutes does not re-open the dialog each time.
 //!   The New Agent form and `trust approve` can still approve it; an approval
 //!   for the project and orchestration forgets the denial.
-//! - **Memory only.** Pending requests and denials are never written to disk; a
+//! - **Memory only**, on a deck that starts its agents in directories. Pending
+//!   requests and denials are never written to disk there; a
 //!   daemon restart drops them, and the next refused attempt raises its request
 //!   again. Approvals stay in the approval store and survive restarts as before.
+//! - **Kept, on a deck in a cluster** (PRD #2662 M9f). There a request is about
+//!   a start from a repository ([`TrustRequest::repository`]), it is saved on the
+//!   deck's volume with the agents that wait for it, and it stays until a person
+//!   approves or declines it. A client opens its review only when asked to,
+//!   since that reads the repository.
 //! - **No client attached:** the request stays pending; a client learns of it
 //!   from its next `Hello` (or `SubscribeEventsWithSnapshot`) reply.
 //! - **The refused agents are told the answer** (issue #2348). An agent whose
@@ -45,15 +51,17 @@
 //! daemon — [`refusal_for`] answers the PRD #1885 refusal unchanged.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::daemon_protocol::{TrustRequest, TrustRequestList};
 use crate::event::BroadcastMsg;
 use crate::project_trust::TrustCheck;
+use crate::substrate::repository::WaitingStart;
 
 /// The most requests pending at once. A real deck has a handful (one per
 /// orchestration whose text changed); past this, a refusal names the CLI
@@ -108,6 +116,14 @@ impl RequestKey {
     }
 }
 
+/// What a refused attempt needs approved.
+struct Asked {
+    key: RequestKey,
+    config_dir: String,
+    /// PRD #2662 M9f: the start from a repository, on a deck in a cluster.
+    repository: Option<WaitingStart>,
+}
+
 /// What raising a request for a refused attempt did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Raised {
@@ -131,7 +147,7 @@ pub enum Denied {
 
 /// Issue #2348: an agent whose attempt was refused for an unapproved
 /// orchestration, told the answer when its request closes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefusedCaller {
     /// The caller's pane.
     pub pane_id: String,
@@ -281,12 +297,11 @@ impl TrustRequestHub {
             }
         }
         for (caller, verbs) in agents {
-            let (subject, body) = crate::project_trust::request_answer_notice(
-                &request.project,
-                &request.orchestration,
-                &verbs,
-                answer,
-            );
+            let notice = match request.repository {
+                Some(_) => crate::project_trust::repository_answer_notice,
+                None => crate::project_trust::request_answer_notice,
+            };
+            let (subject, body) = notice(&request.project, &request.orchestration, &verbs, answer);
             self.outbox.push(CallerNotice {
                 pane_id: caller.pane_id,
                 agent_id: caller.agent_id,
@@ -312,7 +327,25 @@ impl TrustRequestHub {
         asked_by: &str,
         caller: Option<&RefusedCaller>,
     ) -> (Raised, bool) {
-        let key = RequestKey::of(check);
+        let asked = Asked {
+            key: RequestKey::of(check),
+            config_dir: check.config_dir.display().to_string(),
+            repository: None,
+        };
+        self.raise_asked(asked, asked_by, caller)
+    }
+
+    fn raise_asked(
+        &mut self,
+        asked: Asked,
+        asked_by: &str,
+        caller: Option<&RefusedCaller>,
+    ) -> (Raised, bool) {
+        let Asked {
+            key,
+            config_dir,
+            repository,
+        } = asked;
         if self.denied.contains(&key) {
             return (Raised::Declined, false);
         }
@@ -352,7 +385,6 @@ impl TrustRequestHub {
         // another worktree's callers would retry their own text, which this
         // request's answer says nothing about. They are told the request
         // closed unanswered instead (PR #2351 review).
-        let config_dir = check.config_dir.display().to_string();
         let mut carried: Vec<RefusedCaller> = Vec::new();
         for old in &replaced_requests {
             if old.config_dir == config_dir {
@@ -369,10 +401,11 @@ impl TrustRequestHub {
         self.pending.push(TrustRequest {
             id: self.next_id,
             project: key.project,
-            config_dir: check.config_dir.display().to_string(),
+            config_dir,
             orchestration: key.orchestration,
             digest: key.digest,
             asked_by,
+            repository,
         });
         let id = self.next_id;
         for old in carried {
@@ -449,6 +482,47 @@ impl TrustRequestHub {
         changed
     }
 
+    /// PRD #2662 M9f: a person approved starting `name` from the repository at
+    /// `url`: close its request, of whatever commit, and forget what was
+    /// declined of it. An agent whose own start is of another version hears
+    /// that when it tries again. Answers whether the list changed.
+    #[cfg(unix)]
+    fn settle_repository(&mut self, url: &str, name: &str) -> bool {
+        let approved = RequestKey {
+            project: url.to_string(),
+            orchestration: name.to_string(),
+            digest: String::new(),
+        };
+        self.denied.retain(|d| !d.same_orchestration(&approved));
+        let closed = self
+            .pending
+            .iter()
+            .filter(|r| RequestKey::of_request(r).same_orchestration(&approved))
+            .map(|r| (r.id, Answer::Approved))
+            .collect();
+        self.drop_requests(&closed)
+    }
+
+    /// The requests a deck in a cluster keeps on its volume, each with the
+    /// agents that wait for its answer.
+    fn kept(&self) -> Vec<Kept> {
+        let kept = self.pending.iter().filter(|r| r.repository.is_some());
+        kept.map(|request| Kept {
+            request: request.clone(),
+            callers: self.waiting.get(&request.id).cloned().unwrap_or_default(),
+        })
+        .collect()
+    }
+
+    fn take_back(&mut self, kept: Vec<Kept>) {
+        for Kept { request, callers } in kept.into_iter().take(MAX_PENDING_REQUESTS) {
+            self.next_id = self.next_id.max(request.id);
+            self.waiting.insert(request.id, callers);
+            self.pending.push(request);
+        }
+        self.changed();
+    }
+
     /// Drop the pending requests `stale` names (by id), each closed with the
     /// answer it names ([`stale_requests_blocking`]). Answers whether the
     /// list changed.
@@ -468,6 +542,50 @@ impl TrustRequestHub {
     }
 }
 
+/// PRD #2662 M9f: one request as a deck in a cluster keeps it: a start that
+/// waits for a person is still listed after the deck restarted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Kept {
+    request: TrustRequest,
+    #[serde(default)]
+    callers: Vec<RefusedCaller>,
+}
+
+/// The requests kept, in the deck's state directory.
+const KEPT_FILE: &str = "waiting-approvals.json";
+
+fn read_kept(dir: &Path) -> Vec<Kept> {
+    let read = crate::substrate::cluster_state::read_trusted(&dir.join(KEPT_FILE));
+    let read = match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        read => read.map_err(|e| e.to_string()),
+    };
+    read.and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                error,
+                "the starts that waited for a person could not be read; each is listed again \
+                 when its agent tries again"
+            );
+            Vec::new()
+        })
+}
+
+fn write_kept(dir: &Path, kept: &[Kept]) {
+    let written = serde_json::to_vec_pretty(kept)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| {
+            crate::substrate::cluster_state::write_owner_only(dir, &dir.join(KEPT_FILE), &bytes)
+        });
+    if let Err(error) = written {
+        tracing::warn!(
+            %error,
+            "the starts that wait for a person could not be saved; a restart of the deck \
+             forgets them"
+        );
+    }
+}
+
 /// The process-wide hub and the channel its changes are broadcast on, which is
 /// `None` until [`install`] (so nothing outside `daemon serve` raises).
 struct Served {
@@ -477,6 +595,16 @@ struct Served {
     sink: Option<NoticeSink>,
     /// Issue #2348: notices a full inbox refused, tried again by the sweep.
     retrying: Vec<CallerNotice>,
+    /// PRD #2662 M9f: where a deck in a cluster keeps its requests.
+    dir: Option<PathBuf>,
+}
+
+/// Save what `served` keeps on its deck's volume. Under the hub's lock, so
+/// what is saved last is what is listed.
+fn keep(served: &Served) {
+    if let Some(dir) = &served.dir {
+        write_kept(dir, &served.hub.kept());
+    }
 }
 
 static SERVED: Mutex<Served> = Mutex::new(Served {
@@ -491,6 +619,7 @@ static SERVED: Mutex<Served> = Mutex::new(Served {
     tx: None,
     sink: None,
     retrying: Vec::new(),
+    dir: None,
 });
 
 fn served() -> std::sync::MutexGuard<'static, Served> {
@@ -509,9 +638,18 @@ fn broadcast(served: &Served) {
 }
 
 /// `daemon serve`: raise requests from here on, broadcast every change of
-/// them on `tx`, and post each refused caller's notice through `sink`.
-pub fn install(tx: broadcast::Sender<BroadcastMsg>, sink: Option<NoticeSink>) {
+/// them on `tx`, and post each refused caller's notice through `sink`. A deck
+/// in a cluster keeps its requests in `dir`, and takes back those it kept.
+pub fn install(
+    tx: broadcast::Sender<BroadcastMsg>,
+    sink: Option<NoticeSink>,
+    dir: Option<PathBuf>,
+) {
     let mut served = served();
+    if let Some(dir) = &dir {
+        served.hub.take_back(read_kept(dir));
+    }
+    served.dir = dir;
     served.tx = Some(tx);
     served.sink = sink;
 }
@@ -691,6 +829,61 @@ pub fn refusal_for(
     })
 }
 
+/// PRD #2662 M9f: ask a person to approve `start`, which is called `name` and
+/// is of the repository at `url`, for the attempt `asked_by` names. Answers
+/// what came of it, and whether `caller` is told the answer; `None` outside a
+/// serving daemon. Blocking: it saves the request on the deck's volume.
+#[cfg(unix)]
+pub(crate) fn raise_repository(
+    start: WaitingStart,
+    url: &str,
+    name: &str,
+    digest: String,
+    asked_by: &str,
+    caller: Option<&RefusedCaller>,
+) -> Option<(Raised, bool)> {
+    let mut served = served();
+    served.tx.as_ref()?;
+    let key = RequestKey {
+        project: url.to_string(),
+        orchestration: name.to_string(),
+        digest,
+    };
+    let asked = Asked {
+        key: key.clone(),
+        config_dir: url.to_string(),
+        repository: Some(start),
+    };
+    let (raised, changed) = served.hub.raise_asked(asked, asked_by, caller);
+    keep(&served);
+    if changed {
+        broadcast(&served);
+    }
+    let told =
+        served.sink.is_some() && caller.is_some_and(|caller| served.hub.is_waiting(&key, caller));
+    let owed = owed(&mut served);
+    drop(served);
+    deliver(owed);
+    Some((raised, told))
+}
+
+/// PRD #2662 M9f: a person approved starting `name` from the repository at
+/// `url`: close its request and tell the agents that wait for it. Blocking.
+#[cfg(unix)]
+pub(crate) fn note_repository_approved(url: &str, name: &str) {
+    let mut served = served();
+    if served.tx.is_none() {
+        return;
+    }
+    if served.hub.settle_repository(url, name) {
+        keep(&served);
+        broadcast(&served);
+    }
+    let owed = owed(&mut served);
+    drop(served);
+    deliver(owed);
+}
+
 /// A client approved `orchestration` of the config in `config_dir` as text
 /// `digest` (`ApproveProjectTrust`): close its request.
 pub fn note_approved(project: &Path, orchestration: &str, digest: &str) {
@@ -723,6 +916,7 @@ pub fn deny(id: u64, digest: &str) -> (Denied, Option<TrustRequestList>) {
             request = id,
             "a client declined an orchestration's approval request"
         );
+        keep(&served);
         broadcast(&served);
     }
     let list = served.hub.list();
@@ -772,7 +966,10 @@ pub async fn run_sweep() {
         tick.tick().await;
         // Issue #2348: another try for the answers a full inbox refused.
         deliver(take_retrying());
-        let pending = served().hub.pending.clone();
+        // One from a repository is settled by a person alone: its text is at a
+        // commit, which does not change.
+        let mut pending = served().hub.pending.clone();
+        pending.retain(|request| request.repository.is_none());
         if pending.is_empty() {
             continue;
         }
@@ -804,6 +1001,8 @@ pub async fn run_sweep() {
 mod tests {
     use super::*;
     use crate::project_trust::{ApprovedRole, TrustVerdict};
+    #[cfg(unix)]
+    use spec::spec;
     use std::path::PathBuf;
 
     fn check(project: &str, orchestration: &str, command: &str) -> TrustCheck {
@@ -932,6 +1131,60 @@ mod tests {
         assert_eq!(shown.chars().count(), MAX_ASKED_BY_CHARS);
     }
 
+    /// A start from a repository that `caller` waits for.
+    #[cfg(unix)]
+    fn from_repository(name: &str, digest: &str) -> Asked {
+        Asked {
+            key: RequestKey {
+                project: "https://github.com/acme/widgets".into(),
+                orchestration: name.into(),
+                digest: digest.into(),
+            },
+            config_dir: "https://github.com/acme/widgets".into(),
+            repository: Some(WaitingStart {
+                orchestration: Some(name.into()),
+                ..WaitingStart::default()
+            }),
+        }
+    }
+
+    /// Scenario: On a deck in a cluster, two agents wait for a person to start one team and a machine's project waits too, when the deck restarts. The start from the repository is listed again under its number, the project's is not, and once a person approves the team both agents are told.
+    #[cfg(unix)]
+    #[spec("substrate/trust/015")]
+    #[test]
+    fn trust_015_a_waiting_start_outlives_the_deck() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let mut before = TrustRequestHub::default();
+        before.raise(&check("/p", "team", "claude"), "dispatch");
+        for pane in ["one", "two"] {
+            let caller = RefusedCaller::new(pane, format!("{pane}-agent"), "pane spawn");
+            let asked = from_repository("team feature", "d1");
+            before.raise_asked(asked, "pane spawn", Some(&caller));
+        }
+        write_kept(dir.path(), &before.kept());
+
+        let mut after = TrustRequestHub::default();
+        after.take_back(read_kept(dir.path()));
+        assert_eq!(after.list().requests, before.list().requests[1..]);
+        // A new request does not take the number of one that was kept.
+        after.raise(&check("/p", "team", "claude"), "dispatch");
+        let numbers: Vec<u64> = after.list().requests.iter().map(|r| r.id).collect();
+        assert_eq!(numbers, [2, 3]);
+        assert!(after.settle_repository("https://github.com/acme/widgets", "team feature"));
+        let told: Vec<_> = after
+            .take_notices()
+            .into_iter()
+            .map(|notice| (notice.pane_id, notice.answer))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("one".to_string(), Answer::Approved),
+                ("two".to_string(), Answer::Approved)
+            ]
+        );
+    }
+
     /// The process-wide hub serves only after `install`, then raises a
     /// request on a refusal, says so in the refusal, broadcasts the list, says
     /// "declined" once denied, and closes the request when a check finds the
@@ -947,7 +1200,7 @@ mod tests {
         );
         assert!(list().is_none());
         let (tx, mut rx) = broadcast::channel(8);
-        install(tx, None);
+        install(tx, None, None);
         assert!(is_served());
 
         let refusal = refusal_for(&c, "dispatch", None).expect("refused");
@@ -1061,6 +1314,7 @@ mod tests {
                 orchestration: "team".into(),
                 digest: "d".into(),
                 asked_by: "dispatch".into(),
+                repository: None,
             }],
         };
         let sent = serde_json::to_value(BroadcastMsg::TrustRequests(list.clone())).unwrap();
@@ -1086,6 +1340,7 @@ mod tests {
                 orchestration: "team".into(),
                 digest: "d".into(),
                 asked_by: "evil\u{1b}[2J".into(),
+                repository: None,
             }],
         };
         let mut resp = AttachResponse::ok();
@@ -1320,6 +1575,7 @@ mod tests {
                 sink_got.lock().unwrap().push(n.clone());
                 Posted::Delivered
             })),
+            None,
         );
         let c = check("/served-notice-test", "team", "claude");
         let a = caller("7", "agent-7", "dispatch");
@@ -1380,6 +1636,7 @@ mod tests {
                     _ => Posted::Delivered,
                 }
             })),
+            None,
         );
         let c = check("/retry-test", "team", "claude");
         refusal_for(&c, "dispatch", Some(&caller("full", "agent-f", "dispatch")));

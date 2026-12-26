@@ -439,6 +439,8 @@ export interface TrustRequest {
   digest: string;
   /** What tried to start it: `dispatch`, a schedule's name, `pane restart`, … Escaped, for display. */
   askedBy: string;
+  /** PRD #2662 M9f — the start from a repository it is about, as the deck sent it (`lib/repositoryStart.ts`). */
+  repository?: { repository: AgentRepository; orchestration?: string; command?: string; agent_type?: string };
 }
 
 /**
@@ -1899,6 +1901,8 @@ export interface AgentRepository {
   branch?: string;
   /** The folder in it the agent starts in; its top when absent. */
   subdirectory?: string;
+  /** PRD #2662 M9f — what the deck prepared once the review was approved. */
+  prepared?: string;
 }
 
 /** PRD #2662 M9a — one agent's own size; what is absent is the deck's. */
@@ -1962,6 +1966,8 @@ export type DeckAction =
    * spellings from `newAgentOrchestrations`. The START role's id comes back as
    * `DeckActionResult.agentId`.
    */
+  /** PRD #2662 M9f — a team of a repository, on a deck in a cluster; `start` is the deck's own description of it. */
+  | { type: "start_repository_team"; deckId: string; repository: AgentRepository; projectDir: string; start: import("./lib/repositoryStart").DeckRepositoryStart; displayTitle?: string; rows?: number; cols?: number }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   /**
    * PRD #1223 U4 — stop one agent on the deck `deckId` names, which the crate
@@ -2385,6 +2391,8 @@ export interface DeckRuntimeState {
    * without it shows no request.
    */
   denyTrustRequest?: (deckId: string, id: number, digest: string) => Promise<void>;
+  /** PRD #2662 M9f — reading, approving and revoking a repository on a deck in a cluster. */
+  repositoryStart?: import("./lib/repositoryStart").RepositoryStartApi;
   /**
    * PRD #1886 part B — answer the deck `deckId`'s question `requestId`:
    * `allow` lets agents stop the deck from now on. The deck stores it for

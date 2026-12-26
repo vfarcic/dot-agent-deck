@@ -1,3 +1,4 @@
+import { FIXTURE_WAITING_START } from "../lib/repositoryStart";
 import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EndedRole, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, WorkflowStage } from "../types";
 import type { PendingQuestionDto } from "../lib/pendingQuestion";
 import type { ProjectTrustRole, TrustChange } from "../lib/projectTrust";
@@ -2132,7 +2133,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
   if (state === "fleet" || state === "docs-fleet" || state === "docs-hero" || state === "docs-added" || state === "crowded-new-agent" || state === "upgrade" || state === "upgrade-error" || state === "hook-notice") return createFixtureFleet(state)[0];
   const connected = state === "connected" || state === "crowded" || state === "empty" || state === "docs" || state === "docs-question" || state === "docs-restart";
   const connection = connected
-    ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(fixtureClusterDeck() ? { clusterDeck: true, clusterEntry: true } : {}), ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}), ...(sceneParam("stop-question", "ask") ? { agentPermissions: docsStopQuestion } : sceneParam("stop-question", "long") ? { agentPermissions: longStopQuestion } : {}) }
+    ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(fixtureClusterDeck() ? { clusterDeck: true, clusterEntry: true } : {}), ...(sceneParam("repository", "waiting") ? { trustRequests: [FIXTURE_WAITING_START] } : {}), ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}), ...(sceneParam("stop-question", "ask") ? { agentPermissions: docsStopQuestion } : sceneParam("stop-question", "long") ? { agentPermissions: longStopQuestion } : {}) }
     : state === "error"
       ? { status: "error" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, daemonDetected: true, message: "This daemon is older than this app, and the two cannot work together. Update the daemon to this app's version.", detail: "The app speaks protocol 6; the daemon reports protocol 5." }
       : { status: "disconnected" as const, message: "No daemon is listening on the configured socket." };

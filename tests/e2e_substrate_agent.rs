@@ -7,6 +7,9 @@ dot_agent_deck_test_harness::link!();
 #[path = "support/substrate_agent.rs"]
 mod substrate_agent;
 
+#[path = "support/directory_repository.rs"]
+mod directory;
+
 #[path = "support/repository_start.rs"]
 #[allow(dead_code)]
 mod repository;
@@ -16,8 +19,8 @@ use std::sync::Arc;
 
 use dot_agent_deck::agent_link::remote_pty::{RemoteLaunch, RemoteStart};
 use dot_agent_deck::agent_link::transport::DirectTransport;
-use dot_agent_deck::daemon_client::{DaemonClient, StartAgentOptions};
-use dot_agent_deck::event::{AgentType, EventType};
+use dot_agent_deck::daemon_client::DaemonClient;
+use dot_agent_deck::event::EventType;
 use spec::spec;
 use substrate_agent::*;
 
@@ -59,24 +62,22 @@ fn start(
 ) -> String {
     let script = fixture.join("stand-in.sh");
     std::fs::write(&script, STAND_IN).unwrap();
-    runtime()
-        .block_on(
-            DaemonClient::new(daemon.attach_socket.clone()).start_agent(StartAgentOptions {
-                // In the command: the sandbox gets none of the deck's other
-                // variables.
-                command: Some(format!(
-                    "env FIXTURE={} START_MARKER=from-start OFFLINE_PRODUCER={} sh {}",
-                    shlex::try_quote(&fixture.to_string_lossy()).unwrap(),
-                    u8::from(offline),
-                    shlex::try_quote(&script.to_string_lossy()).unwrap()
-                )),
-                cwd: Some(fixture.to_string_lossy().into()),
-                agent_type: Some(AgentType::Pi),
-                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
-                ..Default::default()
-            }),
-        )
-        .expect("start the direct-host pane")
+    let reply = directory::start(
+        &daemon.attach_socket,
+        serde_json::json!({"op":"start-agent",
+            // In the command: the sandbox gets none of the deck's other
+            // variables.
+            "command":format!(
+                "env FIXTURE={} START_MARKER=from-start OFFLINE_PRODUCER={} sh {}",
+                shlex::try_quote(&fixture.to_string_lossy()).unwrap(),
+                u8::from(offline),
+                shlex::try_quote(&script.to_string_lossy()).unwrap()
+            ),
+            "cwd":fixture,"agent_type":"pi","rows":24,"cols":80,
+            "env":[["DOT_AGENT_DECK_PANE_ID",pane]]}),
+    );
+    assert_eq!(reply["ok"], true, "start the direct-host pane: {reply}");
+    reply["id"].as_str().unwrap().into()
 }
 
 /// Scenario: Boot a real agent host and query readiness before attaching, then send the command and environment over its daemon-side remote PTY. Cut and restore the link, type another line, and verify that the same agent process and generation continue without another start.
@@ -159,7 +160,7 @@ fn host_002_attached_client_types_receives_hooks_and_stops_the_agent() {
         "0",
         &[
             ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
-            ("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"),
+            ("PATH", &directory::path(None)),
         ],
     );
     let events = daemon.subscribe_events();
@@ -208,7 +209,7 @@ fn host_003_offline_output_hooks_and_keystrokes_replay_once_in_order() {
         "0",
         &[
             ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
-            ("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"),
+            ("PATH", &directory::path(None)),
         ],
     );
     let events = daemon.subscribe_events();
@@ -346,10 +347,11 @@ fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{}\tfeature\t\t\t\t\t", repository::URL).as_bytes());
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
+    deck.send_keys(format!("{}\tfeature\t\t\t\t\t\t", repository::URL).as_bytes());
     deck.send_keys(stand_in.to_string_lossy().as_bytes());
     deck.send_keys(b"\r");
+    directory::review::start(&deck);
     deck.wait_for_string("SUBSTRATE_READY");
     deck.wait_for_string("Substrate");
     let records = common::agent_records_on(deck.attach_socket_path());
@@ -379,7 +381,7 @@ fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
     );
 }
 
-/// Scenario: On a deck whose agents run in Substrate, open the new-agent form and send the repository, the branch, a name, a command longer than two terminal reads and Enter as one burst, as a test or a paste without bracketed paste does. The agent must start with the whole command: the stand-in writes the argument it got to a file, which must equal what was typed, with no byte sent after the burst.
+/// Scenario: On a deck whose agents run in Substrate, open the new-agent form and send the repository, the branch, a name, a command longer than two terminal reads and Enter as one burst, as a test or a paste without bracketed paste does. The review must open with no byte sent after the burst, and once it is read and Start is pressed the agent starts with the whole command: the stand-in writes the argument it got to a file, which must equal what was typed.
 #[spec("substrate/pane/003")]
 #[test]
 fn pane_003_a_command_longer_than_a_terminal_read_typed_in_one_burst_starts_whole() {
@@ -422,30 +424,32 @@ fn pane_003_a_command_longer_than_a_terminal_read_typed_in_one_burst_starts_whol
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name,
-    // Command; then Enter, all in one write.
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command;
+    // then Enter, all in one write.
     deck.send_keys(
         format!(
-            "{}\tmain\t\t\t\tburst\t{} {payload}\r",
+            "{}\tmain\t\t\t\t\tburst\t{} {payload}\r",
             repository::URL,
             stand_in.display()
         )
         .as_bytes(),
     );
-    // The start itself can be slow on a loaded machine; a stranded burst
-    // never starts at all.
-    let started = std::time::Duration::from_secs(60);
-    if !deck.wait_for_grid_string_within("STARTED-WHOLE", started) {
+    // The reading itself can be slow on a loaded machine; a stranded burst
+    // never asks for one at all.
+    let read = std::time::Duration::from_secs(60);
+    if !deck.wait_for_grid_string_within("Review what starts", read) {
         let before = deck.snapshot_grid();
-        // Ctrl+Space: new input the form ignores. If the agent then starts,
+        // Ctrl+Space: new input the form ignores. If the review then opens,
         // the burst's end was stranded in the terminal rather than lost.
         deck.send_keys(b"\x00");
-        let released = deck.wait_for_grid_string_within("STARTED-WHOLE", LIMIT);
+        let released = deck.wait_for_grid_string_within("Review what starts", LIMIT);
         panic!(
-            "the burst did not start the agent within {started:?}; after one more byte it \
-             started: {released}.\nGrid before:\n{before}"
+            "the burst did not open the review within {read:?}; after one more byte it \
+             opened: {released}.\nGrid before:\n{before}"
         );
     }
+    directory::review::start(&deck);
+    deck.wait_for_string("STARTED-WHOLE");
     let got = std::fs::read_to_string(&received).unwrap();
     assert_eq!(got.len(), payload.len(), "the agent got the whole command");
     assert_eq!(got, payload);

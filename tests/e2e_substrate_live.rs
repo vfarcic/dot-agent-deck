@@ -11,6 +11,8 @@
 
 dot_agent_deck_test_harness::link!();
 
+#[path = "support/repository_review.rs"]
+mod review;
 #[path = "support/substrate_kind.rs"]
 mod substrate_kind;
 
@@ -52,7 +54,7 @@ fn preflight() -> Result<(KindCluster, String), String> {
     Ok((cluster, image))
 }
 
-/// Scenario: with the developer's key in a KinD Secret, point a TUI deck at the cluster, open the New agent form and start Claude Code on Haiku. The pane shows Claude's interface live from the actor with the Substrate badge; a typed directive makes Claude write a uniquely named sentinel file, the card shows its real status through to Idle, and Claude Code's own shell (`!`) reads the file back from the actor. Closing the agent deletes the actor and the Secret is removed.
+/// Scenario: with the developer's key in a KinD Secret, point a TUI deck at the cluster, open the New agent form, review a small public repository and start Claude Code on Haiku in it. The pane shows Claude's interface live from the actor with the Substrate badge; a typed directive makes Claude write a uniquely named sentinel file, the card shows its real status through to Idle, and Claude Code's own shell (`!`) reads the file back from the actor. Closing the agent deletes the actor and the Secret is removed.
 #[spec("substrate/live/001")]
 #[test]
 fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
@@ -110,10 +112,7 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     }
     cluster.install_credentials(&[("anthropic", secret_ref)]);
     let (dir, at) = cluster.deck_env();
-    builder = builder
-        .with_env(dir, at)
-        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
-        .with_cluster_daemon();
+    builder = builder.with_env(dir, at).with_cluster_daemon();
     let deck = builder.launch_with_fixture("minimal");
     let _cleanup = cluster.cleanup_deck(deck.attach_socket_path());
     deck.wait_for_string("No active agents");
@@ -127,16 +126,23 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
         );
     }
 
-    // The New agent form, as a user opens it: the directory, then Command.
+    // The New agent form, as a user fills it in: a small public repository,
+    // then Command, which replaces the one the form proposes.
     deck.send_keys(b"\x0e");
-    deck.wait_for_string("Select Directory");
-    deck.send_keys(b" ");
-    deck.wait_for_string("Tab: switch");
-    deck.send_keys(b"\t\t");
+    deck.wait_for_string("Repository:");
+    deck.send_keys(b"https://github.com/octocat/Hello-World\t\t\t\t\t\t\t\x15");
     deck.send_keys(
         format!("claude --model {PINNED_MODEL} --allowedTools Write Read Bash").as_bytes(),
     );
     deck.send_keys(b"\r");
+    assert!(
+        common::wait_until(remaining(FIRST_START), || deck
+            .snapshot_grid()
+            .contains("Review what starts")),
+        "the deck did not read the repository:\n{}",
+        deck.snapshot_grid()
+    );
+    review::start(&deck);
     deck.wait_for_string("Substrate");
 
     // Claude Code's own interface, painted from inside the actor.

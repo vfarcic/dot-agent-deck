@@ -3,7 +3,9 @@ import { ArrowUp, Check, Folder, FolderGit2, Loader2, Plus, Server, Trash2, X } 
 import { LaunchCleanupError } from "../lib/actionError";
 import { CleanupWarning } from "./CleanupWarning";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
-import { EMPTY_REPOSITORY_START, NO_COMMAND, NO_REPOSITORY, REPOSITORY_APPROVAL, RepositoryStartFields, repositoryRequest, type DeckSizes } from "./RepositoryStartFields";
+import { RepositoryReviewDialog } from "./RepositoryReviewDialog";
+import type { AskedRepositoryStart, DeckRepositoryStart, PreparedRepositoryStart } from "../lib/repositoryStart";
+import { EMPTY_REPOSITORY_START, NO_COMMAND, NO_REPOSITORY, REVIEW_FIRST, RepositoryStartFields, repositoryRequest, type DeckSizes } from "./RepositoryStartFields";
 import { Prose } from "./Prose";
 import { isNotApproved, useProjectTrustReview, type ProjectTrustView } from "../lib/projectTrust";
 import { DISPLAY_LIMITS, displayText, displayTitle } from "../lib/displayText";
@@ -44,7 +46,7 @@ import type { WhatsNewRelease } from "../lib/whatsNew";
  * although they are optional on `DeckRuntimeState`: the overview renders no
  * entry point into this dialog for a runtime without them.
  */
-export type NewAgentRuntime = Pick<DeckRuntimeState, "fleet" | "runAction" | "clearError"> & Required<Pick<DeckRuntimeState, "listDirectories" | "newAgentOptions">> & Pick<DeckRuntimeState, "newAgentOrchestrations" | "projectTrustState" | "approveProjectTrust" | "substrate">;
+export type NewAgentRuntime = Pick<DeckRuntimeState, "fleet" | "runAction" | "clearError"> & Required<Pick<DeckRuntimeState, "listDirectories" | "newAgentOptions">> & Pick<DeckRuntimeState, "newAgentOrchestrations" | "projectTrustState" | "approveProjectTrust" | "substrate" | "repositoryStart">;
 
 export interface NewAgentDialogProps {
   runtime: NewAgentRuntime;
@@ -374,6 +376,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const [command, setCommand] = useState("");
   /** PRD #2662 M9a — what a start on a deck in a cluster asks for in place of a directory and a Mode. */
   const [repository, setRepository] = useState<RepositoryStart>(EMPTY_REPOSITORY_START);
+  /** PRD #2662 M9f — what the deck reads and the review shows; absent while the form is what is up. */
+  const [reviewing, setReviewing] = useState<AskedRepositoryStart>();
+  const taskRef = useRef<HTMLInputElement>(null);
   /** That deck's own CPU and memory, once it has answered. */
   const [deckSizes, setDeckSizes] = useState<DeckSizes>({});
   const commandTouched = useRef(false);
@@ -574,7 +579,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       nameTouched: nameTouched.current,
       command,
       commandTouched: commandTouched.current,
-      ...(Object.values(repository).some((value) => value !== "") ? { repository } : {}),
+      ...(Object.values(repository).some(Boolean) ? { repository } : {}),
     };
     return draftWorthKeeping(kept) ? kept : undefined;
   };
@@ -1294,23 +1299,46 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   };
 
   /**
-   * PRD #2662 M9a — start from the repository on the form, on a deck in a
-   * cluster. Only what the form itself needs is checked here: what the deck
-   * takes as a repository or a size is the deck's to say, beside the values.
+   * PRD #2662 M9f — have the repository on the form read and reviewed, on a
+   * deck in a cluster. Only what the form itself needs is checked here: what
+   * the deck takes as a repository or a size is the deck's to say.
    */
-  const submitRepository = async () => {
-    if (!deck) return;
-    const missing = repository.url.trim() === "" ? NO_REPOSITORY : command.trim() === "" ? NO_COMMAND : undefined;
+  const reviewRepository = () => {
+    const missing = repository.url.trim() === "" ? NO_REPOSITORY : !repository.team && command.trim() === "" ? NO_COMMAND : undefined;
     setFormError(missing);
     setFormCleanup(undefined);
     if (missing !== undefined) return;
-    await startAgent({ ...repositoryRequest(repository), command });
+    const task = repository.task.trim();
+    setReviewing({ repository: repositoryRequest(repository).repository, ...(repository.team ? (task ? { task } : {}) : { command }) });
+  };
+
+  /** Start what the review approved: the deck fills in what a team's roles run. */
+  const startReviewed = (prepared: PreparedRepositoryStart, start: DeckRepositoryStart) => {
+    setReviewing(undefined);
+    if (!deck) return;
+    const request = repositoryRequest(repository);
+    const from = { ...request.repository, prepared: prepared.prepared };
+    if (!repository.team) {
+      void startAgent({ ...request, repository: from, command });
+      return;
+    }
+    const title = orchestrationRunTitle(name, start.orchestration ?? "");
+    setPhase("starting");
+    void runtime.runAction({ type: "start_repository_team", deckId: deck.deckId, repository: from, projectDir: prepared.project_dir, start, ...(name.trim() ? { displayTitle: name.trim() } : {}) }).then((result) => {
+      if (result.agentId === undefined) {
+        onNotAppeared({ deckName: deck.name, agentName: title });
+        return;
+      }
+      if (!mounted.current) return;
+      setPhase("waiting");
+      setAwaiting({ deckId: deck.deckId, agentId: result.agentId, incarnation: result.agentIncarnation, deckName: deck.name, agentName: title });
+    }).catch(failStart);
   };
 
   const submit = async () => {
     if (!deck || phase !== "idle") return;
     if (inCluster) {
-      await submitRepository();
+      reviewRepository();
       return;
     }
     if (!target) return;
@@ -1803,7 +1831,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           data-testid="new-agent-name"
           value={name}
           disabled={formDisabled}
-          placeholder={inCluster ? "the repository's name" : undefined}
+          placeholder={inCluster ? (repository.team ? "the team's name" : "the repository's name") : undefined}
           spellCheck={false}
           onChange={(event) => {
             nameTouched.current = true;
@@ -1814,14 +1842,14 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
             // or, with Command hidden for an orchestration, submit.
             if (event.key === "Enter" && !selectedOrchestration) {
               event.preventDefault();
-              commandRef.current?.focus();
+              (commandRef.current ?? taskRef.current)?.focus();
             }
           }}
         />
       </label>}
       {titleTaken && <p className="new-agent-error" role="alert" data-testid="new-agent-title-taken">{ORCHESTRATION_TITLE_TAKEN}</p>}
       {!titleTaken && sameDirectory && <p className="new-agent-hint" data-testid="new-agent-same-directory">{SAME_DIRECTORY_ORCHESTRATION}</p>}
-      {!selectedOrchestration && <label className="new-agent-field">
+      {!selectedOrchestration && !(inCluster && repository.team) && <label className="new-agent-field">
         <span data-testid="new-agent-command-label">{commandCopy.label}</span>
         <input
           ref={commandRef}
@@ -1839,7 +1867,11 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           }}
         />
       </label>}
-      {inCluster && <p className="new-agent-hint" data-testid="new-agent-approval">{REPOSITORY_APPROVAL}</p>}
+      {inCluster && repository.team && <label className="new-agent-field">
+        <span>Task</span>
+        <input ref={taskRef} data-testid="new-agent-task" value={repository.task} disabled={formDisabled} placeholder="optional: what the orchestrator is asked to do" onChange={(event) => setRepository({ ...repository, task: event.target.value })} />
+      </label>}
+      {inCluster && <p className="new-agent-hint" data-testid="new-agent-review-first">{REVIEW_FIRST}</p>}
       {!selectedOrchestration && commandCopy.hint && <p id={commandHintId} className="new-agent-hint" data-testid="new-agent-command-hint">{commandCopy.hint}</p>}
       {formCleanup && formCleanup.length > 0 && <CleanupWarning stops={formCleanup} testId="new-agent-cleanup-warning" className="new-agent-error new-agent-cleanup" />}
       {formError && <p className="new-agent-error" role="alert" data-testid="new-agent-error">{displayText(formError, DISPLAY_LIMITS.message)}</p>}
@@ -1920,11 +1952,24 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
               <Trash2 size={14} /> Discard
             </button>}
           <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken} onClick={(event) => { startClicked.current = event.detail > 0; }}>
-            {phase === "idle" ? <><Plus size={14} /> {inCluster ? "Start" : selectedOrchestration ? "Activate orchestration" : "Create agent"}</> : phase === "starting" ? "Starting…" : "Opening…"}
+            {phase === "idle" ? <><Plus size={14} /> {inCluster ? "Review" : selectedOrchestration ? "Activate orchestration" : "Create agent"}</> : phase === "starting" ? "Starting…" : "Opening…"}
           </button>
         </footer>
       </section>
       {trust.shown && <ProjectTrustDialog review={trust.shown} onApprove={approveReviewed} onCancel={trust.cancel} />}
+      {reviewing && deck && runtime.repositoryStart && (
+        <RepositoryReviewDialog
+          api={runtime.repositoryStart}
+          deckId={deck.deckId}
+          deckName={deck.name}
+          asked={reviewing}
+          onBack={(refusal) => {
+            setReviewing(undefined);
+            if (refusal !== undefined) failStart(new Error(refusal));
+          }}
+          onApproved={startReviewed}
+        />
+      )}
     </div>
   );
 }

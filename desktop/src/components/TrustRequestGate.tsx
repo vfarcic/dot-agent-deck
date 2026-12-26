@@ -6,7 +6,10 @@ import { approvalsWaitingLabel, REVIEW_WAITING } from "../lib/projectTrust";
 import { useStartupClear, useStartupTurn } from "../hooks/useStartupTurn";
 import { useTrustRequests, type TrustRequestNotice, type TrustRequestRuntime } from "../lib/trustRequests";
 import type { DeckFleet } from "../types";
+import { approved, denied, settled, waitingRepositoryStarts, type WaitingRepositoryStart } from "../lib/repositoryStart";
+import { displayText, DISPLAY_LIMITS } from "../lib/displayText";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
+import { RepositoryReviewDialog } from "./RepositoryReviewDialog";
 
 /**
  * Issue #2330 — the review a deck asked for, shown over whichever screen is
@@ -23,6 +26,10 @@ import { ProjectTrustDialog } from "./ProjectTrustDialog";
  * once nothing is open, as before. The marker is a peer of the open overlay
  * ({@link APPROVAL_PEER_PROPS}) rather than background, so it stays clickable
  * over the agent's pane.
+ *
+ * PRD #2662 M9f — **a start from a repository** on a deck in a cluster is
+ * counted by the same marker, and never opens by itself: its review has the
+ * deck read the repository, which takes time, so a person asks for it.
  *
  * Its own component, like `StarPromptGate`, so that only it re-renders as
  * overlays come and go.
@@ -58,11 +65,50 @@ export function TrustRequestGate({ runtime, fleet, ready, onNotice }: { runtime:
   const marker = held > 0 && !free && !asked && !drawn;
   const summon = useCallback((): string | undefined => { setSummoned(true); return undefined; }, []);
   const approveShown = useCallback((token: string) => { void approve(token); }, [approve]);
-  if (marker) {
-    const label = approvalsWaitingLabel(held);
+  const api = runtime.repositoryStart;
+  const starts = api && runtime.denyTrustRequest ? waitingRepositoryStarts(fleet) : [];
+  const [start, setStart] = useState<WaitingRepositoryStart>();
+  const [answering, setAnswering] = useState(false);
+  const named = (of: WaitingRepositoryStart) => displayText(of.request.orchestration, DISPLAY_LIMITS.name);
+  const gone = start !== undefined && !answering && !starts.some(({ key }) => key === start.key);
+  useEffect(() => {
+    if (!gone || !start) return;
+    setStart(undefined);
+    onNotice({ message: settled(named(start)) });
+  }, [gone, onNotice, start]);
+  if (start && api) {
+    const close = (message?: string) => {
+      setStart(undefined);
+      setAnswering(false);
+      if (message !== undefined) onNotice({ message });
+    };
+    return (
+      <RepositoryReviewDialog
+        key={start.key}
+        api={{ ...api, approve: (...asked) => { setAnswering(true); return api.approve(...asked).finally(() => setAnswering(false)); } }}
+        deckId={start.deckId}
+        deckName={start.deckName}
+        asked={start.asked}
+        onBack={() => close()}
+        onApproved={() => close(approved(named(start)))}
+        onDeny={async () => {
+          setAnswering(true);
+          try {
+            await runtime.denyTrustRequest?.(start.deckId, start.request.id, start.request.digest);
+          } catch (cause) {
+            setAnswering(false);
+            throw cause;
+          }
+          close(denied(named(start)));
+        }}
+      />
+    );
+  }
+  if (marker || (starts.length > 0 && !drawn)) {
+    const label = approvalsWaitingLabel((marker ? held : 0) + starts.length);
     return (
       <div className="trust-waiting-marker" data-testid="trust-waiting-marker" {...APPROVAL_PEER_PROPS}>
-        <button className="button primary compact" title={`${label}: open the review`} onClick={() => summon()}>
+        <button className="button primary compact" title={`${label}: open the review`} onClick={() => { if (marker) summon(); else setStart(starts[0]); }}>
           <ShieldAlert size={14} aria-hidden="true" /> {label} <span className="trust-waiting-action">· {REVIEW_WAITING}</span>
         </button>
       </div>

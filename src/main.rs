@@ -7450,6 +7450,9 @@ async fn run_daemon_serve_cli(
     let certificate_check = deck_kind.cluster().cloned().map(|deck| {
         tokio::spawn(dot_agent_deck::substrate::check::check_certificate_requests_at_start(deck))
     });
+    let waiting_approvals = cluster_state
+        .as_ref()
+        .map(|state| state.dir().to_path_buf());
     let daemon = Daemon::with_attach(state, attach_path.clone())
         .with_deck_kind(deck_kind)
         .with_cluster_state(cluster_state)
@@ -7475,6 +7478,7 @@ async fn run_daemon_serve_cli(
         Some(dot_agent_deck::trust_requests::inbox_sink(
             std::sync::Arc::downgrade(&daemon.pty_registry),
         )),
+        waiting_approvals,
     );
     let trust_sweep = tokio::spawn(dot_agent_deck::trust_requests::run_sweep());
     // PRD #2662 M9b: a deck in a cluster's link, which reads its keys and

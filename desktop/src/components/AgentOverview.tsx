@@ -1438,6 +1438,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         ...(runtime.approveProjectTrust ? { approveProjectTrust: runtime.approveProjectTrust } : {}),
         // PRD #2662 M9a — the sizes of a deck in a cluster.
         ...(runtime.substrate ? { substrate: runtime.substrate } : {}),
+        ...(runtime.repositoryStart ? { repositoryStart: runtime.repositoryStart } : {}),
       }
       : undefined
   ), [runtime.approveProjectTrust, runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.newAgentOrchestrations, runtime.projectTrustState, runtime.runAction, runtime.substrate]);

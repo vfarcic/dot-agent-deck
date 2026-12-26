@@ -1,6 +1,6 @@
 ---
 source: src/ui_repository_form.rs
-expression: text
+expression: "drawn(&ui, 100, 30).0"
 ---
                                                                                                     
                                                                                                     
@@ -13,14 +13,14 @@ expression: text
             │ Repository:                                                              │            
             │ Branch:       the repository's default branch                            │            
             │ Subdirectory: the top of the repository                                  │            
+            │ Start:        one agent  (←/→: a team)                                   │            
             │ CPU:          2, the deck's default                                      │            
             │ Memory:       4Gi, the deck's default                                    │            
             │ Name:         the repository's name                                      │            
             │ Command:      claude                                                     │            
             │                                                                          │            
-            │ The agent loads the repository's own settings, hooks included. Start     │            
-            │ approves them on this deck, for later starts too.                        │            
+            │ Review shows what would run, before anything starts.                     │            
             │                                                                          │            
-            │ [Start] [Cancel]                                                         │            
+            │ [Review] [Cancel]                                                        │            
             │ Tab/↑↓: fields  Enter: next  Ctrl+u: clear  Esc: cancel                  │            
             └──────────────────────────────────────────────────────────────────────────┘

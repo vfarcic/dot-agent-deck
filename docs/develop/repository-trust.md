@@ -10,9 +10,15 @@ A cluster deck starts an agent, or a team, from a git repository (PRD #2662). It
 | Prepare | `PrepareRepositoryOrchestration` | takes what it read at that commit, from memory, compares it with the digest the person was shown, records the approval or refuses, and writes a **run** |
 | Start | `StartAgent` for each role, naming the run | starts the role as the run has it, at the run's commit |
 
-`RevokeRepositoryTrust` takes the approval back. All four travel behind the capability `repository-orchestration`, and `src/daemon_client.rs` checks it before sending any of them. An agent may look. It may prepare only what is already trusted, and `approve` from an agent is refused, as is revoking (`src/daemon_protocol.rs::repository_request`).
+`RevokeRepositoryTrust` takes the approval back. The approval compares and writes in one step, and one that was under way when the trust was taken back is refused (`repository_trust::approve_since`). All four travel behind the capability `repository-orchestration`, and `src/daemon_client.rs` checks it before sending any of them. An agent may look. It may prepare only what is already trusted, and `approve` from an agent is refused, as is revoking (`src/daemon_protocol.rs::repository_request`).
 
-A single agent goes through the same steps as a team of one role. The New agent forms still have one Start button, so `DaemonClient` looks, approves and starts in one go for them (`approve_single_agent`).
+A single agent goes through the same steps as a team of one role.
+
+The clients show the look as a review before the other two. Its words, and what it lists, come from one place, `src/substrate/repository_review.rs`: the TUI draws it in `src/ui_repository_form.rs`, and the desktop app's backend (`desktop/src-tauri/src/repository_start.rs`) hands it to `RepositoryReviewDialog.tsx`. Changes that do not ask are listed there, before Start.
+
+## A start that waits for a person
+
+When an agent asks to prepare what no person approved, or a delegate or a restart needs an agent of a team whose approval is gone, the deck refuses and lists a request (`src/trust_requests.rs::raise_repository`) in the list issue #2330 made for projects, with `TrustRequest::repository` saying what to read. The list is kept in `waiting-approvals.json` in the state directory, so a restart does not lose it, and a request stays until a person approves or denies it. A client opens its review only when asked to, because opening it makes the deck read the repository. Approving in the review is the same request a person's start makes, with nothing started after it; the agent is told in its inbox and tries again.
 
 ## One repository, one URL
 
@@ -36,7 +42,7 @@ The sandbox is written to the actor map before it exists, marked as never starte
 - a role's agent or command
 - a credential the role gets: its kind, host, Secret reference, header, prefix or variables. Its value is not read, so a new value in the same Secret does not ask
 - a file its agent takes permissions from, byte for byte
-- a file or a folder its command names, such as `--settings ci/settings.json`, or the whole repository when that cannot be told from the command
+- a file or a folder its command names, such as `--settings ci/settings.json`, and the files of the launcher it starts, such as `devbox.json`; or the whole repository when that cannot be told from the command
 
 When a role declares one agent and its command starts another, the files of both count.
 
@@ -44,9 +50,25 @@ What a role is only told (its prompt, its description, `clear`) does not ask, an
 
 A **plain** command is words and quotes. `src/substrate/repository_trust.rs::named` splits it with `shlex`, and each word counts when it names a file or a folder of the repository, read from the folder the agent starts in and from the top. So does what follows an `=` in it or the letter of an option such as `-Cci`, and so do the words inside a quoted one. Which option takes a file is not worked out: a word that happens to name a file makes the deck ask once too often, which is harmless. A folder counts with everything in it.
 
+What the command starts decides what else counts (`started_by`). Leading `NAME=value` words, `env`, `nohup` and the other wrappers `src/blanket_approval.rs::launcher_end` reads, and `sh -c` are looked through.
+
+| It starts | What counts |
+| --- | --- |
+| an agent the deck knows | nothing more |
+| a script by its path (`./run.sh`, `bash run.sh`) | that file, as a word of the command |
+| `devbox` | `devbox.json`, `devbox.jsonc` |
+| `npm`, `pnpm`, `yarn`, `bun` | `package.json`, `.npmrc`, `pnpm-workspace.yaml`, `.pnpmfile.cjs`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml` |
+| `make` | `GNUmakefile`, `makefile`, `Makefile` |
+| `just` | `justfile`, `Justfile`, `JUSTFILE`, `.justfile` |
+| `task` | `Taskfile.yml` and the other names Task looks for |
+| `mise` | `mise.toml` and its local and dotted forms, `mise`, `.mise`, `.config/mise`, the task folders, `.tool-versions` |
+| anything else, `npx` and its like included | the whole repository |
+
+A launcher's files count in the folder the agent starts in and in each folder above it up to the repository's top, also when they are not there yet. A launcher named later in the command counts too, as in `devbox run npm run worker`. A launcher given an option of its own before `--`, or a yarn workspace, counts the whole repository, since that can choose another folder or file. The names are from the launchers' documentation and source: [devbox](https://github.com/jetify-com/devbox/blob/main/internal/devconfig/configfile/file.go), [just](https://github.com/casey/just#readme), [Task](https://github.com/go-task/task/blob/main/taskfile/taskfile.go), [mise](https://mise.jdx.dev/configuration.html).
+
 For any other command the whole repository counts, by the id git gives the commit's top folder, so the deck asks again after any change. That is one with shell syntax, in quotes or out of them, since a quoted word may be a script for another shell: `$`, a backquote, `;`, `|`, `&`, `(`, `)`, `<`, `>`, `*`, `?`, `[`, `~`, `{`, `#`, `\` or a line break. It is also one that does not split, and one that names the top folder or a path outside the repository. A quoted prompt that ends in `?` is caught too, and that is accepted. A model name that ends in `[1m]` stays plain. The role's `any_change` in what the deck answers, and what it says changed, tell the person why and that a plain command avoids it.
 
-Three limits. A path joined to other text in one word in another way, as in `a.json,b.json`, is not seen. A script a plain command runs counts, but the files that script reads do not. A change of a file's mode alone is not compared, except where a folder or the whole repository counts.
+Limits. A path joined to other text in one word in another way, as in `a.json,b.json`, is not seen. A script named by its path counts, and a launcher's own file does, but what either of them reads, includes or runs does not. Neither does a `justfile` in another mix of cases, nor the file of a mise environment (`mise.production.toml`). A change of a file's mode alone is not compared, except where a folder or the whole repository counts.
 
 ### The files, for each agent
 

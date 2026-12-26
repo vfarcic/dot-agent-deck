@@ -7,8 +7,7 @@ dot_agent_deck_test_harness::link!();
 #[allow(dead_code)]
 mod repository;
 
-use dot_agent_deck::daemon_client::{DaemonClient, StartAgentOptions};
-use dot_agent_deck::substrate::repository::RepositorySource;
+use dot_agent_deck::daemon_client::DaemonClient;
 use repository::*;
 use serde_json::json;
 use spec::spec;
@@ -59,23 +58,18 @@ fn work_001_repository_branch_and_subdirectory_reach_the_agent() {
 
     // The deck shows a command with its line breaks written out: the client
     // has to give back the one a person typed.
-    let two_lines = StartAgentOptions {
-        command: Some("env sh -c 'printf LINE-ONE:\nprintf LINE-TWO; exec cat'".into()),
-        repository: Some(RepositorySource {
-            url: URL.into(),
-            branch: Some("feature".into()),
-            ..Default::default()
-        }),
-        agent_type: Some(dot_agent_deck::event::AgentType::Pi),
-        env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "two-lines".into())],
-        rows: 24,
-        cols: 80,
-        ..Default::default()
-    };
-    let second = rt
-        .block_on(client.start_form_agent(two_lines))
-        .expect("a command of two lines starts")
-        .agent_id;
+    let mut two_lines = start_request(
+        "env sh -c 'printf LINE-ONE:\nprintf LINE-TWO; exec cat'",
+        "two-lines",
+        URL,
+    );
+    two_lines["repository"] = json!({"url":URL,"branch":"feature"});
+    let second = approve_and_start(&deck.socket, two_lines);
+    assert_eq!(
+        second["ok"], true,
+        "a command of two lines starts: {second}"
+    );
+    let second = second["id"].as_str().unwrap().to_string();
     let mut pane = rt.block_on(client.attach(&second)).unwrap();
     let mut seen = String::new();
     rt.block_on(async {

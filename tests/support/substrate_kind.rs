@@ -17,6 +17,7 @@ pub struct KindCluster {
     name: String,
     deck_dir: std::sync::OnceLock<PathBuf>,
     /// The deck's agent image (`scripts/substrate-kind.sh image`).
+    #[allow(dead_code)]
     pub image: Option<String>,
     /// The same from an e2e build (`image --e2e`), whose agent host reads and
     /// clones the stub's repository, which is served over plain HTTP.

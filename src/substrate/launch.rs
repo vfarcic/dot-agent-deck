@@ -136,14 +136,10 @@ fn on_a_host(
     let mut allow = plan.allow_list(&[]);
     // Asked of the deck's whole network first: a reading reaches no host the
     // deck's agents do not.
-    let host = checkout
-        .as_ref()
-        .map(|c| repository::host_of(&c.url).to_string());
-    let checkout = checkout
-        .map(|checkout| repository::reachable(checkout, &allow))
-        .transpose()?;
+    let host = repository::host_of(&checkout.url).to_string();
+    let checkout = repository::reachable(checkout, &allow)?;
     if made_for == For::Reading {
-        plan = plan.reaching_only(&host.unwrap_or_default());
+        plan = plan.reaching_only(&host);
         allow = plan.allow_list(&[]);
     }
     let access = plan.credentials.clone();
@@ -171,11 +167,9 @@ fn on_a_host(
         .with_saved_host(saved)
         .with_sleeper(sleeper)
         .with_network(allow, Some(policy))
-        .with_deck_revision(deck_revision);
-    Ok(match checkout {
-        Some(checkout) => launch.with_checkout(checkout),
-        None => launch,
-    })
+        .with_deck_revision(deck_revision)
+        .with_checkout(checkout);
+    Ok(launch)
 }
 
 /// PRD #2662 M9a: the launch over the host of `saved`, an agent a daemon

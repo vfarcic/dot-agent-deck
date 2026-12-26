@@ -88,14 +88,17 @@ fn register(install: &Install) {
 fn start_in_tui(tui: &Terminal, name: &str, script: &str) {
     tui.send("\x0e");
     tui.wait("Repository:", SHOWN);
-    // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
-    tui.send(&format!("{REPOSITORY}\tmain\t\t\t\t{name}\t"));
+    // Field order: Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
+    tui.send(&format!("{REPOSITORY}\tmain\t\t\t\t\t{name}\t"));
     tui.send(&format!("env sh -c {}", shlex::try_quote(script).unwrap()));
-    tui.wait_unwrapped("hooks included", SHOWN);
     tui.send("\r");
+    // The deck reads the repository in a sandbox of its own first.
+    tui.wait("Review what starts", FIRST_START);
+    tui.read_to_the_end(SHOWN);
+    tui.send("s");
 }
 
-/// Scenario: From an empty namespace on the KinD cluster, run `cluster-deck prepare`, the `helm` command it prints and, as the Substrate owner, every command `cluster-deck owner-commands` prints (step 4's `kubectl edit` through a scripted editor). Register the deck with `remote add --kubernetes`, open it with `connect` in a terminal and start an agent from the stub git server's repository through the New agent form, past the approval's words. Its pane shows the cloned file and answers a typed line.
+/// Scenario: From an empty namespace on the KinD cluster, run `cluster-deck prepare`, the `helm` command it prints and, as the Substrate owner, every command `cluster-deck owner-commands` prints (step 4's `kubectl edit` through a scripted editor). Register the deck with `remote add --kubernetes`, open it with `connect` in a terminal and start an agent from the stub git server's repository through the New agent form and its review. Its pane shows the cloned file and answers a typed line.
 #[spec("substrate/kind/031")]
 #[test]
 fn kind_031_a_first_install_opens_in_the_tui_and_starts_an_agent() {

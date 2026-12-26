@@ -1,109 +1,241 @@
-//! PRD #2662 M9a: New agent on a deck in a cluster (`Ctrl+N`). Such a deck
-//! starts an agent from a git repository, at a size of its own, so this form
-//! stands where the directory picker and the Mode row are on a deck on a
-//! machine. The desktop's form asks the same things with the same words
-//! (CLAUDE.md rule 22).
+//! PRD #2662 M9a, M9f: New agent on a deck in a cluster (`Ctrl+N`). Such a
+//! deck starts an agent, or a team, from a git repository, so this stands
+//! where the directory picker and the Mode row are on a deck on a machine: a
+//! form, the deck reading the repository, and a review of what would run,
+//! where **Start** approves what is shown. A start an agent asked for opens
+//! in the same review ([`open_waiting`]). The desktop's asks the same things
+//! with the same words (CLAUDE.md rule 22).
 
-use std::time::Duration;
+use std::cell::Cell;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use super::*;
-use crate::daemon_client::GatedQuery;
-use crate::substrate::repository::RepositorySource;
+use crate::daemon_client::{ClientError, DaemonClient, GatedQuery};
+use crate::daemon_protocol::TrustRequest;
+use crate::embedded_pane::DaemonLink;
+use crate::project_config::OrchestrationRoleConfig;
+use crate::substrate::repository::{
+    PreparedRepositoryStart, READING_CLIENT_LIMIT, RepositorySource, RepositoryStart,
+    RepositoryTrust, ResolvedRepository, WaitingStart,
+};
+use crate::substrate::repository_review::{self as words, Mark, Review};
 use crate::substrate::settings::{SizeSettings, SubstrateSettingsView};
-
-/// What pressing Start approves, as both clients say it.
-pub const APPROVAL: &str = "The agent loads the repository's own settings, hooks included. Start \
-     approves them on this deck, for later starts too.";
 
 /// How long opening the form waits for the deck's sizes: the key press waits
 /// on it. Without them the form still opens, naming no number.
 const SIZES_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// How long any other answer is waited for.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+
 const NO_REPOSITORY: &str =
     "Give the repository to clone, such as https://github.com/acme/widgets.";
 const NO_COMMAND: &str = "Give the command that starts the agent, such as claude.";
+const NO_DECK: &str = "this TUI is not attached to a deck";
 
-/// PRD #2662 M9a review 1: why Start does nothing while [`APPROVAL`] is off
-/// the screen, on the form's key row, which every height that shows Start
-/// shows too.
-pub const APPROVAL_HIDDEN: &str = "Make the terminal taller to read what Start approves";
+/// Why nothing in the review is approved yet, on its key row.
+pub const READ_ON: &str = "Read it to the end first (↓)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Repository,
     Branch,
     Subdirectory,
+    /// One agent, or a team.
+    Start,
     Cpu,
     Memory,
     Name,
     Command,
+    Task,
 }
 
 impl Field {
-    const ALL: [Field; 7] = [
-        Field::Repository,
-        Field::Branch,
-        Field::Subdirectory,
-        Field::Cpu,
-        Field::Memory,
-        Field::Name,
-        Field::Command,
-    ];
-
     fn label(self) -> &'static str {
         match self {
             Field::Repository => "Repository",
             Field::Branch => "Branch",
             Field::Subdirectory => "Subdirectory",
+            Field::Start => "Start",
             Field::Cpu => "CPU",
             Field::Memory => "Memory",
             Field::Name => "Name",
             Field::Command => "Command",
+            Field::Task => "Task",
         }
-    }
-
-    /// The field `by` places on, around the ends.
-    fn moved(self, by: usize) -> Field {
-        let at = self as usize;
-        Field::ALL[(at + by) % Field::ALL.len()]
     }
 }
 
-/// What a key or a click asks of the form.
+const FOR_AN_AGENT: &[Field] = &[
+    Field::Repository,
+    Field::Branch,
+    Field::Subdirectory,
+    Field::Start,
+    Field::Cpu,
+    Field::Memory,
+    Field::Name,
+    Field::Command,
+];
+
+const FOR_A_TEAM: &[Field] = &[
+    Field::Repository,
+    Field::Branch,
+    Field::Subdirectory,
+    Field::Start,
+    Field::Name,
+    Field::Task,
+];
+
+/// What a key or a click asks of the form or of the review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
     Focus(Field),
+    /// One agent, or a team.
+    Switch,
+    /// Read the repository.
+    Review,
+    /// The review's next team, or the one before.
+    Team(isize),
+    Scroll(isize),
+    /// Approve what is shown, and start it unless an agent asked for it.
     Start,
+    Revoke,
+    /// Refuse what an agent asked for.
+    Deny,
+    /// One step back: to the form, or out of it.
     Cancel,
+}
+
+/// What the deck answered.
+enum Answer {
+    Read(Result<ResolvedRepository, String>),
+    Prepared(Result<PreparedRepositoryStart, String>),
+    Revoked(Result<bool, String>),
+    Denied(Result<(), String>),
+}
+
+enum Step {
+    Form,
+    Reading {
+        since: Instant,
+    },
+    Review(Box<Reviewing>),
+    /// The start was sent: it comes back to the form when it is refused.
+    Sent,
+}
+
+struct Reviewing {
+    of: ResolvedRepository,
+    /// Which of `of.starts` is shown.
+    at: usize,
+    scroll: usize,
+    max_scroll: Cell<usize>,
+    /// Whether the end of the text was on the screen: nothing is approved
+    /// before.
+    read: Cell<bool>,
+    /// When it was first drawn: a key or a click already under way then
+    /// answers nothing.
+    drawn: Cell<Option<Instant>>,
+    /// What is under way.
+    busy: Option<&'static str>,
+    /// What the last press ended with; `true` for a failure.
+    said: Option<(String, bool)>,
+}
+
+impl Reviewing {
+    fn new(of: ResolvedRepository) -> Self {
+        let at = of.starts.iter().position(|s| s.default).unwrap_or(0);
+        Self {
+            of,
+            at,
+            scroll: 0,
+            max_scroll: Cell::new(0),
+            read: Cell::new(false),
+            drawn: Cell::new(None),
+            busy: None,
+            said: None,
+        }
+    }
+
+    fn start(&self) -> Option<&RepositoryStart> {
+        self.of.starts.get(self.at)
+    }
+
+    fn show(&mut self, at: usize) {
+        self.at = at;
+        self.scroll = 0;
+        self.read.set(false);
+        self.said = None;
+    }
+
+    /// Whether nothing is approved that was not on the screen: a trusted start
+    /// approves nothing.
+    fn was_read(&self) -> bool {
+        self.read.get()
+            || self
+                .start()
+                .is_some_and(|s| matches!(s.trust, RepositoryTrust::Trusted { .. }))
+    }
+
+    /// Whether a press meant for it can answer it.
+    fn takes_answers(&self) -> bool {
+        self.busy.is_none()
+            && self
+                .drawn
+                .get()
+                .is_some_and(|at| at.elapsed() >= crate::trust_prompt::REQUEST_KEYS_ARM)
+    }
 }
 
 /// The form while it is open, and while the start it sent is under way: a
 /// refused start comes back to it ([`refused`]).
 pub(super) struct RepositoryForm {
-    /// What is typed, in [`Field::ALL`]'s order.
-    values: [String; 7],
+    /// What is typed, by [`Field`].
+    values: [String; 9],
+    team: bool,
     /// The deck's own CPU and memory, when it answered.
     sizes: [Option<String>; 2],
     focused: Field,
-    /// Why Start did not start anything.
+    /// Why nothing was started.
     refusal: Option<String>,
-    /// Whether the last drawing showed all of [`APPROVAL`]: Start starts
-    /// nothing until it did.
-    approval_shown: std::cell::Cell<bool>,
+    step: Step,
+    /// The start an agent asked for, when this is its review.
+    waiting: Option<(TrustRequest, WaitingStart)>,
+    link: Option<DaemonLink>,
+    tx: mpsc::Sender<Answer>,
+    rx: mpsc::Receiver<Answer>,
 }
 
 impl RepositoryForm {
     fn new(command: String, settings: Option<&SubstrateSettingsView>) -> Self {
         let size = |key: &str| settings?.entry(key)?.value.clone();
+        let (tx, rx) = mpsc::channel();
         let mut form = Self {
             values: Default::default(),
+            team: false,
             sizes: [size("size.cpu"), size("size.memory")],
             focused: Field::Repository,
             refusal: None,
-            approval_shown: std::cell::Cell::new(false),
+            step: Step::Form,
+            waiting: None,
+            link: None,
+            tx,
+            rx,
         };
         *form.value_mut(Field::Command) = command;
         form
+    }
+
+    fn fields(&self) -> &'static [Field] {
+        if self.team { FOR_A_TEAM } else { FOR_AN_AGENT }
+    }
+
+    /// The field `by` places on from the focused one, around the ends.
+    fn moved(&self, by: usize) -> Field {
+        let fields = self.fields();
+        let at = fields.iter().position(|f| *f == self.focused);
+        fields[(at.unwrap_or(0) + by) % fields.len()]
     }
 
     fn value(&self, field: Field) -> &str {
@@ -114,56 +246,249 @@ impl RepositoryForm {
         &mut self.values[field as usize]
     }
 
+    fn given(&self, field: Field) -> Option<String> {
+        let value = self.value(field).trim();
+        (!value.is_empty()).then(|| value.to_string())
+    }
+
     /// What stands in `field` beside what is typed there: what an empty one
     /// means, and where a size comes from.
     fn note(&self, field: Field) -> String {
-        let typed = !self.value(field).trim().is_empty();
+        let typed = self.given(field).is_some();
         let deck = |size: &Option<String>| match size {
             Some(size) => format!("{size}, the deck's default"),
             None => "the deck's default".to_string(),
         };
         match field {
+            Field::Start if self.team => "a team from the repository  (←/→: one agent)".to_string(),
+            Field::Start => "one agent  (←/→: a team)".to_string(),
             Field::Cpu | Field::Memory if typed => ", set here".to_string(),
             Field::Cpu => deck(&self.sizes[0]),
             Field::Memory => deck(&self.sizes[1]),
             _ if typed => String::new(),
             Field::Branch => "the repository's default branch".to_string(),
             Field::Subdirectory => "the top of the repository".to_string(),
+            Field::Name if self.team => "the team's name".to_string(),
             Field::Name => "the repository's name".to_string(),
+            Field::Task => "optional: what the orchestrator is asked to do".to_string(),
             Field::Repository | Field::Command => String::new(),
         }
     }
 
-    /// The start the form asks for, or what it still needs. What the deck
-    /// takes as a repository or a size is the deck's to say.
-    fn request(&self) -> Result<NewPaneRequest, &'static str> {
-        let given = |field| {
-            let value = self.value(field).trim();
-            (!value.is_empty()).then(|| value.to_string())
+    /// What is started from where: what an agent asked for, or what is typed.
+    /// What the deck takes as a repository is the deck's to say.
+    fn asks_for(&self) -> Result<WaitingStart, &'static str> {
+        if let Some((_, waiting)) = &self.waiting {
+            return Ok(waiting.clone());
+        }
+        let command = match self.team {
+            true => None,
+            false => Some(self.given(Field::Command).ok_or(NO_COMMAND)),
         };
-        let repository = RepositorySource {
-            url: given(Field::Repository).ok_or(NO_REPOSITORY)?,
-            branch: given(Field::Branch),
-            subdirectory: given(Field::Subdirectory),
-            ..Default::default()
+        Ok(WaitingStart {
+            repository: RepositorySource {
+                url: self.given(Field::Repository).ok_or(NO_REPOSITORY)?,
+                branch: self.given(Field::Branch),
+                subdirectory: self.given(Field::Subdirectory),
+                ..Default::default()
+            },
+            command: command.transpose()?,
+            ..WaitingStart::default()
+        })
+    }
+
+    /// Ask the deck something off the TUI's thread, answered through `rx`.
+    fn ask<F>(
+        &mut self,
+        limit: Duration,
+        wrap: fn(Result<F, String>) -> Answer,
+        question: Asking<F>,
+    ) where
+        F: Send + 'static,
+    {
+        let Some(link) = self.link.clone() else {
+            let _ = self.tx.send(wrap(Err(NO_DECK.to_string())));
+            return;
         };
-        let command = given(Field::Command).ok_or(NO_COMMAND)?;
+        let tx = self.tx.clone();
+        link.runtime.spawn(async move {
+            let answer = match tokio::time::timeout(limit, question(link.client)).await {
+                Ok(Ok(GatedQuery::Answered(answer))) => Ok(answer),
+                Ok(Ok(GatedQuery::Unsupported)) => Err(words::TOO_OLD.to_string()),
+                Ok(Err(ClientError::Server(why))) => Err(why),
+                Ok(Err(other)) => Err(other.to_string()),
+                Err(_) => Err("the deck did not answer in time".to_string()),
+            };
+            let _ = tx.send(wrap(answer));
+        });
+    }
+
+    /// Have the deck read the repository.
+    fn read(&mut self) {
+        let asked = match self.asks_for() {
+            Ok(asked) => asked,
+            Err(missing) => {
+                self.refusal = Some(missing.to_string());
+                return;
+            }
+        };
+        self.refusal = None;
+        self.step = Step::Reading {
+            since: Instant::now(),
+        };
+        self.ask(
+            READING_CLIENT_LIMIT,
+            Answer::Read,
+            Box::new(move |client| {
+                Box::pin(async move {
+                    client
+                        .resolve_repository(asked.repository, asked.command, asked.agent_type)
+                        .await
+                })
+            }),
+        );
+    }
+
+    /// Stop waiting for what was asked: its answer finds nobody.
+    fn forget(&mut self) {
+        (self.tx, self.rx) = mpsc::channel();
+    }
+
+    fn approve(&mut self) {
+        let Ok(asked) = self.asks_for() else { return };
+        let task = self.given(Field::Task).filter(|_| self.team);
+        let Step::Review(review) = &mut self.step else {
+            return;
+        };
+        let Some(start) = review.start().cloned() else {
+            return;
+        };
+        review.said = None;
+        review.busy = Some(match self.waiting {
+            Some(_) => "Approving…",
+            None => "Starting…",
+        });
+        let commit = review.of.commit.clone();
+        self.ask(
+            ANSWER_TIMEOUT,
+            Answer::Prepared,
+            Box::new(move |client| {
+                Box::pin(async move {
+                    let agent = asked.command.map(|command| (command, asked.agent_type));
+                    client
+                        .prepare_repository_start(
+                            asked.repository,
+                            commit,
+                            &start,
+                            agent,
+                            task,
+                            true,
+                        )
+                        .await
+                })
+            }),
+        );
+    }
+
+    fn revoke(&mut self) {
+        let Step::Review(review) = &mut self.step else {
+            return;
+        };
+        review.busy = Some("Revoking…");
+        let url = review.of.url.clone();
+        self.ask(
+            ANSWER_TIMEOUT,
+            Answer::Revoked,
+            Box::new(move |client| {
+                Box::pin(async move { client.revoke_repository_trust(url).await })
+            }),
+        );
+    }
+
+    fn deny(&mut self) {
+        let (Step::Review(review), Some((request, _))) = (&mut self.step, &self.waiting) else {
+            return;
+        };
+        review.busy = Some("Denying…");
+        let (id, digest) = (request.id, request.digest.clone());
+        self.ask(
+            ANSWER_TIMEOUT,
+            Answer::Denied,
+            Box::new(move |client| {
+                Box::pin(async move {
+                    Ok(match client.deny_trust_request(id, &digest).await? {
+                        GatedQuery::Answered(_) => GatedQuery::Answered(()),
+                        GatedQuery::Unsupported => GatedQuery::Unsupported,
+                    })
+                })
+            }),
+        );
+    }
+
+    /// The start of what the deck prepared, for the TUI to make as any other.
+    fn request(&self, prepared: PreparedRepositoryStart) -> Option<NewPaneRequest> {
+        let Step::Review(review) = &self.step else {
+            return None;
+        };
+        let start = review.start()?;
+        let asked = self.asks_for().ok()?;
+        let team = start.orchestration.is_some().then(|| team_of(start));
         let size = SizeSettings {
-            cpu: given(Field::Cpu),
-            memory: given(Field::Memory),
+            cpu: self.given(Field::Cpu),
+            memory: self.given(Field::Memory),
         };
-        Ok(NewPaneRequest {
-            dir: PathBuf::new(),
-            name: given(Field::Name)
-                .or_else(|| repository.name())
-                .unwrap_or_default(),
-            command,
-            orchestration_config: None,
+        let name = self.given(Field::Name).or_else(|| match team {
+            Some(_) => None,
+            None => asked.repository.name(),
+        });
+        Some(NewPaneRequest {
+            dir: match team {
+                Some(_) => PathBuf::from(prepared.project_dir),
+                None => PathBuf::new(),
+            },
+            name: name.unwrap_or_default(),
+            command: asked.command.unwrap_or_default(),
+            size: (team.is_none() && size != SizeSettings::default()).then_some(size),
+            orchestration_config: team,
             seed_prompt: None,
             authoring_kind: None,
-            size: (size != SizeSettings::default()).then_some(size),
-            repository: Some(repository),
+            repository: Some(RepositorySource {
+                prepared: Some(prepared.prepared),
+                ..asked.repository
+            }),
         })
+    }
+}
+
+type Asking<F> = Box<
+    dyn FnOnce(
+            DaemonClient,
+        )
+            -> std::pin::Pin<Box<dyn Future<Output = Result<GatedQuery<F>, ClientError>> + Send>>
+        + Send,
+>;
+
+/// The team `start` starts, as the TUI opens a tab for one. Its commands and
+/// prompts are the deck's to fill in, from the commit it prepared.
+fn team_of(start: &RepositoryStart) -> OrchestrationConfig {
+    let role = |role: &crate::substrate::repository::RepositoryRole| OrchestrationRoleConfig {
+        name: role.name.clone(),
+        command: role.command.clone(),
+        agent: crate::agent_registry::ALL
+            .iter()
+            .find(|spec| spec.agent_type.to_string() == role.agent)
+            .and_then(|spec| spec.detect_basenames.first())
+            .map(|name| name.to_string()),
+        start: role.start,
+        description: role.description.clone(),
+        prompt_template: None,
+        clear: false,
+    };
+    OrchestrationConfig {
+        name: start.orchestration.clone().unwrap_or_default(),
+        default: start.default,
+        on_demand: start.on_demand,
+        roles: start.roles.iter().map(role).collect(),
     }
 }
 
@@ -177,9 +502,47 @@ pub(super) fn open(ui: &mut UiState) {
             _ => None,
         }
     });
-    let command = form_seed_command(ui);
-    ui.repository_form = Some(RepositoryForm::new(command, settings.as_ref()));
+    let mut form = RepositoryForm::new(form_seed_command(ui), settings.as_ref());
+    form.link = ui.substrate.link.clone();
+    ui.repository_form = Some(form);
     ui.mode = UiMode::RepositoryForm;
+}
+
+/// Open the review of the oldest start from a repository that waits for a
+/// person; `false` when none does.
+pub(super) fn open_waiting(ui: &mut UiState, snapshot: &AppState) -> bool {
+    let list = snapshot.trust_requests.iter().flat_map(|l| &l.requests);
+    let found = list
+        .filter_map(|request| Some((request.clone(), request.repository.clone()?)))
+        .next();
+    let Some((request, waiting)) = found else {
+        return false;
+    };
+    let mut form = RepositoryForm::new(String::new(), None);
+    form.team = waiting.command.is_none();
+    form.waiting = Some((request, waiting));
+    form.link = ui.substrate.link.clone();
+    form.read();
+    ui.repository_form = Some(form);
+    ui.mode = UiMode::RepositoryForm;
+    true
+}
+
+/// How many starts from a repository wait for a person, but for the one whose
+/// review is open.
+pub(super) fn waiting(ui: &UiState, snapshot: &AppState) -> usize {
+    let open = ui.repository_form.as_ref();
+    let open = open.and_then(|form| form.waiting.as_ref()).map(|w| w.0.id);
+    let list = snapshot.trust_requests.iter().flat_map(|l| &l.requests);
+    list.filter(|r| r.repository.is_some() && Some(r.id) != open)
+        .count()
+}
+
+/// `why` as a person reads it.
+fn plain(why: &str) -> String {
+    crate::untrusted_text::escape_control_and_bidi(&crate::untrusted_text::without_substrate_frame(
+        why,
+    ))
 }
 
 /// The deck refused the start the form sent: show it again as it was, with
@@ -188,11 +551,85 @@ pub(super) fn refused(ui: &mut UiState, why: &str) -> bool {
     let Some(form) = ui.repository_form.as_mut() else {
         return false;
     };
-    form.refusal = Some(crate::untrusted_text::escape_control_and_bidi(
-        &crate::untrusted_text::without_substrate_frame(why),
-    ));
+    form.refusal = Some(plain(why));
+    form.step = Step::Form;
     ui.mode = UiMode::RepositoryForm;
     true
+}
+
+fn close(ui: &mut UiState, said: Option<String>) {
+    ui.repository_form = None;
+    ui.mode = UiMode::Normal;
+    if let Some(said) = said {
+        ui.status_message = Some((said, Instant::now()));
+    }
+}
+
+/// Apply the deck's answers that arrived since the last frame; the start to
+/// make, once it is approved.
+pub(super) fn drain(ui: &mut UiState) -> Option<Box<NewPaneRequest>> {
+    while let Ok(answer) = ui.repository_form.as_ref()?.rx.try_recv() {
+        let form = ui.repository_form.as_mut()?;
+        match answer {
+            Answer::Read(Ok(mut found)) => {
+                // Only the team an agent asked for.
+                let asked = form.waiting.as_ref();
+                if let Some(team) = asked.and_then(|(_, w)| w.orchestration.as_ref()) {
+                    found
+                        .starts
+                        .retain(|s| s.orchestration.as_ref() == Some(team));
+                }
+                if found.starts.is_empty() {
+                    let why = "The repository has nothing of that to start.";
+                    form.refusal = Some(why.to_string());
+                    form.step = Step::Form;
+                } else {
+                    form.step = Step::Review(Box::new(Reviewing::new(found)));
+                }
+            }
+            Answer::Read(Err(why)) => {
+                form.refusal = Some(plain(&why));
+                form.step = Step::Form;
+            }
+            Answer::Prepared(Ok(prepared)) => {
+                if let Some((request, _)) = &form.waiting {
+                    let said = words::approved(&request.orchestration);
+                    close(ui, Some(said));
+                    return None;
+                }
+                let request = form.request(prepared)?;
+                form.step = Step::Sent;
+                ui.pending_last_command = record_candidate(&request.command);
+                ui.mode = UiMode::Normal;
+                return Some(Box::new(request));
+            }
+            Answer::Denied(Ok(())) => {
+                let name = form.waiting.as_ref().map(|w| w.0.orchestration.clone());
+                let said = words::denied(&name.unwrap_or_default());
+                close(ui, Some(said));
+                return None;
+            }
+            Answer::Revoked(Ok(_)) => {
+                if let Step::Review(review) = &mut form.step {
+                    review.busy = None;
+                    for start in &mut review.of.starts {
+                        start.trust = RepositoryTrust::New;
+                    }
+                    let said = words::revoked(&review.of.url);
+                    let at = review.at;
+                    review.show(at);
+                    review.said = Some((said, false));
+                }
+            }
+            Answer::Prepared(Err(why)) | Answer::Revoked(Err(why)) | Answer::Denied(Err(why)) => {
+                if let Step::Review(review) = &mut form.step {
+                    review.busy = None;
+                    review.said = Some((plain(&why), true));
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
@@ -205,12 +642,36 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
         ui.mode = UiMode::Normal;
         return Action::Continue;
     };
+    if key.code == KeyCode::Esc {
+        return Action::Repository(Press::Cancel);
+    }
+    if !matches!(form.step, Step::Form) {
+        let asked = form.waiting.is_some();
+        let page = 10;
+        return match key.code {
+            KeyCode::Char('s') if !asked => Action::Repository(Press::Start),
+            KeyCode::Char('a') if asked => Action::Repository(Press::Start),
+            KeyCode::Char('d') if asked => Action::Repository(Press::Deny),
+            KeyCode::Char('r') => Action::Repository(Press::Revoke),
+            KeyCode::Right | KeyCode::Tab => Action::Repository(Press::Team(1)),
+            KeyCode::Left | KeyCode::BackTab => Action::Repository(Press::Team(-1)),
+            KeyCode::Down | KeyCode::Char('j') => Action::Repository(Press::Scroll(1)),
+            KeyCode::Up | KeyCode::Char('k') => Action::Repository(Press::Scroll(-1)),
+            KeyCode::PageDown => Action::Repository(Press::Scroll(page)),
+            KeyCode::PageUp => Action::Repository(Press::Scroll(-page)),
+            _ => Action::Continue,
+        };
+    }
     let focused = form.focused;
+    let last = form.fields().last() == Some(&focused);
     match key.code {
-        KeyCode::Esc => return Action::Repository(Press::Cancel),
-        KeyCode::Enter if focused == Field::Command => return Action::Repository(Press::Start),
-        KeyCode::Tab | KeyCode::Down | KeyCode::Enter => form.focused = focused.moved(1),
-        KeyCode::BackTab | KeyCode::Up => form.focused = focused.moved(Field::ALL.len() - 1),
+        KeyCode::Enter if last => return Action::Repository(Press::Review),
+        KeyCode::Tab | KeyCode::Down | KeyCode::Enter => form.focused = form.moved(1),
+        KeyCode::BackTab | KeyCode::Up => form.focused = form.moved(form.fields().len() - 1),
+        KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if focused == Field::Start => {
+            return Action::Repository(Press::Switch);
+        }
+        _ if focused == Field::Start => {}
         KeyCode::Char('u') if ctrl => form.value_mut(focused).clear(),
         KeyCode::Backspace => {
             form.value_mut(focused).pop();
@@ -223,7 +684,10 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
 
 /// The first line of a paste, into the focused field.
 pub(super) fn paste(ui: &mut UiState, text: &str) {
-    if let Some(form) = ui.repository_form.as_mut() {
+    if let Some(form) = ui.repository_form.as_mut()
+        && matches!(form.step, Step::Form)
+        && form.focused != Field::Start
+    {
         let line = text.lines().next().unwrap_or_default();
         let field = form.focused;
         form.value_mut(field)
@@ -231,72 +695,344 @@ pub(super) fn paste(ui: &mut UiState, text: &str) {
     }
 }
 
-/// Do what `press` asks; the start to send, when it asks for one.
-pub(super) fn press(ui: &mut UiState, press: Press) -> Option<Box<NewPaneRequest>> {
-    let form = ui.repository_form.as_mut()?;
-    match press {
-        Press::Focus(field) => form.focused = field,
-        Press::Cancel => {
-            ui.repository_form = None;
-            ui.mode = UiMode::Normal;
+/// Do what `press` asks.
+pub(super) fn press(ui: &mut UiState, press: Press) {
+    let Some(form) = ui.repository_form.as_mut() else {
+        return;
+    };
+    if press == Press::Cancel {
+        // What an agent asked for keeps waiting.
+        if matches!(form.step, Step::Form) || form.waiting.is_some() {
+            close(ui, None);
+        } else {
+            form.forget();
+            form.step = Step::Form;
         }
-        // What Start approves was not on the screen: the key row says why.
-        Press::Start if !form.approval_shown.get() => {}
-        Press::Start => match form.request() {
-            Ok(request) => {
-                form.refusal = None;
-                ui.pending_last_command = record_candidate(&request.command);
-                ui.mode = UiMode::Normal;
-                return Some(Box::new(request));
-            }
-            Err(missing) => form.refusal = Some(missing.to_string()),
-        },
+        return;
     }
-    None
+    match &mut form.step {
+        Step::Form => match press {
+            Press::Focus(field) => form.focused = field,
+            Press::Switch => {
+                form.focused = Field::Start;
+                form.team = !form.team;
+            }
+            Press::Review => form.read(),
+            _ => {}
+        },
+        Step::Review(review) => match press {
+            Press::Scroll(by) => {
+                let to = review.scroll.saturating_add_signed(by);
+                review.scroll = to.min(review.max_scroll.get());
+            }
+            Press::Team(by) if review.busy.is_none() => {
+                let teams = review.of.starts.len() as isize;
+                if teams > 1 {
+                    review.show((review.at as isize + by).rem_euclid(teams) as usize);
+                }
+            }
+            _ if !review.takes_answers() => {}
+            Press::Start if !review.was_read() => {}
+            Press::Start => form.approve(),
+            Press::Revoke if review.start().is_some_and(|s| can_revoke(&s.trust)) => form.revoke(),
+            Press::Deny => form.deny(),
+            _ => {}
+        },
+        Step::Reading { .. } | Step::Sent => {}
+    }
+}
+
+fn can_revoke(trust: &RepositoryTrust) -> bool {
+    !matches!(trust, RepositoryTrust::New)
 }
 
 /// Where a field's value starts, after ` Subdirectory: `.
 const VALUE_AT: u16 = 15;
 
-pub(super) fn render(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Vec<(Action, Rect)> {
-    let width = 76u16.min(area.width.saturating_sub(2));
-    let text_width = usize::from(width.saturating_sub(4));
-    let mut below: Vec<Line> = blocked_view::wrap(APPROVAL, text_width)
-        .into_iter()
-        .map(|line| Line::styled(format!(" {line}"), text_primary()))
-        .collect();
-    let approval_rows = below.len() as u16;
-    if let Some(why) = &form.refusal {
-        below.push(Line::default());
-        below.extend(blocked_view::wrap(why, text_width).into_iter().map(|line| {
-            Line::styled(
-                format!(" {line}"),
-                Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
-            )
-        }));
-    }
-    // The fields, a blank, the text below them, a blank, the buttons, the keys.
-    let fields = Field::ALL.len() as u16;
-    let height = fields + 1 + below.len() as u16 + 3 + 2;
+fn red() -> Style {
+    Style::default().fg(palette::status_color(&SessionStatus::Blocked))
+}
+
+/// The popup, `rows` high inside its border when the window has the room, and
+/// what is inside it.
+fn popup(frame: &mut Frame, area: Rect, title: &str, width: u16, rows: usize) -> Rect {
+    let width = width.min(area.width.saturating_sub(2));
+    let height = u16::try_from(rows + 2).unwrap_or(u16::MAX).min(area.height);
     let popup = Rect::new(
         area.x + area.width.saturating_sub(width) / 2,
         area.y + area.height.saturating_sub(height) / 2,
         width,
-        height.min(area.height),
+        height,
     );
     frame.render_widget(Clear, popup);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" New Agent ")
+        .title(format!(" {title} "))
         .border_style(Style::default().fg(Color::Cyan));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
+    inner
+}
 
+/// The buttons and the keys on the last two rows of `inner`.
+fn last_rows(
+    frame: &mut Frame,
+    inner: Rect,
+    buttons: &[(&str, &str, Press, bool)],
+    keys: &str,
+) -> Vec<(Action, Rect)> {
+    if inner.height < 2 {
+        return Vec::new();
+    }
+    let row = |from_end: u16| Rect {
+        y: inner.bottom() - from_end,
+        height: 1,
+        ..inner
+    };
+    let buttons: Vec<Button> = buttons
+        .iter()
+        .map(|(label, key, press, on)| Button::new(*label, *key, Action::Repository(*press), *on))
+        .collect();
+    let keys = Paragraph::new(format!(" {keys}")).style(text_primary());
+    frame.render_widget(keys, row(1));
+    render_modal_button_row(frame, &buttons, row(2), 1)
+}
+
+/// `text` in rows of at most `width` characters after `lead`, which the rows
+/// below it are indented by.
+fn rows(lead: &str, text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+    let indent = lead.chars().count();
+    let mut out = Vec::new();
+    for (i, part) in wrapped(text, width.saturating_sub(indent).max(1))
+        .into_iter()
+        .enumerate()
+    {
+        let before = if i == 0 {
+            lead.to_string()
+        } else {
+            " ".repeat(indent)
+        };
+        out.push(Line::from(vec![
+            Span::styled(before, text_dim()),
+            Span::styled(part, style),
+        ]));
+    }
+    out
+}
+
+/// [`blocked_view::wrap`], with a word longer than a row cut into rows: what
+/// is approved is read whole.
+fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in blocked_view::wrap(text, width) {
+        let chars: Vec<char> = line.chars().collect();
+        out.extend(chars.chunks(width).map(|part| part.iter().collect()));
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+pub(super) fn render(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Vec<(Action, Rect)> {
+    match &form.step {
+        Step::Form if form.waiting.is_some() => render_unread(frame, area, form),
+        Step::Form | Step::Sent => render_form(frame, area, form),
+        Step::Reading { since } => render_reading(frame, area, form, since.elapsed()),
+        Step::Review(review) => render_review(frame, area, form, review),
+    }
+}
+
+/// The repository an agent asked for could not be read.
+fn render_unread(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Vec<(Action, Rect)> {
+    let why = form.refusal.as_deref().unwrap_or_default();
+    let lines = rows(" ", why, 72, red());
+    let inner = popup(frame, area, "Approval waiting", 76, lines.len() + 3);
+    frame.render_widget(Paragraph::new(lines), body_of(inner));
+    let buttons = [("Close", "", Press::Cancel, true)];
+    last_rows(frame, inner, &buttons, "It keeps waiting.  Esc: close")
+}
+
+/// `inner` without its last two rows.
+fn body_of(inner: Rect) -> Rect {
+    Rect {
+        height: inner.height.saturating_sub(2),
+        ..inner
+    }
+}
+
+fn render_reading(
+    frame: &mut Frame,
+    area: Rect,
+    form: &RepositoryForm,
+    passed: Duration,
+) -> Vec<(Action, Rect)> {
+    let url = match &form.waiting {
+        Some((_, waiting)) => waiting.repository.url.as_str(),
+        None => form.value(Field::Repository).trim(),
+    };
+    let mut lines = rows(
+        " ",
+        &format!("Reading {}… {}s", plain(url), passed.as_secs()),
+        72,
+        text_primary(),
+    );
+    lines.push(Line::default());
+    lines.extend(rows(" ", words::READING_NOTE, 72, text_dim()));
+    let inner = popup(frame, area, "New Agent", 76, lines.len() + 3);
+    frame.render_widget(Paragraph::new(lines), body_of(inner));
+    let buttons = [("Cancel", "", Press::Cancel, true)];
+    last_rows(frame, inner, &buttons, "Esc: cancel")
+}
+
+/// The review as rows of text.
+fn review_rows(form: &RepositoryForm, review: &Reviewing, width: usize) -> Vec<Line<'static>> {
+    let Some(start) = review.start() else {
+        return Vec::new();
+    };
+    let Review {
+        team,
+        facts,
+        mark,
+        state,
+        changes,
+        roles,
+        can_revoke,
+    } = words::review(&review.of, start);
+    let bold = text_primary().add_modifier(Modifier::BOLD);
+    let mut out = Vec::new();
+    if let Some(name) = team {
+        let teams = review.of.starts.len();
+        let which = match teams {
+            1 => String::new(),
+            _ => format!(" ({} of {teams}, ←/→)", review.at + 1),
+        };
+        out.extend(rows(" Team: ", &format!("{name}{which}"), width, bold));
+    }
+    let fact = |out: &mut Vec<Line<'static>>, before: &str, fact: &words::Fact| {
+        let lead = format!("{before}{}: ", fact.label);
+        out.extend(rows(&lead, &fact.value, width, text_primary()));
+    };
+    for one in &facts {
+        fact(&mut out, " ", one);
+    }
+    out.push(Line::default());
+    let marked = match mark {
+        Mark::Trusted => text_primary(),
+        Mark::New | Mark::Changed => bold.fg(Color::Yellow),
+    };
+    out.extend(rows(" ", state, width, marked));
+    for change in &changes {
+        out.extend(rows("   • ", change, width, text_primary()));
+    }
+    if can_revoke {
+        out.extend(rows(" ", words::REVOKE, width, text_dim()));
+    }
+    for role in &roles {
+        out.push(Line::default());
+        out.extend(rows(" ", &role.title, width, bold));
+        for one in &role.facts {
+            fact(&mut out, "   ", one);
+        }
+    }
+    out.push(Line::default());
+    let approves = match (&form.waiting, mark) {
+        (Some(_), _) => words::APPROVE_ONLY,
+        (None, Mark::Trusted) => words::APPROVED,
+        (None, _) => words::APPROVES,
+    };
+    out.extend(rows(" ", approves, width, text_primary()));
+    out
+}
+
+fn render_review(
+    frame: &mut Frame,
+    area: Rect,
+    form: &RepositoryForm,
+    review: &Reviewing,
+) -> Vec<(Action, Rect)> {
+    let full = 100u16.min(area.width.saturating_sub(2));
+    let width = usize::from(full.saturating_sub(3)).max(1);
+    let lines = review_rows(form, review, width);
+    let said = match (&review.busy, &review.said) {
+        (Some(busy), _) => rows(" ", busy, width, text_dim()),
+        (None, Some((said, failed))) => rows(
+            " ",
+            said,
+            width,
+            if *failed { red() } else { text_primary() },
+        ),
+        _ => Vec::new(),
+    };
+    let title = match form.waiting {
+        Some(_) => "Approval waiting",
+        None => "Review what starts",
+    };
+    let inner = popup(frame, area, title, full, lines.len() + said.len() + 3);
+    let below = said.len().min(usize::from(inner.height.saturating_sub(3)));
+    let body = usize::from(inner.height.saturating_sub(2)).saturating_sub(below);
+    let max_scroll = lines.len().saturating_sub(body);
+    let scroll = review.scroll.min(max_scroll);
+    review.max_scroll.set(max_scroll);
+    if body > 0 && scroll == max_scroll {
+        review.read.set(true);
+    }
+    if review.drawn.get().is_none() {
+        review.drawn.set(Some(Instant::now()));
+    }
+    let shown: Vec<Line> = lines.into_iter().skip(scroll).take(body).collect();
+    let part = |y: usize, height: usize| Rect {
+        y: inner.y + y as u16,
+        height: height as u16,
+        ..inner
+    };
+    frame.render_widget(Paragraph::new(shown), part(0, body));
+    frame.render_widget(
+        Paragraph::new(said.into_iter().take(below).collect::<Vec<_>>()),
+        part(body, below),
+    );
+    let (idle, read) = (review.busy.is_none(), review.was_read());
+    let revoke = idle && review.start().is_some_and(|s| can_revoke(&s.trust));
+    let mut buttons = match form.waiting {
+        Some(_) => vec![
+            ("Approve", "a", Press::Start, idle && read),
+            ("Deny", "d", Press::Deny, idle),
+        ],
+        None => vec![("Start", "s", Press::Start, idle && read)],
+    };
+    if revoke {
+        buttons.push(("Revoke trust", "r", Press::Revoke, true));
+    }
+    buttons.push(match form.waiting {
+        Some(_) => ("Close", "Esc", Press::Cancel, true),
+        None => ("Back", "Esc", Press::Cancel, true),
+    });
+    let keys = match (read, max_scroll > 0) {
+        (false, _) => READ_ON,
+        (true, true) => "↑↓: scroll",
+        (true, false) => "",
+    };
+    last_rows(frame, inner, &buttons, keys)
+}
+
+fn render_form(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Vec<(Action, Rect)> {
+    let fields = form.fields();
+    let below = match &form.refusal {
+        Some(why) => rows(" ", why, 72, red()),
+        None => rows(
+            " ",
+            "Review shows what would run, before anything starts.",
+            72,
+            text_dim(),
+        ),
+    };
+    // The fields, a blank, the text below them, a blank, the buttons, the keys.
+    let inner = popup(frame, area, "New Agent", 76, fields.len() + below.len() + 4);
     let mut targets = Vec::new();
     let mut lines = Vec::new();
     // What of a value fits, with room for the cursor and a size's source.
     let room = usize::from(inner.width.saturating_sub(VALUE_AT + 12)).max(1);
-    for (i, field) in Field::ALL.into_iter().enumerate() {
+    for (i, field) in fields.iter().copied().enumerate() {
         let y = inner.y + i as u16;
         let focused = field == form.focused;
         let label = if focused {
@@ -313,8 +1049,12 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Ve
             .skip(typed.chars().count().saturating_sub(room))
             .collect();
         if y < inner.bottom() {
+            let press = match field {
+                Field::Start => Press::Switch,
+                field => Press::Focus(field),
+            };
             targets.push((
-                Action::Repository(Press::Focus(field)),
+                Action::Repository(press),
                 Rect::new(inner.x, y, inner.width, 1),
             ));
             if focused {
@@ -322,56 +1062,46 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Ve
                 frame.set_cursor_position(Position::new(inner.x + VALUE_AT + at, y));
             }
         }
+        let noted = match field {
+            Field::Start => text_primary(),
+            _ => text_dim(),
+        };
         lines.push(Line::from(vec![
             Span::styled(format!(" {:<14}", format!("{}:", field.label())), label),
             Span::styled(value, text_primary()),
-            Span::styled(form.note(field), text_dim()),
+            Span::styled(form.note(field), noted),
         ]));
     }
     lines.push(Line::default());
     lines.extend(below);
     // The buttons keep their row on a terminal too short for everything.
-    let body = inner.height.saturating_sub(2);
-    frame.render_widget(
-        Paragraph::new(lines),
-        Rect::new(inner.x, inner.y, inner.width, body),
-    );
-    targets.retain(|(_, row)| row.y < inner.y + body);
-    // The fields, the blank under them, then the approval: all of it in the
-    // body, or Start starts nothing.
-    let shown = inner.height >= 2 && Field::ALL.len() as u16 + 1 + approval_rows <= body;
-    form.approval_shown.set(shown);
-    if inner.height >= 2 {
-        let row = |from_end: u16| Rect {
-            y: inner.bottom() - from_end,
-            height: 1,
-            ..inner
-        };
-        let buttons = [
-            Button::new("Start", "", Action::Repository(Press::Start), shown),
-            Button::new("Cancel", "", Action::Repository(Press::Cancel), true),
-        ];
-        targets.extend(render_modal_button_row(frame, &buttons, row(2), 1));
-        let keys = if !shown {
-            format!(" {APPROVAL_HIDDEN}  Esc: cancel")
-        } else {
-            let enter = if form.focused == Field::Command {
-                "Enter: start"
-            } else {
-                "Enter: next"
-            };
-            format!(" Tab/↑↓: fields  {enter}  Ctrl+u: clear  Esc: cancel")
-        };
-        frame.render_widget(Paragraph::new(keys).style(text_primary()), row(1));
-    }
+    let body = body_of(inner);
+    frame.render_widget(Paragraph::new(lines), body);
+    targets.retain(|(_, row)| row.y < body.bottom());
+    let enter = if fields.last() == Some(&form.focused) {
+        "Enter: review"
+    } else {
+        "Enter: next"
+    };
+    let buttons = [
+        ("Review", "", Press::Review, true),
+        ("Cancel", "", Press::Cancel, true),
+    ];
+    let keys = format!("Tab/↑↓: fields  {enter}  Ctrl+u: clear  Esc: cancel");
+    targets.extend(last_rows(frame, inner, &buttons, &keys));
     targets
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon_protocol::TrustRequestList;
+    use crate::substrate::repository::RepositoryRole;
     use crate::substrate::settings::{SettingEntry, SettingSource};
     use spec::spec;
+
+    const URL: &str = "https://github.com/acme/widgets";
+    const COMMIT: &str = "3f1c0e8a5b7d2946c1e0f3a8b6d4297510acbe88";
 
     fn settings() -> SubstrateSettingsView {
         let entry = |key: &str, value: &str| SettingEntry {
@@ -392,36 +1122,33 @@ mod tests {
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
         ui.repository_form = Some(RepositoryForm::new("claude".into(), Some(&settings())));
         ui.mode = UiMode::RepositoryForm;
-        // As the TUI does before any key reaches it.
-        drawn(&ui, 100, 30);
         ui
     }
 
+    fn form(ui: &UiState) -> &RepositoryForm {
+        ui.repository_form.as_ref().expect("the form is open")
+    }
+
     /// What the keys make of the form, as the dispatcher applies them.
-    fn keys(ui: &mut UiState, codes: &[KeyCode]) -> Option<Box<NewPaneRequest>> {
-        let mut sent = None;
+    fn keys(ui: &mut UiState, codes: &[KeyCode]) {
         for code in codes {
             match handle_key(KeyEvent::new(*code, KeyModifiers::NONE), ui) {
-                Action::Repository(asked) => sent = press(ui, asked),
+                Action::Repository(asked) => press(ui, asked),
                 Action::Continue => {}
                 other => panic!("{other:?}"),
             }
         }
-        sent
     }
 
     fn type_text(ui: &mut UiState, text: &str) {
-        let codes: Vec<KeyCode> = text
-            .chars()
-            .map(|c| {
-                if c == '\t' {
-                    KeyCode::Tab
-                } else {
-                    KeyCode::Char(c)
-                }
-            })
-            .collect();
-        assert!(keys(ui, &codes).is_none());
+        for c in text.chars() {
+            let code = if c == '\t' {
+                KeyCode::Tab
+            } else {
+                KeyCode::Char(c)
+            };
+            keys(ui, &[code]);
+        }
     }
 
     fn drawn(ui: &UiState, width: u16, height: u16) -> (String, Vec<(Action, Rect)>) {
@@ -429,9 +1156,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut targets = Vec::new();
         terminal
-            .draw(|frame| {
-                targets = render(frame, frame.area(), ui.repository_form.as_ref().unwrap());
-            })
+            .draw(|frame| targets = render(frame, frame.area(), form(ui)))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let text = (0..height)
@@ -445,131 +1170,383 @@ mod tests {
         (text, targets)
     }
 
-    /// Scenario: open New agent on a deck in a cluster whose agents get 2 CPUs and 4Gi. The form asks for the repository, says what an empty branch and folder mean and that both numbers are the deck's, and what Start approves. A typed memory reads "set here".
-    #[spec("substrate/start/003")]
-    #[test]
-    fn start_003_the_form_says_where_a_size_comes_from_and_what_start_approves() {
-        let mut ui = opened();
-        let (text, _) = drawn(&ui, 100, 30);
-        insta::assert_snapshot!("repository_form", text);
-        type_text(
-            &mut ui,
-            "https://github.com/acme/widgets\tfeature\tpackages/app\t\t16Gi",
-        );
-        let (text, _) = drawn(&ui, 100, 30);
-        insta::assert_snapshot!("repository_form_filled", text);
+    /// `text` without the popup's border and the breaks between rows.
+    fn flat(text: &str) -> String {
+        let text = text.replace('│', " ");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// Scenario: fill the form by typing, Tab and a paste, and press Enter on the last field. The start carries the repository, its branch and folder and the one number typed, and is called by its repository when no name was typed.
-    #[spec("substrate/start/003")]
-    #[test]
-    fn start_003_start_sends_what_was_typed() {
-        let mut ui = opened();
-        paste(&mut ui, " https://github.com/acme/widgets \nrm -rf");
-        type_text(&mut ui, "\tfeature\tpackages/app\t\t16Gi\t\t");
-        let sent = keys(&mut ui, &[KeyCode::Enter]).expect("starts");
-        assert_eq!(
-            sent.repository,
-            Some(RepositorySource {
-                url: "https://github.com/acme/widgets".into(),
-                branch: Some("feature".into()),
-                subdirectory: Some("packages/app".into()),
-                ..Default::default()
-            })
-        );
-        let size = SizeSettings {
-            cpu: None,
-            memory: Some("16Gi".into()),
+    /// The deck's answer, as the next frame takes it.
+    fn answered(ui: &mut UiState, answer: Answer) -> Option<Box<NewPaneRequest>> {
+        form(ui).tx.send(answer).unwrap();
+        drain(ui)
+    }
+
+    /// Draw the review, and let the time pass in which it takes no answer.
+    fn seen(ui: &UiState) -> String {
+        let text = drawn(ui, 100, 50).0;
+        let Step::Review(review) = &form(ui).step else {
+            panic!("no review:\n{text}");
         };
-        assert_eq!(sent.size, Some(size));
-        assert_eq!(
-            (sent.name.as_str(), sent.command.as_str()),
-            ("widgets", "claude")
-        );
+        review
+            .drawn
+            .set(Some(Instant::now() - Duration::from_secs(1)));
+        text
     }
 
-    /// Scenario: press Start with no repository, then with no command. Nothing is sent, and the form says what is missing.
+    fn role(name: &str, start: bool) -> RepositoryRole {
+        RepositoryRole {
+            name: name.into(),
+            start,
+            agent: "Claude Code".into(),
+            command: "claude --model haiku".into(),
+            description: Some(format!("The {name} of the team.")),
+            credentials: vec![
+                "Claude subscription for api.anthropic.com from Secret agent-logins, sent as \
+                 \"Authorization: Bearer …\""
+                    .into(),
+            ],
+            files: vec![".claude/settings.json".into()],
+            any_change: None,
+        }
+    }
+
+    fn team(name: &str, trust: RepositoryTrust) -> RepositoryStart {
+        RepositoryStart {
+            orchestration: Some(name.into()),
+            default: false,
+            on_demand: false,
+            roles: vec![role("lead", true), role("coder", false)],
+            trust,
+            digest: format!("digest of {name}"),
+        }
+    }
+
+    fn found(starts: Vec<RepositoryStart>) -> Answer {
+        Answer::Read(Ok(ResolvedRepository {
+            url: URL.into(),
+            branch: Some("main".into()),
+            commit: COMMIT.into(),
+            starts,
+        }))
+    }
+
+    fn prepared() -> Answer {
+        Answer::Prepared(Ok(PreparedRepositoryStart {
+            prepared: "0123456789abcdef0123456789abcdef".into(),
+            project_dir: "/state/repository-runs/0123/widgets".into(),
+            news: Vec::new(),
+        }))
+    }
+
+    /// The review of a team in `trust`, its text seen.
+    fn reviewing(trust: RepositoryTrust) -> UiState {
+        let mut ui = opened();
+        type_text(&mut ui, URL);
+        press(&mut ui, Press::Switch);
+        press(&mut ui, Press::Review);
+        assert!(answered(&mut ui, found(vec![team("build", trust)])).is_none());
+        seen(&ui);
+        ui
+    }
+
+    fn busy(ui: &UiState) -> bool {
+        matches!(&form(ui).step, Step::Review(review) if review.busy.is_some())
+    }
+
+    /// Scenario: open New agent on a deck in a cluster whose agents get 2 CPUs and 4Gi. The form asks for the repository, says what an empty branch and folder mean and that both numbers are the deck's. A typed memory reads "set here". Switched to a team it asks for a name and a task instead of a command and a size.
     #[spec("substrate/start/003")]
     #[test]
-    fn start_003_nothing_is_sent_without_a_repository_or_a_command() {
+    fn start_003_the_form_asks_for_one_agent_or_a_team() {
         let mut ui = opened();
-        let start = |ui: &mut UiState| press(ui, Press::Start).is_some();
-        assert!(!start(&mut ui));
+        insta::assert_snapshot!("repository_form", drawn(&ui, 100, 30).0);
+        type_text(&mut ui, &format!("{URL}\tfeature\tpackages/app\t\t\t16Gi"));
+        insta::assert_snapshot!("repository_form_filled", drawn(&ui, 100, 30).0);
+        press(&mut ui, Press::Focus(Field::Start));
+        keys(&mut ui, &[KeyCode::Right]);
+        insta::assert_snapshot!("repository_form_team", drawn(&ui, 100, 30).0);
+    }
+
+    /// Scenario: press Review with no repository, then with no command. Nothing is read, and the form says what is missing.
+    #[spec("substrate/start/003")]
+    #[test]
+    fn start_003_nothing_is_read_without_a_repository_or_a_command() {
+        let mut ui = opened();
+        press(&mut ui, Press::Review);
         assert!(drawn(&ui, 100, 30).0.contains(NO_REPOSITORY));
-        type_text(&mut ui, "https://github.com/acme/widgets");
+        type_text(&mut ui, URL);
         press(&mut ui, Press::Focus(Field::Command));
         let ctrl_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
         handle_key(ctrl_u, &mut ui);
-        assert!(!start(&mut ui));
+        press(&mut ui, Press::Review);
         assert!(drawn(&ui, 100, 30).0.contains(NO_COMMAND));
+        press(&mut ui, Press::Switch);
+        press(&mut ui, Press::Review);
+        assert!(matches!(form(&ui).step, Step::Reading { .. }), "a team");
     }
 
-    /// Scenario: the deck refuses a start. The form comes back with everything typed and the deck's reason, ready to be corrected; a refusal of some other start leaves it closed.
+    /// Scenario: fill the form and press Enter on its last field. The form says it reads the repository and for how long, and Esc goes back to everything typed; the answer that arrives afterwards changes nothing. Read again and refused, the form shows the deck's reason, with its control characters written out.
     #[spec("substrate/start/003")]
     #[test]
-    fn start_003_a_refused_start_comes_back_to_the_form() {
+    fn start_003_reading_can_be_cancelled_and_a_refusal_comes_back_to_the_form() {
         let mut ui = opened();
-        type_text(&mut ui, "http://github.com/acme/widgets");
-        press(&mut ui, Press::Start).expect("sent");
-        assert_eq!(ui.mode, UiMode::Normal);
-        assert!(refused(&mut ui, "the repository must be an HTTPS URL"));
-        assert_eq!(ui.mode, UiMode::RepositoryForm);
+        paste(&mut ui, &format!(" {URL} \nrm -rf"));
+        press(&mut ui, Press::Focus(Field::Command));
+        keys(&mut ui, &[KeyCode::Enter]);
+        insta::assert_snapshot!("repository_reading", drawn(&ui, 100, 30).0);
+        let late = form(&ui).tx.clone();
+        keys(&mut ui, &[KeyCode::Esc]);
+        assert!(late.send(found(vec![])).is_err(), "nobody waits for it");
+        assert!(drain(&mut ui).is_none());
+        assert!(drawn(&ui, 100, 30).0.contains(URL));
+
+        press(&mut ui, Press::Review);
+        answered(
+            &mut ui,
+            Answer::Read(Err("no branch named \u{1b}[31mnext".into())),
+        );
         let (text, _) = drawn(&ui, 100, 30);
-        assert!(text.contains("http://github.com/acme/widgets"), "{text}");
-        assert!(text.contains("must be an HTTPS URL"), "{text}");
-        press(&mut ui, Press::Cancel);
-        assert!(!refused(&mut ui, "another start"));
+        assert!(text.contains(URL), "{text}");
+        assert!(text.contains("no branch named \\u{1b}[31mnext"), "{text}");
+        keys(&mut ui, &[KeyCode::Esc]);
         assert_eq!(ui.mode, UiMode::Normal);
     }
 
-    /// Scenario: draw the form on a terminal too short for all of it. Start and Cancel are still there, and no click target lies outside the form or over them.
+    /// Scenario: draw the form on a terminal too short for all of it. Review and Cancel are still there, and no click target lies outside the form or over them.
     #[test]
     fn a_short_terminal_keeps_the_buttons() {
         let ui = opened();
         for height in 3..14 {
             let (text, targets) = drawn(&ui, 60, height);
-            assert!(height < 4 || text.contains("[Start]"), "{height}\n{text}");
+            assert!(height < 4 || text.contains("[Review]"), "{height}\n{text}");
             for (action, rect) in &targets {
                 assert!(rect.bottom() < height.max(1), "{action:?} {rect:?}");
             }
         }
     }
 
-    /// Scenario: fill the form, then draw it at 76 columns on every height from 3 to 30 rows and press Enter on Command and Start. Wherever the sentence saying what Start approves is not all on the screen, Start is not offered, the key row says to make the terminal taller, and neither press starts anything; once it is all there, Enter starts.
-    #[spec("substrate/start/003")]
+    /// Scenario: have a repository with a new team read. The review names the repository, branch and commit, says the team is new, and shows each role's agent, command and credential in words; pressing s approves it, and the start that follows opens the team in the folder the deck prepared, under the name typed.
+    #[spec("substrate/trust/011")]
     #[test]
-    fn start_003_a_short_terminal_does_not_start_without_showing_the_approval() {
-        let filled = || {
-            let mut ui = opened();
-            type_text(&mut ui, "https://github.com/acme/widgets");
-            press(&mut ui, Press::Focus(Field::Command));
-            ui
+    fn trust_011_start_starts_the_team_that_was_shown() {
+        let mut ui = reviewing(RepositoryTrust::New);
+        insta::assert_snapshot!("repository_review_new", seen(&ui));
+        keys(&mut ui, &[KeyCode::Char('s')]);
+        assert!(busy(&ui), "it was sent");
+        let request = answered(&mut ui, prepared()).expect("starts");
+        assert_eq!(ui.mode, UiMode::Normal);
+        assert_eq!(
+            request.dir,
+            Path::new("/state/repository-runs/0123/widgets")
+        );
+        let team = request.orchestration_config.expect("a team");
+        assert_eq!(team.name, "build");
+        assert_eq!(team.orchestrator_role_index(), 0);
+        assert_eq!(
+            team.roles[1].resolved_agent_type(),
+            Some(AgentType::ClaudeCode)
+        );
+        let from = request.repository.expect("from the repository");
+        assert_eq!(
+            from.prepared.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!((from.url.as_str(), request.size), (URL, None));
+    }
+
+    /// Scenario: read a repository for one agent with a typed memory. Start sends the command, the size and what the deck prepared, and names the agent after the repository.
+    #[spec("substrate/trust/011")]
+    #[test]
+    fn trust_011_one_agent_starts_with_its_size() {
+        let mut ui = opened();
+        type_text(&mut ui, &format!("{URL}\tfeature\tpackages/app\t\t\t16Gi"));
+        press(&mut ui, Press::Review);
+        let mut one = team("", RepositoryTrust::New);
+        one.orchestration = None;
+        one.roles = vec![RepositoryRole {
+            description: None,
+            ..role("", true)
+        }];
+        answered(&mut ui, found(vec![one]));
+        assert!(seen(&ui).contains("The agent"));
+        press(&mut ui, Press::Start);
+        let request = answered(&mut ui, prepared()).expect("starts");
+        assert!(request.orchestration_config.is_none());
+        let from = request.repository.unwrap();
+        assert_eq!(from.branch.as_deref(), Some("feature"));
+        assert_eq!(from.subdirectory.as_deref(), Some("packages/app"));
+        assert!(from.prepared.is_some());
+        let size = SizeSettings {
+            cpu: None,
+            memory: Some("16Gi".into()),
         };
-        let approval = APPROVAL.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut tall_enough = false;
-        for height in 3..30 {
-            for by_enter in [true, false] {
-                let mut ui = filled();
-                let (text, targets) = drawn(&ui, 76, height);
-                let flat = text.replace('│', " ");
-                let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-                let shown = flat.contains(&approval);
-                let start_target = targets
-                    .iter()
-                    .any(|(action, _)| matches!(action, Action::Repository(Press::Start)));
-                let started = if by_enter {
-                    keys(&mut ui, &[KeyCode::Enter]).is_some()
-                } else {
-                    press(&mut ui, Press::Start).is_some()
-                };
-                assert_eq!(started, shown, "{height} {by_enter}\n{text}");
-                assert!(shown || !start_target, "{height}\n{text}");
-                if !shown && height >= 4 {
-                    assert!(text.contains(APPROVAL_HIDDEN), "{height}\n{text}");
-                }
-                tall_enough |= shown;
-            }
+        assert_eq!(request.size, Some(size));
+        assert_eq!(
+            (request.name.as_str(), request.command.as_str()),
+            ("widgets", "claude")
+        );
+    }
+
+    /// Scenario: read a trusted repository whose lead's prompt changed, and one whose coder has a new command. The first says what changed without asking, the second what changed since it was approved, and both offer Revoke trust; pressing it leaves the team shown as new, with what a revoke does.
+    #[spec("substrate/trust/011")]
+    #[test]
+    fn trust_011_the_review_says_what_changed_and_revokes() {
+        let news = vec!["role lead's prompt changed".to_string()];
+        let mut ui = reviewing(RepositoryTrust::Trusted { news });
+        insta::assert_snapshot!("repository_review_news", seen(&ui));
+        keys(&mut ui, &[KeyCode::Char('r')]);
+        answered(&mut ui, Answer::Revoked(Ok(true)));
+        let text = seen(&ui);
+        assert!(flat(&text).contains(&words::revoked(URL)), "{text}");
+        assert!(text.contains("New: no person has approved it"), "{text}");
+        assert!(!text.contains("[Revoke trust"), "{text}");
+
+        let changes = vec!["role coder's command changed".to_string()];
+        let ui = reviewing(RepositoryTrust::Changed { changes });
+        insta::assert_snapshot!("repository_review_changed", seen(&ui));
+    }
+
+    /// Scenario: open the review on a terminal that shows only its beginning, and press s. Nothing is approved and the key row says to read on; scrolled to the end it is, but not by a key pressed as the review appeared. A trusted start can be started without reading on.
+    #[spec("substrate/trust/011")]
+    #[test]
+    fn trust_011_nothing_is_approved_before_it_could_be_read() {
+        let mut ui = reviewing(RepositoryTrust::New);
+        let at = |ui: &mut UiState, read, since| {
+            let Step::Review(review) = &mut ui.repository_form.as_mut().unwrap().step else {
+                panic!()
+            };
+            review.read.set(read);
+            review.drawn.set(since);
+        };
+        at(
+            &mut ui,
+            false,
+            Some(Instant::now() - Duration::from_secs(1)),
+        );
+        let (text, targets) = drawn(&ui, 80, 14);
+        assert!(text.contains(READ_ON), "{text}");
+        let starts = |targets: &[(Action, Rect)]| {
+            let mut all = targets.iter();
+            all.any(|(a, _)| matches!(a, Action::Repository(Press::Start)))
+        };
+        assert!(!starts(&targets));
+        press(&mut ui, Press::Start);
+        assert!(!busy(&ui), "the end was not shown");
+        for _ in 0..10 {
+            keys(&mut ui, &[KeyCode::PageDown]);
+            drawn(&ui, 80, 14);
         }
-        assert!(tall_enough, "a tall terminal starts");
+        assert!(starts(&drawn(&ui, 80, 14).1));
+        let mut trusted = reviewing(RepositoryTrust::Trusted { news: vec![] });
+        at(&mut trusted, false, None);
+        assert!(starts(&drawn(&trusted, 80, 14).1), "nothing is approved");
+        at(&mut ui, true, None);
+        drawn(&ui, 80, 14);
+        press(&mut ui, Press::Start);
+        assert!(!busy(&ui), "a key already under way");
+        at(&mut ui, true, Some(Instant::now() - Duration::from_secs(1)));
+        press(&mut ui, Press::Start);
+        assert!(busy(&ui));
+    }
+
+    /// Scenario: a repository holds two teams, the second its default. The review opens on the default, the arrow shows the other, and Start is for the one on the screen. The deck refuses it: the review stays with the reason. A role that does not start brings the form back with everything typed.
+    #[spec("substrate/trust/011")]
+    #[test]
+    fn trust_011_another_team_is_a_key_away_and_a_refusal_loses_nothing() {
+        let mut ui = opened();
+        type_text(&mut ui, URL);
+        press(&mut ui, Press::Switch);
+        press(&mut ui, Press::Review);
+        let mut second = team("release", RepositoryTrust::New);
+        second.default = true;
+        let starts = vec![team("build", RepositoryTrust::New), second];
+        answered(&mut ui, found(starts));
+        assert!(seen(&ui).contains("Team: release (2 of 2"));
+        keys(&mut ui, &[KeyCode::Right]);
+        assert!(seen(&ui).contains("Team: build (1 of 2"));
+        press(&mut ui, Press::Start);
+        answered(&mut ui, Answer::Prepared(Err("it changed since".into())));
+        assert!(seen(&ui).contains("it changed since"));
+        press(&mut ui, Press::Start);
+        let request = answered(&mut ui, prepared()).unwrap();
+        assert_eq!(request.orchestration_config.unwrap().name, "build");
+        assert!(refused(&mut ui, "role coder did not start: no capacity"));
+        assert_eq!(ui.mode, UiMode::RepositoryForm);
+        let text = drawn(&ui, 100, 30).0;
+        assert!(text.contains(URL) && text.contains("role coder"), "{text}");
+        press(&mut ui, Press::Cancel);
+        assert!(!refused(&mut ui, "another start"));
+    }
+
+    fn waits() -> AppState {
+        let mut state = AppState::default();
+        state.trust_requests = Some(TrustRequestList {
+            revision: 1,
+            requests: vec![TrustRequest {
+                id: 7,
+                project: URL.into(),
+                config_dir: String::new(),
+                orchestration: "team build".into(),
+                digest: "digest of build".into(),
+                asked_by: "dispatch".into(),
+                repository: Some(WaitingStart {
+                    repository: RepositorySource {
+                        url: URL.into(),
+                        ..Default::default()
+                    },
+                    orchestration: Some("build".into()),
+                    ..WaitingStart::default()
+                }),
+            }],
+        });
+        state
+    }
+
+    /// Scenario: an agent asked for a team of a repository no person approved. Nothing opens by itself; opened, it is the same review, of that team alone, with Approve, Deny and Close. Close leaves it waiting, Approve starts nothing here and says the agent was told, and so does Deny.
+    #[spec("substrate/trust/012")]
+    #[test]
+    fn trust_012_a_waiting_start_opens_in_the_same_review() {
+        let snapshot = waits();
+        let open = || {
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            assert_eq!(waiting(&ui, &snapshot), 1);
+            assert!(open_waiting(&mut ui, &snapshot));
+            assert_eq!(waiting(&ui, &snapshot), 0, "it is on the screen");
+            let starts = ["other", "build"].map(|name| team(name, RepositoryTrust::New));
+            answered(&mut ui, found(starts.into()));
+            let text = seen(&ui);
+            (ui, text)
+        };
+        let (mut ui, text) = open();
+        insta::assert_snapshot!("repository_review_waiting", text);
+        keys(&mut ui, &[KeyCode::Char('s'), KeyCode::Esc]);
+        assert_eq!((ui.mode, waiting(&ui, &snapshot)), (UiMode::Normal, 1));
+
+        let said = |ui: &UiState| ui.status_message.as_ref().unwrap().0.clone();
+        let (mut ui, _) = open();
+        keys(&mut ui, &[KeyCode::Char('a')]);
+        assert!(busy(&ui));
+        assert!(answered(&mut ui, prepared()).is_none(), "nothing starts");
+        assert_eq!(said(&ui), words::approved("team build"));
+        let (mut ui, _) = open();
+        keys(&mut ui, &[KeyCode::Char('d')]);
+        answered(&mut ui, Answer::Denied(Ok(())));
+        assert_eq!(said(&ui), words::denied("team build"));
+        assert_eq!(ui.mode, UiMode::Normal);
+    }
+
+    /// Scenario: the repository of a waiting start cannot be read. The reason is shown with Close, and the start keeps waiting.
+    #[spec("substrate/trust/012")]
+    #[test]
+    fn trust_012_a_waiting_start_that_cannot_be_read_keeps_waiting() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        assert!(!open_waiting(&mut ui, &AppState::default()));
+        assert!(open_waiting(&mut ui, &waits()));
+        answered(&mut ui, Answer::Read(Err("the host did not answer".into())));
+        let text = drawn(&ui, 100, 30).0;
+        assert!(text.contains("the host did not answer"), "{text}");
+        assert!(text.contains("It keeps waiting."), "{text}");
+        keys(&mut ui, &[KeyCode::Esc]);
+        assert_eq!((ui.mode, waiting(&ui, &waits())), (UiMode::Normal, 1));
     }
 }

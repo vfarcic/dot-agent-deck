@@ -12,11 +12,21 @@
 // are compiled for their tests alone.
 #![cfg_attr(not(unix), allow(dead_code))]
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use super::settings::{SubstrateSettings, hidden_characters_refused, validate_value};
 use crate::agent_link::frame::Checkout;
 use crate::agent_pty::SpawnOptions;
+
+/// How long the deck reads a repository at most, the wait for its turn and
+/// the start of a sandbox included.
+pub(crate) const READING_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// How long a client waits for the reading: the deck answers before, with
+/// why. The rest is for deleting the sandbox.
+pub const READING_CLIENT_LIMIT: Duration = READING_LIMIT.saturating_add(Duration::from_secs(300));
 
 /// The repository a start names
 /// ([`crate::daemon_protocol::AttachRequest::StartAgent`]).
@@ -39,10 +49,6 @@ pub struct RepositorySource {
     #[serde(skip)]
     pub commit: Option<String>,
 }
-
-/// PRD #2662 M9f: how long both clients wait for a start from a repository,
-/// which reads it in a sandbox of its own before it starts the agent.
-pub const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// PRD #2662 M9f: what starting from a repository would run, at its branch's
 /// newest commit ([`crate::daemon_protocol::AttachRequest::ResolveRepository`]).
@@ -136,6 +142,20 @@ pub struct PreparedRepositoryStart {
     pub news: Vec<String>,
 }
 
+/// PRD #2662 M9f: a start from a repository that waits for a person
+/// ([`crate::daemon_protocol::TrustRequest::repository`]): the team it names,
+/// or the one agent `command` starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingStart {
+    pub repository: RepositorySource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<crate::event::AgentType>,
+}
+
 /// What a start is compared with: the team of one name, or a single agent of
 /// one kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +179,10 @@ const NEEDS_A_REPOSITORY: &str = "this deck runs its agents in sandboxes in its 
 
 pub(super) const NOT_FOR_SHELLS: &str = "this deck runs agents, not shells: give the command that starts an \
      agent, such as claude. Nothing was started.";
+
+/// Why a client that does not know starts from a repository cannot review one.
+pub(crate) const NEEDS_A_NEWER_CLIENT: &str = "this start is from a repository, which this \
+     version of DOT Deck cannot show: upgrade it to review the start.";
 
 /// Why a deck on a machine refuses a start that names a repository or a size.
 pub const ONLY_ON_A_CLUSTER_DECK: &str = "only a deck in a cluster starts agents from a \
@@ -247,16 +271,6 @@ fn percent_decoded(text: &str) -> Option<String> {
     changed.then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
-/// `e2e` builds only: `1` lets a cluster deck start an agent by directory, so
-/// the tests of teams, mail and sleep keep running until a team starts from a
-/// repository (PRD #2662 M9f), which deletes this. The TUI then offers such a
-/// deck its directory form too.
-pub const E2E_DIRECTORIES_ENV: &str = "DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES";
-
-pub(crate) fn e2e_directories() -> bool {
-    cfg!(feature = "e2e") && std::env::var(E2E_DIRECTORIES_ENV).as_deref() == Ok("1")
-}
-
 /// What the start `opts` gives its agent on a cluster deck: the checkout its
 /// host makes, with the size it asks for put over `settings`' default. Why it
 /// is refused, otherwise. Every start on a cluster deck comes through here,
@@ -264,10 +278,7 @@ pub(crate) fn e2e_directories() -> bool {
 pub(crate) fn prepare(
     opts: &SpawnOptions<'_>,
     settings: &mut SubstrateSettings,
-) -> Result<Option<Checkout>, String> {
-    if opts.repository.is_none() && e2e_directories() {
-        return Ok(None);
-    }
+) -> Result<Checkout, String> {
     if opts
         .command
         .is_none_or(crate::dispatch::opens_an_interactive_shell)
@@ -289,7 +300,7 @@ pub(crate) fn prepare(
             }
         }
     }
-    repository.checkout().map(Some)
+    repository.checkout()
 }
 
 /// `checkout`, whose host the agent's network list `allow` covers, with its
@@ -557,7 +568,7 @@ mod tests {
     }
 
     fn prepared(opts: &SpawnOptions<'_>) -> Result<Checkout, String> {
-        prepare(opts, &mut SubstrateSettings::default()).map(|checkout| checkout.expect("one"))
+        prepare(opts, &mut SubstrateSettings::default())
     }
 
     /// Scenario: A person pastes a repository the ways they have it: the address of its page, the clone URL, either SSH spelling, upper case in the host, port 443 and spaces around it. Each becomes the HTTPS URL that host serves the repository at, with no redirect on the way.

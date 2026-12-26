@@ -1,0 +1,23 @@
+---
+source: src/ui_repository_form.rs
+expression: "drawn(&ui, 100, 30).0"
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+            ┌ New Agent ───────────────────────────────────────────────────────────────┐            
+            │ Reading https://github.com/acme/widgets… 0s                              │            
+            │                                                                          │            
+            │ The deck reads it in a sandbox of its own, which can take a few minutes  │            
+            │ the first time.                                                          │            
+            │                                                                          │            
+            │ [Cancel]                                                                 │            
+            │ Esc: cancel                                                              │            
+            └──────────────────────────────────────────────────────────────────────────┘

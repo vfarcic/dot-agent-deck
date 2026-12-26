@@ -49,13 +49,17 @@ export interface NewAgentDraft {
   repository?: RepositoryStart;
 }
 
-/** PRD #2662 M9a — what was typed for a start from a repository: which one, where in it, and the agent's own size. */
+/** PRD #2662 M9a — what was typed for a start from a repository: which one, where in it, and one agent's own size or a team's task. */
 export interface RepositoryStart {
   url: string;
   branch: string;
   subdirectory: string;
+  /** A team from the repository, rather than one agent. */
+  team: boolean;
   cpu: string;
   memory: string;
+  /** The team's task. */
+  task: string;
 }
 
 /** The Mode id of a plain agent — the dialog's `NO_MODE`. */

@@ -2,6 +2,9 @@
 //! for the tests that start an agent from a repository through its New
 //! agent form.
 
+#[path = "repository_review.rs"]
+pub mod review;
+
 use super::repository::{URL, executable, transport_shim};
 use crate::common;
 
@@ -71,9 +74,16 @@ pub fn tui_with_agent_in(
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{URL}\t{branch}\t{subdirectory}\t\t\t\t").as_bytes());
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
+    deck.send_keys(format!("{URL}\t{branch}\t{subdirectory}\t\t\t\t\t").as_bytes());
     deck.send_keys(stand_in.to_string_lossy().as_bytes());
     deck.send_keys(b"\r");
+    // A repository that cannot be read has no review: the form says why.
+    deck.wait_until_grid("the review, or why there is none", |grid| {
+        grid.contains("Review what starts") || grid.contains("could not be read")
+    });
+    if deck.snapshot_grid().contains("Review what starts") {
+        review::start(&deck);
+    }
     (fixture, deck)
 }

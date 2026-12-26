@@ -1,5 +1,6 @@
 import { clusterDeckFleet, createFixtureCardCatalog, createFixtureFleet, FIXTURE_CLUSTER_DECK, FIXTURE_SSH_DECK, fixtureClusterScene, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { fixtureClusterSetupApi, tauriClusterSetupApi, type ClusterSetupApi } from "./clusterSetup";
+import { fixtureRepositoryStartApi, tauriRepositoryStartApi, type DeckRepositoryStart, type FixtureRepositoryScene, type RepositoryStartApi } from "./repositoryStart";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { crowdedNewAgentDirectory, crowdedNewAgentOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
@@ -1185,7 +1186,8 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; repository?: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string }; whatsNew?: readonly WhatsNewRelease[] }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; repository?: { url: string; branch?: string; subdirectory?: string; prepared?: string }; size?: { cpu?: string; memory?: string }; whatsNew?: readonly WhatsNewRelease[] }
+  | { type: "start_repository_team"; deckId: string; repository: { url: string; branch?: string; subdirectory?: string; prepared?: string }; projectDir: string; start: DeckRepositoryStart; displayTitle?: string; rows?: number; cols?: number }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
@@ -1365,6 +1367,8 @@ export interface DeckBridge {
    * Optional: a bridge without it offers no Substrate section controls.
    */
   readonly substrate?: SubstrateApi;
+  /** PRD #2662 M9f — reading, approving and revoking a repository on a deck in a cluster (`lib/repositoryStart.ts`). */
+  readonly repositoryStart?: RepositoryStartApi;
   /**
    * PRD #2662 M9d — Add a deck in a Kubernetes cluster by hand, and a cluster
    * deck's readiness (`lib/clusterSetup.ts`). Optional: a bridge without it
@@ -2780,6 +2784,11 @@ function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubst
   };
 }
 
+/** PRD #2662 M9f — the scene `repository=` names, `new` without one. */
+function repositoryFixtureScene(search: string): FixtureRepositoryScene | undefined {
+  return (new URLSearchParams(search).get("repository") ?? undefined) as FixtureRepositoryScene | undefined;
+}
+
 class FixtureDeckBridge implements DeckBridge {
   readonly mode = "fixture" as const;
   /**
@@ -2793,6 +2802,8 @@ class FixtureDeckBridge implements DeckBridge {
    * problem with the settings (`FIXTURE_SUBSTRATE_PROBLEMS`).
    */
   readonly substrate = fixtureSubstrateApi(substrateFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
+  /** PRD #2662 M9f: `repository=<scene>` is what the preview's repository answers (`FixtureRepositoryScene`). */
+  readonly repositoryStart = fixtureRepositoryStartApi(repositoryFixtureScene(typeof window === "undefined" ? "" : window.location.search), () => this.waitingAnswered());
   /**
    * PRD #2662 M9d — the preview's cluster setup, the TUI capture's stand-in
    * cluster: `cluster-helm=missing` makes the button Prepare and show the
@@ -3296,6 +3307,7 @@ class FixtureDeckBridge implements DeckBridge {
       return this.startAgent(action);
     }
     if (action.type === "start_orchestration") return this.startOrchestration(action);
+    if (action.type === "start_repository_team") return this.startRepositoryTeam(action);
     if (action.type === "stop_agent") return this.stopAgents(action.deckId, [{ agentId: action.agentId, name: action.agentId }]);
     if (action.type === "stop_orchestration") return this.stopAgents(action.deckId, action.roles);
     this.emitSnapshot();
@@ -3379,6 +3391,27 @@ class FixtureDeckBridge implements DeckBridge {
       throw new LaunchCleanupError(`could not confirm stop for ${refused.length} of ${roles.length} role(s): ${reasons}`, refused.map((role) => role.name));
     }
     return { ok: true, agentId: roles.length === 1 ? roles[0].agentId : undefined };
+  }
+
+  /** PRD #2662 M9f — each role of the team joins the deck's entry, in one orchestration, and the orchestrator's id comes back. */
+  private startRepositoryTeam(action: Extract<DeckAction, { type: "start_repository_team" }>): DeckActionResult {
+    const deck = this.connectedDeck(action.deckId);
+    const name = action.start.orchestration ?? "";
+    const orchestrationId = `fixture-orchestration-${nextFixtureAgentId(deck.agents)}`;
+    let startAgentId: string | undefined;
+    (action.start.roles as { name: string; start: boolean }[]).forEach((role, roleIndex) => {
+      const agentId = nextFixtureAgentId(deck.agents);
+      if (role.start) startAgentId = agentId;
+      deck.agents = [...deck.agents, {
+        ...createFixtureStartedAgent({ id: agentId, daemonId: action.deckId, displayName: role.name, command: "claude", cwd: action.projectDir }),
+        placement: "Substrate" as const,
+        tab: { kind: "orchestration", orchestrationId, name, displayTitle: action.displayTitle, roleName: role.name, roleIndex, isStartRole: role.start, cwd: action.projectDir },
+        inOrchestration: true,
+        isStartRole: role.start,
+      }];
+    });
+    this.emitSnapshot();
+    return { ok: true, agentId: startAgentId };
   }
 
   private startOrchestration(action: Extract<DeckAction, { type: "start_orchestration" }>): DeckActionResult {
@@ -3865,10 +3898,16 @@ class FixtureDeckBridge implements DeckBridge {
     return this.projectTrustState(target);
   }
 
-  /** Issue #2330 — the preview raises no approval requests, so declining one changes nothing. */
+  /** Issue #2330 — the preview's one approval request is the `repository=waiting` scene's. */
   async denyTrustRequest(deckId: string): Promise<void> {
     await Promise.resolve();
     this.connectedDeck(deckId);
+    this.waitingAnswered();
+  }
+
+  private waitingAnswered(): void {
+    this.fleet = this.fleet.map((deck) => (deck.connection.trustRequests ? { ...deck, connection: { ...deck.connection, trustRequests: undefined } } : deck));
+    this.emitSnapshot();
   }
 
   /**
@@ -4071,6 +4110,7 @@ export class TauriDeckBridge implements DeckBridge {
   readonly mode = "live" as const;
   /** PRD #2662: the deck's daemon verbs, over `substrate_settings`, `substrate_set` and `substrate_test`. */
   readonly substrate = tauriSubstrateApi(() => this.getInvoke());
+  readonly repositoryStart = tauriRepositoryStartApi(() => this.getInvoke());
   readonly clusterSetup = tauriClusterSetupApi(() => this.getInvoke());
   /*
    * # Every per-agent map below is keyed by `boundAgentKey(target)`
@@ -5509,7 +5549,7 @@ export class TauriDeckBridge implements DeckBridge {
 
   async runAction(action: DeckAction): Promise<DeckActionResult> {
     const invoke = await this.getInvoke();
-    if (action.type === "start_agent" || action.type === "start_orchestration" || action.type === "stop_agent" || action.type === "stop_orchestration" || action.type === "stop_daemon" || action.type === "allow_build_mismatch") {
+    if (action.type === "start_agent" || action.type === "start_orchestration" || action.type === "start_repository_team" || action.type === "stop_agent" || action.type === "stop_orchestration" || action.type === "stop_daemon" || action.type === "allow_build_mismatch") {
       // `desktop_run_action` resolves with `ok: false` for a non-delivered
       // send rather than raising, so the result must be returned, not dropped.
       //
@@ -5545,7 +5585,7 @@ export class TauriDeckBridge implements DeckBridge {
       // the caller waits for and opens THAT agent, not whichever process lists
       // the id by the time it looks. Present (possibly `undefined`) on a start
       // only; `null` is a deck that named no process.
-      const started = action.type === "start_agent" || action.type === "start_orchestration";
+      const started = action.type === "start_agent" || action.type === "start_orchestration" || action.type === "start_repository_team";
       const agentIncarnation = typeof result?.agentIncarnation === "string" ? result.agentIncarnation : undefined;
       return { ok: result?.ok !== false, message: result?.message, ...(agentId === undefined ? {} : { agentId }), ...(started && agentId !== undefined ? { agentIncarnation } : {}) };
     }

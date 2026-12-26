@@ -11,12 +11,14 @@
 
 dot_agent_deck_test_harness::link!();
 
-use std::path::PathBuf;
+#[path = "support/directory_repository.rs"]
+mod directory;
+
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dot_agent_deck::agent_host::{E2E_NET_BLOCKED_FILE, E2E_STATUS_FILE};
-use dot_agent_deck::daemon_client::{DaemonClient, StartAgentOptions};
-use dot_agent_deck::event::AgentType;
+use dot_agent_deck::daemon_client::DaemonClient;
 use spec::spec;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -30,6 +32,21 @@ printf 'NET-004-READY\n'
 "$DOT_AGENT_DECK_EXE" agent-event --type finished
 exec cat
 "#;
+
+/// Start `script` as `pane`, in Substrate, and answer its agent's id.
+fn start(deck: &common::TuiDeck, pane: &str, script: &Path) -> String {
+    let command = format!(
+        "sh {}",
+        shlex::try_quote(&script.to_string_lossy()).unwrap()
+    );
+    let reply = directory::start(
+        deck.attach_socket_path(),
+        serde_json::json!({"op":"start-agent","command":command,"cwd":deck.workdir(),
+            "agent_type":"pi","rows":24,"cols":80,"env":[["DOT_AGENT_DECK_PANE_ID",pane]]}),
+    );
+    assert_eq!(reply["ok"], true, "start the direct-host agent: {reply}");
+    reply["id"].as_str().unwrap().into()
+}
 
 fn host_status(host: &std::path::Path) -> serde_json::Value {
     std::fs::read(host.join(E2E_STATUS_FILE))
@@ -45,7 +62,7 @@ fn net_004_the_tui_shows_a_blocked_host_and_allows_it_on_the_deck() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
-        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
+        .with_env("PATH", directory::path(None))
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     let script = deck.workdir().join("net-004.sh");
@@ -56,18 +73,7 @@ fn net_004_the_tui_shows_a_blocked_host_and_allows_it_on_the_deck() {
         .build()
         .unwrap();
     let client = DaemonClient::new(deck.attach_socket_path().into());
-    let agent = rt
-        .block_on(client.start_agent(StartAgentOptions {
-            command: Some(format!(
-                "sh {}",
-                shlex::try_quote(&script.to_string_lossy()).unwrap()
-            )),
-            cwd: Some(deck.workdir().to_string_lossy().into()),
-            agent_type: Some(AgentType::Pi),
-            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), PANE.into())],
-            ..Default::default()
-        }))
-        .expect("start the direct-host agent");
+    let agent = start(&deck, PANE, &script);
     let pointer = deck.workdir().join(format!("state/sd/{PANE}.current"));
     assert!(
         common::wait_for_path(&pointer, LIMIT),
@@ -165,7 +171,7 @@ fn net_011_a_running_tui_shows_and_clears_network_not_updated() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
-        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
+        .with_env("PATH", directory::path(None))
         .with_env(NETWORK_ENV, "1")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
@@ -177,18 +183,7 @@ fn net_011_a_running_tui_shows_and_clears_network_not_updated() {
         .build()
         .unwrap();
     let client = DaemonClient::new(deck.attach_socket_path().into());
-    let agent = rt
-        .block_on(client.start_agent(StartAgentOptions {
-            command: Some(format!(
-                "sh {}",
-                shlex::try_quote(&script.to_string_lossy()).unwrap()
-            )),
-            cwd: Some(deck.workdir().to_string_lossy().into()),
-            agent_type: Some(AgentType::Pi),
-            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), PANE.into())],
-            ..Default::default()
-        }))
-        .expect("start the direct-host agent");
+    let agent = start(&deck, PANE, &script);
     let pointer = deck.workdir().join(format!("state/sd/{PANE}.current"));
     assert!(
         common::wait_for_path(&pointer, LIMIT),

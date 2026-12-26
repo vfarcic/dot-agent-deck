@@ -4,8 +4,9 @@
 
 dot_agent_deck_test_harness::link!();
 
+#[path = "support/directory_repository.rs"]
+mod directory;
 #[path = "support/substrate_team.rs"]
-#[allow(dead_code)] // The synthetic idle helper is not used for a real Claude.
 mod team;
 
 use serde_json::json;
@@ -43,7 +44,7 @@ fn haiku_delegate(sleepy: bool) {
     let mut builder = common::TuiDeck::builder()
         .with_pty_size(220, 60)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
-        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
+        .with_env("PATH", directory::path(None))
         .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540");
     if sleepy {
         builder = builder
@@ -69,7 +70,13 @@ fn haiku_delegate(sleepy: bool) {
     let settings = home.join(".claude/settings.json");
     let installed: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
-    common::seed_claude_worker_home(&home, &[deck.workdir().to_string_lossy().into()]).unwrap();
+    // Claude Code runs in the worker's own clone.
+    let clone = std::fs::read_dir(host.join("work"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .expect("the worker's clone");
+    common::seed_claude_worker_home(&home, &[clone.to_string_lossy().into()]).unwrap();
     // The credential importer strips the developer's hooks. Preserve the
     // hooks this agent host installed, which address its isolated sockets.
     let mut seeded: serde_json::Value =

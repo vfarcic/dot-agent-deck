@@ -6444,6 +6444,10 @@ pub(crate) fn resolve_dispatch_caller(
     pane_id: &str,
     provenance: &crate::hook_provenance::Provenance,
 ) -> Option<(String, String)> {
+    // An agent of a deck in a cluster has no folder of the deck's, and is told
+    // so by the dispatch rather than taken for an unknown pane.
+    let folderless = registry.deck_kind().is_cluster();
+    let folder = |cwd: Option<String>| cwd.or_else(|| folderless.then(String::new));
     match provenance {
         crate::hook_provenance::Provenance::Attested { agent_id, .. } => {
             if registry.pane_current_agent_id(pane_id).as_deref() != Some(agent_id.as_str()) {
@@ -6453,13 +6457,13 @@ pub(crate) fn resolve_dispatch_caller(
             if record.pane_id_env.as_deref() != Some(pane_id) {
                 return None;
             }
-            record.cwd.map(|cwd| (record.id, cwd))
+            folder(record.cwd).map(|cwd| (record.id, cwd))
         }
         _ => registry
             .agent_records()
             .into_iter()
             .find(|r| r.pane_id_env.as_deref() == Some(pane_id))
-            .and_then(|r| r.cwd.map(|cwd| (r.id, cwd))),
+            .and_then(|r| folder(r.cwd).map(|cwd| (r.id, cwd))),
     }
 }
 

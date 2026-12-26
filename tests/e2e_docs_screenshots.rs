@@ -31,6 +31,8 @@ mod cluster_terminal;
 #[path = "support/direct_host_restart.rs"]
 #[allow(dead_code)] // The captures find their hosts themselves.
 mod direct_host_restart;
+#[path = "support/directory_repository.rs"]
+mod directory;
 #[path = "support/fake_releases.rs"]
 mod fake_releases;
 #[path = "support/inbox_doorbell.rs"]
@@ -4337,9 +4339,9 @@ const DOWN: &[u8] = b"\x1b[B";
 
 /// The daemon is a cluster deck without a cluster, its agents on direct hosts.
 const DIRECT_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT";
-/// Such a deck also starts agents and teams by directory, as these scenes do,
-/// until a team starts from a repository (PRD #2662 M9f).
-const DIRECTORIES_ENV: &str = dot_agent_deck::substrate::repository::E2E_DIRECTORIES_ENV;
+/// The repository the scenes start from; the deck's git reads it on this
+/// machine (`tests/support/directory_repository.rs`).
+const REPOSITORY: &str = "https://github.com/acme/widgets";
 
 /// Open the Substrate connection form on a fresh deck.
 fn open_substrate_form() -> TuiDeck {
@@ -5268,18 +5270,16 @@ fn substrate_form_with(customize: impl FnOnce(TuiDeckBuilder) -> TuiDeckBuilder)
         customize(builder)
             .with_launch_subdir(DOCS_PROJECT_DIR)
             .with_env(DIRECT_ENV, "1")
-            .with_env(DIRECTORIES_ENV, "1")
+            .with_env("PATH", directory::path(None))
     });
     deck.wait_for_string("No active agents");
     let project = deck.workdir().join(DOCS_PROJECT_DIR);
     std::fs::write(project.join("agent.sh"), SUBSTRATE_STAND_IN).expect("write the stand-in");
+    directory::serve_as(&project, REPOSITORY);
     deck.send_keys(b"\x0e");
-    deck.wait_for_string("Select Directory");
-    deck.send_keys(b" ");
-    deck.wait_for_string("Tab: switch");
-    // Mode (issue #2895: dispatcher in a git repository; Right → No mode),
-    // Name, Command.
-    deck.send_keys(b"\x1b[C\t\t");
+    deck.wait_for_string("Repository:");
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
+    deck.send_keys(format!("{REPOSITORY}\t\t\t\t\t\t\t\x15").as_bytes());
     deck.send_keys(b"sh agent.sh");
     deck
 }
@@ -5299,8 +5299,8 @@ fn docs_screenshot_substrate_check_certificates() {
 }
 
 /// Scenario: Press Ctrl+N on a deck in a cluster, type a repository, a memory
-/// of 16Gi and a command. Capture New agent with the repository, where each
-/// size comes from and what Start approves.
+/// of 16Gi and a command. Capture New agent with the repository, that one
+/// agent starts, where each size comes from and what Review does.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_new_agent() {
@@ -5309,10 +5309,239 @@ fn docs_screenshot_substrate_new_agent() {
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
-    deck.send_keys(b"https://github.com/acme/widgets\t\t\t\t16Gi\t\tclaude");
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
+    deck.send_keys(b"https://github.com/acme/widgets\t\t\t\t\t16Gi\t\tclaude");
     capture(&deck, "substrate-new-agent", |grid| {
         grid.contains("16Gi, set here") && grid.contains("Command:      claude")
+    });
+}
+
+/// The team the repository scenes review: made-up roles of two agents.
+fn repository_team(coder: &str, prompt: &str) -> String {
+    format!(
+        r#"[[orchestrations]]
+name = "checkout"
+
+[[orchestrations.roles]]
+name = "lead"
+start = true
+command = "claude"
+description = "Plans the work and hands it out."
+prompt_template = "{prompt}"
+
+[[orchestrations.roles]]
+name = "coder"
+command = "{coder}"
+description = "Writes the code."
+"#
+    )
+}
+
+/// A deck in a cluster and a repository with [`repository_team`] in it. Its
+/// agents are stand-ins, so that no real one is started.
+struct RepositoryScene {
+    deck: TuiDeck,
+    project: tempfile::TempDir,
+    _bin: tempfile::TempDir,
+}
+
+impl RepositoryScene {
+    fn new() -> Self {
+        let bin = common::harness_tempdir().unwrap();
+        for agent in ["claude", "codex"] {
+            repository::executable(
+                &bin.path().join(agent),
+                "#!/bin/sh\nprintf 'Reading the task.\\n'\nexec cat\n",
+            );
+        }
+        let project = common::harness_tempdir().unwrap();
+        let deck = launch_with(|builder| {
+            builder
+                .with_env(DIRECT_ENV, "1")
+                .with_env("PATH", directory::path(Some(bin.path())))
+                .with_env(
+                    dot_agent_deck::agent_link::direct::CREDENTIALS_ENV,
+                    SUBSTRATE_CREDENTIALS,
+                )
+        });
+        deck.wait_for_string("No active agents");
+        let scene = Self {
+            deck,
+            project,
+            _bin: bin,
+        };
+        scene.holds("codex", "Plan the checkout retry.");
+        scene
+    }
+
+    /// The repository's team now runs `coder` and tells its lead `prompt`.
+    fn holds(&self, coder: &str, prompt: &str) {
+        let file = self.project.path().join(".dot-agent-deck.toml");
+        std::fs::write(file, repository_team(coder, prompt)).unwrap();
+        directory::serve_as(self.project.path(), REPOSITORY);
+    }
+
+    /// Have a person approve the team as it is, starting nothing.
+    fn approved(&self) {
+        directory::approve(self.deck.attach_socket_path(), REPOSITORY, "checkout");
+    }
+
+    fn review(&self) {
+        directory::review::review_team(&self.deck, REPOSITORY, "Fix the failing checkout.");
+    }
+
+    /// Review the approved team, whose lead's prompt changed since.
+    fn review_news(&self) {
+        self.approved();
+        self.holds("codex", "Plan the checkout retry, then review it.");
+        self.review();
+    }
+
+    /// Have an agent on the deck ask to start the team, which waits.
+    fn asked_by_an_agent(&self) {
+        let own = common::harness_tempdir().unwrap();
+        std::fs::write(own.path().join("readme.txt"), "The agent's own.\n").unwrap();
+        let url = "https://github.com/acme/planner";
+        directory::serve_as(own.path(), url);
+        let socket = self.deck.attach_socket_path();
+        directory::ask_as_an_agent(socket, url, REPOSITORY, "checkout");
+        self.deck.wait_for_string("1 approval waiting");
+    }
+}
+
+/// Scenario: On a deck in a cluster, open New agent, choose a team of the
+/// repository's and give its orchestrator a task. Capture the form.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_team_form() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.deck.send_keys(b"\x0e");
+    scene.deck.wait_for_string("Repository:");
+    directory::review::type_team(&scene.deck, REPOSITORY, "", "Fix the failing checkout.");
+    capture(&scene.deck, "repository-team-form", |grid| {
+        grid.contains("a team from the repository") && grid.contains("Fix the failing checkout.")
+    });
+}
+
+/// Scenario: Press Review with the deck's git held. Capture the reading, with
+/// how long it has taken and Cancel.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_reading() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    directory::hold(true);
+    scene.deck.send_keys(b"\x0e");
+    scene.deck.wait_for_string("Repository:");
+    directory::review::type_team(&scene.deck, REPOSITORY, "", "Fix the failing checkout.");
+    scene.deck.send_keys(b"\r");
+    capture(&scene.deck, "repository-reading", |grid| {
+        grid.contains("Reading https://github.com/acme/widgets") && grid.contains(" 3s")
+    });
+    directory::hold(false);
+}
+
+/// Scenario: Press Review for a branch the repository does not have. Capture
+/// the form with why it could not be read.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_refused() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.deck.send_keys(b"\x0e");
+    scene.deck.wait_for_string("Repository:");
+    scene
+        .deck
+        .send_keys(format!("{REPOSITORY}\tnext\t\t\t\t\t\t\x15claude\r").as_bytes());
+    capture(&scene.deck, "repository-refused", |grid| {
+        grid.contains("next")
+            && grid.contains("Command:")
+            && grid.to_lowercase().contains("branch")
+            && !grid.contains("Review shows what would run")
+            && !grid.contains("Reading https")
+    });
+}
+
+/// Scenario: Review a team no one approved. Capture what would run.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_review_new() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.review();
+    capture(&scene.deck, "repository-review-new", |grid| {
+        grid.contains("Review what starts") && grid.contains("New:")
+    });
+}
+
+/// Scenario: Review an approved team whose lead's prompt changed since.
+/// Capture the notice of it, with Revoke trust beside Start.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_review_news() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.review_news();
+    capture(&scene.deck, "repository-review-news", |grid| {
+        grid.contains("Review what starts") && grid.contains("prompt") && grid.contains("Revoke")
+    });
+}
+
+/// Scenario: Press `r` in the review of an approved team. Capture what the
+/// revoke says and the team as new.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_revoked() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.review_news();
+    directory::review::read_to_the_end(&scene.deck);
+    scene.deck.send_keys(b"r");
+    capture(&scene.deck, "repository-revoked", |grid| {
+        grid.contains("was revoked")
+    });
+}
+
+/// Scenario: Review an approved team whose coder's command changed since.
+/// Capture what changed.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_review_changed() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.approved();
+    scene.holds("claude --model sonnet", "Plan the checkout retry.");
+    scene.review();
+    capture(&scene.deck, "repository-review-changed", |grid| {
+        grid.contains("Review what starts") && grid.contains("Changed since")
+    });
+}
+
+/// Scenario: An agent on the deck asks to start a team no one approved.
+/// Capture the dashboard counting it.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_waiting() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.asked_by_an_agent();
+    capture(&scene.deck, "repository-waiting", |grid| {
+        grid.contains("1 approval waiting")
+    });
+}
+
+/// Scenario: Open the start an agent asked for with `p`. Capture its review,
+/// with Approve and Deny.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_review_waiting() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.asked_by_an_agent();
+    scene.deck.send_keys(b"p");
+    capture(&scene.deck, "repository-review-waiting", |grid| {
+        grid.contains("Approval waiting") && grid.contains("Role ")
     });
 }
 
@@ -5351,6 +5580,21 @@ esac
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_add_deck_settings() {
     html_dir();
+    let (_tools, deck) = add_deck_by_hand();
+    deck.send_keys(b"\x1b[B\x1b[B\x1b[B\rteam-deck\r");
+    capture(&deck, "add-deck-settings", |grid| {
+        grid.contains("helm v3.16.2+g13654a5 found")
+            && grid.contains("review")
+            && grid.lines().any(|line| {
+                line.contains("Deck name")
+                    && line.contains(" team-deck")
+                    && !line.contains("such as")
+            })
+    });
+}
+
+/// Set it up by hand, open against a stand-in kubectl and helm.
+fn add_deck_by_hand() -> (tempfile::TempDir, TuiDeck) {
     let scratch = common::harness_tempdir().expect("stand-in tools");
     let bin = scratch.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
@@ -5378,15 +5622,29 @@ fn docs_screenshot_add_deck_settings() {
     deck.wait_for_string("Where should the new deck run?");
     deck.send_keys(b"m");
     deck.wait_for_string("◀ kind-dot ▶");
-    deck.send_keys(b"\x1b[B\x1b[B\x1b[B\rteam-deck\r");
-    capture(&deck, "add-deck-settings", |grid| {
-        grid.contains("helm v3.16.2+g13654a5 found")
-            && grid.contains("review")
-            && grid.lines().any(|line| {
-                line.contains("Deck name")
-                    && line.contains(" team-deck")
-                    && !line.contains("such as")
-            })
+    (scratch, deck)
+}
+
+/// Scenario: In Set it up by hand, open Advanced, add a credential, name what
+/// it is for with `p`, and type its Secret. Capture the row as it is typed.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_custom_credential() {
+    html_dir();
+    let (_tools, deck) = add_deck_by_hand();
+    let to_the_last_row = "\x1b[B".repeat(20);
+    deck.send_keys(format!("{to_the_last_row}\r").as_bytes());
+    deck.wait_for_string("+ add a credential");
+    deck.send_keys(format!("{to_the_last_row}\r").as_bytes());
+    deck.wait_for_string("anthropic");
+    // Leave its Secret, then name what the credential is for, then its Secret.
+    deck.send_keys(b"\r");
+    deck.send_keys(b"p\x15custom:models.example.com\r");
+    deck.wait_for_string("custom:models.example.com");
+    deck.send_keys(b"\ragent-secrets/models/key,env=MODELS_KEY");
+    capture(&deck, "add-deck-custom-credential", |grid| {
+        grid.contains("custom:models.example.com")
+            && grid.contains("agent-secrets/models/key,env=MODELS_KEY")
     });
 }
 
@@ -5778,6 +6036,7 @@ fn docs_screenshot_substrate_close() {
 /// Start the form's agent and give it a task, so its card reads Thinking.
 fn substrate_working(deck: &TuiDeck) {
     deck.send_keys(b"\r");
+    directory::review::start(deck);
     deck.wait_for_string("Ready for a task.");
     deck.send_keys(b"Fix the flaky checkout test\r");
     deck.wait_for_string("Running cargo test checkout");
@@ -5988,27 +6247,17 @@ fn substrate_team_on(
                 .with_launch_subdir(DOCS_PROJECT_DIR)
                 .impersonating_pane_signals()
                 .with_env(DIRECT_ENV, "1")
-                .with_env(DIRECTORIES_ENV, "1"),
+                .with_env("PATH", directory::path(None)),
         )
     });
     let project = deck.workdir().join(DOCS_PROJECT_DIR);
     std::fs::write(project.join(".dot-agent-deck.toml"), SUBSTRATE_TEAM_CONFIG)
         .expect("write the team's config");
-    deck.approve_project_trust(&project);
+    directory::serve_as(&project, REPOSITORY);
     deck.wait_for_string("No active agents");
     prepare(&deck);
-    deck.send_keys(b"\x0e");
-    deck.wait_for_string("Select Directory");
-    deck.send_keys(b" ");
-    deck.wait_for_string("┌ New Agent");
-    // Issue #2895: the work dir is a git repository, so the form opens on
-    // dispatcher; Right ×2 passes No mode to the orchestration.
-    deck.send_keys(b"\x1b[C\x1b[C");
-    deck.wait_for_string("Orch: checkout-team");
-    deck.send_keys(b"\r");
-    deck.send_keys(&[0x7f; 40]);
-    deck.send_keys(b"checkout-team");
-    deck.send_keys(b"\r");
+    directory::review::review_team(&deck, REPOSITORY, "");
+    directory::review::start(&deck);
     for (role, _, _, _) in SUBSTRATE_TEAM_ROLES {
         wait_for_record(&deck, role, |_| true);
     }
@@ -6157,7 +6406,7 @@ fn substrate_role_lost(grid: &str, role: &str) -> bool {
     });
     lines.next().is_some()
         && lines
-            .take(4)
+            .take(6)
             .any(|line| line.contains("the agent host restarted"))
 }
 
@@ -7266,10 +7515,11 @@ fn substrate_repository_agent(
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{URL}\t\t\t\t\t\t").as_bytes());
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
+    deck.send_keys(format!("{URL}\t\t\t\t\t\t\t").as_bytes());
     deck.send_keys(stand_in.to_string_lossy().as_bytes());
     deck.send_keys(b"\r");
+    directory::review::start(&deck);
     (fixture, deck)
 }
 

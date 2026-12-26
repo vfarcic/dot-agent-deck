@@ -22482,11 +22482,11 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the final fate of a request after the link returns, or lost-reply deduplication.
 - **Platform coverage:** mac+linux.
 
-##### substrate/commands/002 — Actor-origin dispatch uses the recorded project and returns its result.
+##### substrate/commands/002 — A dispatch on a cluster deck says why it starts nothing.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
-- **Agent:** synthetic Python caller and dispatched unit, each on a direct host; no real agent or cluster.
-- **Asserts:** dispatch without --dir, from an unrelated actor-local cwd, creates the unit under the caller's daemon-recorded project; the unit's real work-done --done returns its result to the actor caller's inbox.
-- **Does not assert:** dispatching a unit into a real cluster, repository checkout inside an actor, or interactive agent work.
+- **Agent:** synthetic Python caller on a direct host; no real agent or cluster.
+- **Asserts:** an agent of a cluster deck that runs `dispatch` starts nothing, and a message in its inbox says that such a deck does not dispatch and what to do instead.
+- **Does not assert:** a dispatch on a machine deck (`src/dispatch.rs`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/commands/003 — A hook line over the deck's limit is refused when its newline arrives with the excess.
@@ -22515,7 +22515,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/placement/003 — Every agent of a cluster deck runs in Substrate, and one it cannot place there is refused, never run on the deck's machine.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), and fast units for the starts no synthetic client makes.
 - **Agent:** synthetic Python roles, on direct hosts; no model, credential or cluster.
-- **Asserts:** a person's start of each role of a team and of a plain agent runs on an agent host with nothing about it in the start or the project config. Once no more hosts can be made, a person's start of a plain agent and of a role, the orchestrator's `pane spawn` and a dispatch each fail with the reason, a mode is refused because it works on the deck's own files, and no agent is added to the deck. The units pin the same for a schedule's run (`src/spawn.rs`), an on-demand instance (`state::on_demand::tests::an_instance_substrate_cannot_place_is_refused_and_not_started_here`), a restart whose host is gone (`substrate/placement/013`) and a restore (`agent_restore`'s `a_cluster_deck_restores_no_agent`).
+- **Asserts:** a person's start of each role of a team and of a plain agent runs on an agent host with nothing about it in the start or the project config. Once no more hosts can be made, a person's start of a plain agent and of a role and the orchestrator's `pane spawn` each fail with the reason, and no agent is added to the deck. The units pin the same for a mode, which works on the deck's own files (`src/agent_pty.rs`), for a schedule's run (`src/spawn.rs`), an on-demand instance (`state::on_demand::tests::an_instance_substrate_cannot_place_is_refused_and_not_started_here`), a restart whose host is gone (`substrate/placement/013`) and a restore (`agent_restore`'s `a_cluster_deck_restores_no_agent`).
 - **Does not assert:** real Substrate routing (`substrate/kind/001`), or either client's rendering of the refusal.
 - **Platform coverage:** mac+linux.
 
@@ -22552,7 +22552,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/mail/002 — Long tasks and actor task-file reports arrive as readable content.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python orchestrator and worker on direct agent hosts; no credentials or cluster.
-- **Asserts:** a long delegated task contains its final sentinel inline or in an actor-home copy and never directs the actor to the daemon project path; a long work-done task file authored in the actor home yields one correlated report whose complete content is readable by the orchestrator.
+- **Asserts:** a long delegated task contains its final sentinel inline or in an actor-home copy and never directs the actor to the daemon project path; a long work-done task file authored in the actor home yields one correlated report whose message holds its complete content and names no file.
 - **Does not assert:** a real remote filesystem namespace, checkout transfer, or a real model reading the content.
 - **Platform coverage:** mac+linux.
 
@@ -22724,7 +22724,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/pane/001 — The TUI starts an agent on a cluster deck, shows the running pane and its placement/status, and closes its agent.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_agent.rs`).
 - **Agent:** shell stand-in emitting the real agent-event CLI hook.
-- **Asserts:** on a deck whose agents run in Substrate, Ctrl+n opens the new-agent form, and Enter after typing a repository, a branch and the command starts the agent in a clone of it through the direct provisioner: it prints a file only that branch has; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
+- **Asserts:** on a deck whose agents run in Substrate, Ctrl+n opens the new-agent form, and Enter after typing a repository, a branch and the command opens the review, whose Start starts the agent in a clone of it through the direct provisioner: it prints a file only that branch has; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
 - **Team variant:** `pane_001_every_role_is_marked_on_its_card_and_pane_after_clear` in `tests/e2e_control_plane.rs` attaches the PTY/vt100 TUI to a team on a cluster deck and checks Substrate on each role's own card and focused pane. After clear, the replacement's own ready sentinel is visible in the pane and both checks still hold.
 - **Desktop parity:** `AgentTilePlacement.test.tsx` covers the tile's placement and link-state words; `substrate/pane/001: an orchestration in Substrate keeps each role's mark after clear` in `AgentOverviewStop.test.tsx` covers a team's table and a replaced worker, using supplied desktop agent snapshots.
 - **Desktop Table/Cards parity:** `substrate/pane/001: %s shows each role's placement, the worker's after clear too` in `OverviewCards.test.tsx` supplies identical agent/card snapshots of a team to both selectable views and requires Substrate on each role's own surface, the worker's before and after a replacement.
@@ -22743,7 +22743,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/pane/003 — A command longer than one terminal read, sent with the rest of the New agent form and Enter in one burst, starts the agent whole (PRD #2662).
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_agent.rs`).
 - **Agent:** shell stand-in that writes the argument it got to a file.
-- **Asserts:** on a deck whose agents run in Substrate, with the New agent form open, one write of the repository, the branch, a name, a command carrying 2,300 countable characters and Enter starts the agent with no further byte sent, and the argument it got equals the typed one. Without the vendored crossterm going back for what a read left (`vendor/crossterm/VENDORED.md`) the form stayed open with the command cut short for the test's whole 60 seconds, and one more byte did not start the agent either.
+- **Asserts:** on a deck whose agents run in Substrate, with the New agent form open, one write of the repository, the branch, a name, a command carrying 2,300 countable characters and Enter opens the review with no further byte sent, and the argument the agent it starts got equals the typed one. Without the vendored crossterm going back for what a read left (`vendor/crossterm/VENDORED.md`) the form stayed open with the command cut short for the test's whole 60 seconds, and one more byte did not start the agent either.
 - **Does not assert:** input that keeps coming, or a resize during it (the vendored crate's own tests, `vendor/crossterm/VENDORED.md`); a bracketed paste (the form takes its first line, `ui_repository_form` unit tests); the desktop's form, whose input comes from the webview rather than a terminal read; a remote deck reached through `connect` (`substrate/kind/031`, `substrate/kind/033`).
 - **Platform coverage:** mac+linux.
 
@@ -23001,7 +23001,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/031 — A first install from an empty namespace opens in the TUI and starts an agent.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards (`tests/support/cluster_install.rs`, whose cleanup failing fails the test); self-skips without the cluster, images, dummy Secret and stub.
 - **Agent:** shell stand-in in the deck's agent image; dummy git credential only.
-- **Asserts:** `cluster-deck prepare`, the `helm` command it prints and every command `cluster-deck owner-commands` prints (step 4's `kubectl edit` through a scripted editor) succeed in order; `remote add --kubernetes` records the deck's id; `connect` in a PTY shows the dashboard, the New agent form's approval words, and an agent cloned from the stub repository that answers typed input; the deck lists that one agent.
+- **Asserts:** `cluster-deck prepare`, the `helm` command it prints and every command `cluster-deck owner-commands` prints (step 4's `kubectl edit` through a scripted editor) succeed in order; `remote add --kubernetes` records the deck's id; `connect` in a PTY shows the dashboard, the review of what the New agent form asked for, and an agent cloned from the stub repository that answers typed input; the deck lists that one agent.
 - **Does not assert:** the desktop app's backend (`substrate/kind/032`) or its UI, a published chart, or the release's images.
 - **Platform coverage:** Linux with KinD.
 
@@ -23116,6 +23116,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** `cluster-deck credentials … --yes --chart <checkout chart>` with a second credential added replaces the pod, the deck lists the new credential, the running agent comes back still reaching only the first host, and an agent started afterwards reaches both hosts with the dummy credential.
 - **Does not assert:** that each host receives its own value (`substrate/kind/045`).
 - **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/057 — In the TUI of a deck on KinD, a team starts from its review, each role in a sandbox of its own.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster, its e2e image and the stub git server.
+- **Agent:** shell stand-ins, a lead and a coder, each in an actor.
+- **Asserts:** the deck reads the branch in a sandbox and the review says that no person approved it, with nothing started; after Start each role has an actor of its own and its pane shows the reviewed commit.
+- **Does not assert:** real agents, or what a changed repository asks (`substrate/trust/017`).
+- **Platform coverage:** Linux with the developer KinD cluster.
 
 #### substrate/secret
 
@@ -23463,11 +23470,11 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the actor being deleted (`substrate/kind/001`).
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
-##### substrate/work/004 — Both New agent forms ask for a repository and show size sources and what Start approves.
+##### substrate/work/004 — Both New agent forms ask for a repository, show size sources and offer a review first.
 - **Layer:** Vitest (`desktop/src/components/NewAgentDialog.test.tsx`) and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`); the TUI form's own tests are `substrate/start/003`.
 - **Agent:** none.
-- **Asserts:** a cluster deck's form asks for Repository, Branch, Subdirectory, CPU and Memory, shows the size's source, and explains that Start approves the repository's settings and hooks on this deck, for later starts too. The desktop memory override shows `set here`; machine decks retain the directory form.
-- **Does not assert:** a successful clone (`substrate/work/001`) or what the deck then asks again about (`substrate/trust/004`).
+- **Asserts:** a cluster deck's form asks for Repository, Branch, Subdirectory, CPU and Memory, shows the size's source, and says that Review shows what would run before anything starts. The desktop memory override shows `set here`; machine decks retain the directory form.
+- **Does not assert:** the review (`substrate/trust/011`, `substrate/trust/013`) or a successful clone (`substrate/work/001`).
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
 #### substrate/trust
@@ -23489,21 +23496,21 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/003 — What decides an agent's permissions is named for each supported agent.
 - **Layer:** fast unit (`src/substrate/repository_trust.rs`).
 - **Agent:** none; file names from each CLI's own documentation, linked from `docs/develop/repository-trust.md`.
-- **Asserts:** for each supported agent, which files of a repository count, in its top folder and in a package, and which do not, those that only instruct the agent and another agent's among them; a command with no known agent counts every agent's; the files of a declared agent and of the command's own both count; a file or folder that a word of a plain command names counts; for a command with shell syntax, quoted or not, or one that names the top folder or a path outside the repository, any change in the repository asks again, with the reason.
+- **Asserts:** for each supported agent, which files of a repository count, in its top folder and in a package, and which do not, those that only instruct the agent and another agent's among them; a command with no known agent counts every agent's; the files of a declared agent and of the command's own both count; a file or folder that a word of a plain command names counts; for a command with shell syntax, quoted or not, or one that names the top folder or a path outside the repository, or starts a program the deck does not know or a launcher with options, any change in the repository asks again, with the reason; the files devbox, npm, make and the like read their scripts from count in the start folder and above it, also when added later, and an agent started directly counts none of them.
 - **Does not assert:** that a CLI reads the files its documentation names.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/trust/004 — A trusted repository asks again on any change to what decides permissions, and on nothing else.
 - **Layer:** fast unit (`src/substrate/repository_trust.rs`).
 - **Agent:** none.
-- **Asserts:** each change asks once and says what changed, a narrowing, a new credential, another Secret or variable for one and a role added or removed among them; what a role is told, `on_demand` and the workers' timeout start with a notice instead, once; noting that notice grants nothing; revoking covers everything started from the repository and no other repository; a trust file that cannot be read refuses; the digest covers the repository, the commit, the team, its permissions and what its roles are told.
+- **Asserts:** each change asks once and says what changed, a narrowing, a new credential, another Secret or variable for one and a role added or removed among them; what a role is told, `on_demand` and the workers' timeout start with a notice instead, once; noting that notice grants nothing; revoking covers everything started from the repository and no other repository, and wins over an approval that was under way; a trust file that cannot be read refuses; the digest covers the repository, the commit, the team, its permissions and what its roles are told.
 - **Does not assert:** who may approve (`substrate/trust/006`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/trust/005 — The sandbox a repository is read in is always deleted.
 - **Layer:** fast unit (`src/substrate/bootstrap.rs`), with a host in memory.
 - **Agent:** none.
-- **Asserts:** the host is asked for the commit first and then for the files at that commit; the sandbox is in the actor map as never started while it exists, and is deleted and forgotten after a success, git's error, a project file that is not valid, a host too old to be asked and a reading that takes too long; one that Substrate would not delete stays in the map and is deleted by the next daemon; what a failed reading says repeats no value from the repository.
+- **Asserts:** the host is asked for the commit first and then for the files at that commit; the sandbox is in the actor map as never started while it exists, and is deleted and forgotten after a success, git's error, a project file that is not valid, a host too old to be asked, one of another link version, which is not asked again, and a reading that takes too long; each of those ends before a client stops waiting, a reading whose turn never comes included; one that Substrate would not delete stays in the map and is deleted by the next daemon; what a failed reading says repeats no value from the repository.
 - **Does not assert:** a real actor (`substrate/kind/038`).
 - **Platform coverage:** mac+linux.
 
@@ -23517,7 +23524,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/007 — A prepared team starts what was approved, at its commit.
 - **Layer:** fast unit (`src/substrate/repository_runs.rs`), with a host in memory.
 - **Agent:** none.
-- **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was revoked or replaced starts nothing; a single agent is one role; two teams of one name, a name no team has and an unsafe name are refused; nothing of the client's environment but the pane's id is left; what a repository says is cleaned where it is shown and not where it is run; a machine deck's folder is never a run.
+- **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was revoked or replaced starts nothing; a single agent is one role; two teams of one name, a name no team has and an unsafe name are refused; nothing of the client's environment but the pane's id is left; what a repository says is cleaned where it is shown and not where it is run; a machine deck's folder is never a run; a lead that lost its conversation is told its role and task again, and no other agent is.
 - **Does not assert:** a role running (`substrate/trust/008`).
 - **Platform coverage:** mac+linux.
 
@@ -23542,6 +23549,48 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** that Substrate's gateway enforces the policy.
 - **Platform coverage:** mac+linux.
 
+##### substrate/trust/011 — The TUI's review shows what would run, and Start approves that and no more.
+- **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with `insta` snapshots).
+- **Agent:** none.
+- **Asserts:** the review lists the commit and each role with its agent, command and credentials, and says whether the start is new, trusted or changed and what changed; Start starts the team, or the one agent with its size, that the deck prepared; Revoke trust says what it did and leaves the start new; no key approves before the review was read to its end and was up a moment, while a trusted start needs no reading; another team of the repository is a key away; a refused approval keeps the review; on a short terminal the buttons stay in view.
+- **Does not assert:** what the deck compares (`substrate/trust/004`), or the desktop's review (`substrate/trust/013`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/trust/012 — In the TUI, a start an agent asked for opens in the same review, with Approve and Deny.
+- **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with an `insta` snapshot).
+- **Agent:** none.
+- **Asserts:** the waiting start is read again when it is opened; Approve approves what is shown and starts nothing in the client, and Deny answers the deck's request; one the deck cannot read keeps waiting and says why.
+- **Does not assert:** that the agent is told (`substrate/trust/015`, `substrate/trust/018`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/trust/015 — A deck in a cluster lists an agent's unapproved start once, keeps it over a restart, and tells the agent the answer.
+- **Layer:** fast unit (`src/trust_requests.rs`, `src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; a kept request comes back under its number after a restart, and one about a machine's project does not.
+- **Does not assert:** delivery into an inbox (`substrate/trust/018`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/016 — In the TUI, a person starts a repository's team from its review and sees its panes.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_repository_review.rs`), on direct agent hosts, with a git shim in place of the transport.
+- **Agent:** none; each role is a script that prints and waits.
+- **Asserts:** the review shows both roles' commands and that no person approved them, and nothing runs before Start; after it the team's tab shows what both roles print, and the deck lists both.
+- **Does not assert:** a sandbox (`substrate/kind/057`), or a real agent.
+- **Platform coverage:** linux.
+
+##### substrate/trust/017 — In the TUI, the review shows what changed since the approval, and revokes it.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_repository_review.rs`).
+- **Agent:** none.
+- **Asserts:** a changed prompt is listed as a change that does not ask, with Revoke trust, which leaves the team new; a changed command is listed as a change since the approval; nothing starts.
+- **Does not assert:** the deck's other comparisons (`substrate/trust/004`).
+- **Platform coverage:** linux.
+
+##### substrate/trust/018 — A start an agent asked for waits on the dashboard until a person answers it, and the agent is told.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_repository_review.rs`).
+- **Agent:** none; a script asks the deck over its sandbox's own link.
+- **Asserts:** the dashboard counts one approval waiting and opens nothing; `p` opens its review; Approve starts nothing, clears the count and puts a notice in the agent's inbox.
+- **Does not assert:** a denial's notice (`substrate/trust/012`).
+- **Platform coverage:** linux.
+
 #### substrate/start
 
 ##### substrate/start/001 — Cluster decks refuse shells and directory starts.
@@ -23558,17 +23607,17 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the limits an actor gets (`substrate/kind/036`).
 - **Platform coverage:** mac+linux+windows.
 
-##### substrate/start/003 — The TUI's New agent form on a cluster deck sends what was typed, and comes back when the deck refuses it.
+##### substrate/start/003 — The TUI's New agent form on a cluster deck asks for one agent or a team, and has the deck read what was typed.
 - **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with `insta` snapshots).
 - **Agent:** none.
-- **Asserts:** the form says what an empty branch and subdirectory mean, where each size comes from and what Start approves; typing, Tab and a paste fill it, and Enter on the last field sends the repository, branch, subdirectory and the one size typed, named after the repository when no name was typed; nothing is sent without a repository or a command, and the form says which is missing; a refused start reopens the form with everything typed and the deck's reason, and a refusal of another start does not; on a terminal too short to show what Start approves, neither Start nor Enter starts anything, Start is not offered and the key row says to make the terminal taller.
-- **Does not assert:** the desktop's form (`substrate/work/004`), or the started agent (`substrate/pane/001`).
+- **Asserts:** the form says what an empty branch and subdirectory mean and where each size comes from; choosing a team asks for its task instead of a command and a size; typing, Tab and a paste fill it, and Enter on the last field has the deck read the repository, branch and subdirectory; nothing is read without a repository, or without a command for one agent, and the form says which is missing; while the deck reads, the form shows for how long, and Esc goes back with everything typed; a refusal shows the deck's reason and keeps what was typed.
+- **Does not assert:** the desktop's form (`substrate/work/004`), the review (`substrate/trust/011`) or the started agent (`substrate/pane/001`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/start/004 — A cluster deck withholds the verbs that work on its own folders.
 - **Layer:** fast unit (`src/daemon_protocol.rs`), with raw frames to a cluster deck's attach socket.
 - **Agent:** none.
-- **Asserts:** every `CAP_*` constant is either advertised or withheld by a cluster deck, never both; a machine deck advertises what it always did; listing folders, projects, preparing a team or workflow from a path, starting a prepared agent, and reading, approving, denying or editing a project's trust and role commands are each refused before any handler with one reason, and nothing is written under the folder named.
+- **Asserts:** every `CAP_*` constant is either advertised or withheld by a cluster deck, never both; a machine deck advertises what it always did; listing folders, projects, preparing a team or workflow from a path, starting a prepared agent, and reading, approving or editing a project's trust and role commands are each refused before any handler with one reason, and nothing is written under the folder named.
 - **Does not assert:** the clients' views of a withheld capability, which read the advertised set (`daemon_bridge`'s New agent and project reasons), or `stop-daemon` and `restart-daemon`, which stay advertised until M9b.
 - **Platform coverage:** mac+linux+windows for the capability walk; mac+linux for the raw frames.
 
@@ -24758,3 +24807,17 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** while the settings cannot be read, a registered deck is not listed, nothing is put into force and the window is told nothing; once they read again, the next poll applies the change whole though the cluster file did not change again.
 - **Does not assert:** a real unreadable `desktop.toml`; the settings read is scripted.
 - **Platform coverage:** linux, macOS.
+
+##### substrate/trust/013 — The desktop's New agent reviews a repository's start before it starts.
+- **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`), on a fake deck.
+- **Agent:** none.
+- **Asserts:** one agent starts only after Start, from what was prepared and with only the size that was typed; a team starts with its task and is asked for no command or size; a reading is shown and can be cancelled, and its late answer opens nothing; what changed without asking is listed with Revoke trust, which leaves the start new; Start does nothing as the review is drawn, or, unless it is trusted, before its text was on screen to its end.
+- **Does not assert:** the backend's words, which `the_review_uses_the_tuis_words` (`desktop/src-tauri/src/repository_start.rs`) compares with the TUI's.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/trust/014 — In the desktop app, a start an agent asked for is counted, and a person opens its review.
+- **Layer:** Vitest (`desktop/src/TrustRequests.test.tsx`), on a fake deck.
+- **Agent:** none.
+- **Asserts:** nothing opens by itself; Approve approves what is shown and starts nothing; Close leaves it waiting; Deny names the request; one answered in another client closes with a notice; one that cannot be read keeps waiting and offers no answer.
+- **Does not assert:** a deck's own list (`substrate/trust/015`).
+- **Platform coverage:** mac+linux+windows.

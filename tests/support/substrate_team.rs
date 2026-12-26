@@ -1,6 +1,7 @@
 //! Team fixtures that use each role's actual CLI and terminal, on a cluster deck.
+#![allow(dead_code)] // each test binary uses its own part
 
-use crate::common;
+use crate::{common, directory};
 use dot_agent_deck::daemon_protocol::AttachRequest;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -14,12 +15,20 @@ while IFS= read -r line; do eval "$line"; done"#;
     format!("exec sh -c {}", shlex::try_quote(script).unwrap())
 }
 
+/// The team's name.
+pub const NAME: &str = "substrate-team";
+
+pub fn project_file(worker: &str, clear: bool) -> String {
+    format!(
+        "[[orchestrations]]\nname='{NAME}'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nagent='claude'\nclear={clear}\ncommand={}\n",
+        toml::Value::String(shell_command()),
+        toml::Value::String(worker.into())
+    )
+}
+
 pub fn configure(deck: &common::TuiDeck, worker: &str, clear: bool) {
-    std::fs::write(deck.workdir().join(".dot-agent-deck.toml"), format!(
-        "[[orchestrations]]\nname='substrate-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nagent='claude'\nclear={clear}\ncommand={}\n",
-        toml::Value::String(shell_command()), toml::Value::String(worker.into())
-    )).unwrap();
-    deck.approve_project_trust(deck.workdir());
+    let file = deck.workdir().join(".dot-agent-deck.toml");
+    std::fs::write(file, project_file(worker, clear)).unwrap();
 }
 
 pub fn request(deck: &common::TuiDeck, value: Value) -> Value {
@@ -29,21 +38,42 @@ pub fn request(deck: &common::TuiDeck, value: Value) -> Value {
     serde_json::to_value(reply).unwrap()
 }
 
+/// The start of `role`, from the folder its team's project file is in.
+fn body(deck: &common::TuiDeck, role: &str, command: &str) -> Value {
+    json!({"op":"start-agent", "command":command,
+        "cwd":deck.workdir(),"display_name":role,"agent_type":"claude_code",
+        "rows":50,"cols":220,"env":[["DOT_AGENT_DECK_PANE_ID",role]],
+        "tab_membership":{"kind":"orchestration","name":NAME,
+            "role_index":if role == "orchestrator" {0} else {1},
+            "role_name":role,"is_start_role":role == "orchestrator",
+            "orchestration_id":"substrate-team-instance","orchestration_cwd":deck.workdir()}
+    })
+}
+
 pub fn start(deck: &common::TuiDeck, role: &str, command: &str) -> String {
-    request(
-        deck,
-        json!({"op":"start-agent", "command":command,
-            "cwd":deck.workdir(),"display_name":role,"agent_type":"claude_code",
-            "rows":50,"cols":220,"env":[["DOT_AGENT_DECK_PANE_ID",role]],
-            "tab_membership":{"kind":"orchestration","name":"substrate-team",
-                "role_index":if role == "orchestrator" {0} else {1},
-                "role_name":role,"is_start_role":role == "orchestrator",
-                "orchestration_id":"substrate-team-instance","orchestration_cwd":deck.workdir()}
-        }),
-    )["id"]
-        .as_str()
-        .unwrap()
-        .into()
+    let reply = directory::start(deck.attach_socket_path(), body(deck, role, command));
+    assert_eq!(reply["ok"], true, "{role}: {reply}");
+    reply["id"].as_str().unwrap().into()
+}
+
+/// Start `role` of the run `prepared` from `repository`.
+pub fn start_prepared(
+    deck: &common::TuiDeck,
+    role: &str,
+    repository: &Value,
+    prepared: &Value,
+) -> String {
+    let mut body = body(deck, role, "");
+    let fields = body.as_object_mut().unwrap();
+    // The deck fills in what a role of the repository's runs.
+    for filled in ["command", "cwd", "display_name", "agent_type"] {
+        fields.remove(filled);
+    }
+    let mut from = repository.clone();
+    from["prepared"] = prepared["prepared"].clone();
+    fields.insert("repository".into(), from);
+    fields["tab_membership"]["orchestration_cwd"] = prepared["project_dir"].clone();
+    request(deck, body)["id"].as_str().unwrap().into()
 }
 
 pub fn records(deck: &common::TuiDeck) -> Vec<Value> {

@@ -1665,6 +1665,13 @@ const HOST_BEFORE_ADOPTION: &str = "the agent image's dot-agent-deck is too old 
      back after DOT Deck restarts, so the agent cannot be taken back; rebuild the image to keep \
      agents across restarts";
 
+/// Why a host of another link version, with no agent in it, is given up.
+pub(super) fn cannot_talk_to_the_image(why: &str) -> String {
+    format!(
+        "the agent image's dot-agent-deck cannot talk to this daemon ({why}): rebuild the image"
+    )
+}
+
 /// PRD #2662 M9b: why an agent that runs in an image of another link version
 /// cannot be reached, as after an upgrade of the deck across such a change.
 /// The deck's saved record of it stays as it was, so the version before can
@@ -3456,10 +3463,7 @@ impl Core {
                 ConnectError::Fatal(if self.fate.may_have_run.load(Ordering::SeqCst) {
                     cannot_talk_to_a_running_agent(&error.message)
                 } else {
-                    format!(
-                        "the agent image's dot-agent-deck cannot talk to this daemon ({}): rebuild the image",
-                        error.message
-                    )
+                    cannot_talk_to_the_image(&error.message)
                 }),
             ),
             Ok(Frame::Error(error)) => Err(ConnectError::Retry(format!(

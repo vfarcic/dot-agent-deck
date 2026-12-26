@@ -1434,6 +1434,22 @@ desktopScenario("add-deck-settings", async (page) => {
   await dialog.getByLabel("Deck name").blur();
 });
 
+// A credential the list does not name, typed: what it is for, and its Secret
+// with the variable and the header it is sent in.
+desktopScenario("add-deck-custom-credential", async (page) => {
+  await overview(page, "docs", "&installed=claude,codex,opencode");
+  await page.getByTestId("overview-add-deck").click();
+  await page.getByRole("dialog", { name: "Add a deck" }).getByTestId("add-deck-by-hand").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck in a Kubernetes cluster" });
+  await dialog.getByTestId("cluster-setup-advanced").click();
+  await dialog.getByTestId("cluster-setup-add-credential").click();
+  await dialog.getByLabel("What credential 1 is for").fill("custom:models.example.com");
+  const secret = dialog.getByLabel("Secret of credential 1");
+  await secret.fill("agent-secrets/models/key,env=MODELS_KEY");
+  await secret.scrollIntoViewIfNeeded();
+  await expect(secret).toBeFocused();
+});
+
 // PRD #2662 M9d — Prepare and show the command, the TUI's
 // `add-deck-confirm`: without a usable helm, what it writes in the cluster
 // and on this computer, before it writes.
@@ -2572,10 +2588,90 @@ desktopScenario("substrate-new-agent", async (page) => {
   await expect(page.getByTestId("new-agent-memory-source")).toHaveText("set here");
 });
 
+// PRD #2662 M9f — press Review and wait for what would run to take answers.
+async function reviewStart(page: Page): Promise<Locator> {
+  await page.getByTestId("new-agent-start").click();
+  const review = page.getByTestId("repository-review");
+  await expect(review.getByTestId("repository-review-body")).toBeVisible();
+  await expect(review).toHaveAttribute("data-keys-ready", "true");
+  return review;
+}
+
+async function startReviewed(page: Page): Promise<void> {
+  const review = await reviewStart(page);
+  await review.getByRole("button", { name: "Start" }).click();
+}
+
+// The same form asking for a team of the repository's, `scene` being what the
+// preview's repository answers.
+async function teamInNewAgent(page: Page, scene: string): Promise<void> {
+  await page.goto(`/?fixture=1&state=docs&substrate=1&repository=${scene}`);
+  await page.getByTestId("overview-new-agent").click();
+  await page.getByTestId("new-agent-repository").fill("https://github.com/acme/widgets");
+  await page.getByTestId("new-agent-team").click();
+  await page.getByTestId("new-agent-task").fill("Fix the failing checkout.");
+  await page.getByTestId("new-agent-task").evaluate((input) => (input as HTMLInputElement).blur());
+}
+
+desktopScenario("repository-team-form", async (page) => {
+  await teamInNewAgent(page, "new");
+  await expect(page.getByTestId("new-agent-review-first")).toBeVisible();
+});
+
+desktopScenario("repository-reading", async (page) => {
+  await teamInNewAgent(page, "reading");
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("repository-reading")).toBeVisible();
+});
+
+desktopScenario("repository-refused", async (page) => {
+  await teamInNewAgent(page, "refused");
+  await page.getByTestId("new-agent-branch").fill("next");
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("new-agent-error")).toContainText("could not be read");
+});
+
+desktopScenario("repository-review-new", async (page) => {
+  await teamInNewAgent(page, "new");
+  await expect((await reviewStart(page)).getByTestId("repository-review-state")).toContainText("New:");
+});
+
+desktopScenario("repository-review-news", async (page) => {
+  await teamInNewAgent(page, "news");
+  const review = await reviewStart(page);
+  await expect(review.getByTestId("repository-review-changes")).toContainText("prompt changed");
+  await expect(review.getByRole("button", { name: "Revoke trust" })).toBeVisible();
+});
+
+desktopScenario("repository-revoked", async (page) => {
+  await teamInNewAgent(page, "news");
+  await (await reviewStart(page)).getByRole("button", { name: "Revoke trust" }).click();
+  await expect(page.getByTestId("repository-review-said")).toContainText("was revoked");
+});
+
+desktopScenario("repository-review-changed", async (page) => {
+  await teamInNewAgent(page, "changed");
+  await expect((await reviewStart(page)).getByTestId("repository-review-state")).toContainText("Changed since a person approved it");
+});
+
+// A start an agent asked for: the marker over the Dashboard, then its review.
+desktopScenario("repository-waiting", async (page) => {
+  await page.goto("/?fixture=1&state=docs&substrate=1&repository=waiting");
+  await expect(page.getByTestId("trust-waiting-marker")).toContainText("1 approval waiting");
+});
+
+desktopScenario("repository-review-waiting", async (page) => {
+  await page.goto("/?fixture=1&state=docs&substrate=1&repository=waiting");
+  await page.getByTestId("trust-waiting-marker").getByRole("button").click();
+  const review = page.getByTestId("repository-review");
+  await expect(review).toHaveAttribute("data-keys-ready", "true");
+  await expect(review.getByRole("button", { name: "Approve" })).toBeVisible();
+});
+
 // Start that agent and wait for its pane.
 async function startInSubstrate(page: Page, state: string): Promise<void> {
   await repositoryInNewAgent(page, state);
-  await page.getByTestId("new-agent-start").click();
+  await startReviewed(page);
   const pane = page.getByTestId("agent-pane-overlay");
   await expect(pane).toBeVisible();
   await expect(pane.locator(".xterm-screen canvas").first()).toBeVisible();
@@ -2599,7 +2695,7 @@ desktopScenario("substrate-reconnecting", async (page) => {
 desktopScenario("substrate-start-failed", async (page) => {
   await useDomTerminal(page);
   await repositoryInNewAgent(page, "start-failed");
-  await page.getByTestId("new-agent-start").click();
+  await startReviewed(page);
   await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
   await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · start failed");
   await expect(page.locator("[data-testid^='start-failed-line-']").first()).toContainText("Did not start: the cluster has no room for the agent");
@@ -2612,7 +2708,7 @@ desktopScenario("substrate-start-failed", async (page) => {
 desktopScenario("substrate-ended", async (page) => {
   await useDomTerminal(page);
   await repositoryInNewAgent(page, "ended");
-  await page.getByTestId("new-agent-start").click();
+  await startReviewed(page);
   await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
   await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · ended");
   await expect(page.locator("[data-testid^='kept-line-']").first()).toContainText("Ended: the agent exited by itself. Its sandbox was kept");
@@ -2625,7 +2721,7 @@ desktopScenario("substrate-ended", async (page) => {
 desktopScenario("substrate-restart-unconfirmed", async (page) => {
   await useDomTerminal(page);
   await repositoryInNewAgent(page, "restarted");
-  await page.getByTestId("new-agent-start").click();
+  await startReviewed(page);
   await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
   await expect(page.locator(".placement-badge").first()).toHaveText("Substrate");
   await expect(page.locator("[data-testid^='restart-line-'][data-testid$='-0']").first()).toContainText("DOT Deck restarted: earlier output is gone");

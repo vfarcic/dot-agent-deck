@@ -1172,6 +1172,13 @@ fn unit_prompt(
 /// [`crate::spawn::post_seed`]), and nothing confirms the agent read it.
 pub const SPAWNED_OPENING: &str = "dispatch: spawned isolated";
 
+/// Why a deck in a cluster dispatches nothing: a unit starts in a worktree of
+/// a folder of the deck's machine, and such a deck starts agents from a
+/// repository.
+pub const REFUSED_ON_A_CLUSTER_DECK: &str = "this deck runs in a cluster and does not dispatch \
+     work, so nothing was started. Delegate to a role of your team, or ask the person to start an \
+     agent or a team from the repository with New agent.";
+
 /// [`handle_dispatch_at`] with no `--dir`: the unit gets a new worktree.
 pub async fn handle_dispatch(
     ctx: &DispatchContext,
@@ -1200,6 +1207,14 @@ pub async fn handle_dispatch_at(
     launch: LaunchChoice<'_>,
     dir: Option<&str>,
 ) -> DispatchResult {
+    if ctx.registry.deck_kind().is_cluster() {
+        return DispatchResult {
+            worktree_dir: PathBuf::new(),
+            success: false,
+            message: format!("dispatch: {REFUSED_ON_A_CLUSTER_DECK}"),
+            unit_id: None,
+        };
+    }
     let paths = derive_dispatch_paths(&ctx.working_dir, name);
     let clone_dir = ctx.working_dir.clone();
     // PRD #468: the existing directory a `--dir` dispatch starts in, checked

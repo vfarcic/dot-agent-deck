@@ -47,6 +47,7 @@ mod selection_capture;
 mod selection_saves;
 // Issue #1635: noticing a newer release and upgrading this machine's copies
 // (the app and the CLI beside it) on the root crate's shared core.
+mod repository_start;
 mod self_upgrade;
 mod settings;
 mod star_prompt;
@@ -88,9 +89,9 @@ use crate::daemon_bridge::{DaemonLinks, bootstrap, get_snapshot, snapshot_with};
 use crate::dto::{
     BootstrapOptions, ConnectionStatus, DesktopAction, DesktopActionError, DesktopActionResult,
     DesktopAgentOption, DesktopDirectoryListing, DesktopListingOptions, DesktopNewAgentOptions,
-    DesktopNewAgentOrchestrations, DesktopSnapshot, TerminalAttachResult, desktop_agent_registry,
-    map_resolved_project, mint_desktop_pane_id, safe_message, validate_agent_id,
-    validate_dimensions, validate_pasted_project_path, validate_start_fields,
+    DesktopNewAgentOrchestrations, DesktopSnapshot, RepositoryTeamStart, TerminalAttachResult,
+    desktop_agent_registry, map_resolved_project, mint_desktop_pane_id, safe_message,
+    validate_agent_id, validate_dimensions, validate_pasted_project_path, validate_start_fields,
 };
 use crate::settings::DesktopSettings;
 use crate::terminal::DesktopState;
@@ -324,6 +325,14 @@ impl OrchestrationDaemon for DaemonClient {
         options: StartAgentOptions,
         prep_token: &str,
     ) -> Result<GatedQuery<String>, RoleStartFailure> {
+        // PRD #2662 M9f: a repository's team names what was prepared itself.
+        if options.repository.is_some() {
+            return self
+                .start_agent(options)
+                .await
+                .map(GatedQuery::Answered)
+                .map_err(RoleStartFailure::from_client);
+        }
         self.start_prepared_role(options, prep_token)
             .await
             .map_err(RoleStartFailure::from_client)
@@ -897,6 +906,33 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
     cols: u16,
     orchestration_id: &str,
 ) -> Result<OrchestrationLaunchResult, LaunchFailure> {
+    launch_orchestration(
+        daemon,
+        orchestration,
+        display_title,
+        prepared,
+        None,
+        rows,
+        cols,
+        orchestration_id,
+    )
+    .await
+}
+
+/// [`launch_configured_orchestration`], or with `repository` a team of one on
+/// a deck in a cluster (PRD #2662 M9f), whose orchestrator the deck gives its
+/// first message itself.
+#[allow(clippy::too_many_arguments)]
+async fn launch_orchestration<D: OrchestrationDaemon + Sync>(
+    daemon: &D,
+    orchestration: &str,
+    display_title: Option<&str>,
+    prepared: &PreparedOrchestration,
+    repository: Option<&RepositorySource>,
+    rows: u16,
+    cols: u16,
+    orchestration_id: &str,
+) -> Result<OrchestrationLaunchResult, LaunchFailure> {
     if prepared.roles.iter().filter(|role| role.start).count() != 1 {
         return Err(
             "the daemon prepared an orchestration without exactly one start role; nothing was started"
@@ -916,7 +952,7 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
             continue;
         }
         let pane_id = mint_desktop_pane_id();
-        let options = configured_role_start_options(
+        let mut options = configured_role_start_options(
             orchestration,
             &prepared.path,
             role,
@@ -927,6 +963,10 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
             rows,
             cols,
         );
+        if let Some(repository) = repository {
+            options.repository = Some(repository.clone());
+            options.cwd = None;
+        }
         // Every role that had started before this one — named in the error
         // whatever the rollback then manages, because it is what the user has
         // to know was touched. Taken before any reconciliation adds the failed
@@ -1009,6 +1049,7 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
         ));
     };
     let delivered_by_deck = match daemon.launched_agent_type(&start_agent_id).await {
+        _ if repository.is_some() => true,
         Ok(agent_type) => agent_type == Some(AgentType::Pi),
         Err(error) => {
             let rollback = rollback_orchestration_agents(daemon, &started).await;
@@ -5080,10 +5121,7 @@ async fn start_agent_action(
         seed: whats_new_seed,
         ..Default::default()
     };
-    let within = match &options.repository {
-        Some(_) => dot_agent_deck::substrate::repository::START_TIMEOUT,
-        None => ORCHESTRATION_ROLE_START_TIMEOUT,
-    };
+    let within = ORCHESTRATION_ROLE_START_TIMEOUT;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     // PRD #1223 audit F4: bounded like every role start, so the New agent
@@ -5286,6 +5324,53 @@ async fn start_orchestration_on(
         &prepared,
         rows,
         cols,
+        &mint_orchestration_id(),
+    )
+    .await
+    .map_err(|failure| DesktopActionError::launch(failure.message, failure.unconfirmed_stops))?;
+    Ok(StartedOrchestration {
+        start_agent_id: launched.start_agent_id,
+        agent_ids: launched.agent_ids,
+        scope,
+        incarnation: launched.incarnation,
+    })
+}
+
+/// PRD #2662 M9f: start the team `start`, which the deck `deck_id` names
+/// prepared as `repository.prepared` in `project_dir`.
+async fn start_repository_team(
+    state: &DesktopState,
+    deck_id: &str,
+    team: RepositoryTeamStart,
+) -> Result<StartedOrchestration, DesktopActionError> {
+    let RepositoryTeamStart {
+        repository,
+        project_dir,
+        start,
+        display_title,
+        rows,
+        cols,
+    } = team;
+    let request = validate_orchestration_start(StartOrchestrationRequest {
+        path: project_dir,
+        orchestration: start.orchestration.clone().unwrap_or_default(),
+        display_title,
+        config_revision: None,
+        rows,
+        cols,
+    })?;
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let client = bind_launch(&daemon.client).await?;
+    let launched = launch_orchestration(
+        &client,
+        &request.orchestration,
+        request.display_title.as_deref(),
+        &repository_start::as_prepared(&start, request.path),
+        Some(&repository),
+        request.rows,
+        request.cols,
         &mint_orchestration_id(),
     )
     .await
@@ -6169,6 +6254,16 @@ async fn desktop_run_action(
             result_agent_incarnation = Some(started.incarnation);
             result_agent_ids = started.agent_ids;
         }
+        DesktopAction::StartRepositoryTeam { deck_id, team } => {
+            let started = start_repository_team(&state, &deck_id, team).await?;
+            if let Some(snapshot) = target_deck_snapshot(&state.daemon, &started.scope).await {
+                emit_snapshot(&app, &snapshot);
+            }
+            state.request_refetch(&started.scope.identity());
+            result_agent_id = Some(started.start_agent_id);
+            result_agent_incarnation = Some(started.incarnation);
+            result_agent_ids = started.agent_ids;
+        }
         DesktopAction::StopAgent {
             deck_id,
             agent_id,
@@ -6538,6 +6633,9 @@ pub fn run() {
             trust_review::desktop_project_trust_state,
             trust_review::desktop_approve_project_trust,
             trust_review::desktop_deny_trust_request,
+            repository_start::desktop_resolve_repository,
+            repository_start::desktop_approve_repository_start,
+            repository_start::desktop_revoke_repository_trust,
             agent_permission::desktop_answer_agent_permission,
             star_prompt::desktop_star_prompt_launch,
             star_prompt::desktop_star_prompt_choose,
@@ -8129,6 +8227,57 @@ command = "configured-planner"
             daemon.submissions.lock().unwrap().is_empty(),
             "a launch that failed closed must not brief a coordinator"
         );
+    }
+
+    /// Scenario: start a team of a repository on a deck in a cluster (PRD #2662
+    /// M9f). Each role's start names what the deck prepared and no folder, and
+    /// the deck is left to tell the orchestrator its task. When the second role
+    /// is refused, the error names it, why, and the role before it, which is
+    /// stopped.
+    #[tokio::test]
+    async fn a_repositorys_team_starts_from_what_was_prepared_and_a_failed_role_is_named() {
+        let repository = RepositorySource {
+            url: "https://github.com/acme/widgets".into(),
+            prepared: Some("0123456789abcdef0123456789abcdef".into()),
+            ..Default::default()
+        };
+        let launch = async |daemon: &FakeOrchestrationDaemon| {
+            launch_orchestration(
+                daemon,
+                "loop",
+                None,
+                &prepared_orchestration(),
+                Some(&repository),
+                32,
+                120,
+                "orchestration-1",
+            )
+            .await
+        };
+        let daemon = FakeOrchestrationDaemon::new([], Ok(()));
+        launch(&daemon).await.unwrap();
+        for role in daemon.started.lock().unwrap().iter() {
+            assert_eq!(role.repository.as_ref(), Some(&repository));
+            assert_eq!(role.cwd, None);
+        }
+        assert!(daemon.submissions.lock().unwrap().is_empty());
+
+        let daemon = FakeOrchestrationDaemon::new([], Ok(()));
+        daemon
+            .start_results
+            .lock()
+            .unwrap()
+            .extend([Ok("agent-0".to_string()), refused("no room for it")]);
+        let failure = launch(&daemon).await.unwrap_err();
+        let second = daemon.started.lock().unwrap()[1].display_name.clone();
+        let named = format!("role {}: no room for it", second.unwrap());
+        assert!(failure.message.contains(&named), "{}", failure.message);
+        assert!(
+            failure.message.contains("roles already started: "),
+            "{}",
+            failure.message
+        );
+        assert_eq!(*daemon.stopped.lock().unwrap(), ["agent-0"]);
     }
 
     /// PRD #819 audit fix. Scenario: connect to a daemon that speaks this exact

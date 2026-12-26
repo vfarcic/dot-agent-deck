@@ -9,6 +9,8 @@ dot_agent_deck_test_harness::link!();
 #[path = "support/repository_start.rs"]
 #[allow(dead_code)]
 mod repository;
+#[path = "support/repository_review.rs"]
+mod review;
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -77,9 +79,9 @@ fn live_004_haiku_commits_in_its_own_checkout() {
 
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository");
-    deck.wait_for_string("hooks included");
+    deck.wait_for_string("Review shows what would run");
     deck.send_keys(repository::URL.as_bytes());
-    deck.send_keys(b"\tmain\t\t1\t2Gi\t\t");
+    deck.send_keys(b"\tmain\t\t\t1\t2Gi\t\t\x15");
     // A stand-in named claude, so the deck takes the command for Claude's. It
     // waits until its private home in the host is seeded and becomes the real
     // one; nothing reaches a model before that.
@@ -89,6 +91,7 @@ fn live_004_haiku_commits_in_its_own_checkout() {
     );
     deck.send_keys(command.as_bytes());
     deck.send_keys(b"\r");
+    review::start(&deck);
     assert!(
         common::wait_until(LIMIT, || deck.stream_text().contains("WORK-SEED-GATE")),
         "{}",

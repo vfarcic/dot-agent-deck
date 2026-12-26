@@ -678,6 +678,11 @@ pub struct TrustRequestDto {
     pub digest: String,
     /// What tried to start it (`dispatch`, a schedule's name, …).
     pub asked_by: String,
+    /// PRD #2662 M9f: the start from a repository it is about, which the
+    /// webview hands back to have the deck read it; its review is
+    /// [`crate::repository_start`]'s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<dot_agent_deck::substrate::repository::WaitingStart>,
 }
 
 impl TrustRequestDto {
@@ -695,6 +700,7 @@ impl TrustRequestDto {
             orchestration: request.orchestration.clone(),
             digest: request.digest.clone(),
             asked_by: escape(&request.asked_by),
+            repository: request.repository.clone(),
         })
     }
 }
@@ -1544,6 +1550,14 @@ pub enum DesktopAction {
         rows: Option<u16>,
         cols: Option<u16>,
     },
+    /// PRD #2662 M9f: start a team of a repository on the deck in a cluster
+    /// `deck_id` names, once its review was approved
+    /// ([`crate::repository_start`]).
+    StartRepositoryTeam {
+        deck_id: String,
+        #[serde(flatten)]
+        team: RepositoryTeamStart,
+    },
     StopAgent {
         /// The deck the agent runs on — `connection.deckId`, resolved with
         /// [`DeckScope::resolve`] exactly as the start actions resolve theirs
@@ -1619,6 +1633,23 @@ pub enum DesktopAction {
     DetachTerminal {
         session_id: String,
     },
+}
+
+/// What a [`DesktopAction::StartRepositoryTeam`] starts.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryTeamStart {
+    /// The repository, naming what the deck prepared.
+    pub repository: RepositorySource,
+    /// The team's folder on the deck.
+    pub project_dir: String,
+    /// The team, as the deck described it.
+    pub start: dot_agent_deck::substrate::repository::RepositoryStart,
+    /// The form's Name; absent takes the team's.
+    #[serde(default)]
+    pub display_title: Option<String>,
+    pub rows: Option<u16>,
+    pub cols: Option<u16>,
 }
 
 /// One role a [`DesktopAction::StopOrchestration`] stops: the deck's agent id,

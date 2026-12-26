@@ -3517,6 +3517,15 @@ pub fn detect_from_basename(basename: &str) -> Option<AgentType> {
         .map(|spec| spec.agent_type.clone())
 }
 
+/// The prose name ([`AgentSpec::display_name`]) of the agent whose
+/// [`AgentSpec::label`] is `label`, for text shown to a person from a record
+/// that keeps the label; `label` itself when no shipped agent has it.
+pub fn display_name_of(label: &str) -> &str {
+    ALL.iter()
+        .find(|spec| spec.label == label)
+        .map_or(label, |spec| spec.display_name)
+}
+
 /// Resolve an EXPLICITLY DECLARED agent name to its type — the one rule every
 /// declaration surface shares.
 ///
@@ -4626,6 +4635,14 @@ mod tests {
         assert_eq!(format!("{}", AgentType::OpenCode), "OpenCode");
         assert_eq!(format!("{}", AgentType::Pi), "Pi");
         assert_eq!(format!("{}", AgentType::None), "No agent");
+    }
+
+    /// A person reads the product's own name, and a label no agent has as is.
+    #[test]
+    fn a_label_reads_as_the_agents_own_name() {
+        assert_eq!(display_name_of("ClaudeCode"), "Claude Code");
+        assert_eq!(display_name_of("Codex"), "Codex");
+        assert_eq!(display_name_of("something"), "something");
     }
 
     /// Detection through the registry reproduces the prior `from_command`

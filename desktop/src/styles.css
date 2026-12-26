@@ -1099,6 +1099,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .trust-body .trust-diff-marker { flex: none; width: 1ch; font-weight: 700; white-space: pre; user-select: none; }
 .trust-body .trust-diff-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .trust-body .trust-diff-text strong { text-decoration: underline; }
+.trust-body .repository-changes { margin: 2px 0 6px; padding-left: 22px; color: var(--ink); }
 .trust-body .trust-role { margin-top: 9px; padding-top: 7px; border-top: 1px solid var(--line); }
 .confirm-dialog.trust-dialog .trust-notice, .confirm-dialog.trust-dialog .trust-error { margin: 0 auto 10px; max-width: none; }
 .confirm-dialog.trust-dialog .trust-error { color: var(--red); }
@@ -1225,6 +1226,10 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .new-agent-form.is-repository .new-agent-field { grid-template-columns: 92px minmax(0, 1fr); }
 .new-agent-form.is-repository .new-agent-field.is-size { grid-template-columns: 92px 96px minmax(0, 1fr); }
 .new-agent-field.is-size > .new-agent-hint { grid-column: 3; }
+.new-agent-start-what { margin: 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.new-agent-start-what > legend { float: left; width: 92px; margin-right: -5px; padding: 0; color: var(--muted); font-weight: 650; }
+.new-agent-form.is-repository .new-agent-start-what > label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 400; }
+.new-agent-field input[type="radio"] { height: auto; margin: 0; padding: 0; }
 .new-agent-field > strong { min-width: 0; overflow: hidden; font-family: "JetBrains Mono", monospace; font-size: var(--text-base); text-overflow: ellipsis; white-space: nowrap; }
 .new-agent-field input[data-testid="new-agent-command"] { font-family: "JetBrains Mono", monospace; }
 .new-agent-chips { display: flex; flex-wrap: wrap; gap: 5px; }

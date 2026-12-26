@@ -1,8 +1,7 @@
 import { useId, useRef, type RefObject } from "react";
 import type { RepositoryStart } from "../lib/newAgentDraft";
 
-
-export const EMPTY_REPOSITORY_START: RepositoryStart = { url: "", branch: "", subdirectory: "", cpu: "", memory: "" };
+export const EMPTY_REPOSITORY_START: RepositoryStart = { url: "", branch: "", subdirectory: "", team: false, cpu: "", memory: "", task: "" };
 
 /** The deck's own CPU and memory, as far as it has said. */
 export interface DeckSizes {
@@ -10,13 +9,13 @@ export interface DeckSizes {
   memory?: string;
 }
 
-/** What pressing Start approves, as both clients say it (`APPROVAL` in `src/ui_repository_form.rs`). */
-export const REPOSITORY_APPROVAL = "The agent loads the repository's own settings, hooks included. Start approves them on this deck, for later starts too.";
-/** Start was pressed with no repository, or no command: `NO_REPOSITORY` and `NO_COMMAND` in the TUI's form. */
+/** Under the fields, as the TUI's form says it. */
+export const REVIEW_FIRST = "Review shows what would run, before anything starts.";
+/** Review was pressed with no repository, or no command: `NO_REPOSITORY` and `NO_COMMAND` in the TUI's form. */
 export const NO_REPOSITORY = "Give the repository to clone, such as https://github.com/acme/widgets.";
 export const NO_COMMAND = "Give the command that starts the agent, such as claude.";
 
-type RepositoryField = keyof RepositoryStart;
+type RepositoryField = Exclude<keyof RepositoryStart, "team" | "task">;
 
 const FIELDS: readonly { id: RepositoryField; testId: string; label: string; placeholder?: string }[] = [
   { id: "url", testId: "new-agent-repository", label: "Repository", placeholder: "https://github.com/acme/widgets" },
@@ -35,7 +34,7 @@ function sizeSource(typed: string, deckSize: string | undefined): string {
 /** What a start of `start` sends: the typed values, trimmed, with the empty ones left out. */
 export function repositoryRequest(start: RepositoryStart): { repository: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string } } {
   const given = <K extends RepositoryField>(...keys: K[]) => Object.fromEntries(keys.flatMap((key) => (start[key].trim() ? [[key, start[key].trim()]] : []))) as Partial<Record<K, string>>;
-  const size = given("cpu", "memory");
+  const size = start.team ? {} : given("cpu", "memory");
   return {
     repository: { url: start.url.trim(), ...given("branch", "subdirectory") },
     ...(Object.keys(size).length > 0 ? { size } : {}),
@@ -59,7 +58,15 @@ export function RepositoryStartFields({ value, sizes, disabled, firstRef, onChan
 }) {
   const formId = useId();
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
-  return FIELDS.map(({ id, testId, label, placeholder }, index) => {
+  const choice = (
+    <fieldset key="start" className="new-agent-field new-agent-start-what" disabled={disabled}>
+      <legend>Start</legend>
+      {([[false, "One agent"], [true, "A team from the repository"]] as const).map(([team, label]) => (
+        <label key={label}><input type="radio" name={`${formId}-start`} data-testid={team ? "new-agent-team" : "new-agent-one"} checked={value.team === team} onChange={() => onChange({ ...value, team })} /> {label}</label>
+      ))}
+    </fieldset>
+  );
+  const fields = FIELDS.filter(({ id }) => !value.team || (id !== "cpu" && id !== "memory")).map(({ id, testId, label, placeholder }, index) => {
     const source = id === "cpu" || id === "memory" ? sizeSource(value[id], sizes[id]) : undefined;
     return (
       <div key={id} className={`new-agent-field${source === undefined ? "" : " is-size"}`}>
@@ -91,4 +98,5 @@ export function RepositoryStartFields({ value, sizes, disabled, firstRef, onChan
       </div>
     );
   });
+  return <>{fields.slice(0, 3)}{choice}{fields.slice(3)}</>;
 }

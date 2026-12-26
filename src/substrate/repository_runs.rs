@@ -25,13 +25,14 @@ use serde::{Deserialize, Serialize};
 use super::bootstrap::{self, For, Known};
 use super::repository::{
     ApprovedStart, PreparedRepositoryStart, RepositoryRole, RepositorySource, RepositoryStart,
-    RepositoryTrust, ResolvedRepository,
+    RepositoryTrust, ResolvedRepository, WaitingStart,
 };
 use super::repository_trust::{self as trust, Permissions, Started, TeamSetup, Verdict, shown};
 use crate::agent_pty::{AgentPtyRegistry, SpawnOptions, TabMembership};
 use crate::event::AgentType;
 use crate::orchestrator_context::{Attendance, compose_orchestrator_context};
 use crate::project_config::{CONFIG_FILE_NAME, OrchestrationConfig, OrchestrationRoleConfig};
+use crate::trust_requests::RefusedCaller;
 
 /// The runs' folder, in the deck's state directory.
 const FOLDER: &str = "repository-runs";
@@ -62,6 +63,12 @@ const NOT_THE_RUNS: &str = "this start is not the one that was approved for the 
      agent, command or credentials differ. Start it from its repository again. Nothing was \
      started.";
 
+/// Before what a coordinator is told again ([`told_again`]).
+const TOLD_AGAIN: &str = "Your context was just compacted or cleared, and this restores your \
+     role. Resume coordinating any work under way from where it stands, delegating its next step \
+     to the agents listed here; do not implement, review or audit the work yourself. If you have \
+     not been given any work yet, acknowledge your role and wait for instructions.";
+
 /// One prepared start.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Run {
@@ -86,6 +93,16 @@ pub(crate) struct Ask {
     pub task: Option<String>,
     /// Whether a person approves what they were shown.
     pub approved: bool,
+    /// The agent that asks, when one does.
+    pub agent: Option<Asker>,
+}
+
+/// An agent whose start waits for a person.
+pub(crate) struct Asker {
+    /// What it ran, as the approval's review names it.
+    pub verb: &'static str,
+    /// Who is told the answer; absent for an agent of another deck.
+    pub caller: Option<RefusedCaller>,
 }
 
 /// What is started from a repository.
@@ -163,6 +180,7 @@ fn prepare_blocking(
     let dir = state_dir(registry)?;
     let checkout = ask.source.checkout()?;
     let url = ask.source.canonical().ok_or(UNKNOWN_RUN)?;
+    let seen = trust::revocations(&dir, &url);
     let known = bootstrap::recall(&url, &ask.commit, &checkout.subdir, &ask.what.read_for())
         .ok_or(READ_AGAIN)?;
     let start = starts(&known, &ask.what)?
@@ -172,16 +190,38 @@ fn prepare_blocking(
     if trust::digest(&url, &ask.commit, &start.started, &permissions) != ask.digest {
         return Err(NOT_WHAT_WAS_SHOWN.into());
     }
-    let news = match trust::verdict(&dir, &url, &start.started, &permissions)? {
+    let verdict = if ask.approved {
+        trust::approve_since(&dir, &url, &start.started, &permissions, seen)?
+    } else {
+        trust::verdict(&dir, &url, &start.started, &permissions)?
+    };
+    let news = match verdict {
         Verdict::Trusted { news } => {
             trust::note_told(&dir, &url, &start.started, &permissions)?;
             news
         }
         _ if ask.approved => {
-            trust::approve(&dir, &url, &start.started, &permissions)?;
+            crate::trust_requests::note_repository_approved(&url, &called(&start.started));
             Vec::new()
         }
-        verdict => return Err(waits(&url, &verdict)),
+        verdict => {
+            let why = waits(&url, &verdict);
+            let (orchestration, command, agent_type) = match ask.what {
+                What::Team(name) => (name, None, None),
+                What::Agent(command, agent) => (None, Some(command), agent),
+            };
+            let waiting = WaitingStart {
+                repository: ask.source,
+                orchestration,
+                command,
+                agent_type,
+            };
+            let name = called(&start.started);
+            return Err(match ask.agent {
+                Some(agent) => ask_a_person(why, waiting, &url, &name, ask.digest, &agent),
+                None => why,
+            });
+        }
     };
     prune(registry);
     let context = start.team.as_ref().map(|team| {
@@ -242,6 +282,77 @@ fn waits(url: &str, verdict: &Verdict) -> String {
         "the deck does not start anything from {url} yet: {why}. A person has to start it once, \
          from the TUI or the desktop app. Nothing was started."
     )
+}
+
+/// What a waiting start of `started` is called.
+fn called(started: &Started) -> String {
+    match started {
+        Started::Team(name) => format!("team {name}"),
+        Started::Agent(kind) if kind.is_empty() => "one agent".to_string(),
+        Started::Agent(kind) => format!(
+            "one agent ({})",
+            crate::agent_registry::display_name_of(kind)
+        ),
+    }
+}
+
+/// `why`, once a person was asked to approve `waiting`, with what comes next.
+fn ask_a_person(
+    why: String,
+    waiting: WaitingStart,
+    url: &str,
+    name: &str,
+    digest: String,
+    agent: &Asker,
+) -> String {
+    use crate::project_trust::{DECLINED_IN_DECK, REQUESTED_IN_DECK, REQUESTED_WILL_TELL};
+    use crate::trust_requests::Raised;
+    let caller = agent.caller.as_ref();
+    match crate::trust_requests::raise_repository(waiting, url, name, digest, agent.verb, caller) {
+        Some((Raised::Pending, true)) => {
+            format!("{why} {REQUESTED_IN_DECK} {REQUESTED_WILL_TELL}")
+        }
+        Some((Raised::Pending, false)) => format!("{why} {REQUESTED_IN_DECK}"),
+        Some((Raised::Declined, _)) => format!("{why} Do not retry it: {DECLINED_IN_DECK}."),
+        Some((Raised::Full, _)) | None => why,
+    }
+}
+
+/// Why nothing may be started for the team whose run's folder is `project`,
+/// which `agent` asked for; a person is asked then. With `again`, the agent
+/// has its sandbox and runs in it again ([`may_run_again`]). `None` when it
+/// may, and for any folder that is not a run's: the approvals of a deck on a
+/// machine are checked elsewhere. Blocking.
+pub(crate) fn team_waits(
+    registry: &AgentPtyRegistry,
+    project: &Path,
+    again: bool,
+    agent: &Asker,
+) -> Option<String> {
+    if !is_run(registry, project) {
+        return None;
+    }
+    let dir = state_dir(registry).ok()?;
+    // One that cannot be read is refused at its start, with the reason.
+    let run = load(&dir, run_of(project)?).ok()?;
+    let verdict = trust::verdict(&dir, &run.url, &run.started, &run.permissions).ok()?;
+    match verdict {
+        Verdict::Trusted { .. } => return None,
+        Verdict::Changed(_) if again => return None,
+        _ => {}
+    }
+    let name = called(&run.started);
+    let digest = trust::digest(&run.url, &run.commit, &run.started, &run.permissions);
+    let waiting = WaitingStart {
+        repository: run.source,
+        orchestration: match run.started {
+            Started::Team(name) => Some(name),
+            Started::Agent(_) => return None,
+        },
+        ..WaitingStart::default()
+    };
+    let why = waits(&run.url, &verdict);
+    Some(ask_a_person(why, waiting, &run.url, &name, digest, agent))
 }
 
 /// Take back the trust in the repository at `url`. What runs goes on; nothing
@@ -464,6 +575,31 @@ pub(crate) fn role(
     let (_, role) = seat(registry, &run, id, membership)?;
     let context = is_start(membership).then(|| run.context.clone()).flatten();
     Ok(Some(Prepared { role, context }))
+}
+
+/// What the coordinator in `pane` of a team started from a repository is told
+/// again after its conversation was compacted or cleared: its first message,
+/// which is its role and its task, as the deck keeps it with the run. `None`
+/// for any other agent.
+pub(crate) fn told_again(registry: &AgentPtyRegistry, pane: &str) -> Option<String> {
+    let mut records = registry.agent_records().into_iter();
+    let record = records.find(|r| r.pane_id_env.as_deref() == Some(pane))?;
+    let membership = record.tab_membership.filter(|m| is_start(Some(m)))?;
+    let TabMembership::Orchestration {
+        orchestration_cwd: Some(project),
+        ..
+    } = membership
+    else {
+        return None;
+    };
+    let project = Path::new(&project);
+    if !is_run(registry, project) {
+        return None;
+    }
+    let context = load(&state_dir(registry).ok()?, run_of(project)?)
+        .ok()?
+        .context?;
+    Some(format!("{TOLD_AGAIN}\n\n{context}"))
 }
 
 fn is_start(membership: Option<&TabMembership>) -> bool {
@@ -721,6 +857,7 @@ mod tests {
             what: what.clone(),
             task: Some("Fix the build.".into()),
             approved,
+            agent: None,
         }
     }
 
@@ -811,6 +948,51 @@ mod tests {
         );
     }
 
+    /// Scenario: An agent asks a deck in a cluster to start a team no person approved. The refusal says that its approval was requested and that the agent will be told, and the deck lists the start once however often it is tried. A person starts the team: it is listed no more, and the agent that waited is told.
+    #[spec("substrate/trust/015")]
+    #[test]
+    fn trust_015_an_agents_start_waits_for_a_person_who_is_asked_once() {
+        use crate::trust_requests::{self, Answer, Posted};
+        let (dir, deck) = deck();
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&told);
+        trust_requests::install(
+            tokio::sync::broadcast::channel(8).0,
+            Some(Arc::new(move |notice| {
+                sink.lock()
+                    .unwrap()
+                    .push((notice.pane_id.clone(), notice.answer));
+                Posted::Delivered
+            })),
+            Some(dir.path().to_path_buf()),
+        );
+        let known = read("asked", 'a', &feature(), CONFIG, &[]);
+        let shown = view(&deck, &known, &feature());
+        for _ in 0..2 {
+            let mut ask = ask("asked", &known, &feature(), &shown, false);
+            ask.agent = Some(Asker {
+                verb: "pane spawn",
+                caller: Some(RefusedCaller::new("planner", "agent-1", "pane spawn")),
+            });
+            let refused = prepare_blocking(&deck, ask).unwrap_err();
+            assert!(refused.contains("requested in the deck"), "{refused}");
+            assert!(refused.contains("You will get"), "{refused}");
+        }
+        let listed = trust_requests::list().unwrap().requests;
+        assert_eq!(listed.len(), 1);
+        let waiting = listed[0].repository.as_ref().unwrap();
+        assert_eq!(waiting.orchestration.as_deref(), Some("feature"));
+        assert_eq!(listed[0].project, "https://github.com/acme/asked");
+        assert!(told.lock().unwrap().is_empty());
+
+        prepare_blocking(&deck, ask("asked", &known, &feature(), &shown, true)).unwrap();
+        assert!(trust_requests::list().unwrap().requests.is_empty());
+        assert_eq!(
+            *told.lock().unwrap(),
+            [("planner".to_string(), Answer::Approved)]
+        );
+    }
+
     /// Scenario: A team was approved and prepared at one commit. Its lead, its coder and an on-demand second coder are each started from that commit, with no folder of the deck's. A start with another command, another role's seat, no preparation or an unknown one is refused, and the orchestrator is told its role and its task.
     #[spec("substrate/trust/007")]
     #[test]
@@ -858,6 +1040,33 @@ mod tests {
         assert!(lead.context.unwrap().contains("Fix the build."));
         let coder = role(&deck, &run.prepared, Some(&seat_of(&run, 1, "coder")));
         assert!(coder.unwrap().unwrap().context.is_none());
+    }
+
+    /// Scenario: The lead of a team prepared from a repository lost its conversation. The deck tells it its role and its task again, from what it keeps with the run; the coder is told nothing, and neither is a lead whose folder is not a run's.
+    #[spec("substrate/trust/007")]
+    #[test]
+    fn trust_007_a_lead_that_lost_its_conversation_is_told_its_task_again() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let deck = crate::agent_pty::cluster_registry_for_test(dir.path());
+        deck.set_cluster_state(ClusterState::open(&dir.path().join("state")).unwrap());
+        let known = read("again", 'a', &feature(), CONFIG, &[]);
+        let shown = view(&deck, &known, &feature());
+        let run = prepare_blocking(&deck, ask("again", &known, &feature(), &shown, true)).unwrap();
+        for (pane, lead, folder) in [
+            ("lead", true, run.project_dir.as_str()),
+            ("coder", false, run.project_dir.as_str()),
+            ("elsewhere", true, "/somewhere"),
+        ] {
+            let id = deck.insert_idle_member_for_test(pane, "o-1", lead);
+            deck.set_test_member_orchestration_cwd(&id, folder.to_string());
+        }
+        let told = told_again(&deck, "lead").unwrap();
+        assert!(
+            told.starts_with(TOLD_AGAIN) && told.contains("Fix the build."),
+            "{told}"
+        );
+        assert_eq!(told_again(&deck, "coder"), None);
+        assert_eq!(told_again(&deck, "elsewhere"), None);
     }
 
     /// Scenario: A team runs from an approved commit when a person starts it again from a newer one whose MCP servers were cut down, which the deck asks about. The older run then starts no further agent, since what it may do is no longer what is approved, and neither does the newer one once the trust is taken back. Its agents may run again in the sandboxes they have until then, and not after.

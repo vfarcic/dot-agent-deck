@@ -1,0 +1,44 @@
+---
+source: src/ui_repository_form.rs
+expression: seen(&ui)
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ ┌ Review what starts ────────────────────────────────────────────────────────────────────────────┐ 
+ │ Team: build                                                                                    │ 
+ │ Repository: https://github.com/acme/widgets                                                    │ 
+ │ Branch: main                                                                                   │ 
+ │ Commit: 3f1c0e8a5b7d2946c1e0f3a8b6d4297510acbe88                                               │ 
+ │                                                                                                │ 
+ │ New: no person has approved it on this deck.                                                   │ 
+ │                                                                                                │ 
+ │ Role lead, the orchestrator                                                                    │ 
+ │   Agent: Claude Code                                                                           │ 
+ │   Command: claude --model haiku                                                                │ 
+ │   Description: The lead of the team.                                                           │ 
+ │   Credential: Claude subscription for api.anthropic.com from Secret agent-logins, sent as      │ 
+ │               "Authorization: Bearer …"                                                        │ 
+ │   Permissions from: .claude/settings.json                                                      │ 
+ │                                                                                                │ 
+ │ Role coder                                                                                     │ 
+ │   Agent: Claude Code                                                                           │ 
+ │   Command: claude --model haiku                                                                │ 
+ │   Description: The coder of the team.                                                          │ 
+ │   Credential: Claude subscription for api.anthropic.com from Secret agent-logins, sent as      │ 
+ │               "Authorization: Bearer …"                                                        │ 
+ │   Permissions from: .claude/settings.json                                                      │ 
+ │                                                                                                │ 
+ │ Start approves this on this deck, for later starts too. The deck asks again when something     │ 
+ │ that decides what its agents may do changes.                                                   │ 
+ │                                                                                                │ 
+ │ [Start s] [Back Esc]                                                                           │ 
+ │                                                                                                │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────────┘

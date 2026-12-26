@@ -58,6 +58,14 @@ pub enum TabError {
     /// could run them a second time.
     #[error("Pane error after {started} of its roles started or may have started: {source}")]
     PartlyStarted { started: usize, source: PaneError },
+    /// PRD #2662 M9f: this role of a team of a repository did not start. The
+    /// `started` roles before it were closed.
+    #[error("role {role} did not start: {source}{}", closed(.started))]
+    Role {
+        role: String,
+        started: usize,
+        source: PaneError,
+    },
     /// Issue #929: an `on_demand` orchestration refused before any role
     /// started, because the daemon does not support on-demand orchestrations
     /// (or could not be asked). Carries the sentence the user reads.
@@ -65,11 +73,22 @@ pub enum TabError {
     OnDemandUnsupported(String),
 }
 
+fn closed(started: &usize) -> &'static str {
+    match started {
+        0 => "",
+        _ => ". The roles that had started were closed",
+    }
+}
+
 impl TabError {
     /// PRD #1790 Stage 4: whether any role of the tab started, or may have
     /// started, before this error ([`TabError::PartlyStarted`]).
     pub fn started_any(&self) -> bool {
-        matches!(self, TabError::PartlyStarted { .. })
+        match self {
+            TabError::PartlyStarted { .. } => true,
+            TabError::Role { started, .. } => *started > 0,
+            _ => false,
+        }
     }
 }
 
@@ -633,6 +652,31 @@ impl TabManager {
             spawn_dims,
             seat,
             None,
+            None,
+        )
+    }
+
+    /// PRD #2662 M9f: a team of `repository`, which the deck prepared as
+    /// `repository.prepared` with its project folder at `project_dir`. The deck
+    /// fills in what each role runs and its first message, so the tab delivers
+    /// none.
+    pub fn open_repository_team(
+        &mut self,
+        team: &OrchestrationConfig,
+        repository: &crate::substrate::repository::RepositorySource,
+        project_dir: &str,
+        display_title: Option<&str>,
+        spawn_dims: (u16, u16),
+    ) -> Result<(usize, Vec<String>), TabError> {
+        self.open_orchestration_tab_inner(
+            team,
+            project_dir,
+            None,
+            display_title,
+            spawn_dims,
+            None,
+            None,
+            Some(repository),
         )
     }
 
@@ -666,6 +710,10 @@ impl TabManager {
         // A role left out gets a dead-slot card instead of a pane; the seated
         // start role is started whatever this says.
         start_roles: Option<&[bool]>,
+        // PRD #2662 M9f: where the roles' work comes from, on a deck in a
+        // cluster; `cwd` then is the deck's own folder for the team, and no
+        // role starts in it.
+        repository: Option<&crate::substrate::repository::RepositorySource>,
     ) -> Result<(usize, Vec<String>), TabError> {
         // Issue #929: an on-demand orchestration opens only against a daemon
         // that starts its workers on delegate; an older one would start none
@@ -818,12 +866,12 @@ impl TabManager {
                 remember_command: false,
                 authoring_kind: None,
                 from_snapshot: false,
-                repository: None,
+                repository: repository.cloned(),
                 size: None,
             };
             let (pane_id, _resolved) = match self.pane_controller.create_pane_with_options(
                 Some(&role.command),
-                Some(cwd),
+                repository.is_none().then_some(cwd),
                 opts,
             ) {
                 Ok(p) => p,
@@ -846,7 +894,13 @@ impl TabManager {
                     // PRD #1790 Stage 4: say whether any role started or may
                     // have, since its command may have run whatever became of
                     // its pane.
-                    return Err(if started == 0 {
+                    return Err(if repository.is_some() {
+                        TabError::Role {
+                            role: role.name.clone(),
+                            started,
+                            source: e,
+                        }
+                    } else if started == 0 {
                         TabError::Pane(e)
                     } else {
                         TabError::PartlyStarted { started, source: e }
@@ -970,6 +1024,7 @@ impl TabManager {
             spawn_dims,
             seat,
             Some(start_roles),
+            None,
         )
     }
 
@@ -2134,6 +2189,35 @@ mod tests {
                 partly,
                 "create {fail_from} refused: {err}"
             );
+            assert_eq!(tm.tabs().len(), 1, "no orchestration tab opens");
+        }
+    }
+
+    /// Scenario: one role of a team of a repository does not start (PRD #2662
+    /// M9f). The error names it and why, and says that the roles before it were
+    /// closed when there were any; no tab opens.
+    #[test]
+    fn a_role_of_a_repositorys_team_that_fails_is_named() {
+        for (fail_from, closed) in [(0, false), (1, true)] {
+            let pc = Arc::new(MockPaneController::new());
+            *pc.fail_from.lock().unwrap() = Some(fail_from);
+            let mut tm = TabManager::new(pc);
+            let team = orch_config("team");
+            let err = tm
+                .open_repository_team(&team, &Default::default(), "/runs/1", None, (24, 80))
+                .unwrap_err();
+            let said = err.to_string();
+            let role = &team.roles[fail_from].name;
+            assert!(
+                said.starts_with(&format!("role {role} did not start: ")),
+                "{said}"
+            );
+            assert_eq!(
+                said.contains("The roles that had started were closed"),
+                closed,
+                "{said}"
+            );
+            assert_eq!(err.started_any(), closed);
             assert_eq!(tm.tabs().len(), 1, "no orchestration tab opens");
         }
     }

@@ -349,7 +349,7 @@ pub fn refusal(option: &str) -> String {
 
 /// The file name a token runs: its last path component, by `/` or by
 /// Windows' `\`, without a Windows program suffix (`.exe`, `.cmd`, `.bat`).
-fn basename(token: &str) -> &str {
+pub(crate) fn basename(token: &str) -> &str {
     let name = token.rsplit(['/', '\\']).next().unwrap_or(token);
     for suffix in [".exe", ".cmd", ".bat"] {
         // None when the split falls inside a character, so no suffix there.
@@ -366,7 +366,7 @@ fn basename(token: &str) -> &str {
     name
 }
 
-fn is_shell(token: &str) -> bool {
+pub(crate) fn is_shell(token: &str) -> bool {
     matches!(
         basename(token),
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash"
@@ -638,7 +638,7 @@ fn is_a_version(text: &str) -> bool {
 /// shell's options (`-o`/`-O` take the next word). None without `-c`, or given
 /// an option this module does not list, `--rcfile` and `--init-file` among
 /// them: the file they name is not in the command.
-fn shell_script(args: &[String]) -> Option<&String> {
+pub(crate) fn shell_script(args: &[String]) -> Option<&String> {
     // Single-letter options of sh and bash, given with `-` or `+`, alone or
     // together (`-lc`, `-ex`).
     const LETTERS: &str = "abcefhiklmnoprstuvxBCEHOPT";
@@ -694,7 +694,7 @@ fn shell_script(args: &[String]) -> Option<&String> {
 /// settings (`devbox run --env-file` and `--config`), since what the file sets
 /// is not in the command.
 #[allow(clippy::type_complexity)]
-fn launcher_end<'a>(
+pub(crate) fn launcher_end<'a>(
     launcher: &str,
     args: &'a [String],
 ) -> Option<(usize, Vec<(&'a str, &'a str)>)> {

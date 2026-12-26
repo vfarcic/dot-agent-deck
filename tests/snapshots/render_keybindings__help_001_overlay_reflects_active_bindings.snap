@@ -34,12 +34,12 @@ expression: text
         │  i                  Deck messages: Retry or Cancel  Deck settings (command mode)                    │         
         │  o                  Open pull request               ,               Substrate connection            │         
         │  u / Ctrl+u         Upgrade (update badge)          b               Blocked hosts                   │         
-        │  U                  Upgrade all daemons             A               Add a deck                      │         
-        │  a / c              Restart notice: list / dismiss  D               Remove deck                     │         
-        │  I / X              Interrupted work: list / hide                                                   │         
-        │  PageUp / PageDown  Scroll focused pane             Updates                                         │         
-        │  v                  Copy mode (select & copy)       W / H           What's new: list / dismiss      │         
-        │  F1                 Toggle this help                                                                │         
+        │  U                  Upgrade all daemons             p               Waiting approval                │         
+        │  a / c              Restart notice: list / dismiss  A               Add a deck                      │         
+        │  I / X              Interrupted work: list / hide   D               Remove deck                     │         
+        │  PageUp / PageDown  Scroll focused pane                                                             │         
+        │  v                  Copy mode (select & copy)       Updates                                         │         
+        │  F1                 Toggle this help                W / H           What's new: list / dismiss      │         
         │  [Close]                                                                                            │         
         │  Press ? or Esc to close                                                                            │         
         └─────────────────────────────────────────────────────────────────────────────────────────────────────┘

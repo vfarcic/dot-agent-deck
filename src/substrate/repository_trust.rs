@@ -14,7 +14,7 @@
 //! [`crate::project_trust`], which records the exact text of each role.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -177,10 +177,153 @@ const SYNTAX: &[char] = &[
     '$', '`', ';', '|', '&', '(', ')', '<', '>', '*', '?', '[', '~', '{', '#', '\\', '\n', '\r',
 ];
 
-/// Said of a role for which the whole repository counts ([`named`]).
-pub(crate) const ANY_CHANGE: &str = "command uses shell syntax, or names the repository's top \
-     folder or a path outside it, so the deck asks again after any change to the repository. A \
-     plain command avoids that";
+/// Said of a role for which the whole repository counts ([`counted`]).
+pub(crate) const ANY_CHANGE: &str = "command uses shell syntax, names the repository's top \
+     folder or a path outside it, or starts a program the deck cannot follow, so the deck asks \
+     again after any change to the repository. A plain command that starts an agent, a script by \
+     its path or a script of devbox, npm, make or the like avoids that";
+
+/// The programs that run what a file of theirs says under a name, and those
+/// files, which count then. Each reads them in the folder it starts in or the
+/// nearest above it. What such a file itself reads or includes does not count,
+/// and neither does a `justfile` in another spelling or a mise environment's
+/// own file. `docs/develop/repository-trust.md` has the sources.
+const LAUNCHERS: &[(&[&str], &[&str])] = &[
+    (&["devbox"], &["devbox.json", "devbox.jsonc"]),
+    (
+        &["npm", "pnpm", "yarn", "bun"],
+        &[
+            "package.json",
+            ".npmrc",
+            "pnpm-workspace.yaml",
+            ".pnpmfile.cjs",
+            ".yarnrc",
+            ".yarnrc.yml",
+            "bunfig.toml",
+        ],
+    ),
+    (&["make"], &["GNUmakefile", "makefile", "Makefile"]),
+    (
+        &["just"],
+        &["justfile", "Justfile", "JUSTFILE", ".justfile"],
+    ),
+    (
+        &["task"],
+        &[
+            "Taskfile.yml",
+            "taskfile.yml",
+            "Taskfile.yaml",
+            "taskfile.yaml",
+            "Taskfile.dist.yml",
+            "taskfile.dist.yml",
+            "Taskfile.dist.yaml",
+            "taskfile.dist.yaml",
+        ],
+    ),
+    (
+        &["mise"],
+        &[
+            "mise.toml",
+            ".mise.toml",
+            "mise.local.toml",
+            ".mise.local.toml",
+            "mise",
+            ".mise",
+            ".config/mise.toml",
+            ".config/mise.local.toml",
+            ".config/mise",
+            "mise-tasks",
+            ".mise-tasks",
+            ".tool-versions",
+        ],
+    ),
+];
+
+/// How many commands one inside another are followed.
+const NESTED: usize = 8;
+
+/// The files that decide what `words` start, beside those the words name:
+/// none for an agent the deck knows and for a script named by its path, and a
+/// launcher's own ([`LAUNCHERS`]). `None` for any other program, and for a
+/// launcher given options: what it runs may be in another folder.
+fn started_by(words: &[String], folder: &str, depth: usize) -> Option<BTreeSet<String>> {
+    use crate::blanket_approval::{basename, is_shell, launcher_end, shell_script};
+    let mut at = 0;
+    let mut moved = false;
+    for _ in 0..NESTED {
+        while words
+            .get(at)
+            .is_some_and(|w| crate::event::is_env_assignment(w))
+        {
+            at += 1;
+        }
+        let word = words.get(at)?;
+        let (program, rest) = (basename(word), &words[at + 1..]);
+        if word.contains('/') || crate::agent_registry::detect_from_basename(program).is_some() {
+            return Some(BTreeSet::new());
+        }
+        if is_shell(program) {
+            if let Some(script) = shell_script(rest) {
+                let folder = if moved { return None } else { folder };
+                return started_by(&shlex::split(script)?, folder, depth.checked_sub(1)?);
+            }
+            // A script by its path, which is one of the words.
+            return rest
+                .first()
+                .is_some_and(|word| !word.starts_with(['-', '+']))
+                .then(BTreeSet::new);
+        }
+        if files_of_launcher(program).is_some() {
+            return (!moved).then(|| launched(&words[at..], folder)).flatten();
+        }
+        // `env`, `nohup` and the like, whose options say what follows.
+        let (next, given) =
+            launcher_end(program, rest).filter(|_| !matches!(program, "npx" | "pnpx" | "bunx"))?;
+        moved |= given
+            .iter()
+            .any(|(option, _)| matches!(*option, "-C" | "-D" | "-R" | "--chdir" | "--chroot"));
+        at += 1 + next;
+    }
+    None
+}
+
+fn files_of_launcher(program: &str) -> Option<&'static [&'static str]> {
+    let found = LAUNCHERS.iter().find(|(all, _)| all.contains(&program));
+    found.map(|(_, files)| *files)
+}
+
+/// The files of the launcher `words` begin with, and of each other one they
+/// name, as `devbox run npm run worker` does.
+fn launched(words: &[String], folder: &str) -> Option<BTreeSet<String>> {
+    let own = words.split(|word| word == "--").next().unwrap_or_default();
+    // An option may choose another folder or file, and so does a workspace.
+    let elsewhere = |word: &String| {
+        word.starts_with('-') || matches!(word.as_str(), "workspace" | "workspaces")
+    };
+    if own.iter().any(elsewhere) {
+        return None;
+    }
+    let mut found = BTreeSet::new();
+    for word in words.iter().flat_map(|word| word.split_whitespace()) {
+        for name in files_of_launcher(word).into_iter().flatten() {
+            let mut at = Some(folder.trim_matches('/'));
+            while let Some(folder) = at {
+                found.insert(from_the_top(folder, name)?);
+                at = (!folder.is_empty()).then(|| folder.rsplit_once('/').map_or("", |(up, _)| up));
+            }
+        }
+    }
+    Some(found)
+}
+
+/// The paths, from the repository's top, that decide what `command` runs: those
+/// its words name and those of the program it starts ([`started_by`]); `None`
+/// when all of the repository counts.
+fn counted(command: &str, folder: &str) -> Option<BTreeSet<String>> {
+    let mut found = named(command, folder)?;
+    found.extend(started_by(&shlex::split(command)?, folder, NESTED)?);
+    Some(found)
+}
 
 /// The paths, from the repository's top, that a word of `command` names if
 /// something is there. A path is read from `folder`, where the agent starts,
@@ -248,7 +391,7 @@ pub(crate) fn wanted<'a>(
     let folder = folder.unwrap_or_default();
     let paths: BTreeSet<String> = commands
         .into_iter()
-        .filter_map(|command| named(command, folder))
+        .filter_map(|command| counted(command, folder))
         .flatten()
         .collect();
     WantedFiles {
@@ -324,7 +467,7 @@ impl Permissions {
         for role in roles {
             let agent = role.resolved_agent_type();
             let credentials = credentials_of(agent.as_ref(), list);
-            let named = named(&role.command, folder.unwrap_or_default());
+            let named = counted(&role.command, folder.unwrap_or_default());
             // What is declared does not change what the command runs.
             let read: BTreeSet<&str> = [&agent, &AgentType::from_command(Some(&role.command))]
                 .into_iter()
@@ -554,8 +697,12 @@ struct Store {
     repositories: BTreeMap<String, BTreeMap<String, Permissions>>,
 }
 
-/// Held while the store is read and written again.
-static WRITING: Mutex<()> = Mutex::new(());
+/// Held while the store is read and written again; with how often each
+/// repository of each store had its trust taken back since the deck started.
+static WRITING: Mutex<BTreeMap<(PathBuf, String), u64>> = Mutex::new(BTreeMap::new());
+
+const REVOKED_MEANWHILE: &str = "the trust in the repository was taken back while this start was \
+     being approved: look at it again before you start it. Nothing was started.";
 
 fn load(dir: &Path) -> Result<Store, String> {
     let unreadable = |why: String| {
@@ -575,6 +722,11 @@ fn load(dir: &Path) -> Result<Store, String> {
 /// Change the store in `dir` with `change`, which answers what it did.
 fn write<T>(dir: &Path, change: impl FnOnce(&mut Store) -> T) -> Result<T, String> {
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    write_held(dir, change)
+}
+
+/// [`write`], for a caller that holds [`WRITING`].
+fn write_held<T>(dir: &Path, change: impl FnOnce(&mut Store) -> T) -> Result<T, String> {
     let mut store = load(dir)?;
     let done = change(&mut store);
     let bytes = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
@@ -605,21 +757,54 @@ pub(crate) fn verdict(
     })
 }
 
-/// Trust `started` from `repository` as `now` has it. Only for a person's
-/// request.
+/// How often the trust in `repository` was taken back, for [`approve_since`].
+pub(crate) fn revocations(dir: &Path, repository: &str) -> u64 {
+    let counts = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let of = (dir.to_path_buf(), repository.to_string());
+    counts.get(&of).copied().unwrap_or_default()
+}
+
+/// The verdict on a start a person approves, once it is trusted: already, or
+/// from now on. One step, so nothing lands between the look and the approval,
+/// and refused when the trust was taken back since `seen`
+/// ([`revocations`]) was read.
+pub(crate) fn approve_since(
+    dir: &Path,
+    repository: &str,
+    started: &Started,
+    now: &Permissions,
+    seen: u64,
+) -> Result<Verdict, String> {
+    let counts = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let of = (dir.to_path_buf(), repository.to_string());
+    if counts.get(&of).copied().unwrap_or_default() != seen {
+        return Err(REVOKED_MEANWHILE.into());
+    }
+    let found = verdict(dir, repository, started, now)?;
+    if !matches!(found, Verdict::Trusted { .. }) {
+        write_held(dir, |store| store.trust(repository, started, now))?;
+    }
+    Ok(found)
+}
+
+/// Trust `started` from `repository` as `now` has it, whatever was there.
+#[cfg(test)]
 pub(crate) fn approve(
     dir: &Path,
     repository: &str,
     started: &Started,
     now: &Permissions,
 ) -> Result<(), String> {
-    write(dir, |store| {
-        store
-            .repositories
+    write(dir, |store| store.trust(repository, started, now))
+}
+
+impl Store {
+    fn trust(&mut self, repository: &str, started: &Started, now: &Permissions) {
+        self.repositories
             .entry(repository.to_string())
             .or_default()
             .insert(started.key(), now.clone());
-    })
+    }
 }
 
 /// Note what a start that went ahead tells its roles and team now, so the next
@@ -653,7 +838,10 @@ pub(crate) fn approved(dir: &Path, repository: &str, started: &Started) -> Resul
 /// Take back the trust in `repository`, whatever was started from it.
 /// Answers whether there was any.
 pub(crate) fn revoke(dir: &Path, repository: &str) -> Result<bool, String> {
-    write(dir, |store| store.repositories.remove(repository).is_some())
+    let mut counts = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let of = (dir.to_path_buf(), repository.to_string());
+    *counts.entry(of).or_default() += 1;
+    write_held(dir, |store| store.repositories.remove(repository).is_some())
 }
 
 #[cfg(test)]
@@ -876,7 +1064,6 @@ mod tests {
                 "claude --settings app.json",
                 &["app.json", "packages/app.json"],
             ),
-            ("devbox run agent-coder", &[]),
         ] {
             let named = named(command, "packages").expect(command);
             for path in counts {
@@ -894,7 +1081,7 @@ mod tests {
         );
     }
 
-    /// Scenario: Commands use shell syntax, quoted or not, or lead out of the repository, or name all of it. None is refused: any change in the repository asks again, and the person is told why. A plain command beside them asks for nothing but its own files.
+    /// Scenario: Commands use shell syntax, quoted or not, lead out of the repository, name all of it, or start a program the deck does not know or a launcher with options of its own. None is refused: any change in the repository asks again, and the person is told why. A plain command beside them asks for nothing but its own files.
     #[spec("substrate/trust/003")]
     #[test]
     fn trust_003_a_command_that_is_not_plain_counts_the_whole_repository() {
@@ -931,6 +1118,15 @@ mod tests {
             "claude --settings ../policy.json",
             "claude --settings=/deck/work/widgets/policy.json",
             "claude --add-dir .",
+            "worker",
+            "FOO=1 env worker",
+            "npx -y @acme/worker",
+            "npm -w app run worker",
+            "yarn workspace app worker",
+            "devbox run -c ci worker",
+            "env -C ci npm run worker",
+            "sh -c worker",
+            "env -S worker",
         ] {
             check(command, "a");
             assert_eq!(
@@ -943,6 +1139,101 @@ mod tests {
         }
         check("claude", "a");
         assert_eq!(check("claude", "b"), Verdict::Trusted { news: vec![] });
+    }
+
+    /// Scenario: Roles are started by devbox, npm and the like, some of them behind variables, `env`, a shell or another launcher, in a subfolder too. A change of the launcher's own file asks again, naming it, and so does one that was not there before; a change of another file does not. An agent started directly asks for none of them.
+    #[spec("substrate/trust/003")]
+    #[test]
+    fn trust_003_what_a_launcher_reads_its_scripts_from_counts() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let agent = Started::Agent("ClaudeCode".into());
+        let list = CredentialList::default();
+        let check = |command: &str, files: &[(&str, &str)]| {
+            let mut lead = role("lead", command);
+            lead.agent = Some("claude".into());
+            let setup = TeamSetup::default();
+            let all = holding(files);
+            let now = Permissions::of(&all, &[lead], setup, Some("packages/app"), &list);
+            let said = verdict(dir.path(), WIDGETS, &agent, &now).unwrap();
+            approve(dir.path(), WIDGETS, &agent, &now).unwrap();
+            said
+        };
+        for (command, file) in [
+            ("devbox run agent-coder", "devbox.json"),
+            (
+                "FOO=1 env BAR=2 devbox run agent-coder",
+                "packages/devbox.json",
+            ),
+            ("npm run worker", "package.json"),
+            (
+                "npm run worker -- --model opus",
+                "packages/app/package.json",
+            ),
+            ("nohup pnpm worker", "packages/app/.npmrc"),
+            ("sh -c 'npm run worker'", "package.json"),
+            ("devbox run npm run worker", "package.json"),
+            ("yarn worker", ".yarnrc.yml"),
+            ("bun run worker", "bunfig.toml"),
+            ("make worker", "Makefile"),
+            ("just worker", "justfile"),
+            ("task worker", "Taskfile.yml"),
+            ("mise run worker", "mise-tasks/worker"),
+        ] {
+            let other = ("src/main.rs", "a");
+            check(command, &[other]);
+            let said = |what: &str| Verdict::Changed(vec![format!("role lead's {file} {what}")]);
+            assert_eq!(
+                check(command, &[other, (file, "a")]),
+                said("was added"),
+                "{command}"
+            );
+            assert_eq!(
+                check(command, &[("src/main.rs", "b"), (file, "a")]),
+                Verdict::Trusted { news: vec![] },
+                "{command}"
+            );
+            assert_eq!(
+                check(command, &[other, (file, "b")]),
+                said("changed"),
+                "{command}"
+            );
+            let listed = wanted([command], Some("packages/app")).paths;
+            let is_listed = listed.iter().any(|path| is_in(file, path));
+            assert!(is_listed, "{command}: the host is asked for it");
+        }
+        for command in ["claude", "claude 'run npm'", "bash scripts/lead.sh"] {
+            check(command, &[("package.json", "a")]);
+            let now = check(command, &[("package.json", "b"), ("devbox.json", "a")]);
+            assert_eq!(now, Verdict::Trusted { news: vec![] }, "{command}");
+        }
+    }
+
+    /// Scenario: A person approves a start while another takes the trust in its repository back. The approval that was under way is refused and leaves nothing trusted, whatever was trusted before; one made after it goes ahead, and another repository's is not touched.
+    #[spec("substrate/trust/004")]
+    #[test]
+    fn trust_004_a_revoke_wins_over_an_approval_under_way() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let team = Started::Team("t".into());
+        let now = of(&holding(&[]), &[role("lead", "claude")]);
+        let other = "https://github.com/acme/other";
+        for before in [None, Some(&now)] {
+            if let Some(before) = before {
+                approve(dir.path(), WIDGETS, &team, before).unwrap();
+            }
+            let seen = revocations(dir.path(), WIDGETS);
+            let others = revocations(dir.path(), other);
+            revoke(dir.path(), WIDGETS).unwrap();
+            let late = approve_since(dir.path(), WIDGETS, &team, &now, seen);
+            assert_eq!(late, Err(REVOKED_MEANWHILE.to_string()));
+            let left = verdict(dir.path(), WIDGETS, &team, &now);
+            assert_eq!(left, Ok(Verdict::New));
+            assert!(approve_since(dir.path(), other, &team, &now, others).is_ok());
+        }
+        let seen = revocations(dir.path(), WIDGETS);
+        let first = approve_since(dir.path(), WIDGETS, &team, &now, seen);
+        assert_eq!(first, Ok(Verdict::New));
+        let again = approve_since(dir.path(), WIDGETS, &team, &now, seen);
+        assert_eq!(again, Ok(Verdict::Trusted { news: vec![] }));
     }
 
     /// Scenario: A person starts a team from a repository. Started again unchanged it goes ahead; then each thing that decides a role's permissions is changed in turn, a narrowing among them: a file edited, added or removed, a command, an agent, a role added or removed. Each asks once, naming what changed, and once a person starts it again that state goes ahead and the old one asks.

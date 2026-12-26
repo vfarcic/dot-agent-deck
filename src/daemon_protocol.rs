@@ -947,7 +947,9 @@ pub const CAP_PROJECT_TRUST: &str = "project-trust";
 /// [`crate::event::BroadcastMsg::TrustRequests`], and serves
 /// [`AttachRequest::DenyTrustRequest`]. Approving one is the existing
 /// [`AttachRequest::ApproveProjectTrust`], so a daemon advertising this also
-/// advertises [`CAP_PROJECT_TRUST`].
+/// advertises [`CAP_PROJECT_TRUST`]; on a deck in a cluster each is a start
+/// from a repository ([`TrustRequest::repository`]), and approving one is
+/// [`AttachRequest::PrepareRepositoryOrchestration`].
 ///
 /// **A client shows a request only from a daemon that advertises this, and
 /// withholds `DenyTrustRequest` from one that does not** (CLAUDE.md rule 18,
@@ -1012,6 +1014,13 @@ pub struct TrustRequest {
     /// What tried to start it — `dispatch`, a schedule's name, `delegate`,
     /// `pane restart`, … — escaped and bounded by the daemon.
     pub asked_by: String,
+    /// PRD #2662 M9f: on a deck in a cluster, the start from a repository that
+    /// waits. A client reads what to show with
+    /// [`AttachRequest::ResolveRepository`] and approves with
+    /// [`AttachRequest::PrepareRepositoryOrchestration`]. `project` and
+    /// `config_dir` are then the repository's URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<crate::substrate::repository::WaitingStart>,
 }
 
 /// Issue #2330: every pending [`TrustRequest`], oldest first. `revision` moves
@@ -7298,22 +7307,19 @@ pub const CLUSTER_WITHHELD_CAPABILITIES: &[&str] = &[
     CAP_PREPARED_ROLE_COMMAND,
     CAP_START_PREPARED_AGENT,
     CAP_PROJECT_TRUST,
-    CAP_TRUST_REQUESTS,
     CAP_PROJECT_ROLE_COMMANDS,
     CAP_KEEP_WORKTREE,
 ];
 
 /// Why a deck in a cluster withholds `capability`, or `None` when it offers
-/// it. In an `e2e` build that lets a cluster deck start agents in directories
-/// ([`crate::substrate::repository::E2E_DIRECTORIES_ENV`]), nothing is
-/// withheld: its tests of teams start from folders until M9f.
+/// it.
 pub fn withheld_on_a_cluster_deck(capability: &str) -> Option<&'static str> {
     if capability == CAP_STOP_DAEMON || capability == CAP_RESTART_DAEMON {
         return Some(SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK);
     }
-    (CLUSTER_WITHHELD_CAPABILITIES.contains(&capability)
-        && !crate::substrate::repository::e2e_directories())
-    .then_some(WITHHELD_ON_A_CLUSTER_DECK)
+    CLUSTER_WITHHELD_CAPABILITIES
+        .contains(&capability)
+        .then_some(WITHHELD_ON_A_CLUSTER_DECK)
 }
 
 /// PRD #2662 M9b (design section 9): why a deck in a cluster refuses a stop
@@ -7336,7 +7342,6 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         AttachRequest::ProjectTrustState { .. } | AttachRequest::ApproveProjectTrust { .. } => {
             Some(CAP_PROJECT_TRUST)
         }
-        AttachRequest::DenyTrustRequest { .. } => Some(CAP_TRUST_REQUESTS),
         AttachRequest::SetProjectRoleCommands { .. } => Some(CAP_PROJECT_ROLE_COMMANDS),
         AttachRequest::StopDaemon { .. } => Some(CAP_STOP_DAEMON),
         AttachRequest::RestartDaemon { .. } => Some(CAP_RESTART_DAEMON),
@@ -7344,6 +7349,7 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         AttachRequest::ResolveRepository { .. }
         | AttachRequest::PrepareRepositoryOrchestration { .. }
         | AttachRequest::RevokeRepositoryTrust { .. }
+        | AttachRequest::DenyTrustRequest { .. }
         | AttachRequest::GetSubstrateSettings { .. }
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
@@ -7487,15 +7493,16 @@ fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
 pub const APPROVAL_IS_A_PERSONS: &str = "Refused: only a person approves what a repository's \
      agents may do. Ask them to start it from the TUI or the desktop app. Nothing was started.";
 
-/// PRD #2662 M9f: the three requests about a repository. `by_agent` is how
-/// the request arrived, not what it says.
+/// PRD #2662 M9f: the three requests about a repository. `caller` is how the
+/// request arrived, not what it says.
 #[cfg(unix)]
 async fn repository_request(
     registry: &Arc<AgentPtyRegistry>,
     request: AttachRequest,
-    by_agent: bool,
+    caller: &crate::control_plane::CallerClass,
 ) -> Result<AttachResponse, String> {
-    use crate::substrate::repository_runs::{self as runs, Ask, What};
+    use crate::control_plane::CallerClass;
+    use crate::substrate::repository_runs::{self as runs, Ask, Asker, What};
     if crate::substrate::removal::is_removing() {
         return Err(crate::substrate::removal::BEING_REMOVED.to_string());
     }
@@ -7520,9 +7527,19 @@ async fn repository_request(
             approve,
             from_agent_pane,
         } => {
-            if approve && (by_agent || from_agent_pane) {
+            let by_agent = caller.is_agent() || from_agent_pane;
+            if approve && by_agent {
                 return Err(APPROVAL_IS_A_PERSONS.into());
             }
+            const VERB: &str = "start";
+            let pane = match caller {
+                CallerClass::AgentPane { pane_id } => pane_id.as_deref(),
+                _ => None,
+            };
+            let waits = pane.and_then(|pane| {
+                let agent = registry.pane_current_agent_id(pane)?;
+                Some(crate::trust_requests::RefusedCaller::new(pane, agent, VERB))
+            });
             let ask = Ask {
                 source: repository,
                 commit,
@@ -7530,6 +7547,10 @@ async fn repository_request(
                 what: What::of(command, agent_type, orchestration),
                 task,
                 approved: approve,
+                agent: by_agent.then_some(Asker {
+                    verb: VERB,
+                    caller: waits,
+                }),
             };
             resp.prepared_repository = Some(runs::prepare(registry, ask).await?);
         }
@@ -7546,7 +7567,7 @@ async fn repository_request(
 async fn repository_request(
     _registry: &Arc<AgentPtyRegistry>,
     _request: AttachRequest,
-    _by_agent: bool,
+    _caller: &crate::control_plane::CallerClass,
 ) -> Result<AttachResponse, String> {
     Err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER.to_string())
 }
@@ -7985,12 +8006,15 @@ pub(crate) const ORCHESTRATOR_REMIT_SUBJECT: &str = "your role as orchestrator";
 /// second one. Returns the message id it posted, for tests.
 pub(crate) async fn rearm_orchestrator(
     state: &SharedState,
-    registry: &AgentPtyRegistry,
+    registry: &Arc<AgentPtyRegistry>,
     rearm: crate::state::OrchestratorRearm,
 ) -> Option<String> {
-    let recorded = rearm.recorded.clone();
+    let Some(recorded) = rearm.recorded.clone() else {
+        return rearm_from_repository(state, registry, &rearm).await;
+    };
+    let read = recorded.clone();
     let published = crate::project_resolve::run_bounded(move || {
-        crate::orchestrator_context::republish_orchestrator_context(&recorded)
+        crate::orchestrator_context::republish_orchestrator_context(&read)
     })
     .await;
     let published = match published {
@@ -7998,7 +8022,7 @@ pub(crate) async fn rearm_orchestrator(
         Ok(Err(e)) => {
             tracing::warn!(
                 pane_id = %rearm.pane_id,
-                path = %rearm.recorded.display(),
+                path = %recorded.display(),
                 error = %e,
                 "orchestrator re-arm: could not republish the recorded context file; \
                  the coordinator's role was not re-sent"
@@ -8015,12 +8039,12 @@ pub(crate) async fn rearm_orchestrator(
             return None;
         }
     };
-    let recorded = state.write().await.record_rearmed_orchestration_context(
+    let moved = state.write().await.record_rearmed_orchestration_context(
         &rearm.pane_id,
         &published.context_path,
-        &rearm.recorded,
+        &recorded,
     );
-    if let Err(refusal) = recorded {
+    if let Err(refusal) = moved {
         tracing::info!(
             pane_id = %rearm.pane_id,
             reason = %refusal,
@@ -8034,9 +8058,51 @@ pub(crate) async fn rearm_orchestrator(
         .await;
         return None;
     }
+    let posted = post_rearm(state, registry, &rearm, published.prompt).await?;
+    tracing::info!(
+        pane_id = %rearm.pane_id,
+        agent_id = %rearm.agent_id,
+        path = %published.context_path.display(),
+        "orchestrator re-arm: the coordinator's role was re-sent to its inbox"
+    );
+    Some(posted)
+}
+
+/// PRD #2662 M9f: [`rearm_orchestrator`] for a team started from a repository
+/// on a deck in a cluster. Its coordinator reads no file of the deck's, so it is
+/// sent the text itself. `None` for any other coordinator with no recorded
+/// file, which a client re-arms.
+async fn rearm_from_repository(
+    state: &SharedState,
+    registry: &Arc<AgentPtyRegistry>,
+    rearm: &crate::state::OrchestratorRearm,
+) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let (of, pane) = (Arc::clone(registry), rearm.pane_id.clone());
+        let prompt = crate::project_resolve::run_bounded(move || {
+            crate::substrate::repository_runs::told_again(&of, &pane)
+        })
+        .await
+        .ok()??;
+        post_rearm(state, registry, rearm, prompt).await
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state, registry, rearm);
+        None
+    }
+}
+
+/// Post a re-arm's `prompt` to the coordinator's inbox; the message's id.
+async fn post_rearm(
+    state: &SharedState,
+    registry: &AgentPtyRegistry,
+    rearm: &crate::state::OrchestratorRearm,
+    mut prompt: String,
+) -> Option<String> {
     // Issue #929: the open instances of an on-demand orchestration go with
     // its role, so one the orchestrator forgot is in front of it again.
-    let mut prompt = published.prompt;
     if let Some(instances) =
         crate::state::on_demand::orchestrator_remit_instances(state, registry, &rearm.pane_id).await
     {
@@ -8060,12 +8126,6 @@ pub(crate) async fn rearm_orchestrator(
         );
         return None;
     }
-    tracing::info!(
-        pane_id = %rearm.pane_id,
-        agent_id = %rearm.agent_id,
-        path = %published.context_path.display(),
-        "orchestrator re-arm: the coordinator's role was re-sent to its inbox"
-    );
     resp.id
 }
 
@@ -11311,8 +11371,7 @@ async fn handle_connection(
         request @ (AttachRequest::ResolveRepository { .. }
         | AttachRequest::PrepareRepositoryOrchestration { .. }
         | AttachRequest::RevokeRepositoryTrust { .. }) => {
-            let by_agent = conn.caller.is_agent();
-            let resp = repository_request(&registry, request, by_agent)
+            let resp = repository_request(&registry, request, &conn.caller)
                 .await
                 .unwrap_or_else(AttachResponse::err);
             write_resp(&mut stream, &resp).await?
@@ -11966,6 +12025,11 @@ async fn handle_connection(
             orchestration,
         } => {
             let resp = match validate_project_path(&path) {
+                // PRD #2662 M9f: a client older than this asks about a start
+                // from a repository as about a folder's.
+                Err(_) if crate::substrate::repository::canonical_url(&path).is_some() => {
+                    AttachResponse::err(crate::substrate::repository::NEEDS_A_NEWER_CLIENT)
+                }
                 Err(message) => AttachResponse::err(message),
                 Ok(()) => project_trust_reply(
                     crate::project_resolve::run_bounded(move || {
@@ -12076,7 +12140,10 @@ async fn handle_connection(
         }
         // Issue #2330: the user declined an in-deck approval request.
         AttachRequest::DenyTrustRequest { id, digest } => {
-            let (_, list) = crate::trust_requests::deny(id, &digest);
+            // Off the runtime: a deck in a cluster saves what waits.
+            let denied =
+                tokio::task::spawn_blocking(move || crate::trust_requests::deny(id, &digest));
+            let list = denied.await.ok().and_then(|(_, list)| list);
             let resp = match list {
                 Some(list) => {
                     let mut resp = AttachResponse::ok();
@@ -14552,7 +14619,7 @@ mod tests {
         assert!(!machine.iter().any(|c| c == CAP_CLUSTER_DECK));
     }
 
-    /// Scenario: a deck in a cluster is sent, as raw frames with no capability check before them, each verb it withholds: list a folder, list or resolve a project, prepare a team or a workflow from a path, start a prepared agent, read, approve or deny a project's trust, and edit its role commands. Each is answered with the same reason, which says to start from a repository, and no file under the folder named is read or written.
+    /// Scenario: a deck in a cluster is sent, as raw frames with no capability check before them, each verb it withholds: list a folder, list or resolve a project, prepare a team or a workflow from a path, start a prepared agent, read or approve a project's trust, and edit its role commands. Each is answered with the same reason, which says to start from a repository, and no file under the folder named is read or written. Denying an approval that waits is not one of them: a start from a repository waits in the same list.
     #[spec("substrate/start/004")]
     #[cfg(unix)]
     #[tokio::test]
@@ -14588,7 +14655,6 @@ mod tests {
             serde_json::json!({
                 "op": "approve-project-trust", "path": path, "orchestration": "dev", "digest": "d",
             }),
-            serde_json::json!({"op": "deny-trust-request", "id": 1, "digest": "d"}),
             serde_json::json!({
                 "op": "set-project-role-commands", "path": path, "orchestration": "dev",
                 "expected_revision": "r", "roles": [],
@@ -14605,6 +14671,9 @@ mod tests {
             std::fs::read_dir(&project).unwrap().next().is_none(),
             "nothing was written"
         );
+        let deny = serde_json::json!({"op": "deny-trust-request", "id": 1, "digest": "d"});
+        let parsed: AttachRequest = serde_json::from_value(deny).unwrap();
+        assert_eq!(withheld_request(&parsed), None);
         // Every withheld verb is asked; the rest of the table are options of
         // those verbs.
         let options = [

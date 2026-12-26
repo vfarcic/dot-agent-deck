@@ -279,6 +279,16 @@ pub fn pane(daemon: &impl Endpoint, name: &str) -> Pane {
 /// pane unprofiled, which the doorbell holds as `cannot_type`, and `"script"`
 /// replaces the stand-in's Python with another that writes the same files.
 pub fn pane_with(daemon: &impl Endpoint, name: &str, extra: Value) -> Pane {
+    pane_started(daemon, name, extra, |start| attach(daemon, start))
+}
+
+/// [`pane_with`], its `start-agent` request made by `start_as`.
+pub fn pane_started(
+    daemon: &impl Endpoint,
+    name: &str,
+    extra: Value,
+    start_as: impl FnOnce(Value) -> Value,
+) -> Pane {
     let script = daemon.home().join(format!("{name}.py"));
     // Raw mode preserves CR versus LF and disables kernel echo.
     std::fs::write(&script, extra["script"].as_str().unwrap_or(r#"import os, sys, tty, termios, time, json, select
@@ -372,7 +382,7 @@ while True:
             start[key] = value.clone();
         }
     }
-    let reply = attach(daemon, start);
+    let reply = start_as(start);
     assert_eq!(reply["ok"], true, "stand-in spawn: {reply}");
     let agent = reply["id"].as_str().unwrap().to_string();
     let token = tokio::runtime::Runtime::new()

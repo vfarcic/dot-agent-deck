@@ -2336,6 +2336,8 @@ struct UiState {
     /// "approval waiting" badge. `0` when none waits, when the deck is free
     /// for them, and while a review is open.
     trust_requests_held: usize,
+    /// PRD #2662 M9f: whether pressing the footer's marker opens one of them.
+    trust_requests_openable: bool,
     /// PRD #1666 part 2 (G-fix7e): where this frame drew the restart notice's
     /// rows, if it drew them ([`render_bottom_bar`]), so a modal overlay is
     /// laid out above them rather than over them ([`overlay_area`]).
@@ -3304,6 +3306,7 @@ impl UiState {
             trust_request_retry_at: None,
             trust_request_denials: Vec::new(),
             trust_requests_held: 0,
+            trust_requests_openable: false,
             restart_notice_area: None,
             confirm_choices_drawn: None,
             confirm_buttons_drawn: ChoicesShown::default(),
@@ -7480,6 +7483,9 @@ pub enum Action {
     ManageDeck(manage_deck_view::Press),
     /// PRD #2662 M5a: open the selected card's blocked hosts (default `b`).
     OpenBlockedHosts,
+    /// PRD #2662 M9f: open the review of the start from a repository that
+    /// waits for a person: the footer's marker, or its key.
+    OpenWaitingApproval,
     /// PRD #2662 M5a: a key or click in the blocked hosts list.
     Blocked(blocked_view::Press),
     /// PRD #2662 M9a: a press in New agent on a deck in a cluster.
@@ -11793,6 +11799,11 @@ fn handle_normal_key(
     if kb.matches(KbAction::BlockedHosts, &key) && total > 0 {
         return Action::OpenBlockedHosts;
     }
+    // PRD #2662 M9f: the start from a repository that waits (default `p`).
+    // Needs no card.
+    if kb.matches(KbAction::ReviewApproval, &key) {
+        return Action::OpenWaitingApproval;
+    }
     // PRD #1666 §6.4: the selected card's deck messages waiting on Retry or
     // Cancel (default `i`). The dispatcher resolves the card.
     if kb.matches(KbAction::InboxAttention, &key) && total > 0 {
@@ -14305,11 +14316,7 @@ fn dispatch_action(
         // ===== PRD #80 global command actions (formerly inline in run_tui) =====
         // Ctrl+n: new pane (open directory picker, or on a deck in a cluster
         // the form that asks for a repository).
-        Action::NewPane
-            if pane.deck_in_cluster() && !crate::substrate::repository::e2e_directories() =>
-        {
-            repository_view::open(ui)
-        }
+        Action::NewPane if pane.deck_in_cluster() => repository_view::open(ui),
         Action::NewPane => open_new_pane_dir_picker(ui),
         // Ctrl+l: toggle the orchestration sidebar/pane-column split (PRD
         // #336). The split is GLOBAL — one press changes every orchestration
@@ -14966,7 +14973,12 @@ fn dispatch_action(
                 // commands and prompts are approved as they now read, and what
                 // opens is exactly that text. Otherwise the trust prompt asks
                 // first, and nothing is spawned while it is open.
-                if let Some(chosen) = req.orchestration_config.as_ref() {
+                //
+                // PRD #2662 M9f: a team of a repository was approved in its own
+                // review, and the deck starts what it prepared.
+                if let Some(chosen) = req.orchestration_config.as_ref()
+                    && req.repository.is_none()
+                {
                     let answer = pane.project_trust_state(&dir_str, &chosen.name);
                     let reread = || {
                         load_project_config(&req.dir).ok().flatten().and_then(|c| {
@@ -15033,13 +15045,19 @@ fn dispatch_action(
                     // opened by the person now looking at it, so the template's
                     // user gates mean what they say. `Attended` + no task is
                     // byte-for-byte the pre-#222 text.
-                    let published = prepare_orchestrator_prompt(
-                        &orch_config,
-                        &dir_str,
-                        None,
-                        Attendance::Attended,
-                        pane.deck_in_cluster(),
-                    );
+                    //
+                    // PRD #2662 M9f: the deck gives the orchestrator of a
+                    // repository's team its first message.
+                    let published = match req.repository {
+                        Some(_) => None,
+                        None => prepare_orchestrator_prompt(
+                            &orch_config,
+                            &dir_str,
+                            None,
+                            Attendance::Attended,
+                            pane.deck_in_cluster(),
+                        ),
+                    };
                     // Issue #1233: the tab keeps the file its prompt names, so
                     // a compaction or `/clear` re-arm reads the task back from
                     // this orchestration's own context rather than from the
@@ -15073,14 +15091,25 @@ fn dispatch_action(
                         // role PTYs at that width rather than at the default.
                         tab_manager.orchestration_split_narrow(),
                     );
-                    match tab_manager.open_orchestration_tab(
-                        &orch_config,
-                        &dir_str,
-                        prompt,
-                        display_title.as_deref(),
-                        spawn_dims,
-                    ) {
+                    let opened = match &req.repository {
+                        Some(repository) => tab_manager.open_repository_team(
+                            &orch_config,
+                            repository,
+                            &dir_str,
+                            display_title.as_deref(),
+                            spawn_dims,
+                        ),
+                        None => tab_manager.open_orchestration_tab(
+                            &orch_config,
+                            &dir_str,
+                            prompt,
+                            display_title.as_deref(),
+                            spawn_dims,
+                        ),
+                    };
+                    match opened {
                         Ok((tab_idx, role_pane_ids)) => {
+                            ui.repository_form = None;
                             tab_manager.set_orchestration_context_path(tab_idx, context_path);
                             // PRD #110 followup: snapshot each role
                             // pane's daemon agent_id before the
@@ -15185,38 +15214,43 @@ fn dispatch_action(
                             // the others from the re-resolved config rather than
                             // duplicating them as plain panes. The non-start role
                             // panes deliberately get NO `pane_metadata` entry.
-                            ui.pane_metadata.insert(
-                                role_pane_ids[start_idx].clone(),
-                                config::SavedPane {
-                                    dir: dir_str.clone(),
-                                    name: orch_config.roles[start_idx].name.clone(),
-                                    command: orch_config.roles[start_idx].command.clone(),
-                                    mode: None,
-                                    orchestration: Some(config::OrchestrationSnapshot {
-                                        version: config::ORCHESTRATION_SNAPSHOT_VERSION,
-                                        roles: orch_config
-                                            .roles
-                                            .iter()
-                                            .map(|r| r.name.clone())
-                                            .collect(),
-                                        start_role_index: start_idx,
-                                        orchestrator_prompt: captured_prompt.clone(),
-                                        config_name: orch_config.name.clone(),
-                                        project_path: dir_str.clone(),
-                                        // Issue #929: every role was just
-                                        // started; each save re-records the
-                                        // live ones (`record_started_roles`).
-                                        started_role_indices: (0..orch_config.roles.len())
-                                            .collect(),
-                                        // PRD #89 review-fix F4: capture the
-                                        // user-typed tab title so the
-                                        // daemon-empty restore rebuilds the tab
-                                        // under the user's name, not the
-                                        // canonical config/cwd name.
-                                        display_title: display_title.clone(),
-                                    }),
-                                },
-                            );
+                            //
+                            // PRD #2662 M9f: a team of a repository is not
+                            // saved: the deck keeps it, and brings it back.
+                            if req.repository.is_none() {
+                                ui.pane_metadata.insert(
+                                    role_pane_ids[start_idx].clone(),
+                                    config::SavedPane {
+                                        dir: dir_str.clone(),
+                                        name: orch_config.roles[start_idx].name.clone(),
+                                        command: orch_config.roles[start_idx].command.clone(),
+                                        mode: None,
+                                        orchestration: Some(config::OrchestrationSnapshot {
+                                            version: config::ORCHESTRATION_SNAPSHOT_VERSION,
+                                            roles: orch_config
+                                                .roles
+                                                .iter()
+                                                .map(|r| r.name.clone())
+                                                .collect(),
+                                            start_role_index: start_idx,
+                                            orchestrator_prompt: captured_prompt.clone(),
+                                            config_name: orch_config.name.clone(),
+                                            project_path: dir_str.clone(),
+                                            // Issue #929: every role was just
+                                            // started; each save re-records the
+                                            // live ones (`record_started_roles`).
+                                            started_role_indices: (0..orch_config.roles.len())
+                                                .collect(),
+                                            // PRD #89 review-fix F4: capture the
+                                            // user-typed tab title so the
+                                            // daemon-empty restore rebuilds the tab
+                                            // under the user's name, not the
+                                            // canonical config/cwd name.
+                                            display_title: display_title.clone(),
+                                        }),
+                                    },
+                                );
+                            }
                             // PRD #1790 Stage 4: the tab records which team
                             // it is now, while its start role carries the
                             // snapshot (`journal/restore/231`).
@@ -15252,6 +15286,7 @@ fn dispatch_action(
                                 std::time::Instant::now(),
                             ));
                         }
+                        Err(e) if repository_view::refused(ui, &e.to_string()) => {}
                         Err(e) => {
                             let message = e.to_string();
                             if let Some(form) = submitted_orchestration_form.filter(|_| {
@@ -15889,19 +15924,13 @@ fn dispatch_action(
             }
         }
         Action::Blocked(press) => blocked_view::press(ui, press),
-        Action::Repository(press) => {
-            if let Some(request) = repository_view::press(ui, press) {
-                return dispatch_action(
-                    Action::SpawnPane(request),
-                    ui,
-                    pane,
-                    state,
-                    tab_manager,
-                    snapshot,
-                    filtered,
-                    selected_id,
-                    frame_area,
-                );
+        Action::Repository(press) => repository_view::press(ui, press),
+        Action::OpenWaitingApproval => {
+            if !repository_view::open_waiting(ui, snapshot) {
+                ui.status_message = Some((
+                    "No approval is waiting.".to_string(),
+                    std::time::Instant::now(),
+                ));
             }
         }
         Action::OpenWhatsNew => whats_new_view::open(ui),
@@ -19775,6 +19804,11 @@ fn orchestrator_rearm_owner(
     start_pane_id: &str,
 ) -> RearmOwner {
     use crate::pane::DaemonRearmFile;
+    // PRD #2662 M9f: a deck in a cluster re-arms its own: its agents read no
+    // file a client could write.
+    if pane.deck_in_cluster() {
+        return RearmOwner::Daemon;
+    }
     if !recorded_by_daemon {
         return RearmOwner::Tui;
     }
@@ -19959,6 +19993,11 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
     let Some(list) = snapshot.trust_requests.as_ref() else {
         return;
     };
+    // PRD #2662 M9f: a start from a repository does not open by itself: its
+    // review reads the repository, and a person asks for that.
+    let from_repositories = repository_view::waiting(ui, snapshot);
+    ui.trust_requests_held = from_repositories;
+    ui.trust_requests_openable = from_repositories > 0;
     if let Some(prompt) = ui.trust_prompt.as_ref()
         && let Some((id, digest)) = prompt.request_key()
     {
@@ -19995,12 +20034,14 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
         && (!ui.pending_trust_restores.is_empty()
             || !matches!(ui.mode, UiMode::Normal | UiMode::PaneInput))
     {
-        ui.trust_requests_held = list
+        ui.trust_requests_held += list
             .requests
             .iter()
             .filter(|request| {
-                !ui.trust_requests_seen
-                    .contains(&(request.id, request.digest.clone()))
+                request.repository.is_none()
+                    && !ui
+                        .trust_requests_seen
+                        .contains(&(request.id, request.digest.clone()))
             })
             .count();
     }
@@ -20014,8 +20055,10 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
         return;
     }
     let Some(request) = list.requests.iter().find(|request| {
-        !ui.trust_requests_seen
-            .contains(&(request.id, request.digest.clone()))
+        request.repository.is_none()
+            && !ui
+                .trust_requests_seen
+                .contains(&(request.id, request.digest.clone()))
     }) else {
         return;
     };
@@ -22690,6 +22733,23 @@ pub fn run_tui(
             poll_agent_permissions(&mut ui, &snapshot, &*pane);
             // PRD #1666 §6.4: the picker shows the daemon's current rows.
             poll_inbox_attention(&mut ui, &snapshot);
+            // PRD #2662 M9f: what the deck answered New agent's form; a start
+            // it approved is made here.
+            if let Some(request) = repository_view::drain(&mut ui) {
+                let frame_area = terminal.get_frame().area();
+                dispatch_action(
+                    Action::SpawnPane(request),
+                    &mut ui,
+                    &*pane,
+                    &state,
+                    &mut tab_manager,
+                    &snapshot,
+                    &filtered,
+                    None,
+                    frame_area,
+                );
+                continue;
+            }
 
             let has_pane_control = pane.is_available();
             let tab_view = match tab_manager.active_tab() {
@@ -28333,8 +28393,9 @@ fn text_cells(text: &str) -> u16 {
 /// whose click targets it then drops. With `typed_end` (a text input's end,
 /// cursor included) it starts no further left than that and covers no
 /// button, and is left out when there is no such room, so typing is never
-/// hidden. Nothing to press: the review opens on its own once the dialog
-/// holding it back closes.
+/// hidden. A review held back by a dialog opens on its own once that closes;
+/// one of a repository's start is opened by pressing the marker or, where keys
+/// are the deck's own, the key it names (PRD #2662 M9f).
 fn render_trust_waiting_badge(
     frame: &mut Frame,
     ui: &mut UiState,
@@ -28344,10 +28405,15 @@ fn render_trust_waiting_badge(
     if ui.trust_requests_held == 0 || area.height == 0 || area.width == 0 {
         return;
     }
-    let text = format!(
-        " {} ",
-        crate::trust_prompt::approvals_waiting_label(ui.trust_requests_held)
-    );
+    let label = crate::trust_prompt::approvals_waiting_label(ui.trust_requests_held);
+    let opens = ui.trust_requests_openable && matches!(ui.mode, UiMode::Normal | UiMode::PaneInput);
+    let text = match opens && ui.mode == UiMode::Normal {
+        true => format!(
+            " {label}: {} ",
+            ui.keybindings.notation(KbAction::ReviewApproval)
+        ),
+        false => format!(" {label} "),
+    };
     let bw =
         u16::try_from(unicode_width::UnicodeWidthStr::width(text.as_str())).unwrap_or(u16::MAX);
     if bw > area.width {
@@ -28401,6 +28467,10 @@ fn render_trust_waiting_badge(
     // A click on it presses nothing hidden beneath it.
     ui.button_rects
         .retain(|(_, rect)| rect.intersection(badge_area).is_empty());
+    if opens {
+        ui.button_rects
+            .push((Action::OpenWaitingApproval, badge_area));
+    }
 }
 
 /// PRD #80 M5: render a left-aligned row of modal buttons into `row` and
@@ -30175,6 +30245,11 @@ fn render_help_overlay(
         )),
         // PRD #2662 M5a: the selected Substrate agent's blocked hosts.
         Line::from(format!("  {:<16}Blocked hosts", n(KbAction::BlockedHosts))),
+        // PRD #2662 M9f: the start from a repository that waits.
+        Line::from(format!(
+            "  {:<16}Waiting approval",
+            n(KbAction::ReviewApproval)
+        )),
         // PRD #2662 M9d: Add a deck.
         Line::from(format!("  {:<16}Add a deck", n(KbAction::AddDeck))),
         // PRD #2662 M9e: Remove deck, on a deck in a cluster.
@@ -56115,6 +56190,7 @@ mod tests {
                 orchestration: view.orchestration.clone(),
                 digest: view.digest.clone(),
                 asked_by: "dispatch".to_string(),
+                repository: None,
             }],
         });
         state

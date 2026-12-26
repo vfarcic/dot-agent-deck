@@ -20,7 +20,9 @@ dot_agent_deck_test_harness::link!();
 #[path = "support/substrate_agent.rs"]
 mod substrate_agent;
 
-#[allow(dead_code)]
+#[path = "support/directory_repository.rs"]
+mod directory;
+
 #[path = "support/substrate_team.rs"]
 mod team;
 
@@ -29,8 +31,7 @@ use std::time::Duration;
 
 use dot_agent_deck::agent_link::direct::{RESUME_FAIL_FILE, SLEEP_STATE_FILE};
 use dot_agent_deck::agent_pty::{AgentRecord, LinkView};
-use dot_agent_deck::daemon_client::{AttachConnection, DaemonClient, StartAgentOptions};
-use dot_agent_deck::event::AgentType;
+use dot_agent_deck::daemon_client::{AttachConnection, DaemonClient};
 use dot_agent_deck::inbox_hub::PostOrigin;
 use spec::spec;
 use substrate_agent::*;
@@ -93,7 +94,7 @@ fn spawn_daemon() -> common::DaemonProc {
         "0",
         &[
             ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
-            ("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"),
+            ("PATH", &directory::path(None)),
             ("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1"),
             (
                 "DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS",
@@ -107,25 +108,21 @@ fn spawn_daemon() -> common::DaemonProc {
 fn start(daemon: &common::DaemonProc, fixture: &Path, pane: &str) -> String {
     let script = fixture.join("stand-in.sh");
     std::fs::write(&script, STAND_IN).unwrap();
-    runtime()
-        .block_on(
-            DaemonClient::new(daemon.attach_socket.clone()).start_agent(StartAgentOptions {
-                // In the command: the sandbox gets none of the deck's other
-                // variables.
-                command: Some(format!(
-                    "env FIXTURE={} sh {}",
-                    shlex::try_quote(&fixture.to_string_lossy()).unwrap(),
-                    shlex::try_quote(&script.to_string_lossy()).unwrap()
-                )),
-                cwd: Some(fixture.to_string_lossy().into()),
-                agent_type: Some(AgentType::Pi),
-                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
-                rows: PANE_SIZE.0,
-                cols: PANE_SIZE.1,
-                ..Default::default()
-            }),
-        )
-        .expect("start the direct-host pane")
+    let reply = directory::start(
+        &daemon.attach_socket,
+        serde_json::json!({"op":"start-agent",
+            // In the command: the sandbox gets none of the deck's other
+            // variables.
+            "command":format!(
+                "env FIXTURE={} sh {}",
+                shlex::try_quote(&fixture.to_string_lossy()).unwrap(),
+                shlex::try_quote(&script.to_string_lossy()).unwrap()
+            ),
+            "cwd":fixture,"agent_type":"pi","rows":PANE_SIZE.0,"cols":PANE_SIZE.1,
+            "env":[["DOT_AGENT_DECK_PANE_ID",pane]]}),
+    );
+    assert_eq!(reply["ok"], true, "start the direct-host pane: {reply}");
+    reply["id"].as_str().unwrap().into()
 }
 
 fn sleep_state(host: &Path) -> String {
@@ -400,7 +397,7 @@ fn sleep_009_the_tui_shows_sleep_wake_failure_and_lossless_input() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(220, 60)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
-        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
+        .with_env("PATH", directory::path(None))
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1")
         .with_env(
             "DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS",

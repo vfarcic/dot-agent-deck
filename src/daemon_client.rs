@@ -3088,16 +3088,6 @@ impl DaemonClient {
                 crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK.into(),
             ));
         }
-        let mut opts = opts;
-        if let Some(from) = opts.repository.take() {
-            opts.repository = Some(match from.prepared {
-                Some(_) => from,
-                None => {
-                    self.approve_single_agent(from, opts.command.clone(), opts.agent_type.clone())
-                        .await?
-                }
-            });
-        }
         let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
         let req = AttachRequest::StartAgent {
             command: opts.command,
@@ -5912,51 +5902,6 @@ impl DaemonClient {
                 ClientError::Malformed("the deck did not answer about the repository".into())
             }),
         }
-    }
-
-    /// PRD #2662 M9f: `from` as the start the deck prepared for the one agent
-    /// `command` starts. The New agent forms say that Start approves what the
-    /// repository's settings let its agent do, so pressing it is the approval.
-    async fn approve_single_agent(
-        &self,
-        from: crate::substrate::repository::RepositorySource,
-        command: Option<String>,
-        agent_type: Option<AgentType>,
-    ) -> Result<crate::substrate::repository::RepositorySource, ClientError> {
-        let unsupported = || {
-            ClientError::Server(
-                "this deck cannot check what an agent may do in a repository: upgrade the deck. \
-                 Nothing was started."
-                    .into(),
-            )
-        };
-        let command = command.unwrap_or_default();
-        let GatedQuery::Answered(resolved) = self
-            .resolve_repository(from.clone(), Some(command.clone()), agent_type.clone())
-            .await?
-        else {
-            return Err(unsupported());
-        };
-        let start = resolved.starts.first().ok_or_else(|| {
-            ClientError::Malformed("the deck named nothing to start from the repository".into())
-        })?;
-        let prepared = self
-            .prepare_repository_start(
-                from.clone(),
-                resolved.commit.clone(),
-                start,
-                Some((command, agent_type)),
-                None,
-                true,
-            )
-            .await?;
-        let GatedQuery::Answered(prepared) = prepared else {
-            return Err(unsupported());
-        };
-        Ok(crate::substrate::repository::RepositorySource {
-            prepared: Some(prepared.prepared),
-            ..from
-        })
     }
 
     /// Stop agent `id`. On a gated handle the request goes only to a daemon

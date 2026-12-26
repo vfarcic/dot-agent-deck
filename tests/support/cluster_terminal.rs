@@ -119,6 +119,24 @@ impl Terminal {
         );
     }
 
+    /// Read the review of a repository's start that is up, to where it takes
+    /// an answer, within `limit`.
+    pub fn read_to_the_end(&self, limit: Duration) {
+        assert!(
+            common::wait_until(limit, || {
+                let read = !self.screen().contains("Read it to the end first");
+                if !read {
+                    self.send("\x1b[6~"); // PgDn
+                }
+                read
+            }),
+            "the review must reach its end; screen:\n{}",
+            self.screen()
+        );
+        // A review takes no answer until it has been up a moment without a key.
+        std::thread::sleep(Duration::from_millis(600));
+    }
+
     /// Wait up to `limit` for the screen with the line breaks taken out to
     /// hold `needle`, for a sentence the TUI wraps.
     pub fn wait_unwrapped(&self, needle: &str, limit: Duration) {
