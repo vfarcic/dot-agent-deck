@@ -153,12 +153,17 @@ pub const DOCS_INDEX: &str = "/llms.txt";
 /// `desktop/voice` and its three sub-pages: deleted with the desktop app's
 /// voice control (PRD #2875) while `CHANGELOG.md` still links them, `.md`
 /// form included. `desktop/index` is the desktop app's overview.
+///
+/// `desktop/agent-cards` and `desktop/agent-cards-catalog`: deleted with the
+/// agent cards (issue #3013). `desktop/dashboard` is the screen that drew them.
 pub const RETIRED_PAGES: &[(&str, &str)] = &[
     ("workspace-modes", "configuration"),
     ("desktop/voice", "desktop/index"),
     ("desktop/voice-commands", "desktop/index"),
     ("desktop/voice-typing", "desktop/index"),
     ("desktop/voice-reading", "desktop/index"),
+    ("desktop/agent-cards", "desktop/dashboard"),
+    ("desktop/agent-cards-catalog", "desktop/dashboard"),
 ];
 
 /// The `Content-Type` a published `.md` page is served with, on both targets.

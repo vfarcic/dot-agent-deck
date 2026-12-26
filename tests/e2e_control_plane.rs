@@ -468,16 +468,11 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
         json!({"op":"list-inbox", "bodies":true}),
         json!({"op":"restart-daemon", "expected_version":"deliberately-not-installed"}),
         json!({"op":"host-metrics"}),
-        json!({"op":"list-agent-cards"}),
-        json!({"op":"invoke-card-action", "pane_id":pane,"agent_id":id,"action_id":"absent","action_token":"absent","instance_id":"absent","request_id":"refuse-action"}),
-        json!({"op":"invoke-card-action-batch", "mode":"preview","action_id":"absent","request_id":"refuse-batch","entries":[]}),
-        json!({"op":"card-catalog-edit"}),
         json!({"op":"agent-opened", "pane_id":pane,"agent_id":id}),
         json!({"op":"list-fleet-views"}),
         json!({"op":"request-fleet-view", "dispatcher_pane_id":pane}),
         json!({"op":"send-fleet-view-message", "dispatcher_pane_id":pane,"expected_agent_id":id,"text":"forbidden","request_id":"refuse-message"}),
         json!({"op":"typed-press", "request_id":"refuse-press","press":{"kind":"fleet_message","dispatcher_pane_id":pane,"expected_agent_id":id,"text":"forbidden"}}),
-        json!({"op":"typed-card-action-batch", "mode":"preview","action_id":"absent","request_id":"refuse-typed-batch","entries":[]}),
         json!({"op":"cancel-typed-press", "delivery_id":"absent"}),
         json!({"op":"typed-press-status", "request_id":"absent"}),
         json!({"op":"fleet-control", "dispatcher_pane_id":pane,"revision":1,"source_component_id":"absent","text":"forbidden","request_id":"refuse-control"}),
@@ -543,12 +538,7 @@ fn control_plane_refuse_001_client_only_requests_are_refused_from_real_agent_anc
             }
         }
     }
-    for op in [
-        "list-outcomes",
-        "list-agent-cards",
-        "list-projects",
-        "new-agent-options",
-    ] {
+    for op in ["list-outcomes", "list-projects", "new-agent-options"] {
         let reply = plane.person(json!({"op":op}));
         assert_eq!(reply["ok"], true, "client {op} stays served: {reply}");
     }
@@ -623,7 +613,7 @@ fn control_plane_endpoint_001_agent_socket_overwrites_replayed_env_and_shell_sta
     let output = plane.root.path().join("shell-output");
     let env = plane.root.path().join("shell-endpoint");
     let typed = format!(
-        "printf '%s' \"$DOT_AGENT_DECK_ATTACH_SOCKET\" > {}; {} card list > {} 2>&1",
+        "printf '%s' \"$DOT_AGENT_DECK_ATTACH_SOCKET\" > {}; {} roles --json > {} 2>&1",
         quote(&env),
         quote(common::contained_deck_binary()),
         quote(&output)
@@ -2055,46 +2045,7 @@ fn orchestration_address_006_agent_endpoint_inbox_send_keeps_working() {
     }
 }
 
-/// Scenario: A pane publishes a numeric catalog field through the agent endpoint. The card must contain a numeric value, which requires the real CLI's catalog lookup to succeed before it publishes through the hook socket.
-#[spec("agent-report/cli/001")]
-#[test]
-fn agent_report_cli_001_agent_endpoint_catalog_lookup_keeps_working() {
-    let plane = Plane::new();
-    plane.start("verb-sender", false);
-    for via_agent in [false, true] {
-        let reply = plane.cli(
-            "verb-sender",
-            &[
-                "card",
-                "publish",
-                "--status",
-                "working",
-                "--summary",
-                "endpoint-catalog",
-                "--field",
-                "control-count=1886",
-                "--json",
-            ],
-            via_agent,
-            false,
-        );
-        ok_cli(&reply);
-        let cards = plane.person(json!({"op":"list-agent-cards"}));
-        let entries = cards["agent_cards"]["entries"]
-            .as_array()
-            .expect("card entries");
-        assert!(
-            entries
-                .iter()
-                .any(|e| e["fields"].as_array().is_some_and(|fields| fields
-                    .iter()
-                    .any(|f| f["name"] == "control-count" && f["value"].as_f64() == Some(1886.0)))),
-            "catalog lookup must publish a number, not fallback text: {cards}"
-        );
-    }
-}
-
-/// Scenario: After a daemon restart leaves one interrupted agent, a new pane uses the agent endpoint for Hello, card catalog, interrupted list and show, schedule reload and an addressed message. Every allowed request succeeds, and the recipient receives the message under the real sender's identity.
+/// Scenario: After a daemon restart leaves one interrupted agent, a new pane uses the agent endpoint for Hello, interrupted list and show, schedule reload and an addressed message. Every allowed request succeeds, and the recipient receives the message under the real sender's identity.
 #[spec("control-plane/endpoint/002")]
 #[test]
 fn control_plane_endpoint_002_allowed_requests_work_through_agent_endpoint() {
@@ -2113,7 +2064,6 @@ fn control_plane_endpoint_002_allowed_requests_work_through_agent_endpoint() {
     ] {
         for request in [
             json!({"op":"hello","client_version":PROTOCOL_VERSION}),
-            json!({"op":"agent-card-catalog"}),
             json!({"op":"list-interrupted-work","git":false}),
             json!({"op":"show-interrupted","id":id}),
             json!({"op":"reload-schedules"}),

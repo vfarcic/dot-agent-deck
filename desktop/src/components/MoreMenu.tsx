@@ -30,8 +30,7 @@ export interface MenuBox { left: number; top: number; width: number; height: num
 
 /**
  * Where a ⋯ menu goes so it stays inside the window, from the button's box,
- * the menu's natural size and the place its stylesheet gave it (PR #2491, the
- * 375 px reds of `desktop/agent-cards/110` and `117`). Returns the menu's
+ * the menu's natural size and the place its stylesheet gave it. Returns the menu's
  * left and top in window coordinates, and the width and height it may take.
  *
  * - Across: the stylesheet's place when it fits; else aligned to the other
@@ -98,12 +97,8 @@ function shownInItsContainers(node: Element): boolean {
  * - A press anywhere outside it closes it, and so does an Escape raised
  *   elsewhere, caught in the capture phase as the Columns menu does it (issue
  *   #957), without stopping that Escape.
- *
- * `open` and `onToggle` make the open
- * state the host's (a Table row's menu, which the cards view holds); without
- * them the menu holds it.
  */
-export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, className, buttonClassName, icon, badge, describedBy, open: heldOpen, onToggle }: {
+export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, className, buttonClassName, icon, badge, describedBy }: {
   /** The button's accessible name. */
   label: string;
   /** Its hover text; the accessible name when absent. */
@@ -120,25 +115,14 @@ export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, c
   badge?: ReactNode;
   /** The id of an element whose text describes the button further. */
   describedBy?: string;
-  /** The open state, when the host holds it. */
-  open?: boolean;
-  /** Ask the host to open or close the menu (with `open`). */
-  onToggle?: (open: boolean) => void;
 }) {
-  const [ownOpen, setOwnOpen] = useState(false);
-  const open = heldOpen ?? ownOpen;
+  const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  /* Which item takes focus once the menu is drawn: the first, the last, or none (a host opened it). */
+  /* Which item takes focus once the menu is drawn: the first or the last. */
   const focusOnOpen = useRef<"first" | "last" | undefined>(undefined);
-  const setOpen = (next: boolean) => {
-    if (onToggle) onToggle(next);
-    else setOwnOpen(next);
-  };
-  const latestSetOpen = useRef(setOpen);
-  latestSetOpen.current = setOpen;
 
   useEffect(() => {
     if (!open) return;
@@ -155,10 +139,8 @@ export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, c
      and when anything scrolls, since the button moves with it.
 
      Placed `fixed`, at the window coordinates `placeMenu` gives, and not
-     `absolute` from the button: a Table row's menu sits inside the deck's
-     section, whose `overflow` clipped every item below the section's foot —
-     with one agent, the card's primary action under Show card could not be
-     seen or pressed (issue #2379, found by `agent_card_action_001`). */
+     `absolute` from the button: a menu inside the deck's section would be
+     clipped by the section's `overflow` below its foot (issue #2379). */
   useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
@@ -195,7 +177,7 @@ export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, c
     const onScroll = (event: Event) => {
       if (event.target instanceof Node && menu.current?.contains(event.target)) return;
       if (button.current && !shownInItsContainers(button.current)) {
-        latestSetOpen.current(false);
+        setOpen(false);
         return;
       }
       place();
@@ -214,7 +196,7 @@ export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, c
     if (!open) return;
     const dismiss = (event: Event) => {
       if (event.target instanceof Node && root.current?.contains(event.target)) return;
-      latestSetOpen.current(false);
+      setOpen(false);
     };
     const dismissOnEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") dismiss(event);
@@ -265,7 +247,7 @@ export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, c
   };
   return (
     <div
-      className={["overview-card-menu", className].filter(Boolean).join(" ")}
+      className={["more-menu", className].filter(Boolean).join(" ")}
       ref={root}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !open) return;
@@ -278,7 +260,7 @@ export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, c
       <button
         ref={button}
         type="button"
-        className={buttonClassName ?? "overview-card-menu-button"}
+        className={buttonClassName ?? "more-menu-opener"}
         data-testid={testId}
         aria-label={label}
         aria-haspopup="menu"
@@ -290,7 +272,7 @@ export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, c
         onKeyDown={onButtonKey}
       >{icon ?? <Ellipsis size={12} aria-hidden="true" />}{badge}</button>
       {open && (
-        <div id={menuId} ref={menu} className="overview-card-menu-list" role="menu" aria-label={menuLabel} data-testid={menuTestId} onKeyDown={onMenuKey}>
+        <div id={menuId} ref={menu} className="more-menu-list" role="menu" aria-label={menuLabel} data-testid={menuTestId} onKeyDown={onMenuKey}>
           {items.map((item) => (
             <button
               key={item.key}

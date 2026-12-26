@@ -113,19 +113,7 @@ pub const DESKTOP_BOUNDARY_RULE: &str = "client-side project resolution in the d
 /// boundary and should be argued in the PR that does it — which is the point of
 /// stating the allowed set rather than the forbidden one.
 const ALLOWED_ROOT_MODULES: &[&str] = &[
-    // PRD #2374, argued rather than added quietly. The desktop names the
-    // agent cards' WIRE types here — `AgentCardList`, `AgentCardEntry` and
-    // `CardActionResult` — which it passes to the webview as the daemon sent
-    // them (CLAUDE.md rule 18: the desktop computes nothing about a card). A
-    // desktop-side copy of those shapes would be a second definition to keep
-    // in step with the daemon's. The module also holds the daemon's card
-    // store, which reads the USER config's `[catalog]` (never a project's) and
-    // which the desktop does not call. Checked against this rule's lines: it
-    // resolves no project, names no FORBIDDEN_SYMBOL or project-state literal,
-    // and contains no `std::env::current_dir` — all zero for it.
-    "agent_cards",
-    // PRD #1886 part B, argued rather than added quietly, on `agent_cards`'
-    // terms above. The desktop names the WIRE type `AgentPermissionState` (the
+    // PRD #1886 part B, argued rather than added quietly. The desktop names the WIRE type `AgentPermissionState` (the
     // deck's one-time "Let agents stop the deck?" question and its stored
     // answer), which it passes to the webview as the daemon sent it, and the
     // question's words (`TITLE`, `KEEP_LABEL`, `ALLOW_LABEL`) its test pins
@@ -170,20 +158,6 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // contains no `std::env::current_dir` — all zero for it.
     "authoring_seeds",
     "build_id",
-    // Issue #2399 (PR #2491 scope extension, PRD #2374 decision 2026-11-24),
-    // argued rather than added quietly, on `agent_cards`' terms above. The
-    // desktop's Card actions editor names the editor's WIRE types here —
-    // `CatalogActionEdit`, `CatalogActionInput` and `EditableCardCatalog` —
-    // which it passes between the webview and the daemon as they are (the
-    // daemon validates and writes; CLAUDE.md rule 18). A desktop-side copy of
-    // those shapes would be a second definition to keep in step with the
-    // daemon's. The module also holds the catalog reader and the editor's
-    // writer, which act on the USER config the daemon reads (never a
-    // project's), and the desktop's production code calls neither. Checked
-    // against this rule's lines: it resolves no project, names no
-    // FORBIDDEN_SYMBOL or project-state literal, and contains no
-    // `std::env::current_dir` — all zero for it.
-    "card_catalog",
     "config",
     "daemon_attach",
     "daemon_client",
@@ -297,7 +271,7 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // reads the shapes the shared client answers `list-fleet-views`,
     // `request-fleet-view` and `fleet-control` with (`FleetViewList`,
     // `FleetDispatcher`, `FleetCheckedRef`, …) and calls `doorbell_dispatcher`
-    // to tell a fleet-view doorbell from a card's, so it never keeps a second
+    // to read which dispatcher a doorbell names, so it never keeps a second
     // definition of the daemon's wire or of its doorbell marker. The module
     // also holds the daemon's in-memory store and verbs, which the desktop
     // does not call. Checked against this rule's lines: it resolves no
@@ -311,7 +285,7 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // names are GitHub's. A desktop-side copy would be a second grammar to
     // keep in step. The module was split out of `github_refs` for exactly
     // this rule, as `pull_request_info` was out of `pull_request`:
-    // `github_refs` parses card fields and stays off this list. Checked
+    // `github_refs` parses references and stays off this list. Checked
     // against this rule's lines: three `&str -> bool` predicates, no I/O, no
     // project, no FORBIDDEN_SYMBOL or project-state literal, and no
     // `std::env::current_dir` — all zero for it.
@@ -517,14 +491,10 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // `std::env::current_dir` — all zero for it.
     "system_browser",
     // Issue #2620, argued rather than added quietly. The desktop sends a
-    // Fleet press, a Fleet message and a card action with the typed verbs
-    // and reads their answers, so it names the WIRE types here —
-    // `TypedPressRequest`, `PressSource`, `TypedPressResult` and the outcome
-    // words — and the shared readings of a typed card answer
-    // (`sends_no_text`, `typed_card_result`, `typed_batch_sends_no_text`),
-    // which `card act` uses too, so both clients fall back to the card verb
-    // on the same answers. A desktop-side copy would be a second definition
-    // of the daemon's wire. The module also holds the daemon's in-memory
+    // Fleet press and a Fleet message with the typed verbs and reads their
+    // answers, so it names the WIRE types here — `TypedPressRequest`,
+    // `PressSource`, `TypedPressResult` and the outcome words. A
+    // desktop-side copy would be a second definition of the daemon's wire. The module also holds the daemon's in-memory
     // queue of presses and its admission policy, which the desktop does not
     // call. Checked against this rule's lines: it resolves no project, reads
     // no file, names no FORBIDDEN_SYMBOL or project-state literal, and

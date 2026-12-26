@@ -1100,7 +1100,7 @@ pub struct DesktopInbox {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopHoldDetail {
     /// `filesystem`, `writable_directory`, `foreign_owner`, `acl`,
-    /// `export_file`, `io` or `unknown`.
+    /// `export_file`, `io`, `key_binding` or `unknown`.
     pub cause: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_component: Option<String>,
@@ -3409,7 +3409,7 @@ impl FleetDispatcherDto {
             dispatcher_pane_id: row.dispatcher_pane_id,
             agent_id: row.agent_id,
             name: fleet_clamp(&row.name, FLEET_MAX_NAME_CHARS),
-            status: if dot_agent_deck::agent_cards::status_severity(&row.status) < 10 {
+            status: if dot_agent_deck::fleet_view_store::is_status_name(&row.status) {
                 row.status
             } else {
                 "unknown".to_string()
@@ -3489,8 +3489,7 @@ impl From<dot_agent_deck::fleet_view_store::FleetViewRequestResult> for FleetVie
 pub(crate) fn fleet_checked_ref(
     fact: dot_agent_deck::fleet_view_store::FleetCheckedRef,
 ) -> serde_json::Value {
-    use dot_agent_deck::agent_cards::CheckResult;
-    use dot_agent_deck::fleet_view_store::FleetCheckedRef;
+    use dot_agent_deck::fleet_view_store::{CheckResult, FleetCheckedRef};
     use dot_agent_deck::pull_request_info::MainCiResult;
     use serde_json::json;
     let unavailable = |reason: String, detail: Option<String>| json!({ "status": "unavailable", "reason": reason, "detail": detail });
@@ -4457,13 +4456,9 @@ mod tests {
             .invoke_handler(tauri::generate_handler![crate::desktop_generate_config])
             .build(crate::app_context())
             .expect("a mock app");
-        let main = tauri::WebviewWindowBuilder::new(
-            &app,
-            crate::pr_browser::MAIN_WEBVIEW_LABEL,
-            tauri::WebviewUrl::default(),
-        )
-        .build()
-        .expect("the main webview");
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .expect("the main webview");
         get_ipc_response(&main, InvokeRequest {
             cmd: "desktop_generate_config".into(), callback: CallbackFn(0), error: CallbackFn(1),
             url: "tauri://localhost".parse().unwrap(),

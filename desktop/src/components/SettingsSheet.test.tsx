@@ -88,7 +88,7 @@ describe("SettingsSheet section column", () => {
     expect(screen.getByTestId("stub-body-alpha")).toBeVisible();
   });
 
-  it("shows the column for the real registry, which now has six sections", () => {
+  it("shows the column for the real registry, which now has five sections", () => {
     // The bridge between the two stub-driven tests above and what a user
     // actually sees. This was the collapsed case until PRD #744's Zoom row
     // landed; it flipped on its own, with no change to the sheet, which is
@@ -96,11 +96,9 @@ describe("SettingsSheet section column", () => {
     // than deleted, so the live registry's real layout stays pinned. PRD #741's
     // Daemons row took it to three, again with no change to the sheet — the count
     // is pinned so adding a section is a deliberate edit here rather than a
-    // silent one. PRD #1401's GitHub row (Sign out of GitHub) and issue
-    // #2075's Notifications row each added one, PRD #2875 removed one, and
-    // PRD #2905's What's new row added one, which makes six; this line is
-    // that deliberate edit.
-    expect(SETTINGS_SECTIONS).toHaveLength(6);
+    // silent one. Issue #2075's Notifications row and PRD #2905's What's new
+    // row each added one, which makes five; this line is that deliberate edit.
+    expect(SETTINGS_SECTIONS).toHaveLength(5);
     renderSheet();
     expect(screen.getByTestId("settings-layout")).not.toHaveClass("is-single");
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeVisible();

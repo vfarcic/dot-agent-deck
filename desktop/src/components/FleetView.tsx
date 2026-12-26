@@ -2,8 +2,9 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { BellRing, Check, CircleHelp, Clock, Eye, FlaskConical, GitMerge, Package, Pause, Pin, Play, RefreshCw, Send, SquareTerminal, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon } from "@primer/octicons-react";
 
-import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentCards";
-import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
+import { exactTextString } from "../lib/exactText";
+import { cardStatusClass, cardStatusLabel } from "../lib/statusWords";
+import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/checkedReferences";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity, displayText, displayTitle, domIdentity, quotedText, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
 import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageButtons, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
@@ -15,8 +16,9 @@ import { fleetPressButton, fleetPressHolding, fleetPressOnButton, fleetStructure
 import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, fleetPressTaken, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
 import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
-import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
-import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
+import { linkAnswers, type LinkAnswer } from "../lib/githubLinks";
+import type { CheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
+import { ExactText, ExactTextNote, IssueLabelChip } from "./ExactText";
 import { Prose } from "./Prose";
 import { PullRequestBadge } from "./PullRequestBadge";
 
@@ -72,8 +74,8 @@ export interface FleetDeckControls {
    * once neither: answered, refused, or its warning cleared.
    */
   pressPhaseFor?: (dispatcher: FleetDispatcher, requestId: string) => "sending" | "uncertain" | undefined;
-  /** PRD #2737 — open a deck target a dispatcher's page names (`agent:<agent id>`, `pr:<number>`, `issue:<number>`), from the deck's own checked fact for it: the agent's pane, or the issue or pull request in the app's browser. Answers why not, or `undefined`. */
-  openTarget?: (dispatcher: FleetDispatcher, target: string) => string | undefined;
+  /** PRD #2737 — open a deck target a dispatcher's page names (`agent:<agent id>`, `pr:<number>`, `issue:<number>`), from the deck's own checked fact for it: the agent's pane, or the issue or pull request in the user's browser. Answers why not, or `undefined`. */
+  openTarget?: (dispatcher: FleetDispatcher, target: string) => LinkAnswer;
   /** PRD #2737 — each button of a dispatcher's page and its latest press, as the frame last kept them: they outlive the overview, so a press that may still reach the dispatcher keeps its mark and its button sends nothing twice. */
   pageButtonsFor?: (dispatcher: FleetDispatcher, componentId: string) => ReadonlyMap<string, FleetPageButtonPress> | undefined;
   keepPageButtons?: (dispatcher: FleetDispatcher, componentId: string, buttons: ReadonlyMap<string, FleetPageButtonPress>) => void;
@@ -166,8 +168,8 @@ export interface FleetDeckControls {
    * its receipt still says Not sent and why.
    */
   retainedFailureFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => FleetDelivery | undefined;
-  /** Issue #2616 — open what a checked DeckRef or AgentRef names: the issue, pull request or CI page in the app's browser, or the agent's pane. Answers why not, or `undefined`. */
-  openReference?: (dispatcher: FleetDispatcher, componentId: string) => string | undefined;
+  /** Issue #2616 — open what a checked DeckRef or AgentRef names: the issue, pull request or CI page in the user's browser, or the agent's pane. Why not is the dispatcher's notice (`noticeFor`). */
+  openReference?: (dispatcher: FleetDispatcher, componentId: string) => void;
   /** Issue #2616 — whether an Item's details are shown. */
   itemExpanded?: (dispatcher: FleetDispatcher, itemId: string) => boolean;
   /** Issue #2616 — show or hide an Item's details. Answers why not, or `undefined`. */
@@ -851,8 +853,8 @@ function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], values: 
   });
 }
 
-/** A checked fact as the deck's cards read it, so a fact draws with the cards' own badges. */
-function asCardRef(id: string, fact: Record<string, unknown>): AgentCardCheckedRef {
+/** A checked fact as the dashboard draws one, with the same badges. */
+function asCardRef(id: string, fact: Record<string, unknown>): CheckedRef {
   const result = (typeof fact.result === "object" && fact.result !== null ? fact.result : {}) as Record<string, unknown>;
   return {
     field: id,
@@ -862,7 +864,7 @@ function asCardRef(id: string, fact: Record<string, unknown>): AgentCardCheckedR
     ...(typeof fact.number === "number" ? { number: fact.number } : {}),
     ...(typeof fact.url === "string" ? { url: fact.url } : {}),
     result: { ...result, ...(typeof result.checkedAt === "string" ? { checked_at: result.checkedAt } : {}) },
-  } as unknown as AgentCardCheckedRef;
+  } as unknown as CheckedRef;
 }
 
 /** Issue #2616 — what a checked DeckRef or AgentRef opens, and the words that name it. Only ever the deck's own fact, never what the view says. */
@@ -935,7 +937,7 @@ const FLEET_PRESS_AGAIN_EMPTY = "Nothing was sent: the press has no text.";
 
 /** A checked reference as a button that opens it: the deck's page or agent, never an address from the view. */
 function ReferenceOpener({ componentId, target, ctx, children }: { componentId: string; target: FleetReferenceTarget; ctx: DrawContext; children: ReactNode }) {
-  const what = target.kind === "agent" ? `the pane of ${displayText(target.label, DISPLAY_LIMITS.name)}` : target.kind === "main_ci" ? "the checks of the default branch's latest commit" : `${target.kind === "issue" ? "issue" : "pull request"} #${target.number ?? ""} in the app's browser`;
+  const what = target.kind === "agent" ? `the pane of ${displayText(target.label, DISPLAY_LIMITS.name)}` : target.kind === "main_ci" ? "the checks of the default branch's latest commit in your browser" : `${target.kind === "issue" ? "issue" : "pull request"} #${target.number ?? ""} in your browser`;
   return (
     <button
       type="button"
@@ -1173,7 +1175,7 @@ function DeliveryLine({ delivery, controls, onDismiss, clamp = false }: { delive
 
 /**
  * A PromptButton: its finished text, exactly as it is sent. The text is drawn
- * with {@link ExactText}, as Cards draws a prompt, so a character that shows
+ * with {@link ExactText}, so a character that shows
  * nothing or reorders the text (a Unicode tag, a zero-width character, a bidi
  * override) is a visible marker rather than nothing, and the accessible name
  * reads the same markers (review of 2026-11-28, blocker 1). A text holding
@@ -1702,6 +1704,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const srcdoc = useMemo(() => (base.tooLarge ? "" : fleetPageSrcdoc(base.html, node.id, base.theme, base.brought)), [base, node.id]);
   const [height, setHeight] = useState<number | undefined>(undefined);
   const [openWhy, setOpenWhy] = useState<string | undefined>(undefined);
+  const [linkClicked] = useState(() => linkAnswers(setOpenWhy));
   const latest = useRef(ctx);
   latest.current = ctx;
   const view = ctx.dispatcher.view;
@@ -2046,7 +2049,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         return;
       }
       if (message.kind === "open-too-long") {
-        setOpenWhy(FLEET_PAGE_OPEN_TOO_LONG);
+        linkClicked()(FLEET_PAGE_OPEN_TOO_LONG);
         return;
       }
       if (message.kind === "prompt") {
@@ -2071,17 +2074,17 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         void pressNow.current(shown === undefined ? target.key : message.key, message.text, target.decision, message.review === true || before?.review === true || (shown === undefined && textReviewed(message.text)));
         return;
       }
-      setOpenWhy(undefined);
+      const answer = linkClicked();
       if (!message.url) {
-        setOpenWhy("Nothing was opened: the page named no address.");
+        answer("Nothing was opened: the page named no address.");
         return;
       }
       /* A deck target opens in the app, from the deck's own fact; anything else is a web address, which only the user's browser opens. */
       if (fleetPageTarget(message.url) !== undefined) {
-        reportRefusal(now.controls.openTarget?.(now.dispatcher, message.url) ?? FLEET_CANNOT_OPEN_TARGET, setOpenWhy);
+        reportRefusal(now.controls.openTarget?.(now.dispatcher, message.url) ?? FLEET_CANNOT_OPEN_TARGET, answer);
         return;
       }
-      reportRefusal(now.controls.openWebPage?.(message.url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE), setOpenWhy);
+      reportRefusal(now.controls.openWebPage?.(message.url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE), answer);
     };
     window.addEventListener("message", listen);
     const frames = latest.current.pageElements?.frames;

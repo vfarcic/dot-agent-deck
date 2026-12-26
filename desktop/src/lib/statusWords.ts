@@ -66,6 +66,11 @@ export function statusWordLabel(word: StatusWord): string {
   return word === "needs_input" ? "needs input" : word;
 }
 
+/** Whether an agent in this status is waiting on the user: Needs input or Blocked. What Needs you only shows, and where Next needing you goes. */
+export function statusNeedsYou(status: AgentStatus): boolean {
+  return status === "needs_input" || status === "blocked";
+}
+
 /**
  * Statuses in the order an operator scans them: the working ones in the TUI
  * stats bar's order, then what needs attention, then Waiting (issue #1757: its
@@ -75,14 +80,30 @@ export function statusWordLabel(word: StatusWord): string {
 export const STATUS_WORD_ORDER: readonly StatusWord[] = ["working", "thinking", "compacting", "running", "needs_input", "error", "blocked", "waiting", "idle", "queued", "passed", "stopped"];
 
 /**
- * Issue #2418 — the word a card's status is shown as. A card carries the
- * daemon's status (`waiting_for_input`, `unknown`, …) or `stopped`, which the
- * daemon sets on a card whose agent exited; each reads as the table and the
+ * Issue #2418 — the word a listed agent's status is shown as. A Fleet row
+ * carries the daemon's status (`waiting_for_input`, `unknown`, …) or
+ * `stopped`; each reads as the table and the
  * TUI read it. `undefined` for a status a newer daemon names that this build
  * does not know, which is then shown as it came.
  */
-export function cardStatusWord(status: string): StatusWord | undefined {
+function cardStatusWord(status: string): StatusWord | undefined {
   const daemon = status.toLowerCase();
   if (daemon === "stopped") return "stopped";
   return Object.prototype.hasOwnProperty.call(DAEMON_WORD, daemon) ? DAEMON_WORD[daemon as DaemonAgentStatus] : undefined;
+}
+
+/**
+ * The words for a deck-checked status: the daemon's own, as the table and the
+ * TUI show them (`statusWords.ts`, issue #2411) — `waiting_for_input` reads
+ * "needs input" and `unknown` reads "idle". A status this build does not know
+ * is shown as it came.
+ */
+export function cardStatusLabel(status: string): string {
+  const word = cardStatusWord(status);
+  return word ? statusWordLabel(word) : status.replace(/_/g, " ").trim() || "unknown";
+}
+
+/** The CSS status class of a deck-checked status: its word's, so a Fleet row shares the table's palette. */
+export function cardStatusClass(status: string): string {
+  return `status-${cardStatusWord(status) ?? "unknown"}`;
 }

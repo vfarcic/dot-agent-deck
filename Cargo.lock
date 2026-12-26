@@ -1224,7 +1224,6 @@ dependencies = [
  "tokio-test",
  "toml",
  "toml_edit",
- "toml_parser",
  "tracing",
  "tracing-subscriber",
  "unicode-width",
@@ -1240,14 +1239,9 @@ dependencies = [
 name = "dot-agent-deck-desktop"
 version = "0.1.0"
 dependencies = [
- "block2",
  "chrono",
  "dot-agent-deck",
- "gtk",
  "libc",
- "objc2",
- "objc2-foundation",
- "objc2-web-kit",
  "semver",
  "serde",
  "serde_json",
@@ -1259,9 +1253,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml_edit",
- "webkit2gtk",
- "webview2-com",
- "windows-core",
 ]
 
 [[package]]

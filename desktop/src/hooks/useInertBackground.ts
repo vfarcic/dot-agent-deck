@@ -18,15 +18,10 @@
  * "a repo-wide convention".** `ConfirmDialog`, `UpgradeDialog`
  * and `SelfUpgradeDialog` are on the stack (issue #1709).
  * `SettingsSheet` is on the stack through {@link useOverlaySheet} (PR #1680
- * review) and fences nothing: it is drawn beneath the agent pane and the pull
- * request browser, whose fences make the rail that opens it inert. PRD #1401's
- * pull request browser is the third caller, and the first that opens over
- * another: it comes up over a still-mounted pane, so only the topmost open
- * caller fences (see `stack` below) and the pane beneath it is background like
- * the rest. `App`'s command palette and shortcut guide joined for that reason
- * (PR #1680 review): the deck's window keys open them over the pull request
- * browser, inside the deck it had fenced, so without a fence of their own they
- * came up inert. The rest are left alone deliberately — the surfaces wired up
+ * review) and fences nothing: it is drawn beneath the agent pane, whose fence
+ * makes the rail that opens it inert. A dialog can open over a still-mounted
+ * pane, so only the topmost open caller fences (see `stack` below) and the pane
+ * beneath it is background like the rest. The rest are left alone deliberately — the surfaces wired up
  * are the ones whose PRDs came with the audit that found this, or that open
  * over one of them — rather than because they are exempt.
  *
@@ -150,8 +145,8 @@ const PEER_SELECTOR = [APPROVAL_PEER_SELECTOR, `[data-modal-peer="${NOTICE_PEER_
  * what is drawn on top.
  *
  * Open order is not that, at either level. A sheet is drawn beneath the
- * agent's pane and the pull request browser whenever it opened, so a sheet
- * opened BEFORE them is under them on screen however recent it is. And two
+ * agent's pane whenever it opened, so a sheet opened BEFORE the pane is under
+ * it on screen however recent it is. And two
  * overlays on ONE layer — the command menu and the shortcut guide are both
  * `.dialog-backdrop` — are painted in the order they sit in the document,
  * whichever opened last: ordering those by open time left the guide drawn in
@@ -164,8 +159,6 @@ export const OVERLAY_LAYER = {
   sheet: 80,
   /** `.agent-pane-overlay`. */
   pane: 90,
-  /** `.pr-browser-overlay`. */
-  pullRequest: 92,
   /** `.dialog-backdrop`: the New agent dialog, the command menu, the shortcut sheet, and the confirmation and upgrade dialogs. */
   dialog: 100,
 } as const;
@@ -183,11 +176,11 @@ type Fenced = { node: HTMLElement | null; layer: number; opened: number; fences:
  * PRD #1401 — every open overlay. The topmost FENCING one is the only one that
  * fences; the ones beneath it are background to it like anything else.
  *
- * **Why one owner rather than one walk per overlay.** The in-app pull request
- * browser opens over a still-mounted agent pane, and both call this hook. With
- * a walk each, each marked the other: the pane's walk reached the browser as
- * one of its siblings and the browser's reached the pane, so the frontmost
- * toolbar was as inert as the pane under it and neither could be used. A
+ * **Why one owner rather than one walk per overlay.** A dialog opens over a
+ * still-mounted agent pane, and both call this hook. With a walk each, each
+ * marked the other: the pane's walk reached the dialog as one of its siblings
+ * and the dialog's reached the pane, so the frontmost dialog was as inert as
+ * the pane under it and neither could be used. A
  * per-overlay exemption ("skip other dialogs") would have been the broad hole
  * the audit closed — so the walk is done once, for the topmost overlay, and
  * the marks are held here rather than per instance, so no overlay's cleanup
@@ -230,11 +223,6 @@ function ordered(): Fenced[] {
 /** The topmost open overlay that fences. */
 function topmost(): Fenced | undefined {
   return ordered().filter((entry) => entry.fences).at(-1);
-}
-
-/** Whether `element` is one of the open overlays on the stack, or inside one. */
-export function stackedOverlay(element: Element): boolean {
-  return ordered().some((entry) => entry.node?.contains(element));
 }
 
 /**
@@ -316,10 +304,9 @@ export function useInertBackground<T extends HTMLElement>(open: boolean, layer: 
 
 /**
  * PR #1680 review (Qodo) — Settings on the stack. A sheet is drawn at
- * {@link OVERLAY_LAYER}'s `sheet`, beneath the agent's pane and the pull
- * request browser, and fences nothing, as before it was on the stack. It can
- * only be opened from the rail, which those two overlays leave inert, so it is
- * never opened over them.
+ * {@link OVERLAY_LAYER}'s `sheet`, beneath the agent's pane, and fences
+ * nothing, as before it was on the stack. It can only be opened from the rail,
+ * which the pane leaves inert, so it is never opened over it.
  */
 export function useOverlaySheet<T extends HTMLElement>(open: boolean) {
   return useOverlay<T>(open, OVERLAY_LAYER.sheet, false).ref;

@@ -1,6 +1,6 @@
 # Fleet View
 
-Fleet is a view of the Dashboard in the desktop app of DOT Deck (`dot-agent-deck`) in which your [dispatcher](dispatcher-mode.md) shows its picture of the work it runs and of what needs you, and you act on it in place: press its buttons, pick its choices, or send it a message. Start the app with `DOT_AGENT_DECK_EXPERIMENTAL=1`, then choose **Fleet** in the Dashboard's **Table | Cards | Fleet** switch.
+Fleet is a view of the Dashboard in the desktop app of DOT Deck (`dot-agent-deck`) in which your [dispatcher](dispatcher-mode.md) shows its picture of the work it runs and of what needs you, and you act on it in place: press its buttons, pick its choices, or send it a message. Start the app with `DOT_AGENT_DECK_EXPERIMENTAL=1`, then choose **Fleet** in the Dashboard's **Table | Fleet** switch.
 
 Instead of opening each agent to read what it did or answer its question, you get one page the dispatcher designs for what is happening now (a release train, bugs in flight, a long plan), with a button wherever something waits on you and a box to talk to it. Fleet is in the desktop app only and is **experimental**; see [In the TUI](#in-the-tui) for the TUI.
 
@@ -13,7 +13,7 @@ Start the desktop app with `DOT_AGENT_DECK_EXPERIMENTAL=1` in its environment, o
 experimental = true
 ```
 
-The app reads the flag when it starts, so restart it after a change ([Configuration → Turn on experimental features](configuration.md#turn-on-experimental-features)). The Dashboard's top bar then has a **Table | Cards | Fleet** switch. A daemon without Fleet offers no Fleet view.
+The app reads the flag when it starts, so restart it after a change ([Configuration → Turn on experimental features](configuration.md#turn-on-experimental-features)). The Dashboard's top bar then has a **Table | Fleet** switch. A daemon without Fleet offers no Fleet view.
 
 ## What you see
 
@@ -38,7 +38,7 @@ The page acts through its buttons and links, and nothing else in it runs:
 - **A button that sends** shows the exact text it sends when you point at it or tab to it, as a tooltip and in a **Sends to** box laid over the foot of the page, beside the button and never over it. A long text shows whole. When it is longer than the window has room for, the box says so: move the pointer onto it and scroll, or press Page Down and Page Up while the button has focus. Pressing the button sends that text to the dispatcher, the way any [press](#act-on-it) goes.
 - **A button the dispatcher marks for review**, which the catalog asks for on anything hard to undo such as a merge or a release, is checked first: pressing it opens a step under the page that reads **The page asks you to check this before it is sent to** the dispatcher, with the exact text, **Send this text** and **Cancel**. Nothing is sent until you press **Send this text**.
 - **Buttons that are one decision**, such as Merge and Hold for the same pull request: once you press one, the others are dimmed and send nothing until the dispatcher next updates its view, whatever it changes, or until your press turns out not sent. Buttons that are not grouped stay independent.
-- **A button that opens something in the app**: a pull request or issue opens in the app's own browser, and an agent's button opens that agent's pane. It opens only what the deck checked itself; otherwise it opens nothing and says why under the page, such as **Nothing was opened: the deck has not checked** that pull request.
+- **A button that opens something the deck checked**: a pull request or issue opens in your browser, and an agent's button opens that agent's pane. It opens only what the deck checked itself; otherwise it opens nothing and says why under the page, such as **Nothing was opened: the deck has not checked** that pull request.
 - **A link** opens its web page in your browser, and shows its address the same way before you press it. Only `http` and `https` addresses open; if one does not, the page says why under it. A link to a part of the page scrolls there.
 
 The page can also carry **badges the deck fills in**: a pull request's or issue's number, state and verdict (such as its number, then `open · ready to merge`), or an agent's name and live status. They come from the deck's own checks ([What the deck checks itself](#what-the-deck-checks-itself)), not the dispatcher's words, and stay current without a new page.
@@ -88,7 +88,7 @@ A pull request, issue or agent named in a view is drawn from the deck's own chec
 - **The default branch's CI** shows whether the newest commit's checks pass, fail or run, labelled such as `main CI`.
 - **An agent** shows its live status.
 
-**Click one to open it**: a pull request, an issue or the CI page opens in the app's own browser, as from [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card), and an agent opens its pane. These references open only what the deck checked, never an address the dispatcher wrote. On a [page](#a-page-designed-for-the-situation), the same checks fill its badges and decide what its in-app buttons open; an ordinary link on the page opens in your browser instead. The deck keeps these current until the dispatcher sends a new view or stops. If a deck is too busy to answer, Fleet keeps its last list with a note that it may be out of date.
+**Click one to open it**: a pull request, an issue or the CI page opens in your browser, and an agent opens its pane. These references open only what the deck checked, never an address the dispatcher wrote. On a [page](#a-page-designed-for-the-situation), the same checks fill its badges and decide what its opening buttons open; an ordinary link on the page opens the address the dispatcher wrote. The deck keeps these current until the dispatcher sends a new view or stops. If a deck is too busy to answer, Fleet keeps its last list with a note that it may be out of date.
 
 ## Items: one thing that needs you, in one place
 

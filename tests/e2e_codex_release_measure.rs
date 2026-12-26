@@ -18,6 +18,7 @@ mod installed;
 #[path = "support/codex_inbox_live.rs"]
 mod live;
 
+use dot_agent_deck::doorbell_txn::SUBMIT_DELAY;
 use head_echo::{Capture, spread};
 use installed::Installed;
 use spec::spec;
@@ -210,7 +211,7 @@ fn staged(rows: u16, cols: u16, trials: usize, hooks: Hooks) {
     );
 }
 
-/// Scenario: Start the installed Codex at 50 × 200 under the deck's own wrapper, with the deck's hooks installed and trusted, and ring it five times the way the deck's staged doorbell does: the eight-character token head alone, then the rest of the line as soon as the composer holds exactly the head, then Enter once it holds exactly the whole line and at least 150 ms after the rest was written, each turn left to end before the next. Read back through the deck's evidence state and screen profile, every trial shows only the placeholder or a prefix of the head until the head is held exactly, within the echo wait, with no dialog; then only prefixes of the line until it is held exactly before the Enter; then the line as a transcript user message within the confirm wait, and Codex's own record holds exactly that prompt once.
+/// Scenario: Start the installed Codex at 50 × 200 under the deck's own wrapper, with the deck's hooks installed and trusted, and ring it five times the way the deck's staged doorbell does: the eight-character token head alone as keys, then the rest of the line as one bracketed paste as soon as the composer holds exactly the head, then Enter once it holds exactly the whole line and at least 150 ms after both that echo and the write, each turn left to end before the next. Read back through the deck's evidence state and screen profile, every trial shows only the placeholder or a prefix of the head until the head is held exactly, within the echo wait, with no dialog; then only prefixes of the line until it is held exactly before the Enter; then the line as a transcript user message within the confirm wait, and Codex's own record holds exactly that prompt once.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_live_codex_head_echo_large_first() {
@@ -287,13 +288,16 @@ fn controls(rows: u16, cols: u16) {
     };
     preflight();
     let capture = record(&codex, "controls", rows, cols, 0, Hooks::Trusted);
-    // The same verdicts the fast tier pins on the committed capture.
-    for control in head_echo::checked_controls(&capture) {
+    // The verdicts the fast tier pins on the committed capture, except that
+    // an Enter sooner after the echo than the deck's may be kept: Codex
+    // 0.178.0 kept each one up to 73 ms after it, and some at about 100 ms.
+    let floor = SUBMIT_DELAY.as_secs_f64() * 1e3;
+    for control in head_echo::checked_controls(&capture, floor) {
         eprintln!("{control:?}");
     }
 }
 
-/// Scenario: On the installed Codex at 50 × 200 with trusted hooks, type six token heads alone and delete each with eight deletes; type the first one to seven characters of a head and delete them; type a head and then none, one, ten or forty characters of the rest and delete all of it; type a doorbell-shaped line with another token and an earlier attempt's line and delete them; type three whole lines with the Enter straight after them; and type six staged lines with the Enter asked for 50, 100 or 120 ms after the rest and written once the line has echoed. Read back through the deck's evidence state and screen profile, no write opens a dialog or submits anything but those Enters; each typed text is held exactly before its deletes, where the strict withdrawal recogniser counts the deletes for a whole head and refuses a partial one, a head plus a space and another line, and every delete leaves the placeholder; the three burst Enters are kept and refused for withdrawal, the six after the echo submit, and Codex's own record holds each submitted line once and nothing else doorbell-shaped.
+/// Scenario: On the installed Codex at 50 × 200 with trusted hooks, type six token heads alone and delete each with eight deletes; type the first one to seven characters of a head and delete them; type a head and then none, one, ten or forty characters of the rest and delete all of it; type a doorbell-shaped line with another token and an earlier attempt's line and delete them; type three whole lines with the Enter straight after them; and type six staged lines with the Enter 50, 150 or 200 ms after the line has echoed. Read back through the deck's evidence state and screen profile, no write opens a dialog or submits anything but those Enters; each typed text is held exactly before its deletes, where the strict withdrawal recogniser counts the deletes for a whole head and refuses a partial one, a head plus a space and another line, and every delete leaves the placeholder; the three burst Enters are kept and refused for withdrawal, those at least 150 ms after the echo, the deck's own delay, submit, and Codex's own record holds each submitted line once and nothing else doorbell-shaped.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_live_codex_head_echo_controls() {

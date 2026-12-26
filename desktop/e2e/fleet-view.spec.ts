@@ -23,7 +23,7 @@ async function dashboard(page: Page, experimental: boolean) {
   const response = await page.goto(`/?fixture=1&state=docs&fleet-view=1${experimental ? "&experimental=1" : ""}`);
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-overview").click();
-  await expect(page.getByRole("radiogroup", { name: "Dashboard view" })).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Dashboard view" })).toHaveCount(experimental ? 1 : 0);
   return response;
 }
 
@@ -372,13 +372,11 @@ test("desktop/fleet-view/042 — the page policy allows the bridge and blocks ag
   expect(resources, "the page must not fetch app-origin scripts, frames, images, styles or fetch endpoints").toEqual([]);
 });
 
-/// Scenario: load the Fleet-capable fixture without experimental enabled and switch between Table and Cards. Fleet is absent and no agent is asked to compose a view.
-test("desktop/fleet-view/014 — Fleet is hidden without the flag and Table/Cards ask no agent", async ({ page }) => {
+/// Scenario: load the Fleet-capable fixture without experimental enabled. The Dashboard shows the Table with no view switch, so Fleet is absent, and no agent is asked to compose a view.
+test("desktop/fleet-view/014 — Fleet is hidden without the flag and the Table asks no agent", async ({ page }) => {
   await dashboard(page, false);
   await expect(page.getByRole("radio", { name: "Fleet", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("radiogroup", { name: "Dashboard view" }).getByRole("radio")).toHaveText(["Table", "Cards"]);
-  await page.getByRole("radio", { name: "Cards", exact: true }).click();
-  await page.getByRole("radio", { name: "Table", exact: true }).click();
+  await expect(page.locator(".overview-row").first()).toBeVisible();
   // Polling/listing can happen while Table is shown; neither may compose.
   expect(await page.evaluate(() => typeof (window as Window & { __dadFixtureFleetView?: FleetHook }).__dadFixtureFleetView?.calls)).toBe("function");
   expect(await calls(page)).toEqual({ requests: [], controls: [] });
