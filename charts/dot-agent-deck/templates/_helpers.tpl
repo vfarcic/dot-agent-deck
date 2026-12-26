@@ -45,6 +45,7 @@ headers differ.
 {{- $seen := dict -}}
 {{- $headers := dict -}}
 {{- $vars := dict -}}
+{{- $counts := dict -}}
 [
 {{- range .Values.credentials }}
 {{- if and (hasKey $seen .for) (not (hasPrefix "custom:" .for)) }}{{ fail (printf "credentials: %s is listed twice: give it one Secret" .for) }}{{ end }}
@@ -77,6 +78,10 @@ headers differ.
 {{- range $sent }}
 {{- if hasKey $headers . }}{{ fail (printf "credentials: %s and %s set the same header for one host: list one of them" (get $headers .) $for) }}{{ end }}
 {{- $_ := set $headers . $for }}
+{{- $host := index (splitList " " .) 0 }}
+{{- $count := add1 (get $counts $host | default 0) }}
+{{- if gt $count 16 }}{{ fail (printf "credentials: %s has more than 16 credentials, the most Substrate takes for one host" $host) }}{{ end }}
+{{- $_ := set $counts $host $count }}
 {{- end }}
 {{- range $given }}
 {{- if hasKey $vars . }}{{ fail (printf "credentials: %s and %s give the agent the same variable %s: name another" (get $vars .) $for .) }}{{ end }}

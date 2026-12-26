@@ -785,7 +785,7 @@ fn row_fields(purpose: &str, reference: &str) -> serde_json::Map<String, serde_j
     fields
 }
 
-/// Scenario: Give the same credentials to `cluster-deck prepare`, to the chart and to the daemon: none, one, and many at once, then each wrong row, and a made-up token of every kind the deck knows in each place of a row. What one accepts all three accept, the rendered install file holds exactly the rows given, in order, and a new row changes the pod's checksum; what one refuses all three refuse, and no reason holds the token.
+/// Scenario: Give the same credentials to `cluster-deck prepare`, to the chart and to the daemon: none, one, and many at once, then each wrong row, and a made-up token of every kind the deck knows in each place of a row. What one accepts all three accept, the rendered install file holds exactly the rows given, in order, and a new row changes the pod's checksum; what one refuses all three refuse, a 17th credential for one host among them, and no reason holds the token.
 #[spec("substrate/creds/018")]
 #[test]
 fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
@@ -886,6 +886,26 @@ fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
     sums.dedup();
     assert_eq!(sums.len(), 3, "a changed list replaces the pod");
 
+    // Substrate takes 16 credentials for one host, the git row's among them.
+    let full: Vec<String> = (1..=16)
+        .map(|n| format!("a/b/c,header=x-key-{n},env=KEY_{n}"))
+        .collect();
+    let mut rows = vec![("git:git.example.com", "a/b")];
+    rows.extend(full.iter().map(|r| ("custom:git.example.com", r.as_str())));
+    let list = flags(&rows[..16]).unwrap();
+    assert_eq!(in_file(&rows[..16]).unwrap(), list);
+    assert_eq!(installed_list(&render_rows(&rows[..16]).unwrap()), list);
+    for refused in [
+        flags(&rows).unwrap_err(),
+        in_file(&rows).unwrap_err(),
+        render_rows(&rows).unwrap_err(),
+    ] {
+        assert!(
+            refused.contains("git.example.com") && refused.contains("16 credentials"),
+            "{refused}"
+        );
+    }
+
     let long_host = format!("git:{}.example.com", "n".repeat(64));
     let long_ns = format!("{}/openai/api-key", "n".repeat(64));
     let long_secret = format!("ns/{}/api-key", "n".repeat(254));
@@ -971,10 +991,11 @@ fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
         vec![("openai", "a/b/c"), (X, "a/b/c,env=CODEX_API_KEY")],
         vec![("git:github.com", "a/b"), (X, "a/b/c,env=GH_TOKEN")],
     ];
-    // Each name the deck or HTTP keeps for itself.
+    // Each name the deck, the loader or HTTP keeps for itself.
     let kept: Vec<String> = [
         "DOT_AGENT_DECK_PANE_ID",
         "GIT_CONFIG_COUNT",
+        "LD_TRACE_LOADED_OBJECTS",
         "NODE_EXTRA_CA_CERTS",
         "SSL_CERT_FILE",
         "GIT_SSL_CAINFO",

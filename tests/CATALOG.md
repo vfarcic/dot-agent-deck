@@ -23301,7 +23301,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/018 — The chart, `prepare` and the deck accept the same credentials and repeat no token.
 - **Layer:** fast integration: the built `prepare`, the pinned `helm` and the deck's own parser (`tests/chart_render.rs`), the helm part skipping as `substrate/install/007` does.
 - **Agent:** none.
-- **Asserts:** none, one and many rows are accepted by all three, the rendered install file holds exactly the rows given, in order, a custom row's header and prefix with it, and a new row changes the pod template's checksum; each wrong row, two rows for one header of a host or one variable, a variable the deck sets, a header HTTP needs, and a fabricated token of every kind the deck knows in each place of a row, is refused by all three, and no reason holds the token.
+- **Asserts:** none, one and many rows are accepted by all three, the rendered install file holds exactly the rows given, in order, a custom row's header and prefix with it, and a new row changes the pod template's checksum; each wrong row, two rows for one header of a host or one variable, a variable the deck sets or one starting with `LD_`, a header HTTP needs, a 17th credential for one host, and a fabricated token of every kind the deck knows in each place of a row, is refused by all three, and no reason holds the token.
 - **Does not assert:** an installed deck (`substrate/kind/045`).
 - **Platform coverage:** mac+linux.
 

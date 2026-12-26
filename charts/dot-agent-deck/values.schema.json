@@ -51,7 +51,7 @@
       }
     },
     "credentials": {
-      "description": "The credentials the deck gives its agents: any number of rows, none included, each for something else. The chart refuses a row that is listed twice, and two rows that set the same header for one host or give the agent the same variable.",
+      "description": "The credentials the deck gives its agents: any number of rows, none included, each for something else. The chart refuses a row that is listed twice, and two rows that set the same header for one host or give the agent the same variable, or a list with more than 16 credentials for one host, the most Substrate takes.",
       "type": "array",
       "items": { "$ref": "#/definitions/credential" }
     },
@@ -113,11 +113,11 @@
         },
         "secret": { "type": "string", "allOf": [{"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}] },
         "env": {
-          "description": "The variable the agent reads the key from; it holds a placeholder. Not one the deck itself sets.",
+          "description": "The variable the agent reads the key from; it holds a placeholder. Not one the deck itself sets, nor one starting with LD_, which change how programs start.",
           "type": "string",
           "allOf": [
           {"not": {"not": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"}}},
-          {"not": {"pattern": "^(DOT_AGENT_DECK_.*|GIT_CONFIG_.*|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|GIT_SSL_CAINFO|HOME|PATH|SHELL|TERM|CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION|AGY_CLI_OSC7501)$"}},
+          {"not": {"pattern": "^(DOT_AGENT_DECK_.*|GIT_CONFIG_.*|LD_.*|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|GIT_SSL_CAINFO|HOME|PATH|SHELL|TERM|CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION|AGY_CLI_OSC7501)$"}},
           {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
           ]
         },

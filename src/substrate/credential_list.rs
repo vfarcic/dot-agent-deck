@@ -43,6 +43,10 @@ const CUSTOM_PREFIX: &str = "custom:";
 const DEFAULT_HEADER: &str = "authorization";
 const DEFAULT_PREFIX: &str = "Bearer ";
 
+/// The most credentials one host gets: Substrate's limit on the headers its
+/// gateway replaces for a host.
+const MAX_PER_HOST: usize = 16;
+
 /// The longest prefix a custom row takes.
 const MAX_PREFIX: usize = 64;
 
@@ -151,6 +155,12 @@ impl Custom {
         if super::actor_env::is_decks_own(env) {
             return Err(format!(
                 "env is {env}, which the deck itself sets: name the variable your agent reads the key from"
+            ));
+        }
+        // The loader acts on these before the agent starts, whatever they hold.
+        if env.starts_with("LD_") {
+            return Err(format!(
+                "env is {env}, and names starting with LD_ change how programs start: name the variable your agent reads the key from"
             ));
         }
         if header.is_empty() || header.len() > 128 || !header.bytes().all(|b| word(b) || b == b'-')
@@ -362,6 +372,16 @@ impl CredentialList {
             }
             if let Some(why) = list.0.iter().find_map(|other| clash(&row, other)) {
                 return Err(format!("credential {}: {}: {why}", i + 1, row.purpose));
+            }
+            let hosts = list.0.iter().flat_map(|other| sent(&other.purpose));
+            let hosts: Vec<String> = hosts.map(|(_, host)| host).collect();
+            let full = |host: &str| hosts.iter().filter(|h| *h == host).count() == MAX_PER_HOST;
+            if let Some((_, host)) = sent(&row.purpose).iter().find(|(_, host)| full(host)) {
+                return Err(format!(
+                    "credential {}: {}: {host} already has {MAX_PER_HOST} credentials, the most Substrate takes for one host",
+                    i + 1,
+                    row.purpose
+                ));
             }
             list.0.push(row);
         }
@@ -854,6 +874,10 @@ mod tests {
             (
                 "custom:x.example.com=a/b/c,env=GIT_CONFIG_COUNT",
                 "the deck itself sets",
+            ),
+            (
+                "custom:x.example.com=a/b/c,env=LD_TRACE_LOADED_OBJECTS",
+                "names starting with LD_ change how programs start",
             ),
             (
                 "custom:x.example.com=a/b/c,env=K,header=",
