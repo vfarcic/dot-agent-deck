@@ -821,7 +821,7 @@ fn saved_task_sentence(
         Ok(PinnedQuery::Answered {
             value: Err(sentence),
             ..
-        }) => words::display_value(&sentence),
+        }) => words::display_message(&sentence),
         Ok(PinnedQuery::OtherInstance) => words::SAVED_TASK_OTHER_PROCESS.to_string(),
         Ok(PinnedQuery::Unsupported) => words::SAVED_TASK_UNSUPPORTED.to_string(),
         Err(message) => message,

@@ -3099,7 +3099,7 @@ fn journal_restore_302_a_refused_start_over_of_a_teams_lead_shows_the_reason() {
                 ch('s'),
                 ch('w'),
                 InterruptedSeamStep::StartedOver(StartOverOutcome {
-                    refused: Some(RestoreRefused::team_brief(attempt, why)),
+                    refused: Some(RestoreRefused::team_not_approved(attempt, why)),
                     ..Default::default()
                 }),
             ],

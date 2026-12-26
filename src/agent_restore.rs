@@ -56,10 +56,9 @@
 //!    (`directory-in-use`, review R#3, audit S1);
 //! 8. for a start over of a dispatched unit, the saved task is read through
 //!    the held folder without following a symlink, a regular owner-only file
-//!    of bounded size ([`crate::dispatch_task::read_saved_in`]). For the lead
-//!    of a dispatched team it is the unit's ([`task_work`]), and the team's
-//!    configuration in that folder must be there and approved (`team-brief`,
-//!    [`lead_config`]);
+//!    of bounded size ([`crate::dispatch_task::read_saved_in`]), and for a
+//!    team's lead its orchestration's configuration in that folder is there
+//!    and approved ([`approved_team`]);
 //! 9. the request came from the person: one carrying a pane claim
 //!    ([`CallerClaim`](crate::daemon_protocol::CallerClaim)) is refused, as reclaim's is,
 //!    and so is one whose sending process runs in one of the daemon's panes
@@ -840,6 +839,8 @@ struct Target {
     /// A dispatched unit's start over: its saved task is read from the held
     /// folder and posted first ([`start`]).
     wants_task: bool,
+    /// Issue #3025: the dispatch [`Self::wants_task`]'s task is filed under.
+    unit: Option<WorkId>,
     /// Issue #2863: a start over of a team's worker that owes no task and
     /// whose command gives it none
     /// ([`crate::team_restore::start_over_repeats_no_task`]), as this
@@ -1383,6 +1384,9 @@ fn prepare(
                 &sessions, &markers, &live, &launches, &works, &item, agent, want,
             )
             .map_err(|reason| RestoreRefused::new(Some(agent.attempt.clone()), reason))?;
+            if target.wants_task {
+                target.unit = crate::interrupted_work::dispatch_of(&snap.read, &target.record.work);
+            }
             target.between_tasks = want == Want::StartOver
                 && crate::team_restore::start_over_repeats_no_task(
                     &snap.read.lines,
@@ -1640,6 +1644,10 @@ fn check_agent(
     if markers.left_by(&agent.attempt, &gone) {
         return Err(RestoreRefusal::StillRunning);
     }
+    // Issue #3025: a team's worker is given its work by its lead.
+    let wants_task = want == Want::StartOver
+        && item.kind == ItemKind::Unit
+        && crate::team_restore::reads_reports(&record);
     Ok(Target {
         attempt: agent.attempt.clone(),
         record,
@@ -1647,7 +1655,8 @@ fn check_agent(
         session,
         old_session: report.map(|report| report.session.to_string()),
         program,
-        wants_task: want == Want::StartOver && item.kind == ItemKind::Unit,
+        wants_task,
+        unit: None,
         between_tasks: false,
     })
 }
@@ -1858,53 +1867,38 @@ fn saved_task(
     }
 }
 
-/// The work whose saved task the agent of `record` is started over with, in the
-/// unit `item`. A dispatch saves the task under the unit's own work. A single
-/// agent runs under that work; the lead of a dispatched team runs under its
-/// team's, which the unit's launched. A worker is given its own work, under
-/// which no task is saved, so the unit's task never goes to it.
-fn task_work<'a>(record: &'a LaunchRecord, item: &'a WorkId) -> &'a WorkId {
-    if leads_a_team(record) {
-        item
-    } else {
-        &record.work
-    }
-}
-
-fn leads_a_team(record: &LaunchRecord) -> bool {
-    matches!(
-        record.tab_membership(),
-        Some(crate::agent_pty::TabMembership::Orchestration {
-            is_start_role: true,
-            ..
-        })
-    )
-}
-
-/// The configuration of the team `record`'s agent leads, as its folder `dir`
-/// has it now, for [`LeadBrief`]; or why it cannot be used. It has to be
+/// Issue #3025: the orchestration the lead `record` starts, as its folder `dir`
+/// has it now, for [`LeadBrief`]; or why it cannot be used, logged. It has to be
 /// approved, as for every team the deck starts (PRD #1885): its text is what
-/// the lead is told. Blocking.
-fn lead_config(
+/// the lead is told as its role. Blocking.
+fn approved_team(
     record: &LaunchRecord,
     dir: &Path,
 ) -> Result<crate::project_config::OrchestrationConfig, String> {
     let name = record.orchestration.as_deref().unwrap_or_default();
     let config = crate::project_config::load_project_config(dir)
-        .map_err(|error| error.to_string())?
-        .and_then(|mut config| {
-            let at = config.orchestration_index_named(name, dir)?;
-            Some(config.orchestrations.swap_remove(at))
+        .map_err(|error| error.to_string())
+        .and_then(|config| {
+            config
+                .and_then(|mut config| {
+                    let at = config.orchestration_index_named(name, dir)?;
+                    Some(config.orchestrations.swap_remove(at))
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "no orchestration '{name}' is in the .dot-agent-deck.toml of {}",
+                        crate::project_trust::plain(dir)
+                    )
+                })
         })
-        .ok_or_else(|| {
-            format!(
-                "no orchestration '{name}' is in the .dot-agent-deck.toml of {}",
-                crate::project_trust::plain(dir)
-            )
-        })?;
+        .inspect_err(|why| tracing::warn!(why, "restore: the lead's team could not be read"))?;
     let store = crate::project_trust::TrustStore::default_location();
-    match crate::project_trust::check_blocking(&store, dir, &config).refusal() {
-        Some(refusal) => Err(refusal),
+    let check = crate::project_trust::check_blocking(&store, dir, &config);
+    match check.refusal() {
+        Some(refusal) => {
+            crate::project_trust::log_refusal("restore", &check);
+            Err(refusal)
+        }
         None => Ok(config),
     }
 }
@@ -2497,9 +2491,9 @@ async fn start_over_as(
             Err(reason) => return refused(RestoreRefused::new(None, reason), item_id),
         }
     };
-    // PRD #1790 Stage 4: a team's worker started over between tasks is not a
-    // unit waiting for its saved task.
-    let role = target.record.is_role();
+    // PRD #1790 Stage 4: a team's worker started over between tasks is not
+    // waiting for the unit's saved task; its one agent or its lead is.
+    let held = auto && target.wants_task;
     let started = start(&daemon, &journal, &item.id, target, None, dry_run, auto).await;
     // PRD #1790 Stage 4: as after a restore.
     if matches!(started, Started::Done(..)) {
@@ -2518,7 +2512,7 @@ async fn start_over_as(
         // it ([`send_saved_task`]): should its agent exit first, the unit is
         // listed again ([`crate::interrupted_work`]). The successor link
         // keeps it off the list meanwhile.
-        Started::Done(mut agent, _) if auto && item.kind == ItemKind::Unit && !role => {
+        Started::Done(mut agent, _) if held => {
             agent.recorded = true;
             StartOverOutcome {
                 dry_run,
@@ -2551,40 +2545,87 @@ async fn start_over_as(
 /// work again, to be started over with it. Sending closes the unit's work.
 pub(crate) async fn send_saved_task(
     registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
     agent_id: &str,
-) -> Result<&'static str, &'static str> {
+) -> Result<&'static str, String> {
     registry.auto_restore().drop_exited_offers(registry);
     let Some(held) = registry.auto_restore().take_saved_task(agent_id) else {
-        return Err(crate::interrupted_work::SAVED_TASK_NONE);
+        return Err(crate::interrupted_work::SAVED_TASK_NONE.to_string());
+    };
+    // PR #3027 review: a lead's teammate may be coming back meanwhile, and
+    // whether one is left decides what the send records, so both take the
+    // restore lock. A unit's one agent has no teammate to wait for.
+    let _lock = match (&held.lead, registry.work().journal()) {
+        (Some(_), Some(journal)) => match acting_lock(journal).await {
+            Ok(lock) => Some(lock),
+            Err(reason) => {
+                registry.auto_restore().hold_saved_task(agent_id, held);
+                return Err(crate::interrupted_work::restore_refusal_sentence(reason).to_string());
+            }
+        },
+        _ => None,
     };
     let cwd = held.cwd.clone();
     let expected = held.cwd_identity;
     let work = held.work.clone();
-    let task = tokio::task::spawn_blocking(move || {
-        let dir = verified_folder(&cwd, expected).ok()?;
-        saved_task(&dir, &work).ok()
+    let lead = held.lead.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let failed = crate::interrupted_work::SAVED_TASK_FAILED;
+        let dir = verified_folder(&cwd, expected).map_err(|_| failed.to_string())?;
+        let task = saved_task(&dir, &work).map_err(|_| failed.to_string())?;
+        let Some(record) = lead else {
+            return Ok((task, None));
+        };
+        let cwd = Path::new(&cwd);
+        let team = approved_team(&record, cwd)
+            .map_err(|why| RestoreRefused::team_not_approved(None, &why).message)?;
+        let (brief, line) = LeadBrief::write(&team, cwd, &dir, &task).map_err(|why| {
+            tracing::warn!(why, "saved task: the lead's context was not written");
+            failed.to_string()
+        })?;
+        Ok((line, Some(brief)))
     })
     .await
-    .ok()
-    .flatten();
+    .unwrap_or_else(|_| Err(crate::interrupted_work::SAVED_TASK_FAILED.to_string()));
+    let (task, brief) = match read {
+        Ok((task, brief)) => (Ok(task), brief),
+        Err(refusal) => (Err(refusal), None),
+    };
+    let attempt = |journal: &WorkJournal| journal.attempt_id(agent_id.parse::<u64>().ok()?);
     let delivered = match task {
-        Some(task) if crate::spawn::admit_seed(registry, SAVED_TASK_REASON, &task).is_ok() => {
+        Ok(task) if crate::spawn::admit_seed(registry, SAVED_TASK_REASON, &task).is_ok() => {
             let journal = registry.work().journal().cloned();
-            deliver_saved_task(journal.as_ref(), &held.item, || {
+            let to = journal.as_ref().and_then(attempt);
+            deliver_saved_task(journal.as_ref(), &held.item, to.as_ref(), || {
                 crate::spawn::post_seed(registry, &held.pane_id, agent_id, SAVED_TASK_REASON, &task)
                     .is_ok()
             })
             .await
+            .map_err(str::to_string)
         }
-        _ => Err(crate::interrupted_work::SAVED_TASK_FAILED),
+        Ok(_) => Err(crate::interrupted_work::SAVED_TASK_FAILED.to_string()),
+        Err(refusal) => Err(refusal),
     };
     match delivered {
         Ok(()) => {
             registry.auto_restore().saved_task_sent(agent_id);
+            if let Some(brief) = brief {
+                // Checked under the guard a stop unregisters under, as in
+                // `start`: a stopped lead's cleanup has run already, so its
+                // file is removed here.
+                let mut state = state.write().await;
+                if registry.agent_is_live_on_pane(agent_id, &held.pane_id)
+                    && let Some(path) = brief.keep()
+                    && let Some(identity) = held.lead.as_ref().and_then(team_identity)
+                {
+                    state.record_orchestration_context(&identity, path);
+                }
+            }
             Ok(crate::interrupted_work::SAVED_TASK_SENT)
         }
         Err(sentence) => {
-            // Not sent: the person may try again.
+            // Not sent: the person may try again, with a new context file.
+            drop(brief);
             registry.auto_restore().hold_saved_task(agent_id, held);
             Err(sentence)
         }
@@ -2602,22 +2643,29 @@ pub(crate) async fn send_saved_task(
 /// [`crate::interrupted_work::SAVED_TASK_NOT_REOPENED`]. A crash between the
 /// record and the post leaves the task not sent and the unit closed: its
 /// saved task file stays.
+///
+/// Issue #3025: while a teammate of the lead `to` is still interrupted, the
+/// unit has to stay listed for it, so what is recorded is that `to` no longer
+/// waits for the task ([`send_record`]), and the last teammate brought back
+/// closes the unit.
 async fn deliver_saved_task(
     journal: Option<&WorkJournal>,
     item: &WorkId,
+    to: Option<&AttemptId>,
     post: impl FnOnce() -> bool,
 ) -> Result<(), &'static str> {
     let Some(journal) = journal else {
         return Err(crate::interrupted_work::SAVED_TASK_NOT_RECORDED);
     };
-    let works = unit_works(journal, item).await;
-    let closed = record_each(journal, &works, CloseHow::StartedOver).await;
-    // Whether every close in `closed` was withdrawn.
-    let reopen = |closed: Vec<WorkId>| async move {
-        let reopened = record_each(journal, &closed, CloseHow::Reopened)
-            .await
-            .len()
-            == closed.len();
+    let record = send_record(journal, item, to).await;
+    let wanted = record.len();
+    let undo = record_each(journal, record).await;
+    let recorded = undo.len() == wanted;
+    // Whether everything written was withdrawn.
+    let reopen = |undo: Vec<Event>| async move {
+        let wanted = undo.len();
+        let undo = undo.into_iter().map(|event| (event, ())).collect();
+        let reopened = record_each(journal, undo).await.len() == wanted;
         if !reopened {
             // PR #2646 re-check B1: the unit stays closed with its task not
             // sent until a later send's reopen, which withdraws every
@@ -2627,15 +2675,15 @@ async fn deliver_saved_task(
         }
         reopened
     };
-    if closed.len() != works.len() {
+    if !recorded {
         tracing::warn!("saved task: the send could not be recorded; nothing was sent");
-        if !reopen(closed).await {
+        if !reopen(undo).await {
             return Err(crate::interrupted_work::SAVED_TASK_NOT_REOPENED);
         }
         return Err(crate::interrupted_work::SAVED_TASK_NOT_RECORDED);
     }
     if !post() {
-        if !reopen(closed).await {
+        if !reopen(undo).await {
             return Err(crate::interrupted_work::SAVED_TASK_NOT_REOPENED);
         }
         return Err(crate::interrupted_work::SAVED_TASK_FAILED);
@@ -2643,21 +2691,19 @@ async fn deliver_saved_task(
     Ok(())
 }
 
-/// Write `closed` with `how` on each of `works`, answering the ones written,
+/// Write each event of `events`, answering what came with the ones written,
 /// in order. Blocking on the journal.
-async fn record_each(journal: &WorkJournal, works: &[WorkId], how: CloseHow) -> Vec<WorkId> {
-    let (journal, works) = (journal.clone(), works.to_vec());
+async fn record_each<T: Send + 'static>(journal: &WorkJournal, events: Vec<(Event, T)>) -> Vec<T> {
+    let journal = journal.clone();
     tokio::task::spawn_blocking(move || {
-        works
+        events
             .into_iter()
-            .filter(|work| {
+            .filter_map(|(event, with)| {
                 journal
-                    .try_record(Event::Closed {
-                        work: work.clone(),
-                        how,
-                    })
+                    .try_record(event)
                     .map_err(|error| tracing::warn!(?error, "saved task: could not record"))
                     .is_ok()
+                    .then_some(with)
             })
             .collect()
     })
@@ -2665,19 +2711,57 @@ async fn record_each(journal: &WorkJournal, works: &[WorkId], how: CloseHow) -> 
     .unwrap_or_default()
 }
 
-/// The works a send of the saved task of the unit `item` closes
-/// ([`crate::interrupted_work::works_under`]); `item` alone when the
-/// journal cannot be read.
-async fn unit_works(journal: &WorkJournal, item: &WorkId) -> Vec<WorkId> {
-    let (reader, root) = (journal.clone(), item.clone());
+/// What a send of the saved task of the unit `item` to its agent `to`
+/// records, each event with the one that withdraws it: the close of each of
+/// the unit's works ([`crate::interrupted_work::works_under`]; `item` alone
+/// when the journal cannot be read), or, issue #3025, while a teammate is
+/// still to be brought back, the successor link of `to` without its held task.
+async fn send_record(
+    journal: &WorkJournal,
+    item: &WorkId,
+    to: Option<&AttemptId>,
+) -> Vec<(Event, Event)> {
+    let (reader, root, to) = (journal.clone(), item.clone(), to.cloned());
+    let close = |work: WorkId| {
+        let closed = |how| Event::Closed {
+            work: work.clone(),
+            how,
+        };
+        (closed(CloseHow::StartedOver), closed(CloseHow::Reopened))
+    };
     tokio::task::spawn_blocking(move || {
         let read = reader.read().ok()?;
-        Some(crate::interrupted_work::works_under(&read, &root))
+        let live = |run: &str| reader.run_is_live(run);
+        if !crate::interrupted_work::nobody_left_but_the_task(&read, &root, live)
+            && let Some(held) = read.lines.iter().rev().map(|line| &line.event).find(|event| {
+                matches!(event, Event::AttemptRestored { to: at, auto: true, .. } if Some(at) == to.as_ref())
+            })
+        {
+            let mut sent = held.clone();
+            if let Event::AttemptRestored { auto, task_held, .. } = &mut sent {
+                (*auto, *task_held) = (false, false);
+            }
+            return Some(vec![(sent, held.clone())]);
+        }
+        let works = crate::interrupted_work::works_under(&read, &root);
+        Some(works.into_iter().map(close).collect())
     })
     .await
     .ok()
     .flatten()
-    .unwrap_or_else(|| vec![item.clone()])
+    .unwrap_or_else(|| vec![close(item.clone())])
+}
+
+/// The orchestration instance `record`'s agent holds a role of.
+fn team_identity(record: &LaunchRecord) -> Option<crate::state::OrchestrationIdentity> {
+    match record.tab_membership()? {
+        crate::agent_pty::TabMembership::Orchestration {
+            name,
+            orchestration_id: Some(id),
+            ..
+        } => Some(crate::state::OrchestrationIdentity { id, name }),
+        _ => None,
+    }
 }
 
 /// Round 5 (R1, R2): the state directory's restore lock for a request that
@@ -2801,9 +2885,12 @@ async fn start(
     }
     let cwd = target.record.cwd.clone().unwrap_or_default();
     let expected = target.record.cwd_identity;
-    let work = task_work(&target.record, &fresh_item.id).clone();
+    let work = target
+        .unit
+        .clone()
+        .unwrap_or_else(|| target.record.work.clone());
     let of_a_team = target.record.orchestration.is_some();
-    let lead = (wants_task && leads_a_team(&target.record)).then(|| target.record.clone());
+    let lead = (wants_task && target.record.is_role()).then(|| target.record.clone());
     let folder = tokio::task::spawn_blocking(move || {
         let dir = match folder_to_start_in(&cwd, expected, of_a_team, auto) {
             Ok(dir) => dir,
@@ -2823,11 +2910,13 @@ async fn start(
         } else {
             None
         };
-        let lead = lead.map(|record| lead_config(&record, Path::new(&cwd)));
-        Ok(Ok((dir, task, lead)))
+        // Issue #3025: the task alone would leave a lead working by itself,
+        // with no word of its role or its team.
+        let team = lead.map(|record| approved_team(&record, Path::new(&cwd)));
+        Ok(Ok((dir, task, team)))
     })
     .await;
-    let (mut dir, task, lead) = match folder {
+    let (mut dir, task, team) = match folder {
         Ok(Ok(Ok(found))) => found,
         Ok(Ok(Err((reason, message)))) => {
             return Started::Refused(RestoreRefused {
@@ -2838,12 +2927,14 @@ async fn start(
         Ok(Err(reason)) => return refuse(reason),
         Err(_) => return refuse(RestoreRefusal::FolderUnsafe),
     };
-    let lead = match lead.transpose() {
-        Ok(lead) => lead,
-        Err(why) => return Started::Refused(RestoreRefused::team_brief(Some(attempt), &why)),
+    let team = match team.transpose() {
+        Ok(team) => team,
+        Err(why) => {
+            return Started::Refused(RestoreRefused::team_not_approved(Some(attempt), &why));
+        }
     };
     if let Some(task) = task.as_deref()
-        && lead.is_none()
+        && team.is_none()
         && crate::spawn::admit_seed(daemon.registry, SAVED_TASK_REASON, task).is_err()
     {
         return refuse(RestoreRefusal::TaskUnsafe);
@@ -2925,7 +3016,7 @@ async fn start(
 
     let record = &target.record;
     let mut brief = None;
-    let task = match (task, lead) {
+    let task = match (task, team) {
         (Some(task), Some(config)) => {
             let cwd = record.cwd.clone().unwrap_or_default();
             let written = tokio::task::spawn_blocking(move || {
@@ -3469,6 +3560,7 @@ async fn start(
                     how,
                     session: confirmed_session.clone(),
                     auto,
+                    task_held: auto && target.wants_task,
                 }],
             )
             .await
@@ -3557,6 +3649,7 @@ async fn start(
                 identity.clone(),
                 record.cwd.as_deref(),
             );
+            // As a dispatch records it (issue #1395).
             if let Some(path) = brief.take().and_then(LeadBrief::keep) {
                 state.record_orchestration_context(&identity, path);
             }
@@ -3564,6 +3657,11 @@ async fn start(
                 state.adopt_restored_instances(&identity, &names);
             }
         }
+    }
+    // A live lead was told of the file, so it stays. For one that stopped, no
+    // cleanup would remove it, and dropping it does.
+    if daemon.registry.agent_is_live_on_pane(&agent_id, &pane_id) {
+        brief.and_then(LeadBrief::keep);
     }
     // Review (Qodo #5): the item's works are closed by the caller once every
     // agent the request selected was handled ([`settle_item`]): closing them
@@ -3831,11 +3929,8 @@ fn lift_marker(placed: claim::Placed, state_dir: &Path, attempt: &AttemptId) {
 /// lane 1 can reach a fence that only its pre-spawn marker holds (round 6,
 /// B1).
 fn narrow_refused_for_test() -> bool {
-    #[cfg(feature = "e2e")]
-    if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_NARROW").as_deref() == Ok("1") {
-        return true;
-    }
-    false
+    cfg!(feature = "e2e")
+        && std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_NARROW").as_deref() == Ok("1")
 }
 
 /// Whether the failure record's write fails on purpose: in an e2e build
@@ -3843,22 +3938,16 @@ fn narrow_refused_for_test() -> bool {
 /// can reach the path an unproven stop whose `restore_failed` cannot be
 /// written takes (round-4 B2).
 fn failure_refused_for_test() -> bool {
-    #[cfg(feature = "e2e")]
-    if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_FAILURE").as_deref() == Ok("1") {
-        return true;
-    }
-    false
+    cfg!(feature = "e2e")
+        && std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_FAILURE").as_deref() == Ok("1")
 }
 
 /// Whether the successor link's write fails on purpose: in an e2e build
 /// only, when `DOT_AGENT_DECK_TEST_RESTORE_REFUSE_EDGE` is `1`, so lane 1
 /// can reach the path a journal that cannot take it takes (audit B1).
 fn edge_refused_for_test() -> bool {
-    #[cfg(feature = "e2e")]
-    if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_EDGE").as_deref() == Ok("1") {
-        return true;
-    }
-    false
+    cfg!(feature = "e2e")
+        && std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_EDGE").as_deref() == Ok("1")
 }
 
 /// A new conversation id for a start over that names one (audit B3): a
@@ -5915,6 +6004,7 @@ mod tests {
             how: RestoredHow::Resumed,
             session: Some(SESSION.into()),
             auto: false,
+            task_held: false,
         };
         let live = |run: &str| run == "r-live";
         let mut read = JournalRead {
@@ -6860,6 +6950,7 @@ mod tests {
                 how: RestoredHow::Resumed,
                 session: Some(SESSION.into()),
                 auto: false,
+                task_held: false,
             },
             Event::Closed {
                 work: work(1),
@@ -7029,6 +7120,7 @@ mod tests {
                         how: RestoredHow::Resumed,
                         session: None,
                         auto: true,
+                        task_held: false,
                     },
                 })
                 .collect(),
@@ -7591,6 +7683,7 @@ mod tests {
                 how: RestoredHow::StartedOver,
                 session: None,
                 auto: true,
+                task_held: false,
             },
         ] {
             journal.try_record(event).expect("written");
@@ -7629,7 +7722,7 @@ mod tests {
             "test: the writer is gone".into(),
         );
         let mut posted = false;
-        let sent = deliver_saved_task(Some(&broken), &unit, || {
+        let sent = deliver_saved_task(Some(&broken), &unit, None, || {
             posted = true;
             true
         })
@@ -7652,7 +7745,7 @@ mod tests {
             "precondition: unsent, the unit is listed once no agent holds its task"
         );
         let mut at_post = None;
-        let sent = deliver_saved_task(Some(&journal), &unit, || {
+        let sent = deliver_saved_task(Some(&journal), &unit, None, || {
             at_post = Some(listed_after_a_crash(&journal));
             true
         })
@@ -7672,7 +7765,7 @@ mod tests {
     async fn a_saved_task_whose_post_fails_is_listed_again() {
         let state = crate::test_temp::tempdir().unwrap();
         let (journal, unit) = saved_task_journal(state.path());
-        let sent = deliver_saved_task(Some(&journal), &unit, || false).await;
+        let sent = deliver_saved_task(Some(&journal), &unit, None, || false).await;
         assert_eq!(sent, Err(crate::interrupted_work::SAVED_TASK_FAILED));
         assert_eq!(listed_after_a_crash(&journal), vec![unit]);
     }
@@ -7692,7 +7785,7 @@ mod tests {
         let (journal, unit) = saved_task_journal_with(state.path(), options);
         // The first send: its close is written, its post fails, and the
         // reopen's write fails as a full disk fails it.
-        let sent = deliver_saved_task(Some(&journal), &unit, || {
+        let sent = deliver_saved_task(Some(&journal), &unit, None, || {
             faults.store(1, Ordering::SeqCst);
             false
         })
@@ -7710,7 +7803,7 @@ mod tests {
         );
         // A retry once the disk has room: its close and its reopen are
         // written, and its post fails as well.
-        let sent = deliver_saved_task(Some(&journal), &unit, || false).await;
+        let sent = deliver_saved_task(Some(&journal), &unit, None, || false).await;
         assert_eq!(sent, Err(crate::interrupted_work::SAVED_TASK_FAILED));
         let listed = listed_after_a_crash(&journal);
         assert!(

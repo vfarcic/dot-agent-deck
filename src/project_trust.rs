@@ -1979,7 +1979,8 @@ prompt_template = "Be brief."
                 told,
                 format!(
                     "{lead} rename the folder C:\\$x & calc, whose name has a character a Windows \
-                     terminal could misread ($), then start the orchestration again and approve it."
+                     terminal could misread ($), trying again if Windows says a folder is in \
+                     use, then start the orchestration again and approve it."
                 )
             );
             assert!(!told.contains(APPROVE_VERB), "{told}");

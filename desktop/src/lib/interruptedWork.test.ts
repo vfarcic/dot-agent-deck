@@ -229,8 +229,9 @@ describe("the interrupted work wording", () => {
     // note-refused, note-not-delivered) + not-recorded (round 3, audit B1)
     // + restore-busy (round 5) + task-not-delivered (PR #2497 review)
     // + command-prompt (PRD #1790 review R1) + startup-question (issue #3023)
-    // + program-not-started, folder-on-network, team-folder and team-brief (PRD #2828).
-    expect(arms).toHaveLength(46);
+    // + program-not-started, folder-on-network, team-folder and team-brief (PRD #2828)
+    // + team-not-approved (issue #3025).
+    expect(arms).toHaveLength(47);
     for (const [, variant, literal, constant] of arms) {
       const code = variant.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
       const sentence = literal === undefined ? rustStrings().get(constant) : JSON.parse(`"${literal}"`) as string;
@@ -242,14 +243,16 @@ describe("the interrupted work wording", () => {
 
   /** Scenario: Start over of a dispatched team's lead is refused because the team is not approved, or is gone from the project's configuration. The message is the daemon's own, whole, with the command that approves the team; a control character in it is escaped, and one without end is cut. */
   it("journal/restore/302 shows why a team's lead was not started over", () => {
-    const opening = words.restoreRefusalSentence("team-brief");
-    const said = (message: string) => words.startOverMessage({ refused: { attempt: "runold/1", reason: "team-brief", message } } as StartOverOutcome);
+    const opening = words.restoreRefusalSentence("team-not-approved");
+    const said = (message: string, reason = "team-not-approved") => words.startOverMessage({ refused: { attempt: "runold/1", reason, message } } as StartOverOutcome);
     const command = "dot-agent-deck trust approve /home/dev/code/shop-dispatch-login --orchestration team";
     const unapproved = `${opening} Reason: orchestration 'team' of project /home/dev/code/shop was never approved, so nothing from it was started. Review and approve it from a terminal outside the deck with: ${command}`;
     expect(said(unapproved)).toBe(unapproved);
     expect(said(unapproved)).toContain(command);
     const gone = `${opening} Reason: no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login`;
     expect(said(gone)).toBe(gone);
+    const unwritten = `${words.restoreRefusalSentence("team-brief")} Reason: the disk is full`;
+    expect(said(unwritten, "team-brief")).toBe(unwritten);
     const long = said(`why\u001b[2J${"x".repeat(5_000)}`);
     expect(long).toContain("why\\u{1b}[2J");
     expect([...long]).toHaveLength(Number(rust.match(/pub const MAX_MESSAGE_CHARS: usize = ([\d_]+);/)?.[1].replace("_", "")) + 1);

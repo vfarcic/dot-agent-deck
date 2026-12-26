@@ -311,7 +311,8 @@ fn a_hostile_folder_is_renamed_and_then_approved() {
             assert!(
                 told.ends_with(&format!(
                     "irst rename the folder {}, whose name has characters a Windows terminal \
-                     could misread ($ and %), then start the orchestration again and approve it.",
+                     could misread ($ and %), trying again if Windows says a folder is in use, \
+                     then start the orchestration again and approve it.",
                     dir.display()
                 )),
                 "{told}"

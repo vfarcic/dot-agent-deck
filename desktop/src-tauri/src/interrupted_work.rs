@@ -175,7 +175,7 @@ pub(crate) async fn send_saved_task(
         Ok(Ok(PinnedQuery::Answered {
             value: Err(sentence),
             ..
-        })) => Ok(Some(words::display_value(&sentence))),
+        })) => Ok(Some(words::display_message(&sentence))),
         Ok(Ok(PinnedQuery::OtherInstance)) => Ok(Some(words::SAVED_TASK_OTHER_PROCESS.to_string())),
         Ok(Ok(PinnedQuery::Unsupported)) => Ok(Some(words::SAVED_TASK_UNSUPPORTED.to_string())),
     }

@@ -13,7 +13,6 @@ import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fl
 import { fleetListedDeliveries } from "../lib/fleetNotSent";
 import { fleetPressButton, fleetPressHolding, fleetPressOnButton, fleetStructuredKey, type FleetKeptPress, type FleetPressedButton } from "../lib/fleetPressHold";
 import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, fleetPressTaken, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
-import { fleetViewLines } from "../lib/fleetViewLines";
 import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
@@ -2306,10 +2305,11 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   if (stage === null && refusal === undefined && early === undefined && lines.length === 0) return null;
   return (
     <div className="fleet-page-progress" data-testid={`fleet-view-page-progress-${domIdentity(node.id)}`}>
-      {early !== undefined && early !== refusal && <PageRefused id={node.id} why={early} />}
-      {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
       {lines.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismissOf(entry)} clamp />)}
       {stage}
+      {/* Last: the receipts open at their foot, so why the press just made was not sent is in view however many earlier outcomes are kept (issue #3007). */}
+      {early !== undefined && early !== refusal && <PageRefused id={node.id} why={early} />}
+      {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
     </div>
   );
 }
@@ -2874,7 +2874,6 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
  * the text and says why.
  */
 function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; controls: FleetDeckControls }) {
-  const lines = fleetViewLines(dispatcher.view?.messages, dispatcher.view?.pageSections);
   const keysId = useId();
   const message = controls.message;
   const draft = message?.draftFor(dispatcher) ?? "";
@@ -3011,13 +3010,6 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
           })}
         </div>
       )}
-      {/* Issue #2620, PRD #2737 — what the deck adds under a message and under a press for the view on screen, shown so nothing it types is hidden. */}
-      <p className="fleet-updated-view-line" data-testid={`fleet-view-updated-line-${domIdentity(dispatcher.dispatcherPaneId)}`}>
-        Every message to {name} ends with this line: “{lines.message}”
-        {lines.pagePress !== undefined && <> {lines.otherPress !== undefined ? "Every press on the page" : "Every press"} ends with this one: “{lines.pagePress}”</>}
-        {lines.otherPress !== undefined && <> {lines.pagePress !== undefined ? "A press of any other button" : "Every press"} ends with this one: “{lines.otherPress}”</>}
-        {" "}These are this app version's lines; an older deck may add other ones.
-      </p>
     </div>
   );
 }

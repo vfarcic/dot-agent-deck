@@ -3043,6 +3043,7 @@ fn journal_restore_291_an_agent_a_person_dealt_with_is_not_called_not_brought_ba
                     how,
                     session: None,
                     auto: false,
+                    task_held: false,
                 },
             );
         }

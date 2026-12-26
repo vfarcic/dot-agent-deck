@@ -650,6 +650,24 @@ async function publishPage(page: Page, html: string) {
   }, html);
 }
 
+/// Scenario: a page that says nothing about cursors, or whose own reset clears them, has buttons, a link button, a disabled button and one held by a pressed choice. In Chromium and WebKit the pointer shows a hand over those that work and not-allowed over those that do not (issue #3010).
+for (const [name, reset] of [["no cursor rules", ""], ["a reset", "<style>button { all: unset; }</style>"]] as const) {
+  test(`desktop/fleet-view/057 — a page's buttons show the hand without asking for it (${name})`, async ({ page }) => {
+    await dashboard(page, true);
+    await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+    await publishPage(page, `${reset}<p id="text">Words</p><button id="merge" data-fleet-prompt="Merge #41" data-fleet-decision="pr-41">Merge</button> <button id="hold" data-fleet-prompt="Hold #41" data-fleet-decision="pr-41">Hold</button> <button id="open" data-fleet-open="pr:41">Open</button> <button id="off" data-fleet-prompt="Rerun CI" disabled>Rerun</button> <details><summary id="more">More</summary></details>`);
+    const frame = page.frameLocator("iframe.fleet-page-frame");
+    await pageRead(page);
+    const cursor = (id: string) => frame.locator(`#${id}`).evaluate((el) => getComputedStyle(el).cursor);
+    for (const id of ["merge", "hold", "open", "more"]) expect(await cursor(id), id).toBe("pointer");
+    expect(await cursor("off"), "a disabled button").toBe("not-allowed");
+    expect(await cursor("text"), "text is no control").toBe("auto");
+    await frame.locator("#merge").click();
+    await expect(frame.locator("#hold")).toHaveAttribute("aria-disabled", "true");
+    expect(await cursor("hold"), "a button its decision holds").toBe("not-allowed");
+  });
+}
+
 /** Lists the last press the page made as the deck would while it waits behind a busy dispatcher. */
 async function listLastPressWaiting(page: Page) {
   await page.evaluate(() => {

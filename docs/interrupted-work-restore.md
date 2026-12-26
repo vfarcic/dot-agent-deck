@@ -8,7 +8,7 @@ Restore is offered for an item with an agent: one you started, a unit, or an orc
 
 - **Restore and continue**: the agent comes back and picks up where it stopped, first checking what already happened if its last turn was cut off.
 - **Restore only**: the agent comes back and waits until you tell it to continue.
-- **Start over in this worktree**: offered when the agent cannot be restored with its conversation. The deck starts its command again in the same folder as a new agent with no memory of the conversation. A dispatched unit, or the lead of a dispatched team, gets its saved task again as its first message; your own agent gets no task. Read the branch before you let it repeat anything.
+- **Start over in this worktree**: offered when the agent cannot be restored with its conversation. The deck runs its command again in the same folder, as a new agent without that conversation. A dispatched unit gets its saved task again, and a dispatched team's lead also its role and team; a team's worker and your own agent get no task. Read the branch before you let it repeat anything.
 
 The agent appears under the same name, as a row on the desktop dashboard and a card in the TUI, and the item leaves the list once all its agents are back.
 
@@ -101,7 +101,7 @@ When a check fails, the deck starts nothing. An agent that started but did not c
 | The deck tried to restore the agent's conversation and could not | Use Start over, or dismiss the item. |
 | The deck could not start the agent's program: it may be missing, moved or blocked | Make it start in a terminal again, then restore. |
 | The agent stopped to ask you something as it started, such as whether to trust its folder | Start the agent yourself in that folder, answer, exit it, then choose the same action again. |
-| The deck has no record of how the agent was started, or which folder it ran in | Dismiss the item, and start the agent yourself in its folder. |
+| The deck has no record of the agent's command or folder | Dismiss the item, and start the agent yourself in its folder. |
 | The deck cannot confirm the old agent has stopped | Use Start over, or dismiss the item. |
 | The old agent is still running, or another agent is in this conversation now | Stop that agent, then restore again. |
 | The agent's folder was moved, is gone, or others can write to it (`Refused: the agent's folder was moved away, or its path now leads to a different folder.`) | Move the folder or symlink back, or remove others' write access; otherwise dismiss the item and start the agent yourself. |
@@ -112,7 +112,7 @@ When a check fails, the deck starts nothing. An agent that started but did not c
 | The deck could not confirm that the agent started a new conversation | Start the agent yourself, or dismiss the item. |
 | The deck could not confirm that all of it stopped | Find and stop that agent's processes, then try again. |
 | The unit's saved task is not there, or cannot be read safely | Start the agent yourself and give it the task. |
-| `Refused: the team's lead was not started.` | Do what the reason after it says, then try again. |
+| `Refused: the lead's team is not approved.` or `Refused: the team's lead was not started.` | Do what the reason after it says ([approving a team](project-trust.md)), then try again. |
 | The worktree is no longer there | Dismiss the item. |
 | The restart did not stop this agent | Read the report, then dismiss the item. |
 | An older version of the deck started this team member without recording its role, so it cannot come back in its team. | Reclaim or dismiss it, and start the orchestration again. |

@@ -44,13 +44,13 @@ While an agent the deck brought back runs, starting the same command in the same
 
 ### Send saved task
 
-A dispatched unit the deck started over was not sent its saved task. Once you have read its branch, send it:
+A dispatched unit the deck started over was not sent its saved task. Once you have read its branch, send it. In a dispatched team, the lead gets it, with its role and team:
 
 - **Desktop app**: **Send saved task** on the agent's row, or `T` on the dashboard when exactly one agent has a task waiting. The row then says `Saved task sent.`
 - **TUI**: select the card and press `T` (`send_saved_task` in [`keybindings.toml`](keyboard-shortcuts.md#actions-and-defaults)).
 - **From a shell**: `dot-agent-deck send-saved-task <agent-id>`, with the id `dot-agent-deck daemon status` prints. Exit 0 sent, 1 refused or failed, 2 the daemon cannot send saved tasks, 3 no daemon running.
 
-The task is sent once, and offered until the agent exits or the daemon restarts again; if that happens first, the unit is listed again and starting it over there gives it its task. If the deck says it could not send the task, give it to the agent yourself from the `dispatch-task-*.md` file in the worktree's `.dot-agent-deck` folder.
+The task is sent once, and offered until the agent exits or the daemon restarts again; after that the unit is listed again, or the restart offers its task again, however often the deck restarts. If the deck could not send it, give the agent the `dispatch-task-*.md` file in the worktree's `.dot-agent-deck` folder yourself.
 
 ### When nothing comes back on its own
 

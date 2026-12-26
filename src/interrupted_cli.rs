@@ -770,7 +770,9 @@ fn restore_unsupported() -> CliOutput {
 fn restore_refusal_text(refused: &words::RestoreRefused) -> String {
     match refused.reason {
         words::RestoreRefusal::Unknown => shown(&refused.message),
-        words::RestoreRefusal::TeamBrief => words::display_message(&refused.message),
+        words::RestoreRefusal::TeamBrief | words::RestoreRefusal::TeamNotApproved => {
+            words::display_message(&refused.message)
+        }
         reason => words::restore_refusal_sentence(reason).to_string(),
     }
 }
@@ -1069,7 +1071,7 @@ pub async fn run_send_saved_task(
         Ok(PinnedQuery::Answered {
             value: Err(sentence),
             ..
-        }) => failed(shown(&sentence), EXIT_REFUSED),
+        }) => failed(words::display_message(&sentence), EXIT_REFUSED),
         Ok(PinnedQuery::OtherInstance) => failed(words::SAVED_TASK_OTHER_PROCESS, EXIT_REFUSED),
         Ok(PinnedQuery::Unsupported) => failed(words::SAVED_TASK_UNSUPPORTED, EXIT_DAEMON_TOO_OLD),
         Err(e) => client_error(e),

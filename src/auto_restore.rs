@@ -238,6 +238,9 @@ pub(crate) struct HeldTask {
     /// (PR #2660 fix20), checked again before the task is read from it.
     pub(crate) cwd_identity: Option<crate::launch_records::FolderIdentity>,
     pub(crate) pane_id: String,
+    /// Issue #3025: the launch record of the lead of a dispatched team, which
+    /// is sent its role and team with the task.
+    pub(crate) lead: Option<LaunchRecord>,
 }
 
 /// A planned agent a client's start must not duplicate, or such a start.
@@ -1824,8 +1827,13 @@ struct Planned {
     /// Why it is started over rather than restored with its conversation,
     /// when `resume` is false, as the forecast says it.
     start_over_reason: RestoreReason,
+    /// A dispatched unit's one agent, or its team's lead: its saved task is
+    /// held once it is started over.
     unit: bool,
+    /// The work that task is filed under.
     work: WorkId,
+    /// Its launch record, for a team's lead.
+    lead: Option<LaunchRecord>,
     cwd: Option<String>,
     /// The identity `cwd` named at launch (PR #2660 fix20).
     cwd_identity: Option<crate::launch_records::FolderIdentity>,
@@ -2254,6 +2262,7 @@ fn plan(
     let idle = idle_attempts(&store, &snap.read.lines);
     let mut planned_items = Vec::new();
     let mut count = 0usize;
+    let dispatches = crate::interrupted_work::dispatches(&snap.read);
     for item in items {
         let mut agents = Vec::new();
         for (at, agent) in item.agents.iter().enumerate() {
@@ -2326,6 +2335,9 @@ fn plan(
             // each task comes back fresh while it is between tasks, whether
             // or not its agent can be resumed.
             let clear_worker = crate::team_restore::idle_clear_worker(&snap.read.lines, record);
+            // A team's worker is given its work by its lead, not the unit's
+            // saved task.
+            let unit = item.kind == ItemKind::Unit && crate::team_restore::reads_reports(record);
             agents.push(Planned {
                 attempt: agent.attempt.clone(),
                 name: agent.name.clone(),
@@ -2335,10 +2347,12 @@ fn plan(
                 } else {
                     RestoreReason::AgentCannotResume
                 },
-                // A team's role is not a unit's agent waiting for its saved
-                // task.
-                unit: item.kind == ItemKind::Unit && !record.is_role(),
-                work: record.work.clone(),
+                unit,
+                work: unit
+                    .then(|| dispatches.get(&record.work).cloned())
+                    .flatten()
+                    .unwrap_or_else(|| record.work.clone()),
+                lead: (unit && record.is_role()).then(|| record.clone()),
                 cwd: record.cwd.clone(),
                 cwd_identity: record.cwd_identity,
                 command: record.command.clone(),
@@ -2652,6 +2666,7 @@ async fn run(
                                 cwd: agent.cwd.clone().unwrap_or_default(),
                                 cwd_identity: agent.cwd_identity,
                                 pane_id: back.pane_id.clone(),
+                                lead: agent.lead.clone(),
                             },
                         );
                     }
@@ -4879,6 +4894,7 @@ mod tests {
                     how: RestoredHow::Resumed,
                     session: Some(SESSION.into()),
                     auto: true,
+                    task_held: false,
                 },
             ),
             line(
@@ -4954,6 +4970,7 @@ mod tests {
                     how: RestoredHow::Resumed,
                     session: Some(SESSION.into()),
                     auto: true,
+                    task_held: false,
                 },
             ),
             line(

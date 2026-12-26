@@ -698,7 +698,7 @@ mod tests {
             (
                 r"C:\$a",
                 "team",
-                r"host rename the folder C:\$a, whose name has a character a Windows terminal could misread ($), then choose the orchestration here again to see the command that approves it.",
+                r"host rename the folder C:\$a, whose name has a character a Windows terminal could misread ($), trying again if Windows says a folder is in use, then choose the orchestration here again to see the command that approves it.",
             ),
             (
                 r"\\?\C:\proj",

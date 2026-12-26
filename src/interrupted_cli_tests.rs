@@ -1359,7 +1359,7 @@ fn a_refused_start_over_of_a_teams_lead_says_why() {
     let said = |why: &str| {
         let attempt = crate::work_journal::AttemptId::parse(ATTEMPT);
         let out = render_start_over(&words::StartOverOutcome {
-            refused: Some(words::RestoreRefused::team_brief(attempt, why)),
+            refused: Some(words::RestoreRefused::team_not_approved(attempt, why)),
             ..Default::default()
         });
         assert_eq!(out.code, EXIT_REFUSED);
@@ -1391,7 +1391,7 @@ fn a_refused_start_over_of_a_teams_lead_says_why() {
     let hostile = words::StartOverOutcome {
         refused: Some(words::RestoreRefused {
             message: format!("why\x1b[2J{}", "x".repeat(5_000)),
-            ..refused_attempt(words::RestoreRefusal::TeamBrief)
+            ..refused_attempt(words::RestoreRefusal::TeamNotApproved)
         }),
         ..Default::default()
     };

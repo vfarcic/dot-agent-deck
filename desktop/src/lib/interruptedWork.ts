@@ -804,6 +804,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "task-not-delivered": "The agent started over, but the deck could not give it its saved task, so it stopped the agent again. The item is still listed; try again.",
   "not-recorded": "The agent started, but the deck could not record it in its work journal, so it stopped the agent again. The item is still listed; try again.",
   "restore-busy": "Refused: another restore or start over is in progress. Try again in a moment.",
+  "team-not-approved": "Refused: the lead's team is not approved.",
 };
 
 /** `restore_refusal_sentence`: a refusal of a newer daemon's reads as {@link REFUSED_UNKNOWN}. */
@@ -846,7 +847,7 @@ export function restoreAgent(item: InterruptedItem): ItemAgent | undefined {
 
 /** `restore_refusal_text`: the shared sentence for the refusal's code, or the daemon's own words, escaped, for a code this app does not know and for a team's lead, whose message ends with the reason and what to do about it (PRD #2828). */
 function restoreRefusalText(refused: RestoreRefused): string {
-  if (refused.reason === "team-brief") return displayCut(refused.message, MAX_MESSAGE_CHARS);
+  if (refused.reason === "team-brief" || refused.reason === "team-not-approved") return displayCut(refused.message, MAX_MESSAGE_CHARS);
   return Object.hasOwn(RESTORE_REFUSAL_SENTENCES, refused.reason) ? RESTORE_REFUSAL_SENTENCES[refused.reason] : displayValue(refused.message);
 }
 
