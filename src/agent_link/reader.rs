@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::frame::{
-    Attach, Frame, LINK_VERSION, RepositoryAsk, RepositoryContents, RepositoryQuestion,
+    Attach, Frame, LINK_VERSION, LinkError, RepositoryAsk, RepositoryContents, RepositoryQuestion,
 };
 use super::session::{self, PING_EVERY};
 use super::transport::{LinkIo, LinkSocket, LinkTransport, open_link};
@@ -115,6 +115,9 @@ async fn connect(
     match session::recv(&mut ws).await {
         Ok(Frame::Hello(hello)) if hello.link == LINK_VERSION && hello.reads_repositories => Ok(ws),
         Ok(Frame::Hello(_)) => Err(Refused::ForGood(AGENT_IMAGE_TOO_OLD.to_string())),
+        Ok(Frame::Error(error)) if error.code == LinkError::INCOMPATIBLE => Err(Refused::ForGood(
+            super::remote_pty::cannot_talk_to_the_image(&error.message),
+        )),
         Ok(Frame::Error(error)) => Err(Refused::Now(error.message)),
         Ok(other) => Err(Refused::Now(format!("no HELLO: {other:?}"))),
         Err(e) => Err(Refused::Now(format!("no greeting: {e:?}"))),
