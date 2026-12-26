@@ -42,6 +42,10 @@ pub(super) struct OpenTask {
     binding: TaskBinding,
     /// Whether the worker confirmed receiving it.
     confirmed: bool,
+    /// Whether it was saved to be posted next, in place of the task its
+    /// worker had until then.
+    #[serde(default)]
+    coming: bool,
 }
 
 impl OpenTask {
@@ -133,24 +137,43 @@ impl InboxHub {
     /// was not written is written with the next change, and is missing only
     /// from a deck that restarts before that.
     pub(crate) fn keep_team_work(&self) {
-        if let Err(why) = self.save_team_work() {
+        if let Err(why) = self.save_team_work(None) {
             tracing::warn!("the deck's open tasks and reports could not be saved: {why}");
         }
     }
 
     /// Write the open tasks and the unread reports as they stand, when they
-    /// changed. Nothing on a deck that does not keep them. Blocking, and not
-    /// for a caller that holds the inbox's lock.
-    fn save_team_work(&self) -> Result<(), String> {
-        // Held over the reading, so an older one is never written last.
+    /// changed, with `coming` among them unless that fails. Nothing on a deck
+    /// that does not keep them. Blocking, and not for a caller that holds the
+    /// inbox's lock.
+    fn save_team_work(&self, coming: Option<OpenTask>) -> Result<(), String> {
+        // Held over the reading, so an older one is never written last, and
+        // over taking `coming` out again, so no other save writes it.
         let mut file = self.team_work.lock().unwrap_or_else(|e| e.into_inner());
         let Some(file) = file.as_mut() else {
             return Ok(());
         };
-        let work = self
-            .team_work_now()
-            .ok_or("the deck's record of its tasks is damaged, until it restarts")?;
-        file.save(work).map_err(|e| e.to_string())
+        let id = coming.as_ref().map(|task| task.id.clone());
+        self.lock().coming_tasks.extend(coming);
+        let saved = match self.team_work_now() {
+            Some(work) => file.save(work).map_err(|e| e.to_string()),
+            None => Err("the deck's record of its tasks is damaged, until it restarts".into()),
+        };
+        if let (Err(_), Some(id)) = (&saved, id) {
+            self.lock().coming_tasks.retain(|task| !task.is(&id));
+        }
+        saved
+    }
+
+    /// Whether a task could be saved now: the file is written once as it
+    /// stands. Blocking, as [`Self::save_team_work`].
+    pub(crate) fn check_team_work(&self) -> Result<(), String> {
+        let mut file = self.team_work.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(file) = file.as_mut() {
+            file.written = None;
+        }
+        drop(file);
+        self.save_team_work(None)
     }
 
     /// Whether this deck keeps its open tasks and unread reports.
@@ -160,17 +183,27 @@ impl InboxHub {
     }
 
     /// Save task `id`, bound as `binding`, before it is posted: the post is
-    /// what lets its worker have it. After an error it must not be posted.
+    /// what lets its worker have it. After an error it must not be posted. One
+    /// whose post is refused leaves the file with the next save.
     /// Blocking, as [`Self::save_team_work`].
     pub(crate) fn save_coming_task(&self, id: &str, binding: TaskBinding) -> Result<(), String> {
-        self.lock().coming_tasks.push(OpenTask {
+        self.save_team_work(Some(OpenTask {
             id: id.to_string(),
             binding,
             confirmed: false,
-        });
-        self.save_team_work().inspect_err(|_| {
-            self.lock().coming_tasks.retain(|task| !task.is(id));
-        })
+            coming: true,
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_team_work_for_test(&self) -> impl Drop + '_ {
+        self.team_work.lock().unwrap()
+    }
+
+    /// What a save would write now.
+    #[cfg(test)]
+    pub(crate) fn team_work_for_test(&self) -> String {
+        serde_json::to_string(&self.team_work_now().unwrap()).unwrap()
     }
 
     /// `None` when the report state is torn: what was written stays.
@@ -186,6 +219,7 @@ impl InboxHub {
                     ..task.binding.clone()
                 },
                 confirmed: task.delivery == TaskDelivery::Acknowledged,
+                coming: false,
             });
             let unread = reports.accepted.iter().filter_map(|(id, report)| {
                 let message = st.inbox.get(id, &report.original.pane_id)?;
@@ -243,7 +277,7 @@ impl InboxHub {
     ) {
         let read = load(dir);
         let unreadable = read.is_err();
-        let left = read.unwrap_or_else(|why| {
+        let mut left = read.unwrap_or_else(|why| {
             tracing::error!(
                 "the deck's open tasks could not be read, so they are not carried over: {why}"
             );
@@ -257,6 +291,9 @@ impl InboxHub {
             let agent = to.agent_id.as_deref();
             agent.is_some_and(|agent| live(&to.pane_id, agent))
         };
+        // A worker owes one task: the one it was about to get, whether it did
+        // or not, before the one that would have ended.
+        left.tasks.sort_by_key(|task| !task.coming);
         for task in &left.tasks {
             let mut binding = task.binding.clone();
             binding.orchestrator = binding.orchestrator.filter(|to| lives(to));

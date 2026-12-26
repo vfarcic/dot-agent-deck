@@ -7327,19 +7327,32 @@ async fn dispatch_one_owned(
     // The room the worker's older tasks free counts as its own. A refusal
     // returns the room, and the saved file is removed unless the post goes in.
     // PRD #2662 M9f: before the worker's older task is retired for a restart
-    // that would be refused.
+    // that would be refused. Trust taken back from here on still refuses the
+    // restart, and by then the older task has ended.
     if trust_refusal.is_none()
         && instance_of.is_none()
         && role_config.as_ref().is_some_and(|role| role.clear)
     {
         trust_refusal = registry.may_not_run_again(&pane_id).await;
+        // A task that could not be saved is refused below too. That the volume
+        // took a write here does not promise it: one that fills up during the
+        // restart ends the older task with nothing in its place, which the
+        // orchestrator is told.
+        if trust_refusal.is_none() && registry.inbox().keeps_team_work() {
+            let saving = Arc::clone(&registry);
+            trust_refusal = tokio::task::spawn_blocking(move || saving.inbox().check_team_work())
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+                .err()
+                .map(|why| format!("the deck could not save the task on its volume: {why}"));
+        }
         pending_post.reason = trust_refusal.clone();
     }
     // PRD #1885: the file changed between `delegate`'s check and this read, to
     // text nobody approved — nothing is restarted and the task is not
     // delivered, and the orchestrator is told why and how to approve.
     if let Some(refusal) = trust_refusal {
-        let why = "the orchestration is not approved as it now reads";
+        let why = "the deck refused it before anything was restarted";
         release_undelivered_commission(&registry, &pane_id, commission_arm_id, &target_role, why);
         retire_undelivered_idle_worker_record(&registry, &pane_id, delegation_seq, why);
         post_orchestrator_notice_in(
@@ -7670,7 +7683,8 @@ async fn dispatch_one_owned(
     };
     // PRD #2662 M9f: on a cluster deck the task is on disk before the post
     // lets its worker have it, so a restart of the deck never leaves a worker
-    // with a task the deck does not know. No lock is held here.
+    // with a task the deck does not know. The pane's dispatch lock is held
+    // here, and neither the inbox's nor the application state's.
     if let Some(task_id) = content.id.as_ref().map(ToString::to_string)
         && registry.inbox().keeps_team_work()
     {
@@ -22775,7 +22789,7 @@ mod tests {
             .map(|m| m.state)
     }
 
-    /// Scenario: The deck cannot save a task on its volume. The orchestrator is told its task was refused and why, and the worker's inbox holds none.
+    /// Scenario: The deck cannot save a task on its volume. The orchestrator is told its task was refused and why, the worker's inbox does not hold it, and the worker runs on and still owes its older task.
     #[cfg(unix)]
     #[spec("substrate/restart/074")]
     #[tokio::test(flavor = "multi_thread")]
@@ -22789,7 +22803,7 @@ mod tests {
             .restore_team_work(kept.path(), &[], &|_, _| true);
         let file = kept.path().join("team-work.json");
         let orch = stand_in_in(&registry, "full-orch", Some(&cwd));
-        let _worker = stand_in_in(&registry, "full-worker", Some(&cwd));
+        stand_in_in(&registry, "full-worker", Some(&cwd));
         let dispatch = |task: &str| {
             dispatch_clear_task(
                 registry.clone(),
@@ -22800,9 +22814,11 @@ mod tests {
                 cwd.clone(),
             )
         };
-        let id = dispatch("saved").await;
+        let older = dispatch("saved").await;
         let saved = std::fs::read_to_string(&file).unwrap();
-        assert!(saved.contains(id.as_str()), "{saved}");
+        assert!(saved.contains(older.as_str()), "{saved}");
+        let worker = registry.pane_current_agent_id("full-worker");
+        assert!(worker.is_some());
 
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(file.join("x")).unwrap();
@@ -22813,6 +22829,11 @@ mod tests {
             told.iter().any(|(subject, body)| subject == "task refused"
                 && body.contains("could not save the task")),
             "{told:?}"
+        );
+        assert_eq!(registry.pane_current_agent_id("full-worker"), worker);
+        assert_eq!(
+            listed_state(&registry, "full-worker", &older),
+            Some(crate::inbox::StateName::Queued)
         );
         registry.shutdown_all();
     }

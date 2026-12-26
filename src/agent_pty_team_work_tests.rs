@@ -174,6 +174,49 @@ async fn restart_074_a_task_is_saved_before_its_worker_can_have_it() {
     assert!(kept.contains(&task) && !kept.contains(&lost), "{kept}");
 }
 
+/// Scenario: A worker is busy with a task it confirmed when the deck saves the next one for it and dies before the two are swapped. After the restart the worker owes the new task, and the orchestrator is told that it may not have arrived.
+#[spec("substrate/restart/074")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_074_a_task_being_handed_out_wins_over_the_older_one() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    let older = first.delegate_saved("write it");
+    first.acknowledge();
+    let inbox = first.registry().inbox();
+    // Whichever sorts first must not matter: here it is the older one.
+    let newer = std::iter::repeat_with(|| inbox.mint_id().to_string())
+        .find(|id| *id > older)
+        .unwrap();
+    inbox.save_coming_task(&newer, first.coming()).unwrap();
+    drop(first);
+
+    let second = process(dir.path());
+    let open = second.registry().inbox().open_tasks_of(&second.worker_pane);
+    assert_eq!(open, std::slice::from_ref(&newer));
+    let told = waiting(&second, &second.orch_pane);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].1, "a task may not have arrived");
+}
+
+/// Scenario: The deck saves two tasks at once. The one that waits for its turn is not in what the other writes, so a save that then fails leaves nothing of its task in the file.
+#[spec("substrate/restart/074")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_074_a_task_waiting_to_be_saved_is_in_no_other_save() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let team = process(dir.path());
+    let inbox = team.registry().inbox();
+    let id = inbox.mint_id().to_string();
+    std::thread::scope(|scope| {
+        let saving = inbox.hold_team_work_for_test();
+        let waits = scope.spawn(|| inbox.save_coming_task(&id, team.coming()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!inbox.team_work_for_test().contains(&id));
+        drop(saving);
+        waits.join().unwrap().unwrap();
+    });
+    assert!(inbox.team_work_for_test().contains(&id));
+}
+
 /// Scenario: The file with a deck's open tasks cannot be read when the deck comes back. It is kept as it was under another name, the orchestrator gets one message to ask its workers what they have, and the deck saves its tasks again from then on.
 #[spec("substrate/restart/075")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
