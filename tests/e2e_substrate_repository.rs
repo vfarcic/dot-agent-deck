@@ -7,12 +7,13 @@ dot_agent_deck_test_harness::link!();
 #[allow(dead_code)]
 mod repository;
 
-use dot_agent_deck::daemon_client::DaemonClient;
+use dot_agent_deck::daemon_client::{DaemonClient, StartAgentOptions};
+use dot_agent_deck::substrate::repository::RepositorySource;
 use repository::*;
 use serde_json::json;
 use spec::spec;
 
-/// Scenario: Start a Pi stand-in from a fixture repository's non-default branch and subdirectory through the direct provisioner. Its attached terminal must read the sentinel committed only on that branch, report the chosen directory and branch, and keep its work out of the source repository.
+/// Scenario: Start a Pi stand-in from a fixture repository's non-default branch and subdirectory through the direct provisioner. Its attached terminal must read the sentinel committed only on that branch, report the chosen directory and branch, and keep its work out of the source repository. A second one, started through the client with a command of two lines, must run both.
 #[spec("substrate/work/001")]
 #[test]
 fn work_001_repository_branch_and_subdirectory_reach_the_agent() {
@@ -55,6 +56,41 @@ fn work_001_repository_branch_and_subdirectory_reach_the_agent() {
             .exists()
     );
     rt.block_on(client.stop_agent(&id)).unwrap();
+
+    // The deck shows a command with its line breaks written out: the client
+    // has to give back the one a person typed.
+    let two_lines = StartAgentOptions {
+        command: Some("env sh -c 'printf LINE-ONE:\nprintf LINE-TWO; exec cat'".into()),
+        repository: Some(RepositorySource {
+            url: URL.into(),
+            branch: Some("feature".into()),
+            ..Default::default()
+        }),
+        agent_type: Some(dot_agent_deck::event::AgentType::Pi),
+        env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "two-lines".into())],
+        rows: 24,
+        cols: 80,
+        ..Default::default()
+    };
+    let second = rt
+        .block_on(client.start_form_agent(two_lines))
+        .expect("a command of two lines starts")
+        .agent_id;
+    let mut pane = rt.block_on(client.attach(&second)).unwrap();
+    let mut seen = String::new();
+    rt.block_on(async {
+        tokio::time::timeout(LIMIT, async {
+            while !seen.contains("LINE-ONE:LINE-TWO") {
+                match pane.next_output().await.unwrap() {
+                    Some(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                    None => panic!("the agent ended before its second line:\n{seen}"),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the agent did not run both lines:\n{seen}"));
+    });
+    rt.block_on(client.stop_agent(&second)).unwrap();
 }
 
 /// Scenario: On a cluster deck ask to start a shell, then to start an agent from a directory instead of a repository. Each request must explain its refusal and leave the dashboard's agent list empty.

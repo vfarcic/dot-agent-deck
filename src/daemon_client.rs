@@ -5852,7 +5852,10 @@ impl DaemonClient {
 
     /// PRD #2662 M9f: keep `start` of `repository`, as
     /// [`Self::resolve_repository`] showed it at `commit`, for its agents to
-    /// be started. With `approve`, a person was shown it and started it.
+    /// be started. With `approve`, a person was shown it and started it. A
+    /// single agent is named by the command that was resolved, as it was typed
+    /// (the one in `start` is written for a person to read), and its type. A
+    /// team has none.
     /// **Withheld unless the daemon advertises
     /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
     pub async fn prepare_repository_start(
@@ -5860,23 +5863,19 @@ impl DaemonClient {
         repository: crate::substrate::repository::RepositorySource,
         commit: String,
         start: &crate::substrate::repository::RepositoryStart,
-        agent_type: Option<AgentType>,
+        agent: Option<(String, Option<AgentType>)>,
         task: Option<String>,
         approve: bool,
     ) -> Result<GatedQuery<crate::substrate::repository::PreparedRepositoryStart>, ClientError>
     {
-        // A single agent is the one role of a start with no team.
-        let command = match &start.orchestration {
-            Some(_) => None,
-            None => start.roles.first().map(|role| role.command.clone()),
-        };
+        let (command, agent_type) = agent.unzip();
         let req = AttachRequest::PrepareRepositoryOrchestration {
             repository,
             commit,
             digest: start.digest.clone(),
             orchestration: start.orchestration.clone(),
             command,
-            agent_type,
+            agent_type: agent_type.flatten(),
             task,
             approve,
             from_agent_pane: self.from_agent_pane,
@@ -5931,9 +5930,9 @@ impl DaemonClient {
                     .into(),
             )
         };
-        let command = Some(command.unwrap_or_default());
+        let command = command.unwrap_or_default();
         let GatedQuery::Answered(resolved) = self
-            .resolve_repository(from.clone(), command, agent_type.clone())
+            .resolve_repository(from.clone(), Some(command.clone()), agent_type.clone())
             .await?
         else {
             return Err(unsupported());
@@ -5946,7 +5945,7 @@ impl DaemonClient {
                 from.clone(),
                 resolved.commit.clone(),
                 start,
-                agent_type,
+                Some((command, agent_type)),
                 None,
                 true,
             )

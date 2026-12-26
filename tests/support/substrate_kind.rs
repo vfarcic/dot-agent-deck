@@ -18,6 +18,10 @@ pub struct KindCluster {
     deck_dir: std::sync::OnceLock<PathBuf>,
     /// The deck's agent image (`scripts/substrate-kind.sh image`).
     pub image: Option<String>,
+    /// The same from an e2e build (`image --e2e`), whose agent host reads and
+    /// clones the stub's repository, which is served over plain HTTP.
+    #[allow(dead_code)]
+    pub e2e_image: Option<String>,
     /// The env file itself; only the live test reads it back.
     #[allow(dead_code)]
     pub env_file: PathBuf,
@@ -57,6 +61,7 @@ pub fn kind_cluster() -> Option<KindCluster> {
         name: get("DAD_SUBSTRATE_KIND_CLUSTER")?,
         deck_dir: std::sync::OnceLock::new(),
         image: get("DAD_SUBSTRATE_KIND_IMAGE"),
+        e2e_image: get("DAD_SUBSTRATE_KIND_AGENT_E2E_IMAGE"),
         kubeconfig,
         env_file,
     })

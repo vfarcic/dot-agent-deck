@@ -187,12 +187,12 @@ impl Install {
         let get = |key: &str| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
         let (Some(deck_image), Some(agent_image), Some(secret), Some(stub)) = (
             get("DAD_SUBSTRATE_KIND_DECK_E2E_IMAGE"),
-            get("DAD_SUBSTRATE_KIND_IMAGE"),
+            get("DAD_SUBSTRATE_KIND_AGENT_E2E_IMAGE"),
             get("DAD_SUBSTRATE_KIND_DUMMY_SECRET"),
             get("DAD_SUBSTRATE_KIND_STUB"),
         ) else {
             skip(
-                "the KinD cluster's env file lacks the e2e deck image, the agent image, the dummy Secret or the stub (run scripts/substrate-kind.sh image --e2e, secret --dummy and stub)",
+                "the KinD cluster's env file lacks the e2e deck image, the e2e agent image, the dummy Secret or the stub (run scripts/substrate-kind.sh image --e2e, secret --dummy and stub)",
             );
             return None;
         };

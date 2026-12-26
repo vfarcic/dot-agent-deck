@@ -32,15 +32,16 @@ COPY . .
 ARG DAD_VERSION=""
 ENV DAD_VERSION=${DAD_VERSION}
 # Cargo features for the binary; empty for every image a user runs. The
-# KinD tests' deck image is built with `e2e` (scripts/substrate-kind.sh
-# image --e2e), which lets a test point the deck at its stub git server;
+# KinD tests' images are built with `e2e` (scripts/substrate-kind.sh image
+# --e2e), which lets a test point the deck and the agent host at its stub git
+# server;
 # such a build keeps debug assertions on (below).
 ARG DAD_FEATURES=""
 # The cache mounts keep the registry and the target directory across builds
 # (on the Docker host's disk), so a rebuild after a source change is
 # incremental. The binary is copied out of the cached target directory,
 # which the next stage cannot see.
-# A build with features (the KinD tests' e2e deck) keeps debug assertions
+# A build with features (the KinD tests' e2e images) keeps debug assertions
 # on, as the crate requires of an e2e build, in a target directory of its
 # own so it does not rebuild the release one.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

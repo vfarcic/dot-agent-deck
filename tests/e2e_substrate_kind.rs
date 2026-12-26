@@ -51,8 +51,10 @@ fn repository_deck() -> Option<(KindCluster, repository::DeckProcess, DeckCleanu
         skip_kind("repository scenarios need DAD_SUBSTRATE_KIND_KUBECONFIG");
         return None;
     };
-    let Some(image) = cluster.image.clone() else {
-        skip_kind("repository scenarios need the KinD agent image");
+    let Some(image) = cluster.e2e_image.clone() else {
+        skip_kind(
+            "repository scenarios need the KinD e2e agent image (run scripts/substrate-kind.sh image --e2e)",
+        );
         return None;
     };
     let (secret, stub) = match kind_004_fixture(&cluster) {
@@ -339,14 +341,13 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
     // Each 2Gi actor therefore occupies one worker; both belong to this test.
     // Reading a repository takes a worker too, so the third start is approved
     // while there is one.
-    let third = approved_repository_actor(&deck, "kind-037-rejected", "exec cat");
+    // All three run one command: a repository keeps one approval for each kind
+    // of agent, so another command would take the third one's back.
+    let script = "stty -echo; printf 'KIND037-FILLER-READY\\n'; exec cat";
+    let third = approved_repository_actor(&deck, "kind-037-rejected", script);
     let mut fillers = Vec::new();
     for pane in ["kind-037-fill-one", "kind-037-fill-two"] {
-        let id = start_repository_actor(
-            &deck,
-            pane,
-            "stty -echo; printf 'KIND037-FILLER-READY\\n'; exec cat",
-        );
+        let id = start_repository_actor(&deck, pane, script);
         let mut attached = rt.block_on(client.attach(&id)).unwrap();
         rt.block_on(repository_output(
             &mut attached,
@@ -1149,9 +1150,9 @@ fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
             "no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)",
         );
     };
-    let Some(image) = cluster.image.clone() else {
+    let Some(image) = cluster.e2e_image.clone() else {
         return skip(
-            "the KinD cluster's env file names no agent image (run scripts/substrate-kind.sh image)",
+            "the KinD cluster's env file names no e2e agent image (run scripts/substrate-kind.sh image --e2e)",
         );
     };
     let (secret, stub) = match kind_004_fixture(&cluster) {
@@ -1215,7 +1216,7 @@ while IFS= read -r line; do sh -c "$line"; done
             // Its probes give options values only a shell knows, which a
             // command from a repository may not: it runs them as a script.
             command: Some(format!(
-                "SCRIPT={} sh -c 'eval \"$SCRIPT\"'",
+                "SCRIPT={} sh -c 'run=\"$SCRIPT\"; unset SCRIPT; eval \"$run\"'",
                 shlex::try_quote(&script).unwrap()
             )),
             repository: Some(RepositorySource {

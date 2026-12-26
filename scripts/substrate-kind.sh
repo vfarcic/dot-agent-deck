@@ -28,10 +28,13 @@
 #             and write them as the chart's images values
 #             (images-<cluster>.yaml beside the env file, for helm's -f);
 #             up runs it too, and so does `cargo xtask images`. With --e2e
-#             it also builds a third, the deck's daemon from an e2e build
-#             (DAD_FEATURES=e2e), which the KinD tests that install the chart
-#             use, and records it as DAD_SUBSTRATE_KIND_DECK_E2E_IMAGE; the
-#             chart's images values keep the ordinary deck image
+#             it also builds both from an e2e build (DAD_FEATURES=e2e), for
+#             the KinD tests: the deck's for those that install the chart, and
+#             the agent's for those that start from the stub's repository,
+#             which is served over plain HTTP. They are recorded as
+#             DAD_SUBSTRATE_KIND_DECK_E2E_IMAGE and
+#             DAD_SUBSTRATE_KIND_AGENT_E2E_IMAGE; the chart's images values
+#             keep the ordinary images
 #   helm      download the pinned helm into the tools directory and print its
 #             path (needs only curl and tar; no cluster): the chart's render
 #             test runs it, in CI too
@@ -632,6 +635,7 @@ cmd_status() {
 AGENT_IMAGE="dot-agent-deck-agent"
 DECK_IMAGE="dot-agent-deck-deck"
 DECK_E2E_IMAGE="dot-agent-deck-deck-e2e"
+AGENT_E2E_IMAGE="dot-agent-deck-agent-e2e"
 IMAGES_VALUES="${DIR}/images-${CLUSTER}.yaml"
 WORKER_NAMESPACE="dad-workers"
 WORKER_POOL="dot-agent-deck"
@@ -724,7 +728,7 @@ cmd_image() {
     esac
   done
   require_owned_cluster "build an image for"
-  local version agent deck deck_e2e
+  local version agent deck deck_e2e agent_e2e
   # The build context carries no .git, so the image's binary learns its
   # version from the checkout's tag, as a local build does; without it the
   # binary reports the 0.1.0 placeholder and the deck warns that its hooks
@@ -745,6 +749,9 @@ cmd_image() {
     deck_e2e="$(build_image deck "${DECK_E2E_IMAGE}" "${version}" e2e)"
     set_env_line DAD_SUBSTRATE_KIND_DECK_E2E_IMAGE "${deck_e2e}"
     log "the e2e deck image is ${deck_e2e}"
+    agent_e2e="$(build_image agent "${AGENT_E2E_IMAGE}" "${version}" e2e)"
+    set_env_line DAD_SUBSTRATE_KIND_AGENT_E2E_IMAGE "${agent_e2e}"
+    log "the e2e agent image is ${agent_e2e}"
   fi
 }
 

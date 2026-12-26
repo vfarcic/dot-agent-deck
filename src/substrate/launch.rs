@@ -53,7 +53,7 @@ pub(crate) fn build_reader(
     };
     let git = registry.credentials().for_git();
     let launch = on_a_host(registry, &mut opts, git, For::Reading)?;
-    Ok((launch, opts.env))
+    Ok((launch, super::actor_env::for_actor(&opts.env)))
 }
 
 /// What stands for the command where nothing is run: no agent's, so the
