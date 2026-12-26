@@ -4719,7 +4719,7 @@ mod tests {
             orchestration: "team".into(),
             digest: digest.into(),
             asked_by: "dispatch \u{202e}evil".into(),
-            repository: None,
+            from_repository: false,
         };
         let mut response = AttachResponse::hello(PROTOCOL_VERSION).with_capabilities();
         response.build_version = Some(dot_agent_deck::build_id::local_build_id());

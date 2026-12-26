@@ -24,14 +24,19 @@ use serde::{Deserialize, Serialize};
 
 use super::bootstrap::{self, For, Known};
 use super::repository::{
-    ApprovedStart, PreparedRepositoryStart, RepositoryRole, RepositorySource, RepositoryStart,
-    RepositoryTrust, ResolvedRepository, WaitingStart,
+    ANSWERED, ApprovedStart, Launch, PreparedRepositoryStart, RepositoryAnswer, RepositoryRole,
+    RepositorySource, RepositoryStart, RepositoryTrust, ResolvedRepository, Started,
+    holds_credential,
 };
-use super::repository_trust::{self as trust, Permissions, Started, TeamSetup, Verdict, shown};
+use super::repository_trust::{
+    self as trust, Permissions, TeamSetup, Verdict, WaitingStart, shown,
+};
 use crate::agent_pty::{AgentPtyRegistry, SpawnOptions, TabMembership};
 use crate::event::AgentType;
 use crate::orchestrator_context::{Attendance, compose_orchestrator_context};
-use crate::project_config::{CONFIG_FILE_NAME, OrchestrationConfig, OrchestrationRoleConfig};
+use crate::project_config::{
+    CONFIG_FILE_NAME, OrchestrationConfig, OrchestrationRoleConfig, ProjectConfig,
+};
 use crate::trust_requests::RefusedCaller;
 
 /// The runs' folder, in the deck's state directory.
@@ -56,8 +61,21 @@ const NOT_WHAT_WAS_SHOWN: &str = "the repository, or what its agents may do, is 
 const READ_AGAIN: &str = "the deck no longer remembers that commit of the repository: resolve the \
      repository again. Nothing was started.";
 
-const UNSAFE_NAME: &str = "the repository's project file has a team or a role with hidden \
-     characters, or what looks like a credential, in its name: rename it. Nothing was started.";
+const UNSAFE_NAME: &str = "the repository's project file has a team or a role whose name is too \
+     long, or holds hidden characters or what looks like a credential: rename it. Nothing was \
+     started.";
+
+const TOO_LONG: &str = "the team's name, the command or the task is too long. Nothing was started.";
+
+/// Never the value.
+const CREDENTIAL_IN_A_COMMAND: &str = "a command in it looks like it holds a credential (a token \
+     or a key), which the deck does not keep for a person to approve: add it to the credentials \
+     the deck is installed with instead. Nothing was started.";
+
+/// The longest name of a team or a role.
+const MAX_NAME_BYTES: usize = 200;
+const MAX_COMMAND_BYTES: usize = 8 * 1024;
+const MAX_TASK_BYTES: usize = 64 * 1024;
 
 const NOT_THE_RUNS: &str = "this start is not the one that was approved for the repository: its \
      agent, command or credentials differ. Start it from its repository again. Nothing was \
@@ -91,8 +109,9 @@ pub(crate) struct Ask {
     pub what: What,
     /// The team's task.
     pub task: Option<String>,
-    /// Whether a person approves what they were shown.
-    pub approved: bool,
+    /// A person approves what they were shown at this revision
+    /// ([`RepositoryStart::revision`]).
+    pub approve: Option<u64>,
     /// The agent that asks, when one does.
     pub agent: Option<Asker>,
 }
@@ -126,6 +145,26 @@ impl What {
         }
     }
 
+    /// Refuse what is too long, before any work, and an agent's own command
+    /// that holds a credential, before it is kept.
+    pub(crate) fn check(&self, task: Option<&str>, by_agent: bool) -> Result<(), String> {
+        let (name, command) = match self {
+            What::Team(name) => (name.as_deref(), None),
+            What::Agent(command, _) => (None, Some(command.as_str())),
+        };
+        let long = |text: Option<&str>, most| text.is_some_and(|text| text.len() > most);
+        if long(name, MAX_NAME_BYTES)
+            || long(command, MAX_COMMAND_BYTES)
+            || long(task, MAX_TASK_BYTES)
+        {
+            return Err(TOO_LONG.into());
+        }
+        if by_agent && command.is_some_and(holds_credential) {
+            return Err(CREDENTIAL_IN_A_COMMAND.into());
+        }
+        Ok(())
+    }
+
     fn read_for(&self) -> For {
         match self {
             What::Team(_) => For::Team,
@@ -148,25 +187,79 @@ pub(crate) async fn resolve(
         return Err(super::repository::NOT_FOR_SHELLS.into());
     }
     let known = bootstrap::read(registry, source, what.read_for()).await?;
-    let starts = starts(&known, what)?;
-    let starts = starts
-        .iter()
-        .map(|start| start.view(registry, &dir, &known))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(ResolvedRepository {
+    let starts = starts(known.config.as_ref(), known.folder.as_deref(), what)?;
+    let mut found = ResolvedRepository {
         url: known.url.clone(),
         branch: known.contents.branch.clone(),
         commit: known.contents.commit.clone(),
-        starts,
+        starts: Vec::new(),
+    };
+    for start in starts {
+        let permissions = start.permissions(registry, &known);
+        let waiting = start.waiting(
+            &found.url,
+            found.branch.as_ref(),
+            &found.commit,
+            permissions,
+        );
+        found.starts.push(as_it_stands(&dir, &waiting)?);
+    }
+    Ok(found)
+}
+
+/// What a person is shown of `start`, with what the deck trusts now.
+fn as_it_stands(dir: &Path, start: &WaitingStart) -> Result<RepositoryStart, String> {
+    let (verdict, revision) = trust::reviewed(dir, &start.url, &start.started, &start.permissions)?;
+    Ok(RepositoryStart {
+        trust: match verdict {
+            Verdict::Trusted { news } => RepositoryTrust::Trusted { news },
+            Verdict::New => RepositoryTrust::New,
+            Verdict::Changed(changes) => RepositoryTrust::Changed { changes },
+        },
+        revision,
+        ..start.shown.clone()
     })
 }
 
+fn alone(dir: &Path, start: &WaitingStart) -> Result<ResolvedRepository, String> {
+    Ok(ResolvedRepository {
+        url: start.url.clone(),
+        branch: start.branch.clone(),
+        commit: start.commit.clone(),
+        starts: vec![as_it_stands(dir, start)?],
+    })
+}
+
+/// The start that waits as request `id` with `digest`, as it was asked for,
+/// whatever its branch holds by now; with `approve`, once a person who was
+/// shown it at that revision approved it. It is trusted in the answer when
+/// that counted, and to be reviewed again when it did not. Blocking.
+pub(crate) fn review_waiting(
+    registry: &AgentPtyRegistry,
+    id: u64,
+    digest: &str,
+    approve: Option<u64>,
+) -> Result<ResolvedRepository, String> {
+    let dir = state_dir(registry)?;
+    let approved = approve.is_some();
+    crate::trust_requests::with_waiting(&dir, id, digest, approved, |start| {
+        if let Some(revision) = approve {
+            let now = &start.permissions;
+            trust::approve(&dir, &start.url, &start.started, now, revision)?;
+        }
+        alone(&dir, start)
+    })
+    .ok_or(ANSWERED)?
+}
+
 /// Keep the start `ask` names as a run, once it is what the client showed
-/// and the deck trusts it: already, or because a person approves it now.
+/// and the deck trusts it: already, or because a person approves it now. A
+/// person whose start is not trusted is answered with it as it stands, and an
+/// agent's is refused and waits for one.
 pub(crate) async fn prepare(
     registry: &Arc<AgentPtyRegistry>,
     ask: Ask,
-) -> Result<PreparedRepositoryStart, String> {
+) -> Result<RepositoryAnswer, String> {
     let registry = Arc::clone(registry);
     tokio::task::spawn_blocking(move || prepare_blocking(&registry, ask))
         .await
@@ -176,53 +269,39 @@ pub(crate) async fn prepare(
 fn prepare_blocking(
     registry: &Arc<AgentPtyRegistry>,
     ask: Ask,
-) -> Result<PreparedRepositoryStart, String> {
+) -> Result<RepositoryAnswer, String> {
     let dir = state_dir(registry)?;
     let checkout = ask.source.checkout()?;
     let url = ask.source.canonical().ok_or(UNKNOWN_RUN)?;
-    let seen = trust::revocations(&dir, &url);
     let known = bootstrap::recall(&url, &ask.commit, &checkout.subdir, &ask.what.read_for())
         .ok_or(READ_AGAIN)?;
-    let start = starts(&known, &ask.what)?
+    let start = starts(known.config.as_ref(), known.folder.as_deref(), &ask.what)?
         .pop()
         .ok_or("the repository has no team to start")?;
     let permissions = start.permissions(registry, &known);
-    if trust::digest(&url, &ask.commit, &start.started, &permissions) != ask.digest {
+    let branch = known.contents.branch.as_ref();
+    let waiting = start.waiting(&url, branch, &ask.commit, permissions);
+    if waiting.shown.digest != ask.digest {
         return Err(NOT_WHAT_WAS_SHOWN.into());
     }
-    let verdict = if ask.approved {
-        trust::approve_since(&dir, &url, &start.started, &permissions, seen)?
-    } else {
-        trust::verdict(&dir, &url, &start.started, &permissions)?
+    let (started, now) = (&waiting.started, &waiting.permissions);
+    let verdict = match ask.approve {
+        Some(revision) => trust::approve(&dir, &url, started, now, revision)?,
+        None => trust::verdict(&dir, &url, started, now)?,
     };
-    let news = match verdict {
-        Verdict::Trusted { news } => {
-            trust::note_told(&dir, &url, &start.started, &permissions)?;
-            news
-        }
-        _ if ask.approved => {
-            crate::trust_requests::note_repository_approved(&url, &called(&start.started));
-            Vec::new()
-        }
-        verdict => {
-            let why = waits(&url, &verdict);
-            let (orchestration, command, agent_type) = match ask.what {
-                What::Team(name) => (name, None, None),
-                What::Agent(command, agent) => (None, Some(command), agent),
-            };
-            let waiting = WaitingStart {
-                repository: ask.source,
-                orchestration,
-                command,
-                agent_type,
-            };
-            let name = called(&start.started);
-            return Err(match ask.agent {
-                Some(agent) => ask_a_person(why, waiting, &url, &name, ask.digest, &agent),
-                None => why,
-            });
-        }
+    let Verdict::Trusted { news } = verdict else {
+        return match ask.agent {
+            Some(agent) => Err(ask_a_person(&verdict, waiting, &agent)),
+            None => Ok(RepositoryAnswer::Asks(alone(&dir, &waiting)?)),
+        };
     };
+    trust::note_told(&dir, &url, started, now)?;
+    let name = waiting.called();
+    crate::trust_requests::settle_repositories(
+        &dir,
+        ask.approve.map(|_| (url.as_str(), name.as_str())),
+        ask.agent.as_ref().and_then(|agent| agent.caller.as_ref()),
+    );
     prune(registry);
     let context = start.team.as_ref().map(|team| {
         let task = ask.task.as_deref().map(str::trim).filter(|t| !t.is_empty());
@@ -238,18 +317,18 @@ fn prepare_blocking(
             ..ask.source
         },
         commit: ask.commit,
-        started: start.started,
-        permissions,
+        started: waiting.started,
+        permissions: waiting.permissions,
         context,
     };
     keep(&dir, &project, &run, known.contents.config.as_deref()).map_err(|e| {
         format!("the deck could not keep the start on its volume: {e}. Nothing was started.")
     })?;
-    Ok(PreparedRepositoryStart {
+    Ok(RepositoryAnswer::Prepared(PreparedRepositoryStart {
         prepared: id,
         project_dir: project.to_string_lossy().into_owned(),
         news,
-    })
+    }))
 }
 
 /// Write `run` and its project file, read only from here on.
@@ -284,31 +363,17 @@ fn waits(url: &str, verdict: &Verdict) -> String {
     )
 }
 
-/// What a waiting start of `started` is called.
-fn called(started: &Started) -> String {
-    match started {
-        Started::Team(name) => format!("team {name}"),
-        Started::Agent(kind) if kind.is_empty() => "one agent".to_string(),
-        Started::Agent(kind) => format!(
-            "one agent ({})",
-            crate::agent_registry::display_name_of(kind)
-        ),
-    }
-}
-
-/// `why`, once a person was asked to approve `waiting`, with what comes next.
-fn ask_a_person(
-    why: String,
-    waiting: WaitingStart,
-    url: &str,
-    name: &str,
-    digest: String,
-    agent: &Asker,
-) -> String {
+/// Why `start` is refused to `agent`, once a person was asked to approve it,
+/// with what comes next.
+fn ask_a_person(verdict: &Verdict, start: WaitingStart, agent: &Asker) -> String {
     use crate::project_trust::{DECLINED_IN_DECK, REQUESTED_IN_DECK, REQUESTED_WILL_TELL};
     use crate::trust_requests::Raised;
-    let caller = agent.caller.as_ref();
-    match crate::trust_requests::raise_repository(waiting, url, name, digest, agent.verb, caller) {
+    let why = waits(&start.url, verdict);
+    let mut roles = start.permissions.roles.values();
+    if roles.any(|role| holds_credential(&role.command)) {
+        return format!("{why} It was not asked for: {CREDENTIAL_IN_A_COMMAND}");
+    }
+    match crate::trust_requests::raise_repository(start, agent.verb, agent.caller.as_ref()) {
         Some((Raised::Pending, true)) => {
             format!("{why} {REQUESTED_IN_DECK} {REQUESTED_WILL_TELL}")
         }
@@ -341,18 +406,17 @@ pub(crate) fn team_waits(
         Verdict::Changed(_) if again => return None,
         _ => {}
     }
-    let name = called(&run.started);
-    let digest = trust::digest(&run.url, &run.commit, &run.started, &run.permissions);
-    let waiting = WaitingStart {
-        repository: run.source,
-        orchestration: match run.started {
-            Started::Team(name) => Some(name),
-            Started::Agent(_) => return None,
-        },
-        ..WaitingStart::default()
+    let config = crate::project_config::load_project_config(project).ok()?;
+    let Launch::Team(name) = &run.started.launch else {
+        return None;
     };
-    let why = waits(&run.url, &verdict);
-    Some(ask_a_person(why, waiting, &run.url, &name, digest, agent))
+    let what = What::Team(Some(name.clone()));
+    let folder = run.started.folder.as_deref();
+    let start = starts(config.as_ref(), folder, &what).ok()?.pop()?;
+    // The run's own commit and permissions, which are what it starts with.
+    let branch = run.source.branch.as_ref();
+    let waiting = start.waiting(&run.url, branch, &run.commit, run.permissions);
+    Some(ask_a_person(&verdict, waiting, agent))
 }
 
 /// Take back the trust in the repository at `url`. What runs goes on; nothing
@@ -376,9 +440,17 @@ struct Start {
     setup: TeamSetup,
 }
 
-/// What of `known` is `what`: each team with roles, or the one named, or the
-/// one agent.
-fn starts(known: &Known, what: &What) -> Result<Vec<Start>, String> {
+/// What of a repository whose project file is `config` is `what`, started in
+/// `folder`: each team with roles, or the one named, or the one agent.
+fn starts(
+    config: Option<&ProjectConfig>,
+    folder: Option<&str>,
+    what: &What,
+) -> Result<Vec<Start>, String> {
+    let started = |launch| Started {
+        launch,
+        folder: folder.map(str::to_string),
+    };
     let named = match what {
         What::Agent(command, agent) => {
             let declared = crate::agent_registry::ALL
@@ -396,7 +468,7 @@ fn starts(known: &Known, what: &What) -> Result<Vec<Start>, String> {
             };
             let kind = role.resolved_agent_type().map(|a| a.to_string());
             return Ok(vec![Start {
-                started: Started::Agent(kind.unwrap_or_default()),
+                started: started(Launch::Agent(kind.unwrap_or_default())),
                 team: None,
                 roles: vec![role],
                 setup: TeamSetup::default(),
@@ -404,7 +476,7 @@ fn starts(known: &Known, what: &What) -> Result<Vec<Start>, String> {
         }
         What::Team(named) => named,
     };
-    let config = known.config.as_ref().ok_or_else(|| {
+    let config = config.ok_or_else(|| {
         format!("the repository has no {CONFIG_FILE_NAME} at its top, so it has no team to start")
     })?;
     let mut found: Vec<Start> = Vec::new();
@@ -415,10 +487,15 @@ fn starts(known: &Known, what: &What) -> Result<Vec<Start>, String> {
         // Clients name the team and its roles back to the deck, so what they
         // are shown has to be the name.
         let mut names = team.roles.iter().map(|role| &role.name).chain([&team.name]);
-        if names.any(|name| shown(name) != *name) {
+        let safe = |name: &String| {
+            name.len() <= MAX_NAME_BYTES
+                && !holds_credential(name)
+                && crate::untrusted_text::visible(name) == *name
+        };
+        if !names.all(safe) {
             return Err(UNSAFE_NAME.into());
         }
-        let started = Started::Team(team.name.clone());
+        let started = started(Launch::Team(team.name.clone()));
         if found.iter().any(|one| one.started == started) {
             return Err(format!(
                 "the repository's project file has two teams called {:?}, so the deck cannot tell \
@@ -453,17 +530,17 @@ impl Start {
         )
     }
 
-    fn view(
+    /// This start of the repository at `url`, at `commit`, whose roles may do
+    /// `permissions`.
+    fn waiting(
         &self,
-        registry: &AgentPtyRegistry,
-        dir: &Path,
-        known: &Known,
-    ) -> Result<RepositoryStart, String> {
-        let permissions = self.permissions(registry, known);
-        let start = self
-            .team
-            .as_ref()
-            .map(|team| team.live_orchestrator_seat([]));
+        url: &str,
+        branch: Option<&String>,
+        commit: &str,
+        permissions: Permissions,
+    ) -> WaitingStart {
+        let team = self.team.as_ref();
+        let start = team.map(|team| team.live_orchestrator_seat([]));
         let roles = self
             .roles
             .iter()
@@ -486,24 +563,22 @@ impl Start {
                 }
             })
             .collect();
-        let trust = match trust::verdict(dir, &known.url, &self.started, &permissions)? {
-            Verdict::Trusted { news } => RepositoryTrust::Trusted { news },
-            Verdict::New => RepositoryTrust::New,
-            Verdict::Changed(changes) => RepositoryTrust::Changed { changes },
-        };
-        Ok(RepositoryStart {
-            orchestration: self.team.as_ref().map(|team| team.name.clone()),
-            default: self.team.as_ref().is_some_and(|team| team.default),
-            on_demand: self.team.as_ref().is_some_and(|team| team.on_demand),
-            digest: trust::digest(
-                &known.url,
-                &known.contents.commit,
-                &self.started,
-                &permissions,
-            ),
-            roles,
-            trust,
-        })
+        WaitingStart {
+            url: url.to_string(),
+            branch: branch.cloned(),
+            commit: commit.to_string(),
+            shown: RepositoryStart {
+                orchestration: team.map(|team| team.name.clone()),
+                folder: self.started.folder.clone(),
+                default: team.is_some_and(|team| team.default),
+                on_demand: team.is_some_and(|team| team.on_demand),
+                digest: trust::digest(url, commit, &self.started, &permissions),
+                roles,
+                ..RepositoryStart::default()
+            },
+            started: self.started.clone(),
+            permissions,
+        }
     }
 }
 
@@ -569,7 +644,7 @@ pub(crate) fn role(
     membership: Option<&TabMembership>,
 ) -> Result<Option<Prepared>, String> {
     let run = load(&state_dir(registry)?, id)?;
-    let Started::Team(_) = run.started else {
+    let Launch::Team(_) = run.started.launch else {
         return Ok(None);
     };
     let (_, role) = seat(registry, &run, id, membership)?;
@@ -621,7 +696,7 @@ fn seat(
     membership: Option<&TabMembership>,
 ) -> Result<(String, OrchestrationRoleConfig), String> {
     let (
-        Started::Team(team),
+        Launch::Team(team),
         Some(TabMembership::Orchestration {
             name,
             role_index,
@@ -629,7 +704,7 @@ fn seat(
             orchestration_cwd: Some(project),
             ..
         }),
-    ) = (&run.started, membership)
+    ) = (&run.started.launch, membership)
     else {
         return Err(NOT_THE_RUNS.into());
     };
@@ -684,8 +759,8 @@ pub(crate) fn admit(
     };
     let dir = state_dir(registry)?;
     let run = load(&dir, &id)?;
-    let name = match (&run.started, &opts.tab_membership) {
-        (Started::Agent(_), None) => String::new(),
+    let name = match (&run.started.launch, &opts.tab_membership) {
+        (Launch::Agent(_), None) => String::new(),
         (_, membership) => seat(registry, &run, &id, membership.as_ref())?.0,
     };
     let approved = run.permissions.roles.get(&name).ok_or(NOT_THE_RUNS)?;
@@ -843,10 +918,27 @@ mod tests {
     }
 
     fn view(registry: &AgentPtyRegistry, known: &Known, what: &What) -> RepositoryStart {
-        let dir = state_dir(registry).unwrap();
-        starts(known, what).unwrap()[0]
-            .view(registry, &dir, known)
-            .unwrap()
+        let start = &starts(known.config.as_ref(), known.folder.as_deref(), what).unwrap()[0];
+        let of = &known.contents;
+        let permissions = start.permissions(registry, known);
+        let waiting = start.waiting(&known.url, of.branch.as_ref(), &of.commit, permissions);
+        as_it_stands(&state_dir(registry).unwrap(), &waiting).unwrap()
+    }
+
+    /// Prepare what `ask` names, which the deck trusts by then.
+    fn prepared(deck: &Arc<AgentPtyRegistry>, ask: Ask) -> PreparedRepositoryStart {
+        match prepare_blocking(deck, ask).unwrap() {
+            RepositoryAnswer::Prepared(run) => run,
+            RepositoryAnswer::Asks(now) => panic!("it asks: {now:?}"),
+        }
+    }
+
+    /// An agent of this deck that ran `pane spawn`.
+    fn planner() -> Option<Asker> {
+        Some(Asker {
+            verb: "pane spawn",
+            caller: Some(RefusedCaller::new("planner", "agent-1", "pane spawn")),
+        })
     }
 
     fn ask(name: &str, known: &Known, what: &What, shown: &RepositoryStart, approved: bool) -> Ask {
@@ -856,7 +948,7 @@ mod tests {
             digest: shown.digest.clone(),
             what: what.clone(),
             task: Some("Fix the build.".into()),
-            approved,
+            approve: approved.then_some(shown.revision),
             agent: None,
         }
     }
@@ -913,7 +1005,7 @@ mod tests {
         What::Team(Some("feature".into()))
     }
 
-    /// Scenario: A team's repository is new to the deck. Preparing its start with nobody approving is refused and says a person has to start it once; so is one whose digest is not the one shown. A person approves it: the start is kept, and from then on the same team is prepared with nobody asked, until the trust is taken back.
+    /// Scenario: A team's repository is new to the deck. An agent's start of it is refused and says that a person has to start it once; so is one whose digest is not the one shown. A person approves it: the start is kept, and from then on the same team is prepared with nobody asked, until the trust is taken back. Then a person who presses Start in a review from before that starts nothing, whether the review called it approved or asked: the deck answers with the team as new, and an approval of that counts.
     #[spec("substrate/trust/006")]
     #[test]
     fn trust_006_a_team_waits_until_a_person_starts_it_once() {
@@ -926,26 +1018,34 @@ mod tests {
         assert_eq!(shown.roles[0].files, [".mcp.json"]);
         assert!(shown.roles[0].start && !shown.roles[1].start);
 
-        let refused = |approved, digest: &str| {
-            let mut ask = ask("once", &known, &feature(), &shown, approved);
-            ask.digest = digest.into();
-            prepare_blocking(&deck, ask).unwrap_err()
-        };
-        assert!(refused(false, &shown.digest).contains("A person has to start it once"));
-        assert_eq!(refused(true, "another"), NOT_WHAT_WAS_SHOWN);
+        let mut agents = ask("once", &known, &feature(), &shown, false);
+        agents.agent = Some(Asker {
+            verb: "pane spawn",
+            caller: None,
+        });
+        let refused = prepare_blocking(&deck, agents).unwrap_err();
+        assert!(refused.contains("A person has to start it once"));
+        let mut another = ask("once", &known, &feature(), &shown, true);
+        another.digest = "another".into();
+        let refused = prepare_blocking(&deck, another).unwrap_err();
+        assert_eq!(refused, NOT_WHAT_WAS_SHOWN);
         assert_eq!(view(&deck, &known, &feature()).trust, RepositoryTrust::New);
 
-        let start_it =
-            |approved| prepare_blocking(&deck, ask("once", &known, &feature(), &shown, approved));
-        start_it(true).unwrap();
-        start_it(false).unwrap();
+        prepared(&deck, ask("once", &known, &feature(), &shown, true));
+        let trusted = view(&deck, &known, &feature());
+        prepared(&deck, ask("once", &known, &feature(), &trusted, false));
         assert!(revoke(&deck, "https://github.com/Acme/Once").unwrap());
         assert!(!revoke(&deck, "https://github.com/acme/once").unwrap());
-        assert!(
-            start_it(false)
-                .unwrap_err()
-                .contains("no person has approved")
-        );
+        for (from_before, approved) in [(&trusted, false), (&trusted, true), (&shown, true)] {
+            let stale = ask("once", &known, &feature(), from_before, approved);
+            let Ok(RepositoryAnswer::Asks(now)) = prepare_blocking(&deck, stale) else {
+                panic!("started from a review made before the revoke");
+            };
+            assert_eq!(now.starts, [view(&deck, &known, &feature())]);
+            assert_eq!(now.starts[0].trust, RepositoryTrust::New);
+        }
+        let now = view(&deck, &known, &feature());
+        prepared(&deck, ask("once", &known, &feature(), &now, true));
     }
 
     /// Scenario: An agent asks a deck in a cluster to start a team no person approved. The refusal says that its approval was requested and that the agent will be told, and the deck lists the start once however often it is tried. A person starts the team: it is listed no more, and the agent that waited is told.
@@ -964,33 +1064,103 @@ mod tests {
                     .push((notice.pane_id.clone(), notice.answer));
                 Posted::Delivered
             })),
-            Some(dir.path().to_path_buf()),
+            Some(dir.path().join("state")),
         );
         let known = read("asked", 'a', &feature(), CONFIG, &[]);
         let shown = view(&deck, &known, &feature());
         for _ in 0..2 {
             let mut ask = ask("asked", &known, &feature(), &shown, false);
-            ask.agent = Some(Asker {
-                verb: "pane spawn",
-                caller: Some(RefusedCaller::new("planner", "agent-1", "pane spawn")),
-            });
+            ask.agent = planner();
             let refused = prepare_blocking(&deck, ask).unwrap_err();
             assert!(refused.contains("requested in the deck"), "{refused}");
             assert!(refused.contains("You will get"), "{refused}");
         }
         let listed = trust_requests::list().unwrap().requests;
         assert_eq!(listed.len(), 1);
-        let waiting = listed[0].repository.as_ref().unwrap();
-        assert_eq!(waiting.orchestration.as_deref(), Some("feature"));
+        assert!(listed[0].from_repository);
+        assert_eq!(listed[0].orchestration, "team feature");
         assert_eq!(listed[0].project, "https://github.com/acme/asked");
         assert!(told.lock().unwrap().is_empty());
 
-        prepare_blocking(&deck, ask("asked", &known, &feature(), &shown, true)).unwrap();
+        prepared(&deck, ask("asked", &known, &feature(), &shown, true));
         assert!(trust_requests::list().unwrap().requests.is_empty());
         assert_eq!(
             *told.lock().unwrap(),
             [("planner".to_string(), Answer::Approved)]
         );
+    }
+
+    /// Scenario: An agent's team waits, and its branch moves on. Opening the approval shows the commit the agent asked for, not the branch's newest. An answer that names another digest is refused. A revoke while the review is open makes its approval stale: it is shown again and waits on. Approved as it stands, the agent is told and nothing waits; answered once more it is refused, and nothing is approved by that.
+    #[spec("substrate/trust/015")]
+    #[test]
+    fn trust_015_an_answer_is_for_the_version_that_was_asked_about() {
+        use crate::trust_requests;
+        let (dir, deck) = deck();
+        let channel = tokio::sync::broadcast::channel(8).0;
+        trust_requests::install(channel, None, Some(dir.path().join("state")));
+        let known = read("version", 'a', &feature(), CONFIG, &[(".mcp.json", "1")]);
+        let shown = view(&deck, &known, &feature());
+        let mut asks = ask("version", &known, &feature(), &shown, false);
+        asks.agent = planner();
+        prepare_blocking(&deck, asks).unwrap_err();
+        read("version", 'b', &feature(), CONFIG, &[(".mcp.json", "2")]);
+
+        let id = trust_requests::list().unwrap().requests[0].id;
+        let review = |approve| review_waiting(&deck, id, &shown.digest, approve);
+        let open = review(None).unwrap();
+        assert_eq!(open.commit, "a".repeat(40));
+        assert_eq!(open.starts, std::slice::from_ref(&shown));
+        let another = review_waiting(&deck, id, "another", Some(shown.revision));
+        assert_eq!(another.unwrap_err(), ANSWERED);
+
+        revoke(&deck, "https://github.com/acme/version").unwrap();
+        let now = review(Some(shown.revision)).unwrap();
+        assert_eq!(now.starts[0].trust, RepositoryTrust::New);
+        assert_eq!(trust_requests::list().unwrap().requests.len(), 1);
+
+        let now = review(Some(now.starts[0].revision)).unwrap();
+        assert!(matches!(
+            now.starts[0].trust,
+            RepositoryTrust::Trusted { .. }
+        ));
+        assert!(trust_requests::list().unwrap().requests.is_empty());
+        revoke(&deck, "https://github.com/acme/version").unwrap();
+        let revision = view(&deck, &known, &feature()).revision;
+        assert_eq!(review(Some(revision)).unwrap_err(), ANSWERED);
+        assert_eq!(view(&deck, &known, &feature()).trust, RepositoryTrust::New);
+    }
+
+    /// Scenario: An agent asks for a start whose command holds what looks like a token, and one asks for a team whose role's command does. Each is refused, saying to add it as a credential of the deck without repeating it, and nothing waits. A person's own command is not refused, and neither client nor agent may send more than the deck keeps.
+    #[spec("substrate/trust/015")]
+    #[test]
+    fn trust_015_an_agents_credential_is_not_kept() {
+        use crate::trust_requests;
+        let (dir, deck) = deck();
+        let channel = tokio::sync::broadcast::channel(8).0;
+        trust_requests::install(channel, None, Some(dir.path().join("state")));
+        let token = format!("ghp_{}", "a".repeat(36));
+        let own = What::Agent(format!("claude --name {token}"), None);
+        assert_eq!(own.check(None, true).unwrap_err(), CREDENTIAL_IN_A_COMMAND);
+        assert_eq!(own.check(None, false), Ok(()));
+
+        let config = CONFIG.replace("\"codex\"", &format!("\"codex --name {token}\""));
+        let known = read("holds", 'a', &feature(), &config, &[]);
+        let shown = view(&deck, &known, &feature());
+        let mut asks = ask("holds", &known, &feature(), &shown, false);
+        asks.agent = planner();
+        let refused = prepare_blocking(&deck, asks).unwrap_err();
+        assert!(refused.contains(CREDENTIAL_IN_A_COMMAND), "{refused}");
+        assert!(!refused.contains(&token), "{refused}");
+        assert!(trust_requests::list().unwrap().requests.is_empty());
+        prepared(&deck, ask("holds", &known, &feature(), &shown, true));
+
+        for (what, task) in [
+            (What::Agent("x".repeat(MAX_COMMAND_BYTES + 1), None), None),
+            (What::Team(Some("x".repeat(MAX_NAME_BYTES + 1))), None),
+            (feature(), Some("x".repeat(MAX_TASK_BYTES + 1))),
+        ] {
+            assert_eq!(what.check(task.as_deref(), false).unwrap_err(), TOO_LONG);
+        }
     }
 
     /// Scenario: A team was approved and prepared at one commit. Its lead, its coder and an on-demand second coder are each started from that commit, with no folder of the deck's. A start with another command, another role's seat, no preparation or an unknown one is refused, and the orchestrator is told its role and its task.
@@ -1000,7 +1170,7 @@ mod tests {
         let (_dir, deck) = deck();
         let known = read("pinned", 'a', &feature(), CONFIG, &[]);
         let shown = view(&deck, &known, &feature());
-        let run = prepare_blocking(&deck, ask("pinned", &known, &feature(), &shown, true)).unwrap();
+        let run = prepared(&deck, ask("pinned", &known, &feature(), &shown, true));
         let project = Path::new(&run.project_dir);
         assert_eq!(project.file_name().unwrap(), "pinned");
 
@@ -1051,7 +1221,7 @@ mod tests {
         deck.set_cluster_state(ClusterState::open(&dir.path().join("state")).unwrap());
         let known = read("again", 'a', &feature(), CONFIG, &[]);
         let shown = view(&deck, &known, &feature());
-        let run = prepare_blocking(&deck, ask("again", &known, &feature(), &shown, true)).unwrap();
+        let run = prepared(&deck, ask("again", &known, &feature(), &shown, true));
         for (pane, lead, folder) in [
             ("lead", true, run.project_dir.as_str()),
             ("coder", false, run.project_dir.as_str()),
@@ -1077,8 +1247,8 @@ mod tests {
         let run_at = |commit: char, mcp: &str| {
             let known = read("moved", commit, &feature(), CONFIG, &[(".mcp.json", mcp)]);
             let shown = view(&deck, &known, &feature());
-            let run = prepare_blocking(&deck, ask("moved", &known, &feature(), &shown, true));
-            (shown.trust, run.unwrap())
+            let run = prepared(&deck, ask("moved", &known, &feature(), &shown, true));
+            (shown.trust, run)
         };
         let more = |run: &PreparedRepositoryStart| {
             start(&deck, "codex", Some(seat_of(run, 1, "coder-3")), None)
@@ -1095,7 +1265,7 @@ mod tests {
         // The older run's agents run again in the sandboxes they have.
         let team = ApprovedStart {
             url: "https://github.com/acme/moved".into(),
-            started: Started::Team("feature".into()),
+            started: Started::team("feature", None),
         };
         assert_eq!(may_run_again(&deck, &team), Ok(()));
         revoke(&deck, "https://github.com/acme/moved").unwrap();
@@ -1112,7 +1282,7 @@ mod tests {
         let what = What::Agent("opencode".into(), None);
         let known = read("env", 'a', &what, CONFIG, &[]);
         let shown = view(&deck, &known, &what);
-        let run = prepare_blocking(&deck, ask("env", &known, &what, &shown, true)).unwrap();
+        let run = prepared(&deck, ask("env", &known, &what, &shown, true));
         let pane = ("DOT_AGENT_DECK_PANE_ID".to_string(), "p".to_string());
         let mut opts = SpawnOptions {
             command: Some("opencode"),
@@ -1187,14 +1357,16 @@ mod tests {
         let glued = trust::shown(&format!("\u{1b}[31m{token}"));
         assert_eq!(glued, crate::agent_host::repo::HIDDEN);
 
-        let run = prepare_blocking(&deck, ask("words", &known, &feature(), &shown, true)).unwrap();
+        let run = prepared(&deck, ask("words", &known, &feature(), &shown, true));
         let lead = role(&deck, &run.prepared, Some(&seat_of(&run, 0, "lead"))).unwrap();
         assert_eq!(lead.unwrap().role.command, format!("claude --name {token}"));
 
         for name in [token.as_str(), "a\\u202eb"] {
             let config = config.replace("\"feature\"", &format!("\"{name}\""));
             let known = read("words", 'b', &What::Team(None), &config, &[]);
-            let why = starts(&known, &What::Team(None)).err().expect("refused");
+            let why = starts(known.config.as_ref(), None, &What::Team(None))
+                .err()
+                .expect("refused");
             assert!(why.contains("rename it") && !why.contains(&token), "{why}");
         }
     }
@@ -1215,7 +1387,7 @@ mod tests {
         let shown = view(&deck, &known, &what);
         assert_eq!(shown.orchestration, None);
         assert_eq!(shown.roles[0].files, [".claude/settings.json"]);
-        let run = prepare_blocking(&deck, ask("solo", &known, &what, &shown, true)).unwrap();
+        let run = prepared(&deck, ask("solo", &known, &what, &shown, true));
         let from = naming("solo", &run);
         assert!(start(&deck, "claude", None, from.clone()).is_ok());
         let seat = Some(seat_of(&run, 0, "lead"));
@@ -1252,7 +1424,7 @@ mod tests {
             (one.replace("feature", "docs"), "no team called"),
         ] {
             let known = read("odd", 'a', &feature(), &config, &[]);
-            let refused = starts(&known, &feature()).err();
+            let refused = starts(known.config.as_ref(), None, &feature()).err();
             let why = refused.unwrap_or_else(|| panic!("started from:\n{config}"));
             assert!(why.contains(says), "{why}");
         }

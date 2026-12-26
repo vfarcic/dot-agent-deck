@@ -14,6 +14,10 @@ import { deckName } from "./displayText";
 
 /** While the deck reads the repository. */
 export const READING_NOTE = "The deck reads it in a sandbox of its own, which can take a few minutes the first time.";
+/** While a start that waits is opened. */
+export const OPENING = "Asking the deck what would start…";
+/** Why a review is shown again when it was answered. */
+export const LOOK_AGAIN = "It is not what was approved any more: look at it again. Nothing was started.";
 /** What pressing Start approves. */
 export const APPROVES = "Start approves this on this deck, for later starts too. The deck asks again when something that decides what its agents may do changes.";
 export const APPROVED = "Already approved on this deck: Start starts it.";
@@ -30,7 +34,7 @@ export const WAITING_TITLE = "Approval waiting";
 export const revoked = (url: string) => `Trust in ${url} was revoked. Agents that run now carry on. Nothing new starts from it until a person starts it again.`;
 export const approved = (name: string) => `Approved ${name}. The agent that asked was told, and starts it when it tries again.`;
 export const denied = (name: string) => `Denied ${name}. The agent that asked was told, and the deck will not ask about it again until the repository changes or the deck restarts.`;
-export const settled = (name: string) => `${name} no longer waits: it was answered in another client, or the repository changed.`;
+export const settled = (name: string) => `${name} no longer waits: it was answered in another client, or another request took its place.`;
 
 export interface ReviewFact { label: string; value: string }
 
@@ -46,8 +50,11 @@ export interface RepositoryReview {
   can_revoke: boolean;
 }
 
-/** The deck's own description of a start, handed back to it unread, but for the two things the dialog asks of it. */
+/** The deck's own description of a start, handed back to it unread, but for what the dialog asks of it. */
 export interface DeckRepositoryStart {
+  /** Which state of the deck's approvals the review is of: an approval counts only against that one. */
+  revision: number;
+  digest: string;
   orchestration?: string;
   default?: boolean;
   [key: string]: unknown;
@@ -63,9 +70,6 @@ export interface ReviewedRepository {
 export interface AskedRepositoryStart {
   repository: AgentRepository;
   command?: string;
-  agentType?: string;
-  /** Only the team of this name. */
-  team?: string;
   /** The orchestrator's task. */
   task?: string;
 }
@@ -76,20 +80,29 @@ export interface PreparedRepositoryStart {
   project_dir: string;
 }
 
+/** What became of a start: prepared, or to be reviewed again because the deck does not trust it as it was shown. */
+export type RepositoryStartAnswer = { prepared: PreparedRepositoryStart } | { review: ReviewedRepository };
+
 export interface RepositoryStartApi {
   resolve(deckId: string, asked: AskedRepositoryStart): Promise<ReviewedRepository>;
-  approve(deckId: string, asked: AskedRepositoryStart, commit: string, start: DeckRepositoryStart): Promise<PreparedRepositoryStart>;
+  /** `approves` when the review said that it asks: starting what is trusted approves nothing. */
+  start(deckId: string, asked: AskedRepositoryStart, commit: string, start: DeckRepositoryStart, approves: boolean): Promise<RepositoryStartAnswer>;
+  /** What waits as `request`; with `revision`, approved as it was shown at that one. */
+  waiting(deckId: string, request: TrustRequest, revision?: number): Promise<ReviewedRepository>;
   revoke(deckId: string, url: string): Promise<void>;
 }
 
 /** The live API, over the Tauri commands. */
 export function tauriRepositoryStartApi(invoke: () => Promise<Invoke>): RepositoryStartApi {
   return {
-    async resolve(deckId, { repository, command, agentType, team }) {
-      return (await invoke())<ReviewedRepository>("desktop_resolve_repository", { deckId, repository, command: command ?? null, agentType: agentType ?? null, team: team ?? null });
+    async resolve(deckId, { repository, command }) {
+      return (await invoke())<ReviewedRepository>("desktop_resolve_repository", { deckId, repository, command: command ?? null });
     },
-    async approve(deckId, { repository, command, agentType, task }, commit, start) {
-      return (await invoke())<PreparedRepositoryStart>("desktop_approve_repository_start", { deckId, repository, commit, start, command: command ?? null, agentType: agentType ?? null, task: task ?? null });
+    async start(deckId, { repository, command, task }, commit, start, approves) {
+      return (await invoke())<RepositoryStartAnswer>("desktop_start_from_repository", { deckId, repository, commit, start, approves, command: command ?? null, task: task ?? null });
+    },
+    async waiting(deckId, { id, digest }, revision) {
+      return (await invoke())<ReviewedRepository>("desktop_review_waiting_start", { deckId, id, digest, approve: revision ?? null });
     },
     async revoke(deckId, url) {
       await (await invoke())<boolean>("desktop_revoke_repository_trust", { deckId, url });
@@ -103,7 +116,6 @@ export interface WaitingRepositoryStart {
   deckId: string;
   deckName: string;
   request: TrustRequest;
-  asked: AskedRepositoryStart;
 }
 
 /** Every start from a repository that the connected decks list, each deck's oldest first. */
@@ -111,17 +123,9 @@ export function waitingRepositoryStarts(fleet: DeckFleet): WaitingRepositoryStar
   return fleet.flatMap(({ connection }) => {
     const { deckId } = connection;
     if (deckId === undefined || connection.status !== "connected") return [];
-    return (connection.trustRequests ?? []).flatMap((request) => {
-      const waiting = request.repository;
-      if (!waiting) return [];
-      const asked: AskedRepositoryStart = {
-        repository: waiting.repository,
-        ...(waiting.command === undefined ? {} : { command: waiting.command }),
-        ...(waiting.agent_type === undefined ? {} : { agentType: waiting.agent_type }),
-        ...(waiting.orchestration === undefined ? {} : { team: waiting.orchestration }),
-      };
-      return [{ key: `${deckId}\u0000${request.id}\u0000${request.digest}`, deckId, deckName: deckName(connection), request, asked }];
-    });
+    return (connection.trustRequests ?? []).filter((request) => request.fromRepository).map((request) => (
+      { key: `${deckId}\u0000${request.id}\u0000${request.digest}`, deckId, deckName: deckName(connection), request }
+    ));
   });
 }
 
@@ -135,10 +139,10 @@ export const FIXTURE_WAITING_START: TrustRequest = {
   id: 1,
   project: FIXTURE_REPOSITORY,
   configDir: "",
-  orchestration: "build",
+  orchestration: "team build",
   digest: "3f1c0e8a",
   askedBy: "Plan / architecture",
-  repository: { repository: { url: FIXTURE_REPOSITORY }, orchestration: "build" },
+  fromRepository: true,
 };
 
 const FIXTURE_COMMIT = "3f1c0e8a5b7d2946c1e0f3a8b6d4297510acbe88";
@@ -147,6 +151,7 @@ const FIXTURE_COMMIT = "3f1c0e8a5b7d2946c1e0f3a8b6d4297510acbe88";
 export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new", onApproved?: () => void): RepositoryStartApi {
   let trusted = scene === "news" || scene === "trusted";
   let changed = scene === "changed";
+  let revision = 0;
   const credential = "Claude subscription for api.anthropic.com from Secret agent-logins, sent as \"Authorization: Bearer …\"";
   const role = (title: string, command: string, description?: string) => ({
     title,
@@ -158,34 +163,43 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
       { label: "Permissions from", value: ".claude/settings.json" },
     ],
   });
+  const approved = () => {
+    trusted = true;
+    changed = false;
+    onApproved?.();
+  };
+  const resolve = async (_deckId: string, asked: AskedRepositoryStart): Promise<ReviewedRepository> => {
+    if (scene === "reading") return new Promise(() => undefined);
+    if (scene === "refused") throw new Error("the repository could not be read: git fetch: fatal: couldn't find remote ref refs/heads/next");
+    const team = asked.command === undefined;
+    const news = trusted && scene === "news" ? ["role lead's prompt changed"] : [];
+    const review: RepositoryReview = {
+      ...(team ? { team: "build" } : {}),
+      facts: [{ label: "Repository", value: asked.repository.url }, { label: "Branch", value: asked.repository.branch ?? "main" }, { label: "Commit", value: FIXTURE_COMMIT }, { label: "Folder", value: asked.repository.subdirectory ?? "the repository's top" }],
+      ...(trusted
+        ? { mark: "trusted" as const, state: news.length > 0 ? "Changed since the last start, without asking:" : "Trusted: a person approved it, and nothing it was approved for changed.", changes: news }
+        : changed
+          ? { mark: "changed" as const, state: "Changed since a person approved it:", changes: ["role coder's command changed", "role coder's .claude/settings.json changed"] }
+          : { mark: "new" as const, state: NEW_STATE, changes: [] }),
+      roles: team
+        ? [role("Role lead, the orchestrator", "claude", "Plans the work and hands it out."), role("Role coder", "claude --model sonnet", "Writes the code.")]
+        : [role("The agent", asked.command ?? "")],
+      can_revoke: trusted || changed,
+    };
+    return { url: asked.repository.url, commit: FIXTURE_COMMIT, starts: [{ review, start: team ? { revision, digest: "3f1c0e8a", orchestration: "build", roles: [{ name: "lead", start: true }, { name: "coder", start: false }] } : { revision, digest: "3f1c0e8a" } }] };
+  };
   return {
-    async resolve(_deckId, asked) {
-      if (scene === "reading") return new Promise(() => undefined);
-      if (scene === "refused") throw new Error("the repository could not be read: git fetch: fatal: couldn't find remote ref refs/heads/next");
-      const team = asked.command === undefined;
-      const news = trusted && scene === "news" ? ["role lead's prompt changed"] : [];
-      const review: RepositoryReview = {
-        ...(team ? { team: "build" } : {}),
-        facts: [{ label: "Repository", value: asked.repository.url }, { label: "Branch", value: asked.repository.branch ?? "main" }, { label: "Commit", value: FIXTURE_COMMIT }],
-        ...(trusted
-          ? { mark: "trusted" as const, state: news.length > 0 ? "Changed since the last start, without asking:" : "Trusted: a person approved it, and nothing it was approved for changed.", changes: news }
-          : changed
-            ? { mark: "changed" as const, state: "Changed since a person approved it:", changes: ["role coder's command changed", "role coder's .claude/settings.json changed"] }
-            : { mark: "new" as const, state: NEW_STATE, changes: [] }),
-        roles: team
-          ? [role("Role lead, the orchestrator", "claude", "Plans the work and hands it out."), role("Role coder", "claude --model sonnet", "Writes the code.")]
-          : [role("The agent", asked.command ?? "")],
-        can_revoke: trusted || changed,
-      };
-      return { url: asked.repository.url, commit: FIXTURE_COMMIT, starts: [{ review, start: team ? { orchestration: "build", roles: [{ name: "lead", start: true }, { name: "coder", start: false }] } : {} }] };
+    resolve,
+    async start() {
+      approved();
+      return { prepared: { prepared: "0123456789abcdef0123456789abcdef", project_dir: "/state/repository-runs/0123456789abcdef0123456789abcdef/widgets" } };
     },
-    async approve() {
-      trusted = true;
-      changed = false;
-      onApproved?.();
-      return { prepared: "0123456789abcdef0123456789abcdef", project_dir: "/state/repository-runs/0123456789abcdef0123456789abcdef/widgets" };
+    async waiting(deckId, request, approve) {
+      if (approve !== undefined) approved();
+      return resolve(deckId, { repository: { url: request.project } });
     },
     async revoke() {
+      revision += 1;
       trusted = false;
       changed = false;
     },

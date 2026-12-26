@@ -23496,14 +23496,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/003 — What decides an agent's permissions is named for each supported agent.
 - **Layer:** fast unit (`src/substrate/repository_trust.rs`).
 - **Agent:** none; file names from each CLI's own documentation, linked from `docs/develop/repository-trust.md`.
-- **Asserts:** for each supported agent, which files of a repository count, in its top folder and in a package, and which do not, those that only instruct the agent and another agent's among them; a command with no known agent counts every agent's; the files of a declared agent and of the command's own both count; a file or folder that a word of a plain command names counts; for a command with shell syntax, quoted or not, or one that names the top folder or a path outside the repository, or starts a program the deck does not know or a launcher with options, any change in the repository asks again, with the reason; the files devbox, npm, make and the like read their scripts from count in the start folder and above it, also when added later, and an agent started directly counts none of them.
+- **Asserts:** for each supported agent, which files of a repository count, in its top folder and in a package, and which do not, those that only instruct the agent and another agent's among them; a command with no known agent counts every agent's; the files of a declared agent and of the command's own both count; a command that starts an agent, one script by its path, a launcher's one script, or an agent through devbox is followed, every command of this repository's own project file among them, and a file or folder a word of it names counts; for any other command any change in the repository asks again, with the reason; a launcher's own files count in the start folder and above it, also when added later, and an agent started directly counts none of them.
 - **Does not assert:** that a CLI reads the files its documentation names.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/trust/004 — A trusted repository asks again on any change to what decides permissions, and on nothing else.
 - **Layer:** fast unit (`src/substrate/repository_trust.rs`).
 - **Agent:** none.
-- **Asserts:** each change asks once and says what changed, a narrowing, a new credential, another Secret or variable for one and a role added or removed among them; what a role is told, `on_demand` and the workers' timeout start with a notice instead, once; noting that notice grants nothing; revoking covers everything started from the repository and no other repository, and wins over an approval that was under way; a trust file that cannot be read refuses; the digest covers the repository, the commit, the team, its permissions and what its roles are told.
+- **Asserts:** each change asks once and says what changed, a narrowing, a new credential, another Secret or variable for one and a role added or removed among them; what a role is told, `on_demand` and the workers' timeout start with a notice instead, once; noting that notice grants nothing; revoking covers everything started from the repository and no other repository, and ends every review made before it; an approval for one start folder does not cover another; a trust file that cannot be read refuses; the digest covers the repository, the commit, the team, its permissions and what its roles are told.
 - **Does not assert:** who may approve (`substrate/trust/006`).
 - **Platform coverage:** mac+linux.
 
@@ -23517,7 +23517,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/006 — A team waits until a person starts it once.
 - **Layer:** fast unit (`src/substrate/repository_runs.rs`), with a host in memory.
 - **Agent:** none.
-- **Asserts:** preparing a new repository without a person's approval is refused and writes nothing; with it, the same start needs no approval afterwards; an approval of something other than what the repository now holds is refused. An agent's request that approves or revokes is `substrate/check/004`'s.
+- **Asserts:** an agent's start of a new repository is refused; once a person approves it, the same start needs no approval afterwards; an approval of something other than what was shown is refused, and a start from a review made before a revoke is answered with the team to review again. An agent's request that approves or revokes is `substrate/check/004`'s.
 - **Does not assert:** a client's screens.
 - **Platform coverage:** mac+linux.
 
@@ -23531,7 +23531,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/008 — A team from a branch starts at the commit a person approved.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in and a git shim, over the attach socket.
 - **Agent:** none; shells standing in for Pi.
-- **Asserts:** a new team is refused without approval and starts no agent; approved, both roles show the approved commit though the branch moved on, and the lead is given its task; a changed prompt is a notice, an added role asks again, and after a revocation the prepared team starts nothing.
+- **Asserts:** a new team that nobody approves is answered with its review and starts no agent; approved, both roles show the approved commit though the branch moved on, and the lead is given its task; a changed prompt is a notice, an added role asks again, and after a revocation neither the prepared team nor an approval from a review before it starts anything.
 - **Does not assert:** a real actor (`substrate/kind/038`) or a client's screens.
 - **Platform coverage:** linux.
 
@@ -23552,21 +23552,21 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/011 — The TUI's review shows what would run, and Start approves that and no more.
 - **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with `insta` snapshots).
 - **Agent:** none.
-- **Asserts:** the review lists the commit and each role with its agent, command and credentials, and says whether the start is new, trusted or changed and what changed; Start starts the team, or the one agent with its size, that the deck prepared; Revoke trust says what it did and leaves the start new; no key approves before the review was read to its end and was up a moment, while a trusted start needs no reading; another team of the repository is a key away; a refused approval keeps the review; on a short terminal the buttons stay in view.
+- **Asserts:** the review lists the commit and each role with its agent, command and credentials, and says whether the start is new, trusted or changed and what changed; Start starts the team, or the one agent with its size, that the deck prepared; Revoke trust says what it did and leaves the start new; no key approves before the review was read to its end and was up a moment, while a trusted start needs no reading; a held key and a key right after another team is shown approve nothing; another team of the repository is a key away; a refused approval keeps the review, and a start that is not trusted any more is reviewed again; a command is drawn whole, wide characters and repeated spaces included; a reading of fourteen minutes is waited for; on a short terminal the buttons stay in view.
 - **Does not assert:** what the deck compares (`substrate/trust/004`), or the desktop's review (`substrate/trust/013`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/trust/012 — In the TUI, a start an agent asked for opens in the same review, with Approve and Deny.
 - **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with an `insta` snapshot).
 - **Agent:** none.
-- **Asserts:** the waiting start is read again when it is opened; Approve approves what is shown and starts nothing in the client, and Deny answers the deck's request; one the deck cannot read keeps waiting and says why.
+- **Asserts:** Approve approves what is shown and starts nothing in the client, and Deny answers the deck's request; one that was answered or replaced closes its review with a notice, also while it is being opened; one the deck cannot show keeps waiting and says why.
 - **Does not assert:** that the agent is told (`substrate/trust/015`, `substrate/trust/018`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/trust/015 — A deck in a cluster lists an agent's unapproved start once, keeps it over a restart, and tells the agent the answer.
 - **Layer:** fast unit (`src/trust_requests.rs`, `src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; a kept request comes back under its number after a restart, and one about a machine's project does not.
+- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; an approval shows and approves the commit that was asked for, and one that names another digest or comes after the answer is refused; a start for another version replaces the one that waited, whose agents are told; an agent's command that holds a credential is not kept; the list stays within what one answer holds; a kept request comes back under its number after a restart, and one about a machine's project does not.
 - **Does not assert:** delivery into an inbox (`substrate/trust/018`).
 - **Platform coverage:** mac+linux.
 
@@ -24811,13 +24811,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/013 — The desktop's New agent reviews a repository's start before it starts.
 - **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`), on a fake deck.
 - **Agent:** none.
-- **Asserts:** one agent starts only after Start, from what was prepared and with only the size that was typed; a team starts with its task and is asked for no command or size; a reading is shown and can be cancelled, and its late answer opens nothing; what changed without asking is listed with Revoke trust, which leaves the start new; Start does nothing as the review is drawn, or, unless it is trusted, before its text was on screen to its end.
+- **Asserts:** one agent starts only after Start, from what was prepared and with only the size that was typed; a team starts with its task and is asked for no command or size; a reading is shown and can be cancelled, and its late answer opens nothing; what changed without asking is listed with Revoke trust, which leaves the start new; Start does nothing as the review is drawn, or, unless it is trusted, before its text was on screen to its end; `s` and `r` answer as in the TUI, and not when held, with Ctrl or in the list of teams; a start that is not trusted any more is reviewed again.
 - **Does not assert:** the backend's words, which `the_review_uses_the_tuis_words` (`desktop/src-tauri/src/repository_start.rs`) compares with the TUI's.
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/trust/014 — In the desktop app, a start an agent asked for is counted, and a person opens its review.
 - **Layer:** Vitest (`desktop/src/TrustRequests.test.tsx`), on a fake deck.
 - **Agent:** none.
-- **Asserts:** nothing opens by itself; Approve approves what is shown and starts nothing; Close leaves it waiting; Deny names the request; one answered in another client closes with a notice; one that cannot be read keeps waiting and offers no answer.
+- **Asserts:** nothing opens by itself; Approve approves what is shown and starts nothing; Close leaves it waiting; Deny names the request; one answered in another client closes with a notice, but not while this client's answer is under way; `p`, `a` and `d` do as in the TUI, and `p` nothing in a text field; one that cannot be read keeps waiting and offers no answer.
 - **Does not assert:** a deck's own list (`substrate/trust/015`).
 - **Platform coverage:** mac+linux+windows.

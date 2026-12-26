@@ -761,7 +761,14 @@ pub fn repository_answer_notice(
                  still need it: the approval itself started nothing."
             ),
         ),
-        Answer::Declined | Answer::Withdrawn => (
+        Answer::Withdrawn => (
+            "start not answered",
+            format!(
+                "Your request to start {name} from {url} closed without an answer: another \
+                 version of it is asked about now. Retry your {verbs} once if you still need it."
+            ),
+        ),
+        Answer::Declined => (
             "start declined",
             format!(
                 "Starting {name} from {url} was not approved: {DECLINED_IN_DECK}. Your {verbs} \

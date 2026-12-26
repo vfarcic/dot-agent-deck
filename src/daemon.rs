@@ -1132,6 +1132,14 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             }
         }
         crate::team_restore::reseat_adopted(&pty_registry, &state).await;
+        // PRD #2662 M9f: a deck that stopped between an approval and its
+        // answer gives the answer now that the agents that wait are back.
+        if let Some(cluster) = pty_registry.cluster_state() {
+            let settled = tokio::task::spawn_blocking(move || {
+                crate::trust_requests::settle_repositories(cluster.dir(), None, None);
+            });
+            let _ = settled.await;
+        }
         pty_registry.spawn_unconfirmed_keeper(event_tx.subscribe());
     }
 

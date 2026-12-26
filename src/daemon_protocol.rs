@@ -1014,13 +1014,13 @@ pub struct TrustRequest {
     /// What tried to start it — `dispatch`, a schedule's name, `delegate`,
     /// `pane restart`, … — escaped and bounded by the daemon.
     pub asked_by: String,
-    /// PRD #2662 M9f: on a deck in a cluster, the start from a repository that
-    /// waits. A client reads what to show with
-    /// [`AttachRequest::ResolveRepository`] and approves with
-    /// [`AttachRequest::PrepareRepositoryOrchestration`]. `project` and
-    /// `config_dir` are then the repository's URL.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repository: Option<crate::substrate::repository::WaitingStart>,
+    /// PRD #2662 M9f: it is about a start from a repository, on a deck in a
+    /// cluster: a client shows and approves it with
+    /// [`AttachRequest::ReviewWaitingStart`]. `project` and `config_dir` are
+    /// then the repository's URL, and `orchestration` what the start is
+    /// called. What it runs is not here: agents are sent this list too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_repository: bool,
 }
 
 /// Issue #2330: every pending [`TrustRequest`], oldest first. `revision` moves
@@ -1438,7 +1438,8 @@ pub const CAP_AGENT_IDS_OUTLIVE_PROCESS: &str = "agent-ids-outlive-process";
 pub const CAP_REMOVE_DECK: &str = "remove-deck";
 
 /// PRD #2662 M9f: this deck answers [`AttachRequest::ResolveRepository`],
-/// [`AttachRequest::PrepareRepositoryOrchestration`] and
+/// [`AttachRequest::PrepareRepositoryOrchestration`],
+/// [`AttachRequest::ReviewWaitingStart`] and
 /// [`AttachRequest::RevokeRepositoryTrust`], and starts agents from a
 /// repository only as one of the starts it prepared. Advertised by a cluster
 /// deck ([`AttachResponse::for_deck`]), not on [`DAEMON_CAPABILITIES`]; a
@@ -4085,10 +4086,13 @@ pub enum AttachRequest {
     /// PRD #2662 M9f: keep the start of a team, or of the one agent `command`
     /// starts, pinned to `commit`, as [`AttachRequest::ResolveRepository`]
     /// showed it: `digest` is the one shown, and the deck refuses another.
-    /// Refused too while the deck does not trust it, unless `approve` says a
-    /// person was shown it and started it, which an agent's request may not.
-    /// Answered on [`AttachResponse::prepared_repository`]; each agent is
-    /// then started with [`AttachRequest::StartAgent`], naming it. **Withheld
+    /// While the deck does not trust it, a person's request is answered on
+    /// [`AttachResponse::resolved_repository`] with the start as it stands
+    /// now, to be reviewed again, and an agent's is refused. `approve` says a
+    /// person was shown it and started it, at which
+    /// [`crate::substrate::repository::RepositoryStart::revision`]; an agent's
+    /// request may not. Answered on [`AttachResponse::prepared_repository`];
+    /// each agent is then started with [`AttachRequest::StartAgent`], naming it. **Withheld
     /// unless the daemon advertises [`CAP_REPOSITORY_ORCHESTRATION`].**
     PrepareRepositoryOrchestration {
         repository: crate::substrate::repository::RepositorySource,
@@ -4103,10 +4107,28 @@ pub enum AttachRequest {
         /// The team's task.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        approve: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approve: Option<u64>,
         /// The caller says it runs in an agent's pane of another deck: it may
         /// not approve.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
+    /// PRD #2662 M9f: the start that waits for a person as [`TrustRequest`]
+    /// `id` with `digest`, exactly as it was asked for, on
+    /// [`AttachResponse::resolved_repository`]. With `approve`, a person was
+    /// shown it at that
+    /// [`crate::substrate::repository::RepositoryStart::revision`] and
+    /// approves it: the answer says it is trusted when that counted. Nothing
+    /// is started. Refused once it was answered or another took its place. A
+    /// person's act. **Withheld unless the daemon advertises
+    /// [`CAP_REPOSITORY_ORCHESTRATION`].**
+    ReviewWaitingStart {
+        id: u64,
+        digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approve: Option<u64>,
+        /// As in [`AttachRequest::RevokeRepositoryTrust`].
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_agent_pane: bool,
     },
@@ -5472,7 +5494,10 @@ pub struct AttachResponse {
     /// and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deck_removal: Option<crate::substrate::removal::DeckRemoval>,
-    /// PRD #2662 M9f: the answer to [`AttachRequest::ResolveRepository`].
+    /// PRD #2662 M9f: the answer to [`AttachRequest::ResolveRepository`] and
+    /// [`AttachRequest::ReviewWaitingStart`], and to a person's
+    /// [`AttachRequest::PrepareRepositoryOrchestration`] of a start the deck
+    /// does not trust.
     /// Additive and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_repository: Option<crate::substrate::repository::ResolvedRepository>,
@@ -7348,6 +7373,7 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         AttachRequest::RemoveDeck { .. } => Some(CAP_REMOVE_DECK),
         AttachRequest::ResolveRepository { .. }
         | AttachRequest::PrepareRepositoryOrchestration { .. }
+        | AttachRequest::ReviewWaitingStart { .. }
         | AttachRequest::RevokeRepositoryTrust { .. }
         | AttachRequest::DenyTrustRequest { .. }
         | AttachRequest::GetSubstrateSettings { .. }
@@ -7419,6 +7445,7 @@ fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
         | AttachRequest::RemoveDeck { .. }
         | AttachRequest::ResolveRepository { .. }
         | AttachRequest::PrepareRepositoryOrchestration { .. }
+        | AttachRequest::ReviewWaitingStart { .. }
         | AttachRequest::RevokeRepositoryTrust { .. } => true,
         AttachRequest::ListAgents
         | AttachRequest::StartAgent { .. }
@@ -7493,7 +7520,7 @@ fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
 pub const APPROVAL_IS_A_PERSONS: &str = "Refused: only a person approves what a repository's \
      agents may do. Ask them to start it from the TUI or the desktop app. Nothing was started.";
 
-/// PRD #2662 M9f: the three requests about a repository. `caller` is how the
+/// PRD #2662 M9f: the requests about a repository. `caller` is how the
 /// request arrived, not what it says.
 #[cfg(unix)]
 async fn repository_request(
@@ -7502,6 +7529,7 @@ async fn repository_request(
     caller: &crate::control_plane::CallerClass,
 ) -> Result<AttachResponse, String> {
     use crate::control_plane::CallerClass;
+    use crate::substrate::repository::RepositoryAnswer;
     use crate::substrate::repository_runs::{self as runs, Ask, Asker, What};
     if crate::substrate::removal::is_removing() {
         return Err(crate::substrate::removal::BEING_REMOVED.to_string());
@@ -7514,6 +7542,7 @@ async fn repository_request(
             agent_type,
         } => {
             let what = What::of(command, agent_type, None);
+            what.check(None, caller.is_agent())?;
             resp.resolved_repository = Some(runs::resolve(registry, &repository, &what).await?);
         }
         AttachRequest::PrepareRepositoryOrchestration {
@@ -7528,9 +7557,11 @@ async fn repository_request(
             from_agent_pane,
         } => {
             let by_agent = caller.is_agent() || from_agent_pane;
-            if approve && by_agent {
+            if approve.is_some() && by_agent {
                 return Err(APPROVAL_IS_A_PERSONS.into());
             }
+            let what = What::of(command, agent_type, orchestration);
+            what.check(task.as_deref(), by_agent)?;
             const VERB: &str = "start";
             let pane = match caller {
                 CallerClass::AgentPane { pane_id } => pane_id.as_deref(),
@@ -7544,15 +7575,30 @@ async fn repository_request(
                 source: repository,
                 commit,
                 digest,
-                what: What::of(command, agent_type, orchestration),
+                what,
                 task,
-                approved: approve,
+                approve,
                 agent: by_agent.then_some(Asker {
                     verb: VERB,
                     caller: waits,
                 }),
             };
-            resp.prepared_repository = Some(runs::prepare(registry, ask).await?);
+            match runs::prepare(registry, ask).await? {
+                RepositoryAnswer::Prepared(start) => resp.prepared_repository = Some(start),
+                RepositoryAnswer::Asks(start) => resp.resolved_repository = Some(start),
+            }
+        }
+        AttachRequest::ReviewWaitingStart {
+            id,
+            digest,
+            approve,
+            ..
+        } => {
+            let registry = Arc::clone(registry);
+            let reviewed = tokio::task::spawn_blocking(move || {
+                runs::review_waiting(&registry, id, &digest, approve)
+            });
+            resp.resolved_repository = Some(reviewed.await.map_err(|e| e.to_string())??);
         }
         AttachRequest::RevokeRepositoryTrust { url, .. } => {
             resp.trust_revoked = Some(runs::revoke(registry, &url)?);
@@ -11370,6 +11416,7 @@ async fn handle_connection(
         }
         request @ (AttachRequest::ResolveRepository { .. }
         | AttachRequest::PrepareRepositoryOrchestration { .. }
+        | AttachRequest::ReviewWaitingStart { .. }
         | AttachRequest::RevokeRepositoryTrust { .. }) => {
             let resp = repository_request(&registry, request, &conn.caller)
                 .await
@@ -12140,11 +12187,17 @@ async fn handle_connection(
         }
         // Issue #2330: the user declined an in-deck approval request.
         AttachRequest::DenyTrustRequest { id, digest } => {
+            use crate::trust_requests::Denied;
             // Off the runtime: a deck in a cluster saves what waits.
             let denied =
                 tokio::task::spawn_blocking(move || crate::trust_requests::deny(id, &digest));
-            let list = denied.await.ok().and_then(|(_, list)| list);
+            let (denied, list) = denied.await.unwrap_or((Denied::Unknown, None));
             let resp = match list {
+                // PRD #2662 M9f: the person is told that their answer did
+                // nothing, as an approval of the same request is.
+                Some(_) if denied == Denied::Unknown && registry.deck_kind().is_cluster() => {
+                    AttachResponse::err(crate::substrate::repository::ANSWERED)
+                }
                 Some(list) => {
                     let mut resp = AttachResponse::ok();
                     resp.trust_requests = Some(list);

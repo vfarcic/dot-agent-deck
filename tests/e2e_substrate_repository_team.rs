@@ -57,7 +57,7 @@ fn id(reply: &Value) -> String {
 
 fn approved(socket: &Path) -> Value {
     let reply = prepare(socket, &from(), &found(socket, &from()), true);
-    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["prepared_repository"].is_object(), "{reply}");
     reply["prepared_repository"].clone()
 }
 
@@ -66,7 +66,7 @@ fn no_agent(socket: &Path) {
     assert_eq!(listed["agent_records"], json!([]));
 }
 
-/// Scenario: Ask a cluster deck what a repository's team on a non-default branch would start: it is new, so preparing it without a person's approval is refused. A person approves it, and the branch moves on before its roles start: both work at the approved commit, and the lead is given its task. A changed prompt then starts with a notice, an added role asks again, and once the trust is taken back nothing starts, the team already prepared included.
+/// Scenario: Ask a cluster deck what a repository's team on a non-default branch would start: it is new, so a start that does not approve it is answered with the team to review. A person approves it, and the branch moves on before its roles start: both work at the approved commit, and the lead is given its task. A changed prompt then starts with a notice, an added role asks again, and once the trust is taken back nothing starts, the team already prepared and one approved in a review from before that included.
 #[spec("substrate/trust/008")]
 #[test]
 fn trust_008_a_team_from_a_branch_starts_at_the_commit_a_person_approved() {
@@ -76,10 +76,13 @@ fn trust_008_a_team_from_a_branch_starts_at_the_commit_a_person_approved() {
     let shown = found(socket, &from());
     assert_eq!(shown["commit"], first.as_str());
     assert_eq!(shown["starts"][0]["trust"]["state"], "new", "{shown}");
-    let refused = prepare(socket, &from(), &shown, false);
-    assert_eq!(refused["ok"], false);
-    let why = refused["error"].as_str().unwrap();
-    assert!(why.contains("A person has to start it once"), "{why}");
+    let asks = |approve: bool, shown: &Value, state: &str| {
+        let reply = prepare(socket, &from(), shown, approve);
+        assert!(reply["prepared_repository"].is_null(), "{reply}");
+        let now = &reply["resolved_repository"]["starts"][0]["trust"]["state"];
+        assert_eq!(now, state, "{reply}");
+    };
+    asks(false, &shown, "new");
     no_agent(socket);
 
     let team = approved(socket);
@@ -100,19 +103,21 @@ fn trust_008_a_team_from_a_branch_starts_at_the_commit_a_person_approved() {
     let trust = &shown["starts"][0]["trust"];
     assert_eq!(trust["state"], "trusted", "{trust}");
     assert_eq!(trust["news"].as_array().unwrap().len(), 1, "{trust}");
-    assert_eq!(prepare(socket, &from(), &shown, false)["ok"], true);
+    let again = prepare(socket, &from(), &shown, false);
+    assert!(again["prepared_repository"].is_object(), "{again}");
 
     let role = "[[orchestrations.roles]]\nname = 'tester'\ncommand = 'pi'\n";
     commit(&deck, &project_file("Write it well.", role));
     let shown = found(socket, &from());
     assert_eq!(shown["starts"][0]["trust"]["state"], "changed", "{shown}");
-    assert_eq!(prepare(socket, &from(), &shown, false)["ok"], false);
+    asks(false, &shown, "changed");
 
     for agent in [&lead, &coder] {
         request(socket, json!({"op":"stop-agent","id":agent}));
     }
     let revoked = request(socket, json!({"op":"revoke-repository-trust","url":URL}));
     assert_eq!(revoked["trust_revoked"], true, "{revoked}");
+    asks(true, &shown, "new");
     let refused = start(socket, &from(), &team, "lead");
     assert_eq!(refused["ok"], false, "{refused}");
     no_agent(socket);

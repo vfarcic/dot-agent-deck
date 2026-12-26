@@ -678,11 +678,10 @@ pub struct TrustRequestDto {
     pub digest: String,
     /// What tried to start it (`dispatch`, a schedule's name, …).
     pub asked_by: String,
-    /// PRD #2662 M9f: the start from a repository it is about, which the
-    /// webview hands back to have the deck read it; its review is
+    /// PRD #2662 M9f: it is about a start from a repository, whose review is
     /// [`crate::repository_start`]'s.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repository: Option<dot_agent_deck::substrate::repository::WaitingStart>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub from_repository: bool,
 }
 
 impl TrustRequestDto {
@@ -700,7 +699,7 @@ impl TrustRequestDto {
             orchestration: request.orchestration.clone(),
             digest: request.digest.clone(),
             asked_by: escape(&request.asked_by),
-            repository: request.repository.clone(),
+            from_repository: request.from_repository,
         })
     }
 }

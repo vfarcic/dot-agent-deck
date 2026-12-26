@@ -10,10 +10,11 @@
 
 use std::time::Duration;
 
-use dot_agent_deck::daemon_client::{ClientError, GatedQuery};
-use dot_agent_deck::event::{AgentType, PreparedOrchestration, ProjectRole};
+use dot_agent_deck::daemon_client::{ClientError, DaemonClient, GatedQuery};
+use dot_agent_deck::event::{PreparedOrchestration, ProjectRole};
 use dot_agent_deck::substrate::repository::{
-    PreparedRepositoryStart, READING_CLIENT_LIMIT, RepositorySource, RepositoryStart,
+    PreparedRepositoryStart, READING_CLIENT_LIMIT, RepositoryAnswer, RepositorySource,
+    RepositoryStart, ResolvedRepository,
 };
 use dot_agent_deck::substrate::repository_review::{self as words, Review};
 use serde::Serialize;
@@ -38,19 +39,43 @@ pub(crate) struct ReviewedRepository {
     starts: Vec<ReviewedStart>,
 }
 
-/// One command to a deck, its refusal in the deck's own words.
-async fn asked<T>(
-    state: &DesktopState,
-    deck_id: &str,
-    within: Duration,
-    question: impl AsyncFnOnce(
-        dot_agent_deck::daemon_client::DaemonClient,
-    ) -> Result<GatedQuery<T>, ClientError>,
-) -> Result<T, String> {
+impl From<ResolvedRepository> for ReviewedRepository {
+    fn from(found: ResolvedRepository) -> Self {
+        let starts = found.starts.iter().map(|start| ReviewedStart {
+            review: words::review(&found, start),
+            start: start.clone(),
+        });
+        Self {
+            starts: starts.collect(),
+            url: found.url,
+            commit: found.commit,
+        }
+    }
+}
+
+/// What became of a person's start.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum StartAnswer {
+    Prepared(PreparedRepositoryStart),
+    /// The deck does not trust it as it was shown: to be reviewed again.
+    Review(ReviewedRepository),
+}
+
+async fn deck(state: &DesktopState, deck_id: &str) -> Result<DaemonClient, String> {
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    match tokio::time::timeout(within, question((*daemon.client).clone())).await {
+    Ok((*daemon.client).clone())
+}
+
+/// One command to a deck, its refusal in the deck's own words.
+async fn asked<T>(
+    client: DaemonClient,
+    within: Duration,
+    question: impl AsyncFnOnce(DaemonClient) -> Result<GatedQuery<T>, ClientError>,
+) -> Result<T, String> {
+    match tokio::time::timeout(within, question(client)).await {
         Ok(Ok(GatedQuery::Answered(answer))) => Ok(answer),
         Ok(Ok(GatedQuery::Unsupported)) => Err(words::TOO_OLD.to_string()),
         Ok(Err(ClientError::Server(why))) => Err(plain(&why)),
@@ -60,12 +85,12 @@ async fn asked<T>(
 }
 
 fn plain(why: &str) -> String {
-    use dot_agent_deck::untrusted_text::{escape_control_and_bidi, without_substrate_frame};
-    safe_message(escape_control_and_bidi(&without_substrate_frame(why)))
+    use dot_agent_deck::untrusted_text::{visible, without_substrate_frame};
+    safe_message(visible(&without_substrate_frame(why)))
 }
 
 /// Have the deck `deck_id` names read `repository`, for one agent when
-/// `command` is given and for its teams otherwise; `team` keeps that one.
+/// `command` is given and for its teams otherwise.
 #[tauri::command]
 pub(crate) async fn desktop_resolve_repository(
     webview: Webview,
@@ -73,60 +98,68 @@ pub(crate) async fn desktop_resolve_repository(
     deck_id: String,
     repository: RepositorySource,
     command: Option<String>,
-    agent_type: Option<AgentType>,
-    team: Option<String>,
 ) -> Result<ReviewedRepository, String> {
     crate::ensure_main_webview(&webview)?;
-    let found = asked(
-        &state,
-        &deck_id,
-        READING_CLIENT_LIMIT,
-        async move |client| {
-            client
-                .resolve_repository(repository, command, agent_type)
-                .await
-        },
-    )
-    .await?;
-    let starts = found
-        .starts
-        .iter()
-        .filter(|start| team.is_none() || start.orchestration == team)
-        .map(|start| ReviewedStart {
-            review: words::review(&found, start),
-            start: start.clone(),
-        })
-        .collect();
-    Ok(ReviewedRepository {
-        url: found.url.clone(),
-        commit: found.commit.clone(),
-        starts,
-    })
+    resolve_on(deck(&state, &deck_id).await?, repository, command).await
 }
 
-/// Approve `start`, as the review showed it, and have the deck prepare it.
+async fn resolve_on(
+    client: DaemonClient,
+    repository: RepositorySource,
+    command: Option<String>,
+) -> Result<ReviewedRepository, String> {
+    let found = asked(client, READING_CLIENT_LIMIT, async move |client| {
+        client.resolve_repository(repository, command, None).await
+    });
+    Ok(found.await?.into())
+}
+
+/// Have the deck prepare `start`, which a person approves as the review
+/// showed it when it `approves`.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn desktop_approve_repository_start(
+pub(crate) async fn desktop_start_from_repository(
     webview: Webview,
     state: State<'_, DesktopState>,
     deck_id: String,
     repository: RepositorySource,
     commit: String,
     start: RepositoryStart,
+    approves: bool,
     command: Option<String>,
-    agent_type: Option<AgentType>,
     task: Option<String>,
-) -> Result<PreparedRepositoryStart, String> {
+) -> Result<StartAnswer, String> {
     crate::ensure_main_webview(&webview)?;
     let within = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
-    asked(&state, &deck_id, within, async move |client| {
-        let agent = command.map(|command| (command, agent_type));
+    let answer = asked(deck(&state, &deck_id).await?, within, async move |client| {
+        let agent = command.map(|command| (command, None));
         client
-            .prepare_repository_start(repository, commit, &start, agent, task, true)
+            .prepare_repository_start(repository, commit, &start, agent, task, approves)
             .await
+    });
+    Ok(match answer.await? {
+        RepositoryAnswer::Prepared(prepared) => StartAnswer::Prepared(prepared),
+        RepositoryAnswer::Asks(now) => StartAnswer::Review(now.into()),
     })
-    .await
+}
+
+/// The start an agent asked for that waits as request `id` with `digest`;
+/// with `approve`, approved as it was shown at that revision.
+#[tauri::command]
+pub(crate) async fn desktop_review_waiting_start(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    id: u64,
+    digest: String,
+    approve: Option<u64>,
+) -> Result<ReviewedRepository, String> {
+    crate::ensure_main_webview(&webview)?;
+    let within = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
+    let found = asked(deck(&state, &deck_id).await?, within, async move |client| {
+        client.review_waiting_start(id, digest, approve).await
+    });
+    Ok(found.await?.into())
 }
 
 /// Take back the trust in the repository at `url`.
@@ -139,7 +172,7 @@ pub(crate) async fn desktop_revoke_repository_trust(
 ) -> Result<bool, String> {
     crate::ensure_main_webview(&webview)?;
     let within = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
-    asked(&state, &deck_id, within, async move |client| {
+    asked(deck(&state, &deck_id).await?, within, async move |client| {
         client.revoke_repository_trust(url).await
     })
     .await
@@ -168,6 +201,8 @@ pub(crate) fn as_prepared(start: &RepositoryStart, project_dir: String) -> Prepa
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use dot_agent_deck::daemon_protocol::AttachResponse;
 
     /// The webview's own copy of the words is the TUI's (CLAUDE.md rule 22).
     #[test]
@@ -183,11 +218,73 @@ mod tests {
             words::revoked(of).replace(of, "${url}"),
             words::approved("team build").replace("team build", "${name}"),
             words::denied("team build").replace("team build", "${name}"),
+            words::settled("team build").replace("team build", "${name}"),
+            words::OPENING.to_string(),
+            words::LOOK_AGAIN.to_string(),
+            words::REVIEW_TITLE.to_string(),
+            words::WAITING_TITLE.to_string(),
         ] {
             assert!(
                 copy.contains(&text),
                 "missing in repositoryStart.ts: {text}"
             );
+        }
+    }
+
+    /// A deck at `socket` that answers a question about a repository only after
+    /// `answers_after`.
+    #[cfg(unix)]
+    fn slow_deck(socket: &std::path::Path, answers_after: Duration, answer: AttachResponse) {
+        use dot_agent_deck::daemon_protocol::{
+            CAP_HELLO_FOLLOW_ON, CAP_REPOSITORY_ORCHESTRATION, KIND_RESP, PROTOCOL_VERSION,
+            read_frame, write_frame,
+        };
+        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut reader, mut writer) = listener.accept().await.unwrap().0.into_split();
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    while let Ok(Some((_, asked))) = read_frame(&mut reader).await {
+                        let asked: serde_json::Value = serde_json::from_slice(&asked).unwrap();
+                        let mut answer = answer.clone();
+                        if asked["op"] == "hello" {
+                            answer = AttachResponse::hello(PROTOCOL_VERSION);
+                            let can = [CAP_HELLO_FOLLOW_ON, CAP_REPOSITORY_ORCHESTRATION];
+                            answer.capabilities = Some(can.map(String::from).to_vec());
+                        } else {
+                            tokio::time::sleep(answers_after).await;
+                        }
+                        let answer = serde_json::to_vec(&answer).unwrap();
+                        let _ = write_frame(&mut writer, KIND_RESP, &answer).await;
+                    }
+                });
+            }
+        });
+    }
+
+    /// Scenario: a person has a repository read that takes the deck fourteen
+    /// minutes. The app waits for it, on every connection it uses; past its
+    /// own limit it says that the deck did not answer.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_long_reading_is_waited_for() {
+        let minute = Duration::from_secs(60);
+        for (takes, read) in [(14 * minute, true), (READING_CLIENT_LIMIT + minute, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("s");
+            let mut answer = AttachResponse::ok();
+            answer.resolved_repository = Some(ResolvedRepository {
+                commit: "a".repeat(40),
+                ..Default::default()
+            });
+            slow_deck(&socket, takes, answer);
+            let source = RepositorySource::default();
+            let found = resolve_on(DaemonClient::new(socket), source, None).await;
+            match found {
+                Ok(found) => assert!(read && found.commit == "a".repeat(40)),
+                Err(why) => assert!(!read && why.contains("did not answer in time"), "{why}"),
+            }
         }
     }
 }

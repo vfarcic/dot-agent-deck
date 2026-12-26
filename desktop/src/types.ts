@@ -439,8 +439,8 @@ export interface TrustRequest {
   digest: string;
   /** What tried to start it: `dispatch`, a schedule's name, `pane restart`, … Escaped, for display. */
   askedBy: string;
-  /** PRD #2662 M9f — the start from a repository it is about, as the deck sent it (`lib/repositoryStart.ts`). */
-  repository?: { repository: AgentRepository; orchestration?: string; command?: string; agent_type?: string };
+  /** PRD #2662 M9f — it is about a start from a repository (`lib/repositoryStart.ts`). */
+  fromRepository?: boolean;
 }
 
 /**

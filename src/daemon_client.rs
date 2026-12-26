@@ -5842,7 +5842,9 @@ impl DaemonClient {
 
     /// PRD #2662 M9f: keep `start` of `repository`, as
     /// [`Self::resolve_repository`] showed it at `commit`, for its agents to
-    /// be started. With `approve`, a person was shown it and started it. A
+    /// be started. With `approve`, a person was shown it as one that asks, and
+    /// started it: what the deck does not trust as it was shown comes back to
+    /// be reviewed again. A
     /// single agent is named by the command that was resolved, as it was typed
     /// (the one in `start` is written for a person to read), and its type. A
     /// team has none.
@@ -5856,8 +5858,8 @@ impl DaemonClient {
         agent: Option<(String, Option<AgentType>)>,
         task: Option<String>,
         approve: bool,
-    ) -> Result<GatedQuery<crate::substrate::repository::PreparedRepositoryStart>, ClientError>
-    {
+    ) -> Result<GatedQuery<crate::substrate::repository::RepositoryAnswer>, ClientError> {
+        use crate::substrate::repository::RepositoryAnswer;
         let (command, agent_type) = agent.unzip();
         let req = AttachRequest::PrepareRepositoryOrchestration {
             repository,
@@ -5867,10 +5869,34 @@ impl DaemonClient {
             command,
             agent_type: agent_type.flatten(),
             task,
+            approve: approve.then_some(start.revision),
+            from_agent_pane: self.from_agent_pane,
+        };
+        self.repository_request(&req, |resp| {
+            let prepared = resp.prepared_repository.map(RepositoryAnswer::Prepared);
+            prepared.or(resp.resolved_repository.map(RepositoryAnswer::Asks))
+        })
+        .await
+    }
+
+    /// PRD #2662 M9f: the start that waits as request `id` with `digest`;
+    /// with `approve`, once a person who was shown it at that revision
+    /// approved it. A person's act: an agent caller is refused by the deck.
+    /// **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
+    pub async fn review_waiting_start(
+        &self,
+        id: u64,
+        digest: String,
+        approve: Option<u64>,
+    ) -> Result<GatedQuery<crate::substrate::repository::ResolvedRepository>, ClientError> {
+        let req = AttachRequest::ReviewWaitingStart {
+            id,
+            digest,
             approve,
             from_agent_pane: self.from_agent_pane,
         };
-        self.repository_request(&req, |resp| resp.prepared_repository)
+        self.repository_request(&req, |resp| resp.resolved_repository)
             .await
     }
 

@@ -14,14 +14,15 @@
 //! [`crate::project_trust`], which records the exact text of each role.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::credential_list::CredentialList;
-pub use super::repository::Started;
+use super::repository::RepositoryStart;
+pub use super::repository::{Launch, Started};
 use crate::agent_link::frame::{RepositoryContents, WantedFiles, is_in};
 use crate::event::AgentType;
 use crate::project_config::OrchestrationRoleConfig;
@@ -178,20 +179,24 @@ const SYNTAX: &[char] = &[
 ];
 
 /// Said of a role for which the whole repository counts ([`counted`]).
-pub(crate) const ANY_CHANGE: &str = "command uses shell syntax, names the repository's top \
-     folder or a path outside it, or starts a program the deck cannot follow, so the deck asks \
-     again after any change to the repository. A plain command that starts an agent, a script by \
-     its path or a script of devbox, npm, make or the like avoids that";
+pub(crate) const ANY_CHANGE: &str = "command is not one the deck can follow, so the deck asks again \
+     after any change to the repository. It follows a command that only starts an agent, one script \
+     by its path, or one script of devbox, npm, make or the like, and that names neither the \
+     repository's top folder nor a path outside it";
 
-/// The programs that run what a file of theirs says under a name, and those
-/// files, which count then. Each reads them in the folder it starts in or the
+/// The word some of [`LAUNCHERS`] take before a script's name.
+const RUN: &[&str] = &["run"];
+
+/// The programs that run what a file of theirs says under a name, the word
+/// they may take before it, and those files, which count then. Each reads them in the folder it starts in or the
 /// nearest above it. What such a file itself reads or includes does not count,
 /// and neither does a `justfile` in another spelling or a mise environment's
 /// own file. `docs/develop/repository-trust.md` has the sources.
-const LAUNCHERS: &[(&[&str], &[&str])] = &[
-    (&["devbox"], &["devbox.json", "devbox.jsonc"]),
+const LAUNCHERS: &[(&[&str], &[&str], &[&str])] = &[
+    (&["devbox"], RUN, &["devbox.json", "devbox.jsonc"]),
     (
         &["npm", "pnpm", "yarn", "bun"],
+        RUN,
         &[
             "package.json",
             ".npmrc",
@@ -202,13 +207,15 @@ const LAUNCHERS: &[(&[&str], &[&str])] = &[
             "bunfig.toml",
         ],
     ),
-    (&["make"], &["GNUmakefile", "makefile", "Makefile"]),
+    (&["make"], &[], &["GNUmakefile", "makefile", "Makefile"]),
     (
         &["just"],
+        &[],
         &["justfile", "Justfile", "JUSTFILE", ".justfile"],
     ),
     (
         &["task"],
+        &[],
         &[
             "Taskfile.yml",
             "taskfile.yml",
@@ -222,6 +229,7 @@ const LAUNCHERS: &[(&[&str], &[&str])] = &[
     ),
     (
         &["mise"],
+        RUN,
         &[
             "mise.toml",
             ".mise.toml",
@@ -239,78 +247,53 @@ const LAUNCHERS: &[(&[&str], &[&str])] = &[
     ),
 ];
 
-/// How many commands one inside another are followed.
-const NESTED: usize = 8;
-
-/// The files that decide what `words` start, beside those the words name:
-/// none for an agent the deck knows and for a script named by its path, and a
-/// launcher's own ([`LAUNCHERS`]). `None` for any other program, and for a
-/// launcher given options: what it runs may be in another folder.
-fn started_by(words: &[String], folder: &str, depth: usize) -> Option<BTreeSet<String>> {
-    use crate::blanket_approval::{basename, is_shell, launcher_end, shell_script};
-    let mut at = 0;
-    let mut moved = false;
-    for _ in 0..NESTED {
-        while words
-            .get(at)
-            .is_some_and(|w| crate::event::is_env_assignment(w))
+/// The files that decide what `words` start, beside those the words name, for
+/// the few forms the deck follows, each after any `VAR=value` words:
+///
+/// - an agent the deck knows, with any arguments: none;
+/// - a script by its path, or that a shell is given first: none;
+/// - a launcher and one script of its files: those files ([`LAUNCHERS`]);
+/// - `devbox run` and an agent the deck knows: devbox's.
+///
+/// `None` for anything else: a list of what other forms do would have to be
+/// complete to be safe.
+fn started_by(words: &[String], folder: &str) -> Option<BTreeSet<String>> {
+    let set = |word: &&String| crate::event::is_env_assignment(word);
+    let words: Vec<&str> = words.iter().skip_while(set).map(String::as_str).collect();
+    let is_agent = |word: &str| crate::agent_registry::detect_from_basename(word).is_some();
+    let launcher = |word: &str| LAUNCHERS.iter().find(|(all, ..)| all.contains(&word));
+    match words[..] {
+        [agent, ..] if is_agent(agent) => return Some(BTreeSet::new()),
+        [script] if script.contains('/') => return Some(BTreeSet::new()),
+        // A bare name is one the shell may find elsewhere.
+        ["sh" | "bash" | "zsh" | "dash" | "ksh", script]
+            if !script.starts_with(['-', '+']) && script.contains(['/', '.']) =>
         {
-            at += 1;
-        }
-        let word = words.get(at)?;
-        let (program, rest) = (basename(word), &words[at + 1..]);
-        if word.contains('/') || crate::agent_registry::detect_from_basename(program).is_some() {
             return Some(BTreeSet::new());
         }
-        if is_shell(program) {
-            if let Some(script) = shell_script(rest) {
-                let folder = if moved { return None } else { folder };
-                return started_by(&shlex::split(script)?, folder, depth.checked_sub(1)?);
-            }
-            // A script by its path, which is one of the words.
-            return rest
-                .first()
-                .is_some_and(|word| !word.starts_with(['-', '+']))
-                .then(BTreeSet::new);
-        }
-        if files_of_launcher(program).is_some() {
-            return (!moved).then(|| launched(&words[at..], folder)).flatten();
-        }
-        // `env`, `nohup` and the like, whose options say what follows.
-        let (next, given) =
-            launcher_end(program, rest).filter(|_| !matches!(program, "npx" | "pnpx" | "bunx"))?;
-        moved |= given
-            .iter()
-            .any(|(option, _)| matches!(*option, "-C" | "-D" | "-R" | "--chdir" | "--chroot"));
-        at += 1 + next;
+        _ => {}
     }
-    None
-}
-
-fn files_of_launcher(program: &str) -> Option<&'static [&'static str]> {
-    let found = LAUNCHERS.iter().find(|(all, _)| all.contains(&program));
-    found.map(|(_, files)| *files)
-}
-
-/// The files of the launcher `words` begin with, and of each other one they
-/// name, as `devbox run npm run worker` does.
-fn launched(words: &[String], folder: &str) -> Option<BTreeSet<String>> {
-    let own = words.split(|word| word == "--").next().unwrap_or_default();
-    // An option may choose another folder or file, and so does a workspace.
-    let elsewhere = |word: &String| {
-        word.starts_with('-') || matches!(word.as_str(), "workspace" | "workspaces")
+    let (program, rest) = words.split_first()?;
+    let (_, run, files) = launcher(program)?;
+    let rest = match rest {
+        [word, rest @ ..] if run.contains(word) && !rest.is_empty() => rest,
+        rest => rest,
     };
-    if own.iter().any(elsewhere) {
+    let an_agent = *program == "devbox"
+        && matches!(words[1..], ["run", "--", agent, ..] | ["run", agent, ..] if is_agent(agent));
+    let one_script = matches!(rest, [name] if !name.starts_with('-')
+        && !run.contains(name)
+        && !name.contains(|c: char| c == '=' || c.is_whitespace())
+        && launcher(name).is_none());
+    if !an_agent && !one_script {
         return None;
     }
     let mut found = BTreeSet::new();
-    for word in words.iter().flat_map(|word| word.split_whitespace()) {
-        for name in files_of_launcher(word).into_iter().flatten() {
-            let mut at = Some(folder.trim_matches('/'));
-            while let Some(folder) = at {
-                found.insert(from_the_top(folder, name)?);
-                at = (!folder.is_empty()).then(|| folder.rsplit_once('/').map_or("", |(up, _)| up));
-            }
+    for name in *files {
+        let mut at = Some(folder.trim_matches('/'));
+        while let Some(folder) = at {
+            found.insert(from_the_top(folder, name)?);
+            at = (!folder.is_empty()).then(|| folder.rsplit_once('/').map_or("", |(up, _)| up));
         }
     }
     Some(found)
@@ -321,7 +304,7 @@ fn launched(words: &[String], folder: &str) -> Option<BTreeSet<String>> {
 /// when all of the repository counts.
 fn counted(command: &str, folder: &str) -> Option<BTreeSet<String>> {
     let mut found = named(command, folder)?;
-    found.extend(started_by(&shlex::split(command)?, folder, NESTED)?);
+    found.extend(started_by(&shlex::split(command)?, folder)?);
     Some(found)
 }
 
@@ -596,8 +579,9 @@ fn whose(role: &str) -> String {
     }
 }
 
-/// `text` from a repository as the deck answers and logs it: its control
-/// characters written out, and what looks like a credential hidden.
+/// `text` from a repository as the deck answers and logs it: what looks like
+/// a credential hidden, and the rest written so that no two texts read alike
+/// ([`crate::untrusted_text::lossless`]).
 pub(crate) fn shown(text: &str) -> String {
     use crate::agent_host::repo::{HIDDEN, guarded};
     let text = guarded(text);
@@ -605,7 +589,7 @@ pub(crate) fn shown(text: &str) -> String {
     if super::repository::holds_credential(&text) {
         return HIDDEN.to_string();
     }
-    crate::untrusted_text::escape_control_and_bidi(&text)
+    crate::untrusted_text::lossless(&text)
 }
 
 /// [`shown`], cut to one line's length.
@@ -656,10 +640,15 @@ pub(crate) fn credentials_of(agent: Option<&AgentType>, list: &CredentialList) -
 }
 
 impl Started {
+    /// What it is kept under: neither a name nor a folder holds a line break.
     fn key(&self) -> String {
-        match self {
-            Started::Team(name) => format!("team {name}"),
-            Started::Agent(kind) => format!("agent {kind}"),
+        let what = match &self.launch {
+            Launch::Team(name) => format!("team {name}"),
+            Launch::Agent(kind) => format!("agent {kind}"),
+        };
+        match &self.folder {
+            Some(folder) => format!("{what}\n{folder}"),
+            None => what,
         }
     }
 }
@@ -695,14 +684,14 @@ pub enum Verdict {
 struct Store {
     /// By canonical URL, then by [`Started::key`].
     repositories: BTreeMap<String, BTreeMap<String, Permissions>>,
+    /// How often the trust in each repository was taken back: what an
+    /// approval of an older review is told by.
+    #[serde(default)]
+    revoked: BTreeMap<String, u64>,
 }
 
-/// Held while the store is read and written again; with how often each
-/// repository of each store had its trust taken back since the deck started.
-static WRITING: Mutex<BTreeMap<(PathBuf, String), u64>> = Mutex::new(BTreeMap::new());
-
-const REVOKED_MEANWHILE: &str = "the trust in the repository was taken back while this start was \
-     being approved: look at it again before you start it. Nothing was started.";
+/// Held while the store is read and written again.
+static WRITING: Mutex<()> = Mutex::new(());
 
 fn load(dir: &Path) -> Result<Store, String> {
     let unreadable = |why: String| {
@@ -722,17 +711,32 @@ fn load(dir: &Path) -> Result<Store, String> {
 /// Change the store in `dir` with `change`, which answers what it did.
 fn write<T>(dir: &Path, change: impl FnOnce(&mut Store) -> T) -> Result<T, String> {
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    write_held(dir, change)
-}
-
-/// [`write`], for a caller that holds [`WRITING`].
-fn write_held<T>(dir: &Path, change: impl FnOnce(&mut Store) -> T) -> Result<T, String> {
     let mut store = load(dir)?;
     let done = change(&mut store);
     let bytes = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
     super::cluster_state::write_owner_only(dir, &dir.join(FILE), &bytes)
         .map_err(|e| format!("the deck cannot save which repositories it trusts: {e}"))?;
     Ok(done)
+}
+
+impl Store {
+    fn verdict(&self, repository: &str, started: &Started, now: &Permissions) -> Verdict {
+        let approved = self
+            .repositories
+            .get(repository)
+            .and_then(|starts| starts.get(&started.key()));
+        match approved {
+            None => Verdict::New,
+            Some(approved) if approved.roles == now.roles => Verdict::Trusted {
+                news: approved.news(now),
+            },
+            Some(approved) => Verdict::Changed(approved.changes(now)),
+        }
+    }
+
+    fn revision(&self, repository: &str) -> u64 {
+        self.revoked.get(repository).copied().unwrap_or_default()
+    }
 }
 
 /// What the store in `dir` says of starting `started` from `repository` with
@@ -743,68 +747,92 @@ pub(crate) fn verdict(
     started: &Started,
     now: &Permissions,
 ) -> Result<Verdict, String> {
-    let store = load(dir)?;
-    let approved = store
-        .repositories
-        .get(repository)
-        .and_then(|starts| starts.get(&started.key()));
-    Ok(match approved {
-        None => Verdict::New,
-        Some(approved) if approved.roles == now.roles => Verdict::Trusted {
-            news: approved.news(now),
-        },
-        Some(approved) => Verdict::Changed(approved.changes(now)),
-    })
+    Ok(load(dir)?.verdict(repository, started, now))
 }
 
-/// How often the trust in `repository` was taken back, for [`approve_since`].
-pub(crate) fn revocations(dir: &Path, repository: &str) -> u64 {
-    let counts = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let of = (dir.to_path_buf(), repository.to_string());
-    counts.get(&of).copied().unwrap_or_default()
-}
-
-/// The verdict on a start a person approves, once it is trusted: already, or
-/// from now on. One step, so nothing lands between the look and the approval,
-/// and refused when the trust was taken back since `seen`
-/// ([`revocations`]) was read.
-pub(crate) fn approve_since(
+/// [`verdict`] for a review, with the revision an approval of it names
+/// ([`approve`]).
+pub(crate) fn reviewed(
     dir: &Path,
     repository: &str,
     started: &Started,
     now: &Permissions,
-    seen: u64,
-) -> Result<Verdict, String> {
-    let counts = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let of = (dir.to_path_buf(), repository.to_string());
-    if counts.get(&of).copied().unwrap_or_default() != seen {
-        return Err(REVOKED_MEANWHILE.into());
-    }
-    let found = verdict(dir, repository, started, now)?;
-    if !matches!(found, Verdict::Trusted { .. }) {
-        write_held(dir, |store| store.trust(repository, started, now))?;
-    }
-    Ok(found)
+) -> Result<(Verdict, u64), String> {
+    let store = load(dir)?;
+    let verdict = store.verdict(repository, started, now);
+    Ok((verdict, store.revision(repository)))
 }
 
-/// Trust `started` from `repository` as `now` has it, whatever was there.
-#[cfg(test)]
+/// Trust `started` from `repository` as `now` has it, for a person who was
+/// shown it at `revision`, and answer what the store says then. An approval
+/// of a review from before the trust was last taken back counts for nothing.
 pub(crate) fn approve(
     dir: &Path,
     repository: &str,
     started: &Started,
     now: &Permissions,
-) -> Result<(), String> {
-    write(dir, |store| store.trust(repository, started, now))
+    revision: u64,
+) -> Result<Verdict, String> {
+    write(dir, |store| {
+        let trusted = matches!(
+            store.verdict(repository, started, now),
+            Verdict::Trusted { .. }
+        );
+        if !trusted && store.revision(repository) == revision {
+            store
+                .repositories
+                .entry(repository.to_string())
+                .or_default()
+                .insert(started.key(), now.clone());
+        }
+        store.verdict(repository, started, now)
+    })
 }
 
-impl Store {
-    fn trust(&mut self, repository: &str, started: &Started, now: &Permissions) {
-        self.repositories
-            .entry(repository.to_string())
-            .or_default()
-            .insert(started.key(), now.clone());
+/// A start from a repository that waits for a person, as the deck keeps it:
+/// exactly what an approval of it covers, its commands as they run among it.
+/// Clients and agents are told only that it waits
+/// ([`crate::daemon_protocol::TrustRequest`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WaitingStart {
+    pub url: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    pub commit: String,
+    pub started: Started,
+    pub permissions: Permissions,
+    /// What a person is shown of it; whether it is trusted is looked up then.
+    pub shown: RepositoryStart,
+}
+
+impl WaitingStart {
+    /// What it is called in a list and in a notice.
+    pub(crate) fn called(&self) -> String {
+        let what = match &self.started.launch {
+            Launch::Team(name) => format!("team {name}"),
+            Launch::Agent(kind) if kind.is_empty() => "one agent".to_string(),
+            Launch::Agent(kind) => format!(
+                "one agent ({})",
+                crate::agent_registry::display_name_of(kind)
+            ),
+        };
+        match &self.started.folder {
+            Some(folder) => format!("{what} in {folder}"),
+            None => what,
+        }
     }
+
+    pub(crate) fn is_trusted(&self, dir: &Path) -> bool {
+        let found = verdict(dir, &self.url, &self.started, &self.permissions);
+        matches!(found, Ok(Verdict::Trusted { .. }))
+    }
+}
+
+/// Trust `started` from `repository` as `now` has it, whatever was there.
+#[cfg(test)]
+pub(crate) fn trust_now(dir: &Path, repository: &str, started: &Started, now: &Permissions) {
+    let revision = load(dir).unwrap().revision(repository);
+    approve(dir, repository, started, now, revision).unwrap();
 }
 
 /// Note what a start that went ahead tells its roles and team now, so the next
@@ -838,10 +866,10 @@ pub(crate) fn approved(dir: &Path, repository: &str, started: &Started) -> Resul
 /// Take back the trust in `repository`, whatever was started from it.
 /// Answers whether there was any.
 pub(crate) fn revoke(dir: &Path, repository: &str) -> Result<bool, String> {
-    let mut counts = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let of = (dir.to_path_buf(), repository.to_string());
-    *counts.entry(of).or_default() += 1;
-    write_held(dir, |store| store.repositories.remove(repository).is_some())
+    write(dir, |store| {
+        *store.revoked.entry(repository.to_string()).or_default() += 1;
+        store.repositories.remove(repository).is_some()
+    })
 }
 
 #[cfg(test)]
@@ -1086,11 +1114,11 @@ mod tests {
     #[test]
     fn trust_003_a_command_that_is_not_plain_counts_the_whole_repository() {
         let dir = crate::test_temp::tempdir().unwrap();
-        let agent = Started::Agent("ClaudeCode".into());
+        let agent = Started::agent("ClaudeCode", None);
         let check = |command: &str, content: &str| {
             let now = of(&holding(&[("src/x", content)]), &[role("lead", command)]);
             let said = verdict(dir.path(), WIDGETS, &agent, &now).unwrap();
-            approve(dir.path(), WIDGETS, &agent, &now).unwrap();
+            trust_now(dir.path(), WIDGETS, &agent, &now);
             said
         };
         for command in [
@@ -1119,14 +1147,28 @@ mod tests {
             "claude --settings=/deck/work/widgets/policy.json",
             "claude --add-dir .",
             "worker",
-            "FOO=1 env worker",
+            "FOO=1 worker",
+            "env claude",
+            "nohup npm run worker",
             "npx -y @acme/worker",
             "npm -w app run worker",
+            "npm run worker -- --model opus",
+            "npm run",
             "yarn workspace app worker",
+            "pnpm exec worker",
+            "make DIR=ci",
+            "make worker DIR=ci",
             "devbox run -c ci worker",
-            "env -C ci npm run worker",
+            "devbox run worker now",
+            "devbox run -- npm --workspace tools run worker",
+            "devbox run npm run worker",
+            "devbox run npm",
+            "devbox claude --model opus",
             "sh -c worker",
-            "env -S worker",
+            "sh -c claude",
+            "bash devbox",
+            "bash -l scripts/lead.sh",
+            "./retry.sh npm run worker",
         ] {
             check(command, "a");
             assert_eq!(
@@ -1141,12 +1183,12 @@ mod tests {
         assert_eq!(check("claude", "b"), Verdict::Trusted { news: vec![] });
     }
 
-    /// Scenario: Roles are started by devbox, npm and the like, some of them behind variables, `env`, a shell or another launcher, in a subfolder too. A change of the launcher's own file asks again, naming it, and so does one that was not there before; a change of another file does not. An agent started directly asks for none of them.
+    /// Scenario: Roles are started by devbox, npm and the like, some of them behind variables, in a subfolder too. A change of the launcher's own file asks again, naming it, and so does one that was not there before; a change of another file does not. An agent started directly asks for none of them.
     #[spec("substrate/trust/003")]
     #[test]
     fn trust_003_what_a_launcher_reads_its_scripts_from_counts() {
         let dir = crate::test_temp::tempdir().unwrap();
-        let agent = Started::Agent("ClaudeCode".into());
+        let agent = Started::agent("ClaudeCode", None);
         let list = CredentialList::default();
         let check = |command: &str, files: &[(&str, &str)]| {
             let mut lead = role("lead", command);
@@ -1155,23 +1197,16 @@ mod tests {
             let all = holding(files);
             let now = Permissions::of(&all, &[lead], setup, Some("packages/app"), &list);
             let said = verdict(dir.path(), WIDGETS, &agent, &now).unwrap();
-            approve(dir.path(), WIDGETS, &agent, &now).unwrap();
+            trust_now(dir.path(), WIDGETS, &agent, &now);
             said
         };
         for (command, file) in [
             ("devbox run agent-coder", "devbox.json"),
-            (
-                "FOO=1 env BAR=2 devbox run agent-coder",
-                "packages/devbox.json",
-            ),
-            ("npm run worker", "package.json"),
-            (
-                "npm run worker -- --model opus",
-                "packages/app/package.json",
-            ),
-            ("nohup pnpm worker", "packages/app/.npmrc"),
-            ("sh -c 'npm run worker'", "package.json"),
-            ("devbox run npm run worker", "package.json"),
+            ("FOO=1 BAR=2 devbox run agent-coder", "packages/devbox.json"),
+            ("devbox run claude --model opus", "devbox.json"),
+            ("devbox run -- claude --model opus", "devbox.json"),
+            ("npm run worker", "packages/app/package.json"),
+            ("pnpm worker", "packages/app/.npmrc"),
             ("yarn worker", ".yarnrc.yml"),
             ("bun run worker", "bunfig.toml"),
             ("make worker", "Makefile"),
@@ -1201,39 +1236,77 @@ mod tests {
             let is_listed = listed.iter().any(|path| is_in(file, path));
             assert!(is_listed, "{command}: the host is asked for it");
         }
-        for command in ["claude", "claude 'run npm'", "bash scripts/lead.sh"] {
+        for command in [
+            "claude",
+            "claude 'run npm'",
+            "./lead.sh",
+            "bash scripts/lead.sh",
+        ] {
             check(command, &[("package.json", "a")]);
             let now = check(command, &[("package.json", "b"), ("devbox.json", "a")]);
             assert_eq!(now, Verdict::Trusted { news: vec![] }, "{command}");
         }
     }
 
-    /// Scenario: A person approves a start while another takes the trust in its repository back. The approval that was under way is refused and leaves nothing trusted, whatever was trusted before; one made after it goes ahead, and another repository's is not touched.
+    /// Scenario: A person looks at a start, another takes the trust in its repository back, and the first approves what they were shown. The approval counts for nothing, whatever was trusted before, and still not after the deck restarted; one of a review made since does, and another repository's is not touched.
     #[spec("substrate/trust/004")]
     #[test]
-    fn trust_004_a_revoke_wins_over_an_approval_under_way() {
+    fn trust_004_a_revoke_ends_every_review_made_before_it() {
         let dir = crate::test_temp::tempdir().unwrap();
-        let team = Started::Team("t".into());
+        let team = Started::team("t", None);
         let now = of(&holding(&[]), &[role("lead", "claude")]);
         let other = "https://github.com/acme/other";
-        for before in [None, Some(&now)] {
-            if let Some(before) = before {
-                approve(dir.path(), WIDGETS, &team, before).unwrap();
-            }
-            let seen = revocations(dir.path(), WIDGETS);
-            let others = revocations(dir.path(), other);
+        let review = |of: &str| reviewed(dir.path(), of, &team, &now).unwrap();
+        let approve = |of: &str, revision| approve(dir.path(), of, &team, &now, revision).unwrap();
+        for before in [Verdict::New, Verdict::Trusted { news: vec![] }] {
+            let (verdict, revision) = review(WIDGETS);
+            assert_eq!(verdict, before);
+            let (_, others) = review(other);
             revoke(dir.path(), WIDGETS).unwrap();
-            let late = approve_since(dir.path(), WIDGETS, &team, &now, seen);
-            assert_eq!(late, Err(REVOKED_MEANWHILE.to_string()));
-            let left = verdict(dir.path(), WIDGETS, &team, &now);
-            assert_eq!(left, Ok(Verdict::New));
-            assert!(approve_since(dir.path(), other, &team, &now, others).is_ok());
+            assert_eq!(approve(WIDGETS, revision), Verdict::New);
+            assert_eq!(review(WIDGETS).0, Verdict::New);
+            assert!(matches!(approve(other, others), Verdict::Trusted { .. }));
+            // The next round starts trusted.
+            assert!(matches!(
+                approve(WIDGETS, review(WIDGETS).1),
+                Verdict::Trusted { .. }
+            ));
         }
-        let seen = revocations(dir.path(), WIDGETS);
-        let first = approve_since(dir.path(), WIDGETS, &team, &now, seen);
-        assert_eq!(first, Ok(Verdict::New));
-        let again = approve_since(dir.path(), WIDGETS, &team, &now, seen);
-        assert_eq!(again, Ok(Verdict::Trusted { news: vec![] }));
+    }
+
+    /// Scenario: One folder of a repository is approved for a team. The same team in another folder, or at the top, is new, and each has its own approval from then on.
+    #[spec("substrate/trust/004")]
+    #[test]
+    fn trust_004_an_approval_is_for_one_folder() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let now = of(&holding(&[]), &[role("lead", "claude")]);
+        let [top, safe, other] =
+            [None, Some("safe"), Some("other")].map(|folder| Started::team("t", folder));
+        let check = |started| verdict(dir.path(), WIDGETS, started, &now).unwrap();
+        trust_now(dir.path(), WIDGETS, &safe, &now);
+        assert_eq!(check(&safe), Verdict::Trusted { news: vec![] });
+        assert_eq!(check(&other), Verdict::New);
+        assert_eq!(check(&top), Verdict::New);
+        assert_ne!(
+            digest(WIDGETS, "c1", &safe, &now),
+            digest(WIDGETS, "c1", &other, &now)
+        );
+    }
+
+    /// Scenario: Take the role commands of this repository's own project file. The deck follows each, so its teams ask again only when something of theirs changes.
+    #[spec("substrate/trust/003")]
+    #[test]
+    fn trust_003_this_repositorys_own_commands_are_followed() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(".dot-agent-deck.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let config = crate::project_config::parse_project_config(&text, &file).unwrap();
+        let roles = config.orchestrations.iter().flat_map(|team| &team.roles);
+        let commands: BTreeSet<&str> = roles.map(|role| role.command.as_str()).collect();
+        assert!(!commands.is_empty());
+        for command in commands {
+            let files = counted(command, "").unwrap_or_else(|| panic!("{command}"));
+            assert!(files.contains("devbox.json"), "{command}: {files:?}");
+        }
     }
 
     /// Scenario: A person starts a team from a repository. Started again unchanged it goes ahead; then each thing that decides a role's permissions is changed in turn, a narrowing among them: a file edited, added or removed, a command, an agent, a role added or removed. Each asks once, naming what changed, and once a person starts it again that state goes ahead and the old one asks.
@@ -1241,7 +1314,7 @@ mod tests {
     #[test]
     fn trust_004_any_change_to_what_decides_permissions_asks_once() {
         let dir = crate::test_temp::tempdir().unwrap();
-        let team = Started::Team("feature".into());
+        let team = Started::team("feature", None);
         let check = |now: &Permissions| verdict(dir.path(), WIDGETS, &team, now).unwrap();
         let roles = || vec![role("lead", "claude"), role("coder", "codex")];
         let files = [
@@ -1250,7 +1323,7 @@ mod tests {
         ];
         let first = of(&holding(&files), &roles());
         assert_eq!(check(&first), Verdict::New);
-        approve(dir.path(), WIDGETS, &team, &first).unwrap();
+        trust_now(dir.path(), WIDGETS, &team, &first);
         assert_eq!(check(&first), Verdict::Trusted { news: vec![] });
 
         let mut other_command = roles();
@@ -1293,10 +1366,10 @@ mod tests {
                 panic!("{said}: {:?}", check(&now));
             };
             assert!(changes.iter().any(|c| c == said), "{said}: {changes:?}");
-            approve(dir.path(), WIDGETS, &team, &now).unwrap();
+            trust_now(dir.path(), WIDGETS, &team, &now);
             assert_eq!(check(&now), Verdict::Trusted { news: vec![] }, "{said}");
             assert!(matches!(check(&first), Verdict::Changed(_)), "{said}");
-            approve(dir.path(), WIDGETS, &team, &first).unwrap();
+            trust_now(dir.path(), WIDGETS, &team, &first);
         }
     }
 
@@ -1305,10 +1378,10 @@ mod tests {
     #[test]
     fn trust_004_another_credential_asks() {
         let dir = crate::test_temp::tempdir().unwrap();
-        let team = Started::Team("feature".into());
+        let team = Started::team("feature", None);
         let roles = [role("lead", "claude")];
         let none = of(&holding(&[]), &roles);
-        approve(dir.path(), WIDGETS, &team, &none).unwrap();
+        trust_now(dir.path(), WIDGETS, &team, &none);
         let list = CredentialList::from_flags(&["anthropic=widgets/model/key".to_string()])
             .expect("a credentials list");
         let with = |list: &CredentialList| {
@@ -1323,7 +1396,7 @@ mod tests {
         // The same host and header, with one thing about the row changed.
         let given = |row: &str| with(&CredentialList::from_flags(&[row.to_string()]).unwrap());
         let first = "custom:models.example.com=team/limited/key,env=MODEL_KEY";
-        approve(dir.path(), WIDGETS, &team, &given(first)).unwrap();
+        trust_now(dir.path(), WIDGETS, &team, &given(first));
         for other in [
             "custom:models.example.com=team/elevated/key,env=MODEL_KEY",
             "custom:models.example.com=team/limited/key,env=OTHER_KEY",
@@ -1344,10 +1417,10 @@ mod tests {
     #[test]
     fn trust_004_what_a_role_is_told_is_news_and_never_asks() {
         let dir = crate::test_temp::tempdir().unwrap();
-        let team = Started::Team("feature".into());
+        let team = Started::team("feature", None);
         let check = |now: &Permissions| verdict(dir.path(), WIDGETS, &team, now).unwrap();
         let mut roles = vec![role("coder", "claude")];
-        approve(dir.path(), WIDGETS, &team, &of(&holding(&[]), &roles)).unwrap();
+        trust_now(dir.path(), WIDGETS, &team, &of(&holding(&[]), &roles));
         roles[0].prompt_template = Some("Do something else.".into());
         roles[0].description = Some("New.".into());
         roles[0].clear = false;
@@ -1396,11 +1469,11 @@ mod tests {
     #[test]
     fn trust_004_revoking_covers_the_whole_repository() {
         let dir = crate::test_temp::tempdir().unwrap();
-        let (team, agent) = (Started::Team("t".into()), Started::Agent("Pi".into()));
+        let (team, agent) = (Started::team("t", None), Started::agent("Pi", None));
         let now = of(&holding(&[]), &[role("lead", "claude")]);
         let other = "https://github.com/acme/other";
         for (repository, started) in [(WIDGETS, &team), (WIDGETS, &agent), (other, &team)] {
-            approve(dir.path(), repository, started, &now).unwrap();
+            trust_now(dir.path(), repository, started, &now);
         }
         assert_eq!(revoke(dir.path(), WIDGETS), Ok(true));
         assert_eq!(revoke(dir.path(), WIDGETS), Ok(false));
@@ -1415,14 +1488,14 @@ mod tests {
         super::super::cluster_state::write_owner_only(dir.path(), &dir.path().join(FILE), b"{")
             .unwrap();
         assert!(check(other, &team).is_err());
-        assert!(approve(dir.path(), other, &team, &now).is_err());
+        assert!(approve(dir.path(), other, &team, &now, 0).is_err());
     }
 
     /// Scenario: What a start shows is approved by its digest. The same start gives the same one, and another commit, repository, team, permission or prompt gives another.
     #[spec("substrate/trust/004")]
     #[test]
     fn trust_004_the_digest_covers_everything_shown() {
-        let team = Started::Team("t".into());
+        let team = Started::team("t", None);
         let mut roles = vec![role("lead", "claude")];
         let now = of(&holding(&[]), &roles);
         let shown = digest(WIDGETS, "c1", &team, &now);
@@ -1431,7 +1504,7 @@ mod tests {
         for other in [
             digest(WIDGETS, "c2", &team, &now),
             digest("https://github.com/acme/other", "c1", &team, &now),
-            digest(WIDGETS, "c1", &Started::Agent("t".into()), &now),
+            digest(WIDGETS, "c1", &Started::agent("t", None), &now),
             digest(
                 WIDGETS,
                 "c1",

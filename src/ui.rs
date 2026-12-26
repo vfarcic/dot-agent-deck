@@ -10232,6 +10232,28 @@ fn handle_trust_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
     Action::Continue
 }
 
+/// PRD #2662 M9f: cards for the roles that a team which did not start could
+/// not close again, so that they can be looked at and closed.
+fn show_left_roles(
+    ui: &mut UiState,
+    state: &SharedState,
+    pane: &dyn PaneController,
+    left: &[crate::tab::LeftRole],
+    cwd: &str,
+) {
+    for one in left {
+        let id = &one.pane_id;
+        let (agent_id, attached_on) = (pane.pane_agent_id(id), pane.pane_incarnation(id));
+        let mut st = state.blocking_write();
+        st.register_pane(id.clone());
+        let learned_from = attached_on.unwrap_or_else(|| st.stream_incarnation.clone());
+        let cwd = Some(cwd.to_string());
+        st.insert_placeholder_session_learned(id.clone(), cwd, None, agent_id, learned_from);
+        ui.pane_display_names.insert(id.clone(), one.role.clone());
+        ui.pane_names.insert(id.clone(), one.role.clone());
+    }
+}
+
 /// PRD #2174: a star-prompt choice that could not be saved says why on the
 /// status line, as the desktop app's toast does, since the reminder would
 /// otherwise come back at a later launch with no word of it.
@@ -15286,10 +15308,12 @@ fn dispatch_action(
                                 std::time::Instant::now(),
                             ));
                         }
-                        Err(e) if repository_view::refused(ui, &e.to_string()) => {}
                         Err(e) => {
+                            show_left_roles(ui, state, pane, e.left(), &dir_str);
                             let message = e.to_string();
-                            if let Some(form) = submitted_orchestration_form.filter(|_| {
+                            if repository_view::refused(ui, &message) {
+                                // Said on the form it came from.
+                            } else if let Some(form) = submitted_orchestration_form.filter(|_| {
                                 message.contains(
                                     crate::daemon_protocol::START_ERR_ORCHESTRATION_TITLE_IN_USE,
                                 )
@@ -15423,9 +15447,9 @@ fn dispatch_action(
                                 .insert(new_id.clone(), resolved_name.clone());
                             ui.pane_names.insert(new_id.clone(), resolved_name);
                             // PRD #2662 M9a: an agent started from a
-                            // repository is not saved to be started again: its
-                            // work is in its sandbox, and Start approved one
-                            // start.
+                            // repository is not saved to be started again: the
+                            // deck keeps it in its sandbox and lists it to
+                            // whoever attaches.
                             if let Some(dir) = dir {
                                 adopt_opened_plain_pane(
                                     ui,
@@ -19535,9 +19559,12 @@ fn restore_orchestration_tab(
             // the snapshot was saved; an old snapshot, every role.
             &orch_snap.roles_to_start_on_restore(orch_config.roles.len()),
         )
-        .map_err(|e| RebuildFailure {
-            started_any: e.started_any(),
-            message: e.to_string(),
+        .map_err(|e| {
+            show_left_roles(ui, state, pane, e.left(), &saved_pane.dir);
+            RebuildFailure {
+                started_any: e.started_any(),
+                message: e.to_string(),
+            }
         })?;
     // Snapshot each role pane's daemon agent_id before
     // the placeholder insert so the strict-equality
@@ -19993,8 +20020,9 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
     let Some(list) = snapshot.trust_requests.as_ref() else {
         return;
     };
-    // PRD #2662 M9f: a start from a repository does not open by itself: its
-    // review reads the repository, and a person asks for that.
+    // PRD #2662 M9f: a start from a repository does not open by itself: a
+    // person asks for its review.
+    repository_view::close_settled(ui, list);
     let from_repositories = repository_view::waiting(ui, snapshot);
     ui.trust_requests_held = from_repositories;
     ui.trust_requests_openable = from_repositories > 0;
@@ -20038,7 +20066,7 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
             .requests
             .iter()
             .filter(|request| {
-                request.repository.is_none()
+                !request.from_repository
                     && !ui
                         .trust_requests_seen
                         .contains(&(request.id, request.digest.clone()))
@@ -20055,7 +20083,7 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
         return;
     }
     let Some(request) = list.requests.iter().find(|request| {
-        request.repository.is_none()
+        !request.from_repository
             && !ui
                 .trust_requests_seen
                 .contains(&(request.id, request.digest.clone()))
@@ -56186,7 +56214,7 @@ mod tests {
                 orchestration: view.orchestration.clone(),
                 digest: view.digest.clone(),
                 asked_by: "dispatch".to_string(),
-                repository: None,
+                from_repository: false,
             }],
         });
         state
@@ -56395,7 +56423,7 @@ mod tests {
                 .extend((100..119).map(|x| buffer[(x, row)].clone()));
         });
         let text: String = badge.borrow().iter().map(|cell| cell.symbol()).collect();
-        assert_eq!(text, "1 approval waiting ", "the badge's cells");
+        assert_eq!(text, " 1 approval waiting", "the badge's cells");
         for cell in badge.borrow().iter() {
             assert_eq!((cell.fg, cell.bg), (Color::Yellow, Color::Reset));
             assert!(cell.modifier.contains(Modifier::REVERSED), "{cell:?}");

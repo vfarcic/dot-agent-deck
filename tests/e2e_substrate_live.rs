@@ -138,7 +138,7 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     assert!(
         common::wait_until(remaining(FIRST_START), || deck
             .snapshot_grid()
-            .contains("Review what starts")),
+            .contains("Commit:")),
         "the deck did not read the repository:\n{}",
         deck.snapshot_grid()
     );

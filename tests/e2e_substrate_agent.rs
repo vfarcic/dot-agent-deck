@@ -437,12 +437,12 @@ fn pane_003_a_command_longer_than_a_terminal_read_typed_in_one_burst_starts_whol
     // The reading itself can be slow on a loaded machine; a stranded burst
     // never asks for one at all.
     let read = std::time::Duration::from_secs(60);
-    if !deck.wait_for_grid_string_within("Review what starts", read) {
+    if !deck.wait_for_grid_string_within("Commit:", read) {
         let before = deck.snapshot_grid();
         // Ctrl+Space: new input the form ignores. If the review then opens,
         // the burst's end was stranded in the terminal rather than lost.
         deck.send_keys(b"\x00");
-        let released = deck.wait_for_grid_string_within("Review what starts", LIMIT);
+        let released = deck.wait_for_grid_string_within("Commit:", LIMIT);
         panic!(
             "the burst did not open the review within {read:?}; after one more byte it \
              opened: {released}.\nGrid before:\n{before}"

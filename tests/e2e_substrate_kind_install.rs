@@ -93,7 +93,7 @@ fn start_in_tui(tui: &Terminal, name: &str, script: &str) {
     tui.send(&format!("env sh -c {}", shlex::try_quote(script).unwrap()));
     tui.send("\r");
     // The deck reads the repository in a sandbox of its own first.
-    tui.wait("Review what starts", FIRST_START);
+    tui.wait("Commit:", FIRST_START);
     tui.read_to_the_end(SHOWN);
     tui.send("s");
 }

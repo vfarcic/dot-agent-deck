@@ -128,9 +128,10 @@ pub fn approved(socket: &Path, mut body: Value) -> Result<Value, Value> {
         socket,
         json!({"op":"prepare-repository-orchestration", "repository":body["repository"],
             "command":body["command"], "agent_type":body["agent_type"],
-            "commit":found["commit"], "digest":found["starts"][0]["digest"], "approve":true}),
+            "commit":found["commit"], "digest":found["starts"][0]["digest"],
+            "approve":found["starts"][0]["revision"]}),
     );
-    if prepared["ok"] != true {
+    if !prepared["prepared_repository"].is_object() {
         return Err(prepared);
     }
     body["repository"]["prepared"] = prepared["prepared_repository"]["prepared"].clone();

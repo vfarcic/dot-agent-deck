@@ -22934,12 +22934,12 @@ mod tests {
         registry.set_cluster_state(ClusterState::open(kept.path()).unwrap());
         let team = ApprovedStart {
             url: "https://github.com/acme/widgets".into(),
-            started: Started::Team("orch".into()),
+            started: Started::team("orch", None),
         };
         let approve = |commands: &str| {
             let mut now = trust::Permissions::default();
             now.told.insert(commands.into(), Default::default());
-            trust::approve(kept.path(), &team.url, &team.started, &now).unwrap();
+            trust::trust_now(kept.path(), &team.url, &team.started, &now);
         };
         approve("one");
         let orch = stand_in_in(&registry, "rev-orch", Some(&cwd));

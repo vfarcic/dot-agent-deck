@@ -8,11 +8,22 @@
 use serde::Serialize;
 
 use super::repository::{RepositoryRole, RepositoryStart, RepositoryTrust, ResolvedRepository};
-use crate::untrusted_text::escape_control_and_bidi as escaped;
+use crate::untrusted_text::visible as escaped;
 
 /// While the deck reads the repository.
 pub const READING_NOTE: &str = "The deck reads it in a sandbox of its own, which can take a few \
      minutes the first time.";
+
+/// While a start that waits is opened.
+pub const OPENING: &str = "Asking the deck what would start…";
+
+/// The titles of the review, and of the wait for it.
+pub const REVIEW_TITLE: &str = "Review what starts";
+pub const WAITING_TITLE: &str = "Approval waiting";
+
+/// Why a review is shown again when it was answered.
+pub const LOOK_AGAIN: &str = "It is not what was approved any more: look at it again. Nothing was \
+     started.";
 
 /// What pressing **Start** approves.
 pub const APPROVES: &str = "Start approves this on this deck, for later starts too. The deck asks \
@@ -58,6 +69,15 @@ pub fn denied(name: &str) -> String {
     format!(
         "Denied {}. The agent that asked was told, and the deck will not ask about it again \
          until the repository changes or the deck restarts.",
+        escaped(name)
+    )
+}
+
+/// The sentence when it was answered, or replaced, while its review was open.
+pub fn settled(name: &str) -> String {
+    format!(
+        "{} no longer waits: it was answered in another client, or another request took its \
+         place.",
         escaped(name)
     )
 }
@@ -109,6 +129,10 @@ pub fn review(of: &ResolvedRepository, start: &RepositoryStart) -> Review {
         facts.push(fact("Branch", branch));
     }
     facts.push(fact("Commit", &of.commit));
+    facts.push(fact(
+        "Folder",
+        start.folder.as_deref().unwrap_or("the repository's top"),
+    ));
     if start.on_demand {
         facts.push(fact(
             "Workers",

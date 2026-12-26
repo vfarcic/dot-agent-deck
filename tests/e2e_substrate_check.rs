@@ -469,7 +469,7 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
                     json!({"op":"prepare-repository-orchestration",
                         "repository":{"url":"https://github.com/acme/widgets"},
                         "command":"pi","agent_type":"pi",
-                        "commit":"a".repeat(40),"digest":"d","approve":true}),
+                        "commit":"a".repeat(40),"digest":"d","approve":0}),
                     APPROVAL_IS_A_PERSONS,
                 ),
                 (

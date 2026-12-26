@@ -125,6 +125,56 @@ pub fn escape_control_and_bidi(s: &str) -> String {
     out
 }
 
+/// Whether `c` is one a reader cannot see, or cannot tell from a plain space:
+/// a control or bidi character, one Unicode lets a renderer draw as nothing
+/// (`Default_Ignorable_Code_Point`), or any space but the ordinary one.
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || is_bidi_format_char(c)
+        || (c.is_whitespace() && c != ' ')
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+}
+
+/// `text` with every character a reader could miss written out, as
+/// `\u{200b}`, and the rest as it is. Doing it again changes nothing, so a
+/// client does it to what a deck sent ([`lossless`]).
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            c if c.is_control() => out.extend(c.escape_default()),
+            c if is_hidden(c) => out.extend(c.escape_unicode()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// PRD #2662 M9f: `text` as a person approves it: [`visible`], and with each
+/// backslash of its own doubled, so two texts that differ are shown
+/// differently. Once only, where the text is first shown.
+pub fn lossless(text: &str) -> String {
+    visible(&text.replace('\\', "\\\\"))
+}
+
 /// Sanitize a producer-supplied display name into something safe to store and
 /// render, or `None` when nothing usable survives.
 ///
@@ -484,6 +534,29 @@ mod tests {
             escape_control_and_bidi("port 1080 is bound"),
             "port 1080 is bound"
         );
+    }
+
+    #[test]
+    fn what_is_approved_reads_as_what_it_is() {
+        let texts = [
+            "run safe.sh",
+            "run  safe.sh",
+            "run sa\u{200b}fe.sh",
+            r"run sa\u{200b}fe.sh",
+            "run\u{a0}safe.sh",
+            "run\u{3000}safe.sh",
+            "run safe.sh\u{fe0f}",
+            "run safe.sh\u{e0041}",
+            "run\nsafe.sh",
+            r"run\nsafe.sh",
+        ];
+        let shown: std::collections::BTreeSet<String> = texts.map(lossless).into();
+        assert_eq!(shown.len(), texts.len(), "{shown:?}");
+        for text in &shown {
+            assert_eq!(&visible(text), text, "a client changes nothing");
+            assert!(text.is_ascii(), "{text}");
+        }
+        assert_eq!(lossless("naïve 漢字 a  b"), "naïve 漢字 a  b");
     }
 
     #[test]

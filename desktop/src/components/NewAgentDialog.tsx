@@ -1312,6 +1312,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setReviewing({ repository: repositoryRequest(repository).repository, ...(repository.team ? (task ? { task } : {}) : { command }) });
   };
 
+  const repositoryApi = runtime.repositoryStart;
+
   /** Start what the review approved: the deck fills in what a team's roles run. */
   const startReviewed = (prepared: PreparedRepositoryStart, start: DeckRepositoryStart) => {
     setReviewing(undefined);
@@ -1957,17 +1959,21 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         </footer>
       </section>
       {trust.shown && <ProjectTrustDialog review={trust.shown} onApprove={approveReviewed} onCancel={trust.cancel} />}
-      {reviewing && deck && runtime.repositoryStart && (
+      {reviewing && deck && repositoryApi && (
         <RepositoryReviewDialog
-          api={runtime.repositoryStart}
-          deckId={deck.deckId}
           deckName={deck.name}
-          asked={reviewing}
+          url={reviewing.repository.url}
+          read={() => repositoryApi.resolve(deck.deckId, reviewing)}
+          start={async (commit, start, approves) => {
+            const answer = await repositoryApi.start(deck.deckId, reviewing, commit, start, approves);
+            if ("review" in answer) return answer.review;
+            if (mounted.current) startReviewed(answer.prepared, start);
+          }}
+          revoke={(url) => repositoryApi.revoke(deck.deckId, url)}
           onBack={(refusal) => {
             setReviewing(undefined);
             if (refusal !== undefined) failStart(new Error(refusal));
           }}
-          onApproved={startReviewed}
         />
       )}
     </div>

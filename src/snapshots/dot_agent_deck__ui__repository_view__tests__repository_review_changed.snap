@@ -15,6 +15,7 @@ expression: seen(&ui)
  │ Repository: https://github.com/acme/widgets                                                    │ 
  │ Branch: main                                                                                   │ 
  │ Commit: 3f1c0e8a5b7d2946c1e0f3a8b6d4297510acbe88                                               │ 
+ │ Folder: the repository's top                                                                   │ 
  │                                                                                                │ 
  │ Changed since a person approved it:                                                            │ 
  │   • role coder's command changed                                                               │ 

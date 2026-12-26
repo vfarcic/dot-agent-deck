@@ -28,8 +28,8 @@ import { RepositoryReviewDialog } from "./RepositoryReviewDialog";
  * beside the agent's pane.
  *
  * PRD #2662 M9f — **a start from a repository** on a deck in a cluster is
- * counted by the same marker, and never opens by itself: its review has the
- * deck read the repository, which takes time, so a person asks for it.
+ * counted by the same marker, and never opens by itself: a person asks for it,
+ * with the marker or, with nothing open, with `p`, as on the TUI's dashboard.
  *
  * Its own component, like `StarPromptGate`, so that only it re-renders as
  * overlays come and go.
@@ -70,6 +70,18 @@ export function TrustRequestGate({ runtime, fleet, ready, onNotice }: { runtime:
   const [start, setStart] = useState<WaitingRepositoryStart>();
   const [answering, setAnswering] = useState(false);
   const named = (of: WaitingRepositoryStart) => displayText(of.request.orchestration, DISPLAY_LIMITS.name);
+  const first = start === undefined && nothingOpen ? starts[0] : undefined;
+  useEffect(() => {
+    if (first === undefined) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "p" || event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.target instanceof Element && event.target.closest(".xterm, input, textarea, select, [contenteditable='true']")) return;
+      event.preventDefault();
+      setStart(first);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [first]);
   const gone = start !== undefined && !answering && !starts.some(({ key }) => key === start.key);
   useEffect(() => {
     if (!gone || !start) return;
@@ -79,27 +91,33 @@ export function TrustRequestGate({ runtime, fleet, ready, onNotice }: { runtime:
   if (start && api) {
     const close = (message?: string) => {
       setStart(undefined);
-      setAnswering(false);
       if (message !== undefined) onNotice({ message });
     };
     return (
       <RepositoryReviewDialog
         key={start.key}
-        api={{ ...api, approve: (...asked) => { setAnswering(true); return api.approve(...asked).finally(() => setAnswering(false)); } }}
-        deckId={start.deckId}
         deckName={start.deckName}
-        asked={start.asked}
+        read={() => api.waiting(start.deckId, start.request)}
+        start={async (_commit, { revision }) => {
+          setAnswering(true);
+          try {
+            const now = await api.waiting(start.deckId, start.request, revision);
+            if (now.starts[0]?.review.mark !== "trusted") return now;
+            close(approved(named(start)));
+          } finally {
+            setAnswering(false);
+          }
+        }}
+        revoke={(url) => api.revoke(start.deckId, url)}
         onBack={() => close()}
-        onApproved={() => close(approved(named(start)))}
         onDeny={async () => {
           setAnswering(true);
           try {
             await runtime.denyTrustRequest?.(start.deckId, start.request.id, start.request.digest);
-          } catch (cause) {
+            close(denied(named(start)));
+          } finally {
             setAnswering(false);
-            throw cause;
           }
-          close(denied(named(start)));
         }}
       />
     );
@@ -108,8 +126,8 @@ export function TrustRequestGate({ runtime, fleet, ready, onNotice }: { runtime:
     const label = approvalsWaitingLabel((marker ? held : 0) + starts.length);
     return (
       <div className="trust-waiting-marker" data-testid="trust-waiting-marker" {...APPROVAL_PEER_PROPS}>
-        <button className="button primary compact" title={`${label}: open the review`} onClick={() => { if (marker) summon(); else setStart(starts[0]); }}>
-          <ShieldAlert size={14} aria-hidden="true" /> {label} <span className="trust-waiting-action">· {REVIEW_WAITING}</span>
+        <button className="button primary compact" aria-keyshortcuts={first && "p"} title={`${label}: open the review`} onClick={() => { if (marker) summon(); else setStart(starts[0]); }}>
+          <ShieldAlert size={14} aria-hidden="true" /> {label} <span className="trust-waiting-action">· {REVIEW_WAITING}{first && <> <kbd aria-hidden="true">p</kbd></>}</span>
         </button>
       </div>
     );

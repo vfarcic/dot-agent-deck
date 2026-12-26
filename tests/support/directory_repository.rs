@@ -189,9 +189,9 @@ fn prepare(socket: &Path, ask: &Value, team: Option<&str>) -> Result<Value, Valu
         .unwrap_or_else(|| panic!("{team:?} is in the repository: {found}"));
     let prepared = with(
         "prepare-repository-orchestration",
-        json!({"commit":found["commit"],"digest":start["digest"],"orchestration":team,"approve":true}),
+        json!({"commit":found["commit"],"digest":start["digest"],"orchestration":team,"approve":start["revision"]}),
     );
-    match prepared["ok"] == true {
+    match prepared["prepared_repository"].is_object() {
         true => Ok(prepared["prepared_repository"].clone()),
         false => Err(prepared),
     }

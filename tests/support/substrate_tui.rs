@@ -80,9 +80,9 @@ pub fn tui_with_agent_in(
     deck.send_keys(b"\r");
     // A repository that cannot be read has no review: the form says why.
     deck.wait_until_grid("the review, or why there is none", |grid| {
-        grid.contains("Review what starts") || grid.contains("could not be read")
+        grid.contains("Commit:") || grid.contains("could not be read")
     });
-    if deck.snapshot_grid().contains("Review what starts") {
+    if deck.snapshot_grid().contains("Commit:") {
         review::start(&deck);
     }
     (fixture, deck)

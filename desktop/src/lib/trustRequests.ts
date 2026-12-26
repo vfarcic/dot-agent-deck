@@ -92,7 +92,7 @@ export function pendingTrustRequests(fleet: DeckFleet): PendingTrustRequest[] {
     const deckId = connection.deckId;
     if (deckId === undefined || connection.status !== "connected") return [];
     /* A start from a repository is reviewed on its own (`waitingRepositoryStarts`). */
-    return (connection.trustRequests ?? []).filter((request) => request.repository === undefined).map((request) => ({ key: requestKey(deckId, request), deckId, deckName: deckName(connection), request }));
+    return (connection.trustRequests ?? []).filter((request) => !request.fromRepository).map((request) => ({ key: requestKey(deckId, request), deckId, deckName: deckName(connection), request }));
   });
 }
 

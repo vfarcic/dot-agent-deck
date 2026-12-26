@@ -326,6 +326,9 @@ pub fn other_decks_agent_refusal(request: &AttachRequest) -> Option<&'static str
         }
         | AttachRequest::TestSubstrateConnection { from_agent_pane }
         | AttachRequest::RemoveDeck { from_agent_pane }
+        | AttachRequest::ReviewWaitingStart {
+            from_agent_pane, ..
+        }
         | AttachRequest::RevokeRepositoryTrust {
             from_agent_pane, ..
         } => *from_agent_pane,
@@ -358,7 +361,9 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         AttachRequest::ResolveRepository { .. }
         | AttachRequest::PrepareRepositoryOrchestration { .. } => OwnRefusal,
         // Taking trust back is the person's, as giving it is.
-        AttachRequest::RevokeRepositoryTrust { .. } => Refused,
+        AttachRequest::ReviewWaitingStart { .. } | AttachRequest::RevokeRepositoryTrust { .. } => {
+            Refused
+        }
         AttachRequest::StopDaemon { .. } => Consent,
         AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }

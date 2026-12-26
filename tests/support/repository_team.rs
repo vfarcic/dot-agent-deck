@@ -49,13 +49,15 @@ pub fn found(socket: &Path, repository: &Value) -> Value {
     found
 }
 
-/// Prepare the team as `found` shows it, with a person's approval or without.
+/// Prepare the team as `found` shows it, with a person's approval or without:
+/// what is not trusted then is answered with the team to review.
 pub fn prepare(socket: &Path, repository: &Value, found: &Value, approve: bool) -> Value {
+    let revision = &found["starts"][0]["revision"];
     reading(
         socket,
         json!({"op":"prepare-repository-orchestration","repository":repository,
             "commit":found["commit"],"digest":found["starts"][0]["digest"],
-            "orchestration":"feature","task":"Fix the build.","approve":approve}),
+            "orchestration":"feature","task":"Fix the build.","approve":approve.then_some(revision)}),
     )
 }
 

@@ -1012,9 +1012,7 @@ fn kind_057_a_team_starts_from_its_review_in_sandboxes_of_its_own() {
     review::type_team(&deck, STUB_REPOSITORY, &branch.name, "Fix the build.");
     deck.send_keys(b"\r");
     assert!(
-        common::wait_until(FIRST_START, || deck
-            .snapshot_grid()
-            .contains("Review what starts")),
+        common::wait_until(FIRST_START, || deck.snapshot_grid().contains("Commit:")),
         "the deck reads the repository:\n{}",
         deck.snapshot_grid()
     );
@@ -1069,7 +1067,7 @@ fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
         socket,
         serde_json::json!({"op":"prepare-repository-orchestration","repository":from,
             "commit":shown["commit"],"digest":shown["starts"][0]["digest"],
-            "orchestration":team::NAME,"approve":true}),
+            "orchestration":team::NAME,"approve":shown["starts"][0]["revision"]}),
     );
     assert_eq!(approved["ok"], true, "{approved}");
     let prepared = &approved["prepared_repository"];

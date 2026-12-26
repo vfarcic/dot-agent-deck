@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "../data/fixture";
 import { fixtureSubstrateApi } from "../lib/substrate";
-import { APPROVED, APPROVES, fixtureRepositoryStartApi, READING_NOTE, revoked } from "../lib/repositoryStart";
+import { APPROVED, APPROVES, fixtureRepositoryStartApi, LOOK_AGAIN, READING_NOTE, READ_ON, revoked, type RepositoryStartApi, type ReviewedRepository } from "../lib/repositoryStart";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
 import type { ConnectionView } from "../types";
 import { NewAgentDialog, type NewAgentRuntime } from "./NewAgentDialog";
@@ -44,7 +44,7 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
   /** Scenario: On a cluster deck, name a repository, a command and a memory, and press Review. The review shows the commit, that it is new, the agent's command and credential, and what Start approves; nothing starts before Start, which starts one agent from what was approved with only what was typed. */
   it("substrate/trust/013: one agent starts once its review is approved, with only what was typed", async () => {
     const runtime = runtimeWith();
-    const approve = vi.spyOn(runtime.repositoryStart, "approve");
+    const start = vi.spyOn(runtime.repositoryStart, "start");
     await open(runtime);
     type("new-agent-repository", ` ${URL} `);
     type("new-agent-memory", "8Gi");
@@ -60,13 +60,13 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
       size: { memory: "8Gi" },
       command: "claude",
     }));
-    expect(approve).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, command: "claude" }, expect.stringMatching(/^3f1c/), {});
+    expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, command: "claude" }, expect.stringMatching(/^3f1c/), expect.objectContaining({ revision: 0 }), true);
   });
 
   /** Scenario: Choose a team from the repository, give its orchestrator a task, and press Review, then Start. Command and the sizes are not asked for a team, the task goes with the approval, and the team is started from what the deck prepared. */
   it("substrate/trust/013: a team starts with its task", async () => {
     const runtime = runtimeWith();
-    const approve = vi.spyOn(runtime.repositoryStart, "approve");
+    const start = vi.spyOn(runtime.repositoryStart, "start");
     await open(runtime);
     type("new-agent-repository", URL);
     fireEvent.click(screen.getByTestId("new-agent-team"));
@@ -77,7 +77,7 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     expect(await screen.findAllByTestId("repository-review-role")).toHaveLength(2);
     await press("Start");
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_repository_team", deckId: CLUSTER, start: expect.objectContaining({ orchestration: "build" }), projectDir: expect.stringContaining("repository-runs") })));
-    expect(approve).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, task: "Fix the build." }, expect.any(String), expect.objectContaining({ orchestration: "build" }));
+    expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, task: "Fix the build." }, expect.any(String), expect.objectContaining({ orchestration: "build" }), true);
   });
 
   /** Scenario: Press Review on a repository the deck is still reading. The dialog says so and Cancel goes back to the form with everything typed, and an answer that comes later opens nothing. */
@@ -113,10 +113,79 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     expect(screen.getByTestId("repository-review-approves")).toHaveTextContent(APPROVES);
   });
 
+  /** Scenario: Start a team that the review calls approved, after its trust was taken back elsewhere. The start says that it approves nothing, and the deck answers with the team as new: the review says to look again, asks for it to be read and starts nothing until Start is pressed on what it shows now, which approves it. */
+  it("substrate/trust/013: a start that is not trusted any more is reviewed again", async () => {
+    const api = fixtureRepositoryStartApi("trusted");
+    const now = await fixtureRepositoryStartApi("new").resolve(CLUSTER, { repository: { url: URL } });
+    now.starts[0].start.revision = 5;
+    const runtime = runtimeWith(undefined, api);
+    const start = vi.spyOn(api, "start").mockResolvedValueOnce({ review: now });
+    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(900);
+    try {
+      await open(runtime);
+      type("new-agent-repository", URL);
+      fireEvent.click(screen.getByTestId("new-agent-team"));
+      review();
+      await screen.findByTestId("repository-review-body");
+      await press("Start");
+      expect(start).toHaveBeenLastCalledWith(CLUSTER, expect.anything(), expect.any(String), expect.anything(), false);
+      expect(await screen.findByTestId("repository-review-said")).toHaveTextContent(LOOK_AGAIN);
+      expect(screen.getByTestId("repository-review-state")).toHaveTextContent("New: no person has approved it");
+      expect(screen.getByTestId("repository-review-read-on")).toHaveTextContent(READ_ON);
+      await press("Start");
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(runtime.runAction).not.toHaveBeenCalled();
+      const body = screen.getByTestId("repository-review-body");
+      body.scrollTop = 900;
+      fireEvent.scroll(body);
+      await press("Start");
+      await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+      expect(start).toHaveBeenLastCalledWith(CLUSTER, expect.anything(), expect.any(String), expect.objectContaining({ revision: 5 }), true);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  /** Scenario: Answer the review with the TUI's keys. `s` held since before the review appeared, `s` with Ctrl, and `s` typed in the list of teams start nothing; `r` revokes and `s` pressed by itself starts. A team chosen from the list waits before it takes a key again. */
+  it("substrate/trust/013: s and r answer as in the TUI", async () => {
+    const api: RepositoryStartApi = fixtureRepositoryStartApi("trusted");
+    const resolve = api.resolve;
+    api.resolve = async (...asked) => {
+      const found = await resolve(...asked);
+      const other = { review: { ...found.starts[0].review, team: "docs" }, start: { ...found.starts[0].start, orchestration: "docs" } };
+      return { ...found, starts: [...found.starts, other] } satisfies ReviewedRepository;
+    };
+    const revoke = vi.spyOn(api, "revoke");
+    const runtime = runtimeWith(undefined, api);
+    await open(runtime);
+    type("new-agent-repository", URL);
+    fireEvent.click(screen.getByTestId("new-agent-team"));
+    review();
+    const teams = await screen.findByTestId("repository-review-team");
+    const dialog = screen.getByTestId("repository-review");
+    const armed = () => waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"));
+    fireEvent.keyDown(dialog, { key: "s" });
+    await armed();
+    fireEvent.keyDown(dialog, { key: "s", repeat: true });
+    fireEvent.keyDown(dialog, { key: "s", ctrlKey: true });
+    fireEvent.keyDown(teams, { key: "s" });
+    fireEvent.change(teams, { target: { value: "1" } });
+    expect(dialog).toHaveAttribute("data-keys-ready", "false");
+    fireEvent.keyDown(dialog, { key: "s" });
+    await armed();
+    expect(runtime.runAction).not.toHaveBeenCalled();
+    fireEvent.keyDown(dialog, { key: "r" });
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith(CLUSTER, URL));
+    await screen.findByText(revoked(URL));
+    await armed();
+    fireEvent.keyDown(dialog, { key: "s" });
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ start: expect.objectContaining({ orchestration: "docs" }) })));
+  });
+
   /** Scenario: Click Start in the review the moment it is drawn, then with its text not yet scrolled to its end. Neither approves anything. A trusted start is one press, whatever its length. */
   it("substrate/trust/013: nothing is approved before it could be read", async () => {
     const runtime = runtimeWith(undefined, fixtureRepositoryStartApi("changed"));
-    const approve = vi.spyOn(runtime.repositoryStart, "approve");
+    const start = vi.spyOn(runtime.repositoryStart, "start");
     const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(900);
     try {
       await open(runtime);
@@ -126,12 +195,12 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
       await press("Start");
       expect(screen.getByTestId("repository-review-read-on")).toBeVisible();
-      expect(approve).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
       const body = screen.getByTestId("repository-review-body");
       body.scrollTop = 900;
       fireEvent.scroll(body);
       await press("Start");
-      await waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
       cleanup();
       const trusted = runtimeWith(undefined, fixtureRepositoryStartApi("trusted"));
       await open(trusted);

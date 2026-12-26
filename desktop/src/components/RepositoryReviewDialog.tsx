@@ -10,17 +10,16 @@ import {
   APPROVED,
   APPROVE_ONLY,
   APPROVES,
+  LOOK_AGAIN,
   NEW_STATE,
+  OPENING,
   READ_ON,
   READING_NOTE,
   REVIEW_TITLE,
   REVOKE,
   revoked,
   WAITING_TITLE,
-  type AskedRepositoryStart,
   type DeckRepositoryStart,
-  type PreparedRepositoryStart,
-  type RepositoryStartApi,
   type ReviewedRepository,
   type ReviewFact,
 } from "../lib/repositoryStart";
@@ -40,35 +39,40 @@ const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : 
  * Nothing is approved before its text was on screen to its end, as in the TUI;
  * a start that is trusted already is one press.
  * As in the project review, no button takes focus, Enter approves nothing, and
- * a click or key already under way when the text appears answers nothing.
+ * a click or key already under way when the text appears answers nothing. The
+ * keys are the TUI's: `s` or `a`, `d` and `r`.
  */
-export function RepositoryReviewDialog({ api, deckId, deckName, asked, onBack, onApproved, onDeny }: {
-  api: RepositoryStartApi;
-  deckId: string;
+export function RepositoryReviewDialog({ deckName, url, read: readIt, start: startIt, revoke: revokeIt, onBack, onDeny }: {
   deckName: string;
-  asked: AskedRepositoryStart;
+  /** What is read; absent for a start that waits, which the deck keeps as it was asked for. */
+  url?: string;
+  read: () => Promise<ReviewedRepository>;
+  /** Start or approve what is shown; what it answers is reviewed again. */
+  start: (commit: string, start: DeckRepositoryStart, approves: boolean) => Promise<ReviewedRepository | undefined>;
+  revoke: (url: string) => Promise<void>;
   /** One step back; with why, when the repository could not be read. */
   onBack: (refusal?: string) => void;
-  onApproved: (prepared: PreparedRepositoryStart, start: DeckRepositoryStart) => void;
   onDeny?: () => Promise<void>;
 }) {
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
   const [found, setFound] = useState<ReviewedRepository>();
   const [unread, setUnread] = useState<string>();
   const [at, setAt] = useState(0);
+  /* How often the deck said to look again: each is read anew. */
+  const [again, setAgain] = useState(0);
   const [busy, setBusy] = useState<string>();
   const [said, setSaid] = useState<{ text: string; failed: boolean }>();
   const [seconds, setSeconds] = useState(0);
   const mounted = useRef(true);
   const waiting = onDeny !== undefined;
-  const latest = useRef({ api, asked, onBack, waiting });
-  latest.current = { api, asked, onBack, waiting };
+  const latest = useRef({ readIt, onBack, waiting });
+  latest.current = { readIt, onBack, waiting };
 
   /* One reading for the dialog's life: what is asked does not change under it. */
   useEffect(() => {
     mounted.current = true;
     let current = true;
-    latest.current.api.resolve(deckId, latest.current.asked).then(
+    latest.current.readIt().then(
       (answer) => {
         if (!current) return;
         if (answer.starts.length === 0) throw new Error("The repository has nothing of that to start.");
@@ -84,7 +88,7 @@ export function RepositoryReviewDialog({ api, deckId, deckName, asked, onBack, o
       current = false;
       mounted.current = false;
     };
-  }, [deckId]);
+  }, []);
 
   const reading = found === undefined && unread === undefined;
   useEffect(() => {
@@ -94,7 +98,7 @@ export function RepositoryReviewDialog({ api, deckId, deckName, asked, onBack, o
   }, [reading]);
 
   const shown = found?.starts[at];
-  const token = shown ? `${at}\u0000${shown.review.mark}` : "";
+  const token = shown ? `${again} ${at} ${shown.review.mark}` : "";
   const { keysReady, ignore, beganArmed } = useArmedAnswers(token, shown !== undefined);
   /* The text that was on screen to its end. */
   const [readFor, setReadFor] = useState<string>();
@@ -126,24 +130,38 @@ export function RepositoryReviewDialog({ api, deckId, deckName, asked, onBack, o
   };
 
   const start = () => {
-    if (!found || !shown) return;
+    if (!found || !shown || !read) return;
     run(waiting ? "Approving…" : "Starting…", async () => {
-      const prepared = await api.approve(deckId, asked, found.commit, shown.start);
-      if (mounted.current) onApproved(prepared, shown.start);
+      const now = await startIt(found.commit, shown.start, shown.review.mark !== "trusted");
+      if (!mounted.current || now === undefined) return;
+      setAt(Math.max(0, now.starts.findIndex(({ start }) => start.orchestration === shown.start.orchestration)));
+      setFound(now);
+      setAgain((times) => times + 1);
+      setSaid({ text: LOOK_AGAIN, failed: true });
     });
   };
   const revoke = () => {
-    if (!found) return;
+    if (!found || !shown?.review.can_revoke) return;
     run("Revoking…", async () => {
-      await api.revoke(deckId, found.url);
+      await revokeIt(found.url);
       if (!mounted.current) return;
-      setFound({ ...found, starts: found.starts.map((one) => ({ ...one, review: { ...one.review, mark: "new", state: NEW_STATE, changes: [], can_revoke: false } })) });
+      setFound({ ...found, starts: found.starts.map((one) => ({ start: { ...one.start, revision: one.start.revision + 1 }, review: { ...one.review, mark: "new", state: NEW_STATE, changes: [], can_revoke: false } })) });
       setSaid({ text: revoked(found.url), failed: false });
     });
   };
 
+  const deny = () => { if (onDeny) run("Denying…", onDeny); };
+
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (shown && !keysReady) ignore();
+    const act = onDeny ? { a: start, d: deny, r: revoke }[event.key] : { s: start, r: revoke }[event.key];
+    /* In the list of teams a letter chooses a team. */
+    if (act && shown && !event.ctrlKey && !event.metaKey && !event.altKey && !(event.target instanceof HTMLSelectElement)) {
+      event.stopPropagation();
+      event.preventDefault();
+      if (keysReady && !event.repeat && busy === undefined) act();
+      return;
+    }
     if (event.key !== "Enter" && event.key !== "Escape") return;
     event.stopPropagation();
     event.preventDefault();
@@ -153,9 +171,13 @@ export function RepositoryReviewDialog({ api, deckId, deckName, asked, onBack, o
   const fact = ({ label, value }: ReviewFact, index: number) => (
     <div className="trust-field" key={`${index}-${label}`}><span className="trust-label">{label}:</span> <span className="trust-value">{value}</span></div>
   );
-  const url = displayText(asked.repository.url, DISPLAY_LIMITS.message);
+  const label = (key: string, text: string) => <><kbd aria-hidden="true">{key}</kbd> {text}</>;
 
-  return <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => event.stopPropagation()}>
+  return <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => {
+    event.stopPropagation();
+    /* A press beside the dialog leaves the keyboard in it. */
+    if (event.target === event.currentTarget) event.preventDefault();
+  }}>
     <section
       ref={ref}
       tabIndex={-1}
@@ -170,8 +192,8 @@ export function RepositoryReviewDialog({ api, deckId, deckName, asked, onBack, o
       <div className="danger-icon"><ShieldAlert size={20} /></div>
       <h2 id="repository-review-title">{waiting ? WAITING_TITLE : REVIEW_TITLE}</h2>
       {reading && <div className="trust-body" role="status" data-testid="repository-reading">
-        <p className="trust-intro"><Loader2 className="spin" size={12} aria-hidden="true" /> Reading {url}… {seconds}s</p>
-        <p className="trust-intro">{READING_NOTE}</p>
+        <p className="trust-intro"><Loader2 className="spin" size={12} aria-hidden="true" /> {url === undefined ? OPENING : `Reading ${displayText(url, DISPLAY_LIMITS.message)}… ${seconds}s`}</p>
+        {url !== undefined && <p className="trust-intro">{READING_NOTE}</p>}
       </div>}
       {unread !== undefined && <div className="trust-body">
         <p className="trust-intro" role="alert" data-testid="repository-unread">{displayText(unread, DISPLAY_LIMITS.message)}</p>
@@ -202,10 +224,10 @@ export function RepositoryReviewDialog({ api, deckId, deckName, asked, onBack, o
       {shown && !read && <p className="trust-notice" data-testid="repository-review-read-on">{READ_ON}</p>}
       {said && <p className={said.failed ? "trust-error" : "trust-notice"} role={said.failed ? "alert" : "status"} data-testid="repository-review-said">{displayText(said.text, DISPLAY_LIMITS.message)}</p>}
       <div>
-        {shown?.review.can_revoke && <button type="button" className="button secondary" disabled={busy !== undefined} {...unavailableUntil(keysReady)} onClick={answer(revoke)}>Revoke trust</button>}
+        {shown?.review.can_revoke && <button type="button" className="button secondary" disabled={busy !== undefined} {...unavailableUntil(keysReady)} aria-keyshortcuts="r" onClick={answer(revoke)}>{label("r", "Revoke trust")}</button>}
         <button type="button" className="button secondary" disabled={busy !== undefined} onClick={() => onBack()}>{waiting ? "Close" : reading ? "Cancel" : "Back"}</button>
-        {shown && onDeny && <button type="button" className="button secondary" disabled={busy !== undefined} {...unavailableUntil(keysReady)} onClick={answer(() => run("Denying…", onDeny))}>Deny</button>}
-        {shown && <button type="button" className="button danger" disabled={busy !== undefined} title={read ? undefined : READ_ON} {...unavailableUntil(keysReady && read)} onClick={answer(() => { if (read) start(); })}>{busy ?? (waiting ? "Approve" : "Start")}</button>}
+        {shown && onDeny && <button type="button" className="button secondary" disabled={busy !== undefined} {...unavailableUntil(keysReady)} aria-keyshortcuts="d" onClick={answer(deny)}>{label("d", "Deny")}</button>}
+        {shown && <button type="button" className="button danger" disabled={busy !== undefined} title={read ? undefined : READ_ON} {...unavailableUntil(keysReady && read)} aria-keyshortcuts={waiting ? "a" : "s"} onClick={answer(start)}>{busy ?? (waiting ? label("a", "Approve") : label("s", "Start"))}</button>}
       </div>
     </section>
   </div>;

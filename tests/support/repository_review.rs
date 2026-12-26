@@ -11,7 +11,14 @@ pub fn review_team(deck: &common::TuiDeck, url: &str, task: &str) {
     deck.wait_for_string("Repository:");
     type_team(deck, url, "", task);
     deck.send_keys(b"\r");
-    deck.wait_for_string("Review what starts");
+    is_up(deck);
+}
+
+/// Wait for the review: its title is up while the repository is read, too.
+fn is_up(deck: &common::TuiDeck) {
+    deck.wait_until_grid("the review", |grid| {
+        grid.contains("Review what starts") && grid.contains("Commit:")
+    });
 }
 
 /// Fill in the form that is up for a team of `url` on `branch`, which is its
@@ -42,7 +49,7 @@ pub fn read_to_the_end(deck: &common::TuiDeck) {
 
 /// Read the review that is up, and press Start in it.
 pub fn start(deck: &common::TuiDeck) {
-    deck.wait_for_string("Review what starts");
+    is_up(deck);
     read_to_the_end(deck);
     deck.send_keys(b"s");
     deck.wait_for_absence("Review what starts");

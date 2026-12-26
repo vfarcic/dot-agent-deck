@@ -65,11 +65,14 @@ pub struct ResolvedRepository {
 }
 
 /// One thing a repository can start.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryStart {
     /// The team's name; absent for a single agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestration: Option<String>,
+    /// The folder of the repository its agents start in; its top when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     #[serde(default)]
     pub default: bool,
     #[serde(default)]
@@ -79,6 +82,11 @@ pub struct RepositoryStart {
     /// What names everything above at this commit: a preparation gives it
     /// back, and is refused when the deck works out another one.
     pub digest: String,
+    /// The state of the deck's approvals `trust` was read from: a person's
+    /// approval of what is shown names it, and counts only while no trust in
+    /// the repository was taken back since.
+    #[serde(default)]
+    pub revision: u64,
 }
 
 /// One role of a [`RepositoryStart`], and what decides what it may do.
@@ -108,7 +116,7 @@ pub struct RepositoryRole {
 }
 
 /// Whether the deck starts it with nobody asked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RepositoryTrust {
     /// Yes; with what its roles are told that changed since the last start.
@@ -117,6 +125,7 @@ pub enum RepositoryTrust {
         news: Vec<String>,
     },
     /// No person started it on this deck, or its trust was taken back.
+    #[default]
     New,
     /// What decides what its roles may do changed since a person did.
     Changed {
@@ -142,27 +151,48 @@ pub struct PreparedRepositoryStart {
     pub news: Vec<String>,
 }
 
-/// PRD #2662 M9f: a start from a repository that waits for a person
-/// ([`crate::daemon_protocol::TrustRequest::repository`]): the team it names,
-/// or the one agent `command` starts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WaitingStart {
-    pub repository: RepositorySource,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub orchestration: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_type: Option<crate::event::AgentType>,
+/// What came of a person's start ([`RepositoryStart`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepositoryAnswer {
+    Prepared(PreparedRepositoryStart),
+    /// Nothing: the deck does not trust it as it was reviewed. This is the
+    /// start as it stands now, to be reviewed again.
+    Asks(ResolvedRepository),
 }
 
-/// What a start is compared with: the team of one name, or a single agent of
-/// one kind.
+/// What a start is compared with: what is started, and in which folder of
+/// the repository, since the agent reads its settings from there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Started {
+    pub launch: Launch,
+    /// The repository's top when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// The team of one name, or a single agent of one kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Started {
+pub enum Launch {
     Team(String),
     Agent(String),
+}
+
+#[cfg(test)]
+impl Started {
+    pub(crate) fn team(name: &str, folder: Option<&str>) -> Self {
+        Self {
+            launch: Launch::Team(name.into()),
+            folder: folder.map(String::from),
+        }
+    }
+
+    pub(crate) fn agent(kind: &str, folder: Option<&str>) -> Self {
+        Self {
+            launch: Launch::Agent(kind.into()),
+            folder: folder.map(String::from),
+        }
+    }
 }
 
 /// What a running agent was approved as, kept with it in the actor map: a new
@@ -174,6 +204,9 @@ pub struct ApprovedStart {
     pub started: Started,
 }
 
+/// The longest repository URL the deck takes.
+const MAX_URL_BYTES: usize = 2048;
+
 const NEEDS_A_REPOSITORY: &str = "this deck runs its agents in sandboxes in its cluster, so it \
      starts agents from a git repository, not from a directory. Nothing was started.";
 
@@ -183,6 +216,10 @@ pub(super) const NOT_FOR_SHELLS: &str = "this deck runs agents, not shells: give
 /// Why a client that does not know starts from a repository cannot review one.
 pub(crate) const NEEDS_A_NEWER_CLIENT: &str = "this start is from a repository, which this \
      version of DOT Deck cannot show: upgrade it to review the start.";
+
+/// Why an answer to a start that waits changes nothing.
+pub(crate) const ANSWERED: &str = "that start no longer waits: it was answered in another \
+     client, or another request took its place. Your answer changed nothing.";
 
 /// Why a deck on a machine refuses a start that names a repository or a size.
 pub const ONLY_ON_A_CLUSTER_DECK: &str = "only a deck in a cluster starts agents from a \
@@ -334,7 +371,10 @@ impl RepositorySource {
         if self.holds_credential() {
             return Err(LOOKS_LIKE_A_CREDENTIAL.into());
         }
-        let url = clone_url(&self.url).ok_or(NOT_A_REPOSITORY)?;
+        let short = self.url.len() <= MAX_URL_BYTES;
+        let url = clone_url(&self.url)
+            .filter(|_| short)
+            .ok_or(NOT_A_REPOSITORY)?;
         let branch = given(&self.branch);
         if branch.is_some_and(|branch| !is_branch(branch)) {
             return Err(NOT_A_BRANCH.into());

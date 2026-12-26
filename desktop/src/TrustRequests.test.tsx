@@ -30,7 +30,7 @@ vi.mock("./components/TerminalViewport", () => ({
 }));
 
 import { DeckShell } from "./App";
-import { approved, APPROVE_ONLY, denied, fixtureRepositoryStartApi, settled } from "./lib/repositoryStart";
+import { approved, APPROVE_ONLY, denied, fixtureRepositoryStartApi, LOOK_AGAIN, settled } from "./lib/repositoryStart";
 
 /**
  * Issue #2330 — a deck refused to start an orchestration that is not approved
@@ -538,7 +538,7 @@ describe("an in-deck approval request while the user is in something", () => {
 
 describe("a start from a repository an agent asked for (PRD #2662 M9f)", () => {
   const URL = "https://github.com/acme/widgets";
-  const asked = () => request(4, { project: URL, orchestration: "build", askedBy: "planner", repository: { repository: { url: URL }, orchestration: "build" } });
+  const asked = () => request(4, { project: URL, orchestration: "team build", askedBy: "planner", fromRepository: true });
   const opened = async (runtime: TrustRequestRuntime, onNotice = vi.fn()) => {
     const view = render(<Gate runtime={runtime} fleet={[deck(REMOTE, [asked()])]} onNotice={onNotice} />);
     expect(screen.queryByTestId("repository-review")).toBeNull();
@@ -551,15 +551,15 @@ describe("a start from a repository an agent asked for (PRD #2662 M9f)", () => {
   /** Scenario: A cluster deck lists a start an agent asked for. The app counts it and opens nothing by itself; opened, the same review as a person's start shows with Approve and Deny, and Approve approves what is shown, starts nothing here and says that the agent was told. */
   it("substrate/trust/014: it waits to be opened, and Approve approves what is shown", async () => {
     const runtime = withApi();
-    const approve = vi.spyOn(runtime.repositoryStart, "approve");
+    const waiting = vi.spyOn(runtime.repositoryStart, "waiting");
     const { dialog, onNotice } = await opened(runtime);
     await waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"));
     expect(dialog).toHaveTextContent("Approval waiting");
     expect(dialog).toHaveTextContent(APPROVE_ONLY);
     expect(within(dialog).queryByRole("button", { name: "Start" })).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: approved("build") }));
-    expect(approve).toHaveBeenCalledWith(REMOTE, { repository: { url: URL }, team: "build" }, expect.any(String), expect.objectContaining({ orchestration: "build" }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: approved("team build") }));
+    expect(waiting.mock.calls).toEqual([[REMOTE, asked()], [REMOTE, asked(), 0]]);
     expect(screen.queryByTestId("repository-review")).toBeNull();
   });
 
@@ -573,7 +573,42 @@ describe("a start from a repository an agent asked for (PRD #2662 M9f)", () => {
     await waitFor(() => expect(again).toHaveAttribute("data-keys-ready", "true"));
     fireEvent.click(within(again).getByRole("button", { name: "Deny" }));
     await waitFor(() => expect(runtime.denyTrustRequest).toHaveBeenCalledWith(REMOTE, 4, "ab12"));
-    expect(onNotice).toHaveBeenCalledWith({ message: denied("build") });
+    expect(onNotice).toHaveBeenCalledWith({ message: denied("team build") });
+  });
+
+  /** Scenario: With a start waiting and nothing open, `p` typed in a field opens nothing, and pressed on the Dashboard it opens the review, as on the TUI's. `d` denies it, and `a` in the next one approves it. While its answer is under way the review stays open although the request already left the list, and says so when the approval did not count. */
+  it("substrate/trust/014: p opens it, and a and d answer it", async () => {
+    const runtime = withApi();
+    const onNotice = vi.fn();
+    const gate = (requests: TrustRequest[]) => <><input aria-label="field" /><Gate runtime={runtime} fleet={[deck(REMOTE, requests)]} onNotice={onNotice} /></>;
+    const { rerender } = render(gate([asked()]));
+    await screen.findByRole("button", { name: /1 approval waiting/ });
+    fireEvent.keyDown(screen.getByLabelText("field"), { key: "p" });
+    fireEvent.keyDown(document.body, { key: "p", repeat: true });
+    expect(screen.queryByTestId("repository-review")).toBeNull();
+    const openByKey = async () => {
+      fireEvent.keyDown(document.body, { key: "p" });
+      const dialog = await screen.findByTestId("repository-review");
+      await waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"));
+      return dialog;
+    };
+    fireEvent.keyDown(await openByKey(), { key: "d" });
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: denied("team build") }));
+    const { waiting } = runtime.repositoryStart;
+    let answer = () => {};
+    const dialog = await openByKey();
+    runtime.repositoryStart.waiting = (deckId, request) => new Promise((done) => { answer = () => { void waiting(deckId, request).then(done); }; });
+    fireEvent.keyDown(dialog, { key: "a" });
+    expect(await within(dialog).findByText("Approving…")).toBeVisible();
+    rerender(gate([]));
+    expect(screen.getByTestId("repository-review")).toBe(dialog);
+    rerender(gate([asked()]));
+    answer();
+    expect(await within(dialog).findByTestId("repository-review-said")).toHaveTextContent(LOOK_AGAIN);
+    runtime.repositoryStart.waiting = waiting;
+    await waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"));
+    fireEvent.keyDown(dialog, { key: "a" });
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: approved("team build") }));
   });
 
   /** Scenario: A waiting start is answered in another client while its review is open here. The review closes and the app says that it no longer waits. */
@@ -582,7 +617,7 @@ describe("a start from a repository an agent asked for (PRD #2662 M9f)", () => {
     const { rerender, onNotice } = await opened(runtime);
     rerender(<Gate runtime={runtime} fleet={[deck(REMOTE, [])]} onNotice={onNotice} />);
     await waitFor(() => expect(screen.queryByTestId("repository-review")).toBeNull());
-    expect(onNotice).toHaveBeenCalledWith({ message: settled("build") });
+    expect(onNotice).toHaveBeenCalledWith({ message: settled("team build") });
   });
 
   /** Scenario: The deck cannot read the repository of a waiting start. The review says why and that it keeps waiting, and offers no answer. */
