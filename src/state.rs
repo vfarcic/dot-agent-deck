@@ -7653,6 +7653,31 @@ async fn dispatch_one_owned(
             .pane_orchestration(&pane_id)
             .and_then(|orchestration| orchestration.instance_id),
     };
+    // PRD #2662 M9f: on a cluster deck the task is on disk before the post
+    // lets its worker have it, so a restart of the deck never leaves a worker
+    // with a task the deck does not know. No lock is held here.
+    if let Some(task_id) = content.id.as_ref().map(ToString::to_string)
+        && registry.inbox().keeps_team_work()
+    {
+        let binding = crate::report_recovery::TaskBinding {
+            worker_pane: pane_id.clone(),
+            worker_agent: worker_agent_id.clone(),
+            instance: ledger.instance.clone(),
+            role: target_role.clone(),
+            orchestrator: orchestrator.clone(),
+            arm_id: None,
+            seq: None,
+        };
+        let saving = Arc::clone(&registry);
+        let saved =
+            tokio::task::spawn_blocking(move || saving.inbox().save_coming_task(&task_id, binding));
+        if let Err(why) = saved.await.unwrap_or_else(|e| Err(e.to_string())) {
+            let why = format!("the deck could not save the task on its volume: {why}");
+            pending_post.reason = Some(why.clone());
+            refuse(orchestrator.clone(), Some(reservation), &why);
+            return;
+        }
+    }
     // PRD #1889: the task's work, a child of its orchestration's, registered
     // under the task id (the message id minted above, which the post keeps)
     // BEFORE the post, so a `work-done` that races the post finds it. Its
@@ -22722,6 +22747,48 @@ mod tests {
             .into_iter()
             .find(|m| &m.id == id)
             .map(|m| m.state)
+    }
+
+    /// Scenario: The deck cannot save a task on its volume. The orchestrator is told its task was refused and why, and the worker's inbox holds none.
+    #[cfg(unix)]
+    #[spec("substrate/restart/074")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restart_074_a_task_the_deck_cannot_save_is_refused() {
+        let dir = clear_role_dir();
+        let cwd = dir.path().to_str().unwrap().to_string();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let kept = tempfile::tempdir().unwrap();
+        registry
+            .inbox()
+            .restore_team_work(kept.path(), &[], &|_, _| true);
+        let file = kept.path().join("team-work.json");
+        let orch = stand_in_in(&registry, "full-orch", Some(&cwd));
+        let _worker = stand_in_in(&registry, "full-worker", Some(&cwd));
+        let dispatch = |task: &str| {
+            dispatch_clear_task(
+                registry.clone(),
+                "full-orch".into(),
+                orch.clone(),
+                "full-worker".into(),
+                task.into(),
+                cwd.clone(),
+            )
+        };
+        let id = dispatch("saved").await;
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains(id.as_str()), "{saved}");
+
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        let id = dispatch("not saved").await;
+        assert_eq!(listed_state(&registry, "full-worker", &id), None);
+        let told = registry.inbox().bodies_for_test("full-orch");
+        assert!(
+            told.iter().any(|(subject, body)| subject == "task refused"
+                && body.contains("could not save the task")),
+            "{told:?}"
+        );
+        registry.shutdown_all();
     }
 
     /// PR #1735 fifth review (B-01): a `clear = true` delegation holds its

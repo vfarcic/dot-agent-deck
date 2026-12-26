@@ -603,6 +603,9 @@ struct HubState {
     /// inbox or deck refused stays here until it is posted or its recipient
     /// is gone (PR #1735 fifth review, N3).
     owed_notices: Vec<(Recipient, &'static str, String)>,
+    /// PRD #2662 M9f: tasks saved and about to be posted
+    /// ([`InboxHub::save_coming_task`]).
+    coming_tasks: Vec<team_work::OpenTask>,
     /// When owed notices a full inbox refused are next tried, so the ticker
     /// wakes for them even when nothing else is due.
     owed_retry_at: Option<Instant>,
@@ -873,6 +876,8 @@ pub struct InboxHub {
     /// reports ([`Self::restore_team_work`]); `None` on any other deck. Taken
     /// before the hub's lock, never under it.
     team_work: Mutex<Option<team_work::TeamWorkFile>>,
+    /// Whether [`Self::team_work`] is set, read without waiting for a write.
+    keeps_team_work: std::sync::atomic::AtomicBool,
     /// Woken whenever a deadline may have moved, so the ticker re-plans.
     changed: Arc<Notify>,
     /// U1 (R2-fix3): whether the ticker's [`Self::tick`] is running on the
@@ -1056,6 +1061,7 @@ impl InboxHub {
                 broadcast: None,
                 delegates: HashMap::new(),
                 owed_notices: Vec::new(),
+                coming_tasks: Vec::new(),
                 owed_retry_at: None,
                 copy_poll_at: None,
                 wake_stalled: HashMap::new(),
@@ -1107,6 +1113,7 @@ impl InboxHub {
             spill_manifest: Mutex::new(None),
             state_dir: Mutex::new(None),
             team_work: Mutex::new(None),
+            keeps_team_work: std::sync::atomic::AtomicBool::new(false),
             changed: Arc::new(Notify::new()),
             clock_io: std::sync::Mutex::new(ClockIo::default()),
             keepalive,
@@ -1837,7 +1844,10 @@ impl InboxHub {
     pub fn abandon_post(&self, id: &str) {
         let removed = self
             .lock_in_drop(crate::lock_rank::OnPoison::Recover)
-            .is_some_and(|mut st| st.pending_posts.remove(id).is_some());
+            .is_some_and(|mut st| {
+                st.coming_tasks.retain(|task| !task.is(id));
+                st.pending_posts.remove(id).is_some()
+            });
         if removed {
             self.changed.notify_waiters();
         }
@@ -2033,6 +2043,8 @@ impl InboxHub {
             let now = Instant::now();
             if let Some(id) = content.id.as_ref() {
                 st.pending_posts.remove(id.as_str());
+                // Posted or refused below, it is no longer coming.
+                st.coming_tasks.retain(|task| !task.is(id.as_str()));
             }
             if !worker_holds() {
                 return Err(PostRefusal::Stale(Stale::Scope));
@@ -2136,8 +2148,6 @@ impl InboxHub {
             debug!(pane_id = %worker.pane_id, superseded, "inbox: older delegated tasks superseded");
         }
         info!(message_id = %id, pane_id = %worker.pane_id, role, "inbox: delegated task posted");
-        // PRD #2662 M9f: before its worker can have it.
-        self.keep_team_work();
         self.changed.notify_one();
         match &worker.agent_id {
             Some(agent) => self.dispatch_agent(&worker.pane_id, agent),

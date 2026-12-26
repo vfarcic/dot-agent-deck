@@ -832,6 +832,7 @@ pub(crate) async fn reseat_adopted(
     let Some(cluster) = registry.cluster_state() else {
         return;
     };
+    let mut orchestrators = Vec::new();
     for saved in cluster.agents() {
         let pane = crate::substrate::launch::saved_pane(&saved);
         let Some(crate::agent_pty::TabMembership::Orchestration {
@@ -848,6 +849,9 @@ pub(crate) async fn reseat_adopted(
         };
         if !registry.agent_is_live_on_pane(&saved.agent_id, &pane) {
             continue;
+        }
+        if *is_start_role {
+            orchestrators.push(crate::inbox::Recipient::bound(&pane, &saved.agent_id));
         }
         let identity = crate::state::OrchestrationIdentity {
             id: id.clone(),
@@ -878,7 +882,7 @@ pub(crate) async fn reseat_adopted(
         crate::substrate::repository_runs::prune(&registry);
         registry
             .inbox()
-            .restore_team_work(cluster.dir(), &|pane, agent| {
+            .restore_team_work(cluster.dir(), &orchestrators, &|pane, agent| {
                 registry.agent_is_live_on_pane(agent, pane)
             });
     });

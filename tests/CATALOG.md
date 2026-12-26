@@ -24125,7 +24125,21 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), several registries in turn on one state directory.
 - **Agent:** none (`/bin/cat` stand-ins that keep their ids).
 - **Asserts:** a report is saved before `work-done` is answered; after each of two restarts it is in the orchestrator's inbox once, under the same id, and repeating `work-done` says it was already taken; once read, a restart posts nothing; nothing is kept for agents that are gone.
-- **Does not assert:** a write that fails on a full volume.
+- **Does not assert:** a report that cannot be saved.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/074 — A task is on the volume before its worker can have it.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`, `src/state.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** a task saved and never sent is owed after a restart and reported to its orchestrator; one that cannot be saved is refused, with the reason, and is not in the worker's inbox or in the next save.
+- **Does not assert:** a full volume; a folder in the file's place stands in for it.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/075 — An unreadable task file is kept, and the orchestrators are told.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** the file is kept as it was under another name; the orchestrator gets one message that open tasks may be lost; tasks are saved again from then on.
+- **Does not assert:** which adopted agents are orchestrators (`src/team_restore.rs`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/restart/073 — A team from a repository goes on after its deck is killed.

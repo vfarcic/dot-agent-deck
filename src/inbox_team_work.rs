@@ -3,11 +3,14 @@
 //!
 //! The agents of a cluster deck go on working while the deck restarts, but
 //! what joins them, the task ledger and the reports the inbox holds, is in
-//! memory. This keeps both in one file, as they stand: a task before it is
-//! sent to its worker, a report before its worker's `work-done` is answered,
+//! memory. This keeps both in one file, as they stand: a task before its
+//! worker can have it, a report before its worker's `work-done` is answered,
 //! and what either comes to when the inbox says it changed. The next daemon
-//! process binds the tasks again and posts the reports again, under their own
-//! ids, so a report that arrived twice is one its orchestrator has read.
+//! process binds the tasks again and posts the reports again.
+//!
+//! A report is posted at least once. What the inbox says is written after it
+//! was said, so a deck that dies right after an orchestrator confirmed a
+//! report posts it again, under the id it had.
 
 // No Windows deck is a cluster deck, so none restores anything.
 #![cfg_attr(not(unix), allow(dead_code))]
@@ -28,13 +31,23 @@ const FILE: &str = "team-work.json";
 /// not confirmed when the deck restarted.
 const UNCONFIRMED_SUBJECT: &str = "a task may not have arrived";
 
+/// The subject of what every orchestrator is told when the file could not be
+/// read.
+const UNREADABLE_SUBJECT: &str = "open tasks may be lost";
+
 /// A task a worker owes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct OpenTask {
+pub(super) struct OpenTask {
     id: String,
     binding: TaskBinding,
     /// Whether the worker confirmed receiving it.
     confirmed: bool,
+}
+
+impl OpenTask {
+    pub(super) fn is(&self, id: &str) -> bool {
+        self.id == id
+    }
 }
 
 /// A report its recipient has not confirmed, as it is posted.
@@ -66,58 +79,98 @@ struct TeamWork {
 /// The file, and what it holds.
 pub(super) struct TeamWorkFile {
     dir: PathBuf,
-    written: TeamWork,
+    /// `None` when it is not known, as after a write that failed.
+    written: Option<TeamWork>,
+    /// What is there cannot be read. It is moved aside before anything is
+    /// written in its place.
+    unreadable: bool,
+}
+
+impl TeamWorkFile {
+    fn save(&mut self, work: TeamWork) -> std::io::Result<()> {
+        let path = self.dir.join(FILE);
+        if self.unreadable {
+            let kept = format!(
+                "team-work.unreadable-{}.json",
+                chrono::Utc::now().timestamp()
+            );
+            std::fs::rename(&path, self.dir.join(&kept))?;
+            tracing::error!(
+                kept,
+                "the file the deck's open tasks could not be read from was kept"
+            );
+            self.unreadable = false;
+        }
+        if self.written.as_ref() == Some(&work) {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec_pretty(&work)?;
+        self.written = None;
+        crate::substrate::cluster_state::write_owner_only(&self.dir, &path, &bytes)?;
+        self.written = Some(work);
+        Ok(())
+    }
 }
 
 /// The ids of the reports the deck in `dir` posts again once it is back.
 pub(crate) fn unread_reports(dir: &Path) -> HashSet<String> {
-    let reports = load(dir).reports.into_iter();
+    let reports = load(dir).unwrap_or_default().reports.into_iter();
     reports.map(|report| report.message_id).collect()
 }
 
-fn load(dir: &Path) -> TeamWork {
-    let path = dir.join(FILE);
-    let read = crate::substrate::cluster_state::read_trusted(&path)
-        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(std::io::Error::other));
-    match read {
-        Ok(work) => work,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => TeamWork::default(),
-        // The agents and their work are safe without it: a report in it is a
-        // file of the retained store too.
-        Err(e) => {
-            tracing::warn!(error = %e, "the deck's open tasks could not be read; they are not carried over");
-            TeamWork::default()
-        }
+/// What was left in `dir`, or why it cannot be read, without its words.
+fn load(dir: &Path) -> Result<TeamWork, String> {
+    use crate::substrate::cluster_state::{parse_error, read_trusted};
+    match read_trusted(&dir.join(FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| parse_error(&e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TeamWork::default()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
 impl InboxHub {
-    /// Write the open tasks and the unread reports as they stand, when they
-    /// changed. Nothing on a deck that does not keep them. Blocking.
+    /// [`Self::save_team_work`], where nobody can be told that it failed: what
+    /// was not written is written with the next change, and is missing only
+    /// from a deck that restarts before that.
     pub(crate) fn keep_team_work(&self) {
+        if let Err(why) = self.save_team_work() {
+            tracing::warn!("the deck's open tasks and reports could not be saved: {why}");
+        }
+    }
+
+    /// Write the open tasks and the unread reports as they stand, when they
+    /// changed. Nothing on a deck that does not keep them. Blocking, and not
+    /// for a caller that holds the inbox's lock.
+    fn save_team_work(&self) -> Result<(), String> {
         // Held over the reading, so an older one is never written last.
         let mut file = self.team_work.lock().unwrap_or_else(|e| e.into_inner());
         let Some(file) = file.as_mut() else {
-            return;
+            return Ok(());
         };
-        let Some(work) = self.team_work_now() else {
-            return;
-        };
-        if work == file.written {
-            return;
-        }
-        let written = serde_json::to_vec_pretty(&work)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| {
-                let path = file.dir.join(FILE);
-                crate::substrate::cluster_state::write_owner_only(&file.dir, &path, &bytes)
-            });
-        match written {
-            Ok(()) => file.written = work,
-            Err(e) => {
-                tracing::warn!(error = %e, "the deck's open tasks and reports could not be saved");
-            }
-        }
+        let work = self
+            .team_work_now()
+            .ok_or("the deck's record of its tasks is damaged, until it restarts")?;
+        file.save(work).map_err(|e| e.to_string())
+    }
+
+    /// Whether this deck keeps its open tasks and unread reports.
+    pub(crate) fn keeps_team_work(&self) -> bool {
+        self.keeps_team_work
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Save task `id`, bound as `binding`, before it is posted: the post is
+    /// what lets its worker have it. After an error it must not be posted.
+    /// Blocking, as [`Self::save_team_work`].
+    pub(crate) fn save_coming_task(&self, id: &str, binding: TaskBinding) -> Result<(), String> {
+        self.lock().coming_tasks.push(OpenTask {
+            id: id.to_string(),
+            binding,
+            confirmed: false,
+        });
+        self.save_team_work().inspect_err(|_| {
+            self.lock().coming_tasks.retain(|task| !task.is(id));
+        })
     }
 
     /// `None` when the report state is torn: what was written stays.
@@ -163,8 +216,9 @@ impl InboxHub {
                     digest,
                 })
             });
+            let coming = st.coming_tasks.iter().cloned();
             let mut work = TeamWork {
-                tasks: tasks.collect(),
+                tasks: tasks.chain(coming).collect(),
                 reports: unread.collect(),
             };
             work.tasks.sort_by(|a, b| a.id.cmp(&b.id));
@@ -178,10 +232,27 @@ impl InboxHub {
     /// with what the daemon process before this one left there: each task is
     /// owed by its worker again, each report is posted to its orchestrator
     /// again, and an orchestrator is told of a task its worker had not
-    /// confirmed. Only for agents that `live` says are still here: pane, then
-    /// agent. Blocking.
-    pub(crate) fn restore_team_work(&self, dir: &Path, live: &dyn Fn(&str, &str) -> bool) {
-        let left = load(dir);
+    /// confirmed. When what was left cannot be read, it is kept under another
+    /// name and each of `orchestrators` is told. Only for agents that `live`
+    /// says are still here: pane, then agent. Blocking.
+    pub(crate) fn restore_team_work(
+        &self,
+        dir: &Path,
+        orchestrators: &[Recipient],
+        live: &dyn Fn(&str, &str) -> bool,
+    ) {
+        let read = load(dir);
+        let unreadable = read.is_err();
+        let left = read.unwrap_or_else(|why| {
+            tracing::error!(
+                "the deck's open tasks could not be read, so they are not carried over: {why}"
+            );
+            let told = orchestrators.iter().cloned();
+            self.lock()
+                .owed_notices
+                .extend(told.map(|to| (to, UNREADABLE_SUBJECT, UNREADABLE_NOTICE.to_string())));
+            TeamWork::default()
+        });
         let lives = |to: &Recipient| {
             let agent = to.agent_id.as_deref();
             agent.is_some_and(|agent| live(&to.pane_id, agent))
@@ -215,8 +286,11 @@ impl InboxHub {
         }
         *self.team_work.lock().unwrap_or_else(|e| e.into_inner()) = Some(TeamWorkFile {
             dir: dir.to_path_buf(),
-            written: left,
+            written: Some(left),
+            unreadable,
         });
+        self.keeps_team_work
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.keep_team_work();
         self.post_owed_notices();
     }
@@ -285,6 +359,11 @@ impl InboxHub {
         }
     }
 }
+
+const UNREADABLE_NOTICE: &str = "DOT Deck restarted and could not read which tasks were open and \
+    which reports were unread, so it may have lost some. Ask each of your workers what it is \
+    working on and what it has finished. A report for a task the deck lost may not reach you: \
+    delegate that task again.";
 
 /// What the orchestrator is told about task `id`, sent to its worker in role
 /// `role` and not confirmed when the deck restarted.

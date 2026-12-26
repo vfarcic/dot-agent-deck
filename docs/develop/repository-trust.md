@@ -68,8 +68,10 @@ A cluster deck's agents outlive it, with their agent and pane ids. After the ado
 
 `src/inbox_team_work.rs` keeps the open tasks and the reports nobody confirmed in `team-work.json`:
 
-- A task is saved before it is sent, with who gave it, who has it and whether the worker confirmed it. After a restart a confirmed one carries on. For an unconfirmed one the orchestrator gets the message `a task may not have arrived`, and delegating again replaces it.
-- A report is saved before the worker's `work-done` is answered. It is posted again under its own id until the orchestrator confirms it. A worker that repeats `work-done` is told that the report was already taken.
+- A task is saved before its worker can fetch it, with who gave it, who has it and whether the worker confirmed it. When it cannot be saved, the delegation is refused and the orchestrator is told why. After a restart a confirmed one carries on. For an unconfirmed one the orchestrator gets the message `a task may not have arrived`, and delegating again replaces it.
+- A report is saved before the worker's `work-done` is answered. It is posted at least once: after a restart it is posted again, under its own id, unless the orchestrator's confirmation was saved. A deck that dies right after a confirmation can post the report again.
+- A report that cannot be saved is still taken, and the deck logs a warning. The next change saves it. It is lost if the deck restarts before that. A worker that repeats `work-done` is told that the report was already taken.
 - What belongs to an agent that is gone is dropped.
+- A file that cannot be read is kept as `team-work.unreadable-<time>.json`, and each orchestrator gets the message `open tasks may be lost`, which tells it to ask its workers.
 
 A task carried over has no idle-worker timer.
