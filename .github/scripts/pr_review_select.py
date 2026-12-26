@@ -13,6 +13,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pr_review_common import (  # noqa: E402
+    INTEGRITY_FILTERED_AUTHORS,
+    describe_earlier_verdicts,
+    pr_changed_paths,
     DENY_PATHS,
     bot_rejection_is_stale,
     check_status,
@@ -314,6 +317,12 @@ def main():
             if mode == "review":
                 # Only the review job reads it; the vote job recomputes coverage.
                 items[-1]["independent_review"] = describe_independent_review(evidence, author)
+                if has_current_verdict and evidence and author in INTEGRITY_FILTERED_AUTHORS:
+                    # Issue #3031: the filter hides this workflow's own earlier
+                    # verdicts from the agent here, so hand over what they left open.
+                    items[-1]["independent_review"] += describe_earlier_verdicts(
+                        trusted_verdicts_at(repo, number, sha), pr_changed_paths(repo, number)
+                    )
             if len(items) >= max_prs:
                 break
         except GhError as exc:

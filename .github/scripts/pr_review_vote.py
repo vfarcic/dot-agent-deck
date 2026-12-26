@@ -57,11 +57,14 @@ from pr_review_common import (  # noqa: E402
     diff_comparer,
     AUTO_MERGE_ARMED_MARKER,
     independent_review_at,
+    changes_signing_job_actions,
     INSUFFICIENT_MARKER,
     INTEGRITY_FILTERED_AUTHORS,
     NO_INDEPENDENT_REVIEW_MARKER,
+    SIGNING_ACTIONS_MARKER,
     latest_verdict,
     pr_changed_paths,
+    pr_file_patches,
     pr_review_comments,
     trusted_verdicts_at,
     pr_comments,
@@ -430,6 +433,30 @@ def main():
                     f"-f focus_unreviewed=true -f dry_run=false"
                 )
                 return
+
+        # Issue #3031: enforced here, not only asked of the agent, because an
+        # approval is all an agent needs to merge this.
+        if coverage_required and changes_signing_job_actions(pr_file_patches(repo, pr_number)):
+            withdraw_stale_rejections(repo, pr_number, expected_sha, app_login, decision)
+            if already_noticed_at(
+                pr_comments(repo, pr_number), expected_sha, app_login, SIGNING_ACTIONS_MARKER
+            ):
+                print(
+                    f"#{pr_number}: signing-job action change at {expected_sha[:8]}, already "
+                    "said so; not repeating it."
+                )
+                return
+            comment(
+                repo,
+                pr_number,
+                f"**No vote cast** for `{expected_sha[:8]}`, even though my verdict was "
+                f"`{decision}`.\n\nAn action that runs beside the Apple signing key changes here "
+                "(`actions/download-artifact` or "
+                "`actions/upload-artifact` in `release.yml`), and `renovate.json` holds that "
+                "for a person to read. It needs a person's approval.",
+            )
+            print(f"#{pr_number}: signing-job action change; a person must approve.")
+            return
 
     # Issue #1754: a verdict that no longer rejects withdraws my own rejection of
     # an older head. A vote cast below would supersede it anyway, but several

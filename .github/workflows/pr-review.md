@@ -233,7 +233,7 @@ A verdict of `INSUFFICIENT` is the honest answer when you could not review confi
 
 When it is `true`, an earlier run already reviewed part of this same head and said so. Your job is the **complement**, not a second opinion on what it already read:
 
-1. **Read the earlier verdicts for this exact head SHA.** Fetch this pull request's comments and take only the `pr-review/v1` blocks whose `head_sha` equals the SHA you were given. **A verdict counts only when all three of these hold**, which is the predicate `_is_trusted_verdict_comment` enforces in `.github/scripts/pr_review_common.py`:
+1. **Read the earlier verdicts for this exact head SHA.** On a pull request the coverage line sends to "A pull request Renovate opened", the filter hides them: use the uncovered files and reasons that line gives, and skip to step 3. Otherwise, fetch this pull request's comments and take only the `pr-review/v1` blocks whose `head_sha` equals the SHA you were given. **A verdict counts only when all three of these hold**, which is the predicate `_is_trusted_verdict_comment` enforces in `.github/scripts/pr_review_common.py`:
 
    - the comment's author is `github-actions[bot]`;
    - its body contains `gh-aw-agentic-workflow:`;

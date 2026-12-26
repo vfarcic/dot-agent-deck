@@ -522,6 +522,34 @@ def pr_changed_paths(repo, number):
     )
 
 
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
+_ARTIFACT_ACTION = re.compile(r"^[+-].*actions/(?:download|upload)-artifact\b", re.MULTILINE)
+
+
+def changes_signing_job_actions(files):
+    """Does this diff change an artifact action in release.yml? (issue #3031)
+
+    Those two actions run in the job that holds the Apple signing key, so
+    `renovate.json` holds their updates for a person to read. A toolchain bump
+    edits release.yml too and is not this. `files` are `{filename, patch}` rows;
+    GitHub omits `patch` when it is too large, and an unreadable patch of that
+    file counts as a change, since the check cannot rule one out.
+    """
+    for row in files:
+        if row.get("filename") == RELEASE_WORKFLOW:
+            patch = row.get("patch")
+            return not patch or bool(_ARTIFACT_ACTION.search(patch))
+    return False
+
+
+def pr_file_patches(repo, number):
+    """`{filename, patch}` for every file the pull request touches."""
+    return gh_json_paginated(
+        "api", f"repos/{repo}/pulls/{number}/files", "--paginate",
+        "--jq", "[.[] | {filename, patch}]",
+    )
+
+
 # Issue #1270: who counts as an INDEPENDENT review of a pull request.
 #
 # Not this workflow (it is the actor being gated), not the pull request's own
@@ -994,6 +1022,48 @@ def coverage_gap(verdicts, changed_paths):
     return sorted(set(changed_paths) - covered)
 
 
+# Issue #3031: how much of the earlier verdicts the coverage line may carry.
+EARLIER_PATHS_SHOWN = 200
+EARLIER_REASONS_CHARS = 4000
+_PLAIN_PATH = re.compile(r"[A-Za-z0-9._/@+-]+")
+
+
+def describe_earlier_verdicts(verdicts, changed_paths):
+    """What this workflow's earlier verdicts at this head left open (#3031).
+
+    The agent normally reads its own earlier verdicts from the issue comments,
+    and the integrity filter empties that list on a filtered author's pull
+    request. So a second pass there is told which files are still uncovered and
+    why each earlier pass did not approve. The reasons matter as much as the
+    files: a pass that covered everything but could not settle a behaviour must
+    not be followed by an approval that never heard of it.
+
+    `verdicts` must already be trusted ones at this head (`trusted_verdicts_at`).
+    A changed path with unusual characters is counted, not printed, because a
+    file name is the pull request's own text and this line goes into a prompt.
+    """
+    gap = coverage_gap(verdicts, changed_paths)
+    plain = [p for p in gap if _PLAIN_PATH.fullmatch(p)]
+    shown = plain[:EARLIER_PATHS_SHOWN]
+    if gap:
+        files = "do not cover these changed files: " + ", ".join(shown)
+        if len(gap) > len(shown):
+            files += f" (and {len(gap) - len(shown)} more, not listed)"
+    else:
+        files = "cover every changed file"
+    reasons = " | ".join(
+        " ".join(str(r).split())
+        for v in verdicts
+        for r in (v.get("reasons") if isinstance(v.get("reasons"), list) else [])
+    )
+    if len(reasons) > EARLIER_REASONS_CHARS:
+        reasons = reasons[:EARLIER_REASONS_CHARS] + " [cut short]"
+    return (
+        f"; {len(verdicts)} earlier verdict(s) by this workflow at this head {files}; "
+        f"their reasons: {reasons or '(none given)'}"
+    )
+
+
 def focus_pass_requested(flag, only_pr):
     """Issue #1266: is this a FOCUSED follow-up pass over one head?
 
@@ -1054,6 +1124,7 @@ NO_VOTE_MARKER = "**No vote cast**"
 NO_INDEPENDENT_REVIEW_MARKER = "No independent review covers this head"
 INSUFFICIENT_MARKER = "my verdict was `INSUFFICIENT`"
 AUTO_MERGE_ARMED_MARKER = "**Auto-merge is armed on this pull request.**"
+SIGNING_ACTIONS_MARKER = "An action that runs beside the Apple signing key changes here"
 
 
 def already_reviewed_at(reviews, sha, app_login):
