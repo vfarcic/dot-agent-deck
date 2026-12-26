@@ -10604,6 +10604,250 @@ fn dispatched_unit(decks: &Decks, name: &str) -> String {
     string(&decks.attempt(&string(&unit, "agent")), "attempt")
 }
 
+/// Issue #3025: the attempt an `attempt_restored` line says `from` became.
+fn successor_of(decks: &Decks, from: &str) -> String {
+    let restored = journal::wait_for(&decks.state, "the restored attempt", |lines| {
+        journal::find(lines, "attempt_restored", |line| line["from"] == from).cloned()
+    });
+    string(&restored, "to")
+}
+
+/// Issue #3025: a person starts `attempt` over from Interrupted work; answers
+/// the start record of the agent that came of it.
+fn person_starts_over(decks: &Decks, attempt: &str) -> Value {
+    let item = decks.item_for(attempt);
+    assert_eq!(
+        item["kind"], "unit",
+        "an interrupted dispatched unit is listed as one, however often it came back: {item}"
+    );
+    let before: Vec<String> = decks.starts().iter().map(|s| string(s, "pane")).collect();
+    let out = decks.person(&[
+        "interrupted",
+        "start-over",
+        &string(&item, "id"),
+        "--agent",
+        attempt,
+        "--yes",
+    ]);
+    exit(&out, 0);
+    let fresh = decks
+        .starts()
+        .into_iter()
+        .find(|s| !before.contains(&string(s, "pane")))
+        .expect("Start over starts one agent");
+    decks.wait_start(&string(&fresh, "pane"))
+}
+
+/// Issue #3025: `lead` was sent, once and as its saved task, the line naming
+/// a context file that holds its role, its team and the unit's task.
+fn assert_lead_briefed(decks: &Decks, lead: &Value) {
+    let messages: Vec<Value> = decks
+        .inbox(Some(&string(lead, "pane")))
+        .into_iter()
+        .filter(|m| m["bind_agent"] == lead["agent"])
+        .collect();
+    assert_eq!(messages.len(), 1, "one first message: {messages:?}");
+    assert_eq!(messages[0]["from"]["reason"], "saved task", "{messages:?}");
+    let body = string(&messages[0], "text");
+    let named = body
+        .split_whitespace()
+        .find(|word| word.starts_with(".dot-agent-deck/orchestrator-context"))
+        .unwrap_or_else(|| panic!("the lead is not told where its role is: {body}"));
+    let context = std::fs::read_to_string(PathBuf::from(string(lead, "cwd")).join(named)).unwrap();
+    for part in ["TEAM-UNIT-TASK", "coder", "## Delegation protocol"] {
+        assert!(
+            context.contains(part),
+            "the lead's context lacks {part:?}: {context}"
+        );
+    }
+}
+
+/// The attempt of `started`, on the daemon that has only ever run once.
+fn first_attempt(decks: &Decks, started: &Value) -> String {
+    string(&decks.attempt(&string(started, "agent")), "attempt")
+}
+
+/// Scenario: A dispatched unit comes back after a restart, then the deck restarts again and a person starts the restored agent over; the deck restarts once more and the person starts that one over too. Each time the interrupted work is listed as a unit and the new agent gets the unit's saved task as its first message. After a last restart it still names its branch, and reclaiming it removes its worktree.
+#[spec("journal/restore/310")]
+#[test]
+fn journal_restore_310_a_unit_interrupted_again_is_started_over_with_its_task() {
+    let mut decks = Decks::start();
+    let attempt = dispatched_unit(&decks, "again-310");
+    let original = decks.starts().into_iter().next().unwrap();
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let restored = decks.auto_successor(&original);
+    decks.wait_journaled(&string(&restored, "agent"), &restored);
+    let mut attempt = successor_of(&decks, &attempt);
+    for restart in ["second", "third"] {
+        eprintln!("start over after the {restart} restart");
+        decks.restart();
+        let fresh = person_starts_over(&decks, &attempt);
+        decks.assert_first_message(&fresh, "saved task", TASK);
+        decks.wait_journaled(&string(&fresh, "agent"), &fresh);
+        attempt = successor_of(&decks, &attempt);
+    }
+    decks.restart();
+    let item = decks.item_for(&attempt);
+    assert_eq!(
+        item["branch"], "agent/dispatch-again-310",
+        "the unit keeps its branch: {item}"
+    );
+    let (id, worktree) = (string(&item, "id"), string(&item, "worktree"));
+    let out = decks.person(&["interrupted", "reclaim", &id]);
+    exit(&out, 0);
+    assert!(
+        !Path::new(&worktree).exists(),
+        "its worktree is reclaimed: {}",
+        text(&out)
+    );
+    decks.assert_gone_from_list(&id);
+}
+
+/// Scenario: A dispatched unit whose agent cannot be resumed is started over by a person with its task, and the deck then restarts. The automatic start over sends nothing but offers Send saved task again, which delivers the unit's task once.
+#[spec("journal/restore/310")]
+#[test]
+fn journal_restore_310_an_automatic_start_over_of_a_unit_interrupted_again_holds_its_task() {
+    let mut decks = Decks::start();
+    let attempt = dispatched_unit(&decks, "again-auto-310");
+    cannot_resume(&decks, &attempt);
+    decks.restart();
+    let fresh = person_starts_over(&decks, &attempt);
+    decks.assert_first_message(&fresh, "saved task", TASK);
+    decks.wait_journaled(&string(&fresh, "agent"), &fresh);
+    let second = successor_of(&decks, &attempt);
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    let agent = held_successor(&status, &second);
+    exit(&decks.person(&["send-saved-task", &agent]), 0);
+    let messages = decks.inbox(None);
+    assert_eq!(messages.len(), 1, "sent once: {messages:?}");
+    assert_eq!(messages[0]["bind_agent"], agent);
+    let receiving = decks.wait_start(&string(&messages[0]["recipient"], "pane_id"));
+    decks.assert_first_message(&receiving, "saved task", TASK);
+}
+
+/// The agent `attempt` was started over as, whose saved task `status` offers.
+fn held_successor(status: &Value, attempt: &str) -> String {
+    let outcome = status["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["attempt"] == attempt)
+        .unwrap_or_else(|| panic!("no outcome for {attempt}: {status}"));
+    assert_eq!(outcome["outcome"], "started_over", "{status}");
+    assert_eq!(
+        outcome["saved_task_held"], true,
+        "Send saved task must be offered: {status}"
+    );
+    string(outcome, "successor_agent")
+}
+
+/// Scenario: A dispatched team's lead is interrupted and a person starts it over, once straight after the first restart and once after it had already come back with its conversation. Both times its first message names a context file with its role, its team and the unit's task.
+#[spec("journal/restore/311")]
+#[test]
+fn journal_restore_311_a_team_lead_is_started_over_with_its_role_and_task() {
+    for came_back in [false, true] {
+        eprintln!("lead start over: came_back={came_back}");
+        let mut decks = Decks::start();
+        let dispatcher = decks.start_pane("dispatcher-311");
+        let (lead, _) = decks.dispatch_team(&dispatcher, "team-311", false);
+        let mut attempt = first_attempt(&decks, &lead);
+        if came_back {
+            decks.restart_auto(&[]);
+            decks.auto_status("settled");
+            let restored = decks.relationship_successor(&lead);
+            decks.wait_journaled(&string(&restored, "agent"), &restored);
+            attempt = successor_of(&decks, &attempt);
+        }
+        decks.restart();
+        let fresh = person_starts_over(&decks, &attempt);
+        assert_lead_briefed(&decks, &fresh);
+    }
+}
+
+/// Scenario: A dispatched team's lead cannot be resumed, so a restart starts it over on its own and sends it nothing, while its worker comes back. Send saved task is offered for it, and a person's send gives it its role, team and task once and closes the unit.
+#[spec("journal/restore/312")]
+#[test]
+fn journal_restore_312_a_lead_started_over_on_its_own_keeps_its_task_until_it_is_sent() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-312");
+    let (lead, _) = decks.dispatch_team(&dispatcher, "team-312", false);
+    let attempt = first_attempt(&decks, &lead);
+    cannot_resume(&decks, &attempt);
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    let agent = held_successor(&status, &attempt);
+    // The lead is told its role from the configuration, so only while its
+    // text is the approved one.
+    let config = PathBuf::from(string(&lead, "cwd")).join(".dot-agent-deck.toml");
+    let approved = std::fs::read_to_string(&config).unwrap();
+    std::fs::remove_file(&config).unwrap();
+    let refused = decks.person(&["send-saved-task", &agent]);
+    assert!(
+        !refused.status.success()
+            && text(&refused).contains(dot_agent_deck::interrupted_work::restore_refusal_sentence(
+                dot_agent_deck::interrupted_work::RestoreRefusal::TeamNotApproved
+            )),
+        "a lead with no approved team is refused, and says why: {}",
+        text(&refused)
+    );
+    std::fs::write(&config, approved).unwrap();
+    exit(&decks.person(&["send-saved-task", &agent]), 0);
+    // By its live pane: agent ids start again with each daemon, so the first
+    // daemon's worker may have had this one's.
+    let pane = common::agent_records_on(&decks.live.attach_socket)
+        .into_iter()
+        .find(|r| r.id == agent)
+        .and_then(|r| r.pane_id_env)
+        .expect("the lead is live in a pane");
+    assert_lead_briefed(&decks, &decks.wait_start(&pane));
+    assert!(
+        !decks.person(&["send-saved-task", &agent]).status.success(),
+        "the task is not sent twice"
+    );
+    decks.restart();
+    let list = decks.list();
+    assert!(
+        !list["items"].as_array().unwrap().iter().any(|item| {
+            item["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["attempt"] == attempt.as_str() && a["restore"]["kind"] == "start_over")
+        }),
+        "the unit whose task was sent is not offered under its first lead again: {list}"
+    );
+}
+
+/// Scenario: The lead a restart started over on its own is interrupted by another restart before anyone sent its task. The original unit is listed again, with the lead offered there and nowhere else, and Start over gives it its role, team and task.
+#[spec("journal/restore/312")]
+#[test]
+fn journal_restore_312_an_unsent_lead_interrupted_again_is_offered_once_with_its_task() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-312b");
+    let (lead, _) = decks.dispatch_team(&dispatcher, "team-312b", false);
+    let attempt = first_attempt(&decks, &lead);
+    cannot_resume(&decks, &attempt);
+    decks.restart_auto(&[]);
+    held_successor(&decks.auto_status("settled"), &attempt);
+    let stand_in = successor_of(&decks, &attempt);
+    decks.restart();
+    let list = decks.list();
+    let offered: Vec<&Value> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|item| item["agents"].as_array().unwrap())
+        .filter(|a| a["attempt"] == attempt.as_str() || a["attempt"] == stand_in.as_str())
+        .filter(|a| a["restore"]["kind"] != "not_restorable")
+        .collect();
+    assert_eq!(offered.len(), 1, "one way to bring the lead back: {list}");
+    assert_eq!(offered[0]["attempt"], attempt.as_str(), "{list}");
+    let fresh = person_starts_over(&decks, &attempt);
+    assert_lead_briefed(&decks, &fresh);
+}
+
 /// Scenario: Restart a dispatched single-agent unit into a daemon whose inbox refuses the saved task once the agent is started. Start over starts the agent, cannot give it its task, stops it again and is refused task-not-delivered; nothing was sent and the item stays listed as it was.
 #[spec("journal/restore/040")]
 #[test]

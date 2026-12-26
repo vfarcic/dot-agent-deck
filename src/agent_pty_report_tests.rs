@@ -341,6 +341,7 @@ async fn journal_restore_194_a_report_during_relink_stays_completed_after_restar
                 how: RestoredHow::Resumed,
                 session: None,
                 auto: false,
+                task_held: false,
             })
             .unwrap();
     }
@@ -388,6 +389,7 @@ async fn journal_restore_194_a_report_during_relink_stays_completed_after_restar
                 how: RestoredHow::Resumed,
                 session: None,
                 auto: false,
+                task_held: false,
             })
             .unwrap();
     }
@@ -519,6 +521,7 @@ async fn relink_across_two_unrelinked_restarts(omit_middle: bool) {
                 how: RestoredHow::Resumed,
                 session: None,
                 auto: false,
+                task_held: false,
             })
             .unwrap();
         middle.flush();
@@ -539,6 +542,7 @@ async fn relink_across_two_unrelinked_restarts(omit_middle: bool) {
                     how: RestoredHow::Resumed,
                     session: None,
                     auto: false,
+                    task_held: false,
                 })
                 .unwrap();
         }

@@ -9550,7 +9550,7 @@ async fn handle_connection(
             ) {
                 AttachResponse::err(refused.to_string())
             } else {
-                match crate::agent_restore::send_saved_task(&registry, &agent).await {
+                match crate::agent_restore::send_saved_task(&registry, &state, &agent).await {
                     Ok(_) => AttachResponse::ok(),
                     Err(sentence) => AttachResponse::err(sentence.to_string()),
                 }

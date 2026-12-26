@@ -451,6 +451,9 @@ impl DirIdentity {
 struct Prepared {
     item: InterruptedItem,
     journal: WorkJournal,
+    /// The launch the worktree's marker must name: the item, or the dispatch
+    /// its agents were brought back from (issue #3025).
+    launch: WorkId,
     /// The works a reclaim closes, root first.
     works: Vec<WorkId>,
     /// The recorded path, as the item names it.
@@ -502,8 +505,11 @@ fn prepare_reclaim(
         return Err(refuse_item(RefusalReason::NoWorktree));
     };
     let works = CloseSets::build(&snap.read).works_under(&item.id);
+    let launch = crate::interrupted_work::dispatch_of(&snap.read, &item.id)
+        .unwrap_or_else(|| item.id.clone());
     Ok(Prepared {
         item,
+        launch,
         journal,
         works,
         raw,
@@ -796,6 +802,7 @@ async fn reclaim_with(
     };
     let Prepared {
         item,
+        launch,
         journal,
         works,
         raw,
@@ -835,7 +842,7 @@ async fn reclaim_with(
     // says created it, never on the absence of another run.
     match marked_launch(&facts.git_dir).await {
         MarkedLaunch::NotMarked => return refuse(RefusalReason::NotOwned),
-        MarkedLaunch::Names(launch) if launch == item.id => {}
+        MarkedLaunch::Names(named) if named == launch => {}
         MarkedLaunch::Names(_) => return refuse(RefusalReason::NewerRun),
         MarkedLaunch::Unnamed => return refuse(RefusalReason::OwnerUnconfirmed),
     }
@@ -850,7 +857,7 @@ async fn reclaim_with(
         clone: facts.geometry.main.clone(),
         git_dir: facts.git_dir.clone(),
         branch: branch.clone(),
-        launch: item.id.clone(),
+        launch,
     };
 
     // The hold, the removal and its record run in their own task, as
