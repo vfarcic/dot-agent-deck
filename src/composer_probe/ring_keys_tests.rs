@@ -776,11 +776,42 @@ fn a_codex_that_changed_while_it_was_read_is_not_read() {
     machine.install("");
     let child = machine.run(&NATIVE, "home", "home/.codex", NATIVE[0]);
     let pid = child.0.id();
-    let start = crate::platform::proc::process_start_of(pid).unwrap();
-    assert!(launch_of(pid, Some(start), &[]).is_ok());
+    let (start, argv) = seen(pid);
+    let start = start.unwrap();
+    assert!(launch_of(pid, Some(start), &argv).is_ok());
     for other in [Some(start + 1), None] {
-        assert!(launch_of(pid, other, &[]).is_err(), "{other:?}");
+        assert!(launch_of(pid, other, &argv).is_err(), "{other:?}");
     }
+}
+
+/// A wrapper that turns into the real Codex with `exec` keeps its pid and its
+/// start, so what the walk saw of it must not be joined to what is there now.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_wrapper_that_became_codex_while_it_was_read_is_not_read() {
+    use std::io::Write;
+    let machine = Machine::new();
+    machine.install("read -r _; exec @/native/codex -c 'read -r _; :'");
+    let mut child = machine.run(&["@/bin/codex"], "home", "home/.codex", "@/bin/codex");
+    let children = crate::composer_probe::observe::children;
+    let (pid, start, wrapper) = walk(child.0.id(), seen, children).unwrap();
+    assert!(launch_of(pid, start, &wrapper).is_ok());
+    child.0.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    let codex = loop {
+        let (now, argv) = seen(pid);
+        assert_eq!(now, start, "an exec keeps the start");
+        if argv.first() == Some(&machine.fill(NATIVE[0])) && launch_of(pid, now, &argv).is_ok() {
+            break argv;
+        }
+        assert!(Instant::now() < end, "the wrapper must start Codex");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_ne!(codex, wrapper);
+    assert_eq!(
+        launch_of(pid, start, &wrapper).err(),
+        Some(std::io::ErrorKind::WouldBlock)
+    );
 }
 
 /// The kernel lets no one but root look into a program its user may run and
@@ -810,6 +841,14 @@ fn a_codex_the_deck_may_not_look_into_counts_as_one_it_cannot_follow() {
         let reading = (machine.keys("codex", &[], "home").reader)(Some(pid));
         let resolved = false;
         assert_eq!(reading, Reading { found, resolved });
+    }
+    // Its pid went to that program after the walk: it isn't the Codex seen.
+    let (start, argv) = seen(pid);
+    for (start, expected) in [
+        (start, std::io::ErrorKind::PermissionDenied),
+        (start.map(|at| at + 1), std::io::ErrorKind::WouldBlock),
+    ] {
+        assert_eq!(launch_of(pid, start, &argv).err(), Some(expected));
     }
 }
 
@@ -864,9 +903,9 @@ fn walked(tree: &[(u32, u32, &str)]) -> Option<(u32, String)> {
         let below = tree.iter().filter(|(_, parent, _)| *parent == pid);
         below.map(|(own, ..)| *own).collect()
     };
-    walk(1, read, children).map(|(pid, start, args)| {
+    walk(1, read, children).map(|(pid, start, argv)| {
         assert_eq!(start, Some(u64::from(pid)));
-        (pid, args.join(" "))
+        (pid, codex_args(&argv).unwrap().0.join(" "))
     })
 }
 

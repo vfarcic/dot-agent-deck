@@ -1090,19 +1090,22 @@ fn names_codex(word: &str) -> bool {
 /// `PermissionDenied` where it may not look into it.
 #[cfg(target_os = "linux")]
 fn running(child: u32) -> Result<Option<Launch>, std::io::ErrorKind> {
-    let read = |pid| {
-        let start = crate::platform::proc::process_start_of(pid);
-        let argv = super::observe::proc_argv(pid).unwrap_or_default();
-        let argv = argv.iter().map(|arg| arg.to_string_lossy().into_owned());
-        (start, argv.collect())
-    };
-    walk(child, read, super::observe::children)
-        .map(|(pid, start, args)| launch_of(pid, start, &args))
+    walk(child, seen, super::observe::children)
+        .map(|(pid, start, argv)| launch_of(pid, start, &argv))
         .transpose()
 }
 
+/// The start and argv of `pid`, the argv empty where it can't be read.
+#[cfg(target_os = "linux")]
+fn seen(pid: u32) -> (Option<u64>, Vec<String>) {
+    let start = crate::platform::proc::process_start_of(pid);
+    let argv = super::observe::proc_argv(pid).unwrap_or_default();
+    let argv = argv.iter().map(|arg| arg.to_string_lossy().into_owned());
+    (start, argv.collect())
+}
+
 /// [`running`]'s search from `child`, at most [`PROCESSES_MAX`] processes
-/// long: the pid, start and arguments of the Codex it settles on. `read`
+/// long: the pid, start and argv of the Codex it settles on. `read`
 /// gives a process's start and argv. Once it meets a script named Codex, it
 /// looks only below that script.
 #[cfg(target_os = "linux")]
@@ -1117,9 +1120,9 @@ fn walk(
         let Some(pid) = queue.pop_front() else { break };
         let (start, argv) = read(pid);
         match codex_args(&argv) {
-            Some((args, Runs::Itself)) => return Some((pid, start, args.to_vec())),
-            Some((args, Runs::Script)) if script.is_none() => {
-                script = Some((pid, start, args.to_vec()));
+            Some((_, Runs::Itself)) => return Some((pid, start, argv)),
+            Some((_, Runs::Script)) if script.is_none() => {
+                script = Some((pid, start, argv));
                 queue.clear();
             }
             _ => {}
@@ -1129,26 +1132,36 @@ fn walk(
     script
 }
 
-/// The launch of the Codex `pid`, which started at `start` with `args`.
-/// `WouldBlock` where it changed while it was read, or its environment isn't
-/// there: Linux shows a program that is just starting with its arguments and,
-/// for a moment, an empty environment, which would read as no `CODEX_HOME`.
-/// A Codex really started with none is never rung.
+/// The launch of the Codex `pid`, which the walk saw start at `start` with
+/// `argv`. `WouldBlock` where either is another now (an `exec` keeps the
+/// start and brings other arguments), or its environment isn't there: Linux
+/// shows a program that is just starting with its arguments and, for a
+/// moment, an empty environment, which would read as no `CODEX_HOME`. A
+/// Codex really started with none is never rung.
 #[cfg(target_os = "linux")]
-fn launch_of(pid: u32, start: Option<u64>, args: &[String]) -> Result<Launch, std::io::ErrorKind> {
-    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).map_err(|error| error.kind())?;
-    let environ = super::observe::proc_environ(pid)
-        .filter(|environ| !environ.is_empty())
-        .ok_or(std::io::ErrorKind::WouldBlock)?;
-    if start.is_none() || crate::platform::proc::process_start_of(pid) != start {
+fn launch_of(pid: u32, start: Option<u64>, argv: &[String]) -> Result<Launch, std::io::ErrorKind> {
+    let environ = || match super::observe::proc_environ(pid) {
+        Some(environ) if !environ.is_empty() => Ok(environ),
+        // Opening it says whether the deck may look.
+        _ => Err(std::fs::File::open(format!("/proc/{pid}/environ"))
+            .map_or_else(|error| error.kind(), |_| std::io::ErrorKind::WouldBlock)),
+    };
+    let read = std::fs::read_link(format!("/proc/{pid}/cwd"))
+        .map_err(|error| error.kind())
+        .and_then(|cwd| Ok((cwd, environ()?)));
+    // Last, and before an error counts: it may be another process's.
+    let (now, argv_now) = seen(pid);
+    if start.is_none() || now != start || argv_now != argv {
         return Err(std::io::ErrorKind::WouldBlock);
     }
+    let (cwd, environ) = read?;
     let env = |name: &str| {
         Ok(environ
             .iter()
             .find(|(set, _)| set == name)
             .map(|(_, value)| value.clone()))
     };
+    let (args, _) = codex_args(argv).ok_or(std::io::ErrorKind::WouldBlock)?;
     let args: Vec<Option<String>> = args.iter().cloned().map(Some).collect();
     Ok(Launch::new(&args, env, Some(cwd), true))
 }
