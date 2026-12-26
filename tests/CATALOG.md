@@ -20002,10 +20002,10 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 
 #### fleet-view/cli
 
-##### fleet-view/cli/001 — The binary prints the fleet catalog without a daemon.
+##### fleet-view/cli/001 — Brief and its Fleet alias print the same catalog without a daemon.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** none.
-- **Asserts:** exit 0; PromptButton, DeckRef, ChoicePicker, TextField and Board appear in the default version-one catalog; Item and the repository-guidance heading are absent; neither isolated socket is created.
+- **Asserts:** brief catalog and fleet catalog exit 0 with identical version-one catalogs containing PromptButton, DeckRef, ChoicePicker, TextField and Board, without Item or repository guidance; top-level help lists brief; neither socket is created.
 - **Does not assert:** desktop rendering or a live dispatcher reading the catalog.
 - **Platform coverage:** mac+linux.
 
@@ -20046,17 +20046,17 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** the remaining validator limits, which belong to catalog unit tests.
 - **Platform coverage:** mac+linux.
 
-##### fleet-view/send/003 — An ordinary pane cannot compose a fleet view.
-- **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
-- **Agent:** recording stand-in without dispatcher authoring kind.
-- **Asserts:** exit 1 and a dispatcher-only fleet-view explanation; no dispatcher view is stored.
-- **Does not assert:** hook-token forgery or a real agent's choice to send.
+##### fleet-view/send/003 — Ordinary agents and orchestration workers compose their own pages, with authentication preserved.
+- **Layer:** L2 headless daemon, CLI, hooks and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_003_ordinary_agents_and_workers_compose_and_update`, `fleet_view_send_003_wrong_token_and_previous_agent_are_refused`).
+- **Agent:** Recording ordinary pane and orchestration worker.
+- **Asserts:** An ordinary agent can send before a Brief request; ordinary and worker agents then publish a catalog-three page and replace its b section through both brief and fleet, and both get spellings print the same merged page with a unchanged. The per-agent read exposes each page, while the older dispatcher list stays empty. Forged and previous-agent tokens are refused and store no page for the replacement.
+- **Does not assert:** A real agent's choice to send or desktop rendering.
 - **Platform coverage:** mac+linux.
 
-##### fleet-view/send/004 — Unowned agents exclude a dispatcher and its dispatched unit.
+##### fleet-view/send/004 — The older listing keeps dispatcher rows even when ordinary agents publish.
 - **Layer:** L2 headless daemon and real dispatch CLI, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** recording dispatcher, single unit, hand-started pane and hand-started orchestration roles.
-- **Asserts:** ListFleetViews.unowned_agents contains the hand-started pane and roles but not the dispatcher or its unit.
+- **Asserts:** After an ordinary agent sends a composition, ListFleetViews.dispatchers still holds just the dispatcher. Its unowned_agents contains the hand-started pane and orchestration roles, excluding the dispatcher and its unit.
 - **Does not assert:** desktop Table rows or nested dispatched teams.
 - **Platform coverage:** mac+linux.
 
@@ -20088,11 +20088,11 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop drawing of the merged page, the user's place in it, or several sections in one update.
 - **Platform coverage:** mac+linux.
 
-##### fleet-view/send/009 — Replies reach the dispatcher's fleet row newest last, bounded.
-- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_009_replies_reach_the_view_newest_last_and_bounded`).
+##### fleet-view/send/009 — Retired replies change nothing and the current CLI explains retirement offline.
+- **Layer:** L2 headless daemon, raw hook and offline CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_009_old_reply_is_refused_without_storage_or_doorbell`, `fleet_view_send_009_reply_cli_is_a_notice_without_a_daemon`).
 - **Agent:** recording stand-in dispatcher.
-- **Asserts:** before any reply the row's replies are absent or empty; fleet send --reply stores its exact Unicode text with an RFC 3339 at; after forty replies the list is shorter than forty, holds the most recent in order, newest last, and the first has dropped off.
-- **Does not assert:** the answers field, desktop drawing, or replies captured without the CLI (none are).
+- **Asserts:** A raw old reply hook is refused with reply_removed and a sentence directing the agent to the conversation, leaving the row, inbox and recorded input unchanged. brief send --reply and fleet send --reply, with and without --answers, exit 0 with a retirement notice without a daemon; send help hides the retired options.
+- **Does not assert:** Changing the nonzero exit of an already-installed older CLI or desktop drawing.
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/send/010 — A section update is checked whole, and 64 sections of a large page apply at once.
@@ -20150,17 +20150,17 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 
 #### fleet-view/request
 
-##### fleet-view/request/001 — Only the selected dispatcher gets one short, deduplicated compose request.
-- **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`).
-- **Agent:** two recording dispatchers and one dispatched unit.
-- **Asserts:** RequestFleetView(force:false) with no view sends one deck message bound to the selected dispatcher, naming fleet catalog and fleet send; repeating it preserves asked_at without another message; the unit and other dispatcher receive nothing.
+##### fleet-view/request/001 — Only the selected live agent receives one short deduplicated Brief request.
+- **Layer:** L2 headless daemon and raw attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_001_only_selected_agent_is_asked_and_requests_dedupe`, `fleet_view_request_001_stale_agent_identity_reaches_nobody`).
+- **Agent:** Recording ordinary agents and a dispatcher.
+- **Asserts:** A successful per-agent read with view:null and asked_at:null distinguishes a live agent without a page from a refused stale identity and sends nothing. One request names brief catalog and brief send, reaches only the ordinary agent, and dedupes while pending. get-brief exposes asked_at, not_answering, checked_refs and deliveries. After pane reuse, stale reads and requests (including force) reach nobody; the current identity can be requested.
 - **Does not assert:** an agent composing the requested view.
 - **Platform coverage:** mac+linux.
 
-##### fleet-view/request/002 — Fresh views stay cheap, Refresh asks, and old views are requested again.
-- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+##### fleet-view/request/002 — Fresh pages stay cheap, Refresh asks for a whole page and old pages are requested again.
+- **Layer:** L2 headless daemon, hooks, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_002_fresh_force_and_age_rules`, `fleet_view_request_002_ordinary_agent_freshness_refresh_and_read`).
 - **Agent:** recording dispatcher.
-- **Asserts:** force:false does not ask for a fresh view; force:true does; an answered revision ages beyond DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and an ordinary request sends once, deduplicating its retry.
+- **Asserts:** The existing dispatcher freshness, forced refresh and age checks remain. For an ordinary agent, publication answers its request, a fresh open sends nothing and Refresh asks once for brief send --file rather than sections. get-brief carries the exact stored page, checked agent reference and a legacy page press receipt whose inbox body is precisely its prompt. ListFleetViews still lists no ordinary pages; Hello advertises brief.
 - **Does not assert:** the production 60-second default in wall-clock time.
 - **Platform coverage:** mac+linux.
 
@@ -20360,11 +20360,11 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** an id forgotten by time or capacity (the store's unit test covers both), a restarted daemon, or the desktop's Check again controls (vitest).
 - **Platform coverage:** linux.
 
-##### fleet-view/typed/026 — The line added under a press or a message fits the dispatcher's view.
-- **Layer:** L2 real daemon, hooks, CLI and attach, lane 1: the typed route and both handoffs from typed to inbox with a native composer (`tests/e2e_fleet_added_line.rs`), the native route through OpenCode's generated plugin (`tests/e2e_inbox_opencode.rs`, `typed_026_native_presses_carry_the_line_for_the_view`), and the inbox verbs (`tests/e2e_fleet_view.rs`, `typed_026_inbox_bodies_from_a_page_ask_for_its_sections`; `fleet-view/control/001` and `fleet-view/message/001` cover a view without a page). The four lines are written out in `tests/support/fleet_view_lines.rs`.
+##### fleet-view/typed/026 — Presses and older-desktop messages preserve their previewed text across delivery routes.
+- **Layer:** L2 real daemon, hooks, CLI and attach, lane 1: typed composer and fallback (`tests/e2e_fleet_added_line.rs`), native generated plugin (`tests/e2e_inbox_opencode.rs`, `typed_026_native_presses_preserve_exact_previewed_text`) and legacy inbox verbs (`tests/e2e_fleet_view.rs`).
 - **Agent:** synthetic Claude Code dispatcher, with a composer probe for the typed route and behind a launcher that swaps its executable for the handoffs; a fake OpenCode running the generated plugin; a recording stand-in for the inbox verbs.
-- **Asserts:** for a press on a page's button, a press on a button of a view without a page, and a message to a dispatcher with each, the agent receives the shown text, one newline and that case's line exactly: the page lines name `--sections` and not `--file`, the others `--file` and not `--sections`. On the typed route the press's receipt shows the same text. A typed press or message the deck cannot check the box for reaches the inbox with the line its view has, a message with its `Message from the user in Fleet: ` marker, and nothing is typed. With a PromptButton beside a page in one view (`typed_026_a_button_beside_a_page_gets_the_whole_view_line`), the page's button gets the page line, the one beside it the whole-view line, and a message the page line. For pages with no element a section update could replace (no id, a shared id, an element never closed; `typed_026_a_page_without_a_section_asks_for_the_whole_view`), a press of the page's button and a message get the whole-view lines, and the listing's `page_sections` reads false there and true for a page with an id. When one dispatcher publishes a page with an id, the whole page without one, then with one again (`typed_026_the_line_follows_the_page_each_publish_brings`), the press and message lines, `page_sections` and the aged page's open follow each publish: sections, whole view, sections. Section updates that would leave a page's one replaceable element unusable (a second `train` inside it, an unknown id, `train` left open by a script, `train` sent twice; `typed_026_a_section_update_never_leaves_a_page_without_a_section`) are refused, two that keep it are accepted, `page_sections` stays true throughout, and the press still asks for its section.
-- **Does not assert:** a view replaced while its press waits, the words the desktop shows, or a real agent following the line (lane 2, `fleet-view/live`).
+- **Asserts:** Typed composer logs, OpenCode native turns and inbox bodies contain exactly the previewed prompt with no appended instruction. Legacy inbox messages retain their usual Message from the user in Fleet prefix and envelope. Coverage includes pages, views without pages, buttons beside pages, pages gaining or losing replaceable sections, typed-to-inbox fallback and an ordinary agent page press. Section validity, page_sections and whole-page versus catch-up requests stay covered.
+- **Does not assert:** Real model output or desktop drawing.
 - **Platform coverage:** linux for the typed route and the handoffs; mac+linux for the others.
 
 ##### fleet-view/typed/027 — What Claude Code draws above its empty box does not hold a press, and never lets one in over the user's text.
@@ -20390,33 +20390,33 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 
 #### fleet-view/control
 
-##### fleet-view/control/001 — A PromptButton sends its exact text with an updated-view request once and tracks acknowledgement.
+##### fleet-view/control/001 — A PromptButton sends its exact text once and tracks acknowledgement.
 - **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** two recording dispatchers.
-- **Asserts:** FleetControl, naming the listing's `view_id`, preserves the shown Unicode, punctuation and newline, then appends one final line asking for `dot-agent-deck fleet send` after acting; repeating request_id returns the same message id without another message; only the selected dispatcher receives it; deliveries records only the shown text alongside source, time and state, and becomes delivered after acknowledgement.
+- **Asserts:** The legacy fleet-control route delivers the exact Unicode, punctuation and newline prompt without a suffix in the normal inbox envelope; its request id dedupes, other agents receive nothing and acknowledgement advances the delivery ledger.
 - **Does not assert:** desktop input interpolation, stale-view refusal (fleet-view/control/002) or a live dispatcher acting on the text.
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/control/002 — A press in a replaced dispatcher's view is refused.
 - **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** two recording dispatchers in turn in one pane.
-- **Asserts:** a dispatcher stopped and replaced in the same pane publishes revision 1 again with a different `view_id`; a FleetControl naming the old view's id, with the same revision, component id and text, is refused ("no longer shown", nothing sent), and so is one naming no view; the new view's press delivers its exact shown text plus one newline and the final request to send an updated fleet view after acting.
+- **Asserts:** Old and missing view identities are refused even when the replacement publishes the same revision and text. A press bound to the new view delivers its exact prompt without a suffix.
 - **Does not assert:** a daemon restart (the store is in memory, so nothing survives it to press) or the desktop's handling of the refusal.
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/control/003 — A control's values are checked against the view's inputs.
 - **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** one recording dispatcher.
-- **Asserts:** a PromptButton press whose ChoicePicker value is not one of the picker's options is refused; a press of twelve adjacent TextField placeholders whose final literal is missing is refused within seconds (the daemon fills the template from the values rather than searching the text); neither sends anything; the picker's button with an offered option delivers exactly its filled text plus one newline and the final request to send an updated fleet view after acting.
+- **Asserts:** An invalid picker option and incomplete adjacent placeholders are refused and send nothing. A valid option delivers precisely its substituted prompt without an update instruction appended.
 - **Does not assert:** every value rule (unit tests in `src/fleet_view.rs` cover multiplicity, duplicates, text bounds and repeated paths) or desktop drawing.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/message
 
-##### fleet-view/message/001 — An exact marked user message reaches only its dispatcher once and tracks acknowledgement.
+##### fleet-view/message/001 — An older desktop message reaches only its dispatcher once and tracks acknowledgement.
 - **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** two recording stand-in dispatchers and one dispatched unit.
-- **Asserts:** SendFleetViewMessage prefixes the user's exact Unicode, punctuation and newline text with `Message from the user in Fleet: ` and appends one newline plus the same updated-view request line as a press; only the selected dispatcher receives it, deduplication returns the same message_id, and its unit and another dispatcher receive nothing; the ledger preserves the user's text and becomes delivered after acknowledgement; blank messages send nothing; sending preserves the remembered version-two catalog, proved by publishing an Item without a new request; Hello advertises fleet-view-message and fleet-view-catalog-versions.
+- **Asserts:** The legacy send-fleet-view-message route delivers the exact Unicode, punctuation and newline text with its Message from the user in Fleet prefix and no suffix; retry dedupes, other agents receive nothing, acknowledgement advances its ledger, blank messages are refused and sending preserves the catalog version.
 - **Does not assert:** desktop message entry, live agent response or standing-preference storage.
 - **Platform coverage:** mac+linux.
 

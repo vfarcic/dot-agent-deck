@@ -7,8 +7,6 @@
 dot_agent_deck_test_harness::link!();
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
-#[path = "support/fleet_view_lines.rs"]
-mod lines;
 #[path = "support/inbox_route.rs"]
 mod route;
 
@@ -327,47 +325,98 @@ fn timestamp(value: &Value) -> chrono::DateTime<chrono::FixedOffset> {
         .expect("timestamp is RFC3339")
 }
 
-/// Scenario: Run fleet catalog in an isolated home with neither socket present. It prints the version-one input, reference and board components without Item, repository guidance or starting a daemon.
+fn request_brief(test: &FleetDeck, pane: &Pane, force: bool) -> Value {
+    let reply = inbox::attach(
+        &test.daemon,
+        json!({"op":"request-brief", "pane_id":pane.id, "agent_id":pane.agent,
+            "force":force, "catalog_version":3}),
+    );
+    assert_eq!(reply["ok"], true, "RequestBrief: {reply}");
+    assert!(reply["brief_request"]["asked"].is_boolean(), "{reply}");
+    reply["brief_request"].clone()
+}
+
+fn brief(test: &FleetDeck, pane: &Pane) -> Value {
+    let reply = inbox::attach(
+        &test.daemon,
+        json!({"op":"get-brief", "pane_id":pane.id, "agent_id":pane.agent}),
+    );
+    assert_eq!(reply["ok"], true, "GetBrief: {reply}");
+    let row = reply["brief"].clone();
+    assert!(row.is_object(), "GetBrief returns one agent's row: {reply}");
+    assert_eq!(row["dispatcher_pane_id"], pane.id, "{row}");
+    assert_eq!(row["agent_id"], pane.agent, "{row}");
+    row
+}
+
+fn raw_send(test: &FleetDeck, pane: &Pane, kind: &str, text: &str) -> Value {
+    let mut payload = inbox::request(pane, "fleet_view_send");
+    payload["kind"] = json!(kind);
+    payload["fleet_view"] = json!(text);
+    payload["timestamp"] = json!(chrono::Utc::now().to_rfc3339());
+    inbox::hook(&test.daemon, payload)
+}
+
+/// Scenario: Run brief catalog and its fleet alias in an isolated home with neither socket present, then read the top-level help. Both spellings print the same version-one catalog without starting a daemon, and help offers brief.
 #[test]
 #[spec("fleet-view/cli/001")]
 fn fleet_view_cli_001_catalog_needs_no_daemon() {
     let dir = common::harness_tempdir().unwrap();
     let hook = dir.path().join("absent-hook.sock");
     let attach = dir.path().join("absent-attach.sock");
-    let out = Command::new(common::contained_deck_binary())
-        .args(["fleet", "catalog"])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", dir.path())
-        .env("DOT_AGENT_DECK_STATE_DIR", dir.path().join("state"))
-        .env("DOT_AGENT_DECK_SOCKET", &hook)
-        .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach)
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(0), "catalog: {}", describe(&out));
-    let text = String::from_utf8_lossy(&out.stdout);
-    for name in [
-        "PromptButton",
-        "DeckRef",
-        "ChoicePicker",
-        "TextField",
-        "Board",
-    ] {
-        assert!(text.contains(name), "catalog lacks {name}: {text}");
+    let run = |args: &[&str]| {
+        Command::new(common::contained_deck_binary())
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.path())
+            .env("DOT_AGENT_DECK_STATE_DIR", dir.path().join("state"))
+            .env("DOT_AGENT_DECK_SOCKET", &hook)
+            .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    let mut catalogs = Vec::new();
+    for spelling in ["brief", "fleet"] {
+        let out = run(&[spelling, "catalog"]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{spelling} catalog: {}",
+            describe(&out)
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        for name in [
+            "PromptButton",
+            "DeckRef",
+            "ChoicePicker",
+            "TextField",
+            "Board",
+        ] {
+            assert!(text.contains(name), "catalog lacks {name}: {text}");
+        }
+        assert!(
+            text.contains("/fleet/v1/catalog.json"),
+            "default is version 1: {text}"
+        );
+        assert!(!text.contains("`Item`"), "version 1 omits Item: {text}");
+        assert!(!text.contains("Guidance for this repository"), "{text}");
+        catalogs.push(out.stdout);
     }
+    assert_eq!(catalogs[0], catalogs[1], "fleet is an alias of brief");
+    let help = run(&["--help"]);
+    assert!(help.status.success(), "{}", describe(&help));
     assert!(
-        text.contains("/fleet/v1/catalog.json"),
-        "default is version 1: {text}"
-    );
-    assert!(!text.contains("`Item`"), "version 1 must omit Item: {text}");
-    assert!(
-        !text.contains("Guidance for this repository"),
-        "a folder without guidance has no guidance heading: {text}"
+        String::from_utf8_lossy(&help.stdout)
+            .lines()
+            .any(|line| line.trim_start().starts_with("brief ")),
+        "brief is in help: {}",
+        describe(&help)
     );
     assert!(
         !hook.exists() && !attach.exists(),
-        "catalog must not spawn a daemon"
+        "catalog and help must not spawn a daemon"
     );
 }
 
@@ -942,65 +991,114 @@ fn fleet_view_send_010_a_section_update_is_checked_whole_and_scales() {
     assert!(!merged.contains("old-2737-"), "no old section is left");
 }
 
-/// Scenario: A dispatcher that has sent a view posts a reply through fleet send --reply, then forty more. The dispatcher's row in the fleet listing carries the replies newest last, each with its exact text and a timestamp, and keeps only a short bounded list, dropping the oldest.
+/// Scenario: Send the old reply hook from an agent with a stored page. The daemon refuses with a retirement code and a sentence directing the agent to the conversation, leaves the page and replies unchanged, and rings no doorbell.
 #[test]
 #[spec("fleet-view/send/009")]
-fn fleet_view_send_009_replies_reach_the_view_newest_last_and_bounded() {
-    const FIRST: &str = "Held issue 2616: café, `main`, nothing merged.";
-    const TOTAL: usize = 40;
+fn fleet_view_send_009_old_reply_is_refused_without_storage_or_doorbell() {
     let test = FleetDeck::new(&[]);
-    let dispatcher = test.dispatcher("fleet-replies");
+    let dispatcher = test.dispatcher("retired-reply");
     accepted(&test, &dispatcher, &view(), 1);
+    inbox::fetch(&test.daemon, &dispatcher, true);
     let before = entry(&test, &dispatcher);
-    assert!(
-        before["replies"].is_null() || before["replies"].as_array().is_some_and(Vec::is_empty),
-        "no replies before the dispatcher posts one: {before}"
-    );
-    let reply = |text: &str| {
-        let out = route::cli_output(
-            &test.daemon,
-            &dispatcher,
-            test.daemon.cwd(),
-            &["fleet", "send", "--reply", text],
-        );
-        assert_eq!(out.status.code(), Some(0), "reply: {}", describe(&out));
-    };
-    reply(FIRST);
-    let row = entry(&test, &dispatcher);
-    let replies = row["replies"]
-        .as_array()
-        .unwrap_or_else(|| panic!("the dispatcher's row carries replies: {row}"));
-    assert_eq!(replies.len(), 1, "{row}");
-    assert_eq!(replies[0]["text"], FIRST, "the reply's exact text: {row}");
-    timestamp(&replies[0]["at"]);
-
-    for n in 2..=TOTAL {
-        reply(&format!("reply-{n:02}"));
-    }
-    let row = entry(&test, &dispatcher);
-    let replies = row["replies"].as_array().expect("replies");
-    assert!(
-        !replies.is_empty() && replies.len() < TOTAL,
-        "replies are a short bounded list: {} of {TOTAL}",
-        replies.len()
+    let mail_before = ids(&test, &dispatcher);
+    let rings_before = inbox::rings(&dispatcher);
+    let bytes_before = inbox::bytes(&dispatcher);
+    let mut payload = inbox::request(&dispatcher, "fleet_view_send");
+    payload["kind"] = json!("reply");
+    payload["fleet_view"] = json!("Retired reply must not be stored");
+    payload["answers"] = json!("old-press-id");
+    payload["timestamp"] = json!(chrono::Utc::now().to_rfc3339());
+    let reply = inbox::hook(&test.daemon, payload);
+    assert_eq!(
+        reply["accepted"], false,
+        "old reply must be refused: {reply}"
     );
     assert_eq!(
-        replies.last().unwrap()["text"],
-        format!("reply-{TOTAL:02}"),
-        "newest last: {row}"
+        reply["code"], "reply_removed",
+        "stable retirement code: {reply}"
+    );
+    let sentence = reply["message"]
+        .as_str()
+        .expect("retirement sentence")
+        .to_lowercase();
+    assert!(
+        sentence.contains("repl")
+            && sentence.contains("removed")
+            && sentence.contains("conversation"),
+        "clear retirement notice: {reply}"
+    );
+    assert_eq!(
+        entry(&test, &dispatcher),
+        before,
+        "reply changes no stored row"
+    );
+    assert_eq!(ids(&test, &dispatcher), mail_before);
+    inbox::unchanged(&dispatcher, Duration::from_millis(350));
+    assert_eq!(
+        inbox::bytes(&dispatcher),
+        bytes_before,
+        "reply rings no doorbell"
+    );
+    assert_eq!(inbox::rings(&dispatcher), rings_before);
+}
+
+/// Scenario: Run send --reply, with and without --answers, through brief and fleet in an isolated home without a daemon. Both spellings exit successfully with a notice directing the agent to the conversation and leave both sockets absent; help hides the retired options.
+#[test]
+#[spec("fleet-view/send/009")]
+fn fleet_view_send_009_reply_cli_is_a_notice_without_a_daemon() {
+    let dir = common::harness_tempdir().unwrap();
+    let hook = dir.path().join("absent-hook.sock");
+    let attach = dir.path().join("absent-attach.sock");
+    let run = |args: &[&str]| {
+        Command::new(common::contained_deck_binary())
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.path())
+            .env("DOT_AGENT_DECK_STATE_DIR", dir.path().join("state"))
+            .env("DOT_AGENT_DECK_SOCKET", &hook)
+            .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    let mut wrong = Vec::new();
+    for spelling in ["brief", "fleet"] {
+        for answers in [false, true] {
+            let mut args = vec![spelling, "send", "--reply", "Answer in the conversation"];
+            if answers {
+                args.extend(["--answers", "old-press-id"]);
+            }
+            let out = run(&args);
+            let text = describe(&out).to_lowercase();
+            if !out.status.success()
+                || !text.contains("repl")
+                || !text.contains("removed")
+                || !text.contains("conversation")
+            {
+                wrong.push(format!("{spelling}, answers={answers}: {}", describe(&out)));
+            }
+        }
+        let help = run(&[spelling, "send", "--help"]);
+        if !help.status.success()
+            || String::from_utf8_lossy(&help.stdout).contains("--reply")
+            || String::from_utf8_lossy(&help.stdout).contains("--answers")
+        {
+            wrong.push(format!(
+                "{spelling} hides retired flags: {}",
+                describe(&help)
+            ));
+        }
+    }
+    assert!(
+        !hook.exists() && !attach.exists(),
+        "reply must not start a daemon"
     );
     assert!(
-        replies.iter().all(|r| r["text"] != FIRST),
-        "the oldest reply drops off: {row}"
+        wrong.is_empty(),
+        "retired replies are successful offline notices:\n{}",
+        wrong.join("\n")
     );
-    let texts: Vec<_> = replies
-        .iter()
-        .map(|r| r["text"].as_str().unwrap().to_owned())
-        .collect();
-    let expected: Vec<_> = ((TOTAL - replies.len() + 1)..=TOTAL)
-        .map(|n| format!("reply-{n:02}"))
-        .collect();
-    assert_eq!(texts, expected, "the most recent replies, in order");
 }
 
 /// Scenario: A dispatcher sends a page with a button whose decision name, then whose id, has 257 characters, first as a whole view and then as a section of a page the deck holds. Each time the deck refuses it with a reason that names the attribute, the limit, the length and a short name to use instead, and what it holds is unchanged. Both at 256 characters are accepted.
@@ -1286,23 +1384,134 @@ fn fleet_view_send_002_invalid_components_are_explained_and_not_stored() {
     assert!(entry(&test, &dispatcher)["view"].is_null());
 }
 
-/// Scenario: An ordinary pane tries to compose a fleet view. The CLI refuses it as dispatcher-only and the daemon keeps no composed views.
+/// Scenario: An ordinary agent and an orchestration worker each send a page, revise one section, and read it back with both brief and fleet. Their own pages keep the other section intact, while the older fleet listing still contains just dispatchers.
 #[test]
 #[spec("fleet-view/send/003")]
-fn fleet_view_send_003_only_dispatchers_can_compose() {
+fn fleet_view_send_003_ordinary_agents_and_workers_compose_and_update() {
     let test = FleetDeck::new(&[]);
     let plain = inbox::pane(&test.daemon, "hand-started");
+    let (_orchestrator, worker) = route::team(&test.daemon, false);
+    // Pin role removal independently of the new per-agent request verb.
     let out = send(&test, &plain, &view());
-    assert_eq!(out.status.code(), Some(1), "refusal: {}", describe(&out));
-    let reason = describe(&out).to_lowercase();
     assert!(
-        reason.contains("only dispatchers") && reason.contains("fleet view"),
-        "explain the restriction: {reason}"
+        out.status.success(),
+        "an ordinary agent can send: {}",
+        describe(&out)
     );
-    assert!(list(&test)["dispatchers"].as_array().unwrap().is_empty());
+    const PAGE: &str =
+        "<section id=\"a\">keep-this-section</section><section id=\"b\">before</section>";
+    const UPDATE: &str = "<section id=\"b\">after-brief-update</section>";
+    for pane in [&plain, &worker] {
+        request_brief(&test, pane, true);
+        let page_file = test.scratch.path().join(format!("brief-{}.json", pane.id));
+        let sections_file = test.scratch.path().join(format!("brief-{}.html", pane.id));
+        std::fs::write(&page_file, html_view(PAGE).to_string()).unwrap();
+        std::fs::write(&sections_file, UPDATE).unwrap();
+        for spelling in ["brief", "fleet"] {
+            let whole = route::cli_output(
+                &test.daemon,
+                pane,
+                test.daemon.cwd(),
+                &[spelling, "send", "--file", page_file.to_str().unwrap()],
+            );
+            assert!(
+                whole.status.success(),
+                "{spelling} send --file: {}",
+                describe(&whole)
+            );
+            let updated = route::cli_output(
+                &test.daemon,
+                pane,
+                test.daemon.cwd(),
+                &[
+                    spelling,
+                    "send",
+                    "--sections",
+                    sections_file.to_str().unwrap(),
+                ],
+            );
+            assert!(
+                updated.status.success(),
+                "{spelling} send --sections: {}",
+                describe(&updated)
+            );
+            let mut reads = Vec::new();
+            for get_spelling in ["brief", "fleet"] {
+                let got = route::cli_output(
+                    &test.daemon,
+                    pane,
+                    test.daemon.cwd(),
+                    &[get_spelling, "get"],
+                );
+                assert!(
+                    got.status.success(),
+                    "{get_spelling} get: {}",
+                    describe(&got)
+                );
+                let text = String::from_utf8_lossy(&got.stdout);
+                assert!(
+                    text.contains("<section id=\"a\">keep-this-section</section>")
+                        && text.contains("after-brief-update")
+                        && !text.contains(">before<"),
+                    "section merge read back: {text}"
+                );
+                reads.push(got.stdout);
+            }
+            assert_eq!(reads[0], reads[1], "both get spellings read the same page");
+        }
+        assert!(brief(&test, pane)["view"].is_object());
+    }
+    let listing = list(&test);
+    assert!(
+        listing["dispatchers"].as_array().unwrap().is_empty(),
+        "ordinary pages must not enter the older dispatcher list: {listing}"
+    );
 }
 
-/// Scenario: Start a dispatcher, its dispatched unit, a hand-started pane and a hand-started orchestration. ListFleetViews puts the hand-started agents below the fleet but excludes the dispatcher and its unit.
+/// Scenario: Try sending a page with a forged token, then replace an ordinary agent in the same pane and reuse the previous agent's token. Both requests are refused and leave the dispatcher listing empty; the replacement receives no inbox message.
+#[test]
+#[spec("fleet-view/send/003")]
+fn fleet_view_send_003_wrong_token_and_previous_agent_are_refused() {
+    let test = FleetDeck::new(&[]);
+    let first = route::start(&test.daemon, "brief-auth", json!({}));
+    let mut bad = inbox::request(&first, "fleet_view_send");
+    bad["fleet_view"] = json!(view().to_string());
+    bad["timestamp"] = json!(chrono::Utc::now().to_rfc3339());
+    bad["token"] = json!("forged-token");
+    let refused = inbox::hook(&test.daemon, bad);
+    assert_eq!(refused["accepted"], false, "wrong token: {refused}");
+    let stop = inbox::attach(&test.daemon, json!({"op":"stop-agent", "id":first.agent}));
+    assert_eq!(stop["ok"], true, "{stop}");
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            common::agent_records_on(test.daemon.attach_socket())
+                .iter()
+                .all(|r| r.id != first.agent)
+        }),
+        "previous fixture agent stopped"
+    );
+    let second = route::start(&test.daemon, "brief-auth", json!({}));
+    assert_ne!(first.agent, second.agent);
+    let before = ids(&test, &second);
+    let refused = raw_send(&test, &first, "view", &view().to_string());
+    assert_eq!(
+        refused["accepted"], false,
+        "previous agent token: {refused}"
+    );
+    assert!(list(&test)["dispatchers"].as_array().unwrap().is_empty());
+    assert_eq!(ids(&test, &second), before);
+    let own = raw_send(&test, &second, "get", "");
+    assert_eq!(
+        own["accepted"], false,
+        "replacement has no stored view: {own}"
+    );
+    assert!(
+        own["view"].is_null(),
+        "forged or retired sends stored no page: {own}"
+    );
+}
+
+/// Scenario: Start a dispatcher, its dispatched unit, a hand-started pane and a hand-started orchestration, then give the ordinary pane a page. ListFleetViews still lists just the dispatcher and keeps the hand-started agents in unowned_agents, excluding the dispatcher's unit.
 #[test]
 #[spec("fleet-view/send/004")]
 fn fleet_view_send_004_unowned_agents_exclude_dispatchers_and_units() {
@@ -1311,7 +1520,20 @@ fn fleet_view_send_004_unowned_agents_exclude_dispatchers_and_units() {
     let unit = test.unit(&dispatcher);
     let plain = inbox::pane(&test.daemon, "hand-started");
     let (orch, worker) = route::team(&test.daemon, false);
+    let sent = send(&test, &plain, &view());
+    assert!(
+        sent.status.success(),
+        "ordinary agent publishes before older-client listing: {}",
+        describe(&sent)
+    );
     let listing = list(&test);
+    let dispatchers = listing["dispatchers"].as_array().unwrap();
+    assert_eq!(
+        dispatchers.len(),
+        1,
+        "older client lists dispatchers only: {listing}"
+    );
+    assert_eq!(dispatchers[0]["agent_id"], dispatcher.agent);
     let unowned = listing["unowned_agents"].as_array().unwrap();
     for pane in [&plain, &orch, &worker] {
         assert!(
@@ -1732,46 +1954,181 @@ exec cat "${FLEET_TEST_GH_CALLS%/*}/$answer.json"
     );
 }
 
-/// Scenario: Open Fleet with no saved view, then immediately open it again. Exactly one short request naming the catalog and send commands reaches only the selected dispatcher, not its unit or another dispatcher.
+/// Scenario: Open Brief for an ordinary agent with no page, then reopen while its request is outstanding. One short request naming brief catalog and brief send reaches that agent, no other ordinary agent or dispatcher, and the per-agent read exposes its empty page and outstanding request.
 #[test]
 #[spec("fleet-view/request/001")]
-fn fleet_view_request_001_only_target_dispatcher_is_asked_and_requests_dedupe() {
-    let mut test = FleetDeck::new(&[]);
-    let dispatcher = test.dispatcher("fleet-dispatcher");
-    let other = test.dispatcher("other-dispatcher");
-    let unit = test.unit(&dispatcher);
-    let before = ids(&test, &dispatcher);
-    let unit_before = ids(&test, &unit);
+fn fleet_view_request_001_only_selected_agent_is_asked_and_requests_dedupe() {
+    let test = FleetDeck::new(&[]);
+    let agent = inbox::pane(&test.daemon, "brief-selected");
+    let other = inbox::pane(&test.daemon, "brief-other");
+    let dispatcher = test.dispatcher("brief-dispatcher");
+    let before = ids(&test, &agent);
     let other_before = ids(&test, &other);
-    let first = request(&test, &dispatcher, false);
+    let dispatcher_before = ids(&test, &dispatcher);
+    let empty = brief(&test, &agent);
+    assert!(
+        empty["view"].is_null(),
+        "a live agent with no page is a successful empty read: {empty}"
+    );
+    assert!(
+        empty["asked_at"].is_null(),
+        "read does not ask for a page: {empty}"
+    );
+    assert_eq!(ids(&test, &agent), before, "reading sends nothing");
+    let first = request_brief(&test, &agent, false);
     assert_eq!(first["asked"], true);
     timestamp(&first["asked_at"]);
-    let again = request(&test, &dispatcher, false);
-    assert_eq!(again["asked"], false, "unanswered request must dedupe");
+    let again = request_brief(&test, &agent, false);
+    assert_eq!(again["asked"], false, "outstanding request dedupes");
     assert_eq!(again["asked_at"], first["asked_at"]);
-    let added: Vec<_> = messages(&test, &dispatcher)
+    let row = brief(&test, &agent);
+    assert_eq!(row["asked_at"], first["asked_at"]);
+    assert_eq!(row["not_answering"], false);
+    assert!(
+        row["checked_refs"].is_object() && row["deliveries"].is_array(),
+        "read includes the renderer's row fields: {row}"
+    );
+    let added: Vec<_> = messages(&test, &agent)
         .into_iter()
         .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
         .collect();
-    assert_eq!(added.len(), 1, "exactly one compose request: {added:?}");
-    let message = &added[0];
-    assert_eq!(message["from"]["type"], "deck");
-    assert_eq!(message["bind_agent"], dispatcher.agent);
-    let text = message_body(message);
+    assert_eq!(added.len(), 1, "one compose request: {added:?}");
+    assert_eq!(added[0]["bind_agent"], agent.agent);
+    let text = message_body(&added[0]);
     assert!(
-        text.contains("dot-agent-deck fleet catalog"),
-        "request: {text}"
+        text.contains("dot-agent-deck brief catalog") && text.contains("dot-agent-deck brief send"),
+        "request points to composing instructions: {text}"
     );
-    assert!(
-        text.contains("dot-agent-deck fleet send"),
-        "request: {text}"
-    );
-    assert!(
-        text.len() < 1024,
-        "request is short, not an embedded catalog: {text}"
-    );
-    assert_eq!(ids(&test, &unit), unit_before);
+    assert!(text.len() < 1024, "request stays short: {text}");
     assert_eq!(ids(&test, &other), other_before);
+    assert_eq!(ids(&test, &dispatcher), dispatcher_before);
+}
+
+/// Scenario: Replace an ordinary agent in the same pane, then open or refresh Brief using the previous agent's identity and try reading that old page. The stale requests and read are refused, the replacement receives no message, and opening Brief with its current identity succeeds.
+#[test]
+#[spec("fleet-view/request/001")]
+fn fleet_view_request_001_stale_agent_identity_reaches_nobody() {
+    let test = FleetDeck::new(&[]);
+    let first = route::start(&test.daemon, "brief-reused", json!({}));
+    let stop = inbox::attach(&test.daemon, json!({"op":"stop-agent", "id":first.agent}));
+    assert_eq!(stop["ok"], true, "{stop}");
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            common::agent_records_on(test.daemon.attach_socket())
+                .iter()
+                .all(|r| r.id != first.agent)
+        }),
+        "previous fixture agent stopped"
+    );
+    let second = route::start(&test.daemon, "brief-reused", json!({}));
+    assert_ne!(first.agent, second.agent);
+    let before = ids(&test, &second);
+    let other = inbox::pane(&test.daemon, "brief-bystander");
+    let other_before = ids(&test, &other);
+    for op in ["request-brief", "get-brief"] {
+        for force in [false, true] {
+            let mut payload = json!({"op":op, "pane_id":second.id,"agent_id":first.agent});
+            if op == "request-brief" {
+                payload["force"] = json!(force);
+                payload["catalog_version"] = json!(3);
+            }
+            let refused = inbox::attach(&test.daemon, payload);
+            assert_eq!(refused["ok"], false, "stale {op}: {refused}");
+            assert!(
+                refused["error"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()),
+                "stale identity gets a reason: {refused}"
+            );
+            assert_eq!(ids(&test, &second), before);
+            assert_eq!(ids(&test, &other), other_before);
+        }
+    }
+    assert_eq!(request_brief(&test, &second, false)["asked"], true);
+    assert_eq!(ids(&test, &second).len(), before.len() + 1);
+    assert!(brief(&test, &second)["view"].is_null());
+}
+
+/// Scenario: Open an ordinary agent's Brief, publish its page, reopen it while fresh, then press Refresh. Fresh opens send nothing, Refresh asks for a whole page, and the per-agent read returns its page, checked agent reference and exact-text press receipt without adding it to the older dispatcher list.
+#[test]
+#[spec("fleet-view/request/002")]
+fn fleet_view_request_002_ordinary_agent_freshness_refresh_and_read() {
+    let test = FleetDeck::new(&[]);
+    let agent = inbox::pane(&test.daemon, "brief-fresh");
+    let other = inbox::pane(&test.daemon, "brief-reference");
+    assert_eq!(request_brief(&test, &agent, false)["asked"], true);
+    let page = format!(
+        "<section id=\"work\"><span data-fleet-ref=\"agent:{}\"></span><button data-fleet-prompt=\"Hold the release\">Hold</button></section>",
+        other.agent
+    );
+    let composition = html_view(&page);
+    let out = send(&test, &agent, &composition);
+    assert!(out.status.success(), "ordinary page: {}", describe(&out));
+    let before = ids(&test, &agent);
+    assert_eq!(request_brief(&test, &agent, false)["asked"], false);
+    assert_eq!(ids(&test, &agent), before);
+    let row = brief(&test, &agent);
+    assert_eq!(row["view"]["messages"], composition, "page round-trips");
+    assert!(
+        row["asked_at"].is_null(),
+        "publication answered request: {row}"
+    );
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            brief(&test, &agent)["checked_refs"]
+                .as_object()
+                .is_some_and(|r| r.contains_key(&format!("agent:{}", other.agent)))
+        }),
+        "checked page reference reaches the reader: {}",
+        brief(&test, &agent)
+    );
+    let pressed = inbox::attach(
+        &test.daemon,
+        json!({"op":"fleet-control", "dispatcher_pane_id":agent.id,
+        "revision":row["view"]["revision"], "view_id":row["view"]["view_id"],
+        "source_component_id":"page","text":"Hold the release","request_id":"brief-ordinary-press"}),
+    );
+    assert_eq!(pressed["ok"], true, "ordinary page press: {pressed}");
+    let added = messages(&test, &agent)
+        .into_iter()
+        .find(|m| m["id"] == pressed["fleet_control"]["message_id"])
+        .expect("ordinary agent receives page press");
+    assert_eq!(message_body(&added), "Hold the release");
+    assert!(
+        brief(&test, &agent)["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["request_id"] == "brief-ordinary-press" && d["text"] == "Hold the release"),
+        "reader receives the press ledger"
+    );
+    let before = ids(&test, &agent);
+    assert_eq!(request_brief(&test, &agent, true)["asked"], true);
+    let requests: Vec<_> = messages(&test, &agent)
+        .into_iter()
+        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(requests.len(), 1, "Refresh asks once: {requests:?}");
+    let text = message_body(&requests[0]);
+    assert!(
+        text.contains("brief send --file") && !text.contains("--sections"),
+        "Refresh asks for the whole page: {text}"
+    );
+    assert!(
+        list(&test)["dispatchers"].as_array().unwrap().is_empty(),
+        "old clients still list dispatchers only"
+    );
+    let hello = inbox::attach(
+        &test.daemon,
+        json!({"op":"hello", "client_version":dot_agent_deck::daemon_protocol::PROTOCOL_VERSION}),
+    );
+    assert!(
+        hello["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("brief")),
+        "new verbs advertise their capability: {hello}"
+    );
 }
 
 /// Scenario: Ask one dispatcher for catalog version two and another without a version, from a repository with guidance. Their short inbox requests name versions two and one without embedding the guidance; a lower-version request before the first dispatcher answers sends no second message and causes Item to be refused.
@@ -2037,10 +2394,10 @@ fn fleet_view_request_006_the_catch_up_names_a_section_the_deck_can_replace() {
     );
 }
 
-/// Scenario: A catalog-three dispatcher publishes a page with an id, then the whole page again with no id, then again with one. After each publish a press of the page's button and a message end with the line for that page: section lines, then the whole-view lines, then section lines again; the listing's page_sections follows (true, false, true), and once the small configured maximum age passes, the open after the page without an id asks for the whole page while the open after the last asks for a catch-up by sections.
+/// Scenario: A dispatcher publishes a page with sections, without sections, and with sections again. Each press and older-desktop message delivers its exact text without a suffix; page_sections still follows the saved page, and aged requests still ask for sections or the whole page as appropriate.
 #[test]
 #[spec("fleet-view/typed/026")]
-fn typed_026_the_line_follows_the_page_each_publish_brings() {
+fn typed_026_page_replacement_keeps_exact_press_text_and_section_requests() {
     let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS", "3")]);
     let dispatcher = test.dispatcher("fleet-sections-flip");
     assert_eq!(
@@ -2063,25 +2420,20 @@ fn typed_026_the_line_follows_the_page_each_publish_brings() {
                 "revision {revision}: page_sections is {listed}, expected {sections}"
             ));
         }
-        let (press_line, message_line) = if sections {
-            (lines::PRESS_PAGE, lines::MESSAGE_PAGE)
-        } else {
-            (lines::PRESS_WHOLE_VIEW, lines::MESSAGE_WHOLE_VIEW)
-        };
         for (name, request, expected) in [
             (
                 "a press",
                 json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id,
                     "revision":revision, "view_id":view_id, "source_component_id":"page",
                     "text":"Hold the release", "request_id":format!("flip-press-{revision}")}),
-                format!("Hold the release\n{press_line}"),
+                "Hold the release".to_owned(),
             ),
             (
                 "a message",
                 json!({"op":"send-fleet-view-message", "dispatcher_pane_id":dispatcher.id,
                     "expected_agent_id":dispatcher.agent,
                     "text":CONTROL_TEXT, "request_id":format!("flip-message-{revision}")}),
-                format!("Message from the user in Fleet: {CONTROL_TEXT}\n{message_line}"),
+                format!("Message from the user in Fleet: {CONTROL_TEXT}"),
             ),
         ] {
             let before = ids(&test, &dispatcher);
@@ -2125,7 +2477,7 @@ fn typed_026_the_line_follows_the_page_each_publish_brings() {
             "revision {revision}: one request: {added:?}"
         );
         let text = message_body(&added[0]);
-        let by_sections = text.contains("fleet get") && text.contains("--sections");
+        let by_sections = text.contains("brief get") && text.contains("--sections");
         if by_sections != sections {
             wrong.push(format!(
                 "revision {revision}: the open of the aged page asked {text}"
@@ -2134,12 +2486,12 @@ fn typed_026_the_line_follows_the_page_each_publish_brings() {
     }
     assert!(
         wrong.is_empty(),
-        "each publish must bring the lines its page has:\n{}",
+        "page replacement preserves exact press text and request mode:\n{}",
         wrong.join("\n")
     );
 }
 
-/// Scenario: A dispatcher publishes a page whose one replaceable element is its `train` section, then sends section updates that would leave no element a section update could replace: `train` with a second `train` inside, a section the page does not have, `train` left open by a script, and `train` sent twice. Each is refused and the page stays as it was; two updates that keep `train` (one with an element left open inside it) are accepted. Throughout, the listing's page_sections stays true, and a press of the page's button still asks for its section.
+/// Scenario: A dispatcher sends section updates that would destroy its last replaceable section and updates that preserve it. Invalid updates leave the page unchanged, valid ones advance its revision, and a page press delivers exactly its previewed prompt.
 #[test]
 #[spec("fleet-view/typed/026")]
 fn typed_026_a_section_update_never_leaves_a_page_without_a_section() {
@@ -2208,7 +2560,7 @@ fn typed_026_a_section_update_never_leaves_a_page_without_a_section() {
         .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
         .collect();
     assert_eq!(added.len(), 1, "one press: {added:?}");
-    let expected = format!("Hold the release\n{}", lines::PRESS_PAGE);
+    let expected = "Hold the release";
     if message_body(&added[0]) != expected {
         wrong.push(format!("the press holds {:?}", message_body(&added[0])));
     }
@@ -2340,7 +2692,7 @@ fn fleet_view_request_003_unanswered_marker_clears_on_publication() {
     assert_eq!(ids(&test, &dispatcher), after_request);
 }
 
-/// Scenario: Against a daemon advertising typed presses, use the legacy fleet-control verb to press a PromptButton containing punctuation, Unicode and a newline, then retry its request id. The dispatcher's inbox receives that unchanged text once with a final updated-view request, while the listing tracks acknowledgement.
+/// Scenario: Use the legacy fleet-control verb to press a button containing punctuation, Unicode and a newline, then retry its request id. The inbox receives the exact previewed text once without appended instructions, while the listing tracks acknowledgement.
 #[test]
 #[spec("fleet-view/control/001")]
 fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
@@ -2396,13 +2748,11 @@ fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
         "one control delivery despite retry: {added:?}"
     );
     assert_eq!(added[0]["id"], id);
-    const UPDATE_REQUEST: &str = lines::PRESS_WHOLE_VIEW;
     assert_eq!(
         message_body(&added[0]),
-        format!("{shown}\n{UPDATE_REQUEST}"),
-        "deliver the exact shown text followed by one final updated-view request line"
+        shown,
+        "deliver exactly the shown text with nothing appended"
     );
-    assert_eq!(message_body(&added[0]).lines().last(), Some(UPDATE_REQUEST));
     assert_eq!(added[0]["bind_agent"], dispatcher.agent);
     assert_eq!(ids(&test, &other), other_before);
     let current = entry(&test, &dispatcher);
@@ -2428,7 +2778,7 @@ fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
     );
 }
 
-/// Scenario: Against a daemon advertising typed presses, send a message through the legacy send-fleet-view-message verb and retry its request id. Its marked body reaches only that dispatcher's inbox once and acknowledgement updates the ledger; blank messages are refused and sending preserves the remembered catalog version.
+/// Scenario: Send an older desktop Fleet message and retry its request id. Its marked text reaches only that dispatcher once with nothing appended, acknowledgement updates its ledger, blank messages are refused and catalog negotiation is preserved.
 #[test]
 #[spec("fleet-view/message/001")]
 fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
@@ -2469,10 +2819,7 @@ fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
     ));
     assert_eq!(
         message_body(&added[0]),
-        format!(
-            "Message from the user in Fleet: {CONTROL_TEXT}\n{}",
-            lines::MESSAGE_WHOLE_VIEW
-        )
+        format!("Message from the user in Fleet: {CONTROL_TEXT}")
     );
     assert_eq!(added[0]["bind_agent"], dispatcher.agent);
     assert_eq!(ids(&test, &unit), unit_before);
@@ -2549,10 +2896,10 @@ fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
     }
 }
 
-/// Scenario: A dispatcher publishes a page with one button. Pressing it through the legacy fleet-control verb, and writing to the dispatcher through send-fleet-view-message, each post one inbox message that ends with the line for a page: update it by section, with no mention of sending the whole view.
+/// Scenario: A dispatcher publishes a page with one button. A legacy page press and an older-desktop message each deliver the previewed text in the normal inbox envelope with no update instruction appended.
 #[test]
 #[spec("fleet-view/typed/026")]
-fn typed_026_inbox_bodies_from_a_page_ask_for_its_sections() {
+fn typed_026_page_inbox_bodies_preserve_exact_previewed_text() {
     let test = FleetDeck::new(&[]);
     let dispatcher = test.dispatcher("fleet-page-line");
     assert_eq!(
@@ -2568,17 +2915,14 @@ fn typed_026_inbox_bodies_from_a_page_ask_for_its_sections() {
             json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id,
                 "revision":1, "view_id":view_id, "source_component_id":"page",
                 "text":"Hold the release", "request_id":"page-line-press"}),
-            format!("Hold the release\n{}", lines::PRESS_PAGE),
+            "Hold the release".to_owned(),
         ),
         (
             "a message",
             json!({"op":"send-fleet-view-message", "dispatcher_pane_id":dispatcher.id,
                 "expected_agent_id":dispatcher.agent,
                 "text":CONTROL_TEXT, "request_id":"page-line-message"}),
-            format!(
-                "Message from the user in Fleet: {CONTROL_TEXT}\n{}",
-                lines::MESSAGE_PAGE
-            ),
+            format!("Message from the user in Fleet: {CONTROL_TEXT}"),
         ),
     ] {
         let before = ids(&test, &dispatcher);
@@ -2598,7 +2942,7 @@ fn typed_026_inbox_bodies_from_a_page_ask_for_its_sections() {
     }
     assert!(
         wrong.is_empty(),
-        "a page's inbox messages must ask for its sections:\n{}",
+        "page inbox bodies contain exactly the previewed text:\n{}",
         wrong.join("\n")
     );
 }
@@ -2621,10 +2965,10 @@ const PAGES_WITHOUT_SECTIONS: [(&str, &str); 3] = [
     ),
 ];
 
-/// Scenario: A dispatcher publishes a page the deck accepts but holds no element a section update could replace: no id, an id two elements share, or an id on an element never closed. Pressing its button and writing to the dispatcher each post an inbox message ending with the line that asks for the whole view, never for sections, and the listing says the page has no sections; a page with an id says it has.
+/// Scenario: A dispatcher publishes pages without a replaceable section, then one with a section. The listing reports section availability correctly, and legacy presses and older-desktop messages deliver their text without appended instructions in either case.
 #[test]
 #[spec("fleet-view/typed/026")]
-fn typed_026_a_page_without_a_section_asks_for_the_whole_view() {
+fn typed_026_pages_without_sections_preserve_exact_previewed_text() {
     let test = FleetDeck::new(&[]);
     let mut wrong = Vec::new();
     for (case, (page, html)) in PAGES_WITHOUT_SECTIONS.iter().enumerate() {
@@ -2647,17 +2991,14 @@ fn typed_026_a_page_without_a_section_asks_for_the_whole_view() {
                 json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id,
                     "revision":1, "view_id":view_id, "source_component_id":"page",
                     "text":"Hold the release", "request_id":format!("no-section-press-{case}")}),
-                format!("Hold the release\n{}", lines::PRESS_WHOLE_VIEW),
+                "Hold the release".to_owned(),
             ),
             (
                 "a message",
                 json!({"op":"send-fleet-view-message", "dispatcher_pane_id":dispatcher.id,
                     "expected_agent_id":dispatcher.agent,
                     "text":CONTROL_TEXT, "request_id":format!("no-section-message-{case}")}),
-                format!(
-                    "Message from the user in Fleet: {CONTROL_TEXT}\n{}",
-                    lines::MESSAGE_WHOLE_VIEW
-                ),
+                format!("Message from the user in Fleet: {CONTROL_TEXT}"),
             ),
         ] {
             let before = ids(&test, &dispatcher);
@@ -2694,7 +3035,7 @@ fn typed_026_a_page_without_a_section_asks_for_the_whole_view() {
     }
     assert!(
         wrong.is_empty(),
-        "a page with no section the deck would accept must be asked for whole:\n{}",
+        "pages without sections preserve exact delivery and section availability:\n{}",
         wrong.join("\n")
     );
 }
@@ -2795,10 +3136,7 @@ fn fleet_view_message_002_a_reused_pane_refuses_the_old_dispatchers_message() {
     assert_eq!(added[0]["bind_agent"], second.agent);
     assert_eq!(
         message_body(&added[0]),
-        format!(
-            "Message from the user in Fleet: {CONTROL_TEXT}\n{}",
-            lines::MESSAGE_WHOLE_VIEW
-        )
+        format!("Message from the user in Fleet: {CONTROL_TEXT}")
     );
 }
 
@@ -2812,7 +3150,7 @@ fn view_id_of(test: &FleetDeck, pane: &Pane) -> String {
         .to_owned()
 }
 
-/// Scenario: A dispatcher publishes a view; it is stopped and a new dispatcher starts in the same pane and publishes the same view, again as revision one. Pressing the old view's button, with the same revision, component id and text, is refused and sends nothing, as is a press naming no view; the new view's press delivers its shown text followed by one newline and the request to send an updated fleet view after acting.
+/// Scenario: Replace a dispatcher in the same pane with a new one publishing the same first revision. Old and unnamed view presses reach nobody, while a press in the replacement view delivers the exact prompt without a suffix.
 #[test]
 #[spec("fleet-view/control/002")]
 fn fleet_view_control_002_a_press_in_a_replaced_dispatchers_view_is_refused() {
@@ -2879,13 +3217,10 @@ fn fleet_view_control_002_a_press_in_a_replaced_dispatchers_view_is_refused() {
         .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
         .collect();
     assert_eq!(added.len(), 1, "{added:?}");
-    assert_eq!(
-        message_body(&added[0]),
-        format!("{CONTROL_TEXT}\n{}", lines::PRESS_WHOLE_VIEW)
-    );
+    assert_eq!(message_body(&added[0]), CONTROL_TEXT);
 }
 
-/// Scenario: A dispatcher publishes a view with a hold-or-merge picker, a text field and buttons using them. A press whose picker value is not one of the offered options, and a press of twelve adjacent text placeholders whose final letter is missing, are both refused at once and send nothing; the picker's button with an offered option delivers exactly its filled text followed by one newline and the request to send an updated fleet view after acting.
+/// Scenario: Press buttons with an invalid picker option and an incomplete text substitution; both are refused and send nothing. A press with an offered option delivers exactly its filled prompt without appended instructions.
 #[test]
 #[spec("fleet-view/control/003")]
 fn fleet_view_control_003_values_are_checked_against_the_views_inputs() {
@@ -2954,8 +3289,5 @@ fn fleet_view_control_003_values_are_checked_against_the_views_inputs() {
         .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
         .collect();
     assert_eq!(added.len(), 1, "{added:?}");
-    assert_eq!(
-        message_body(&added[0]),
-        format!("Do merge now\n{}", lines::PRESS_WHOLE_VIEW)
-    );
+    assert_eq!(message_body(&added[0]), "Do merge now");
 }

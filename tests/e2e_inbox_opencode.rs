@@ -82,19 +82,15 @@ fn typed_011_opencode_native_press_waits_and_arrives_unframed() {
     }
 }
 
-/// Scenario: Press a button, then write a message, to a busy OpenCode dispatcher whose Fleet view is a page, and to one whose view has no page. Once idle, its plugin receives the shown text and the added line for that view: sections for the page, the whole view for the other.
+/// Scenario: Press a page or structured button and send an older-desktop message to a busy OpenCode dispatcher. When it becomes idle, its generated plugin receives exactly the previewed text without appended instructions.
 #[test]
 #[spec("fleet-view/typed/026")]
-fn typed_026_native_presses_carry_the_line_for_the_view() {
-    use native::lines;
+fn typed_026_native_presses_preserve_exact_previewed_text() {
     let mut wrong = Vec::new();
-    for (page, press_line, message_line) in [
-        (true, lines::PRESS_PAGE, lines::MESSAGE_PAGE),
-        (false, lines::PRESS_WHOLE_VIEW, lines::MESSAGE_WHOLE_VIEW),
-    ] {
-        for (press, shown, line) in [
-            (true, "Review the native page", press_line),
-            (false, "What is left to review?", message_line),
+    for page in [true, false] {
+        for (press, shown) in [
+            (true, "Review the native page"),
+            (false, "What is left to review?"),
         ] {
             let op = native_opencode(false, false);
             let entry = if page {
@@ -128,7 +124,7 @@ fn typed_026_native_presses_carry_the_line_for_the_view() {
                 "page={page} press={press}: the plugin receives the turn: {:?}",
                 op.prompts()
             );
-            let (received, expected) = (received().unwrap(), format!("{shown}\n{line}"));
+            let (received, expected) = (received().unwrap(), shown);
             if received != expected {
                 wrong.push(format!(
                     "page={page} press={press}: the agent reads {received:?}, expected {expected:?}"
@@ -138,7 +134,7 @@ fn typed_026_native_presses_carry_the_line_for_the_view() {
     }
     assert!(
         wrong.is_empty(),
-        "a native press must carry the line for the view:\n{}",
+        "native turns must contain the previewed text with nothing appended:\n{}",
         wrong.join("\n")
     );
 }

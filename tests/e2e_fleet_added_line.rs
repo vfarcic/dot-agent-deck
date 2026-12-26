@@ -1,16 +1,13 @@
 #![cfg(all(feature = "e2e", target_os = "linux"))]
 
-//! The line the deck adds under a Fleet press or message names only the
-//! command that works for the view the dispatcher has. Driven through the real
-//! daemon and a native synthetic composer: what the agent reads is taken from
-//! its own turn log, or from its inbox when the deck hands a typed press over.
+//! Presses and older-desktop messages preserve their previewed text across
+//! typed and inbox routes. The composer turn log and inbox body are observed
+//! through the real daemon, without a model or credential.
 dot_agent_deck_test_harness::link!(then = live::native_entry);
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
 #[path = "support/inbox_view.rs"]
 mod inbox_view;
-#[path = "support/fleet_view_lines.rs"]
-mod lines;
 #[path = "support/live_segments.rs"]
 mod live;
 
@@ -27,27 +24,12 @@ const MESSAGE_TEXT: &str = "What is still open?";
 const PAGE: &str = "<!doctype html><html><body><section id=\"release\"><button id=\"go\" data-fleet-prompt=\"Run the release check\">Run check</button></section></body></html>";
 const SCHEDULE: (&str, &str) = ("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "30000");
 
-/// What is sent, the view it is sent from, and the line it must end with.
-const CASES: [(&str, bool, bool, &str); 4] = [
-    ("a press on a page", true, true, lines::PRESS_PAGE),
-    (
-        "a press on a view without a page",
-        true,
-        false,
-        lines::PRESS_WHOLE_VIEW,
-    ),
-    (
-        "a message to a dispatcher with a page",
-        false,
-        true,
-        lines::MESSAGE_PAGE,
-    ),
-    (
-        "a message to a dispatcher without a page",
-        false,
-        false,
-        lines::MESSAGE_WHOLE_VIEW,
-    ),
+/// Case description, whether it is a press, and whether the view is a page.
+const CASES: [(&str, bool, bool); 4] = [
+    ("a press on a page", true, true),
+    ("a press on a view without a page", true, false),
+    ("a message to a dispatcher with a page", false, true),
+    ("a message to a dispatcher without a page", false, false),
 ];
 
 fn as_agent(f: &Fixture, args: &[&str]) -> Output {
@@ -83,6 +65,15 @@ fn fleet(f: &Fixture) -> Value {
         .find(|e| e["dispatcher_pane_id"] == PANE)
         .unwrap_or_else(|| panic!("fixture must be a dispatcher: {r}"))
         .clone()
+}
+
+fn ordinary_brief(f: &Fixture) -> Value {
+    let reply = inbox::attach(
+        &f.daemon,
+        json!({"op":"get-brief", "pane_id":PANE, "agent_id":f.agent}),
+    );
+    assert_eq!(reply["ok"], true, "ordinary Brief read: {reply}");
+    reply["brief"].clone()
 }
 
 /// Publish a view whose one button sends [`BUTTON_TEXT`]: a page, or a view
@@ -147,20 +138,20 @@ fn turns(f: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// Scenario: Give a dispatcher a Fleet view that is a page, or one without a page, then press its button or write to it in Message the dispatcher. The turn its composer receives is the shown text and the added line that fits that view: sections for a page, the whole view otherwise, never both.
+/// Scenario: Give a dispatcher a page or a structured view, then press its button or send an older-desktop message. Its real synthetic composer receives exactly the previewed text without an added instruction.
 #[test]
 #[spec("fleet-view/typed/026")]
-fn typed_026_the_added_line_fits_the_dispatchers_view() {
+fn typed_026_typed_turns_preserve_exact_previewed_text() {
     let mut wrong = Vec::new();
-    for (case, press, page, line) in CASES {
+    for (case, press, page) in CASES {
         let f = Fixture::dispatcher("claude", &[SCHEDULE]);
         f.hook_event("session_start");
         f.hook_event("thinking");
         let entry = publish(&f, page);
         let result = send(&f, &entry, press);
         let shown = if press { BUTTON_TEXT } else { MESSAGE_TEXT };
-        let expected = format!("{shown}\n{line}");
-        if result["typed_text"] != expected.as_str() {
+        let expected = shown;
+        if result["typed_text"] != expected {
             wrong.push(format!(
                 "{case}: the receipt shows {}, expected {expected:?}",
                 result["typed_text"]
@@ -182,17 +173,17 @@ fn typed_026_the_added_line_fits_the_dispatchers_view() {
     }
     assert!(
         wrong.is_empty(),
-        "the added line must fit the dispatcher's view:\n{}",
+        "typed turns must contain the previewed text with nothing appended:\n{}",
         wrong.join("\n")
     );
 }
 
-/// Scenario: Start a dispatcher whose input box the deck cannot check, give it a page or a view without one, then press its button or write to it. The deck cannot type the press, so after the shortened bound it posts it to the dispatcher's inbox, with the shown text and the same added line the typed press would have had for that view.
+/// Scenario: Start a dispatcher whose input box cannot be checked, publish a page or structured view, and press its button or send an older-desktop message. After the shortened fallback bound the inbox contains the previewed text with nothing appended, inside the normal message envelope; no turn was typed.
 #[test]
 #[spec("fleet-view/typed/026")]
-fn typed_026_a_press_handed_to_the_inbox_keeps_the_line_for_its_view() {
+fn typed_026_inbox_fallback_preserves_exact_previewed_text() {
     let mut wrong = Vec::new();
-    for (case, press, page, line) in CASES {
+    for (case, press, page) in CASES {
         let env = [
             SCHEDULE,
             (
@@ -224,9 +215,9 @@ fn typed_026_a_press_handed_to_the_inbox_keeps_the_line_for_its_view() {
         send(&f, &entry, press);
         f.hook_event("idle");
         let body = if press {
-            format!("{BUTTON_TEXT}\n{line}")
+            BUTTON_TEXT.to_owned()
         } else {
-            format!("Message from the user in Fleet: {MESSAGE_TEXT}\n{line}")
+            format!("Message from the user in Fleet: {MESSAGE_TEXT}")
         };
         let shown = if press { BUTTON_TEXT } else { MESSAGE_TEXT };
         assert!(
@@ -258,15 +249,15 @@ fn typed_026_a_press_handed_to_the_inbox_keeps_the_line_for_its_view() {
     }
     assert!(
         wrong.is_empty(),
-        "a press handed to the inbox must keep the line for its view:\n{}",
+        "inbox fallback must contain the previewed text with nothing appended:\n{}",
         wrong.join("\n")
     );
 }
 
-/// Scenario: A dispatcher's view holds a page and, beside it, a button of the deck's own (a PromptButton). A press of the page's button carries the line that updates sections; a press of the button beside it carries the whole-view line, because a section update cannot change that button. A message carries the page's line.
+/// Scenario: Publish a page beside a structured PromptButton. Press each button and send an older-desktop message; their typed receipts contain exactly the previewed text, independent of which component supplied it.
 #[test]
 #[spec("fleet-view/typed/026")]
-fn typed_026_a_button_beside_a_page_gets_the_whole_view_line() {
+fn typed_026_page_and_structured_buttons_preserve_exact_previewed_text() {
     const BESIDE: &str = "Hold the release";
     let f = Fixture::dispatcher("claude", &[SCHEDULE]);
     f.hook_event("session_start");
@@ -291,35 +282,73 @@ fn typed_026_a_button_beside_a_page_gets_the_whole_view_line() {
             "revision":entry["view"]["revision"],"view_id":entry["view"]["view_id"],
             "source_component_id":source,"text":text,"values":{}})
     };
-    for (id, press, shown, line) in [
-        (
-            "page-button",
-            press("go", BUTTON_TEXT),
-            BUTTON_TEXT,
-            lines::PRESS_PAGE,
-        ),
-        (
-            "beside",
-            press("beside", BESIDE),
-            BESIDE,
-            lines::PRESS_WHOLE_VIEW,
-        ),
+    for (id, press, shown) in [
+        ("page-button", press("go", BUTTON_TEXT), BUTTON_TEXT),
+        ("beside", press("beside", BESIDE), BESIDE),
         (
             "message",
             json!({"kind":"fleet_message","dispatcher_pane_id":PANE,
                 "expected_agent_id":f.agent,"text":MESSAGE_TEXT}),
             MESSAGE_TEXT,
-            lines::MESSAGE_PAGE,
         ),
     ] {
         let reply = inbox::attach(
             &f.daemon,
             json!({"op":"typed-press","request_id":id,"press":press}),
         );
-        assert_eq!(
-            reply["typed_press"]["typed_text"],
-            format!("{shown}\n{line}"),
-            "{id}: {reply}"
-        );
+        assert_eq!(reply["typed_press"]["typed_text"], shown, "{id}: {reply}");
     }
+}
+
+/// Scenario: Open Brief on an ordinary Claude stand-in, publish a page and press its button while it is busy. When it becomes idle, its synthetic composer receives exactly the page's previewed prompt without added instructions, and the per-agent read exposes the press receipt.
+#[test]
+#[spec("fleet-view/typed/026")]
+fn typed_026_an_ordinary_agents_page_reaches_its_composer_verbatim() {
+    let f = Fixture::with_env("claude", &[SCHEDULE]);
+    f.hook_event("session_start");
+    f.hook_event("thinking");
+    let asked = inbox::attach(
+        &f.daemon,
+        json!({"op":"request-brief", "pane_id":PANE, "agent_id":f.agent, "force":false, "catalog_version":3}),
+    );
+    assert_eq!(
+        asked["brief_request"]["asked"], true,
+        "ordinary compose request: {asked}"
+    );
+    let view = json!([
+        {"version":"1.0","createSurface":{"surfaceId":"fleet","catalogId":dot_agent_deck::fleet_view::CATALOG_ID}},
+        {"version":"1.0","updateComponents":{"surfaceId":"fleet","components":[
+            {"id":"root","component":"Column","children":["go"]},
+            {"id":"go","component":"HtmlPage","html":PAGE}
+        ]}},
+        {"version":"1.0","updateDataModel":{"surfaceId":"fleet","path":"/composedAt","value":chrono::Utc::now().to_rfc3339()}}
+    ]);
+    let file = f.daemon.home.join("ordinary-brief.json");
+    fs::write(&file, view.to_string()).unwrap();
+    let out = as_agent(&f, &["fleet", "send", "--file", file.to_str().unwrap()]);
+    assert!(out.status.success(), "ordinary agent publishes: {out:?}");
+    let result = send(&f, &ordinary_brief(&f), true);
+    assert_eq!(result["typed_text"], BUTTON_TEXT);
+    f.hook_event("idle");
+    assert!(
+        common::wait_until(WAIT, || turns(&f)
+            .iter()
+            .any(|t| t.starts_with(BUTTON_TEXT))),
+        "ordinary composer receives press: {:?}; screen {}",
+        turns(&f),
+        f.screen()
+    );
+    let received: Vec<_> = turns(&f)
+        .into_iter()
+        .filter(|turn| turn.starts_with(BUTTON_TEXT))
+        .collect();
+    assert_eq!(received, vec![BUTTON_TEXT.to_owned()]);
+    assert!(
+        ordinary_brief(&f)["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["text"] == BUTTON_TEXT),
+        "ordinary reader receives press ledger"
+    );
 }
