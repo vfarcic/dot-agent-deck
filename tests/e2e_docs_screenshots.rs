@@ -7119,7 +7119,7 @@ fn docs_screenshot_agent_permission_allow_focused() {
             .is_some_and(|cells| {
                 cells
                     .iter()
-                    .all(|cell| cell.bgcolor == vt100::Color::Idx(3))
+                    .all(|cell| cell.inverse && cell.fgcolor == vt100::Color::Idx(3))
             })
     };
     assert!(
