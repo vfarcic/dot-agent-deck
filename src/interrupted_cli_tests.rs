@@ -1350,6 +1350,56 @@ fn a_start_over_says_what_it_started_or_why_it_did_not() {
     assert!(out.stdout.contains(words::START_OVER_WOULD));
 }
 
+/// PRD #2828: a dispatched team's lead whose team is not approved, or is gone
+/// from the project's configuration, is refused with the reason, and the
+/// command that approves the team is printed whole. A control character in the
+/// reason is escaped, and a reason without end is cut.
+#[test]
+fn a_refused_start_over_of_a_teams_lead_says_why() {
+    let said = |why: &str| {
+        let attempt = crate::work_journal::AttemptId::parse(ATTEMPT);
+        let out = render_start_over(&words::StartOverOutcome {
+            refused: Some(words::RestoreRefused::team_brief(attempt, why)),
+            ..Default::default()
+        });
+        assert_eq!(out.code, EXIT_REFUSED);
+        out.stderr
+    };
+    let folder = std::path::Path::new("/home/dev/code/shop-dispatch-login");
+    let unapproved = crate::project_trust::refusal_text(
+        std::path::Path::new("/home/dev/code/shop"),
+        folder,
+        "team",
+        &crate::project_trust::TrustVerdict::NeverApproved,
+    );
+    let command = crate::project_trust::approve_command(folder, "team");
+    let shown = said(&unapproved);
+    assert!(
+        shown.trim_end().ends_with(&format!(" with: {command}")),
+        "the whole command: {shown}"
+    );
+    assert!(shown.starts_with("Refused: "), "{shown}");
+    assert!(
+        shown.trim_end().chars().count() <= words::MAX_SHOWN_CHARS,
+        "a client that does not know the code shows it whole too: {shown}"
+    );
+
+    let gone = "no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login";
+    let shown = said(gone);
+    assert!(shown.trim_end().ends_with(gone), "{shown}");
+
+    let hostile = words::StartOverOutcome {
+        refused: Some(words::RestoreRefused {
+            message: format!("why\x1b[2J{}", "x".repeat(5_000)),
+            ..refused_attempt(words::RestoreRefusal::TeamBrief)
+        }),
+        ..Default::default()
+    };
+    let shown = render_start_over(&hostile).stderr;
+    assert!(shown.contains("why") && !shown.contains('\x1b'), "{shown}");
+    assert!(shown.trim_end().ends_with('…'), "{shown}");
+}
+
 /// PRD #1790 stage 3 (§4 item 10): a dry run whose Git facts show an open
 /// pull request says so, for a restore and for a start over; one without
 /// says nothing about it.

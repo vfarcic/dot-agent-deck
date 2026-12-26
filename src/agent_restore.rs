@@ -1906,16 +1906,6 @@ fn lead_config(
     }
 }
 
-/// The refusal [`RestoreRefusal::TeamBrief`], with its reason.
-fn brief_refused(attempt: &AttemptId, why: &str) -> RestoreRefused {
-    let mut refused = RestoreRefused::new(Some(attempt.clone()), RestoreRefusal::TeamBrief);
-    refused.message = crate::untrusted_text::escape_control_and_bidi(&format!(
-        "{} The reason: {why}",
-        refused.message
-    ));
-    refused
-}
-
 /// The file a started-over lead reads its role, its team and its task from,
 /// written as a dispatch writes it: the task alone would leave it working by
 /// itself, with no word of the team it leads (issue #1065). Withdrawn when it
@@ -2847,7 +2837,7 @@ async fn start(
     };
     let lead = match lead.transpose() {
         Ok(lead) => lead,
-        Err(why) => return Started::Refused(brief_refused(&attempt, &why)),
+        Err(why) => return Started::Refused(RestoreRefused::team_brief(Some(attempt), &why)),
     };
     if let Some(task) = task.as_deref()
         && lead.is_none()
@@ -2942,12 +2932,19 @@ async fn start(
             .await;
             let (written, held) = match written {
                 Ok(done) => done,
-                Err(why) => return Started::Refused(brief_refused(&attempt, &why.to_string())),
+                Err(why) => {
+                    return Started::Refused(RestoreRefused::team_brief(
+                        Some(attempt),
+                        &why.to_string(),
+                    ));
+                }
             };
             dir = held;
             let (written, told) = match written {
                 Ok(written) => written,
-                Err(why) => return Started::Refused(brief_refused(&attempt, &why)),
+                Err(why) => {
+                    return Started::Refused(RestoreRefused::team_brief(Some(attempt), &why));
+                }
             };
             brief = Some(written);
             if crate::spawn::admit_seed(daemon.registry, SAVED_TASK_REASON, &told).is_err() {

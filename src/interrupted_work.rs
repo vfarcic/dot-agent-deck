@@ -972,10 +972,23 @@ pub const MAX_SHOWN_CHARS: usize = 300;
 /// so none can move the cursor or reorder the text around it, and the result
 /// is cut to [`MAX_SHOWN_CHARS`] characters, ending in `…` when it was.
 pub fn display_value(value: &str) -> String {
+    display_cut(value, MAX_SHOWN_CHARS)
+}
+
+/// The most characters of a whole message one place shows: enough for a
+/// refusal that names a project, a worktree and the command to run.
+pub const MAX_MESSAGE_CHARS: usize = 1000;
+
+/// [`display_value`] for a whole message, cut to [`MAX_MESSAGE_CHARS`].
+pub fn display_message(message: &str) -> String {
+    display_cut(message, MAX_MESSAGE_CHARS)
+}
+
+fn display_cut(value: &str, max: usize) -> String {
     let plain = crate::platform::paths::without_verbatim_prefix(value);
     let escaped = crate::untrusted_text::escape_control_and_bidi(&plain);
     let mut chars = escaped.chars();
-    let mut out: String = chars.by_ref().take(MAX_SHOWN_CHARS).collect();
+    let mut out: String = chars.by_ref().take(max).collect();
     if chars.next().is_some() {
         out.push('…');
     }
@@ -1760,9 +1773,7 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
             "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large)."
         }
         RestoreRefusal::NoSavedTask => "Refused: the unit's saved task is not there.",
-        RestoreRefusal::TeamBrief => {
-            "Refused: the deck could not write the instructions the team's lead starts with, so nothing was started."
-        }
+        RestoreRefusal::TeamBrief => "Refused: the team's lead was not started.",
         RestoreRefusal::SessionInUse => {
             "Refused: another agent the deck runs is in this conversation now, or is being restored into it, or an agent the deck could not confirm it stopped may be in it, so two agents would write to one conversation."
         }
@@ -1853,6 +1864,16 @@ impl RestoreRefused {
             reason,
             message: restore_refusal_sentence(reason).to_string(),
         }
+    }
+
+    /// The refusal [`RestoreRefusal::TeamBrief`], its message ending with why.
+    pub fn team_brief(attempt: Option<AttemptId>, why: &str) -> Self {
+        let mut refused = Self::new(attempt, RestoreRefusal::TeamBrief);
+        refused.message = crate::untrusted_text::escape_control_and_bidi(&format!(
+            "{} Reason: {why}",
+            refused.message
+        ));
+        refused
     }
 }
 

@@ -8860,6 +8860,29 @@ fn journal_restore_014_a_dispatched_teams_lead_starts_over_with_the_units_task()
         refused.to_string().contains("trust approve"),
         "it says how to approve the team: {refused}"
     );
+    let lead_start_over = [
+        "interrupted",
+        "start-over",
+        &id,
+        "--agent",
+        &lead_attempt,
+        "--yes",
+    ];
+    let said = decks.person(&lead_start_over);
+    assert!(!said.status.success(), "{}", text(&said));
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    let command = refused["interrupted_start_over"]["refused"]["message"]
+        .as_str()
+        .and_then(|message| message.split(" with: ").nth(1))
+        .expect("the refusal ends with the command");
+    assert!(
+        command.ends_with("--orchestration restore-team"),
+        "{command}"
+    );
+    assert!(
+        said.trim_end().ends_with(command),
+        "the whole command: {said}"
+    );
     decks.live.approve_project_trust(&decks.repo);
     assert_eq!(decks.starts().len(), before, "nothing was started");
     assert_eq!(contexts(), files, "no file was left behind");

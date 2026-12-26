@@ -3070,3 +3070,45 @@ fn journal_restore_044_an_item_with_no_agent_offers_no_restore() {
         }
     }
 }
+
+/// Scenario: On an 80x24 terminal, answer the start-over question of a dispatched team's lead with w, and have the daemon refuse because the team is not approved, then because the team is gone from the project's configuration. The list says why, with every word of the approval command on the screen.
+#[spec("journal/restore/302")]
+#[test]
+fn journal_restore_302_a_refused_start_over_of_a_teams_lead_shows_the_reason() {
+    use dot_agent_deck::interrupted_work::{RestoreRefused, StartOverOutcome};
+    use dot_agent_deck::project_trust::{TrustVerdict, refusal_text};
+    use std::path::Path;
+    let unapproved = refusal_text(
+        Path::new("/home/dev/code/shop"),
+        Path::new("/home/dev/code/shop-dispatch-login"),
+        "team",
+        &TrustVerdict::NeverApproved,
+    );
+    let command =
+        "dot-agent-deck trust approve /home/dev/code/shop-dispatch-login --orchestration team";
+    assert!(unapproved.ends_with(command), "{unapproved}");
+    let gone = "no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login";
+    for why in [unapproved.as_str(), gone] {
+        let attempt = dot_agent_deck::work_journal::AttemptId::parse(RESTORE_ATTEMPT_A);
+        let (shown, _) = run_with(
+            &only(restore_fixture(AGENT_ID, RESTORE_ATTEMPT_A, "lead", false)),
+            &KeybindingConfig::default(),
+            &[
+                InterruptedSeamStep::RestoreCapability(true),
+                ch('I'),
+                ch('s'),
+                ch('w'),
+                InterruptedSeamStep::StartedOver(StartOverOutcome {
+                    refused: Some(RestoreRefused::team_brief(attempt, why)),
+                    ..Default::default()
+                }),
+            ],
+            80,
+            24,
+        );
+        let screen = shown.last().unwrap();
+        let said = squeezed(&popup_text(screen));
+        assert!(said.contains(&squeezed(why)), "{why}:\n{screen}");
+        assert!(screen.contains("j/k select"), "the keys stay:\n{screen}");
+    }
+}

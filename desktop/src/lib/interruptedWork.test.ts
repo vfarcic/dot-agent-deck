@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as words from "./interruptedWork";
-import type { InterruptedItem, ItemAgent, RestoreVerdict } from "./interruptedWork";
+import type { InterruptedItem, ItemAgent, RestoreVerdict, StartOverOutcome } from "./interruptedWork";
 
 /**
  * PRD #1790 stage 2 (decision D2, CLAUDE.md rule 22) — the desktop's copy of
@@ -238,5 +238,21 @@ describe("the interrupted work wording", () => {
       expect(words.restoreRefusalSentence(code), code).toBe(sentence);
     }
     expect(words.restoreRefusalSentence("a-newer-refusal")).toBe(words.REFUSED_UNKNOWN);
+  });
+
+  /** Scenario: Start over of a dispatched team's lead is refused because the team is not approved, or is gone from the project's configuration. The message is the daemon's own, whole, with the command that approves the team; a control character in it is escaped, and one without end is cut. */
+  it("journal/restore/302 shows why a team's lead was not started over", () => {
+    const opening = words.restoreRefusalSentence("team-brief");
+    const said = (message: string) => words.startOverMessage({ refused: { attempt: "runold/1", reason: "team-brief", message } } as StartOverOutcome);
+    const command = "dot-agent-deck trust approve /home/dev/code/shop-dispatch-login --orchestration team";
+    const unapproved = `${opening} Reason: orchestration 'team' of project /home/dev/code/shop was never approved, so nothing from it was started. Review and approve it from a terminal outside the deck with: ${command}`;
+    expect(said(unapproved)).toBe(unapproved);
+    expect(said(unapproved)).toContain(command);
+    const gone = `${opening} Reason: no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login`;
+    expect(said(gone)).toBe(gone);
+    const long = said(`why\u001b[2J${"x".repeat(5_000)}`);
+    expect(long).toContain("why\\u{1b}[2J");
+    expect([...long]).toHaveLength(Number(rust.match(/pub const MAX_MESSAGE_CHARS: usize = ([\d_]+);/)?.[1].replace("_", "")) + 1);
+    expect(long.endsWith("…")).toBe(true);
   });
 });
