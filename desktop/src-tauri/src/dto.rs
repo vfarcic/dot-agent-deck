@@ -1100,7 +1100,7 @@ pub struct DesktopInbox {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopHoldDetail {
     /// `filesystem`, `writable_directory`, `foreign_owner`, `acl`,
-    /// `export_file`, `io` or `unknown`.
+    /// `export_file`, `io`, `key_binding` or `unknown`.
     pub cause: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_component: Option<String>,

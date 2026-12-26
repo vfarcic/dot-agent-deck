@@ -12,9 +12,10 @@ use dot_agent_deck::composer_probe::planner::Boundary;
 use dot_agent_deck::doorbell_screen::TOKEN_HEAD_CHARS;
 use dot_agent_deck::doorbell_txn::{
     Action, Admission, AttemptCounter, AttemptRing, Caps, Cause, ComposerView, Event, Frame, Job,
-    JobClaim, Latch, LatchCell, NotTyped, Outcome, Publisher, Resolution, RingToken, Seam,
-    SeamRead, Shown, Start, StartCtx, TOKEN_ALPHABET, TOKEN_DRAWS, TXN_MAX, Txn, admit,
-    hook_evidence, pick_token, project, ring_entry, seam_until,
+    JobClaim, Latch, LatchCell, NotTyped, Outcome, PASTE_MAX_CHARS, PASTE_START, Publisher,
+    Resolution, RingToken, Seam, SeamRead, Shown, Start, StartCtx, TOKEN_ALPHABET, TOKEN_DRAWS,
+    TXN_MAX, Txn, admit, hook_evidence, paste_bytes, paste_refusal, pick_token, project,
+    ring_entry, seam_until,
 };
 use dot_agent_deck::inbox::MessageId;
 use spec::spec;
@@ -62,6 +63,9 @@ enum Write {
     /// free after the release, and either way only if it was not taken back
     /// first.
     NeverStarts,
+    /// The writer takes this many of a paste's bytes, its markers among
+    /// them, and then fails; it finishes the paste itself.
+    CutPaste(usize),
     /// The writer comes to it and its start condition refuses it (PRD
     /// #1666 part 3, Q35-16): none of it is written.
     Refused,
@@ -95,6 +99,8 @@ struct World {
     watermark: u64,
     job_mark: u64,
     mode: Result<(), &'static str>,
+    /// The agent has bracketed paste on.
+    paste_mode: bool,
     open: bool,
     contended: bool,
     /// Everything that reached the pane, in order: the deck's jobs and the
@@ -164,6 +170,7 @@ impl World {
             watermark: 10,
             job_mark: 4,
             mode: Ok(()),
+            paste_mode: true,
             open: true,
             contended: false,
             pane: Vec::new(),
@@ -212,6 +219,7 @@ impl World {
         Admission {
             activation: Ok(()),
             mode: self.mode,
+            paste_mode: self.paste_mode,
             ledger_idle: true,
             watermark: self.watermark,
             job_mark: self.job_mark,
@@ -316,6 +324,7 @@ impl World {
             return;
         }
         let (bytes, shown) = Self::bytes(&job);
+        let whole = job.bytes().len();
         self.pane.push(shown);
         self.type_into_composer(&bytes);
         let at = self.now - self.start + reports;
@@ -324,7 +333,7 @@ impl World {
             Box::new(move |w| {
                 w.events.push_back(Event::JobStarted);
                 w.events.push_back(Event::JobEnded {
-                    accepted: bytes.len(),
+                    accepted: whole,
                     ok: true,
                 });
             }),
@@ -334,7 +343,8 @@ impl World {
     /// The bytes a job writes, and how the pane log shows it.
     fn bytes(job: &Job) -> (String, String) {
         match job {
-            Job::Line(text) => (text.clone(), text.clone()),
+            // A paste's text; its markers are counted where it ends.
+            Job::Line(text) | Job::Paste(text) => (text.clone(), text.clone()),
             Job::Cr => ("\r".to_string(), "<CR>".to_string()),
             Job::Deletes(count) => ("\u{7f}".repeat(*count), format!("<DEL×{count}>")),
             Job::Clears(count) => ("\u{15}".repeat(*count), format!("<^U×{count}>")),
@@ -343,6 +353,7 @@ impl World {
 
     fn run_job(&mut self, job: &Job, write: Write) {
         let (bytes, shown) = Self::bytes(job);
+        let whole = job.bytes().len();
         match write {
             Write::NeverStarts => unreachable!("a job that never starts stays queued"),
             Write::Refused => unreachable!("a refused job is never run"),
@@ -351,7 +362,7 @@ impl World {
                     self.pane.push(shown);
                     self.type_into_composer(&bytes);
                 }
-                let accepted = if took { bytes.len() } else { 0 };
+                let accepted = if took { job.bytes().len() } else { 0 };
                 let at = self.now - self.start + after;
                 self.at.push((
                     at,
@@ -368,7 +379,7 @@ impl World {
                         w.pane.push(shown);
                         w.type_into_composer(&bytes);
                         w.events.push_back(Event::JobEnded {
-                            accepted: bytes.len(),
+                            accepted: whole,
                             ok: true,
                         });
                     }),
@@ -383,13 +394,33 @@ impl World {
                 self.events.push_back(Event::JobStarted);
                 let taken: String = bytes.chars().take(take).collect();
                 self.pane.push(match job {
-                    Job::Line(_) => taken.clone(),
+                    Job::Line(_) | Job::Paste(_) => taken.clone(),
                     _ => shown,
                 });
                 self.type_into_composer(&taken);
                 self.now += self.latency;
                 self.events.push_back(Event::JobEnded {
-                    accepted: taken.len(),
+                    accepted: match job {
+                        Job::Paste(_) => PASTE_START.len() + taken.len(),
+                        _ => taken.len(),
+                    },
+                    ok: false,
+                });
+                self.events.push_back(Event::Frame(self.frame()));
+            }
+            Write::CutPaste(accepted) => {
+                self.events.push_back(Event::JobStarted);
+                let of_text = accepted.saturating_sub(PASTE_START.len());
+                let taken: String = bytes
+                    .char_indices()
+                    .take_while(|(at, _)| *at < of_text)
+                    .map(|(_, c)| c)
+                    .collect();
+                self.pane.push(format!("<PASTE>{taken}"));
+                self.type_into_composer(&taken);
+                self.now += self.latency;
+                self.events.push_back(Event::JobEnded {
+                    accepted,
                     ok: false,
                 });
                 self.events.push_back(Event::Frame(self.frame()));
@@ -400,7 +431,7 @@ impl World {
                 self.type_into_composer(&bytes);
                 self.now += self.latency;
                 self.events.push_back(Event::JobEnded {
-                    accepted: bytes.len(),
+                    accepted: whole,
                     ok: write != Write::FlushError,
                 });
                 self.events.push_back(Event::Frame(self.frame()));
@@ -438,6 +469,7 @@ impl Seam for World {
             job_mark: self.job_mark,
             frame: self.frame(),
             mode: self.mode,
+            paste_mode: self.paste_mode,
             open: self.open,
         })
     }
@@ -894,20 +926,20 @@ fn doorbell_043_a_draw_that_keeps_colliding_gives_up() {
             0
         }
     }
-    let aaaaaa = RingToken::parse("aaaaaa").unwrap();
-    assert_eq!(RingToken::from_draws(|| 0), aaaaaa);
+    let bbbbbb = RingToken::parse("bbbbbb").unwrap();
+    assert_eq!(RingToken::from_draws(|| 0), bbbbbb);
     let calls = std::cell::Cell::new(0);
     let ring = AttemptRing::default();
-    assert_eq!(pick_token(stuck(&calls), "screen aaaaaa text", &ring), None);
+    assert_eq!(pick_token(stuck(&calls), "screen bbbbbb text", &ring), None);
     assert_eq!(calls.get(), REPEATING);
-    ring.record(5, aaaaaa);
+    ring.record(5, bbbbbb);
     let calls = std::cell::Cell::new(0);
     assert_eq!(pick_token(stuck(&calls), "", &ring), None);
     assert_eq!(calls.get(), REPEATING);
 
     let world = World::new();
     let mut admission = world.admission();
-    admission.frame.text = "aaaaaa".to_string();
+    admission.frame.text = "bbbbbb".to_string();
     let (counter, ring, cell) = (
         AttemptCounter::default(),
         AttemptRing::default(),
@@ -926,7 +958,7 @@ fn doorbell_043_a_draw_that_keeps_colliding_gives_up() {
     );
     assert!(matches!(admitted, Err(NotTyped::NoToken)), "{admitted:?}");
     assert_eq!(counter.allocate(), Some(1), "no attempt number was used");
-    assert_eq!(ring.lookup(aaaaaa), None, "nothing recorded");
+    assert_eq!(ring.lookup(bbbbbb), None, "nothing recorded");
     assert_eq!(cell.load(), Latch::Resolved(0, Resolution::NotTyped));
 }
 
@@ -1294,7 +1326,7 @@ fn doorbell_049_a_later_job_still_queued_is_taken_back_before_the_release() {
     assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::Deadline)));
     assert!(stage.released_at.unwrap() <= start + TXN_MAX);
     assert_eq!(stage.pane, vec![line[..9].to_string()]);
-    assert_eq!(stage.taken_back, vec![Job::Line(line[9..].to_string())]);
+    assert_eq!(stage.taken_back, vec![Job::Paste(line[9..].to_string())]);
     assert_eq!(
         stage.cell_at_release,
         Some(Latch::Suspended(1, Cause::Deadline))
@@ -2300,7 +2332,7 @@ fn doorbell_058_the_rest_s_claim_at_the_head_boundary() {
     assert_eq!(queued.pane, vec![head_of(&line).to_string()]);
     assert_eq!(
         queued.taken_back,
-        vec![Job::Line(line[TOKEN_HEAD_CHARS..].to_string())]
+        vec![Job::Paste(line[TOKEN_HEAD_CHARS..].to_string())]
     );
     assert_eq!(
         queued.cell_at_release,
@@ -2366,14 +2398,14 @@ fn doorbell_058_the_rest_s_claim_at_the_head_boundary() {
                 t,
             );
             let actions = txn.on(Event::Frame(world.frame()), &mut world, t);
-            let Some(Action::Enqueue(Job::Line(rest), claim)) = actions
+            let Some(Action::Enqueue(Job::Paste(rest), claim)) = actions
                 .into_iter()
                 .find(|a| matches!(a, Action::Enqueue(..)))
             else {
                 panic!("the rest is queued on the head's echo");
             };
             assert!(claim.start(), "the writer takes the rest");
-            let accepted = if took { rest.len() } else { 0 };
+            let accepted = if took { paste_bytes(&rest).len() } else { 0 };
             let at = txn.deadline() + late;
             let actions = txn.on(Event::JobEnded { accepted, ok: took }, &mut world, at);
             assert!(
@@ -2391,5 +2423,106 @@ fn doorbell_058_the_rest_s_claim_at_the_head_boundary() {
             );
             assert_eq!(cell.load(), Latch::Suspended(1, Cause::Deadline));
         }
+    }
+}
+
+// ------------------------------------------------------------------------
+// The rest of a staged line as a paste (issue #2955)
+
+/// Scenario: Ring a staged agent whose bracketed paste is off at admission, then one that turns it off between admission and the head's seam, then one that turns it off after the head's echo. The first two get no byte; the third gets the head and its eight deletes and never the rest (Withdrawn). An unstaged agent with it off is rung as before.
+#[spec("inbox/doorbell/058")]
+#[test]
+fn doorbell_058_no_rest_is_typed_with_bracketed_paste_off() {
+    let mut admission = staged();
+    admission.paste_mode = false;
+    let (outcome, _) = run(&mut admission);
+    assert_eq!(outcome, Err(NotTyped::PasteModeOff));
+    assert!(admission.pane.is_empty());
+
+    let mut first = staged();
+    first
+        .before_seam
+        .push((0, Box::new(|w| w.paste_mode = false)));
+    let (outcome, _) = run(&mut first);
+    assert_eq!(outcome, Ok(Outcome::NothingWritten(NotTyped::PasteModeOff)));
+    assert!(first.pane.is_empty());
+
+    let mut second = staged();
+    second
+        .before_seam
+        .push((1, Box::new(|w| w.paste_mode = false)));
+    let (outcome, line) = run(&mut second);
+    assert_eq!(outcome, Ok(Outcome::Withdrawn));
+    assert_eq!(
+        second.pane,
+        vec![head_of(&line).to_string(), "<DEL×8>".to_string()]
+    );
+
+    let mut keys = World::new();
+    keys.paste_mode = false;
+    assert_eq!(run(&mut keys).0, Ok(Outcome::Submitted));
+}
+
+/// Scenario: The writer takes the head whole and then only the first bytes of the rest's paste, for every number of them. No Enter is sent, and whenever the deck takes its text back it presses delete once per character the agent shows, never for a marker's bytes.
+#[spec("inbox/doorbell/058")]
+#[test]
+fn doorbell_058_a_cut_paste_counts_its_text_and_not_its_markers() {
+    let (_, line) = run(&mut staged());
+    let rest = &line[TOKEN_HEAD_CHARS..];
+    let whole = paste_bytes(rest).len();
+    assert_eq!(whole, rest.len() + 12);
+    for cut in 0..whole {
+        let mut world = staged();
+        world.writes.extend([Write::Whole, Write::CutPaste(cut)]);
+        let (outcome, line) = run(&mut world);
+        assert!(
+            !world.pane.iter().any(|w| w == "<CR>"),
+            "{cut}: {:?}",
+            world.pane
+        );
+        let text = cut.saturating_sub(PASTE_START.len()).min(rest.len());
+        let shown = TOKEN_HEAD_CHARS + text;
+        assert_eq!(world.pane[0], head_of(&line), "{cut}");
+        assert_eq!(outcome, Ok(Outcome::Withdrawn), "{cut}: {:?}", world.pane);
+        assert_eq!(world.pane[2..], [format!("<DEL×{shown}>")], "{cut}");
+    }
+}
+
+/// Scenario: Admit a staged ring whose fetch command is long enough that Codex would fold the paste, and one whose command holds an escape character. Neither is admitted; a paste of exactly the limit is, and the unstaged line with the long command is admitted as before.
+#[spec("inbox/doorbell/058")]
+#[test]
+fn doorbell_058_a_rest_that_cannot_be_one_paste_is_refused_before_the_head() {
+    let admitted = |world: &World, command: String| {
+        let mut admission = world.admission();
+        admission.command = command;
+        admit(
+            &admission,
+            &AttemptCounter::default(),
+            &AttemptRing::default(),
+            &LatchCell::default(),
+            draws(),
+            &id(),
+            world.caps,
+            world.now,
+        )
+        .map(|_| ())
+    };
+    let room = PASTE_MAX_CHARS
+        - dot_agent_deck::doorbell::doorbell_line_naming(id().as_str(), "")
+            .chars()
+            .count();
+    let world = staged();
+    assert_eq!(admitted(&world, "x".repeat(room)), Ok(()));
+    assert_eq!(
+        admitted(&world, "x".repeat(room + 1)),
+        Err(NotTyped::CannotType("paste_too_long"))
+    );
+    assert_eq!(
+        admitted(&world, "deck\u{1b}[201~".into()),
+        Err(NotTyped::CannotType("paste_control_byte"))
+    );
+    assert_eq!(admitted(&World::new(), "x".repeat(room + 1)), Ok(()));
+    for control in (0u8..0x20).chain([0x7f]) {
+        assert!(paste_refusal(&format!("a{}b", char::from(control))).is_some());
     }
 }

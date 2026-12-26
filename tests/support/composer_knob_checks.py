@@ -243,6 +243,54 @@ class ComposerKnobs(unittest.TestCase):
                         'VISUAL': '/helper/visual', 'EDITOR': '/helper/editor',
                         'CLAUDE_ENV_FILE': str(envfile)})
 
+    def test_codex_reads_a_bracketed_paste_as_codex_does(self):
+        """Scenario: paste text into the scripted Codex, whole, holding an Enter, and cut before its end marker. Only a finished paste shows, in one piece and without submitting; keys and an Enter typed after a cut one stay hidden until the end marker, then everything appears at once."""
+        composer = self.start('codex_composer.py', instrument=True)
+        self.assertTrue(composer.output.startswith(b'\x1b[?2004h'))
+        frame = lambda: composer.output.split(b'\x1b[?2026h')[-1]
+        turns = composer.path('.turns')
+        os.write(composer.master, b'HEAD\x1b[200~ PASTED\x1b[201~')
+        composer.wait(lambda: b'HEAD PASTED' in frame(), 'a whole paste is inserted')
+        os.write(composer.master, b'\r')
+        composer.wait(lambda: 'HEAD PASTED' in turns.read_text(), 'the Enter after it submits')
+        os.write(composer.master, b'\x1b[200~CUT')
+        composer.cycle()
+        os.write(composer.master, b't\r')
+        composer.cycle()
+        self.assertNotIn(b'CUT', frame())
+        self.assertEqual(len(turns.read_text().splitlines()), 1)
+        os.write(composer.master, b'\x1b[20')
+        composer.cycle()
+        os.write(composer.master, b'1~')
+        composer.wait(lambda: b'CUTt' in frame(), 'the end marker releases it all')
+        self.assertEqual(len(turns.read_text().splitlines()), 1)
+
+    def test_codex_hooks_browser_acts_on_keys_and_ignores_a_paste(self):
+        """Scenario: open the scripted Codex's hooks browser under a typed token head, once by a paste and once by keys. The paste changes nothing in the browser; the same text as keys trusts every hook, and on an event's page a space turns the trusted hook off."""
+        rest = b' dot-agent-deck: message m-abcdefgh-0123456789abcdef waiting, run: dot-agent-deck inbox fetch'
+        for pasted in (True, False):
+            with self.subTest(pasted=pasted):
+                composer = self.start('codex_composer.py')
+                composer.path('.browser_on_rest').touch()
+                os.write(composer.master, b'(bfgimr)')
+                composer.wait(lambda: b'(bfgimr)' in composer.output, 'the head is drawn')
+                self.assertFalse(composer.path('.browser_state').exists())
+                os.write(composer.master, b'\x1b[200~' + rest + b'\x1b[201~' if pasted else rest)
+                state = lambda: composer.read_json('.browser_state') or {}
+                composer.wait(lambda: state().get('pastes') if pasted else state().get('keys'),
+                              'the browser takes the rest')
+                composer.wait(lambda: b'esc close' in composer.output, 'the browser is drawn')
+                self.assertEqual([h['trusted'] for h in state()['hooks']], [not pasted] * 3)
+                if pasted:
+                    self.assertEqual(state()['keys'], '')
+                    self.assertEqual((state()['page'], state()['pastes']), ('list', 1))
+                    continue
+                os.write(composer.master, b'\r ')
+                composer.wait(lambda: not all(h['enabled'] for h in state()['hooks']),
+                              'a space turns the opened hook off')
+                os.write(composer.master, b'\x1b')
+                composer.wait(lambda: state()['page'] == 'list', 'Esc goes back')
+
     def test_split_publication_and_private_parser_and_result(self):
         """Scenario: poll past two unfinished temp writes, then publish; only the claimed complete command runs and its complete result appears."""
         for fixture in FIXTURES:
