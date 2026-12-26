@@ -8656,13 +8656,20 @@ fn journal_restore_303_a_restore_stopped_at_the_trust_question_can_be_tried_agai
         let answer = scope.spawn(|| {
             let asks =
                 common::wait_until(common::child_boot_budget(), || asked(&decks.root) > before);
-            // Long enough for the deck to have read the question.
-            std::thread::sleep(Duration::from_secs(1));
+            // The deck's own word that it has read the question.
+            let read = common::wait_until(common::child_boot_budget(), || {
+                common::agent_records_on(&decks.live.attach_socket)
+                    .iter()
+                    .any(|r| r.live.as_ref().is_some_and(|live| live.startup_question))
+            });
             std::fs::remove_file(&trust).unwrap();
-            asks
+            asks && read
         });
         let reply = final_reply(&decks, restore_request(&id, &attempt));
-        assert!(answer.join().unwrap(), "premise: it asked again: {reply}");
+        assert!(
+            answer.join().unwrap(),
+            "premise: it asked again, and the deck read it: {reply}"
+        );
         reply
     });
     still_offered(&reply);
