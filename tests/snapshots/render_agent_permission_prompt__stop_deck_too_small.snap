@@ -6,4 +6,4 @@ expression: shown(&notice)
 │ Enlarge the terminal to answer.      │
 │ Esc decide later                     │
 └──────────────────────────────────────┘
-Highlighted (black on yellow, bold):
+Highlighted (yellow reversed, bold):

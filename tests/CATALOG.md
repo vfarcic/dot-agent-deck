@@ -221,7 +221,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/consent-render/001 — The stop-deck question visibly focuses Keep or Let agents.
 - **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and insta snapshots.
 - **Agent:** none.
-- **Asserts:** at 100 columns the warning, pane, folder, choices and key hints are drawn; Keep is highlighted by default and Let agents when focused, with black bold text on yellow.
+- **Asserts:** at 100 columns the warning, pane, folder, choices and key hints are drawn; Keep is highlighted by default and Let agents when focused, in the theme's yellow, reversed and bold.
 - **Does not assert:** input handling or stored permission (consent-tui and consent cover those).
 - **Platform coverage:** all.
 

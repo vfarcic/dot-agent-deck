@@ -10,4 +10,4 @@ expression: short
 │ [ Keep it to me ]   [ Let agents stop the deck ]                             │
 │ k keep it to me · a let agents · Esc decide later                            │
 └──────────────────────────────────────────────────────────────────────────────┘
-Highlighted (black on yellow, bold): [ Keep it to me ]
+Highlighted (yellow reversed, bold): [ Keep it to me ]

@@ -31,19 +31,21 @@ fn shown(buffer: &Buffer) -> String {
         })
         .collect::<Vec<_>>();
     // Text alone cannot distinguish the two focus states. Snapshot the
-    // highlighted cells too, and check their actual foreground and weight.
+    // highlighted cells too, and check their colour and weight: the theme's
+    // yellow behind the terminal's own background colour, which reads in a
+    // light theme, whose yellow is dark, as in a dark one.
     let highlight = buffer
         .content
         .iter()
-        .filter(|cell| cell.bg == Color::Yellow)
+        .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
         .map(|cell| {
-            assert_eq!(cell.fg, Color::Black);
+            assert_eq!((cell.fg, cell.bg), (Color::Yellow, Color::Reset));
             assert!(cell.modifier.contains(Modifier::BOLD));
             cell.symbol()
         })
         .collect::<String>();
     format!(
-        "{}\nHighlighted (black on yellow, bold): {highlight}",
+        "{}\nHighlighted (yellow reversed, bold): {highlight}",
         rows.join("\n")
     )
 }
