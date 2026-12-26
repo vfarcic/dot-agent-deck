@@ -168,7 +168,7 @@ fn prepare_blocking(
     let start = starts(&known, &ask.what)?
         .pop()
         .ok_or("the repository has no team to start")?;
-    let permissions = start.permissions(registry, &known)?;
+    let permissions = start.permissions(registry, &known);
     if trust::digest(&url, &ask.commit, &start.started, &permissions) != ask.digest {
         return Err(NOT_WHAT_WAS_SHOWN.into());
     }
@@ -332,11 +332,7 @@ fn starts(known: &Known, what: &What) -> Result<Vec<Start>, String> {
 }
 
 impl Start {
-    fn permissions(
-        &self,
-        registry: &AgentPtyRegistry,
-        known: &Known,
-    ) -> Result<Permissions, String> {
+    fn permissions(&self, registry: &AgentPtyRegistry, known: &Known) -> Permissions {
         Permissions::of(
             &known.contents,
             &self.roles,
@@ -352,7 +348,7 @@ impl Start {
         dir: &Path,
         known: &Known,
     ) -> Result<RepositoryStart, String> {
-        let permissions = self.permissions(registry, known)?;
+        let permissions = self.permissions(registry, known);
         let start = self
             .team
             .as_ref()
@@ -375,6 +371,7 @@ impl Start {
                     description: role.description.as_deref().map(shown),
                     credentials: may.credentials,
                     files: may.files.keys().map(|path| shown(path)).collect(),
+                    any_change: may.tree.map(|_| format!("its {}", trust::ANY_CHANGE)),
                 }
             })
             .collect();
@@ -695,6 +692,7 @@ mod tests {
                 branch: Some("main".into()),
                 commit: commit.to_string().repeat(40),
                 config: Some(config.into()),
+                tree: String::new(),
                 files: files
                     .iter()
                     .map(|(path, holds)| (path.to_string(), holds.to_string()))

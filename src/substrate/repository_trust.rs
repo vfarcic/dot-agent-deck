@@ -20,7 +20,6 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::command_paths::paths_in;
 use super::credential_list::CredentialList;
 pub use super::repository::Started;
 use crate::agent_link::frame::{RepositoryContents, WantedFiles, is_in};
@@ -172,16 +171,85 @@ fn wanted_by(agent: Option<&AgentType>) -> WantedFiles {
     }
 }
 
+/// What makes a command more than words and quotes to the shell that runs it,
+/// or to one it starts: a quoted word may be a script.
+const SYNTAX: &[char] = &[
+    '$', '`', ';', '|', '&', '(', ')', '<', '>', '*', '?', '[', '~', '{', '#', '\\', '\n', '\r',
+];
+
+/// Said of a role for which the whole repository counts ([`named`]).
+pub(crate) const ANY_CHANGE: &str = "command uses shell syntax, or names the repository's top \
+     folder or a path outside it, so the deck asks again after any change to the repository. A \
+     plain command avoids that";
+
+/// The paths, from the repository's top, that a word of `command` names if
+/// something is there. A path is read from `folder`, where the agent starts,
+/// and from the top; too many are harmless. `None` when that cannot be told
+/// from the words alone, or may lead out of the repository: then all of it
+/// counts.
+fn named(command: &str, folder: &str) -> Option<BTreeSet<String>> {
+    // The end of a model's name, such as `opus[1m]`.
+    let ends_a_model = |rest: &str| {
+        rest.strip_prefix("[1m]")
+            .map(|rest| rest.trim_start_matches(['"', '\'']))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+    };
+    let mut syntax = command.match_indices(SYNTAX);
+    if syntax.any(|(at, _)| !ends_a_model(&command[at..])) {
+        return None;
+    }
+    let mut found = BTreeSet::new();
+    for word in shlex::split(command)? {
+        if word.contains([' ', '\t', '"', '\'']) {
+            found.extend(named(&word, folder)?);
+        }
+        let mut values = vec![word.clone()];
+        values.extend(word.match_indices('=').map(|(at, _)| word[at + 1..].into()));
+        // The value of an option of one letter: `-Cci`.
+        if let Some(option) = word.strip_prefix('-').filter(|o| !o.starts_with('-')) {
+            values.extend(option.chars().next().map(|c| option[c.len_utf8()..].into()));
+        }
+        // To a shell that is a pattern, for these two.
+        if let Some(start) = word.strip_suffix("[1m]") {
+            values.extend(["1", "m"].map(|end| format!("{start}{end}")));
+        }
+        for value in values.iter().filter(|v| !v.is_empty()) {
+            if value.starts_with('/') {
+                return None;
+            }
+            found.insert(from_the_top(folder, value)?);
+            found.insert(from_the_top("", value)?);
+        }
+    }
+    Some(found)
+}
+
+/// `path` in `folder`, from the repository's top, with each `..` left for the
+/// host, which knows what is a link; `None` for the top and what is above it.
+fn from_the_top(folder: &str, path: &str) -> Option<String> {
+    let (mut parts, mut depth) = (Vec::new(), 0usize);
+    for part in folder.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => continue,
+            ".." => depth = depth.checked_sub(1)?,
+            _ => depth += 1,
+        }
+        parts.push(part);
+    }
+    (depth > 0).then(|| parts.join("/"))
+}
+
 /// What the deck asks a host to list so that [`Permissions::of`] can be
 /// worked out for roles started with `commands`.
 pub(crate) fn wanted<'a>(
     commands: impl IntoIterator<Item = &'a str>,
     folder: Option<&str>,
 ) -> WantedFiles {
-    // A command whose files cannot be known is refused by [`Permissions::of`].
+    let folder = folder.unwrap_or_default();
     let paths: BTreeSet<String> = commands
         .into_iter()
-        .flat_map(|command| paths_in(command, folder).0)
+        .filter_map(|command| named(command, folder))
+        .flatten()
         .collect();
     WantedFiles {
         paths: paths.into_iter().collect(),
@@ -200,6 +268,10 @@ pub struct RolePermissions {
     /// The files its agent takes permissions from, each with its content's
     /// hash.
     pub files: BTreeMap<String, String>,
+    /// All of the repository, when what its command reads cannot be told from
+    /// the command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
 }
 
 /// What a role is told, which never asks.
@@ -237,15 +309,14 @@ pub struct Permissions {
 
 impl Permissions {
     /// What `contents` give `roles` of a team set up as `team`, which start
-    /// in `folder`, on a deck whose credentials are `list`; or why it cannot
-    /// be known, on a line that names the role.
+    /// in `folder`, on a deck whose credentials are `list`.
     pub(crate) fn of(
         contents: &RepositoryContents,
         roles: &[OrchestrationRoleConfig],
         team: TeamSetup,
         folder: Option<&str>,
         list: &CredentialList,
-    ) -> Result<Self, String> {
+    ) -> Self {
         let mut all = Self {
             team,
             ..Self::default()
@@ -253,10 +324,7 @@ impl Permissions {
         for role in roles {
             let agent = role.resolved_agent_type();
             let credentials = credentials_of(agent.as_ref(), list);
-            let (named, known) = paths_in(&role.command, folder);
-            known.map_err(|why| {
-                format!("{} command {why}. Nothing was started.", whose(&role.name))
-            })?;
+            let named = named(&role.command, folder.unwrap_or_default());
             // What is declared does not change what the command runs.
             let read: BTreeSet<&str> = [&agent, &AgentType::from_command(Some(&role.command))]
                 .into_iter()
@@ -267,7 +335,7 @@ impl Permissions {
                 .files
                 .iter()
                 .filter(|(path, _)| {
-                    read.contains(path.as_str()) || named.iter().any(|n| is_in(path, n))
+                    read.contains(path.as_str()) || named.iter().flatten().any(|n| is_in(path, n))
                 })
                 .map(|(path, holds)| (path.clone(), holds.clone()))
                 .collect();
@@ -278,6 +346,7 @@ impl Permissions {
                     command: role.command.clone(),
                     credentials,
                     files,
+                    tree: named.is_none().then(|| contents.tree.clone()),
                 },
             );
             all.told.insert(
@@ -290,7 +359,7 @@ impl Permissions {
                 },
             );
         }
-        Ok(all)
+        all
     }
 
     /// What differs in `now`, one line each, of what decides permissions.
@@ -319,6 +388,9 @@ impl Permissions {
                     (_, None) => "was removed",
                 };
                 said.push(format!("{of} {} {what}", plain(path)));
+            }
+            if is.tree.is_some() && was.tree != is.tree {
+                said.push(format!("{of} {ANY_CHANGE}"));
             }
         }
         cut(said)
@@ -606,6 +678,7 @@ mod tests {
     fn holding(files: &[(&str, &str)]) -> RepositoryContents {
         RepositoryContents {
             commit: "c".repeat(40),
+            tree: format!("{files:?}"),
             files: files
                 .iter()
                 .map(|(path, holds)| (path.to_string(), holds.to_string()))
@@ -616,7 +689,7 @@ mod tests {
 
     fn of(contents: &RepositoryContents, roles: &[OrchestrationRoleConfig]) -> Permissions {
         let list = CredentialList::default();
-        Permissions::of(contents, roles, TeamSetup::default(), None, &list).unwrap()
+        Permissions::of(contents, roles, TeamSetup::default(), None, &list)
     }
 
     fn files_of(command: &str, all: &RepositoryContents) -> Vec<String> {
@@ -741,7 +814,7 @@ mod tests {
         }
     }
 
-    /// Scenario: A role's command is a wrapper script the deck cannot see an agent in. Every agent's permission files count for it, since it may start any of them.
+    /// Scenario: A role's command is a wrapper script the deck cannot see an agent in. Every agent's permission files count for it, since it may start any of them, and so does the script itself.
     #[spec("substrate/trust/003")]
     #[test]
     fn trust_003_a_command_with_no_known_agent_counts_every_agents_files() {
@@ -754,7 +827,7 @@ mod tests {
             (".gemini/config.json", "x"),
             ("run.sh", "x"),
         ]);
-        assert_eq!(files_of("./run.sh", &all).len(), all.files.len() - 1);
+        assert_eq!(files_of("./run.sh", &all).len(), all.files.len());
     }
 
     /// Scenario: A role declares one agent and its command starts another. The files of both count, since the declaration does not change what runs.
@@ -773,26 +846,103 @@ mod tests {
         assert_eq!(counted, [files[0], files[2]]);
     }
 
-    /// Scenario: A role's command names a settings file by a path with a space in it, and another names one the shell works out. The first file counts, with nothing else in its folder; the second start is refused, naming the role.
+    /// Scenario: Roles' commands name files of the repository in every way words can: as an option's value, a variable's, with a space or an `=` in the name, inside a quoted command, from the folder the agent starts in and from the top. Each file counts, and what no word names does not.
     #[spec("substrate/trust/003")]
     #[test]
-    fn trust_003_a_file_the_command_names_counts() {
-        let all = holding(&[
-            ("ci/permission policy.json", "x"),
-            ("ci/permission", "x"),
-            ("policy.json", "x"),
-        ]);
-        let command = r#"claude --settings "ci/permission policy.json""#;
-        assert_eq!(files_of(command, &all), ["ci/permission policy.json"]);
-        assert!(
-            wanted([command], None)
-                .paths
-                .contains(&"ci/permission policy.json".to_string())
+    fn trust_003_what_a_word_of_a_plain_command_names_counts() {
+        for (command, counts) in [
+            ("claude --settings ci/a.json", &["ci/a.json"][..]),
+            ("claude --settings=ci/a.json", &["ci/a.json"]),
+            ("CONFIG=./ci/a.json opencode", &["ci/a.json"]),
+            (
+                "claude --settings 'ci/a=b.json'",
+                &["ci/a=b.json", "b.json"],
+            ),
+            (
+                "claude --settings='ci/a=b.json'",
+                &["ci/a=b.json", "b.json"],
+            ),
+            (
+                r#"claude --settings "ci/my policy.json""#,
+                &["ci/my policy.json"],
+            ),
+            ("env sh -c 'claude --settings ci/a.json'", &["ci/a.json"]),
+            (r#"codex -c 'file="ci/a.json"'"#, &["ci/a.json"]),
+            ("claude --add-dir ci", &["ci"]),
+            ("env -Cci claude", &["ci"]),
+            ("claude --settings policy[1m]", &["policy1", "policym"]),
+            ("claude --model opus[1m] 'and ci'", &["ci"]),
+            (
+                "claude --settings app.json",
+                &["app.json", "packages/app.json"],
+            ),
+            ("devbox run agent-coder", &[]),
+        ] {
+            let named = named(command, "packages").expect(command);
+            for path in counts {
+                assert!(named.contains(*path), "{command}: {named:?}");
+            }
+            assert!(!named.contains("other.json"));
+        }
+        let all = holding(&[("ci/a.json", "x"), ("ci/b.json", "x")]);
+        assert_eq!(files_of("claude --settings ci/a.json", &all), ["ci/a.json"]);
+        assert_eq!(files_of("claude --add-dir ci", &all).len(), 2);
+        assert_eq!(
+            wanted(["pi ci/link/../a.json"], None).paths,
+            ["ci/link/../a.json", "pi"],
+            "the host knows where the link leads"
         );
-        let roles = [role("lead", "claude --settings $X")];
-        let list = CredentialList::default();
-        let why = Permissions::of(&all, &roles, TeamSetup::default(), None, &list).unwrap_err();
-        assert!(why.starts_with("role lead's command gives"), "{why}");
+    }
+
+    /// Scenario: Commands use shell syntax, quoted or not, or lead out of the repository, or name all of it. None is refused: any change in the repository asks again, and the person is told why. A plain command beside them asks for nothing but its own files.
+    #[spec("substrate/trust/003")]
+    #[test]
+    fn trust_003_a_command_that_is_not_plain_counts_the_whole_repository() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let agent = Started::Agent("ClaudeCode".into());
+        let check = |command: &str, content: &str| {
+            let now = of(&holding(&[("src/x", content)]), &[role("lead", command)]);
+            let said = verdict(dir.path(), WIDGETS, &agent, &now).unwrap();
+            approve(dir.path(), WIDGETS, &agent, &now).unwrap();
+            said
+        };
+        for command in [
+            "claude --settings $X",
+            r#"claude --settings "$X""#,
+            r#"sh -c "$SCRIPT""#,
+            "(cd ci); claude --settings policy.json",
+            "cd ci | cat; claude --settings policy.json",
+            "cd ci && claude --settings policy.json",
+            "sh -c 'cd ci && claude --settings policy.json'",
+            "sh -c 'claude<policy.json'",
+            "claude --settings [p]olicy.json",
+            "claude --settings policy[1m].json",
+            "claude --settings p*.json",
+            "claude --settings p?licy.json",
+            "claude --settings {ci,x}/policy.json",
+            "claude --settings ~/policy.json",
+            "claude # policy.json",
+            "claude --settings `cat x`",
+            "claude --settings\npolicy.json",
+            r"claude --settings ci\policy.json",
+            "claude 'is it done?'",
+            "claude 'not closed",
+            "claude \"don't\"",
+            "claude --settings ../policy.json",
+            "claude --settings=/deck/work/widgets/policy.json",
+            "claude --add-dir .",
+        ] {
+            check(command, "a");
+            assert_eq!(
+                check(command, "a"),
+                Verdict::Trusted { news: vec![] },
+                "{command}"
+            );
+            let why = vec![format!("role lead's {ANY_CHANGE}")];
+            assert_eq!(check(command, "b"), Verdict::Changed(why), "{command}");
+        }
+        check("claude", "a");
+        assert_eq!(check("claude", "b"), Verdict::Trusted { news: vec![] });
     }
 
     /// Scenario: A person starts a team from a repository. Started again unchanged it goes ahead; then each thing that decides a role's permissions is changed in turn, a narrowing among them: a file edited, added or removed, a command, an agent, a role added or removed. Each asks once, naming what changed, and once a person starts it again that state goes ahead and the old one asks.
@@ -871,7 +1021,7 @@ mod tests {
         let list = CredentialList::from_flags(&["anthropic=widgets/model/key".to_string()])
             .expect("a credentials list");
         let with = |list: &CredentialList| {
-            Permissions::of(&holding(&[]), &roles, TeamSetup::default(), None, list).unwrap()
+            Permissions::of(&holding(&[]), &roles, TeamSetup::default(), None, list)
         };
         let now = with(&list);
         assert_eq!(

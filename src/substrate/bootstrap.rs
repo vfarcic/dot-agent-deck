@@ -415,6 +415,7 @@ mod tests {
             branch: Some("main".into()),
             commit: "c".repeat(40),
             config: Some(CONFIG.into()),
+            tree: String::new(),
             files: question
                 .wanted
                 .paths

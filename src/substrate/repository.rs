@@ -95,6 +95,10 @@ pub struct RepositoryRole {
     /// The repository's files its agent takes permissions from.
     #[serde(default)]
     pub files: Vec<String>,
+    /// Why any change to the repository asks again; absent when only a change
+    /// to one of its files does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any_change: Option<String>,
 }
 
 /// Whether the deck starts it with nobody asked.

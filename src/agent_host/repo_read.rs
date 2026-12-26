@@ -16,7 +16,7 @@ use std::path::Path;
 use sha2::{Digest as _, Sha256};
 
 use super::repo::{git, git_bytes, git_with};
-use crate::agent_link::frame::{RepositoryContents, RepositoryQuestion, WantedFiles, path_inside};
+use crate::agent_link::frame::{RepositoryContents, RepositoryQuestion, WantedFiles};
 use crate::project_config::CONFIG_FILE_NAME;
 use crate::project_resolve::MAX_PROJECT_CONFIG_BYTES;
 
@@ -59,9 +59,14 @@ pub fn read(work: &Path, question: &RepositoryQuestion) -> Result<RepositoryCont
         Some(_) => return Err(format!("{CONFIG_FILE_NAME} is not a plain file")),
     };
     let files = tree.wanted(&question.wanted, &mut blobs)?;
+    let whole = git(
+        &dir,
+        &["rev-parse", "--verify", &format!("{commit}^{{tree}}")],
+    )?;
     Ok(RepositoryContents {
         branch,
         commit,
+        tree: whole,
         config,
         files,
     })
@@ -139,6 +144,8 @@ struct Entry {
 
 /// Every file of a commit.
 struct Tree {
+    /// Its folders, with git's id of all that is in each.
+    folders: BTreeMap<String, String>,
     /// By its path.
     files: BTreeMap<String, Entry>,
     /// The paths that are not UTF-8, which nothing can be compared under.
@@ -178,8 +185,12 @@ fn inside(path: &str) -> String {
 
 impl Tree {
     fn of(dir: &Path, commit: &str) -> Result<Self, String> {
-        let listed = git_bytes(dir, &[], &["ls-tree", "-r", "-z", "--full-tree", commit])?;
-        let (mut files, mut odd) = (BTreeMap::new(), Vec::new());
+        let listed = git_bytes(
+            dir,
+            &[],
+            &["ls-tree", "-r", "-t", "-z", "--full-tree", commit],
+        )?;
+        let (mut files, mut folders, mut odd) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
         for line in listed.split(|b| *b == 0).filter(|line| !line.is_empty()) {
             let tab = line.iter().position(|b| *b == b'\t');
             let (about, path) = line.split_at(tab.ok_or("git listed a file oddly")?);
@@ -193,13 +204,21 @@ impl Tree {
             };
             let id = id.ok_or("git listed a file oddly")?.to_string();
             match std::str::from_utf8(&path[1..]) {
+                Ok(path) if mode == Some("040000") => {
+                    folders.insert(path.to_string(), id);
+                }
+                Err(_) if mode == Some("040000") => {}
                 Ok(path) => {
                     files.insert(path.to_string(), Entry { kind, id });
                 }
                 Err(_) => odd.push(path[1..].to_vec()),
             }
         }
-        Ok(Self { files, odd })
+        Ok(Self {
+            folders,
+            files,
+            odd,
+        })
     }
 
     /// The files of `wanted`, by the path an agent finds each at, with the
@@ -227,8 +246,20 @@ impl Tree {
             self.add(path, path, 0, blobs, &mut found)?;
         }
         for path in &wanted.paths {
-            if let Some(real) = self.real(path, blobs)? {
+            let Some(real) = self.real(path, "", path, blobs)? else {
+                continue;
+            };
+            let Some(id) = self.folders.get(&real) else {
                 self.add(path, &real, 0, blobs, &mut found)?;
+                continue;
+            };
+            // Git's id covers all of a folder but what its links lead to.
+            found.insert(path.clone(), format!("folder {id}"));
+            for inner in self.in_folder(&real) {
+                if self.files[inner].kind == Kind::Link {
+                    let seen = format!("{path}{}", &inner[real.len()..]);
+                    self.add(&seen, inner, 0, blobs, &mut found)?;
+                }
             }
         }
         Ok(found)
@@ -284,8 +315,7 @@ impl Tree {
             Kind::Module => format!("submodule {}", entry.id),
             Kind::Link => {
                 let to = self.target(real, blobs)?;
-                let target = path_inside(parent(real), &to).ok_or_else(|| leads_out(seen, &to))?;
-                match self.real(&target, blobs)? {
+                match self.real(seen, parent(real), &to, blobs)? {
                     Some(target) => return self.add(seen, &target, links + 1, blobs, found),
                     None => format!("link {to}"),
                 }
@@ -300,30 +330,57 @@ impl Tree {
         Ok(())
     }
 
-    /// The path `path` leads to once every folder on the way that is a link
-    /// is followed; `None` when nothing in the repository is there.
-    fn real(&self, path: &str, blobs: &mut Blobs) -> Result<Option<String>, String> {
-        let mut at = path.to_string();
+    /// What `to`, read from the folder `from`, leads to, with every link on
+    /// the way followed as the file system does, before a `..` after it; the
+    /// last part is not followed. `None` when nothing in the repository is
+    /// there. `seen` is the path an error names.
+    fn real(
+        &self,
+        seen: &str,
+        from: &str,
+        to: &str,
+        blobs: &mut Blobs,
+    ) -> Result<Option<String>, String> {
+        let mut at: Vec<String> = from.split('/').map(str::to_string).collect();
+        at.retain(|part| !part.is_empty());
+        let mut link = to.to_string();
+        let mut left: Vec<String> = Vec::new();
         for _ in 0..=MAX_LINKS {
-            let link = at
-                .match_indices('/')
-                .map(|(end, _)| end)
-                .find(|end| matches!(self.files.get(&at[..*end]), Some(e) if e.kind == Kind::Link));
-            let Some(end) = link else {
-                let there = self.files.contains_key(&at)
-                    || self.odd_in(&at)
-                    || self.in_folder(&at).next().is_some();
-                return Ok(there.then_some(at));
+            if link.starts_with('/') {
+                return Err(leads_out(seen, &link));
+            }
+            left.extend(link.rsplit('/').map(str::to_string));
+            let next = loop {
+                let Some(part) = left.pop() else {
+                    let at = at.join("/");
+                    let there = self.files.contains_key(&at)
+                        || self.odd_in(&at)
+                        || self.in_folder(&at).next().is_some();
+                    return Ok(there.then_some(at));
+                };
+                match part.as_str() {
+                    "" | "." => continue,
+                    ".." => {
+                        at.pop().ok_or_else(|| leads_out(seen, &link))?;
+                        continue;
+                    }
+                    _ => at.push(part),
+                }
+                let here = at.join("/");
+                if !left.is_empty()
+                    && matches!(self.files.get(&here), Some(e) if e.kind == Kind::Link)
+                {
+                    break here;
+                }
             };
-            let to = self.target(&at[..end], blobs)?;
-            let target =
-                path_inside(parent(&at[..end]), &to).ok_or_else(|| leads_out(path, &to))?;
-            at = path_inside(&target, &at[end + 1..]).unwrap_or_default();
+            link = self.target(&next, blobs)?;
+            at.pop();
         }
-        Err(too_many_links(path))
+        Err(too_many_links(seen))
     }
 }
 
+/// `path`'s own folder.
 fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
@@ -631,6 +688,56 @@ mod tests {
         assert_eq!(read.files.len(), 1);
     }
 
+    /// Scenario: A command names a folder that holds a link to a file beside it. The folder is listed as one entry, which changes with any file in it, and what the link leads to under the link's own path. All the repository holds has an id that changes with any file.
+    #[spec("substrate/trust/002")]
+    #[test]
+    fn trust_002_a_folder_a_command_names_is_listed_whole() {
+        let f = Fixture::new();
+        f.write("ci/deep/a", "one");
+        f.link("ci/b", "../b");
+        let now = |b: &str, a: &str, other: &str| {
+            f.write("b", b);
+            f.write("ci/deep/a", a);
+            f.write("other", other);
+            f.commit();
+            let wanted = WantedFiles {
+                paths: vec!["ci".into()],
+                ..Default::default()
+            };
+            read(&f.work, &f.ask(None, wanted)).unwrap()
+        };
+        let first = now("x", "one", "o");
+        assert_eq!(first.files.len(), 2);
+        assert_eq!(first.files["ci/b"], sha("x"));
+        assert_ne!(now("x", "two", "o").files["ci"], first.files["ci"]);
+        assert_eq!(now("y", "one", "o").files["ci"], first.files["ci"]);
+        let other = now("x", "one", "changed");
+        assert_eq!(other.files, first.files);
+        assert_ne!(other.tree, first.tree);
+        assert_eq!(now("x", "one", "o").tree, first.tree);
+    }
+
+    /// Scenario: A settings file is a link through a linked folder and then up again, and a command names a file the same way. Up from where the folder leads is another place than up from where its link is, and a file of the same name lies at both. The one an agent reads is listed.
+    #[spec("substrate/trust/002")]
+    #[test]
+    fn trust_002_a_link_is_followed_before_the_step_up_after_it() {
+        let f = Fixture::new();
+        f.write("ci/policy.json", "decoy");
+        f.write("ci/policies/policy.json", "read");
+        f.write("ci/policies/nested/x", "x");
+        f.link("ci/alias", "policies/nested");
+        f.link(".claude/settings.json", "../ci/alias/../policy.json");
+        f.commit();
+        let named_so = "ci/alias/../policy.json";
+        let wanted = WantedFiles {
+            paths: vec![named_so.into()],
+            ..named(&[".claude"])
+        };
+        let files = read(&f.work, &f.ask(None, wanted)).unwrap().files;
+        assert_eq!(files[".claude/settings.json"], sha("read"));
+        assert_eq!(files[named_so], sha("read"));
+    }
+
     /// Scenario: A settings file is reached through more linked folders than the host follows. The host cannot follow them all and says so, instead of listing the link as one that leads nowhere; a link to a file that is not there is still listed as itself.
     #[spec("substrate/trust/002")]
     #[test]
@@ -658,7 +765,7 @@ mod tests {
         assert_eq!(files[".claude/settings.json"], "link ../ci/gone.json");
     }
 
-    /// Scenario: A repository holds a file whose name is not UTF-8. While nothing compared leads to it, the repository is read as usual. Once a settings file links to it, or it lies among an agent's own files or in a folder the command names, the reading is refused with the reason, even when another file has the name it would be shown with.
+    /// Scenario: A repository holds a file whose name is not UTF-8. While nothing compared leads to it, or a command names the folder it is in, the repository is read as usual. Once a settings file links to it, or it lies among an agent's own files, the reading is refused with the reason, even when another file has the name it would be shown with.
     #[cfg(target_os = "linux")]
     #[spec("substrate/trust/002")]
     #[test]
@@ -685,17 +792,12 @@ mod tests {
 
         let f = with_odd("ci");
         f.commit();
-        assert_eq!(
-            read(&f.work, &f.ask(None, claude())).unwrap().files.len(),
-            1
-        );
-        refused(
-            &f,
-            WantedFiles {
-                paths: vec!["ci".into()],
-                ..claude()
-            },
-        );
+        let wanted = WantedFiles {
+            paths: vec!["ci".into()],
+            ..claude()
+        };
+        let files = read(&f.work, &f.ask(None, wanted)).unwrap().files;
+        assert_eq!(files.len(), 2, "{files:?}");
 
         refused(&with_odd(".claude"), claude());
 

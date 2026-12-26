@@ -233,31 +233,14 @@ pub fn is_in(path: &str, part: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// `to`, read from the folder `from` of a repository, both from its top;
-/// `None` when it leads out of it.
-pub fn path_inside(from: &str, to: &str) -> Option<String> {
-    if to.starts_with('/') {
-        return None;
-    }
-    let mut parts: Vec<&str> = from.split('/').filter(|p| !p.is_empty()).collect();
-    for part in to.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    Some(parts.join("/"))
-}
-
 /// What a repository holds at one commit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryContents {
     #[serde(default)]
     pub branch: Option<String>,
     pub commit: String,
+    /// The id of all it holds: git's own for the commit's top folder.
+    pub tree: String,
     /// The project file at the repository's top, when it has one.
     #[serde(default)]
     pub config: Option<String>,
@@ -1254,6 +1237,7 @@ mod tests {
                 contents: Some(RepositoryContents {
                     branch: Some("main".into()),
                     commit: "c".into(),
+                    tree: "t".into(),
                     config: Some("x".into()),
                     files: [(".mcp.json".to_string(), "h".to_string())].into(),
                 }),

@@ -23482,14 +23482,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/002 — An agent host reads a repository without checking it out.
 - **Layer:** fast unit (`src/agent_host/repo_read.rs`), against local git repositories.
 - **Agent:** none.
-- **Asserts:** a branch, or the default one, is resolved to its commit, and that commit is read again after the branch moved; the project file and the wanted files come out of git's objects with no file of the repository written; files are found in any folder, in plugin folders, by path and through links inside the repository; a link to nothing in the repository is listed as itself; a project file that is no plain file, a missing branch, too long a chain of links and, among the files that count, a link that leads out of the repository, a path or a link's target that is not UTF-8 are refused with a reason; git speaks HTTPS alone.
+- **Asserts:** a branch, or the default one, is resolved to its commit, and that commit is read again after the branch moved; the project file and the wanted files come out of git's objects with no file of the repository written; files are found in any folder, in plugin folders, by path and through links inside the repository, a link followed before a `..` after it; a folder a command names is one entry that changes with what is in it, and the whole repository has an id that changes with any file; a link to nothing in the repository is listed as itself; a project file that is no plain file, a missing branch, too long a chain of links and, among the files that count, a link that leads out of the repository, a path or a link's target that is not UTF-8 are refused with a reason; git speaks HTTPS alone.
 - **Does not assert:** a real git host or Substrate's gateway.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/trust/003 — What decides an agent's permissions is named for each supported agent.
-- **Layer:** fast unit (`src/substrate/repository_trust.rs`, `src/substrate/command_paths.rs`).
+- **Layer:** fast unit (`src/substrate/repository_trust.rs`).
 - **Agent:** none; file names from each CLI's own documentation, linked from `docs/develop/repository-trust.md`.
-- **Asserts:** for each supported agent, which files of a repository count, in its top folder and in a package, and which do not, those that only instruct the agent and another agent's among them; a command with no known agent counts every agent's; the files of a declared agent and of the command's own both count; a file the command hands its agent counts, read as the shell passes it, and a script it runs does not; a path only a shell can work out, or one that leaves the repository, is refused.
+- **Asserts:** for each supported agent, which files of a repository count, in its top folder and in a package, and which do not, those that only instruct the agent and another agent's among them; a command with no known agent counts every agent's; the files of a declared agent and of the command's own both count; a file or folder that a word of a plain command names counts; for a command with shell syntax, quoted or not, or one that names the top folder or a path outside the repository, any change in the repository asks again, with the reason.
 - **Does not assert:** that a CLI reads the files its documentation names.
 - **Platform coverage:** mac+linux.
 
@@ -24145,7 +24145,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/074 — A task is on the volume before its worker can have it.
 - **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`, `src/state.rs`).
 - **Agent:** none (`cat` stand-ins that keep their ids).
-- **Asserts:** a task saved and never sent is owed after a restart and reported to its orchestrator; one that cannot be saved is refused, with the reason, and is not in the worker's inbox or in the next save.
+- **Asserts:** a task saved and never sent is owed after a restart, before an older one of the same worker, and reported to its orchestrator; one that cannot be saved is refused, with the reason, while the worker and its older task stay, and is not in the worker's inbox or in another save.
 - **Does not assert:** a full volume; a folder in the file's place stands in for it.
 - **Platform coverage:** mac+linux.
 
