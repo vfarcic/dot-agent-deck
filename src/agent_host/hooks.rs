@@ -417,11 +417,12 @@ async fn serve_conn(host: Arc<Host>, mut stream: tokio::net::UnixStream, generat
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read as _;
     use std::os::fd::AsRawFd as _;
     use std::time::Duration;
 
     use spec::spec;
+
+    use crate::agent_host::test_support::{bounded, read_to_eof};
 
     /// Set in the child half of [`host_014_a_hook_sender_is_still_there_when_the_host_checks_it`]:
     /// the hook socket it sends to.
@@ -459,13 +460,12 @@ mod tests {
             .expect("starts the hook process");
         let sender = child.id();
         let (mut stream, _) = listener.accept().expect("the hook process connects");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .expect("a read bound");
-        let mut line = String::new();
-        stream
-            .read_to_string(&mut line)
-            .expect("the hook process finishes writing");
+        // Given back still open: the sender has to be there for the check.
+        let (stream, line) = bounded("the hook process finishing its line", move || {
+            let mut line = String::new();
+            read_to_eof(&mut stream, &mut line).expect("the hook process finishes writing");
+            (stream, line)
+        });
         assert!(line.contains("HOOK-2662-014"), "read {line:?}");
 
         // The hook's own parent reaps it as soon as it exits: here that is
