@@ -1004,19 +1004,6 @@ fn next_report_nonce() -> String {
     )
 }
 
-/// PRD #2374: `task` followed by the agent-card catalog's text block —
-/// exactly `"\n\n"` + [`crate::card_catalog::dispatch_text`].
-pub(crate) fn with_card_catalog(
-    task: &str,
-    catalog: &crate::card_catalog::ResolvedCatalog,
-) -> String {
-    let bin = crate::platform::paths::binary_name();
-    format!(
-        "{task}\n\n{}",
-        crate::card_catalog::dispatch_text(catalog, &bin)
-    )
-}
-
 /// PRD #220 M2.3: what a dispatched unit is actually prompted with.
 ///
 /// An ORCHESTRATION dispatch passes the task through UNCHANGED. `spawn` composes
@@ -1081,10 +1068,10 @@ fn dispatch_prompt(
     ));
     // Issue #2896: a question written as plain text ends the turn like
     // finished work, so the deck can tell the dispatcher about it only if the
-    // unit says so on its card.
+    // unit says so.
     prompt.push_str(&format!(
-        "If you stop to ask the user something in this pane, first publish your agent card \
-         with `{bin} card publish --status waiting --summary '<your question>'`, so the deck \
+        "If you stop to ask the user something in this pane, first run \
+         `{bin} waiting '<your question>'`, so the deck \
          can tell the agent that dispatched you that you are waiting for the user. The user \
          answers you here.\n\n"
     ));
@@ -1132,28 +1119,6 @@ fn dispatch_prompt(
         ));
     }
     prompt
-}
-
-/// What a dispatched unit is prompted with: its task and, for a single
-/// agent, what [`dispatch_prompt`] adds, then the agent-card catalog
-/// ([`with_card_catalog`]). An orchestration's task is unchanged by
-/// [`dispatch_prompt`], so it is the task and then the catalog, as before.
-///
-/// The catalog comes after the completion instructions rather than between
-/// them and the task (`dispatch/return/006`): a unit given a short task read
-/// it, answered in its own conversation and ended its turn without reporting,
-/// with the instructions to report further down, past the catalog.
-fn unit_prompt(
-    task: &str,
-    catalog: &crate::card_catalog::ResolvedCatalog,
-    target: &crate::spawn::SpawnTarget,
-    report_path: &str,
-    main_worktree: Option<&std::path::Path>,
-) -> String {
-    with_card_catalog(
-        &dispatch_prompt(task, target, report_path, main_worktree),
-        catalog,
-    )
 }
 
 /// How the daemon's reply to a dispatch that STARTED something opens — the
@@ -1524,15 +1489,8 @@ pub async fn handle_dispatch_at(
         resolved_target
     };
 
-    // PRD #2374: the agent-card catalog is appended to the TASK, before the
-    // shape branch, so the single-agent prompt and an orchestration's task
-    // (and through it the orchestrator's context file) both carry it.
-    // The dispatcher's own `task` stays as it is: it is what PRD #1790's
-    // journal saves below, so a restore hands back that and not a second
-    // copy of the catalog.
-    let prompt = unit_prompt(
+    let prompt = dispatch_prompt(
         task,
-        &ctx.registry.agent_cards().catalog(),
         &resolved_target,
         &dispatch_report_path(name, &next_report_nonce()),
         crate::worktree_owner::main_worktree_if_linked(&unit_dir).as_deref(),
@@ -3327,15 +3285,13 @@ mod tests {
         // `dispatch/return/006` (lane 2): a Haiku unit given a short task
         // answered it in its own conversation and ended its turn without
         // reporting, with the completion instructions further down its
-        // prompt, after the agent-card catalog. The completion step is now
-        // part of the task: the paragraph right after the task says the task
-        // ends with the report, names the exact command, and says a chat
-        // answer alone reaches no one; the catalog comes after it.
+        // prompt. The completion step is now part of the task: the paragraph
+        // right after the task says the task ends with the report, names the
+        // exact command, and says a chat answer alone reaches no one.
         let task = "Find the sentinel file and report its full filename.";
         let report = ".dot-agent-deck/dispatch-report-probe-99990002.md";
-        let composed = unit_prompt(
+        let composed = dispatch_prompt(
             task,
-            &crate::card_catalog::resolve(None),
             &crate::spawn::SpawnTarget::SingleAgent {
                 command: None,
                 inherited: None,
@@ -3357,14 +3313,6 @@ mod tests {
         assert!(
             next.contains("reaches no one"),
             "and says an answer in the conversation alone reaches no one:\n{next}"
-        );
-        let command_at = composed
-            .find("work-done --done --task-file")
-            .expect("the command");
-        let catalog_at = composed.find("## Your agent card").expect("the catalog");
-        assert!(
-            command_at < catalog_at,
-            "the completion step comes before the agent-card catalog:\n{composed}"
         );
     }
 

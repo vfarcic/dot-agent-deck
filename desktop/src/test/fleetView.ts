@@ -101,7 +101,6 @@ export function fleetRuntime(views = fleetViews(), enabled = true, capable = tru
     desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES, showFleetView: enabled },
     clearError: vi.fn(), runAction: vi.fn(), sendTerminalInput: vi.fn(), resizeTerminal: vi.fn(), setShownTerminals: vi.fn(), reconnect: vi.fn(),
     getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(), setZoom: vi.fn(),
-    agentCards: {},
     fleetViews: { [DECK]: views },
     /* The deck runtime's store of unconfirmed presses, which outlives the overview (round 15). */
     fleetPresses: createFleetPressStore(),

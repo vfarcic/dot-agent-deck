@@ -942,13 +942,10 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     pty_registry.inbox().set_broadcast(event_tx.clone());
     // Issue #1965: an orchestration role's exit reaches attached clients.
     pty_registry.set_ended_role_broadcast(event_tx.clone());
-    // PRD #2374: agent cards ring their doorbells on the same fan-out, and
-    // offer "close, keeping the worktree" for agents with a dispatched one.
-    pty_registry
-        .agent_cards()
-        .install(event_tx.clone(), daemon.worktree_registry.clone());
-    let agent_cards_watcher =
-        crate::agent_cards::spawn_watcher(Arc::clone(&pty_registry), state.clone());
+    // PRD #2557: the fleet views ring their doorbells on the same fan-out.
+    pty_registry.fleet_views().install(event_tx.clone());
+    let fleet_view_watcher =
+        crate::fleet_view_store::spawn_watcher(Arc::clone(&pty_registry), state.clone());
     // Issue #2620: types each press the user made into its agent's input box
     // once the agent is idle and the box is proved empty.
     let typed_driver =
@@ -1379,9 +1376,9 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         // share; a clone goes to each monitor that runs `git` or `gh` for one.
         let github_jobs = crate::pull_request::new_job_bound();
         // Issue #2418 (D4): the deck's own check of the pull requests and
-        // issues agents report on their cards, on the same bound and
+        // issues a fleet view names, on the same bound and
         // interval. It runs `git` for a folder and `gh` for a reference only
-        // while a card names one.
+        // while a view names one.
         let references = tokio::spawn(crate::reference_check::run_reference_monitor(
             registry.clone(),
             interval,
@@ -1466,7 +1463,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     reference_check_handle.abort();
     scheduler_handle.abort();
     inbox_ticker.abort();
-    agent_cards_watcher.abort();
+    fleet_view_watcher.abort();
     typed_driver.abort();
     offer_assigner.abort();
     doorbell.abort();
@@ -6512,10 +6509,10 @@ fn hook_line_for_log(line: &str) -> String {
 /// (`serde_json` writes members in sorted order), so what is logged of such a
 /// line is still the part a diagnostic needs.
 ///
-/// PRD #2374 (audit F7): an agent card's report is withheld the same two ways
+/// PRD #2374 (audit F7): an agent's report that it waits is withheld the same two ways
 /// under [`CARD_REPORT_LINE_KEY`] — a `card_publish` the daemon could not
 /// decode (an unknown key, a wrong value shape) must not copy the agent's
-/// summary, questions or prompts into `deck.log`. What is logged of it is
+/// question into `deck.log`. What is logged of it is
 /// its identifiers and how many bytes were withheld.
 fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
     if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(line) {
@@ -9343,7 +9340,7 @@ async fn run_hook_loop_with_limits(
                                         .await;
                                 }
                                 DaemonMessage::CardPublish(request) => {
-                                    // PRD #2374: held to the agent it names, as
+                                    // Held to the agent it names, as
                                     // a raw event is, and refused without a
                                     // token whatever the policy: no CLI that
                                     // predates the token sends this verb.
@@ -9358,14 +9355,12 @@ async fn run_hook_loop_with_limits(
                                             agent_id,
                                             ..
                                         } => {
-                                            crate::agent_cards::publish(
+                                            crate::agent_waiting::publish(
                                                 &pty_registry,
-                                                &state,
                                                 &request.pane_id,
                                                 &agent_id,
-                                                request.report,
+                                                &request.report,
                                             )
-                                            .await
                                         }
                                         crate::hook_provenance::Provenance::Refused(refusal) => {
                                             crate::event::CardPublishReply::refused(
@@ -9381,7 +9376,7 @@ async fn run_hook_loop_with_limits(
                                             };
                                             crate::event::CardPublishReply::refused(
                                                 refusal.code(),
-                                                "refused: an agent card can be published only \
+                                                "refused: this can be sent only \
                                                  from a pane this deck started, with the hook \
                                                  capability token it was given.",
                                             )
@@ -9392,7 +9387,7 @@ async fn run_hook_loop_with_limits(
                                             verb = "card_publish",
                                             claimed_pane = %escape_id_for_log(&request.pane_id),
                                             reason = reply.code.as_deref().unwrap_or_default(),
-                                            "hook socket: refused an agent card"
+                                            "hook socket: refused an agent's report that it waits"
                                         );
                                     }
                                     if let Ok(json) = serde_json::to_string(&reply) {
@@ -9431,7 +9426,7 @@ async fn run_hook_loop_with_limits(
                                 }
                                 DaemonMessage::FleetViewSend(request) => {
                                     // PRD #2557: held to the agent it names,
-                                    // as a card publish is, then to a
+                                    // as the others are, then to a
                                     // dispatcher by `fleet_view_store::store`.
                                     let verdict = crate::hook_provenance::classify_event(
                                         Some(&request.pane_id),
@@ -9597,7 +9592,7 @@ async fn run_hook_loop_with_limits(
                                         dispatch_launch: Some(
                                             crate::event::DISPATCH_LAUNCH,
                                         ),
-                                        // PRD #2374: agent cards are stored.
+                                        // An agent's word that it waits is taken.
                                         agent_card: Some(crate::event::AGENT_CARD),
                                         // PRD #2557: fleet views are stored.
                                         fleet_view: Some(crate::event::FLEET_VIEW),
@@ -10227,7 +10222,7 @@ async fn run_hook_loop_with_limits(
                             // PRD #1401: a pull request report is the
                             // daemon's alone — its URL is what a card's badge
                             // opens — so a producer's copy goes no further.
-                            // PRD #2374: and so is an agent card's doorbell.
+                            // PRD #2557: and so is a fleet view's doorbell.
                             if matches!(
                                 event.event_type,
                                 crate::event::EventType::PullRequest
@@ -13790,7 +13785,7 @@ mod hook_ingestion_tests {
     }
 
     /// PRD #2374 (audit F7): a `card_publish` the daemon cannot decode — one
-    /// whose report has an unknown key, and one cut off inside the report —
+    /// whose timestamp is not one, and one cut off inside the report —
     /// reaches the malformed-line warning, which names the line but never
     /// copies the agent's report text into the log.
     #[tokio::test]
@@ -13827,18 +13822,18 @@ mod hook_ingestion_tests {
         let subscriber_guard = crate::test_isolation::capture_tracing_on_this_thread(subscriber);
         let fixture = HookLoopFixture::start();
 
-        let unknown_key = serde_json::json!({
+        let undecodable = serde_json::json!({
             "message_type": "card_publish", "pane_id": "card-log-pane",
-            "report": {"summary": format!("{SENTINEL} secret plan"), "bogus": 1},
-            "timestamp": "2026-11-17T12:00:00Z",
+            "report": {"summary": format!("{SENTINEL} secret plan")},
+            "timestamp": 1,
         })
         .to_string();
-        let cut = unknown_key[..unknown_key.find(SENTINEL).unwrap() + SENTINEL.len()].to_owned();
+        let cut = undecodable[..undecodable.find(SENTINEL).unwrap() + SENTINEL.len()].to_owned();
 
         let mut stream = UnixStream::connect(&fixture.socket)
             .await
             .expect("connect hook socket");
-        for line in [&unknown_key, &cut] {
+        for line in [&undecodable, &cut] {
             stream
                 .write_all(format!("{line}\n").as_bytes())
                 .await

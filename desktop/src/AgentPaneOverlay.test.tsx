@@ -2,9 +2,9 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTileProps } from "./components/AgentTile";
-import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "./data/fixture";
+import { createFixtureFleet, createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, mapDesktopSnapshot, type DesktopAgentDto, type DesktopSettingsDto } from "./lib/bridge";
-import type { AgentCardEntry, DeckActionResult, DeckRuntimeState, GenerateConfigResult } from "./types";
+import type { DeckActionResult, DeckRuntimeState, GenerateConfigResult } from "./types";
 import { agentDomKey } from "./components/AgentOverview";
 import { clearDashboardFilter, setDashboardFilter } from "./lib/dashboardFilter";
 
@@ -224,56 +224,6 @@ describe("agent pane overlay", () => {
     expect(agentOpened).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
     expect(agentOpened).toHaveBeenCalledTimes(2);
-  });
-
-  /**
-   * Scenario: switch the dashboard to Cards, where Planner's compact card
-   * needs you because it reported done, and press the card's name. The app
-   * opens Planner's pane and tells its daemon the user opened it, with the
-   * same deck, agent, pane and process as opening it from the table row does
-   * (issue #2418 on top of #2454), so the card's Needs you is dealt with the
-   * same way.
-   */
-  it("tells the agent's daemon it was opened when the user opens it from its card's name", () => {
-    const agentOpened = vi.fn(async () => undefined);
-    const initial = runtime({ agentOpened });
-    const snapshot = { ...initial.snapshot, agents: initial.snapshot.agents.map((agent) => ({ ...agent, incarnation: "process-a", paneId: `pane-${agent.id}` })) };
-    const planner = snapshot.agents.find((agent) => agent.id === "planner")!;
-    const card: AgentCardEntry = {
-      key: "pane-planner/planner",
-      instance_id: "process-a",
-      pane_id: "pane-planner",
-      agent_id: "planner",
-      agent_type: "claude_code",
-      name: planner.displayName ?? "Plan / architecture",
-      status: "idle",
-      needs_you: true,
-      needs_you_reasons: ["done"],
-      group: { id: "standalone", kind: "standalone", label: null },
-      relations: {},
-      report: { source: "agent", status: "done", summary: "Finished the plan", published_at: "2026-11-22T00:00:00Z", revision: 1 },
-      fields: [],
-      questions: [],
-      actions: [],
-      primary_action_id: "open",
-      facts: { source: "deck", pull_request: null },
-      revision: 1,
-      updated_at: "2026-11-22T00:00:00Z",
-    };
-    const shown = {
-      ...initial,
-      snapshot,
-      fleet: [snapshot],
-      agentCards: { [FIXTURE_DAEMON_ID]: { deckId: FIXTURE_DAEMON_ID, instanceId: "process-a", revision: 1, entries: [card], catalogErrors: [], tree: true } },
-    } as DeckRuntimeState;
-    render(<DeckShell runtime={shown} initialView={{ kind: "overview" }} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Cards" }));
-    expect(agentOpened).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId("agent-card-open-agent"));
-    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
-    expect(agentOpened).toHaveBeenCalledTimes(1);
-    expect(agentOpened).toHaveBeenLastCalledWith(FIXTURE_DAEMON_ID, "planner", "pane-planner", "process-a");
   });
 
   /**
@@ -937,5 +887,50 @@ describe("desktop/config-gen/002: Generate config from the agent's pane", () => 
 
     expect(screen.queryByTestId("config-notice-planner")).toBeNull();
     expect(screen.queryByText(sent)).toBeNull();
+  });
+});
+
+/**
+ * PR #2491 decision 2026-11-25 — moving between agents from the open pane, in
+ * the dashboard's order, by the header's buttons and by `[`, `]` and `n`.
+ */
+describe("moving between agents in the pane", () => {
+  /**
+   * Scenario: open the first of three agents and use the header: Next agent
+   * opens the second, Previous agent the first, and Next needing you the third,
+   * which needs input. With the keyboard outside the terminal the keys `[`, `]`
+   * and `n` do the same. On the third agent, Next needing you says in the pane
+   * that no other agent needs you.
+   */
+  it("desktop/dashboard-view/005: steps through the dashboard's agents by button and by key", () => {
+    const initial = runtime();
+    const names = ["Alpha", "Bravo", "Charlie"];
+    const agents = names.map((displayName, at) => ({ ...createFixtureStartedAgent({ id: `step-${at}`, daemonId: FIXTURE_DAEMON_ID, displayName, command: "claude", cwd: "/w" }), status: at === 2 ? "needs_input" as const : "running" as const }));
+    const snapshot = { ...initial.snapshot, agents };
+    render(<DeckShell runtime={{ ...initial, snapshot, fleet: [snapshot] } as DeckRuntimeState} initialView={{ kind: "overview" }} />);
+    const rows = screen.getAllByRole("row", { name: /^Open .* agent$/ }).map((row) => row.getAttribute("aria-label")!.replace(/^Open (.*) agent$/, "$1"));
+    expect([...rows].sort()).toEqual(names);
+    fireEvent.click(screen.getByRole("row", { name: `Open ${rows[0]} agent` }));
+    const pane = () => screen.getByTestId("agent-pane-overlay");
+    const shows = (name: string) => expect(within(pane()).getByRole("tablist")).toHaveAccessibleName(`${name} details`);
+    shows(rows[0]);
+    fireEvent.click(screen.getByTestId("agent-pane-next"));
+    shows(rows[1]);
+    fireEvent.click(screen.getByTestId("agent-pane-previous"));
+    shows(rows[0]);
+    fireEvent.click(screen.getByTestId("agent-pane-previous"));
+    shows(rows[2]);
+    act(() => { pane().focus(); });
+    fireEvent.keyDown(pane(), { key: "]" });
+    shows(rows[0]);
+    fireEvent.keyDown(pane(), { key: "[" });
+    shows(rows[2]);
+    fireEvent.keyDown(pane(), { key: "]" });
+    fireEvent.keyDown(pane(), { key: "n" });
+    shows("Charlie");
+    expect(screen.queryByTestId("agent-pane-nav-notice")).toBeNull();
+    fireEvent.click(screen.getByTestId("agent-pane-next-needs-you"));
+    shows("Charlie");
+    expect(screen.getByTestId("agent-pane-nav-notice")).toHaveTextContent("No other agent needs you.");
   });
 });

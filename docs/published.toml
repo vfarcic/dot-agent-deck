@@ -173,16 +173,6 @@ title = "Dashboard"
 description = "The desktop app's main screen: agents per daemon, their statuses, the agent pane, and closing agents and orchestrations."
 
 [[page]]
-slug = "desktop/agent-cards"
-title = "Agent Cards"
-description = "The desktop Dashboard's Cards view of your AI agents: status, reports, questions and actions on each card, the tree of cards, Needs you only, pull request and issue badges, the Card tab, sending one action to many agents, and card list / card act from a shell."
-
-[[page]]
-slug = "desktop/agent-cards-catalog"
-title = "Card Fields and Actions"
-description = "Change the fields and actions agents put on their cards: the default catalog, the desktop app's Card actions editor (add, edit, hide, remove, why a save is refused), and the [catalog] table in config.toml."
-
-[[page]]
 slug = "desktop/new-agent"
 title = "New Agent"
 description = "Start an agent from the desktop app: choose the daemon, the directory, the mode and the command."

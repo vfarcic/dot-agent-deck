@@ -1,11 +1,6 @@
 //! Issue #2418 (D4): reading a pull request or issue reference an agent
-//! reports in a card field, strictly, before the daemon looks it up on GitHub
-//! or a client opens it as a link.
-//!
-//! A report field of type `pull_request` or `issue` holds one of the
-//! spellings the report validation already accepts (`#123`,
-//! `owner/repo#123`, or an `https://` URL). Only these GitHub forms are
-//! recognised here:
+//! wrote, strictly, before the daemon looks it up on GitHub or a client opens
+//! it as a link. Only these GitHub forms are recognised here:
 //!
 //! * `#123` — a number in the reporting agent's own repository, which the
 //!   caller resolves the way the branch badge does, from the `origin` of the
@@ -20,16 +15,14 @@
 //! repository names must use the characters GitHub allows in them, and the
 //! number must be a positive decimal with no leading zero.
 //!
-//! For `#123` and `owner/repo#123` the kind is the field's
-//! ([`ReferenceKind::of_field_type`]). A URL names its own kind (`/pull/` or
-//! `/issues/`) and that one is used, whatever the field's type, so a pull
-//! request URL in an `issue` field is checked as the pull request it is.
+//! For `#123` and `owner/repo#123` the kind is the caller's. A URL names its
+//! own kind (`/pull/` or `/issues/`) and that one is used, so a pull request
+//! URL given as an `issue` is checked as the pull request it is.
 //!
 //! This module does no I/O.
 
 use serde::{Deserialize, Serialize};
 
-use crate::card_catalog::FieldType;
 use crate::github_names::{is_github_owner, is_github_repo_name, is_repo_slug};
 
 /// What a reference names.
@@ -41,22 +34,11 @@ pub enum ReferenceKind {
 }
 
 impl ReferenceKind {
-    /// The spelling the catalog's field types use (`pull_request`, `issue`).
+    /// The wire spelling (`pull_request`, `issue`).
     pub fn as_str(self) -> &'static str {
         match self {
             ReferenceKind::PullRequest => "pull_request",
             ReferenceKind::Issue => "issue",
-        }
-    }
-
-    /// The kind a field of `field_type` holds, or `None` for a type that
-    /// holds no reference (D4: only `pull_request` and `issue` fields are
-    /// read as references).
-    pub fn of_field_type(field_type: FieldType) -> Option<Self> {
-        match field_type {
-            FieldType::PullRequest => Some(ReferenceKind::PullRequest),
-            FieldType::Issue => Some(ReferenceKind::Issue),
-            _ => None,
         }
     }
 
@@ -415,28 +397,6 @@ mod tests {
             " https://github.com/o/r/pull/7",
         ] {
             assert_eq!(ResolvedReference::from_github_url(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn only_reference_field_types_hold_a_reference() {
-        assert_eq!(
-            ReferenceKind::of_field_type(FieldType::PullRequest),
-            Some(PullRequest)
-        );
-        assert_eq!(ReferenceKind::of_field_type(FieldType::Issue), Some(Issue));
-        for other in FieldType::ALL
-            .into_iter()
-            .filter(|t| !matches!(t, FieldType::PullRequest | FieldType::Issue))
-        {
-            assert_eq!(ReferenceKind::of_field_type(other), None, "{other:?}");
-        }
-        // The kinds' spellings are the field types' own.
-        for kind in [PullRequest, Issue] {
-            assert_eq!(
-                FieldType::parse(kind.as_str()).and_then(ReferenceKind::of_field_type),
-                Some(kind)
-            );
         }
     }
 }

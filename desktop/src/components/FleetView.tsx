@@ -2,8 +2,9 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { BellRing, Check, CircleHelp, Clock, Eye, FlaskConical, GitMerge, Package, Pause, Pin, Play, RefreshCw, Send, SquareTerminal, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon } from "@primer/octicons-react";
 
-import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentCards";
-import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
+import { exactTextString } from "../lib/exactText";
+import { cardStatusClass, cardStatusLabel } from "../lib/statusWords";
+import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/checkedReferences";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity, displayText, displayTitle, domIdentity, quotedText, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
 import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageButtons, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
@@ -16,8 +17,8 @@ import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fle
 import { fleetViewLines } from "../lib/fleetViewLines";
 import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
-import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
-import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
+import type { CheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
+import { ExactText, ExactTextNote, IssueLabelChip } from "./ExactText";
 import { Prose } from "./Prose";
 import { PullRequestBadge } from "./PullRequestBadge";
 
@@ -852,8 +853,8 @@ function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], values: 
   });
 }
 
-/** A checked fact as the deck's cards read it, so a fact draws with the cards' own badges. */
-function asCardRef(id: string, fact: Record<string, unknown>): AgentCardCheckedRef {
+/** A checked fact as the dashboard draws one, with the same badges. */
+function asCardRef(id: string, fact: Record<string, unknown>): CheckedRef {
   const result = (typeof fact.result === "object" && fact.result !== null ? fact.result : {}) as Record<string, unknown>;
   return {
     field: id,
@@ -863,7 +864,7 @@ function asCardRef(id: string, fact: Record<string, unknown>): AgentCardCheckedR
     ...(typeof fact.number === "number" ? { number: fact.number } : {}),
     ...(typeof fact.url === "string" ? { url: fact.url } : {}),
     result: { ...result, ...(typeof result.checkedAt === "string" ? { checked_at: result.checkedAt } : {}) },
-  } as unknown as AgentCardCheckedRef;
+  } as unknown as CheckedRef;
 }
 
 /** Issue #2616 — what a checked DeckRef or AgentRef opens, and the words that name it. Only ever the deck's own fact, never what the view says. */
@@ -1174,7 +1175,7 @@ function DeliveryLine({ delivery, controls, onDismiss, clamp = false }: { delive
 
 /**
  * A PromptButton: its finished text, exactly as it is sent. The text is drawn
- * with {@link ExactText}, as Cards draws a prompt, so a character that shows
+ * with {@link ExactText}, so a character that shows
  * nothing or reorders the text (a Unicode tag, a zero-width character, a bidi
  * override) is a visible marker rather than nothing, and the accessible name
  * reads the same markers (review of 2026-11-28, blocker 1). A text holding

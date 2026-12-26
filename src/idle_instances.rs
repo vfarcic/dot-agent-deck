@@ -21,7 +21,7 @@
 //! **Idle** ([`is_idle`]) is narrower than `instance list`'s `idle`, which
 //! only says the instance owes no report: the agent must also have no unread
 //! message, and not be working,
-//! waiting for the user (its own hook, or a card it published as `waiting`),
+//! waiting for the user (its own hook, or `dot-agent-deck waiting`),
 //! waiting for a command it started, stopped on an error or blocked by its
 //! provider. An agent that reports no status is idle when it owes nothing.
 //!
@@ -70,10 +70,10 @@ pub struct IdleInstance {
 
 /// Whether an instance is idle: it owes no report and has no unread message
 /// (`busy`), it has not
-/// published a card saying it waits for the user (`card_waiting`), and its
+/// said that it waits for the user (`asks_the_user`), and its
 /// status, when the deck has one, is `Idle`.
-pub fn is_idle(status: Option<&SessionStatus>, busy: bool, card_waiting: bool) -> bool {
-    !busy && !card_waiting && matches!(status, None | Some(SessionStatus::Idle))
+pub fn is_idle(status: Option<&SessionStatus>, busy: bool, asks_the_user: bool) -> bool {
+    !busy && !asks_the_user && matches!(status, None | Some(SessionStatus::Idle))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -261,11 +261,11 @@ fn idle_of(registry: &AgentPtyRegistry, open: Vec<Open>) -> Vec<IdleInstance> {
             // An instance whose agent exited holds no memory and has nothing
             // to come back.
             let agent_id = registry.pane_current_agent_id(&pane)?;
-            let card_waiting = registry
-                .agent_cards()
+            let asks_the_user = registry
+                .agent_waits()
                 .outstanding_waiting(&pane, &agent_id)
                 .is_some();
-            is_idle(status.as_ref(), busy.contains(&pane), card_waiting).then_some(IdleInstance {
+            is_idle(status.as_ref(), busy.contains(&pane), asks_the_user).then_some(IdleInstance {
                 agent_id,
                 orchestration,
             })
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(reminders.observe(&all, now + MIN * 61), [team("a")]);
     }
 
-    /// Scenario: An instance counts as idle only when it owes no report, has not said on its card that it waits for the user, and its status is Idle or unknown to the deck. Working, waiting, errored and blocked instances never count.
+    /// Scenario: An instance counts as idle only when it owes no report, has not said that it waits for the user, and its status is Idle or unknown to the deck. Working, waiting, errored and blocked instances never count.
     #[test]
     #[spec("orchestration/on-demand/022")]
     fn on_demand_022_only_an_idle_instance_counts() {

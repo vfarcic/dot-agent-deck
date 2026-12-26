@@ -32,8 +32,7 @@ function liveAgent(overrides: Partial<DtoAgent>): AgentSession {
 
 function tile(agent: AgentSession, mode: RuntimeMode = "live") {
   render(<AgentTile agent={agent} mode={mode}
-    tab="terminal"
-    onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
+    onTerminalInput={vi.fn(async () => {})}
     onTerminalResize={vi.fn(async () => {})} />);
   return screen.getByRole("article");
 }

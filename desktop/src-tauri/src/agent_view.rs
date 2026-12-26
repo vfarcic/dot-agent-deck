@@ -241,9 +241,6 @@ pub(crate) struct AgentView {
     /// cached path, so a burst of folded events costs no host-metrics
     /// connection. Cleared with the list on a new subscription.
     host_metrics: Option<(dot_agent_deck::daemon_client::HostMetricsReport, Instant)>,
-    /// PRD #2374: the agent cards must be re-read — the subscription is new,
-    /// a card's doorbell rang, or the reconciliation tick fired.
-    cards_due: bool,
     /// PRD #2557: a fleet-view doorbell rang (a view stored, a request sent
     /// or gone unanswered, a delivery that changed), so the fleet views must
     /// be re-read whichever view the dashboard shows.
@@ -276,7 +273,6 @@ impl Default for AgentView {
             fetches: 0,
             folded: 0,
             host_metrics: None,
-            cards_due: true,
             fleet_views_due: false,
             fleet_membership_due: true,
         }
@@ -309,13 +305,7 @@ impl AgentView {
         // PRD #1258 M4: a new subscription may be a different daemon process.
         self.host_metrics = None;
         self.due = Some(FetchReason::Resubscribed);
-        self.cards_due = true;
         self.fleet_membership_due = true;
-    }
-
-    /// PRD #2374: whether the agent cards must be re-read, clearing it.
-    pub(crate) fn take_cards_due(&mut self) -> bool {
-        std::mem::take(&mut self.cards_due)
     }
 
     /// PRD #2557: whether the fleet views must be re-read, clearing both
@@ -370,17 +360,15 @@ impl AgentView {
                         self.mark(FetchReason::SessionEnd);
                         self.fleet_membership_due = true;
                     }
-                    // PRD #2374: a doorbell, not a payload — re-read the cards.
-                    // PRD #2557: a fleet-view doorbell rides the same event
-                    // type, marked by its metadata; it re-reads the fleet
-                    // views, not the cards.
+                    // PRD #2557: a fleet-view doorbell, not a payload — re-read
+                    // the fleet views. One without a dispatcher is an older
+                    // daemon's agent-card doorbell (issue #3013): ignored.
                     EventType::AgentCard
                         if dot_agent_deck::fleet_view_store::doorbell_dispatcher(event)
                             .is_some() =>
                     {
                         self.fleet_views_due = true
                     }
-                    EventType::AgentCard => self.cards_due = true,
                     _ => {}
                 }
                 self.fold.apply_event(event.clone());
@@ -473,7 +461,6 @@ impl AgentView {
     /// Force the next refresh to fetch, without a specific transition behind it.
     pub(crate) fn mark_reconcile_due(&mut self) {
         self.mark(FetchReason::Reconcile);
-        self.cards_due = true;
         // PRD #2557: the fleet listing's membership is reconciled on the same
         // tick while Fleet is open (see `fleet_membership_due`).
         self.fleet_membership_due = true;
@@ -1736,13 +1723,13 @@ mod tests {
     }
 
     /// PRD #2557: a fleet-view doorbell rides `EventType::AgentCard` with its
-    /// dispatcher in the metadata. It re-reads the fleet views and leaves the
-    /// cards alone; a card's own doorbell does the reverse.
+    /// dispatcher in the metadata, and re-reads the fleet views. The same event
+    /// with no dispatcher is an older daemon's agent-card doorbell, and reads
+    /// nothing.
     #[test]
-    fn a_fleet_view_doorbell_re_reads_the_fleet_views_not_the_cards() {
+    fn only_a_fleet_view_doorbell_re_reads_the_fleet_views() {
         let mut view = AgentView::default();
-        // A new view owes both reads once.
-        assert!(view.take_cards_due());
+        // A new view owes one read.
         assert!(view.take_fleet_views_due(true));
         view.apply(&BroadcastMsg::Event(
             dot_agent_deck::fleet_view_store::doorbell_event(
@@ -1755,17 +1742,15 @@ mod tests {
             view.take_fleet_views_due(true),
             "the fleet views are re-read"
         );
-        assert!(!view.take_cards_due(), "the cards are not");
         view.apply(&BroadcastMsg::Event(event(
             "p1",
             "a1",
             EventType::AgentCard,
         )));
         assert!(
-            view.take_cards_due(),
-            "a card's doorbell re-reads the cards"
+            !view.take_fleet_views_due(true),
+            "an older daemon's card doorbell reads nothing"
         );
-        assert!(!view.take_fleet_views_due(true), "and not the fleet views");
         view.resubscribed();
         assert!(
             view.take_fleet_views_due(true),

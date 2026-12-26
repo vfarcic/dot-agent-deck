@@ -2,14 +2,13 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { deliverySentence, cardPressCancellable } from "./agentCards";
 import { FleetControlUnanswered, isTypedUnanswered } from "./bridge";
-import { FLEET_MESSAGE_VIEW_LINE, FLEET_MESSAGE_WHOLE_VIEW_LINE, FLEET_PRESS_VIEW_LINE, FLEET_PRESS_WHOLE_VIEW_LINE, cardTypedLedger, inboxHandoffUncertainWords, typedFailWords, typedRouteWords, typedStatus, typedWaitWords } from "./typedDelivery";
+import { FLEET_MESSAGE_VIEW_LINE, FLEET_MESSAGE_WHOLE_VIEW_LINE, FLEET_PRESS_VIEW_LINE, FLEET_PRESS_WHOLE_VIEW_LINE, inboxHandoffUncertainWords, typedFailWords, typedRouteWords, typedStatus, typedWaitWords } from "./typedDelivery";
 
 /*
  * Issue #2620 — what a press says once the deck types it into the agent's
  * input box (or hands it to the agent's integration): the words the Fleet
- * view and the agent cards share.
+ * view shows.
  */
 describe("typed delivery words (issue #2620)", () => {
   /// Scenario: a press waits for each reason the daemon names; each reads as "Waiting:" and a plain reason the user can act on, and only a waiting press can be cancelled.
@@ -63,12 +62,9 @@ describe("typed delivery words (issue #2620)", () => {
     const uncertain = inboxHandoffUncertainWords({ ...ended, state: "uncertain" }, "the dispatcher");
     expect(uncertain).toBe("Not confirmed: the deck couldn't check that its input box was empty, so it tried to send this to the dispatcher's inbox instead, and it may have reached it. Check its inbox before you send it again.");
     expect(uncertain).not.toMatch(/Not sent|Typed|pane/);
-    expect(deliverySentence({ state: "uncertain", detail: null, route: "inbox", inbox_reason: "cannot_check_input" }, "Ada")).toBe("Not confirmed: the deck couldn't check that its input box was empty, so it tried to send this to Ada's inbox instead, and it may have reached it. Check its inbox before you send it again.");
     expect(inboxHandoffUncertainWords({ ...ended, state: "uncertain", detail: "out_of_attempts" }, "Ada"), "the inbox's own reason").toBeUndefined();
     expect(inboxHandoffUncertainWords({ ...ended, state: "queued" }, "Ada")).toBeUndefined();
     expect(inboxHandoffUncertainWords({ route: "inbox", inboxReason: "no_input_signal", state: "uncertain" }, "Ada")).toBeUndefined();
-    expect(deliverySentence({ state: "queued", detail: null, route: "typed", typed_state: "typing", inbox_reason: "cannot_check_input" }, "Ada")).toBe("Sending to Ada's inbox… (going to its inbox: the deck couldn't check that this agent's input box was empty for two minutes)");
-    expect(cardPressCancellable({ route: "typed", typed_state: "typing", inbox_reason: "cannot_check_input" })).toBe(false);
   });
 
   /// Scenario: a press made with an inbox verb carries no typed state, so it keeps the inbox's words; each route reads as how the press reached its agent, the inbox route with why.
@@ -92,20 +88,6 @@ describe("typed delivery words (issue #2620)", () => {
     expect(typedRouteWords("inbox", "screen_not_recognised")).toMatch(/doesn't recognise this agent's screen/);
     expect(typedRouteWords("inbox", "cannot_check_input")).toMatch(/^sent to its inbox: the deck couldn't check that this agent's input box was empty for two minutes/);
     expect(typedRouteWords("inbox", "a_reason_from_a_newer_deck")).toBe("sent to its inbox: the deck can't type into this agent");
-    expect(cardTypedLedger({ route: "inbox", inbox_reason: "integration_outdated" })).toEqual({ route: "inbox", inboxReason: "integration_outdated" });
-    expect(deliverySentence({ state: "queued", detail: null, route: "inbox", inbox_reason: "integration_outdated" })).toMatch(/\(sent to its inbox: this agent was started with the deck's OpenCode plugin/);
-  });
-
-  /// Scenario: a card's delivery in snake_case reads in the same words as a Fleet press, with the card's name as the agent, and a card press made with the inbox verb keeps "Queued for the agent".
-  it("reads a card's delivery in the same words", () => {
-    const waiting = { state: "queued" as const, detail: null, route: "typed", typed_state: "waiting", wait_reason: "agent_busy" };
-    expect(cardTypedLedger(waiting)).toEqual({ route: "typed", typedState: "waiting", waitReason: "agent_busy" });
-    expect(deliverySentence(waiting, "checkout-retry")).toBe("Waiting: checkout-retry is busy. It is sent when checkout-retry is idle. (typed into its input box)");
-    expect(cardPressCancellable(waiting)).toBe(true);
-    expect(deliverySentence({ state: "delivered", detail: null, route: "native", typed_state: "delivered" })).toBe("Delivered (sent as your message)");
-    expect(cardPressCancellable({ route: "native", typed_state: "delivered" })).toBe(false);
-    expect(deliverySentence({ state: "queued", detail: null })).toBe("Queued for the agent");
-    expect(deliverySentence({ state: "queued", detail: null, route: "inbox" })).toMatch(/^Queued for the agent \(sent to its inbox/);
   });
 
   /// Scenario: the four lines the desktop shows under the view are the very lines the daemon types under a press and under a message, for a page and for a view without one.

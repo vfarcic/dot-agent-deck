@@ -2,20 +2,20 @@
 
 The **Agent dashboard** is the main screen of the desktop app of DOT Deck (`dot-agent-deck`) and the one it opens on: every agent on the daemons you are watching, one row each. Click a row to open that agent's terminal, or press **New agent** to start one.
 
-It is the desktop counterpart of the TUI's dashboard, which shows the same agents as cards ([Session Management](../session-management.md)). The Dashboard can also show each agent as a card ([Agent Cards](agent-cards.md)) and, with the experimental flag on, your dispatcher's picture of its work ([Fleet View](../fleet-view.md)).
+It is the desktop counterpart of the TUI's dashboard, which shows the same agents as cards ([Session Management](../session-management.md)). With the experimental flag on, the Dashboard can also show your dispatcher's picture of its work ([Fleet View](../fleet-view.md)).
 
 ## Check what is running
 
 1. Choose what to watch with the **Daemon** selector under the title: **All daemons**, **This machine** (the default), or one remote daemon. To add a deck on another machine, press **Add a deck** at the bottom of the Dashboard, or choose **Add a deck…** at the bottom of the selector ([Daemons → Add a deck on another machine](daemons.md#add-a-deck-on-another-machine)).
 2. Read the counters button beside **New agent**, for example `7 agents`. It adds a count only when something needs you: amber `1 needs input`, red `1 error`, and red `2/4 daemons` when some daemons have not answered. Hover or click it to see every count: **AGENTS**, **WORKING**, **THINKING**, **COMPACTING**, **NEEDS INPUT**, **ERROR**, **WAITING**, **IDLE**, **GROUPS**, and **DAEMONS** as `<answered>/<shown>`. The TUI's dashboard shows the same counts on one line.
-3. Read the rows, one section per daemon. **Refresh** reconnects to the daemons and rereads their agent lists. The **⋯** button right of **Refresh** holds [Needs you only](#show-only-the-agents-that-need-you); with agent cards on, a number on it says how many agents need you. Scroll with the mouse or the keyboard.
+3. Read the rows, one section per daemon. **Refresh** reconnects to the daemons and rereads their agent lists. The **⋯** button right of **Refresh** holds [Needs you only](#show-only-the-agents-that-need-you); a number on it says how many agents need you. Scroll with the mouse or the keyboard.
 
 ## One section per daemon
 
 Each daemon's section is headed with its name (**Local daemon** for this machine, the ssh user and host for a remote one) and has:
 
 - **Stop daemon** ([Daemons → Stop a daemon](daemons.md#stop-a-daemon)), **New agent**, which starts an agent on that daemon, and, for a remote daemon older than the app, **Upgrade** ([Daemons → Upgrade a remote daemon](daemons.md#upgrade-a-remote-daemon)).
-- A **⋯** menu, with **Move up** and **Move down** while more than one daemon is shown ([Arrange the daemons](#arrange-the-daemons)) and, while the daemon shows agent cards, **Card actions**, which opens [the Card actions editor](agent-cards-catalog.md#the-card-actions-editor).
+- A **⋯** menu, while more than one daemon is shown, with **Move up** and **Move down** ([Arrange the daemons](#arrange-the-daemons)).
 - A **Host** button: green when the machine's disk, load and memory are fine, amber **Host: warning** or red **Host: critical** when one is not. Click it, or `Tab` to it and press `Enter`, to open **Host of this deck** with each figure; `Esc` closes it. The TUI shows the same figures with `m` ([Session Management → Check the machine a deck runs on](../session-management.md#check-the-machine-a-deck-runs-on)).
 
 ### Arrange the daemons
@@ -35,7 +35,7 @@ A row shows **Status**, **Agent**, **Uptime** and **Working directory** by defau
 | Column | What it shows |
 | --- | --- |
 | **Status** | The agent's [status](#statuses), with its colour mark. |
-| **Agent** | Its name and orchestration role, then its badges: **ORCHESTRATOR**, the pull request, and an amber **Needs you** when its card needs you (hover it to see why). It cannot be removed. |
+| **Agent** | Its name and orchestration role, then its badges: **ORCHESTRATOR** and the pull request. It cannot be removed. |
 | **Last activity** | How long ago the daemon last saw the agent do anything. |
 | **Uptime** | How long the agent's current process has been running. |
 | **CLI** | The program the agent runs (`claude`, `codex`, …). |
@@ -44,7 +44,7 @@ A row shows **Status**, **Agent**, **Uptime** and **Working directory** by defau
 | **Working directory** | Where the agent runs. |
 | **Last prompt** | The last prompt sent to the agent. |
 
-At the right end of each row are **Close** (`Close <name> agent`) and, with agent cards, a **⋯** menu.
+At the right end of each row is **Close** (`Close <name> agent`).
 
 ## Filter the dashboard
 
@@ -57,16 +57,13 @@ While a filter is set, a line under the header says what you see, such as `Showi
 
 ## Show only the agents that need you
 
-While the daemons show [agent cards](agent-cards.md), open the **⋯** menu right of **Refresh** and choose **Needs you only**:
+Open the **⋯** menu right of **Refresh** and choose **Needs you only**. The table then shows only the agents whose status is **NEEDS INPUT** or **BLOCKED**.
 
-- In the Table view, only the agents that need you show, with the agents they sit under (the orchestrator or the dispatcher that started them).
-- In the Cards view, the cards that neither need you nor lead to one fade ([Agent Cards → Needs you only](agent-cards.md#needs-you-only)).
-
-A **Needs you only ×** chip beside **Filter** turns it off. It combines with [the filter](#filter-the-dashboard). A daemon from a release without agent cards marks nobody as needing you. When no card needs you, a line says "Nothing needs you right now.", or "No card needs you." naming each daemon it cannot speak for (one without cards, or one not answering). The TUI has no Needs you only.
+A **Needs you only ×** chip beside **Filter** turns it off. It combines with [the filter](#filter-the-dashboard). When no agent needs you, a line says so, and names each daemon that is not answering, since its agents are not counted. The TUI has no Needs you only.
 
 ## Statuses
 
-The app uses the TUI's words for statuses, on the table, the cards and the counters ([Session Management → Session Statuses](../session-management.md#session-statuses)):
+The app uses the TUI's words for statuses, on the table and the counters ([Session Management → Session Statuses](../session-management.md#session-statuses)):
 
 | Status | Meaning |
 | --- | --- |
@@ -84,15 +81,15 @@ Agent tiles show `✉N queued` while messages await acknowledgement and `✉ del
 
 ## The agent pane
 
-1. Click an agent's row (or `Tab` to it and press `Enter`), or its card in the Cards view. Its live terminal opens over the Dashboard, on the **Terminal** tab. Opening it clears the **Needs you** its card raised for a waiting or failed report.
-2. Type a prompt: the pane opens with the keyboard in the terminal, unless the terminal is read-only or the pane opens on its **Card** tab. [Keys typed into an agent's terminal](settings.md#keys-typed-into-an-agents-terminal) says which keys reach the agent.
+1. Click an agent's row (or `Tab` to it and press `Enter`). Its live terminal opens over the Dashboard.
+2. Type a prompt: the pane opens with the keyboard in the terminal, unless the terminal is read-only. [Keys typed into an agent's terminal](settings.md#keys-typed-into-an-agents-terminal) says which keys reach the agent.
 3. Scroll up to read earlier output; a scrollbar shows how far back you are.
 4. To copy, drag across the output. Agents that handle the mouse themselves (Codex, OpenCode, Claude Code in fullscreen mode) copy when you release the button. Otherwise press your system's copy key: `⌘C` on macOS, `Ctrl+Shift+C` on Linux, `Ctrl+C` or `Ctrl+Shift+C` on Windows. Plain `Ctrl+C` interrupts the agent, except on Windows while text is highlighted: there it copies and clears the highlight, so pressing it again interrupts.
 5. Press **Back to dashboard**, the **×** in the header, or `Escape` when not typing in the terminal. While you type, `Escape` goes to the agent: press `Ctrl+D` first to move the keyboard out of the terminal, as in the TUI, and `Ctrl+D` again to type. The agent keeps running.
 
 The header names the agent (`prd-1401 / coder` for an orchestration role), its command in muted text, its status and badges. Rename an agent in the TUI (`r`); the Dashboard has no rename. Below it, a line such as `Background: 2 commands, 1 subagent · 3h 12m` shows work left running after a turn, and **TIME** and **TOOLS** show how long the agent has run and how many tool calls it made.
 
-When the agent has a card, a **Card** tab beside **Terminal** shows its report, questions and actions ([The Card tab](agent-cards.md#the-card-tab)), with a bell while it needs you. **Previous agent**, **Next agent** and **Next needing you** in the header (`[`, `]` and `n` when not typing; press `Ctrl+D` first while typing) move between agents. Moving this way leaves the keyboard where it was; press `Ctrl+D` or click the terminal to type. **Generate config** asks the agent to write `.dot-agent-deck.toml` ([Generate a config with an agent](#generate-a-config-with-an-agent)). The red **Close agent** button ends the agent ([Closing agents and orchestrations](#closing-agents-and-orchestrations)).
+**Previous agent**, **Next agent** and **Next needing you** in the header (`[`, `]` and `n` when not typing; press `Ctrl+D` first while typing) move between the agents in the table's order. Moving this way leaves the keyboard where it was; press `Ctrl+D` or click the terminal to type. **Generate config** asks the agent to write `.dot-agent-deck.toml` ([Generate a config with an agent](#generate-a-config-with-an-agent)). The red **Close agent** button ends the agent ([Closing agents and orchestrations](#closing-agents-and-orchestrations)).
 
 In the TUI, a mouse drag copies on release and `v` in command mode opens copy mode ([Keyboard Shortcuts → Copying text](../keyboard-shortcuts.md#copying-text)); over ssh the copy depends on your terminal ([Troubleshooting → Copy and paste](../troubleshooting.md#copy-and-paste)). In either client, agents such as Codex and Pi copy to the clipboard of the machine they run on, so with a remote daemon the copy may land there.
 

@@ -1224,7 +1224,6 @@ dependencies = [
  "tokio-test",
  "toml",
  "toml_edit",
- "toml_parser",
  "tracing",
  "tracing-subscriber",
  "unicode-width",

@@ -1,6 +1,7 @@
-import type { CardTabSection, DeckView, SavedTaskTarget } from "../types";
-import type { CardStep, OverviewMode } from "./agentCards";
-import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
+import type { DeckView, SavedTaskTarget } from "../types";
+import type { OverviewMode } from "./overviewMode";
+import type { AgentStep } from "../hooks/useOverviewView";
+import type { FleetReferenceTarget } from "./prBrowser";
 import type { DeckMove } from "./deckOrder";
 
 /**
@@ -32,10 +33,6 @@ export type AgentViewTarget = {
    * listed when it is opened.
    */
   incarnation?: string;
-  /** PR #2491 decision 2026-11-26 — the pane opens on its Card tab: only where the user asked for the card itself (a card's `+N`). */
-  cardTab?: boolean;
-  /** …scrolled to this part of the Card tab. */
-  cardSection?: CardTabSection;
 };
 
 export type AppControls = {
@@ -149,13 +146,6 @@ export type AppControls = {
    */
   openPullRequest: (target: { deckId: string; agentId: string }) => string | undefined;
   /**
-   * Issue #2418 — open the in-app browser on a pull request or issue a card's
-   * agent reported, at the address the deck checked. Served by the shell,
-   * which owns the browser; the overview reaches it through
-   * `OpenCardReference`, behind `openCardReference`.
-   */
-  openCheckedReference: (target: CardReferenceTarget) => string | undefined;
-  /**
    * Issue #2616 — open the in-app browser on an issue, pull request or
    * default branch CI a Fleet view names, at the address the deck checked.
    * Served by the shell, which owns the browser; the overview reaches it
@@ -182,121 +172,22 @@ export type AppControls = {
   /** PRD #1401 — the browser toolbar's Back: one step back in the page's history. */
   pullRequestBack: () => void;
   /*
-   * PRD #2374 — the agent dashboard's cards, served by the OVERVIEW. Each
-   * answers `undefined` when it happened, or the sentence saying why not; none
-   * computes anything about a card — they show, move between and act on what
-   * the daemon sent.
+   * How the dashboard is looked at, served by the OVERVIEW. Each answers
+   * `undefined` when it happened, or the sentence saying why not.
    */
-  /** Show the dashboard as its table or as cards (remembered per window). */
+  /** Show the dashboard as its table or as Fleet (remembered per window). */
   setOverviewMode: (mode: OverviewMode) => string | undefined;
-  /**
-   * PR #2491 decision 2026-11-26 — open one agent's pane from its card: on
-   * Terminal (`"terminal"`, a click on the card or the table's Show card), or
-   * on its Card tab at one part of it (a card's `+N`).
-   */
-  showAgentCard: (target: AgentCardRef, opensOn: PaneOpening) => string | undefined;
   /** Open the pane of the next or previous agent in the dashboard's order, or of the next one that needs the user. */
-  stepAgentCard: (step: CardStep) => string | undefined;
-  /** Show only the cards that need the user, or every card. */
+  stepAgent: (step: AgentStep) => string | undefined;
+  /** Show only the agents that need the user, or every agent. */
   setNeedsYouFilter: (on: boolean) => string | undefined;
-  /** Close the single-action review on screen without sending. */
-  closeCardReview: () => string | undefined;
-  /**
-   * Issue #2418 — open a pull request or issue one card's agent reported, as
-   * the deck checked it, in the app's GitHub browser: the one at `url` when
-   * given (the badge pressed), else the card's first checked one of `kind`.
-   */
-  openCardReference: (target: AgentCardRef, kind: "pull_request" | "issue", url?: string) => string | undefined;
-  /**
-   * Press one action of one card, by the pressed button's action id. A prompt action is sent; one that asks for confirmation, a close,
-   * and one whose text the agent wrote open the single-action review instead,
-   * and `reply` (the user's own words) opens the agent's pane to type them.
-   * `token` is the version of the action the pressed button showed (the
-   * daemon refuses a changed one); `review` opens the review showing the exact
-   * text instead of sending — what a control that shows only a label asks for
-   * (review B8); `openPane` also opens the agent's pane, on Terminal,
-   * under the review (the table's row menu).
-   */
-  runCardAction: (target: AgentCardRef, action: { actionId: string; token?: string; review?: boolean; openPane?: boolean }) => string | undefined;
-  /** The single-action review's Send: send the action it is asking about, confirmed. */
-  confirmCardAction: () => void;
-  /** Open or close one table row's ⋯ menu. */
-  toggleOverviewRowMenu: (rowKey: string) => void;
-  /** PR #2491 review — empty the Cards view's selection; says so in words when nothing is selected. */
-  clearCardSelection: () => string | undefined;
-  /**
-   * Flip one card's selection, as its checkbox does; a closed card takes every
-   * card under it along.
-   */
-  toggleCardSelected: (target: AgentCardRef) => string | undefined;
-  /**
-   * Start a batch of one action on the selected cards, by the pressed button's
-   * action id: opens the confirmation. Sends nothing.
-   */
-  runSelectionBatch: (action: { actionId: string }) => string | undefined;
-  /** The batch confirmation's Send: execute the entries the preview included. */
-  sendCardBatch: () => void;
-  /**
-   * Close the batch confirmation, or its results, sending nothing. Refused,
-   * with the sentence returned, while the batch is being sent.
-   */
-  closeCardBatch: () => string | undefined;
-  /*
-   * PRD #2374 decision 2026-11-24 — the card actions editor. Each answers the
-   * sentence saying why it did nothing, or `undefined`. Opening the editor and
-   * its forms, reading it again and setting the form's icon and checkboxes
-   * write nothing; every press that writes a daemon's config (Save, a
-   * removal's confirmation, Hide, Restore) is the user's own.
-   */
-  /** Open the Card actions editor bound to the daemon `deckId`, the one whose ⋯ menu opened it (PR #2491 decision 2026-11-25). */
-  openCardActionsEditor: (deckId: string) => string | undefined;
-  /** Close the editor, or the removal it is asking to confirm. */
-  closeCardActionsEditor: () => string | undefined;
-  /** Read the shown daemon's card actions again, keeping the form. Writes nothing. */
-  refreshCardActions: () => string | undefined;
-  /** Open the editor's form for a new action. */
-  addCardAction: () => string | undefined;
-  /** Open the editor's form for one listed action, by its name. */
-  editCardAction: (name: string) => string | undefined;
-  /** Ask to remove one of the user's own actions: opens the editor's confirmation. Writes nothing. */
-  removeCardAction: (name: string) => string | undefined;
-  /** The removal confirmation's Remove: write the removal. */
-  confirmRemoveCardAction: () => string | undefined;
-  /** Hide a deck default from every card, by name. Writes the daemon's config. */
-  hideCardAction: (name: string) => string | undefined;
-  /** Bring a deck default back as the deck ships it, by name. Writes the daemon's config. */
-  restoreCardAction: (name: string) => string | undefined;
-  /** The form's Save: write the action as the form holds it. */
-  saveCardAction: () => string | undefined;
-  /** The form's Cancel: close it, writing nothing. */
-  cancelCardActionForm: () => string | undefined;
-  /** Set the form's icon, by a grid icon's own name. Writes nothing. */
-  chooseCardActionIcon: (name: string) => string | undefined;
-  /** Issue #2418 — open or close the tree under one card: the cards the daemon hung under it. Shows the Cards view. */
-  setCardTree: (target: AgentCardRef, open: boolean) => string | undefined;
-  /** Tick or untick one of the form's checkboxes — Ask before sending (`confirm`) or Offer on every card (`always`). Writes nothing. */
-  setCardActionFlag: (flag: "confirm" | "always", on: boolean) => string | undefined;
-  /** Set the form's Placement: Show on the card (`card`, keeping a file's `compact`) or Only in the Card tab (`detail`). Writes nothing. */
-  setCardActionPlacement: (placement: "card" | "detail") => string | undefined;
 };
-
-/** PRD #2374 — one card, named the way the dashboard's agents are: deck, agent id and the daemon process that listed it. */
-export type AgentCardRef = { deckId: string; agentId: string; incarnation?: string };
-
-/**
- * PR #2491 decision 2026-11-26 — where an agent's pane opened from its card
- * starts: on Terminal, on its Card tab, or on its Card tab at one part of it.
- */
-type PaneOpening = "terminal" | CardTabSection;
-
-/** PRD #2374 decision 2026-11-24 — the card actions editor's members, served by the overview. */
-export type CardActionsEditorMember = "openCardActionsEditor" | "closeCardActionsEditor" | "refreshCardActions" | "addCardAction" | "editCardAction" | "removeCardAction" | "confirmRemoveCardAction" | "hideCardAction" | "restoreCardAction" | "saveCardAction" | "cancelCardActionForm" | "chooseCardActionIcon" | "setCardActionFlag" | "setCardActionPlacement";
 
 /**
  * PRD #1401 — the pull request browser's members, which the SHELL serves: the
  * browser opens over the deck's pane and the overview's alike.
  */
-export type PullRequestContext = Pick<AppControls, "openPullRequest" | "openPullRequestInBrowser" | "closePullRequest" | "pullRequestBack" | "openCheckedReference" | "openCheckedFleetReference">;
+export type PullRequestContext = Pick<AppControls, "openPullRequest" | "openPullRequestInBrowser" | "closePullRequest" | "pullRequestBack" | "openCheckedFleetReference">;
 
 /**
  * Show the sentence a control's member refused with, when it refused.
@@ -313,11 +204,6 @@ export function reportRefusal(refused: unknown, report: ((sentence: string) => v
   if (typeof refused === "string") report?.(refused);
 }
 
-/** The card a target names: its deck, agent and, where known, the daemon process that listed it. */
-export function cardRefOf(target: AgentCardRef): AgentCardRef {
-  return { deckId: target.deckId, agentId: target.agentId, ...(target.incarnation !== undefined ? { incarnation: target.incarnation } : {}) };
-}
-
 /**
  * Open one agent's pane over the current screen: the dashboard's row is
  * scrolled on screen first (issue #1492), where the host can reveal rows.
@@ -326,5 +212,5 @@ export function openAgentView(context: Pick<AppControls, "navigate"> & Partial<P
   context.revealAgent?.(target.deckId, target.agentId);
   /* The view members named rather than spread, so nothing else a caller's
      target carries reaches the app's view state. */
-  context.navigate({ kind: "agent", deckId: target.deckId, agentId: target.agentId, from: target.from, ...(target.incarnation !== undefined ? { incarnation: target.incarnation } : {}), ...(target.cardTab ? { cardTab: true } : {}), ...(target.cardSection ? { cardSection: target.cardSection } : {}) });
+  context.navigate({ kind: "agent", deckId: target.deckId, agentId: target.agentId, from: target.from, ...(target.incarnation !== undefined ? { incarnation: target.incarnation } : {}) });
 }

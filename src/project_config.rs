@@ -1713,6 +1713,45 @@ agent = \"claude\"
         );
     }
 
+    /// Issue #3013: a project config that still declares entries for the
+    /// removed agent cards loads as if they were not there, whatever they
+    /// hold, and the rest of the file is read.
+    #[test]
+    fn a_config_that_still_declares_agent_cards_loads() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let rest = r#"
+[[orchestrations]]
+name = "team"
+[[orchestrations.roles]]
+name = "lead"
+command = "claude"
+start = true
+"#;
+        let load = |cards: &str| {
+            std::fs::write(
+                dir.path().join(".dot-agent-deck.toml"),
+                format!("{cards}{rest}"),
+            )
+            .unwrap();
+            load_project_config(dir.path())
+                .unwrap_or_else(|e| panic!("refused: {e}\n{cards}"))
+                .expect("the file is there")
+        };
+        let without = load("");
+        assert_eq!(without.orchestrations.len(), 1);
+        for cards in [
+            "[catalog]\nremove = [\"merge\"]\n[[catalog.fields]]\nname = \"risk\"\ndescription = \"d\"\ntype = \"text\"\n[[catalog.actions]]\nname = \"ship\"\ndescription = \"d\"\nprompt = \"Ship it.\"\n",
+            "catalog = \"not a table\"\n",
+            "[agent_cards]\nenabled = true\n",
+        ] {
+            assert_eq!(
+                format!("{:?}", load(cards)),
+                format!("{without:?}"),
+                "{cards}"
+            );
+        }
+    }
+
     #[test]
     fn parse_full_orchestration_config() {
         let toml = r#"

@@ -6,7 +6,6 @@ import {
   ChevronRight,
   CircleStop,
   FileCog,
-  IdCard,
   SquareTerminal,
   Unplug,
   X,
@@ -17,7 +16,6 @@ import type {
   AgentSession,
   AgentTarget,
   InboxAttentionItem,
-  PanelTab,
   RuntimeMode,
   TerminalFeed,
 } from "../types";
@@ -33,23 +31,7 @@ import { OpenPullRequest } from "../lib/prBrowser";
 import { questionBadgeText } from "../lib/questionAge";
 import { TerminalViewport } from "./TerminalViewport";
 import { reportRefusal, type AppControls } from "../lib/appControls";
-
-const tabs: { id: PanelTab; label: string; icon: typeof SquareTerminal }[] = [
-  { id: "terminal", label: "Terminal", icon: SquareTerminal },
-  /* PR #2491 decision 2026-11-26 — offered wherever the pane has the agent's
-     card (`cardTab`), with or without the experimental flag. */
-  { id: "card", label: "Card", icon: IdCard },
-];
-
-/**
- * The tab this agent's pane actually shows: Card only where the pane has the
- * agent's card (`hasCard`, PR #2491 decision 2026-11-26), Terminal otherwise.
- * Derived, never written back. `App`'s list of shown terminals reads this too,
- * so the two cannot disagree about which panes mounted one.
- */
-function shownPanelTab(tab: PanelTab, hasCard = false): PanelTab {
-  return tab === "card" && hasCard ? "card" : "terminal";
-}
+import type { PaneSteps } from "../lib/paneSteps";
 
 /**
  * Issue #1400 — ONE clock for every tile's TIME reading, however many tiles
@@ -112,22 +94,9 @@ function useTileClock(ticking: boolean): number {
 
 export interface AgentTileProps {
   agent: AgentSession;
-  /**
-   * PR #2491 decision 2026-11-25 — the overview pane's navigation (previous,
-   * next and next needing-you agent), in the header, when the agent's daemon
-   * shows cards.
-   */
-  cardHeader?: { controls: Pick<AppControls, "stepAgentCard"> & Partial<Pick<AppControls, "reportRefused">> };
-  /**
-   * PR #2491 decision 2026-11-26 — the agent's Card tab, beside Terminal:
-   * `panel` is what it shows (rendered only while it is the shown tab), and
-   * `needsYou` puts a bell on the tab and says so in its name. The terminal
-   * stays mounted, in the same box, under the Card tab, so switching tabs
-   * never resizes it.
-   */
-  cardTab?: { panel: ReactNode; needsYou: boolean };
+  /** The pane's moves between agents (previous, next and next needing you) in the header, and why the last one did not happen. */
+  steps?: PaneSteps;
   mode: RuntimeMode;
-  tab: PanelTab;
   terminalFeed?: TerminalFeed;
   /**
    * PRD #1105 — set when this pane has no terminal at all, and why.
@@ -155,7 +124,6 @@ export interface AgentTileProps {
    * and they do not decay the way a status does.
    */
   recordFreshness?: AgentRecordFreshness;
-  onTabChange: (tab: PanelTab) => void;
   /**
    * Both take the COMPOSITE identity since PRD #1105's cross-deck pane: this
    * tile's agent may be on a deck that is not the selected one, and an id alone
@@ -202,14 +170,11 @@ function formatTokens(tokens: number): string {
 
 export function AgentTile({
   agent,
-  cardHeader,
-  cardTab,
+  steps,
   mode,
-  tab: storedTab,
   terminalFeed,
   noTerminal,
   recordFreshness = "live",
-  onTabChange,
   onTerminalInput,
   onTerminalResize,
   appliedGeometry,
@@ -235,9 +200,6 @@ export function AgentTile({
   // inline status condition and the composer's own copy of it could.
   const input = terminalInputState(agent);
   const fixture = mode === "fixture";
-  const tab = shownPanelTab(storedTab, cardTab !== undefined);
-  /* The tabs on offer: Terminal, and Card where the pane has the agent's card. */
-  const offeredTabs = tabs.filter(({ id }) => id === "terminal" || cardTab !== undefined);
   /* Issue #1143 — read once, so the header's two live-colour cues and its
      wording cannot disagree about the same record. */
   const held = recordFreshness === "held";
@@ -306,7 +268,7 @@ export function AgentTile({
   /*
    * Issue #2685 — opening an agent's pane puts the keyboard in its terminal,
    * so the user types a prompt without clicking the terminal first. Every way
-   * into one agent's view (a row, a card, the New agent dialog) mounts
+   * into one agent's view (a row, the New agent dialog) mounts
    * this pane, so this is the one place that has to ask, and it asks through
    * the viewport's `focusToken`.
    *
@@ -318,7 +280,6 @@ export function AgentTile({
    * the agent.
    *
    * The deliberate exceptions, each read at the moment the pane opens:
-   * - the pane opens on its Card tab, where the terminal is covered;
    * - the agent has no terminal here (`noTerminal`), or its terminal is
    *   read-only, whose helper textarea is disabled and cannot take focus — so
    *   `Escape` still leaves such a pane;
@@ -326,7 +287,7 @@ export function AgentTile({
    */
   const tileRef = useRef<HTMLElement>(null);
   const focusOnOpen = useRef(false);
-  focusOnOpen.current = tab === "terminal" && !noTerminal && !input.readOnly;
+  focusOnOpen.current = !noTerminal && !input.readOnly;
   /*
    * One focus request at a time, handed to the viewport for ONE commit and
    * then withdrawn (PR #2686 review). The viewport focuses whenever its token
@@ -409,8 +370,7 @@ export function AgentTile({
         was true earlier. Two facts, two attributes.
       */
       data-agent-record={recordFreshness}
-      /* The seam the stylesheet's pane rules key off, shared with
-         `EndedCardPane`. An attribute selector outranks a bare class even
+      /* The seam the stylesheet's pane rules key off. An attribute selector outranks a bare class even
          inside a media query, so `[data-presentation="overlay"]` overrides the
          `.agent-*` base rules with no stylesheet reordering. */
       data-presentation="overlay"
@@ -526,8 +486,9 @@ export function AgentTile({
         </div>
         <div className="agent-header-actions">
           {/* PR #2491 decision 2026-11-25 — the moves between agents, in the dashboard's order. */}
-          {cardHeader && (
-            <div className="agent-pane-card-nav" role="group" aria-label="Agents">
+          {steps && (
+            <div className="agent-pane-nav" role="group" aria-label="Agents">
+              {steps.notice && <span className="agent-pane-nav-notice" role="status" data-testid="agent-pane-nav-notice">{steps.notice}</span>}
               <button
                 type="button"
                 className="agent-pane-control"
@@ -535,7 +496,7 @@ export function AgentTile({
                 aria-label="Previous agent"
                 title="Previous agent ([)"
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => reportRefusal(cardHeader.controls.stepAgentCard("previous"), cardHeader.controls.reportRefused)}
+                onClick={() => reportRefusal(steps.controls.stepAgent("previous"), steps.controls.reportRefused)}
               ><ChevronLeft size={14} /></button>
               <button
                 type="button"
@@ -544,7 +505,7 @@ export function AgentTile({
                 aria-label="Next agent"
                 title="Next agent (])"
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => reportRefusal(cardHeader.controls.stepAgentCard("next"), cardHeader.controls.reportRefused)}
+                onClick={() => reportRefusal(steps.controls.stepAgent("next"), steps.controls.reportRefused)}
               ><ChevronRight size={14} /></button>
               <button
                 type="button"
@@ -552,7 +513,7 @@ export function AgentTile({
                 data-testid="agent-pane-next-needs-you"
                 title="Next agent that needs you (n)"
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => reportRefusal(cardHeader.controls.stepAgentCard("needs-you"), cardHeader.controls.reportRefused)}
+                onClick={() => reportRefusal(steps.controls.stepAgent("needs-you"), steps.controls.reportRefused)}
               ><BellRing size={13} aria-hidden="true" /><span className="agent-pane-needs-you-words">Next needing you</span></button>
             </div>
           )}
@@ -613,106 +574,81 @@ export function AgentTile({
       </div>
 
       <div className="agent-tabs" role="tablist" aria-label={`${title.shown} details`}>
-        {offeredTabs.map(({ id, label, icon: Icon }) => {
-          /* PR #2491 decision 2026-11-26 — the Card tab's bell while the agent needs you and said in its name. */
-          const named = id === "card" && cardTab?.needsYou ? "Card, needs you" : label;
-          return (
-            <button
-              key={id}
-              className={tab === id ? "is-active" : ""}
-              role="tab"
-              aria-selected={tab === id}
-              aria-label={named}
-              title={named}
-              data-testid={id === "card" ? "agent-card-tab" : undefined}
-              onMouseDown={(event) => event.stopPropagation()}
-              onClick={() => onTabChange(id)}
-            >
-              <Icon size={13} aria-hidden="true" />
-              <span>{label}</span>
-              {id === "card" && cardTab?.needsYou && <em className="agent-tab-bell" data-testid="card-tab-bell"><BellRing size={10} aria-hidden="true" /></em>}
-            </button>
-          );
-        })}
+        <button className="is-active" role="tab" aria-selected aria-label="Terminal" title="Terminal" onMouseDown={(event) => event.stopPropagation()}>
+          <SquareTerminal size={13} aria-hidden="true" />
+          <span>Terminal</span>
+        </button>
       </div>
 
-      <div className="agent-panel" role="tabpanel" aria-label={tab === "card" ? `${title.shown}'s card` : undefined}>
-        {(tab === "terminal" || tab === "card") && (
-          /*
-            PRD #1105 — `data-terminal-state` is the sibling of the viewport's
-            own `data-input-state`, and it answers the outer question: is there
-            a terminal here at all. `"attached"` is written positively rather
-            than left absent so both directions can be asserted, and so a
-            reader of the DOM never has to infer a state from a missing
-            attribute.
-
-            PR #2491 decision 2026-11-26 — kept mounted, in its own box, while
-            the Card tab is drawn over it (`is-covered` hides it without
-            changing its size), so switching tabs never resizes the agent's
-            terminal.
-          */
-          <div className={`agent-terminal-stack${tab === "card" ? " is-covered" : ""}`} data-terminal-state={noTerminal?.reason ?? "attached"}>
-            {noTerminal ? (
-              /*
-                No `TerminalViewport` — this is the whole point rather than a
-                saving. One mounted here would allocate an xterm and a WebGL
-                context to render nothing, and what the user would read off that
-                black rectangle is a claim about the agent. The box carries the
-                sentence itself and is its own live region: there is no terminal
-                beside it for the sentence to be beside.
-              */
-              <div
-                className="panel-empty terminal-absent"
-                data-testid={`terminal-absent-${agent.id}`}
-                role="status"
-                /* The exact instant behind the sentence's relative age, the
-                   same pairing every other relativised instant in this app
-                   uses (`ActivityDisplay`) — and labelled here rather than
-                   left bare, exactly as the overview's activity and uptime
-                   cells label theirs, because an ISO string alone in a tooltip
-                   says nothing about what it is the time OF. Absent where
-                   there is no held record to date. */
-                title={noTerminal.noticeTitle && `Last reported by the daemon at: ${noTerminal.noticeTitle}`}
-              >
-                <Unplug size={15} aria-hidden="true" />
-                <span>{noTerminal.notice}</span>
-              </div>
-            ) : (
-              <>
-                <TerminalViewport
-                  agentId={agent.id}
-                  /* The agent's OWN deck, never the selected one: the feed is keyed
-                     by the composite identity because ids collide across decks. */
-                  deckId={agent.daemonId}
-                  /* And its daemon process (PRD #1666 part 2, G-fix7): a
-                     restarted deck's agent with the same id has a feed and an
-                     xterm of its own. */
-                  incarnation={agent.incarnation}
-                  label={title.shown}
-                  transcript={agent.transcript}
-                  terminalFeed={terminalFeed}
-                  readOnly={input.readOnly}
-                  inputState={input.state}
-                  focusToken={focusRequest.live ? focusRequest.token : 0}
-                  onInput={handleInput}
-                  onResize={handleResize}
-                  applied={appliedGeometry}
-                />
-                {input.notice && (
-                  <p
-                    className={`terminal-input-status is-${input.tone}`}
-                    data-testid={`terminal-input-status-${agent.id}`}
-                    role="status"
-                  >
-                    <AlertTriangle size={12} aria-hidden="true" />
-                    {input.notice}
-                  </p>
-                )}
-              </>
-            )}
-          </div>
-        )}
-        {tab === "card" && cardTab && <div className="agent-card-tab">{cardTab.panel}</div>}
+      <div className="agent-panel" role="tabpanel">
+        {/*
+          PRD #1105 — `data-terminal-state` is the sibling of the viewport's
+          own `data-input-state`, and it answers the outer question: is there
+          a terminal here at all. `"attached"` is written positively rather
+          than left absent so both directions can be asserted, and so a
+          reader of the DOM never has to infer a state from a missing
+          attribute.
+        */}
+        <div className="agent-terminal-stack" data-terminal-state={noTerminal?.reason ?? "attached"}>
+          {noTerminal ? (
+            /*
+              No `TerminalViewport` — this is the whole point rather than a
+              saving. One mounted here would allocate an xterm and a WebGL
+              context to render nothing, and what the user would read off that
+              black rectangle is a claim about the agent. The box carries the
+              sentence itself and is its own live region: there is no terminal
+              beside it for the sentence to be beside.
+            */
+            <div
+              className="panel-empty terminal-absent"
+              data-testid={`terminal-absent-${agent.id}`}
+              role="status"
+              /* The exact instant behind the sentence's relative age, the
+                 same pairing every other relativised instant in this app
+                 uses (`ActivityDisplay`) — and labelled here rather than
+                 left bare, exactly as the overview's activity and uptime
+                 cells label theirs, because an ISO string alone in a tooltip
+                 says nothing about what it is the time OF. Absent where
+                 there is no held record to date. */
+              title={noTerminal.noticeTitle && `Last reported by the daemon at: ${noTerminal.noticeTitle}`}
+            >
+              <Unplug size={15} aria-hidden="true" />
+              <span>{noTerminal.notice}</span>
+            </div>
+          ) : (
+            <>
+              <TerminalViewport
+                agentId={agent.id}
+                /* The agent's OWN deck, never the selected one: the feed is keyed
+                   by the composite identity because ids collide across decks. */
+                deckId={agent.daemonId}
+                /* And its daemon process (PRD #1666 part 2, G-fix7): a
+                   restarted deck's agent with the same id has a feed and an
+                   xterm of its own. */
+                incarnation={agent.incarnation}
+                label={title.shown}
+                transcript={agent.transcript}
+                terminalFeed={terminalFeed}
+                readOnly={input.readOnly}
+                inputState={input.state}
+                focusToken={focusRequest.live ? focusRequest.token : 0}
+                onInput={handleInput}
+                onResize={handleResize}
+                applied={appliedGeometry}
+              />
+              {input.notice && (
+                <p
+                  className={`terminal-input-status is-${input.tone}`}
+                  data-testid={`terminal-input-status-${agent.id}`}
+                  role="status"
+                >
+                  <AlertTriangle size={12} aria-hidden="true" />
+                  {input.notice}
+                </p>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       <footer className="agent-footer">
