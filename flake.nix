@@ -56,7 +56,7 @@
       # not bump it by hand — the workflow derives the pin and the tag from one
       # input, so an out-of-band edit can only disagree with one of them.
       # release.yml still refuses to release when the pin disagrees with the tag.
-      version = "0.52.4";
+      version = "0.52.5";
 
       # `<version>-g<short-sha>`, the same shape build.rs composes out of git
       # metadata (build_version_resolve.rs:180-196).
@@ -120,6 +120,7 @@
       #   * `whats-new.toml` (PRD #2905), the What's new entries: `build.rs`
       #     parses it and the library `include_str!`s it, so the build fails
       #     without it.
+      #   * `startup-notice.md` (PRD #2974), which the library `include_str!`s.
       #   * `vendor/`, because Cargo.toml's `[patch.crates-io]` replaces
       #     crossterm with the patched copy in `vendor/crossterm`, which the
       #     binary compiles.
@@ -141,6 +142,7 @@
           ./build.rs
           ./build_version_resolve.rs
           ./whats-new.toml
+          ./startup-notice.md
           ./src
           ./assets
           ./pi-extension/src

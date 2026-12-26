@@ -1,0 +1,19 @@
+---
+source: tests/render_startup_notice.rs
+expression: end
+---
+                                                            
+  ┌ Notice from DOT Deck ────────────────────────────────┐  
+  │   2. See the Windows page.                           │  
+  │                                                      │  
+  │ │ Anything else? Open an issue.                      │  
+  │                                                      │  
+  │ dot-agent-deck --version                             │  
+  │                                                      │  
+  │ ──────────────────────────────────────────────────── │  
+  │                                                      │  
+  │ Thanks!                                              │  
+  │                                                      │  
+  │ j/k scroll · Tab next link                           │  
+  │ [Dismiss Esc] [Don't show again d]                   │  
+  └ ↑ 12 more ───────────────────────────────────────────┘

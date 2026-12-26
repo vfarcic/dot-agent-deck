@@ -23,7 +23,7 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck           # the new TUI starts a new daemon 
 | `DOT_AGENT_DECK_ATTACH_SOCKET` | `$XDG_RUNTIME_DIR/dot-agent-deck-attach.sock`; without `XDG_RUNTIME_DIR`, `<temp dir>/dot-agent-deck-<uid>/attach.sock` | each process | Socket the desktop app and the TUI connect to. In an agent's pane the deck sets it to the agent socket instead ([Set by the deck](#set-by-the-deck)). |
 | `DOT_AGENT_DECK_STATE_DIR` | `$XDG_STATE_HOME/dot-agent-deck`, else `~/.local/state/dot-agent-deck` (`%LOCALAPPDATA%\dot-agent-deck` on Windows) | the client that starts a daemon, and the daemon | Where a background daemon writes `daemon.log` and keeps its saved results. |
 | `DOT_AGENT_DECK_BIN` | unset | each agent's hooks | Absolute path of a `dot-agent-deck` for agents' hooks to run instead of the installed one, for agents started from an environment that has it. |
-| `DOT_AGENT_DECK_CONFIG`, `DOT_AGENT_DECK_SESSION`, `DOT_AGENT_DECK_KEYBINDINGS`, `DOT_AGENT_DECK_SCHEDULES`, `DOT_AGENT_DECK_REMOTES`, `DOT_AGENT_DECK_DESKTOP_CONFIG`, `DOT_AGENT_DECK_CONFIG_GEN_STATE`, `DOT_AGENT_DECK_STAR_PROMPT`, `DOT_AGENT_DECK_ANTIGRAVITY_NOTICE` | see [Where configuration lives](configuration.md#where-configuration-lives) | the process reading that file | Full path of that file. |
+| `DOT_AGENT_DECK_CONFIG`, `DOT_AGENT_DECK_SESSION`, `DOT_AGENT_DECK_KEYBINDINGS`, `DOT_AGENT_DECK_SCHEDULES`, `DOT_AGENT_DECK_REMOTES`, `DOT_AGENT_DECK_DESKTOP_CONFIG`, `DOT_AGENT_DECK_CONFIG_GEN_STATE`, `DOT_AGENT_DECK_STAR_PROMPT`, `DOT_AGENT_DECK_ANTIGRAVITY_NOTICE`, `DOT_AGENT_DECK_STARTUP_NOTICE_STATE` | see [Where configuration lives](configuration.md#where-configuration-lives) | the process reading that file | Full path of that file. |
 
 `<temp dir>` is `$TMPDIR`, else `/tmp`. If another user owns `dot-agent-deck-<uid>` there, the daemon uses a sibling with a random suffix, and clients find it. On Windows the endpoints are the named pipes `\\.\pipe\dot-agent-deck-<user>-hook` and `\\.\pipe\dot-agent-deck-<user>-attach`.
 
@@ -44,6 +44,7 @@ A daemon started in the background also writes its output to `daemon.log` in the
 | --- | --- | --- |
 | `DOT_AGENT_DECK_EXPERIMENTAL` | unset | `1`/`true` turns the experimental flag on, any other value off; wins over `[features]` ([Turn on experimental features](configuration.md#turn-on-experimental-features)). |
 | `DOT_AGENT_DECK_FEATURES_CONFIG` | unset | Path of the `.dot-agent-deck.toml` whose `[features]` sets the flag. |
+| `DOT_AGENT_DECK_STARTUP_NOTICE` | unset | `0`, `false` or `off` in the environment of the desktop app or the TUI stops it showing [startup notices](whats-new.md#startup-notices). |
 
 ## Daemon behaviour
 

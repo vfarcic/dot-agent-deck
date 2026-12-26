@@ -459,6 +459,36 @@ fn prompt_005_a_long_prompts_change_is_on_the_first_screen() {
     );
 }
 
+/// Scenario: Approve an orchestration whose two-line prompt ends with the line `Report.`, then change the prompt to that line twice, and draw the prompt. The gone line must show as a `-` row, the line that stayed plain and the second `Report.` as a `+` row, with no unchanged lines said to be left out.
+#[spec("config-trust/prompt/005")]
+#[test]
+fn prompt_005_a_line_removed_beside_a_repeated_one_is_shown_in_order() {
+    let team = |prompt: &str| orchestration(vec![role("orchestrator", "claude", prompt)]);
+    let screen = text(
+        &view(
+            Some(&team("Run the tests.\nReport.")),
+            &team("Report.\nReport."),
+        ),
+        PromptAction::Start,
+        0,
+        100,
+        30,
+    );
+    let rows: Vec<&str> = screen
+        .lines()
+        .map(|l| l.trim_matches(|c: char| c == '│' || c == ' '))
+        .skip_while(|l| *l != "prompt:")
+        .skip(1)
+        .take(3)
+        .collect();
+    assert_eq!(
+        rows,
+        ["- Run the tests.", "Report.", "+ Report."],
+        "{screen}"
+    );
+    assert!(!screen.contains("unchanged line"), "{screen}");
+}
+
 /// Scenario: Approve a three-role orchestration, then change only the order of its roles, and draw the prompt. It must say `only the order of the roles changed`, show the old and the new order, and mark no role.
 #[spec("config-trust/prompt/005")]
 #[test]

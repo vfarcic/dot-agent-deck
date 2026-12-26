@@ -1,6 +1,6 @@
 /**
  * The one rule for the prompts that open by themselves over the app — the
- * Antigravity notice, What's new, the trust review a deck asks for and the
+ * startup notice, the Antigravity notice, What's new, the trust review a deck asks for and the
  * star reminder: at most one opens at a time, in {@link ORDER}, and one that
  * waits opens once the one on screen is answered.
  *
@@ -19,7 +19,7 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 
 /** The prompts, the one that opens first when several are ready first. */
-const ORDER = ["antigravity", "whatsNew", "trust", "star"] as const;
+const ORDER = ["notice", "antigravity", "whatsNew", "trust", "star"] as const;
 export type StartupPrompt = (typeof ORDER)[number];
 
 /** Ready to open, not on screen. */

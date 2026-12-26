@@ -2274,13 +2274,15 @@ struct Store {
     queued_sessions: Arc<AtomicUsize>,
     /// The most the quota lets queue at once ([`SESSION_QUEUE_SHARE`]).
     session_quota: usize,
+    /// [`JournalOptions::shutdown_drain`].
+    shutdown_drain: Duration,
     /// When a drop was last logged.
     last_drop_warn: Mutex<Option<Instant>>,
 }
 
 impl Drop for Store {
     /// The last handle is gone: the writer writes what it holds and ends,
-    /// releasing the run lock. Waits for that, within [`SHUTDOWN_DRAIN`], so
+    /// releasing the run lock. Waits for that, within `shutdown_drain`, so
     /// the run reads as dead once its journal is dropped.
     fn drop(&mut self) {
         drop(self.tx.take());
@@ -2288,7 +2290,7 @@ impl Drop for Store {
             .writer_done
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let _ = done.recv_timeout(SHUTDOWN_DRAIN);
+        let _ = done.recv_timeout(self.shutdown_drain);
     }
 }
 
@@ -2378,6 +2380,9 @@ pub struct JournalOptions {
     /// The size compaction's output chunks are cut at
     /// ([`COMPACTED_CHUNK_BYTES`]).
     pub compacted_chunk_bytes: u64,
+    /// The longest dropping the last handle waits for the writer
+    /// ([`SHUTDOWN_DRAIN`]).
+    pub shutdown_drain: Duration,
     pub budgets: Budgets,
     #[cfg(test)]
     pub(crate) hooks: TestHooks,
@@ -2392,6 +2397,7 @@ impl Default for JournalOptions {
             recovery_retry: RECOVERY_RETRY,
             recovery_backoff_max: RECOVERY_BACKOFF_MAX,
             compacted_chunk_bytes: COMPACTED_CHUNK_BYTES,
+            shutdown_drain: SHUTDOWN_DRAIN,
             budgets: Budgets::default(),
             #[cfg(test)]
             hooks: TestHooks::default(),
@@ -2518,6 +2524,7 @@ impl WorkJournal {
                 path: state_dir.join(DIR_NAME),
                 store: Some(Store {
                     dir,
+                    shutdown_drain: options.shutdown_drain,
                     tx: Some(tx),
                     writer_done: Mutex::new(writer_done),
                     current,

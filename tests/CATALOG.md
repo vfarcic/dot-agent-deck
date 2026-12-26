@@ -629,7 +629,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### config-trust/prompt/005 — A review of changed text opens on what changed.
 - **Layer:** L1 (`trust_prompt::render_to_buffer` + ratatui `TestBackend` + `insta`, `tests/render_trust_prompt.rs`), views built as in `config-trust/prompt/003`.
 - **Agent:** none.
-- **Asserts:** the summary line; a changed command as `-` and `+` rows under `this is what runs as you`, with its unchanged fields only named; an added and a removed role with what they run; an unchanged role only named; one changed word in a forty-line prompt on the first screen with three lines of context on each side and the counts left out; an order-only change with both orders and no role marked; a long line wrapped with its marker on every row and nothing cut, in an 80-column popup whose footer still shows every key; a line of halfwidth katakana, drawn wider than its characters add up to, not cut at the popup's edge on the change or in the full text; and, without the approved text (an older daemon), the full text with no summary and no `f`. One snapshot pins the layout.
+- **Asserts:** the summary line; a changed command as `-` and `+` rows under `this is what runs as you`, with its unchanged fields only named; an added and a removed role with what they run; an unchanged role only named; one changed word in a forty-line prompt on the first screen with three lines of context on each side and the counts left out; a line removed beside a repeated one, as its `-` and `+` rows around the line that stayed, with nothing counted as left out; an order-only change with both orders and no role marked; a long line wrapped with its marker on every row and nothing cut, in an 80-column popup whose footer still shows every key; a line of halfwidth katakana, drawn wider than its characters add up to, not cut at the popup's edge on the change or in the full text; and, without the approved text (an older daemon), the full text with no summary and no `f`. One snapshot pins the layout.
 - **Does not assert:** the comparison's rules (`trust_diff` unit tests); the `f` key (`config-trust/prompt/006`, the `ui.rs` `prompt_008` unit test); the desktop dialog (`desktop/src/lib/projectTrust.test.tsx`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -2773,6 +2773,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** `interrupted restore` restores it, the lock the stand-in took is in place, the restart note is its first inbox message, and the item leaves the list. Fails (times out, `not-resumed`) with the Codex witness's `writer_lock` removed.
 - **Does not assert:** a real Codex (`journal/restore/017`), a lock held under `flock`, or the automatic restore (the confirmation is the same `confirm`).
 - **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/303 — A restore stopped at the agent's trust question can be tried again.
+
+- **Layer:** L2 headless `daemon serve`, restarted with an 8-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic `claude` with `trust-question`: it writes the OSC 7501 bytes measured at Claude Code 2.1.353's folder-trust question and reports no conversation until the sentinel is removed.
+- **Asserts:** a restore whose time runs out at the question answers `startup-question`, stops the agent, sends nothing and leaves the item with verdict `resume` (issue #3023); so does one whose question is answered with the conversation not reported in the time left; with the question answered, the same restore brings the agent back with its restart note and the item leaves the list.
+- **Does not assert:** a real Claude Code; Codex's startup questions; the agent being kept while it waits, which it is not.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/304 — Automatic restore and Start over name the startup question too.
+
+- **Layer:** L2 headless `daemon serve` with automatic restore on and a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 303 stand-in, asking throughout.
+- **Asserts:** the automatic restore's outcome is `not_restored` with reason `startup-question` and the item's verdict stays `resume`; a Start over stopped at the question answers `startup-question`, sends nothing and leaves the verdict `resume`.
+- **Does not assert:** the notice either client shows for it (the shared sentence is pinned by `journal/restore/009`).
+- **Platform coverage:** mac+linux.
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
@@ -10233,6 +10249,47 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the exact embedded text, which the release step and later entries change.
 - **Platform coverage:** mac+linux.
 
+### The startup notice in the TUI (PRD #2974)
+
+#### startup-notice/render
+
+##### startup-notice/render/001 — A notice's Markdown is drawn as headings, lists, emphasis, links, quotes and code.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_startup_notice.rs`), one notice holding every kind of text on a 90x34 screen.
+- **Agent:** none.
+- **Asserts:** the snapshot: the title `Notice from DOT Deck`, each part on rows of its own, `[Dismiss Esc]` and `[Don't show again d]`; no Markdown mark is left in the text; no scroll hint when it fits.
+- **Does not assert:** colours and modifiers, the keys and clicks (`src/ui_startup_notice_tests.rs`).
+- **Platform coverage:** mac+linux+windows.
+
+##### startup-notice/render/002 — A notice taller than the terminal scrolls above its buttons.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_startup_notice.rs`), the same notice on a 60x16 screen, at the top and scrolled past the end.
+- **Agent:** none.
+- **Asserts:** both buttons and `j/k scroll` are on screen in both; the border counts the rows below at the top and none at the end, where the last line is shown.
+- **Does not assert:** the keys that scroll (`src/ui_startup_notice_tests.rs`), the mouse wheel.
+- **Platform coverage:** mac+linux+windows.
+
+#### startup-notice/tui
+
+##### startup-notice/tui/001 — The notice opens before What's new, and Dismiss brings it back at the next start.
+- **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`): the real binary with a notice file and an upgrade's What's new state.
+- **Agent:** none.
+- **Asserts:** the notice is on screen with its Markdown as text and both buttons, and without the What's new hint; Escape closes it and the hint shows; a second launch shows the notice again.
+- **Does not assert:** the desktop app's dialog (`desktop/src/StartupNotice.test.tsx`), the star reminder's turn.
+- **Platform coverage:** mac+linux.
+
+##### startup-notice/tui/002 — Don't show again holds across starts until the text changes.
+- **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`).
+- **Agent:** none.
+- **Asserts:** `d` closes the notice; the next launch's dashboard has none; a launch with a different text shows it.
+- **Does not assert:** the desktop app reading the same record, a record that cannot be written (`src/ui_startup_notice_tests.rs`).
+- **Platform coverage:** mac+linux.
+
+##### startup-notice/tui/003 — A notice for another system, or the off switch, shows nothing.
+- **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`).
+- **Agent:** none.
+- **Asserts:** the dashboard shows no notice for `platforms: windows` on this system, nor with `DOT_AGENT_DECK_STARTUP_NOTICE=0`.
+- **Does not assert:** a notice shown on Windows (unit tests of `src/startup_notice.rs` cover each system's name).
+- **Platform coverage:** mac+linux.
+
 ### What's new in the TUI (PRD #2905)
 
 #### whats-new/list
@@ -15383,6 +15440,14 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Does not assert:** a real OpenCode, or Pi's own report of an interrupt (`pi-extension/test/orchestrator.test.ts`).
 - **Platform coverage:** mac+linux.
 
+##### inbox/doorbell/072 — A Claude Code turn stopped with Esc before any output turns its card Idle (issue #2985).
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY; Fast (`src/claude_interrupt.rs`), the prompt matched against the input box in each form the log records it, and `tests/doorbell_claude_notice.rs` (`inbox/doorbell/067`), the running-turn lines.
+- **Agent:** none (a program reporting as `claude_code` that draws Claude Code 2.1.358's screens as recorded on 2026-12-25; the test writes the log record).
+- **Asserts:** with a log that ends in the prompt, a pane that took the person's Esc and then shows that prompt back in the input box goes from Thinking to Idle. A pane whose person types ahead stays Thinking, with the prompt's own words under a spinner and while a reply grows, and with other words beside a reply, and so does a pane that shows the first one's screen with no key pressed.
+- **Test:** `doorbell_072_an_esc_before_any_output_reads_idle` in `tests/e2e_inbox_doorbell.rs`.
+- **Does not assert:** that a real Claude Code draws these screens (`inbox/claude/060`); the message hold, which the same report sets (`inbox/doorbell/070`); the desktop app, which reads the same daemon status.
+- **Platform coverage:** mac+linux.
+
 #### inbox/probe
 
 The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an agent's input box through the agent's own Ctrl+G, and holding what a user types while a check runs. It is built a commit at a time: the daemon feeds the output hook every byte an agent writes (inbox/probe/004), moves the input epoch at the PTY writer's enqueue and notes the output's queries into it (inbox/probe/001, 045, 060), and nothing in the daemon reads what the probe computes or calls the rest of it yet.
@@ -17384,9 +17449,18 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Asserts:** a first posted task, handed over by Claude Code's own wake, starts a turn running `timeout 300 tail -f /dev/null` in the Bash tool, and the card reads Thinking or Working (the control); Esc written to the pane ends the turn (`esc to interrupt` leaves the screen), and the card reads Idle within ten seconds; a second posted sentinel-writing task is not rung for inside the hold and is rung for after it (the log names `doorbell rang`), Claude Code's prompt hook hands it over as delivery 1.1 in the transcript, Haiku writes the sentinel once, and the task is acknowledged after one hand-over and kept out of the user's prompt history.
 - **Test:** `claude_059_live_a_turn_interrupted_with_esc_reads_idle_and_holds_the_next_message` in `tests/e2e_inbox_claude_live.rs`.
 - **Skips:** where the deck's Claude Code facts are not Go, or the installed release cannot be checked (`installed::checkable`).
-- **Does not assert:** the default one-minute hold or a prompt lifting it (`inbox/doorbell/071`); a busy status nothing refreshes (`inbox/doorbell/067`); a pane the deck cannot check, where the Esc holds the doorbell as typing does; an Esc before the turn has any output, which Claude Code records nowhere; other agents (`inbox/doorbell/070`); macOS.
+- **Does not assert:** the default one-minute hold or a prompt lifting it (`inbox/doorbell/071`); a busy status nothing refreshes (`inbox/doorbell/067`); a pane the deck cannot check, where the Esc holds the doorbell as typing does; an Esc before the turn has any output (`inbox/claude/060`); other agents (`inbox/doorbell/070`); macOS.
 - **Platform coverage:** linux.
 - **Cost:** two cheap model turns.
+
+##### inbox/claude/060 — Live: a Claude Code turn stopped with Esc before any output reads Idle (issue #2985).
+- **Layer:** L2 real agent, lane 2 (PTY-attached, `tests/e2e_inbox_claude_live.rs`).
+- **Agent:** Claude Code, Haiku.
+- **Asserts:** a typed prompt starts a turn, and Esc right after the card reads busy puts the prompt back in Claude Code's input box; the card reads Idle within ten seconds. Sent again with Enter, the turn keeps reading busy for two seconds while a draft is typed under it.
+- **Test:** `claude_060_live_an_esc_before_any_output_reads_idle` in `tests/e2e_inbox_claude_live.rs`.
+- **Does not assert:** a pasted prompt or a slash command (Fast, `src/claude_interrupt.rs`, on recorded forms); the message hold (`inbox/claude/059`, `inbox/doorbell/071`); other agents.
+- **Platform coverage:** linux.
+- **Cost:** two cheap model turns, both cut short.
 
 ##### inbox/claude/046 — Claude Code outside the deck's recorded process tree still takes and acknowledges its messages.
 - **Layer:** L2 real agent, lane 2 (PTY-attached).

@@ -752,6 +752,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "startup-notice",
+        description: "The startup notice with a sample text, in both clients: Notice from DOT Deck over an empty dashboard, a heading, emphasis, a list, inline code and a link, with Dismiss and Don't show again (PRD #2974).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "whats-new",
         description: "The desktop app's What's new dialog at startup after an upgrade from v0.52.4: a sample v0.53.0 removal first, under Removed, naming what to use instead, then the new item under New and changed, and one Ask your agent for the whole list beside Dismiss (PRD #2905).",
         clients: &[Client::Desktop],
