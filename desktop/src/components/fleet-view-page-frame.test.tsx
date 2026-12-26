@@ -5,7 +5,6 @@ import { FLEET_MESSAGE_SOURCE_ID, fleetRestartLostWords } from "./FleetView";
 import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_PAGE_HOVER, FLEET_PAGE_PREVIEW } from "../lib/fleetPage";
-import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
 import { typedWaitWords } from "../lib/typedDelivery";
 import { COMPOSED_AT, CONTROL_TEXT, DECK, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, livePage, messagesWith, type FleetViews } from "../test/fleetView";
 
@@ -78,6 +77,7 @@ function runtimeFor(views: FleetViews) {
     cancelTypedPress: vi.fn(async (_id: string, _deck: string) => undefined),
     sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })),
     openWebPage: vi.fn(async (_url: string) => undefined),
+    openGithubPage: vi.fn(async (_url: string): Promise<string | undefined> => undefined),
   });
 }
 
@@ -91,25 +91,15 @@ function draw(views: FleetViews) {
   return { runtime, update };
 }
 
-function browserHost() {
-  return {
-    available: true, open: vi.fn(async () => undefined), setBounds: vi.fn(async () => undefined),
-    setVisible: vi.fn(async () => undefined), back: vi.fn(async () => undefined),
-    openExternal: vi.fn(async () => undefined), close: vi.fn(async () => undefined), signOut: vi.fn(async () => undefined),
-    onClosed: vi.fn(() => () => undefined),
-  } satisfies PrBrowserHost;
-}
-
-/** The real shell on Fleet with a fake in-app browser, for what opens a pane or a pull request. */
+/** The real shell on Fleet, for what opens a pane or a pull request. */
 function drawShell(views: FleetViews) {
   const runtime = runtimeFor(views);
   runtime.getSettings = vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: undefined }));
-  const host = browserHost();
-  const tree = (current: FleetViews) => <PrBrowserHostContext.Provider value={host}><DeckShell runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} initialView={{ kind: "overview" }} /></PrBrowserHostContext.Provider>;
+  const tree = (current: FleetViews) => <DeckShell runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} initialView={{ kind: "overview" }} />;
   const drawn = render(tree(views));
   fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
   const update = async (current: FleetViews) => { await act(async () => { drawn.rerender(tree(current)); }); };
-  return { runtime, host, update };
+  return { runtime, openGithubPage: runtime.openGithubPage, update };
 }
 
 const dispatcher = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
@@ -2147,7 +2137,7 @@ function checkedReference(kind: "issue" | "pull_request", number: number, result
 }
 const CHECKED_AGENT = { type: "agent", agent: "Owned unit must not be listed", agent_id: "fleet-child", pane_id: "pane-fleet-child", status: "working" };
 
-describe("desktop/fleet-view — a page's deck targets open in the app (PRD #2737)", () => {
+describe("desktop/fleet-view — a page's deck targets open (PRD #2737)", () => {
   /// Scenario: press a page link whose target is `agent:<id>` of an agent the deck checked. That agent's pane opens over Fleet, through the same path an AgentRef opens it.
   it("desktop/fleet-view/053: an agent target opens that agent's pane", async () => {
     const views = pageViews('<button id="open" data-fleet-open="agent:fleet-child">Open the unit</button>');
@@ -2160,18 +2150,16 @@ describe("desktop/fleet-view — a page's deck targets open in the app (PRD #273
     expect(runtime.openWebPage, "a deck target never goes to the browser").not.toHaveBeenCalled();
   });
 
-  /// Scenario: press a page link whose target is `pr:<n>` or `issue:<n>` the deck checked. The in-app browser opens the page the deck checked, as a DeckRef opens it, and nothing goes to the user's browser.
-  it.each([["pr", "pull_request", "Pull request"], ["issue", "issue", "Issue"]] as const)("desktop/fleet-view/053: a %s target opens in the app's browser", async (prefix, kind, word) => {
+  /// Scenario: press a page link whose target is `pr:<n>` or `issue:<n>` the deck checked. The user's browser opens the page the deck checked, as a DeckRef opens it, and the page's own link path is not used.
+  it.each([["pr", "pull_request"], ["issue", "issue"]] as const)("desktop/fleet-view/053: a %s target opens in the user's browser", async (prefix, kind) => {
     const target = `${prefix}:41`;
     const views = pageViews(`<button id="open" data-fleet-open="${target}">Open #41</button>`);
     const fact = checkedReference(kind, 41);
     views.dispatchers[0].checkedRefs = { [target]: fact };
-    const { runtime, host } = drawShell(views);
+    const { runtime, openGithubPage } = drawShell(views);
     const page = livePage(frame());
     await act(async () => { page.click("#open"); });
-    expect(screen.getByTestId("pr-browser")).toHaveAccessibleName(new RegExp(`${word} #41`));
-    await waitFor(() => expect(host.open).toHaveBeenCalledWith(fact.url, expect.any(Object)));
-    expect(host.openExternal).not.toHaveBeenCalled();
+    await waitFor(() => expect(openGithubPage).toHaveBeenCalledWith(fact.url));
     expect(runtime.openWebPage).not.toHaveBeenCalled();
   });
 
@@ -2179,23 +2167,35 @@ describe("desktop/fleet-view — a page's deck targets open in the app (PRD #273
   it.each(["agent:nobody", "pr:abc", "pr:", "deck:whatever"])("desktop/fleet-view/053: an unknown or malformed target (%s) opens nothing and says so", async (target) => {
     const views = pageViews(`<button id="open" data-fleet-open="${target}">Open it</button>`);
     views.dispatchers[0].checkedRefs = { "agent:fleet-child": CHECKED_AGENT, "pr:41": checkedReference("pull_request", 41) };
-    const { runtime, host } = drawShell(views);
+    const { runtime, openGithubPage } = drawShell(views);
     const page = livePage(frame());
     await act(async () => { page.click("#open"); });
     expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
-    expect(screen.queryByTestId("pr-browser")).toBeNull();
-    expect(host.open).not.toHaveBeenCalled();
+    expect(openGithubPage).not.toHaveBeenCalled();
     expect(runtime.openWebPage).not.toHaveBeenCalled();
     expect(await screen.findByTestId("fleet-view-page-open-page"), "the frame says why nothing opened").toHaveTextContent(/Nothing was opened/);
   });
 
   /// Scenario: press a page link whose target is an https address. It still opens in the user's browser, as before.
   it("desktop/fleet-view/053: an http or https target still opens in the browser", async () => {
-    const { runtime, host } = drawShell(pageViews('<button id="open" data-fleet-open="https://example.com/notes">Notes</button>'));
+    const { runtime, openGithubPage } = drawShell(pageViews('<button id="open" data-fleet-open="https://example.com/notes">Notes</button>'));
     const page = livePage(frame());
     await act(async () => { page.click("#open"); });
     expect(runtime.openWebPage).toHaveBeenCalledWith("https://example.com/notes");
-    expect(host.open).not.toHaveBeenCalled();
+    expect(openGithubPage).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: press a page link twice while the browser is slow. The second press fails, then the first one fails too. The frame keeps the second's reason.
+  it("desktop/fleet-view/053: an earlier link's late failure leaves a later link's reason", async () => {
+    const { runtime } = drawShell(pageViews('<button id="open" data-fleet-open="https://example.com/notes">Notes</button>'));
+    const answers: ((why: string | undefined) => void)[] = [];
+    vi.mocked(runtime.openWebPage!).mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    const page = livePage(frame());
+    await act(async () => { page.click("#open"); });
+    await act(async () => { page.click("#open"); });
+    await act(async () => { answers[1]("The second did not open."); });
+    await act(async () => { answers[0]("The first did not open."); });
+    expect(screen.getByTestId("fleet-view-page-open-page")).toHaveTextContent("The second did not open.");
   });
 });
 
@@ -2468,11 +2468,11 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
   it("desktop/fleet-view/053: an agent target answered by another agent's fact opens nothing", async () => {
     const views = pageViews('<button id="open" data-fleet-open="agent:x">Open x</button><span id="badge" data-fleet-ref="agent:x">x</span>');
     views.dispatchers[0].checkedRefs = { "agent:x": { ...CHECKED_AGENT, agent: "y" } };
-    const { runtime, host } = drawShell(views);
+    const { runtime, openGithubPage } = drawShell(views);
     const page = livePage(frame());
     await act(async () => { page.click("#open"); });
     expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
-    expect(host.open).not.toHaveBeenCalled();
+    expect(openGithubPage).not.toHaveBeenCalled();
     expect(runtime.openWebPage).not.toHaveBeenCalled();
     expect(await screen.findByTestId("fleet-view-page-open-page")).toHaveTextContent(/Nothing was opened/);
     expect(page.element("#badge")).toHaveTextContent("x");
@@ -2721,11 +2721,11 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     const fact = checkedReference("pull_request", 41);
     const views = pageViews(`<button id="open" data-fleet-open="${written}">Open</button><span id="badge" data-fleet-ref=" pr:41 ">#41</span>`);
     views.dispatchers[0].checkedRefs = { "pr:41": fact };
-    const { host, runtime } = drawShell(views);
+    const { openGithubPage, runtime } = drawShell(views);
     const page = livePage(frame());
     await waitFor(() => expect(page.element("#badge")).toHaveAttribute("data-deck-badge"));
     await act(async () => { page.click("#open"); });
-    await waitFor(() => expect(host.open).toHaveBeenCalledWith(fact.url, expect.any(Object)));
+    await waitFor(() => expect(openGithubPage).toHaveBeenCalledWith(fact.url));
     expect(runtime.openWebPage).not.toHaveBeenCalled();
   });
 
@@ -2733,11 +2733,11 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
   it.each([["agent:Build Worker", "Build Worker"], [`agent:${"w".repeat(59)}`, "W".repeat(59)]])("desktop/fleet-view/053: %s opens nothing", async (target, agent) => {
     const views = pageViews(`<button id="open" data-fleet-open="${target}">Open</button>`);
     views.dispatchers[0].checkedRefs = { [target]: { ...CHECKED_AGENT, agent } };
-    const { runtime, host } = drawShell(views);
+    const { runtime, openGithubPage } = drawShell(views);
     const page = livePage(frame());
     await act(async () => { page.click("#open"); });
     expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
-    expect(host.open).not.toHaveBeenCalled();
+    expect(openGithubPage).not.toHaveBeenCalled();
     expect(runtime.openWebPage).not.toHaveBeenCalled();
     expect(await screen.findByTestId("fleet-view-page-open-page")).toHaveTextContent(/Nothing was opened/);
   });

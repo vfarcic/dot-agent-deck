@@ -1144,26 +1144,17 @@ desktopScenario("fleet-view-item-details", async (page) => {
 });
 
 // The pull request's reference under the pointer and keyboard focus: its
-// checked title and badge are the opener, which the app opens in its own
+// checked title and badge are the opener, which opens it in the user's
 // browser.
 desktopScenario("fleet-view-reference-hover", async (page) => {
   const dispatcher = await openFleetItems(page);
   const opener = dispatcher.getByTestId("fleet-view-ref-pr").locator(".fleet-ref-open");
-  await expect(opener).toHaveAttribute("title", "Open pull request #412 in the app's browser");
+  await expect(opener).toHaveAttribute("title", "Open pull request #412 in your browser");
   await opener.hover();
   await page.keyboard.press("Shift");
   await opener.focus();
   expect(await opener.evaluate((node) => node.matches(":focus-visible"))).toBe(true);
 }, { hover: true });
-
-// The app's own browser opened by clicking the pull request's reference.
-desktopScenario("fleet-view-reference-browser", async (page) => {
-  const dispatcher = await openFleetItems(page);
-  await dispatcher.getByTestId("fleet-view-ref-pr").locator(".fleet-ref-open").click();
-  const browser = page.getByTestId("pr-browser");
-  await expect(browser).toBeVisible();
-  await expect(browser).toContainText("#412");
-});
 
 // Merge #412 pressed: it shows a check and a Pressed tag on its border, Hold
 // #412 beside it is faded and dashed, and the other Items' buttons stay

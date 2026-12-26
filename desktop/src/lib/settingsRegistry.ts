@@ -23,10 +23,9 @@
  * having two rows, so a later PRD removing one does not silently delete the
  * coverage.
  */
-import { Bell, GitPullRequest, Palette, Server, Sparkles, ZoomIn } from "lucide-react";
+import { Bell, Palette, Server, Sparkles, ZoomIn } from "lucide-react";
 import { AppearancePanel } from "../components/AppearancePanel";
 import { EndpointsPanel } from "../components/EndpointsPanel";
-import { GitHubPanel } from "../components/GitHubPanel";
 import { NotificationsPanel } from "../components/NotificationsPanel";
 import { WhatsNewPanel } from "../components/WhatsNewPanel";
 import { ZoomPanel } from "../components/ZoomPanel";
@@ -41,8 +40,6 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: "zoom", label: "Zoom", icon: ZoomIn, component: ZoomPanel },
   // Issue #2075: when to post the one notification for a question nobody has answered.
   { id: "notifications", label: "Notifications", icon: Bell, component: NotificationsPanel },
-  // PRD #1401: Sign out of GitHub, for the in-app pull request browser.
-  { id: "github", label: "GitHub", icon: GitPullRequest, component: GitHubPanel },
   // PRD #2905: reopen the What's new list after it was dismissed.
   { id: "whats-new", label: "What's new", icon: Sparkles, component: WhatsNewPanel },
 ];

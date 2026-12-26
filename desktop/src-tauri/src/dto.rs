@@ -4456,13 +4456,9 @@ mod tests {
             .invoke_handler(tauri::generate_handler![crate::desktop_generate_config])
             .build(crate::app_context())
             .expect("a mock app");
-        let main = tauri::WebviewWindowBuilder::new(
-            &app,
-            crate::pr_browser::MAIN_WEBVIEW_LABEL,
-            tauri::WebviewUrl::default(),
-        )
-        .build()
-        .expect("the main webview");
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .expect("the main webview");
         get_ipc_response(&main, InvokeRequest {
             cmd: "desktop_generate_config".into(), callback: CallbackFn(0), error: CallbackFn(1),
             url: "tauri://localhost".parse().unwrap(),
