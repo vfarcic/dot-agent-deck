@@ -1,6 +1,6 @@
 /*
  * PRD #2737 — the page a dispatcher designs in HTML (catalog version 3's
- * `HtmlPage`), as the Fleet view draws it: a sandboxed frame whose document
+ * `HtmlPage`), as the Brief tab draws it: a sandboxed frame whose document
  * is the dispatcher's HTML with what the deck adds.
  *
  * - The page's own content security policy ({@link FLEET_PAGE_POLICY}), the

@@ -19,7 +19,7 @@ import { ConfirmDialog, type ConfirmAction, type ConfirmChoice, type ConfirmStat
 import { UpgradeDialog, type UpgradeTarget } from "./components/UpgradeDialog";
 import { AddDeckDialog, AddDeckOpener, type AddDeckStarted } from "./components/AddDeck";
 import { SettingsSheet } from "./components/SettingsSheet";
-import { OpenFleetReference, OpenPullRequest, linkAnswers, type FleetReferenceTarget, type LinkAnswer } from "./lib/githubLinks";
+import { OpenPullRequest, linkAnswers, type FleetReferenceTarget, type LinkAnswer } from "./lib/githubLinks";
 import { isCommitUrl, isIssueUrl } from "./lib/checkedReferences";
 import { isPullRequestUrl } from "./lib/pullRequest";
 import { LocalUpgradeFlow } from "./components/LocalUpgradeFlow";
@@ -30,7 +30,9 @@ import { useSelfUpgradeCheck } from "./hooks/useSelfUpgradeCheck";
 import { SettingsBridgeProvider } from "./lib/settingsBridge";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayText, sanitizeText } from "./lib/displayText";
 import { localUpgradeAtStart, upgradeKindOf } from "./lib/upgrade";
+import { useBriefTab } from "./hooks/useBriefTab";
 import { useDeckRuntime } from "./hooks/useDeckRuntime";
+import { useFleetView } from "./hooks/useFleetView";
 import { useDesktopSettings, type DesktopSettingsState } from "./hooks/useDesktopSettings";
 import { useQuestionNotifications } from "./hooks/useQuestionNotifications";
 import { NOTICE_PEER_PROPS, OVERLAY_LAYER, overlayAbove, useInertBackground, useNoOverlayAbove } from "./hooks/useInertBackground";
@@ -69,9 +71,9 @@ export const AGENT_OPENED_RETRY_MS = 2000;
 
 /** What opening a pull request says when its agent, or its address, is no longer listed. */
 const PULL_REQUEST_GONE = "Nothing was opened: the daemon no longer lists that pull request.";
-/** Issue #2616 — what opening a Fleet view's checked reference answers when its daemon is not answering, its dispatcher is gone, or its check changed. */
-const FLEET_REFERENCE_DECK_SILENT = "That dispatcher's daemon is not answering, so the page was not opened.";
-const FLEET_REFERENCE_GONE = "That dispatcher is no longer on the Fleet view, so the page was not opened.";
+/** Issue #2616 — what opening a Brief's checked reference answers when its daemon is not answering, its agent is gone, or its check changed. */
+const FLEET_REFERENCE_DECK_SILENT = "That agent's daemon is not answering, so the page was not opened.";
+const FLEET_REFERENCE_GONE = "That agent's Brief is gone, so the page was not opened.";
 const FLEET_REFERENCE_CHANGED = "The deck's check of that no longer names this page, so it was not opened.";
 
 /**
@@ -690,6 +692,24 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   /** The record the pane RENDERS: the deck's current answer, else its last one. */
   const paneAgentShown = paneAgent ?? heldPaneAgent?.agent;
   /**
+   * PRD #3014 — every agent's Brief, held here so what was typed and pressed
+   * in one survives leaving its tab or its agent, and the open pane's Brief
+   * tab. An agent a page names opens as the dashboard opens it.
+   */
+  const openBriefAgent = useCallback((deckId: string, agentId: string): string | undefined => {
+    const agent = runtime.fleet.find((entry) => entry.connection.deckId === deckId)?.agents.find((candidate) => candidate.id === agentId);
+    if (!agent) return "That agent is no longer on its daemon, so nothing was opened.";
+    openAgentView(railContext, { deckId, agentId, from: "overview", incarnation: agent.incarnation });
+    return undefined;
+  }, [railContext, runtime.fleet]);
+  const openReferenceNow = useRef<(target: FleetReferenceTarget) => LinkAnswer>(() => FLEET_REFERENCE_GONE);
+  const openBriefReference = useCallback((target: FleetReferenceTarget) => openReferenceNow.current(target), []);
+  const briefs = useFleetView({ runtime, openAgent: openBriefAgent, openReference: openBriefReference });
+  const fleetBriefs = briefs.viewsOf;
+  const briefTab = useBriefTab({ runtime, briefs, view: agentView, deck: paneDeck, agent: paneAgent, shown: paneAgentShown });
+  /* Whether the open pane stays for its Brief although its agent is gone. */
+  const briefKeepsPane = briefTab.selected && paneAgentShown !== undefined;
+  /**
    * PRD #1105 M4 — the shown set for the OVERVIEW tree, declared here because
    * this is the only component that can see the overview and the pane over it
    * in one commit; see {@link useShownTerminals}.
@@ -762,10 +782,11 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    */
   const paneAgentRetired = agentView !== undefined && paneDeckAttachable && paneAgent === undefined;
   useEffect(() => {
-    if (!paneAgentRetired) return;
+    /* PRD #3014 — a pane showing its agent's Brief says the agent is gone rather than closing under the reader; choosing Terminal or closing it leaves, and so does the user having closed the agent. */
+    if (!paneAgentRetired || (briefKeepsPane && stoppingAttempt.current?.view !== agentView)) return;
     if (stoppingAttempt.current?.view === agentView) setView({ kind: "overview" });
     else closeAgent();
-  }, [paneAgentRetired, agentView, closeAgent]);
+  }, [paneAgentRetired, briefKeepsPane, agentView, closeAgent]);
   /**
    * Issue #3015 — a GitHub page opens in the user's browser. Answers why it
    * did not, or `undefined`.
@@ -791,15 +812,15 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (url === undefined) return answer(PULL_REQUEST_GONE);
     void openLink(url).then(answer);
   }, [linkClicked, openLink, runtime.fleet]);
-  /* Issue #2616 — an issue, pull request or default branch CI a Fleet view
+  /* Issue #2616 — an issue, pull request or default branch CI a Brief
      names, at the address the deck checked. Opened only while the
-     dispatcher's listing still holds that very fact: the address the view
+     agent's own Brief still holds that very fact: the address the page
      itself gives is never read, and one the deck did not build is refused
      here as well as by the crate. */
   const openCheckedFleetReference = useCallback((target: FleetReferenceTarget): LinkAnswer => {
     const deck = runtime.fleet.find((entry) => entry.connection.deckId === target.deckId);
     if (deck?.connection.status !== "connected") return FLEET_REFERENCE_DECK_SILENT;
-    const row = runtime.fleetViews?.[target.deckId]?.dispatchers.find((candidate) => candidate.dispatcherPaneId === target.dispatcherPaneId && candidate.agentId === target.agentId);
+    const row = fleetBriefs(target.deckId)?.dispatchers.find((candidate) => candidate.dispatcherPaneId === target.dispatcherPaneId && candidate.agentId === target.agentId);
     if (!row) return FLEET_REFERENCE_GONE;
     const fact = Object.prototype.hasOwnProperty.call(row.checkedRefs, target.componentId) ? row.checkedRefs[target.componentId] as Record<string, unknown> | undefined : undefined;
     const result = (typeof fact?.result === "object" && fact.result !== null ? fact.result : {}) as Record<string, unknown>;
@@ -808,7 +829,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       ? checked && result.url === target.url && isCommitUrl(target.url)
       : checked && fact?.url === target.url && fact?.number === target.number && fact?.kind === target.kind && (target.kind === "issue" ? issueReferencePage(target.url, fact?.repo, fact?.number) : isPullRequestUrl(target.url));
     return holds ? openLink(target.url) : FLEET_REFERENCE_CHANGED;
-  }, [openLink, runtime.fleet, runtime.fleetViews]);
+  }, [openLink, fleetBriefs, runtime.fleet]);
+  openReferenceNow.current = openCheckedFleetReference;
   /** Whether the mounted screen has a stop or generate confirmation open; the overview reports its own here, and reports `false` as it unmounts. */
   const [screenConfirmationOpen, setConfirmationOpen] = useState(false);
   /**
@@ -874,7 +896,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
           one live `TerminalViewport` for the agent, which is the property M3
           actually requires.
         */}
-        {agentView && paneDeck && paneAgentShown && !paneAgentReplaced && <OverviewAgentPane runtime={runtime} view={agentView} deck={paneDeck} agent={paneAgentShown} held={heldPaneAgent} attached={paneDeckAttachable} onClose={closeAgent} stopContext={agentStopContext} generateConfig={paneGenerateConfig} paneSteps={paneSteps} />}
+        {agentView && paneDeck && paneAgentShown && (!paneAgentReplaced || briefKeepsPane) && <OverviewAgentPane brief={briefTab.tab} runtime={runtime} view={agentView} deck={paneDeck} agent={paneAgentShown} held={heldPaneAgent} attached={paneDeckAttachable} onClose={closeAgent} stopContext={agentStopContext} generateConfig={paneGenerateConfig} paneSteps={paneSteps} />}
         {/*
           PRD #1223 audit W2 — the runtime's last failure, on THIS screen too.
 
@@ -918,7 +940,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   return (
     <WhatsNewContext.Provider value={whatsNewContext}>
     <OpenPullRequest.Provider value={openPullRequest}>
-    <OpenFleetReference.Provider value={openCheckedFleetReference}>
       <AddDeckOpener.Provider value={openAddDaemon}>
         <NavigationRail screen={screen} overlays={overlaysOpen} context={railContext} connection={runtime.snapshot.connection} update={<SelfUpgradeRailButton check={selfUpgrade} onOpen={openSelfUpgrade} />} />
         {screenNode}
@@ -952,7 +973,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         {/* PRD #1886 part B: an agent is waiting on the answer, so the question opens over whatever is open. */}
         <AgentPermissionGate runtime={runtime} fleet={runtime.fleet} onNotice={setTrustNotice} />
       </AddDeckOpener.Provider>
-    </OpenFleetReference.Provider>
     </OpenPullRequest.Provider>
     </WhatsNewContext.Provider>
   );
@@ -1024,7 +1044,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
  * attributed to another. The pane reaching its own deck is what made that
  * unnecessary rather than merely unwise.
  */
-function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose, stopContext, generateConfig, paneSteps }: { runtime: DeckRuntimeState; view: Extract<DeckView, { kind: "agent" }>; deck: DeckSnapshot; agent: AgentSession; held?: HeldAgentRecord; attached: boolean; onClose: () => void; stopContext?: AgentTileProps["stopContext"]; generateConfig?: AgentTileProps["generateConfig"]; paneSteps?: PaneStepsChannel }) {
+function OverviewAgentPane({ brief, runtime, view, deck, agent, held, attached, onClose, stopContext, generateConfig, paneSteps }: { brief?: AgentTileProps["brief"]; runtime: DeckRuntimeState; view: Extract<DeckView, { kind: "agent" }>; deck: DeckSnapshot; agent: AgentSession; held?: HeldAgentRecord; attached: boolean; onClose: () => void; stopContext?: AgentTileProps["stopContext"]; generateConfig?: AgentTileProps["generateConfig"]; paneSteps?: PaneStepsChannel }) {
   const steps = usePaneSteps(paneSteps);
   return (
     <AgentPaneFrame
@@ -1063,6 +1083,7 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
       onClose={onClose}
       stopContext={stopContext}
       generateConfig={generateConfig}
+      brief={brief}
     />
   );
 }

@@ -13,8 +13,6 @@ export const FLEET_LIMITS = {
   dispatchers: 64,
   /** Deliveries kept per dispatcher, the latest. */
   deliveries: 100,
-  /** Agents with no dispatcher one listing names. */
-  unownedAgents: 1000,
   /** Messages one view holds (`MAX_MESSAGES`). */
   messages: 64,
   /** Components one view holds (`MAX_COMPONENTS`). */
@@ -117,7 +115,7 @@ export function fleetRefusedChar(text: string): string | undefined {
 }
 
 /**
- * The dispatcher's prose (a Text, a Timeline entry) as Fleet draws it: every
+ * The dispatcher's prose (a Text, a Timeline entry) as the Brief tab draws it: every
  * character the policy refuses dropped, everything else kept — tabs and line
  * breaks (drawn with `white-space: pre-wrap`; round 4 of the 2026-11-28
  * review, finding 6: a tab is not deleted from `git\tstatus`), and the joiners

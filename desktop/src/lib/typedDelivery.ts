@@ -2,13 +2,13 @@
  * Issue #2620 — what a press says once the deck types it into the agent's
  * input box (or hands it to the agent's integration) instead of posting it to
  * the agent's inbox: the route it took, where it is now, why it waits, and
- * why it failed, in the words the Fleet view shows.
+ * why it failed, in the words the Brief shows.
  * The daemon's words come from `src/typed_delivery.rs` (`Route`,
  * `TypedState`, `WaitReason`, `FailReason`); a word this build does not know
  * reads as the plain state.
  */
 
-/** The typed-delivery fields of one press, as the Fleet listing carries them. */
+/** The typed-delivery fields of one press, as a Brief carries them. */
 export interface TypedLedger {
   route?: string;
   inboxReason?: string;
@@ -17,23 +17,6 @@ export interface TypedLedger {
   failReason?: string;
   typedText?: string;
 }
-
-/**
- * Issue #2620 — the line the deck adds under a press of a page's button
- * (`PRESS_VIEW_LINE` in `src/fleet_view_store.rs`, which a test reads), as the
- * fixture bridge delivers it. Which of the four lines goes out:
- * `fleetViewLines.ts`.
- */
-export const FLEET_PRESS_VIEW_LINE = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>, where the file holds that section's HTML. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work, read the page again with dot-agent-deck fleet get, and send this section with the result together with every other section the outcome changed (where one of them holds another, only the outer one, with both changes); only then may you change or remove the button.";
-
-/** PRD #2737 — the line under a press of any other button (`PRESS_WHOLE_VIEW_LINE` there). */
-export const FLEET_PRESS_WHOLE_VIEW_LINE = "Before you do this, send the whole view again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --file <path>. What you send replaces the whole view, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the whole view again with the result; only then may you change or remove the button.";
-
-/** PRD #2737 — the line under a message to a dispatcher with a page (`MESSAGE_VIEW_LINE` there). */
-export const FLEET_MESSAGE_VIEW_LINE = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path>.";
-
-/** PRD #2737 — the line under a message to a dispatcher whose view has no page, or that has none yet (`MESSAGE_WHOLE_VIEW_LINE` there). */
-export const FLEET_MESSAGE_WHOLE_VIEW_LINE = "Answer with dot-agent-deck fleet send --reply <text>, and if it changes the view, send the whole view again with dot-agent-deck fleet send --file <path>.";
 
 /**
  * How the press reached its agent, as a phrase; `undefined` for a press made

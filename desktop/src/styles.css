@@ -699,6 +699,10 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .agent-tabs button em { min-width: 14px; padding: 1px 3px; border-radius: 8px; color: var(--shell-ink-soft); background: var(--shell-raised); font-size: var(--text-xs); font-style: normal; }
 .agent-tabs button:hover, .agent-tabs button.is-active { color: var(--shell-ink); }
 .agent-tabs button.is-active { border-bottom-color: var(--shell-teal); }
+/* PRD #3014 — the Terminal tab while its agent waits for the user there: the words and the colour, on the dark strip in both themes. */
+.agent-tabs button.needs-you, .agent-tabs button.needs-you:hover { color: var(--status-warn); }
+.agent-tabs button:focus-visible { outline: 2px solid var(--shell-teal); outline-offset: -2px; }
+[data-presentation="overlay"] .agent-tabs button .agent-tab-needs-you { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; }
 /* Issue #2000: the 26px the inline labels saved above the terminal go to the
    terminal, so a tile keeps its height and shows more of it. The overlay's
    panel flexes and needs no such sum. */
@@ -1244,7 +1248,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
   .deck-attention-name { max-width: 9ch; }
   /* PRD #2374: the Table | Cards switch shows its icons only; each button's
      aria-label and title still name it. */
-  .overview-mode-switch button span { display: none; }
   /* The counters stay: they are the only place the totals are shown. */
   .top-actions .dashboard-counters-button.secondary { display: inline-flex; }
   .top-actions .dashboard-counters-button span { display: inline; }
@@ -1613,6 +1616,14 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    leave, which is a pane with no terminal in it at all. */
 [data-presentation="overlay"] .agent-panel { min-height: 0; height: auto; max-height: none; flex: 1 1 auto; display: flex; }
 [data-presentation="overlay"] .agent-tabs { display: flex; }
+/* PRD #3014 — the pane's two panels in one box. The terminal gives the box its size whichever tab is selected, so switching never resizes it; Brief is laid over it and scrolls on its own. */
+.agent-panels { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.agent-panel.is-behind { visibility: hidden; }
+.agent-brief { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; padding: 10px 12px 0; background: var(--canvas); color: var(--ink); }
+.agent-brief .fleet-view { min-height: 100%; box-sizing: border-box; padding: 0; }
+.brief-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.fleet-terminal-needs-you { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 8px; border: 1px solid var(--amber-rim); border-radius: var(--radius); color: var(--amber-ink); background: var(--amber-soft); font-size: var(--text-sm); font-weight: 600; }
+.fleet-terminal-needs-you .button { margin-left: auto; }
 /* The tab labels. They are hidden by a `min-width: 1450px` media query, which
    asks how wide the WINDOW is when the question is how wide this PANE is — a
    pane-width question a media query structurally cannot answer, and the overlay
@@ -1681,11 +1692,6 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .kept-worktree-text { overflow-wrap: anywhere; white-space: normal; }
 
 /* PRD #2557 — the Dashboard's Table | Fleet switch. */
-.overview-mode-switch { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 5px; overflow: hidden; }
-.overview-mode-switch button { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border: 0; color: var(--muted); background: transparent; font-size: var(--text-sm); font-weight: 600; cursor: pointer; }
-.overview-mode-switch button + button { border-left: 1px solid var(--line-strong); }
-.overview-mode-switch button.is-selected { color: var(--teal); background: var(--teal-soft); }
-.overview-mode-switch button:focus-visible { outline: 2px solid var(--teal-focus); outline-offset: -2px; }
 /* Issue #2418 (D13): a checked reference's labels, as chips. */
 .reference-label { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 0 6px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: var(--paper-sunken); font-size: var(--text-xs); line-height: 16px; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
 .reference-label + .reference-label { margin-left: 6px; }
@@ -1767,7 +1773,7 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .trust-waiting-marker .button { gap: 6px; white-space: nowrap; box-shadow: 0 6px 18px rgb(var(--scrim-rgb) / .22); }
 .trust-waiting-marker .trust-waiting-action { font-weight: 700; }
 
-/* PRD #2557 — the dashboard's Fleet view: each dispatcher's view, drawn with the app's own tokens. A tone sets four variables its parts read. */
+/* PRD #2557 — an agent's Brief, drawn with the app's own tokens. A tone sets four variables its parts read. */
 .fleet-view { display: flex; flex-direction: column; gap: 16px; padding: 4px 0 16px; color: var(--ink); --fleet-tone: var(--muted); --fleet-tone-soft: var(--paper-sunken-strong); --fleet-tone-rim: var(--line-strong); }
 .fleet-view .tone-info { --fleet-tone: var(--teal); --fleet-tone-soft: var(--teal-wash); --fleet-tone-rim: var(--teal-edge); }
 .fleet-view .tone-attention { --fleet-tone: var(--amber); --fleet-tone-soft: var(--amber-soft); --fleet-tone-rim: var(--amber-rim); }
@@ -1781,8 +1787,6 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-not-answering { color: var(--amber-ink); }
 .fleet-empty { margin: 0; color: var(--muted); font-size: var(--text-base); }
 .fleet-surface { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.fleet-unowned { display: flex; flex-direction: column; gap: 8px; }
-.fleet-unowned > h3 { margin: 0; }
 .fleet-column { display: flex; flex-direction: column; min-width: 0; }
 .fleet-row { display: flex; flex-wrap: wrap; min-width: 0; }
 .fleet-row.no-wrap { flex-wrap: nowrap; }
@@ -1914,11 +1918,6 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-row-block { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .fleet-row-receipts { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .fleet-delivery-why { flex-basis: 100%; color: var(--red); }
-.fleet-message { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 8px; padding-top: 10px; border-top: 1px dashed var(--line); }
-.fleet-message-field { flex: 1 1 260px; }
-.fleet-message-text { resize: vertical; min-height: 44px; white-space: pre-wrap; }
-.fleet-message .fleet-delivery, .fleet-message-receipts { flex-basis: 100%; }
-.fleet-message-receipts { display: flex; flex-direction: column; gap: 4px; }
 /* Issue #2620 — a waiting press's Cancel sits on its receipt line; the receipts sit under the message field. */
 .fleet-cancel-press { align-self: center; }
 .fleet-delivery.is-queued .fleet-delivery-state { color: var(--ink-soft); }
@@ -1927,12 +1926,12 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-page-frame { display: block; width: 100%; height: 480px; min-height: 120px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); color-scheme: normal; }
 .fleet-dock { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .fleet-dock.has-page { position: sticky; bottom: 0; z-index: 2; margin: 0 -4px; padding: 8px 4px 4px; border-top: 1px solid var(--line); background: var(--canvas); box-shadow: 0 -10px 14px -12px rgb(var(--scrim-rgb) / .35); }
-.fleet-dock.has-page .fleet-message { padding-top: 0; border-top: 0; }
 /* PR #2759 review — however many outcomes the dock keeps, its receipts scroll in their own area of at most a share of the window, opened at the newest (the foot), so the dock never covers the page and the message box below them stays in view. */
+/* Nothing pressed, previewed or to confirm: the dock keeps its place, so a preview does not move it, and draws no empty bar over the page's foot. */
+.fleet-dock.has-page:not(:has(> :not(.fleet-dock-receipts))):has(.fleet-dock-receipts-list:empty) { border-top-color: transparent; background: none; box-shadow: none; pointer-events: none; }
 .fleet-dock-receipts { display: flex; flex-direction: column-reverse; max-height: 20vh; overflow-y: auto; overscroll-behavior: contain; min-width: 0; }
 .fleet-dock-receipts:has(> .fleet-dock-receipts-list:empty) { display: none; }
 .fleet-dock-receipts-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.fleet-dock.has-page .fleet-message-receipts { max-height: 12vh; overflow-y: auto; overscroll-behavior: contain; }
 /* The preview of the button under the pointer or focus is laid over the dock and, for a long text, the page above it, never added to the dock's height: a dock that grew as the pointer reached a button would rise over that button and take its press. The script (FleetView's placePreview) sets its top and height so it never covers that button; a text longer than its room scrolls. */
 .fleet-dock.has-page .fleet-page-hover { position: absolute; top: 8px; left: 4px; right: 4px; z-index: 1; max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; align-content: flex-start; background: var(--canvas); box-shadow: 0 6px 14px -10px rgb(var(--scrim-rgb) / .35); }
 .fleet-page-hover-more { position: sticky; bottom: -4px; flex-basis: 100%; padding: 2px 0; font-size: var(--text-xs); color: var(--ink-soft); background: var(--canvas); }
@@ -1953,11 +1952,6 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-page-review-label { flex-basis: 100%; color: var(--amber); font-weight: 600; }
 .fleet-page-review .fleet-delivery-text { flex-basis: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fleet-page-review-actions { display: flex; gap: 8px; margin-left: auto; }
-.fleet-replies { display: flex; flex-direction: column; gap: 4px; max-height: 18vh; overflow-y: auto; overscroll-behavior: contain; min-width: 0; }
-.fleet-reply { display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; border-left: 3px solid var(--teal); border-radius: var(--radius); background: var(--paper-sunken); font-size: var(--text-sm); }
-.fleet-reply-who { color: var(--muted); font-size: var(--text-xs); }
-.fleet-reply-text { margin: 0; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .fleet-deck-line-age { color: var(--muted); }
 .fleet-page-forgotten { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .fleet-page-forgotten > li { padding: 4px 8px; border-radius: var(--radius); background: var(--paper-sunken); }
-.fleet-message-keys { display: block; margin-top: 2px; font-size: var(--text-xs); color: var(--faint); }

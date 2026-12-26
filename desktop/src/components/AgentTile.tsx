@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   BellRing,
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   CircleStop,
   FileCog,
+  FileText,
   SquareTerminal,
   Unplug,
   X,
@@ -147,6 +148,19 @@ export interface AgentTileProps {
    * not hidden behind it.
    */
   generateConfig?: { context?: Pick<AppControls, "confirmGenerateConfig"> & Partial<Pick<AppControls, "reportRefused">>; notice?: string };
+  /** PRD #3014 — the agent's Brief tab. */
+  brief?: AgentTileBrief;
+}
+
+/** PRD #3014 — the Brief tab beside the terminal, as the shell keeps it for the open agent (`useBriefTab`). */
+export interface AgentTileBrief {
+  /** Whether Brief is the selected tab. */
+  selected: boolean;
+  select: (selected: boolean) => void;
+  /** Whether the agent waits for the user in its terminal. */
+  needsYou: boolean;
+  /** What the tab draws while it is selected, given how to go to the terminal. */
+  render: (openTerminal: () => void) => ReactNode;
 }
 
 /**
@@ -181,7 +195,9 @@ export function AgentTile({
   onClose,
   stopContext,
   generateConfig,
+  brief,
 }: AgentTileProps) {
+  const briefSelected = brief?.selected === true;
   const generateContext = generateConfig?.context;
   /* PRD #1401 — the badge opens the pull request where the shell offers it. */
   const openPullRequest = useContext(OpenPullRequest);
@@ -284,10 +300,13 @@ export function AgentTile({
    *   read-only, whose helper textarea is disabled and cannot take focus — so
    *   `Escape` still leaves such a pane;
    * - another dialog has the keyboard (a confirmation), which keeps it.
+   *
+   * While Brief is the selected tab the terminal takes no keyboard at all
+   * (PRD #3014): it is mounted behind it, inert.
    */
   const tileRef = useRef<HTMLElement>(null);
   const focusOnOpen = useRef(false);
-  focusOnOpen.current = !noTerminal && !input.readOnly;
+  focusOnOpen.current = !noTerminal && !input.readOnly && !briefSelected;
   /*
    * One focus request at a time, handed to the viewport for ONE commit and
    * then withdrawn (PR #2686 review). The viewport focuses whenever its token
@@ -354,6 +373,39 @@ export function AgentTile({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [request]);
+  /*
+   * PRD #3014 — the tab strip. Arrow keys, Home and End move the keyboard
+   * along it, and Enter, Space or a click selects: selecting Brief may ask the
+   * agent for a page, so passing over it asks nothing. Choosing Terminal, here
+   * or from the Brief, puts the keyboard back in the terminal when it takes any.
+   */
+  const tabsId = useId();
+  const terminalTab = useRef<HTMLButtonElement>(null);
+  const briefTab = useRef<HTMLButtonElement>(null);
+  const openTerminal = () => {
+    if (!briefSelected) return;
+    brief?.select(false);
+    if (!noTerminal && !input.readOnly) request();
+    else terminalTab.current?.focus();
+  };
+  const openBrief = () => {
+    briefTab.current?.focus();
+    if (!briefSelected) brief?.select(true);
+  };
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, select: () => void) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      select();
+      return;
+    }
+    const other = event.currentTarget === terminalTab.current ? briefTab.current : terminalTab.current;
+    const target = event.key === "ArrowLeft" || event.key === "ArrowRight" ? other : event.key === "Home" ? terminalTab.current : event.key === "End" ? briefTab.current : undefined;
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+  };
+  const terminalNeedsYou = brief?.needsYou === true;
 
   return (
     <article
@@ -574,13 +626,50 @@ export function AgentTile({
       </div>
 
       <div className="agent-tabs" role="tablist" aria-label={`${title.shown} details`}>
-        <button className="is-active" role="tab" aria-selected aria-label="Terminal" title="Terminal" onMouseDown={(event) => event.stopPropagation()}>
+        <button
+          ref={terminalTab}
+          type="button"
+          id={`${tabsId}-terminal`}
+          className={[briefSelected ? "" : "is-active", terminalNeedsYou ? "needs-you" : ""].filter(Boolean).join(" ") || undefined}
+          role="tab"
+          aria-selected={!briefSelected}
+          aria-controls={`${tabsId}-terminal-panel`}
+          tabIndex={briefSelected ? -1 : 0}
+          aria-label={terminalNeedsYou ? "Terminal, Needs you" : "Terminal"}
+          title={terminalNeedsYou ? "Terminal: this agent needs you there" : "Terminal"}
+          onMouseDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => onTabKeyDown(event, openTerminal)}
+          onClick={openTerminal}
+        >
           <SquareTerminal size={13} aria-hidden="true" />
           <span>Terminal</span>
+          {terminalNeedsYou && <span className="agent-tab-needs-you"><BellRing size={12} aria-hidden="true" /> Needs you</span>}
         </button>
+        {brief && (
+          <button
+            ref={briefTab}
+            type="button"
+            id={`${tabsId}-brief`}
+            className={briefSelected ? "is-active" : undefined}
+            role="tab"
+            aria-selected={briefSelected}
+            aria-controls={briefSelected ? `${tabsId}-brief-panel` : undefined}
+            tabIndex={briefSelected ? 0 : -1}
+            aria-label="Brief"
+            title="Brief: the page this agent keeps for you"
+            onMouseDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => onTabKeyDown(event, openBrief)}
+            onClick={openBrief}
+          >
+            <FileText size={13} aria-hidden="true" />
+            <span>Brief</span>
+          </button>
+        )}
       </div>
 
-      <div className="agent-panel" role="tabpanel">
+      <div className="agent-panels">
+      {/* PRD #3014 — while Brief is selected the terminal stays mounted behind it at its own size, so switching neither restarts it, clears it nor resizes the agent's; hidden and inert, it takes no key and is not read out. */}
+      <div className={`agent-panel${briefSelected ? " is-behind" : ""}`} role="tabpanel" id={`${tabsId}-terminal-panel`} aria-labelledby={`${tabsId}-terminal`} inert={briefSelected} aria-hidden={briefSelected || undefined}>
         {/*
           PRD #1105 — `data-terminal-state` is the sibling of the viewport's
           own `data-input-state`, and it answers the outer question: is there
@@ -649,6 +738,12 @@ export function AgentTile({
             </>
           )}
         </div>
+      </div>
+      {brief && briefSelected && (
+        <div className="agent-brief" role="tabpanel" id={`${tabsId}-brief-panel`} aria-labelledby={`${tabsId}-brief`}>
+          {brief.render(openTerminal)}
+        </div>
+      )}
       </div>
 
       <footer className="agent-footer">

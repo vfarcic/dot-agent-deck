@@ -1,8 +1,8 @@
 /*
  * PRD #2737 (PR #2918 review) — what one listing of the deck shows of a page's presses, and what is kept of it on each
- * press. The press store (`fleetPresses.reconcile`, on every listing it is given, whether or not Fleet is drawn) and the
+ * press. The press store (`fleetPresses.reconcile`, on every listing it is given, whether or not its Brief is open) and the
  * frame (`FleetPage`, while it is drawn) both record a listing through {@link fleetPageListing}, so a press settled
- * while the user is away reads as it would have with Fleet open.
+ * while the user is away reads as it would have with it open.
  */
 import type { FleetDelivery } from "../types";
 import { fleetListedDelivered, fleetPageAnswers, type FleetPageAnswerable } from "./fleetPageAnswer";
@@ -143,7 +143,7 @@ export function fleetPressMayArrive(press: Pick<FleetPageListable, "answer" | "s
   return press.answer !== "refused" && press.settled === undefined;
 }
 
-/** What a page press must carry for a listing to be recorded on it: the fields of the Fleet view's `FleetPageButtonPress` this reads and writes. */
+/** What a page press must carry for a listing to be recorded on it: the fields of the Brief tab's `FleetPageButtonPress` this reads and writes. */
 export interface FleetPageListable extends FleetPageAnswerable {
   answer: FleetPagePressAnswer;
   /** Why it was refused (`answer` `refused`), as given: cleaned where it is shown. */
