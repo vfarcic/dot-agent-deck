@@ -781,7 +781,9 @@ fn send_lines_and_drain(lines: &str) -> Option<()> {
 /// - `UserPromptSubmit` recognises the deck's own prompts
 ///   ([`crate::inbox_prompt`]): a doorbell line is answered by fetching the
 ///   waiting content and handing it to the model, and the event is marked so
-///   the daemon acknowledges what the prompt carried and labels the card.
+///   the daemon acknowledges what the prompt carried and labels the card. Any
+///   other prompt takes the waiting messages along where no waiter will
+///   ([`waiterless_prompt_submit`]), and stays the user's own.
 fn claude_inbox_hooks(
     input: &str,
     event: &mut AgentEvent,
@@ -835,12 +837,64 @@ fn claude_inbox_hooks(
                 mark.clone(),
             );
             #[cfg(unix)]
+            let output = output.or_else(|| waiterless_prompt_submit(prompt, mark.clone()));
+            #[cfg(unix)]
             return with_turn_witness(output, mark, turn);
             #[cfg(not(unix))]
             output
         }
         _ => None,
     }
+}
+
+/// Issue #2971: a prompt the user typed into a Claude Code whose settings
+/// carry no waiter of the deck's
+/// ([`crate::hooks_manage::claude_waiter_installed`]) takes the messages
+/// waiting for it along. With the waiter installed, the one armed when the
+/// prompt's turn ends takes them and this asks the deck nothing; without it
+/// nothing else hands them over once the pane was typed into and the deck
+/// can't check its input box (macOS, an unrecognised launcher), although the
+/// card says to send a prompt.
+///
+/// The prompt stays the user's: the event is not marked as the deck's
+/// ([`crate::inbox_prompt::mark_event`]).
+#[cfg(unix)]
+fn waiterless_prompt_submit(
+    prompt: &str,
+    mark: Option<crate::inbox_witness::TranscriptMark>,
+) -> Option<HookOutput> {
+    // Read first: outside a deck pane nothing here touches a file.
+    if !crate::inbox_prompt::in_deck_pane()
+        || !crate::inbox_prompt::scan(prompt).is_empty()
+        || crate::hooks_manage::claude_waiter_installed()
+    {
+        return None;
+    }
+    let receipts_by = std::time::Instant::now() + crate::inbox_prompt::prompt_receipts_wait();
+    let injection = crate::inbox_prompt::one_shot_injection(
+        crate::inbox_prompt::HookHandOver {
+            component: crate::event::InboxComponent::ClaudeHooks,
+            consumer: crate::event::InboxFetchConsumer::DoorbellHook,
+            rung: None,
+            ring: None,
+            envelope: &crate::inbox_prompt::Envelope::Context {
+                hook_event_name: "UserPromptSubmit".to_string(),
+            },
+            framing: crate::inbox_hub::TYPED_PROMPT_FRAMING,
+        },
+        receipts_by,
+    )?;
+    Some(HookOutput {
+        stdout: String::new(),
+        one_shot: Some(injection),
+        witness: mark.map(|mark| crate::inbox_prompt::Witness {
+            mark,
+            sender: crate::event::InboxOneShotSender::ClaudeHooks,
+            native: Vec::new(),
+            receipts_by,
+            turn: None,
+        }),
+    })
 }
 
 /// Issue #2347: `output` with its witness settling `turn` too, or, for a
@@ -1089,7 +1143,8 @@ fn codex_inbox_hooks(
 /// `component`'s budget, the `framing` that heads an injection and the
 /// `envelope` its hook prints it in (`hookSpecificOutput.additionalContext`
 /// for Claude Code and Codex, an injected system message for Antigravity). An ordinary prompt costs
-/// a local scan and no daemon call. A doorbell line fetches only while the
+/// a local scan and no daemon call here (Claude Code's hook then asks for
+/// itself where it has no waiter, [`waiterless_prompt_submit`]). A doorbell line fetches only while the
 /// message it names is queued.
 ///
 /// Both are on receipts (part 2 §1.2, §1.3; Codex's since part 3's H4): the

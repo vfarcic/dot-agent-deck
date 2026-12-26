@@ -318,7 +318,8 @@ pub struct HookHandOver<'a> {
     /// which sender the deck must confirm it serves.
     pub component: crate::event::InboxComponent,
     pub consumer: InboxFetchConsumer,
-    /// The message the doorbell named; none for a turn-end hand-over.
+    /// The message the doorbell named; none for a turn-end hand-over, or for a
+    /// prompt the user typed (issue #2971).
     pub rung: Option<&'a str>,
     /// PRD #1666 part 3, round 5-wake: the ring token on that message's line,
     /// reported as the deck's evidence the line was submitted.

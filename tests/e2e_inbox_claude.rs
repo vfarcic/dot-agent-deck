@@ -381,7 +381,7 @@ fn claude_007_waiter_exits_when_its_parent_dies() {
     armed(&daemon, &pane, 0);
 }
 
-/// Scenario: Give scripted Claude a leading-space-trimmed doorbell and then the original fixed line as UserPromptSubmit input. Each hook must fetch and acknowledge the queued message, inject its framed content via additionalContext, and leave ordinary human prompts without an injected context.
+/// Scenario: Give scripted Claude a leading-space-trimmed doorbell and then the original fixed line as UserPromptSubmit input. Each hook must fetch and acknowledge the queued message, inject its framed content via additionalContext. An ordinary human prompt injects nothing while nothing waits; with a message queued and no waiter in Claude's settings it hands that message over and stays the person's own prompt on the card, and with a waiter installed it leaves the message queued.
 #[spec("inbox/claude/008")]
 #[test]
 fn claude_008_doorbell_injects_content_even_when_leading_space_is_trimmed() {
@@ -408,13 +408,49 @@ fn claude_008_doorbell_injects_content_even_when_leading_space_is_trimmed() {
             index + 1
         );
     }
-    let mut ordinary = payload(&pane, "UserPromptSubmit");
-    ordinary["prompt"] = json!(HUMAN);
-    let output = run_hook(&pane, "human", ordinary);
+    let human = |tag: &str| {
+        let mut ordinary = payload(&pane, "UserPromptSubmit");
+        ordinary["prompt"] = json!(HUMAN);
+        run_hook(&pane, tag, ordinary)
+    };
     assert_eq!(
-        output["stdout"], "",
-        "ordinary prompts have no deck injection"
+        human("human")["stdout"],
+        "",
+        "an ordinary prompt with nothing waiting has no deck injection"
     );
+
+    // Issue #2971: this Claude's settings carry no waiter, so nothing else
+    // hands the message over once its pane was typed into.
+    let body = format!("{NATIVE_BODY}-typed");
+    let id = post(&daemon, &pane, &body);
+    let output = human("human-waiting");
+    assert_ne!(
+        output["stdout"], "",
+        "a prompt typed into a Claude Code with no waiter must hand over the message waiting for it"
+    );
+    let content = context(&output, "UserPromptSubmit");
+    assert!(
+        content.contains(&body) && content.contains(&format!("[dot-agent-deck message {id}")),
+        "the typed prompt must carry the queued content: {content}"
+    );
+    state(&daemon, &pane, &id, "acknowledged");
+    let live = record(&daemon, &pane)["live"].clone();
+    assert_eq!(
+        live["last_user_prompt"], HUMAN,
+        "the prompt is still the person's own: {live}"
+    );
+
+    // The control: with the deck's waiter in the settings, the waiter that
+    // arms when the turn ends takes the message, so the person's prompt goes
+    // first and carries nothing.
+    seed_waiter_settings(daemon.home());
+    let id = post(&daemon, &pane, &format!("{NATIVE_BODY}-waiter"));
+    assert_eq!(
+        human("human-waiter")["stdout"],
+        "",
+        "an ordinary prompt leaves the message to an installed waiter"
+    );
+    state(&daemon, &pane, &id, "queued");
 }
 
 /// Scenario: Submit a human prompt in an attached scripted Claude pane, then deliver a framed native waiter notification. The notification must commit the message's exact attempt, settling it, and display its subject with an envelope while preserving the human prompt history instead of recording task-notification markup as a user prompt.

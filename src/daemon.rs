@@ -7244,6 +7244,63 @@ fn receiver_instance(
     claimed
 }
 
+/// Issue #2971: whether `req` is the fetch Claude Code's prompt hook makes for
+/// a prompt the user typed, which names no message and no ring.
+fn typed_prompt_fetch(
+    req: &crate::event::InboxFetchRequest,
+    component: crate::event::InboxComponent,
+) -> bool {
+    component == crate::event::InboxComponent::ClaudeHooks
+        && req.consumer == crate::event::InboxFetchConsumer::DoorbellHook
+        && req.doorbell.is_none()
+        && req.doorbell_ring.is_none()
+}
+
+/// Issue #2971: whether the hook `peer` was run by an agent of the same kind
+/// as one above it in the pane, such as a `claude -p` the pane's Claude Code
+/// runs in its tool shell. Its prompts are the outer agent's, not the user's,
+/// so they must not take the outer agent's messages. A doorbell names the
+/// message it hands over and a waiter is held to the pinned receiver; a typed
+/// prompt's fetch has neither.
+///
+/// The hook's own agent is the first process above it that is not a shell; the
+/// walk from there ends at the pane's process `root`. A conversation Claude
+/// Code itself moved to a background session is the pane's own, although its
+/// foreground sits above it ([`claude_background_origin`]). A walk that cannot say
+/// answers `false`, as the pin's nesting check does ([`nested_between`]).
+fn prompt_from_nested_agent(
+    peer: u32,
+    root: Option<u32>,
+    parent_of: impl Fn(u32) -> Option<u32> + Copy,
+    executable_of: impl Fn(u32) -> Option<std::path::PathBuf> + Copy,
+    arguments_of: impl Fn(u32) -> Option<Vec<String>>,
+) -> bool {
+    /// More processes than sit between an agent and the pane's own.
+    const MAX_STEPS: usize = 64;
+    let (Some(root), Some(hook_parent)) = (root, parent_of(peer)) else {
+        return false;
+    };
+    let instance = receiver_instance(hook_parent, Some(root), parent_of, executable_of);
+    let Some(exe) = executable_of(instance).filter(|exe| !is_shell(exe)) else {
+        return false;
+    };
+    let mut current = claude_background_origin(instance, parent_of, executable_of, arguments_of)
+        .unwrap_or(instance);
+    for _ in 0..MAX_STEPS {
+        if current == root {
+            return false;
+        }
+        current = match parent_of(current) {
+            Some(parent) if parent > 1 => parent,
+            _ => return false,
+        };
+        if executable_of(current).as_ref() == Some(&exe) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Issue #2342: the foreground Claude Code process whose background session
 /// the receiver instance `instance` runs, read from its ancestry; `None` when
 /// `instance` is not placed as one.
@@ -8704,6 +8761,43 @@ async fn run_hook_loop_with_limits(
                                             "inbox_fetch",
                                             &req.pane_id,
                                         ) {
+                                            let reply = crate::event::InboxWaitReply::refused(
+                                                refusal.code(),
+                                                refusal.message(),
+                                            );
+                                            if let Ok(json) = serde_json::to_string(&reply) {
+                                                let line = format!("{json}\n");
+                                                if write_hook_reply(
+                                                    &mut write_half,
+                                                    &line,
+                                                    idle_timeout,
+                                                )
+                                                    .await
+                                                    .is_err()
+                                                {
+                                                    break;
+                                                }
+                                            }
+                                            continue;
+                                        }
+                                        if typed_prompt_fetch(&req, component)
+                                            && peer_pid.is_some_and(|peer| {
+                                                prompt_from_nested_agent(
+                                                    peer.pid,
+                                                    pty_registry.child_pid(&agent_id),
+                                                    crate::platform::proc::parent_pid_of,
+                                                    crate::platform::proc::executable_of,
+                                                    crate::opencode_mode::arguments_of,
+                                                )
+                                            })
+                                        {
+                                            let refusal = ComponentRefusal::NestedAgent;
+                                            info!(
+                                                pane_id = %escape_id_for_log(&req.pane_id),
+                                                reason = refusal.code(),
+                                                "inbox: a nested agent's prompt takes none of the \
+                                                 pane's messages"
+                                            );
                                             let reply = crate::event::InboxWaitReply::refused(
                                                 refusal.code(),
                                                 refusal.message(),
@@ -17059,6 +17153,61 @@ mod hook_ingestion_tests {
         assert_eq!(
             receiver(Some(16), Some(15), Some(10), &|_| None),
             Ok(Some(15))
+        );
+    }
+
+    /// Issue #2971: a typed prompt's fetch is refused for an agent nested in
+    /// another of its kind, and for no other shape the pane's agent runs in.
+    #[test]
+    fn a_nested_agents_prompt_is_told_from_the_panes_own() {
+        // 1 ── 9 deck ── 10 claude ── 11 bash ── 12 claude -p ── 13 sh ── 14 hook
+        //            │            └── 15 sh ── 16 hook
+        //            └── 20 bash (launcher) ── 21 claude ── 22 hook
+        //                                       └── 23 bash ── 24 claude ── 25 hook
+        // 10 claude ── 30 daemon run ── 31 bg-pty-host ── 32 claude ── 33 hook
+        let parents = |pid: u32| match pid {
+            9 => Some(1),
+            10 | 20 => Some(9),
+            11 | 15 | 30 => Some(10),
+            31..=33 => Some(pid - 1),
+            12..=14 | 16 | 21 | 22 | 24 | 25 => Some(pid - 1),
+            23 => Some(21),
+            _ => None,
+        };
+        let executables = |pid: u32| {
+            let exe = match pid {
+                9 | 14 | 16 | 22 | 25 | 33 => "/opt/dot-agent-deck",
+                10 | 12 | 21 | 24 | 30..=32 => "/opt/claude",
+                11 | 13 | 15 | 20 | 23 => "/bin/bash",
+                _ => return None,
+            };
+            Some(std::path::PathBuf::from(exe))
+        };
+        let arguments = |pid: u32| {
+            let line = match pid {
+                30 => "claude daemon run --origin transient",
+                31 => "claude bg-pty-host -- claude",
+                _ => "claude",
+            };
+            Some(line.split(' ').map(str::to_string).collect())
+        };
+        let nested =
+            |peer, root| prompt_from_nested_agent(peer, root, parents, executables, arguments);
+        assert!(
+            !nested(33, Some(10)),
+            "a conversation the pane's claude moved to its background session"
+        );
+        assert!(nested(14, Some(10)), "a claude -p under the pane's claude");
+        assert!(nested(25, Some(20)), "and under one a launcher started");
+        assert!(
+            !nested(16, Some(10)),
+            "the pane's own hook, through a shell"
+        );
+        assert!(!nested(22, Some(20)), "and one run without a shell");
+        assert!(!nested(14, None), "no pane process to walk to");
+        assert!(
+            !prompt_from_nested_agent(14, Some(10), parents, |_| None, arguments),
+            "a process table that cannot say refuses nothing"
         );
     }
 
