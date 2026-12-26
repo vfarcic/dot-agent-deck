@@ -806,7 +806,8 @@ pub(crate) struct WaitingStart {
 }
 
 impl WaitingStart {
-    /// What it is called in a list and in a notice.
+    /// What it is called in a list and in a notice, with what a reader could
+    /// miss in it written out as the review does.
     pub(crate) fn called(&self) -> String {
         let what = match &self.started.launch {
             Launch::Team(name) => format!("team {name}"),
@@ -816,10 +817,11 @@ impl WaitingStart {
                 crate::agent_registry::display_name_of(kind)
             ),
         };
-        match &self.started.folder {
+        let what = match &self.started.folder {
             Some(folder) => format!("{what} in {folder}"),
             None => what,
-        }
+        };
+        crate::untrusted_text::visible(&what)
     }
 
     pub(crate) fn is_trusted(&self, dir: &Path) -> bool {

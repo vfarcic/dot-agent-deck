@@ -164,6 +164,10 @@ pub struct RepositoryQuestion {
     /// the branch's newest when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The folder the agents start in, refused when a link is on its path;
+    /// the repository's top when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     #[serde(default)]
     pub wanted: WantedFiles,
 }
@@ -1226,6 +1230,7 @@ mod tests {
                     url: "https://example.test/a/b".into(),
                     branch: Some("main".into()),
                     commit: None,
+                    folder: Some("ci".into()),
                     wanted: WantedFiles {
                         anywhere: vec![".mcp.json".into()],
                         ..Default::default()

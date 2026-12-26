@@ -36,6 +36,9 @@ export const approved = (name: string) => `Approved ${name}. The agent that aske
 export const denied = (name: string) => `Denied ${name}. The agent that asked was told, and the deck will not ask about it again until the repository changes or the deck restarts.`;
 export const settled = (name: string) => `${name} no longer waits: it was answered in another client, or another request took its place.`;
 
+/** Said when the review closes because its deck is not one the app shows any more. */
+export const deckChanged = (name: string) => `The review of ${name} was closed because the selected daemon changed. It keeps waiting.`;
+
 export interface ReviewFact { label: string; value: string }
 
 /** One start as a person is shown it. */

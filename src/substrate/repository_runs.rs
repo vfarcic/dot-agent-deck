@@ -495,6 +495,21 @@ fn starts(
         if !names.all(safe) {
             return Err(UNSAFE_NAME.into());
         }
+        for role in &team.roles {
+            let description = role.description.as_deref().unwrap_or_default();
+            for (what, text) in [
+                ("command", role.command.as_str()),
+                ("description", description),
+            ] {
+                if text.len() > MAX_COMMAND_BYTES {
+                    return Err(format!(
+                        "the {what} of role {} in the repository's project file is longer than \
+                         {MAX_COMMAND_BYTES} bytes: shorten it. Nothing was started.",
+                        role.name
+                    ));
+                }
+            }
+        }
         let started = started(Launch::Team(team.name.clone()));
         if found.iter().any(|one| one.started == started) {
             return Err(format!(
@@ -1411,6 +1426,37 @@ mod tests {
             matches!(trust, RepositoryTrust::Changed { .. }),
             "{trust:?}"
         );
+    }
+
+    /// Scenario: A repository's project file gives a role a command, then a description, one byte longer than the deck takes from a client. Each is refused, naming the role; at the limit it is taken.
+    #[spec("substrate/trust/007")]
+    #[test]
+    fn trust_007_a_role_with_too_long_a_text_is_refused() {
+        for what in ["command", "description"] {
+            let config = |bytes: usize| {
+                let mut text = [
+                    ("command", "claude".to_string()),
+                    ("description", "Leads".into()),
+                ];
+                for (name, value) in &mut text {
+                    if *name == what {
+                        *value = "x".repeat(bytes);
+                    }
+                }
+                let [(_, command), (_, description)] = text;
+                format!(
+                    "[[orchestrations]]\nname = \"feature\"\n[[orchestrations.roles]]\n\
+                     name = \"lead\"\ncommand = \"{command}\"\ndescription = \"{description}\"\n"
+                )
+            };
+            let of = |bytes| {
+                let known = read("long", 'a', &feature(), &config(bytes), &[]);
+                starts(known.config.as_ref(), None, &feature()).map(|found| found.len())
+            };
+            let why = of(MAX_COMMAND_BYTES + 1).unwrap_err();
+            assert!(why.contains(&format!("the {what} of role lead ")), "{why}");
+            assert_eq!(of(MAX_COMMAND_BYTES), Ok(1));
+        }
     }
 
     /// Scenario: A repository's project file cannot be started from: it has two teams of one name, or no team of the name asked for. Either is refused with its reason.

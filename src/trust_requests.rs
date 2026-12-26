@@ -1249,6 +1249,32 @@ mod tests {
         }
     }
 
+    /// Scenario: An agent asks for a team, and for one agent, in a folder whose name holds a character no screen shows. What waits is called by the folder with that character written out.
+    #[cfg(unix)]
+    #[spec("substrate/trust/015")]
+    #[test]
+    fn trust_015_a_waiting_start_shows_hidden_characters() {
+        use crate::substrate::repository::Started;
+        let Some(mut start) = from_repository("build", "d").repository else {
+            panic!()
+        };
+        let folder = Some("ci/a\u{200b}pp");
+        for (started, called) in [
+            (
+                Started::team("build", folder),
+                "team build in ci/a\\u{200b}pp",
+            ),
+            (Started::agent("", folder), "one agent in ci/a\\u{200b}pp"),
+            (
+                Started::agent("x\u{200b}y", None),
+                "one agent (x\\u{200b}y)",
+            ),
+        ] {
+            start.started = started;
+            assert_eq!(start.called(), called);
+        }
+    }
+
     /// Scenario: On a deck in a cluster, two agents wait for a person to start one team and a machine's project waits too, when the deck restarts. The start from the repository is listed again under its number, the project's is not, and once the deck trusts the team, whoever noted it, both agents are told.
     #[cfg(unix)]
     #[spec("substrate/trust/015")]

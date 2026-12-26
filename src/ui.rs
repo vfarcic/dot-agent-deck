@@ -10232,6 +10232,32 @@ fn handle_trust_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
     Action::Continue
 }
 
+/// Give each card of `snapshot` the name its pane was given, once a frame.
+fn name_cards(ui: &mut UiState, snapshot: &AppState) {
+    // Apply pending pane names to sessions that have appeared
+    if !ui.pane_names.is_empty() {
+        for (sid, session) in &snapshot.sessions {
+            if let Some(ref pane_id) = session.pane_id
+                && let Some(name) = ui.pane_names.remove(pane_id)
+            {
+                ui.pane_display_names.insert(pane_id.clone(), name.clone());
+                ui.display_names.insert(sid.clone(), name);
+            }
+        }
+    }
+
+    // Restore display names for sessions whose pane already has a name
+    // (handles session restart after /clear)
+    for (sid, session) in &snapshot.sessions {
+        if let Some(ref pane_id) = session.pane_id
+            && !ui.display_names.contains_key(sid)
+            && let Some(name) = ui.pane_display_names.get(pane_id).cloned()
+        {
+            ui.display_names.insert(sid.clone(), name);
+        }
+    }
+}
+
 /// PRD #2662 M9f: cards for the roles that a team which did not start could
 /// not close again, so that they can be looked at and closed.
 fn show_left_roles(
@@ -22669,28 +22695,7 @@ pub fn run_tui(
             let embedded = pane.as_any().downcast_ref::<EmbeddedPaneController>();
             sync_daemon_labels(&mut ui, embedded, &state);
 
-            // Apply pending pane names to sessions that have appeared
-            if !ui.pane_names.is_empty() {
-                for (sid, session) in &snapshot.sessions {
-                    if let Some(ref pane_id) = session.pane_id
-                        && let Some(name) = ui.pane_names.remove(pane_id)
-                    {
-                        ui.pane_display_names.insert(pane_id.clone(), name.clone());
-                        ui.display_names.insert(sid.clone(), name);
-                    }
-                }
-            }
-
-            // Restore display names for sessions whose pane already has a name
-            // (handles session restart after /clear)
-            for (sid, session) in &snapshot.sessions {
-                if let Some(ref pane_id) = session.pane_id
-                    && !ui.display_names.contains_key(sid)
-                    && let Some(name) = ui.pane_display_names.get(pane_id).cloned()
-                {
-                    ui.display_names.insert(sid.clone(), name);
-                }
-            }
+            name_cards(&mut ui, &snapshot);
 
             // Scope sessions to only those visible in the active tab.
             let filtered = tab_scoped_cards(&snapshot, &ui, &tab_manager);
@@ -55669,6 +55674,226 @@ mod tests {
             status.is_some_and(|m| m.starts_with("Orchestration failed:")),
             "any other failure is reported as before, got {status:?}"
         );
+    }
+
+    /// PRD #2662 M9f: a [`PaneController`] on which a team's third role does
+    /// not start and its first cannot be closed until `stuck` is cleared. It
+    /// records which card's pane, on which daemon process, was opened and
+    /// closed.
+    struct StuckRolePaneController {
+        process: Option<crate::daemon_client::Incarnation>,
+        stuck: std::sync::atomic::AtomicBool,
+        opened: std::sync::Mutex<Vec<crate::pane::BoundPane>>,
+        closed: std::sync::Mutex<Vec<crate::pane::BoundPane>>,
+        inner: CapturingPaneController,
+    }
+
+    impl PaneController for StuckRolePaneController {
+        fn create_pane_with_options(
+            &self,
+            command: Option<&str>,
+            cwd: Option<&str>,
+            opts: AgentSpawnOptions<'_>,
+        ) -> Result<(String, String), PaneError> {
+            if *self.inner.next.lock().unwrap() == 2 {
+                return Err(PaneError::CommandFailed("no such command".into()));
+            }
+            self.inner.create_pane_with_options(command, cwd, opts)
+        }
+        fn focus_pane(&self, pane_id: &str) -> Result<(), PaneError> {
+            self.inner.focus_pane(pane_id)
+        }
+        fn focus_card(&self, card: &crate::pane::BoundPane) -> Result<(), PaneError> {
+            self.opened.lock().unwrap().push(card.clone());
+            Ok(())
+        }
+        fn pane_agent_id(&self, pane_id: &str) -> Option<String> {
+            self.inner.pane_agent_id(pane_id)
+        }
+        fn pane_incarnation(&self, _pane_id: &str) -> Option<crate::daemon_client::Incarnation> {
+            self.process.clone()
+        }
+        fn close_pane(&self, pane_id: &str) -> Result<(), PaneError> {
+            if pane_id == "pane-0" && self.stuck.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(PaneError::CommandFailed("no answer".into()));
+            }
+            self.inner.close_pane(pane_id)
+        }
+        fn close_card(&self, card: &crate::pane::BoundPane) -> Result<(), PaneError> {
+            self.close_pane(&card.pane_id)?;
+            self.closed.lock().unwrap().push(card.clone());
+            Ok(())
+        }
+        fn list_panes(&self) -> Result<Vec<crate::pane::PaneInfo>, PaneError> {
+            self.inner.list_panes()
+        }
+        fn resize_pane(
+            &self,
+            pane_id: &str,
+            direction: crate::pane::PaneDirection,
+            amount: u16,
+        ) -> Result<(), PaneError> {
+            self.inner.resize_pane(pane_id, direction, amount)
+        }
+        fn rename_pane(&self, pane_id: &str, name: &str) -> Result<RenameOutcome, PaneError> {
+            self.inner.rename_pane(pane_id, name)
+        }
+        fn write_to_pane(&self, pane_id: &str, text: &str) -> Result<(), PaneError> {
+            self.inner.write_to_pane(pane_id, text)
+        }
+        fn name(&self) -> &str {
+            "stuck-role"
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Scenario: The third role of a team does not start and the first cannot be closed again, once for a team started from the New agent form and once for a saved team that is restored, on a deck that names its process and on one that does not. The dashboard shows a card for the first role and none for the second, which was closed; Enter on the card opens that role's pane, and Close, once the deck answers again, closes it and takes the card away.
+    #[spec("orchestration/roles/003")]
+    #[test]
+    fn roles_003_a_role_a_failed_start_left_behind_has_a_card() {
+        use crate::daemon_client::Incarnation;
+        let named = Some(Incarnation::from(Some("one-process".to_string())));
+        for (process, restored) in [
+            (None, false),
+            (None, true),
+            (named.clone(), false),
+            (named, true),
+        ] {
+            let tmp = tempdir().expect("tempdir");
+            let dir = tmp.path().join("myproj");
+            std::fs::create_dir_all(&dir).expect("project dir");
+            let roles: String = ["stuck-lead", "tidy-coder", "absent-reviewer"]
+                .iter()
+                .map(|name| {
+                    format!(
+                        "[[orchestrations.roles]]\nname = \"{name}\"\ncommand = \"claude\"\n\
+                         start = {}\n",
+                        *name == "stuck-lead"
+                    )
+                })
+                .collect();
+            std::fs::write(
+                dir.join(crate::project_config::CONFIG_FILE_NAME),
+                format!("[[orchestrations]]\nname = \"review\"\n{roles}"),
+            )
+            .expect("project file");
+            let team = load_project_config(&dir)
+                .expect("valid")
+                .expect("present")
+                .orchestrations
+                .remove(0);
+            crate::project_trust::approve_orchestration_for_test(&dir, &team);
+
+            let pane = Arc::new(StuckRolePaneController {
+                process: process.clone(),
+                stuck: true.into(),
+                opened: Default::default(),
+                closed: Default::default(),
+                inner: CapturingPaneController::new(),
+            });
+            let mut ui = default_ui();
+            let mut tm = TabManager::new(pane.clone());
+            let mut app = AppState::default();
+            if let Some(process) = &process {
+                app.learn_stream_incarnation(process.clone());
+            }
+            let state: SharedState = Arc::new(tokio::sync::RwLock::new(app));
+            let area = Rect::new(0, 0, 200, 50);
+            let act = |action, ui: &mut UiState, tm: &mut TabManager| {
+                let snapshot = state.blocking_read().clone();
+                let filtered = filter_sessions(&snapshot, ui);
+                let selected = filtered.first().map(|(id, _)| id.as_str());
+                let _ = dispatch_action(
+                    action,
+                    ui,
+                    pane.as_ref(),
+                    &state,
+                    tm,
+                    &snapshot,
+                    &filtered,
+                    selected,
+                    area,
+                );
+            };
+            if restored {
+                let view = crate::project_trust::TrustCheck::evaluate(
+                    &crate::project_trust::ApprovalStore::default(),
+                    dir.clone(),
+                    &dir,
+                    &team,
+                )
+                .view();
+                let saved_pane = config::SavedPane {
+                    dir: dir.to_string_lossy().into_owned(),
+                    name: "review".to_string(),
+                    command: String::new(),
+                    mode: None,
+                    orchestration: Some(config::OrchestrationSnapshot {
+                        version: 1,
+                        roles: team.roles.iter().map(|role| role.name.clone()).collect(),
+                        start_role_index: 0,
+                        orchestrator_prompt: String::new(),
+                        config_name: team.name.clone(),
+                        project_path: dir.to_string_lossy().into_owned(),
+                        started_role_indices: Vec::new(),
+                        display_title: None,
+                    }),
+                };
+                let held = PendingTrustRestore { saved_pane, view };
+                restore_held_orchestration(&mut ui, pane.as_ref(), &state, &mut tm, area, held);
+            } else {
+                ui.mode = UiMode::NewPaneForm;
+                ui.new_pane_form = Some(NewPaneFormState::new(
+                    dir,
+                    "myproj".to_string(),
+                    String::new(),
+                    vec![team],
+                ));
+                let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+                handle_new_pane_form_key(press(KeyCode::Right), &mut ui);
+                handle_new_pane_form_key(press(KeyCode::Enter), &mut ui);
+                let submit = handle_new_pane_form_key(press(KeyCode::Enter), &mut ui);
+                act(submit, &mut ui, &mut tm);
+            }
+            let said = ui.status_message.clone().expect("the failure is said").0;
+            assert!(said.contains("may still run: stuck-lead"), "{said}");
+            assert_eq!(tm.tab_count(), 1, "no tab opens");
+
+            ui.status_message = None;
+            let now = state.blocking_read().clone();
+            name_cards(&mut ui, &now);
+            let drawn = draw_ui_with_link_problem(&mut ui, &now, 160, 40, None)
+                .0
+                .join("\n");
+            assert!(drawn.contains("stuck-lead"), "{drawn}");
+            assert!(!drawn.contains("tidy-coder"), "{drawn}");
+            {
+                let st = state.blocking_read();
+                assert_eq!(st.sessions.len(), 1);
+                let card = st.sessions.values().next().unwrap();
+                assert_eq!(card.agent_id.as_deref(), Some("original-pane-0"));
+            }
+
+            let its = crate::pane::BoundPane::new("pane-0", process.clone().unwrap_or_default());
+            ui.mode = UiMode::Normal;
+            ui.selected_index = Some(0);
+            act(Action::Focus, &mut ui, &mut tm);
+            assert_eq!(*pane.opened.lock().unwrap(), std::slice::from_ref(&its));
+            assert_eq!(ui.mode, UiMode::PaneInput);
+
+            ui.mode = UiMode::Normal;
+            pane.stuck.store(false, std::sync::atomic::Ordering::SeqCst);
+            act(Action::CloseSelected, &mut ui, &mut tm);
+            assert_eq!(ui.mode, UiMode::CloseConfirm);
+            act(Action::ConfirmCloseSelected, &mut ui, &mut tm);
+            assert_eq!(*pane.closed.lock().unwrap(), [its]);
+            assert!(state.blocking_read().sessions.is_empty());
+        }
     }
 
     // -----------------------------------------------------------------------

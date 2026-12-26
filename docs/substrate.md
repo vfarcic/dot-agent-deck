@@ -109,7 +109,7 @@ Two lines are always a `[note]`: Router identity's reach (below), and Snapshots,
 An agent in Substrate, or a team of them, starts from a git repository, not from a directory: its sandbox has none of your files, so it clones the repository over HTTPS.
 
 1. Open **New agent** on the deck, in either client (`Ctrl+n` in the TUI).
-2. Give the **Repository**, such as `https://github.com/acme/widgets`. `git@github.com:acme/widgets.git` works too, and is cloned over HTTPS. **Branch** is optional and is the repository's default branch when empty. **Subdirectory**, also optional, is the folder of the repository the agent starts in.
+2. Give the **Repository**, such as `https://github.com/acme/widgets`. `git@github.com:acme/widgets.git` works too, and is cloned over HTTPS. **Branch** is optional and is the repository's default branch when empty. **Subdirectory**, also optional, is the folder of the repository the agent starts in; it cannot be a link, or be reached through one.
 3. Under **Start**, choose **one agent** or **a team from the repository**, which is one of the orchestrations in its `.dot-agent-deck.toml`.
 4. For one agent, give the **Command** that starts it, such as `claude`; a shell is refused. Change **CPU** or **Memory** if it needs more or less than others. For a team, **Task** is what its orchestrator is told to do, and can stay empty.
 5. Press **Review**. The deck reads the repository and shows what would run: each agent with its command and credentials, the commit, and whether a person approved it before.

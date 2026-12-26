@@ -54,7 +54,7 @@ When a role declares one agent and its command starts another, the files of both
 
 What a role is only told (its prompt, its description, `clear`) does not ask, and neither do the team's `on_demand` and `worker_response_timeout_minutes`. The next start carries a notice of a change, once.
 
-The folder the agents start in is part of what is approved: the same team in another folder is another start.
+The folder the agents start in is part of what is approved: the same team in another folder is another start. A folder that is a link in the repository, or is reached through one, is refused when the repository is read (`Tree::no_link_on`): what is compared is found by the path that was given, and the agents would start somewhere else.
 
 What a command starts decides what else counts (`started_by`). Four forms are followed, each after any `NAME=value` words:
 

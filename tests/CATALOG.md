@@ -9736,6 +9736,13 @@ without depending on the config struct API.
 - **Asserts:** at 220 and 120 terminal columns with the default sidebar width, a long start-role name, Working status and a queued inbox badge, the live orchestrator card carries the full ORCHESTRATOR word and the worker card does not.
 - **Does not assert:** desktop rendering or pane-border titles.
 
+##### orchestration/roles/003 — A role that a failed team start could not close again keeps a card on the dashboard.
+- **Layer:** L1 (`src/ui.rs`'s own tests: the real form submit and `Action::SpawnPane`, and the real `restore_held_orchestration`, with the dashboard drawn into a `TestBackend`), against a `PaneController` whose third role does not start and whose first does not close.
+- **Agent:** none.
+- **Asserts:** for a start from a directory and for a restored team, on a deck that names its process and on one that does not: the failure names the role, its card is drawn and bound to its agent, the role that was closed has no card, Enter opens that role's pane on the process it was started on, and Close closes it and removes the card.
+- **Does not assert:** a real daemon that does not answer a close.
+- **Platform coverage:** mac+linux+windows.
+
 #### orchestration/address
 
 ##### orchestration/address/001 — Send outside text by folder to the owning orchestrator alone.
@@ -23489,7 +23496,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/002 — An agent host reads a repository without checking it out.
 - **Layer:** fast unit (`src/agent_host/repo_read.rs`), against local git repositories.
 - **Agent:** none.
-- **Asserts:** a branch, or the default one, is resolved to its commit, and that commit is read again after the branch moved; the project file and the wanted files come out of git's objects with no file of the repository written; files are found in any folder, in plugin folders, by path and through links inside the repository, a link followed before a `..` after it; a folder a command names is one entry that changes with what is in it, and the whole repository has an id that changes with any file; a link to nothing in the repository is listed as itself; a project file that is no plain file, a missing branch, too long a chain of links and, among the files that count, a link that leads out of the repository, a path or a link's target that is not UTF-8 are refused with a reason; git speaks HTTPS alone.
+- **Asserts:** a branch, or the default one, is resolved to its commit, and that commit is read again after the branch moved; the project file and the wanted files come out of git's objects with no file of the repository written; files are found in any folder, in plugin folders, by path and through links inside the repository, a link followed before a `..` after it; a folder a command names is one entry that changes with what is in it, and the whole repository has an id that changes with any file; a link to nothing in the repository is listed as itself; a project file that is no plain file, a missing branch, too long a chain of links and, among the files that count, a link that leads out of the repository, a path or a link's target that is not UTF-8 are refused with a reason; a start folder that is a link, or is reached through one, is refused by name; git speaks HTTPS alone.
 - **Does not assert:** a real git host or Substrate's gateway.
 - **Platform coverage:** mac+linux.
 
@@ -23524,7 +23531,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/007 — A prepared team starts what was approved, at its commit.
 - **Layer:** fast unit (`src/substrate/repository_runs.rs`), with a host in memory.
 - **Agent:** none.
-- **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was revoked or replaced starts nothing; a single agent is one role; two teams of one name, a name no team has and an unsafe name are refused; nothing of the client's environment but the pane's id is left; what a repository says is cleaned where it is shown and not where it is run; a machine deck's folder is never a run; a lead that lost its conversation is told its role and task again, and no other agent is.
+- **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was revoked or replaced starts nothing; a single agent is one role; two teams of one name, a name no team has, an unsafe name and a role whose command or description is too long are refused; nothing of the client's environment but the pane's id is left; what a repository says is cleaned where it is shown and not where it is run; a machine deck's folder is never a run; a lead that lost its conversation is told its role and task again, and no other agent is.
 - **Does not assert:** a role running (`substrate/trust/008`).
 - **Platform coverage:** mac+linux.
 
@@ -23552,21 +23559,21 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/011 — The TUI's review shows what would run, and Start approves that and no more.
 - **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with `insta` snapshots).
 - **Agent:** none.
-- **Asserts:** the review lists the commit and each role with its agent, command and credentials, and says whether the start is new, trusted or changed and what changed; Start starts the team, or the one agent with its size, that the deck prepared; Revoke trust says what it did and leaves the start new; no key approves before the review was read to its end and was up a moment, while a trusted start needs no reading; a held key and a key right after another team is shown approve nothing; another team of the repository is a key away; a refused approval keeps the review, and a start that is not trusted any more is reviewed again; a command is drawn whole, wide characters and repeated spaces included; a reading of fourteen minutes is waited for; on a short terminal the buttons stay in view.
+- **Asserts:** the review lists the commit and each role with its agent, command and credentials, and says whether the start is new, trusted or changed and what changed; Start starts the team, or the one agent with its size, that the deck prepared; Revoke trust says what it did and leaves the start new; no key approves before the review was read to its end and was up a moment, while a trusted start needs no reading; a held key and a key right after another team is shown approve nothing; another team of the repository is a key away; a refused approval keeps the review, and a start that is not trusted any more is reviewed again; a command is drawn whole, wide characters and repeated spaces included, and a very long text is cut into rows in one pass; a reading of fourteen minutes is waited for; on a short terminal the buttons stay in view.
 - **Does not assert:** what the deck compares (`substrate/trust/004`), or the desktop's review (`substrate/trust/013`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/trust/012 — In the TUI, a start an agent asked for opens in the same review, with Approve and Deny.
 - **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with an `insta` snapshot).
 - **Agent:** none.
-- **Asserts:** Approve approves what is shown and starts nothing in the client, and Deny answers the deck's request; one that was answered or replaced closes its review with a notice, also while it is being opened; one the deck cannot show keeps waiting and says why.
+- **Asserts:** Approve approves what is shown and starts nothing in the client, and Deny answers the deck's request; one that was answered or replaced closes its review with a notice, also while it is being opened; a deck that does not answer leaves the review open with the reason, and it can be answered once the deck does; one the deck cannot show keeps waiting and says why.
 - **Does not assert:** that the agent is told (`substrate/trust/015`, `substrate/trust/018`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/trust/015 — A deck in a cluster lists an agent's unapproved start once, keeps it over a restart, and tells the agent the answer.
 - **Layer:** fast unit (`src/trust_requests.rs`, `src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; an approval shows and approves the commit that was asked for, and one that names another digest or comes after the answer is refused; a start for another version replaces the one that waited, whose agents are told; an agent's command that holds a credential is not kept; the list stays within what one answer holds; a kept request comes back under its number after a restart, and one about a machine's project does not.
+- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; an approval shows and approves the commit that was asked for, and one that names another digest or comes after the answer is refused; hidden characters in what waits are written out; a start for another version replaces the one that waited, whose agents are told; an agent's command that holds a credential is not kept; the list stays within what one answer holds; a kept request comes back under its number after a restart, and one about a machine's project does not.
 - **Does not assert:** delivery into an inbox (`substrate/trust/018`).
 - **Platform coverage:** mac+linux.
 
@@ -24818,6 +24825,6 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/014 — In the desktop app, a start an agent asked for is counted, and a person opens its review.
 - **Layer:** Vitest (`desktop/src/TrustRequests.test.tsx`), on a fake deck.
 - **Agent:** none.
-- **Asserts:** nothing opens by itself; Approve approves what is shown and starts nothing; Close leaves it waiting; Deny names the request; one answered in another client closes with a notice, but not while this client's answer is under way; `p`, `a` and `d` do as in the TUI, and `p` nothing in a text field; one that cannot be read keeps waiting and offers no answer.
+- **Asserts:** nothing opens by itself; Approve approves what is shown and starts nothing; Close leaves it waiting; Deny names the request; one answered in another client closes with a notice, but not while this client's answer is under way; a deck that disconnects leaves it open, an answer given meanwhile fails in it, and it can be answered once the deck is back; a deck the app no longer shows closes it, saying that it keeps waiting; `p`, `a` and `d` do as in the TUI, and `p` nothing in a text field; one that cannot be read keeps waiting and offers no answer.
 - **Does not assert:** a deck's own list (`substrate/trust/015`).
 - **Platform coverage:** mac+linux+windows.

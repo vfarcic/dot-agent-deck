@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::*;
 use crate::daemon_client::{ClientError, DaemonClient, GatedQuery};
@@ -895,28 +895,33 @@ fn rows(lead: &str, text: &str, width: usize, style: Style) -> Vec<Line<'static>
 }
 
 /// `text` cut into rows of at most `width` cells, which joined again are
-/// `text`: what is approved is read whole. A row ends after a single space
-/// where it can, and before several, which its end would hide.
+/// `text` as it is drawn: what is approved is read whole. A row ends after a
+/// single space where it can, and before several, which its end would hide.
+/// One pass, whatever `text` holds: it can come from a repository.
 fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let text = Span::raw(text);
     let mut out = Vec::new();
-    let mut row = String::new();
-    // Where `row` can end.
-    let mut end = 0;
-    for c in text.chars() {
+    let (mut row, mut cells) = (String::new(), 0);
+    // Where `row` can end, and its cells up to there.
+    let mut end = (0, 0);
+    for (cluster, wide) in drawn_clusters(&text) {
         let mut before = row.chars().rev();
         if before.next() == Some(' ') && before.next().is_some_and(|b| b != ' ') {
-            end = row.len() - usize::from(c == ' ');
+            let back = usize::from(cluster.starts_with(' '));
+            end = (row.len() - back, cells - back);
         }
-        while !row.is_empty() && row.width() + c.width().unwrap_or(0) > width {
-            let rest = if end > 0 {
-                row.split_off(end)
+        while !row.is_empty() && cells + wide > width {
+            let rest = if end.0 > 0 {
+                row.split_off(end.0)
             } else {
                 String::new()
             };
+            cells = if end.0 > 0 { cells - end.1 } else { 0 };
             out.push(std::mem::replace(&mut row, rest));
-            end = 0;
+            end = (0, 0);
         }
-        row.push(c);
+        row.push_str(cluster);
+        cells += wide;
     }
     out.push(row);
     out
@@ -1690,7 +1695,7 @@ mod tests {
         assert!(busy(&ui), "a press of its own");
     }
 
-    /// Scenario: a command holds wide characters, two spaces in a row and one no terminal shows. The review draws all of it whatever the width: no row is wider than its place, the rows joined are the command, the hidden character is written out, and on a terminal too narrow for a row nothing can be approved.
+    /// Scenario: a command holds wide characters, two spaces in a row and one no terminal shows, and other texts are very long. The review draws all of it whatever the width: no row is wider than its place, the rows joined are the command, the hidden character is written out, and on a terminal too narrow for a row nothing can be approved.
     #[spec("substrate/trust/011")]
     #[test]
     fn trust_011_what_is_approved_is_drawn_whole() {
@@ -1709,6 +1714,15 @@ mod tests {
             wrapped("one two  three", 8),
             ["one two", "  three"].map(String::from)
         );
+        for text in [
+            "x".repeat(400_000),
+            "\u{301}".repeat(400_000),
+            format!("a b {}", "漢".repeat(200_000)),
+        ] {
+            let began = Instant::now();
+            assert_eq!(wrapped(&text, 60_000).concat(), text);
+            assert!(began.elapsed() < Duration::from_secs(20), "one pass");
+        }
         let mut one = team("build", RepositoryTrust::New);
         one.roles[1].command = command;
         let mut ui = opened();
@@ -1829,6 +1843,32 @@ mod tests {
         seen(&ui);
         press(&mut ui, Press::Deny);
         close_settled(&mut ui, &list(None));
+        assert!(busy(&ui));
+    }
+
+    /// Scenario: the connection to the deck is lost while the review of a waiting start is open, and the deck does not answer an Approve given meanwhile. The review stays, with the reason, and nothing is said to be answered. The deck is back with the same start, and Approve approves it.
+    #[spec("substrate/trust/012")]
+    #[test]
+    fn trust_012_a_deck_that_does_not_answer_has_answered_nothing() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        assert!(open_waiting(&mut ui, &waits()));
+        answered(&mut ui, found(vec![team("build", RepositoryTrust::New)]));
+        let pane = crate::embedded_pane::EmbeddedPaneController::for_render_only_tests();
+        poll_trust_requests(&mut ui, &AppState::default(), &pane);
+        seen(&ui);
+        press(&mut ui, Press::Start);
+        assert!(busy(&ui));
+        answered(
+            &mut ui,
+            Answer::Approved(Err("the deck did not answer".into())),
+        );
+        poll_trust_requests(&mut ui, &AppState::default(), &pane);
+        let text = drawn(&ui, 100, 40).0;
+        assert!(text.contains("the deck did not answer"), "{text}");
+        assert!(ui.status_message.is_none());
+        poll_trust_requests(&mut ui, &waits(), &pane);
+        seen(&ui);
+        press(&mut ui, Press::Start);
         assert!(busy(&ui));
     }
 

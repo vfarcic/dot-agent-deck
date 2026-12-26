@@ -178,6 +178,7 @@ async fn ask(
     let mut question = RepositoryQuestion {
         url: checkout.url.clone(),
         branch: checkout.branch.clone(),
+        folder: checkout.subdir.clone(),
         ..Default::default()
     };
     let first = reader.ask(env, question.clone()).await?;

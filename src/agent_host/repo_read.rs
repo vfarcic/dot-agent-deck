@@ -46,6 +46,9 @@ pub fn read(work: &Path, question: &RepositoryQuestion) -> Result<RepositoryCont
         }
     };
     let tree = Tree::of(&dir, &commit)?;
+    if let Some(folder) = &question.folder {
+        tree.no_link_on(folder)?;
+    }
     let mut blobs = Blobs::open(&dir)?;
     let config = match tree.files.get(CONFIG_FILE_NAME) {
         None => None,
@@ -219,6 +222,22 @@ impl Tree {
             files,
             odd,
         })
+    }
+
+    /// Refuse `folder`, where agents start, when it or a folder it is in is a
+    /// link: what is compared is what is at that path, and the agents would
+    /// start somewhere else.
+    fn no_link_on(&self, folder: &str) -> Result<(), String> {
+        let steps = folder.match_indices('/').map(|(at, _)| &folder[..at]);
+        for step in steps.chain([folder]) {
+            if matches!(self.files.get(step), Some(e) if e.kind == Kind::Link) {
+                return Err(format!(
+                    "the folder {folder} cannot be started in, because {step} is a link in the \
+                     repository: name the folder it leads to instead"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The files of `wanted`, by the path an agent finds each at, with the
@@ -531,6 +550,7 @@ mod tests {
                 url: self.remote.to_str().unwrap().into(),
                 branch: branch.map(Into::into),
                 commit: None,
+                folder: None,
                 wanted,
             }
         }
@@ -686,6 +706,37 @@ mod tests {
         f.commit();
         let read = read(&f.work, &f.ask(None, named(&[".claude"]))).unwrap();
         assert_eq!(read.files.len(), 1);
+    }
+
+    /// Scenario: A start names a folder of the repository that is a link, or that is reached through one, to a folder inside the repository or outside it. It is refused, naming the folder and the link. A plain folder is read, whatever links are elsewhere or in it.
+    #[spec("substrate/trust/002")]
+    #[test]
+    fn trust_002_a_start_folder_behind_a_link_is_refused() {
+        let f = Fixture::new();
+        f.write("real/app/deep/a", "a");
+        f.link("app", "real/app");
+        f.link("tools/app", "../real");
+        f.link("away", "/etc");
+        f.link("real/app/link", "deep");
+        f.commit();
+        let ask = |folder: &str| RepositoryQuestion {
+            folder: Some(folder.into()),
+            ..f.ask(None, Default::default())
+        };
+        for (folder, link) in [
+            ("app", "app"),
+            ("app/deep", "app"),
+            ("tools/app/app/deep", "tools/app"),
+            ("away", "away"),
+            ("real/app/link", "real/app/link"),
+        ] {
+            let why = read(&f.work, &ask(folder)).unwrap_err();
+            assert!(why.contains(&format!("the folder {folder} ")), "{why}");
+            assert!(why.contains(&format!("{link} is a link")), "{why}");
+        }
+        for folder in ["real/app", "real/app/deep", "tools"] {
+            read(&f.work, &ask(folder)).unwrap();
+        }
     }
 
     /// Scenario: A command names a folder that holds a link to a file beside it. The folder is listed as one entry, which changes with any file in it, and what the link leads to under the link's own path. All the repository holds has an id that changes with any file.

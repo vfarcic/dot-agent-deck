@@ -30,7 +30,7 @@ vi.mock("./components/TerminalViewport", () => ({
 }));
 
 import { DeckShell } from "./App";
-import { approved, APPROVE_ONLY, denied, fixtureRepositoryStartApi, LOOK_AGAIN, settled } from "./lib/repositoryStart";
+import { approved, APPROVE_ONLY, deckChanged, denied, fixtureRepositoryStartApi, LOOK_AGAIN, settled } from "./lib/repositoryStart";
 
 /**
  * Issue #2330 — a deck refused to start an orchestration that is not approved
@@ -618,6 +618,43 @@ describe("a start from a repository an agent asked for (PRD #2662 M9f)", () => {
     rerender(<Gate runtime={runtime} fleet={[deck(REMOTE, [])]} onNotice={onNotice} />);
     await waitFor(() => expect(screen.queryByTestId("repository-review")).toBeNull());
     expect(onNotice).toHaveBeenCalledWith({ message: settled("team build") });
+  });
+
+  /** Scenario: The deck disconnects while the review of a waiting start is being opened, or is open. The review stays and nothing is said to be answered; an answer given meanwhile fails with the reason, in the review. The deck is back with the same start, and Approve approves it. */
+  it.each([true, false])("substrate/trust/014: a deck that disconnects has answered nothing (while it is read: %s)", async (reading) => {
+    const runtime = withApi();
+    const { waiting } = runtime.repositoryStart;
+    let answer = () => {};
+    if (reading) runtime.repositoryStart.waiting = (deckId, asked) => new Promise((done) => { answer = () => { void waiting(deckId, asked).then(done); }; });
+    const { rerender, dialog, onNotice } = await opened(runtime);
+    const ready = () => waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"));
+    if (!reading) await ready();
+    const connected = deck(REMOTE, []);
+    const gone: DeckSnapshot = { ...connected, connection: { ...connected.connection, status: "disconnected" } };
+    rerender(<Gate runtime={runtime} fleet={[gone]} onNotice={onNotice} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByTestId("repository-review")).toBe(dialog);
+    if (reading) {
+      answer();
+      await ready();
+    }
+    runtime.repositoryStart.waiting = async () => { throw new Error("that daemon is not connected"); };
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
+    expect(await within(dialog).findByTestId("repository-review-said")).toHaveTextContent("that daemon is not connected");
+    expect(onNotice).not.toHaveBeenCalled();
+    runtime.repositoryStart.waiting = waiting;
+    rerender(<Gate runtime={runtime} fleet={[deck(REMOTE, [asked()])]} onNotice={onNotice} />);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: approved("team build") }));
+  });
+
+  /** Scenario: The app stops showing the deck whose waiting start is being reviewed. The review closes and says that the start keeps waiting. */
+  it("substrate/trust/014: a deck the app no longer shows closes its review", async () => {
+    const runtime = withApi();
+    const { rerender, onNotice } = await opened(runtime);
+    rerender(<Gate runtime={runtime} fleet={[deck(LOCAL, [])]} onNotice={onNotice} />);
+    await waitFor(() => expect(screen.queryByTestId("repository-review")).toBeNull());
+    expect(onNotice).toHaveBeenCalledWith({ message: deckChanged("team build") });
   });
 
   /** Scenario: The deck cannot read the repository of a waiting start. The review says why and that it keeps waiting, and offers no answer. */

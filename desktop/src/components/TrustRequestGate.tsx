@@ -6,7 +6,7 @@ import { approvalsWaitingLabel, REVIEW_WAITING } from "../lib/projectTrust";
 import { useStartupClear, useStartupTurn } from "../hooks/useStartupTurn";
 import { useTrustRequests, type TrustRequestNotice, type TrustRequestRuntime } from "../lib/trustRequests";
 import type { DeckFleet } from "../types";
-import { approved, denied, settled, waitingRepositoryStarts, type WaitingRepositoryStart } from "../lib/repositoryStart";
+import { approved, deckChanged, denied, settled, waitingRepositoryStarts, type WaitingRepositoryStart } from "../lib/repositoryStart";
 import { displayText, DISPLAY_LIMITS } from "../lib/displayText";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { RepositoryReviewDialog } from "./RepositoryReviewDialog";
@@ -82,12 +82,17 @@ export function TrustRequestGate({ runtime, fleet, ready, onNotice }: { runtime:
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [first]);
-  const gone = start !== undefined && !answering && !starts.some(({ key }) => key === start.key);
+  /* Only what its own deck lists says that it no longer waits: a deck that is
+     not connected lists nothing, and an answer meanwhile fails with why. */
+  const asking = start && !answering ? fleet.find(({ connection }) => connection.deckId === start.deckId) : undefined;
+  const why = start === undefined || answering || starts.some(({ key }) => key === start.key)
+    ? undefined
+    : asking === undefined ? deckChanged : asking.connection.status === "connected" ? settled : undefined;
   useEffect(() => {
-    if (!gone || !start) return;
+    if (!why || !start) return;
     setStart(undefined);
-    onNotice({ message: settled(named(start)) });
-  }, [gone, onNotice, start]);
+    onNotice({ message: why(named(start)) });
+  }, [onNotice, start, why]);
   if (start && api) {
     const close = (message?: string) => {
       setStart(undefined);
