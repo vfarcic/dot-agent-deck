@@ -426,6 +426,29 @@ impl Claude {
     }
 
     fn done(&self, id: &str, name: &str, native: bool) {
+        self.acted_once(id, name);
+        assert!(
+            self.deck
+                .wait_for_grid_string_within(&format!("✉ {SUBJECT}"), Duration::from_secs(15)),
+            "card must label deck content; {}",
+            self.evidence()
+        );
+        if native {
+            assert!(
+                !self.log().contains("doorbell rang"),
+                "native wake typed a doorbell; {}",
+                self.evidence()
+            );
+            assert!(
+                !inbox::screen(&self.deck, &self.pane)
+                    .contains(dot_agent_deck::doorbell::LINE_WAITING.trim_end())
+            );
+        }
+    }
+
+    /// Haiku did the task `id` posted for `name` once, its message is settled
+    /// after one hand-over, and it is not in the prompt history.
+    fn acted_once(&self, id: &str, name: &str) {
         let path = self.deck.workdir().join(name);
         // The shell creates the file for `>>` before printf writes the line:
         // wait for a whole line, not only for the file.
@@ -470,23 +493,6 @@ impl Claude {
                 .to_string()
                 .contains(name)
         );
-        assert!(
-            self.deck
-                .wait_for_grid_string_within(&format!("✉ {SUBJECT}"), Duration::from_secs(15)),
-            "card must label deck content; {}",
-            self.evidence()
-        );
-        if native {
-            assert!(
-                !self.log().contains("doorbell rang"),
-                "native wake typed a doorbell; {}",
-                self.evidence()
-            );
-            assert!(
-                !inbox::screen(&self.deck, &self.pane)
-                    .contains(dot_agent_deck::doorbell::LINE_WAITING.trim_end())
-            );
-        }
     }
 }
 
@@ -1183,8 +1189,18 @@ fn claude_061_live_without_a_waiter_the_doorbell_and_a_typed_prompt_deliver() {
     keys.write(prompt);
     claude.expect_composer(prompt);
     keys.write("\r");
-    claude.done(&id, name, false);
+    claude.acted_once(&id, name);
     claude.assert_witnessed(&id, false);
+    // The card lists the turn as the person's prompt; the one message label on
+    // it is the earlier task's.
+    assert!(
+        common::wait_until(Duration::from_secs(15), || {
+            let grid = claude.deck.snapshot_grid();
+            grid.contains(prompt) && grid.matches(&format!("✉ {SUBJECT}")).count() == 1
+        }),
+        "the card shows the typed prompt, not a second message label; {}",
+        claude.evidence()
+    );
     assert_eq!(rings(&claude.log()), before, "{}", claude.evidence());
     assert_eq!(
         claude.record()["live"]["last_user_prompt"],

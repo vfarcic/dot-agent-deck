@@ -259,6 +259,7 @@ fn hand_over_request(
         doorbell: rung.map(str::to_string),
         doorbell_ring: None,
         doorbell_prompt: None,
+        prompt_key: None,
         adapter_integration: None,
         rx: None,
         hook_integration: None,
@@ -324,6 +325,9 @@ pub struct HookHandOver<'a> {
     /// PRD #1666 part 3, round 5-wake: the ring token on that message's line,
     /// reported as the deck's evidence the line was submitted.
     pub ring: Option<&'a Ring>,
+    /// The key of the prompt the user typed, for its own fetch
+    /// ([`InboxFetchRequest::prompt_key`]).
+    pub prompt_key: Option<&'a str>,
     pub envelope: &'a Envelope,
     /// What heads the hand-over, inside the envelope.
     pub framing: &'a str,
@@ -485,6 +489,7 @@ pub fn one_shot_request(
     }
     request.hook_integration = crate::inbox_oneshot::declared_hook_integration();
     request.component = Some(hand.component);
+    request.prompt_key = hand.prompt_key.map(str::to_string);
     request
 }
 

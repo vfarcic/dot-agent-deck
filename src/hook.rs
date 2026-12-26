@@ -444,6 +444,7 @@ fn antigravity_inbox_hooks(
                     consumer: crate::event::InboxFetchConsumer::TurnEndHook,
                     rung: None,
                     ring: None,
+                    prompt_key: None,
                     envelope: &crate::inbox_prompt::Envelope::Continue,
                     framing: crate::inbox_hub::AGENT_FRAMING,
                 },
@@ -837,7 +838,7 @@ fn claude_inbox_hooks(
                 mark.clone(),
             );
             #[cfg(unix)]
-            let output = output.or_else(|| waiterless_prompt_submit(prompt, mark.clone()));
+            let output = output.or_else(|| waiterless_prompt_submit(prompt, event, mark.clone()));
             #[cfg(unix)]
             return with_turn_witness(output, mark, turn);
             #[cfg(not(unix))]
@@ -848,25 +849,33 @@ fn claude_inbox_hooks(
 }
 
 /// Issue #2971: a prompt the user typed into a Claude Code whose settings
-/// carry no waiter of the deck's
-/// ([`crate::hooks_manage::claude_waiter_installed`]) takes the messages
+/// carry no waiter of the deck's for the end of a turn
+/// ([`crate::hooks_manage::claude_turn_end_waiter_installed`]) takes the messages
 /// waiting for it along. With the waiter installed, the one armed when the
 /// prompt's turn ends takes them and this asks the deck nothing; without it
 /// nothing else hands them over once the pane was typed into and the deck
 /// can't check its input box (macOS, an unrecognised launcher), although the
 /// card says to send a prompt.
 ///
+/// A turn Claude Code's harness opened itself, such as a finished background
+/// command's, asks for nothing: nobody sent it, and a message the person's
+/// interrupt holds back must not follow it. One the agent scheduled looks like
+/// a typed prompt here, so the deck, which knows what is scheduled, is told
+/// its key and refuses it.
+///
 /// The prompt stays the user's: the event is not marked as the deck's
 /// ([`crate::inbox_prompt::mark_event`]).
 #[cfg(unix)]
 fn waiterless_prompt_submit(
     prompt: &str,
+    event: &AgentEvent,
     mark: Option<crate::inbox_witness::TranscriptMark>,
 ) -> Option<HookOutput> {
     // Read first: outside a deck pane nothing here touches a file.
     if !crate::inbox_prompt::in_deck_pane()
         || !crate::inbox_prompt::scan(prompt).is_empty()
-        || crate::hooks_manage::claude_waiter_installed()
+        || !event.is_person_prompt()
+        || crate::hooks_manage::claude_turn_end_waiter_installed()
     {
         return None;
     }
@@ -877,6 +886,10 @@ fn waiterless_prompt_submit(
             consumer: crate::event::InboxFetchConsumer::DoorbellHook,
             rung: None,
             ring: None,
+            prompt_key: event
+                .metadata
+                .get(crate::event::PROMPT_KEY_METADATA_KEY)
+                .map(String::as_str),
             envelope: &crate::inbox_prompt::Envelope::Context {
                 hook_event_name: "UserPromptSubmit".to_string(),
             },
@@ -1124,6 +1137,7 @@ fn codex_inbox_hooks(
                     consumer: crate::event::InboxFetchConsumer::TurnEndHook,
                     rung: None,
                     ring: None,
+                    prompt_key: None,
                     envelope: &crate::inbox_prompt::Envelope::Block,
                     framing,
                 },
@@ -1202,6 +1216,7 @@ pub fn deck_prompt_submit(
                     consumer: crate::event::InboxFetchConsumer::DoorbellHook,
                     rung: Some(rung),
                     ring: ring.as_ref(),
+                    prompt_key: None,
                     envelope,
                     framing,
                 },
