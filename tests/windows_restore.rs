@@ -68,6 +68,9 @@ const PROGRAM: &str = "DAD_TEST_AGENT_PROGRAM";
 const LEAVES: &str = "DAD_TEST_CLAUDE_LEAVES";
 /// Set for that process.
 const LEFT: &str = "DAD_TEST_CLAUDE_LEFT";
+/// A file in an agent's folder: each start of it from then on asks whether to
+/// trust the project before its session starts.
+const ASKS_TRUST: &str = "asks-trust";
 
 /// An agent the deck resumes by its conversation's id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +202,9 @@ fn stand_in_agent() {
         std::env::set_var(pane_stand_in::DIR, &dir);
         std::env::set_var(pane_stand_in::SESSION, &session);
         std::env::set_var(pane_stand_in::SOURCE, source);
+        if dir.join(ASKS_TRUST).exists() {
+            std::env::set_var(pane_stand_in::ASKS_TRUST, "1");
+        }
     }
     pane_stand_in::be_an_agent();
 }
@@ -1623,5 +1629,45 @@ fn windows_restore_016_opencode_and_pi_come_back_after_a_stop() {
     for agent in &agents {
         agent.assert_back(&daemon, 2);
     }
+    assert!(listed(&daemon).items.is_empty(), "{:?}", listed(&daemon));
+}
+
+/// Scenario: After a restart Claude Code asks whether to trust its folder, and nobody answers. The deck stops it when its time runs out, says that it stopped at the agent's question, and still offers its conversation; with the question answered, a person's Restore brings it back in that conversation and tells it once that the deck restarted.
+#[spec("journal/windows-restore/017")]
+#[test]
+fn windows_restore_017_an_agent_stopped_at_its_trust_question_can_be_brought_back() {
+    let mut daemon = deck(&[]);
+    let agent = Agent::start(&daemon, 1, "asks", &daemon.dir.path().join("project"));
+    publish(&agent.dir, ASKS_TRUST, "");
+    daemon.stop();
+    daemon.start_again();
+
+    let status = after_the_restart(&daemon);
+    assert_left(&status, "startup-question");
+    assert_eq!(agent.starts().len(), 2, "{:?}", agent.starts());
+    assert!(
+        wait_until(WAIT, || !agent.process(2).runs()),
+        "the agent at its question was not stopped"
+    );
+    assert!(records(&daemon).is_empty(), "{:?}", records(&daemon));
+    let item = agent.item(&daemon).expect("it is in Interrupted work");
+    assert_eq!(item.agents[0].restore, RestoreVerdict::Resume);
+
+    publish(&agent.dir, "trusted", "");
+    let outcome = agent.bring_back(&daemon);
+    assert_eq!(outcome.restored.len(), 1, "{outcome:?}");
+    // The start that was stopped never got as far as `ready`.
+    assert!(
+        wait_until(WAIT, || agent.file("ready").lines().count() == 2),
+        "it never got ready; its hooks: {}",
+        agent.file("hooks")
+    );
+    let starts = agent.starts();
+    assert_eq!(starts.len(), 3, "{starts:?}");
+    assert_eq!(starts[2]["session"], agent.session.as_str());
+    let running = records(&daemon);
+    assert_eq!(running.len(), 1, "{running:?}");
+    assert_eq!(starts[2]["agent"], running[0].id.as_str());
+    agent.assert_told_of_the_restart(&daemon, 2, &running[0]);
     assert!(listed(&daemon).items.is_empty(), "{:?}", listed(&daemon));
 }

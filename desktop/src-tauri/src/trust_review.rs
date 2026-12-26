@@ -30,11 +30,9 @@
 //! answers [`DesktopProjectTrust::Unsupported`] with a refusal naming the
 //! approving command, and the webview starts nothing.
 
-use std::path::Path;
-
 use dot_agent_deck::agent_pty::is_valid_display_name;
 use dot_agent_deck::daemon_client::GatedQuery;
-use dot_agent_deck::project_trust::{APPROVE_VERB, approve_command_for};
+use dot_agent_deck::platform::paths::pasted_untrusted_word;
 use dot_agent_deck::trust_diff::{ReviewChange, shown_name};
 use dot_agent_deck::untrusted_text::escape_control_and_bidi;
 use serde::Serialize;
@@ -42,6 +40,9 @@ use tauri::{State, Webview};
 
 use crate::dto::{safe_message, validate_pasted_project_path};
 use crate::terminal::DesktopState;
+
+/// The command that approves an orchestration on the deck's host.
+const APPROVE_VERB: &str = "dot-agent-deck trust approve";
 
 /// The longest digest accepted from the webview. The daemon's is a SHA-256 in
 /// lowercase hex, 64 characters; anything longer is not one.
@@ -208,22 +209,25 @@ macro_rules! review_from_view {
 /// that approves the orchestration on the deck's host, as the daemon's own
 /// refusals do.
 ///
-/// On a Windows host, which its path tells, the command is the one
-/// [`approve_command_for`] writes: a name or folder from the project that a
-/// shell there could take for something else is not in it (PRD #2828).
+/// On a Windows host, which its path tells, a name or folder from the project
+/// that a shell there could take for something else is not in the command
+/// ([`pasted_untrusted_word`], PRD #2828), as in the daemon's own refusals.
 pub(crate) fn older_deck_refusal(path: &str, orchestration: &str) -> String {
     let on_windows = path.starts_with(r"\\")
         || matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic());
     let how = if on_windows {
-        approve_command_for(Path::new(path), orchestration, true).map_or_else(
-            || {
-                format!(
-                    "open a terminal in the folder {path}, review and approve them with \
-                     `{APPROVE_VERB}`"
-                )
-            },
-            |command| format!("review and approve them with `{command}`"),
-        )
+        let name = pasted_untrusted_word(orchestration, true)
+            .map(|name| format!(" --orchestration {name}"))
+            .unwrap_or_default();
+        match pasted_untrusted_word(path, true) {
+            Some(folder) => {
+                format!("review and approve them with `{APPROVE_VERB} {folder}{name}`")
+            }
+            None => format!(
+                "open a terminal in the folder {path}, review and approve them with \
+                 `{APPROVE_VERB}`"
+            ),
+        }
     } else {
         format!(
             "review and approve them with `{APPROVE_VERB} {path} --orchestration {orchestration}`"

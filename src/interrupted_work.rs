@@ -1645,6 +1645,11 @@ pub enum RestoreRefusal {
     /// The agent started but did not come back into its conversation, so it
     /// was stopped before anything was sent to it.
     NotResumed,
+    /// Issue #3023: the agent asked something before its session started,
+    /// such as whether to trust its folder, and the time ran out there, so it
+    /// was stopped before anything was sent to it. What the item offers is
+    /// unchanged. Additive: an older client shows the daemon's sentence.
+    StartupQuestion,
     /// The saved task cannot be trusted: a symlink, not a regular file,
     /// another account's, readable or writable by others, or too large.
     TaskUnsafe,
@@ -1768,6 +1773,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         RestoreRefusal::SpawnFailed => "Refused: the deck could not start the agent.",
         RestoreRefusal::NotResumed => {
             "The agent started but did not come back into its conversation, so the deck stopped it before sending it anything. You can start it over in this worktree instead."
+        }
+        RestoreRefusal::StartupQuestion => {
+            "The agent stopped to ask you something as it started, such as whether to trust its folder, and did not get past it in time, so the deck stopped it before sending it anything. Start the agent yourself in that folder, answer the question, exit the agent, then try again."
         }
         RestoreRefusal::TaskUnsafe => {
             "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large)."

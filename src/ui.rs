@@ -57268,7 +57268,10 @@ mod tests {
     /// Scenario: approve, with `a`, an orchestration whose config name
     /// carries ESC, BEL and RIGHT-TO-LEFT OVERRIDE, against a daemon too old to
     /// approve and against one whose refusal carries the same characters. The
-    /// status line shows every one of them escaped (Qodo #8 on PR #2256).
+    /// status line shows every one of them escaped (Qodo #8 on PR #2256). The
+    /// project's folder has the override in its name too, which Windows allows:
+    /// there the command to paste holds neither name, and the folder is still
+    /// shown, escaped, to say where to open a terminal (PRD #2828).
     #[test]
     fn prompt_007_an_approval_refusal_shows_hostile_text_escaped() {
         const HOSTILE: &str = "\u{1b}[2J\u{7}\u{202e}";
@@ -57278,12 +57281,15 @@ mod tests {
         ];
         for answer in answers {
             let tmp = tempdir().expect("tempdir");
+            let project = tmp.path().join("pro\u{202e}ject");
+            std::fs::create_dir(&project).expect("create the project");
             let config = make_orchestration(&format!("review{HOSTILE}"));
-            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let pc = Arc::new(TrustingPaneController::new(&project, &config));
+            let command_shown = answer.is_ok();
             let mut tm = TabManager::new(pc.clone());
             let mut ui = default_ui();
             dispatch_against(
-                open_request(tmp.path(), &config),
+                open_request(&project, &config),
                 &mut ui,
                 pc.as_ref(),
                 &mut tm,
@@ -57307,8 +57313,19 @@ mod tests {
                     .any(|c| c.is_control() || crate::untrusted_text::is_bidi_format_char(c)),
                 "{label}: a raw control or bidi character reached the status line: {status:?}"
             );
+            assert_eq!(
+                status.contains("review\\u{1b}"),
+                !(cfg!(windows) && command_shown),
+                "{label}: the hostile name is shown escaped, and only a command to paste \
+                 on Windows leaves it out: {status:?}"
+            );
+            let shown = if command_shown {
+                "pro\\u{202e}ject"
+            } else {
+                "\\u{202e}"
+            };
             assert!(
-                status.contains("review\\u{1b}") && status.contains("\\u{202e}"),
+                status.contains(shown),
                 "{label}: the hostile text is shown escaped, not dropped: {status:?}"
             );
         }

@@ -228,9 +228,9 @@ describe("the interrupted work wording", () => {
     // command-reopens, not-fresh, not-stopped, pr-open, directory-in-use,
     // note-refused, note-not-delivered) + not-recorded (round 3, audit B1)
     // + restore-busy (round 5) + task-not-delivered (PR #2497 review)
-    // + command-prompt (PRD #1790 review R1)
+    // + command-prompt (PRD #1790 review R1) + startup-question (issue #3023)
     // + program-not-started, folder-on-network, team-folder and team-brief (PRD #2828).
-    expect(arms).toHaveLength(45);
+    expect(arms).toHaveLength(46);
     for (const [, variant, literal, constant] of arms) {
       const code = variant.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
       const sentence = literal === undefined ? rustStrings().get(constant) : JSON.parse(`"${literal}"`) as string;

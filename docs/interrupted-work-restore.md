@@ -86,7 +86,7 @@ The agent works, but the deck cannot bring it back with its conversation, so whi
 - **Claude Code may ask for permissions again** after a restore, even when started to skip them. Answer them in its pane.
 - **Antigravity is restored with a debug log**: the deck empties the file your command names with `--log-file` (or uses one of its own) before the restore.
 - **A prompt on the agent's command line is sent again**, such as `claude "fix the login tests"`.
-- **The old agent must be gone.** The deck restores only once it confirms the old agent stopped, so two copies do not share a conversation.
+- **The old agent must be gone**, so two copies do not share a conversation.
 - **The deck checks again when you choose**: the worktree must still be there and no newer agent may work in the folder. Start over is refused while the branch has an open pull request.
 - **Start over must start a new conversation.** A command with `--continue`, `--resume` or `codex resume` is refused for Start over; remove that option, or restore instead.
 - **One at a time.** While one is starting its agent, another is refused.
@@ -97,10 +97,10 @@ When a check fails, the deck starts nothing. An agent that started but did not c
 
 | What it says | What to do |
 |---|---|
-| The agent cannot be restored with its conversation yet | Use **Start over in this worktree**. |
-| The deck does not know which conversation the agent was in | Use Start over. |
+| The agent cannot be restored with its conversation yet, or the deck does not know which conversation it was in | Use **Start over in this worktree**. |
 | The deck tried to restore the agent's conversation and could not | Use Start over, or dismiss the item. |
 | The deck could not start the agent's program: it may be missing, moved or blocked | Make it start in a terminal again, then restore. |
+| The agent stopped to ask you something as it started, such as whether to trust its folder | Start the agent yourself in that folder, answer, exit it, then choose the same action again. |
 | The deck has no record of how the agent was started, or which folder it ran in | Dismiss the item, and start the agent yourself in its folder. |
 | The deck cannot confirm the old agent has stopped | Use Start over, or dismiss the item. |
 | The old agent is still running, or another agent is in this conversation now | Stop that agent, then restore again. |
@@ -112,7 +112,7 @@ When a check fails, the deck starts nothing. An agent that started but did not c
 | The deck could not confirm that the agent started a new conversation | Start the agent yourself, or dismiss the item. |
 | The deck could not confirm that all of it stopped | Find and stop that agent's processes, then try again. |
 | The unit's saved task is not there, or cannot be read safely | Start the agent yourself and give it the task. |
-| `Refused: the team's lead was not started.` | Do what the reason after it says (approve the team with the command it shows, or put the team back in `.dot-agent-deck.toml`), then try again. |
+| `Refused: the team's lead was not started.` | Do what the reason after it says, then try again. |
 | The worktree is no longer there | Dismiss the item. |
 | The restart did not stop this agent | Read the report, then dismiss the item. |
 | An older version of the deck started this team member without recording its role, so it cannot come back in its team. | Reclaim or dismiss it, and start the orchestration again. |

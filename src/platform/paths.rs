@@ -2653,7 +2653,10 @@ pub(crate) fn pasted_command_word(word: &str, windows_host: bool) -> String {
 /// and another control or invisible direction character is shown escaped, which
 /// names something else. A single quote, a typographic one included, is only
 /// itself there.
-pub(crate) fn pasted_untrusted_word(word: &str, windows_host: bool) -> Option<String> {
+///
+/// Public for the desktop app, which quotes for a deck on Windows whatever
+/// system it runs on itself.
+pub fn pasted_untrusted_word(word: &str, windows_host: bool) -> Option<String> {
     let unsafe_in_windows = |c: char| {
         matches!(c, '%' | '!' | '\u{2028}' | '\u{2029}')
             || c.is_control()

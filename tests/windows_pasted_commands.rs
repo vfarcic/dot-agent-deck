@@ -205,11 +205,12 @@ fn a_program_named_by_its_path_runs_in_every_shell() {
 
 /// Orchestration names a project's config could bring to have a pasted line do
 /// something else: the first three write the file `pwned` in the terminal's
-/// folder, the last approves `my team` without asking.
+/// folder, the last approves `my team` without asking. PowerShell takes
+/// `x>pwned` for one word, so its redirection has blanks around the `>`.
 const HOSTILE: [&str; 4] = [
     "$ & echo x>pwned & ",
     "%CMDCMDLINE:~0,1% & echo x>pwned & ",
-    "$(echo x>pwned)",
+    "$(echo x > pwned)",
     "my team\" --yes",
 ];
 

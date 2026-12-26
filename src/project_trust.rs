@@ -838,7 +838,7 @@ pub fn approve_command(config_dir: &Path, orchestration: &str) -> Option<String>
 
 /// [`approve_command`] with the host as a parameter, so both spellings are
 /// tested on every host.
-pub fn approve_command_for(
+pub(crate) fn approve_command_for(
     config_dir: &Path,
     orchestration: &str,
     windows_host: bool,

@@ -127,8 +127,11 @@
 //! agent before anything is posted to it ([`stop_proven`]), writes
 //! `restore_failed` for the attempt (so the list offers Start over from then
 //! on) and answers `not-resumed`, or `not-stopped` when the stop could not be
-//! confirmed. A confirmed restore posts the restart note as the agent's first
-//! inbox message (reason `restart note`), then writes
+//! confirmed. An agent that ran out of that time at a question it asks before
+//! its session starts, such as whether to trust its folder, is stopped the
+//! same way but answered `startup-question`, with no `restore_failed`: Restore
+//! stays offered (issue #3023). A confirmed restore posts the restart note
+//! as the agent's first inbox message (reason `restart note`), then writes
 //! `attempt_restored{how: resumed}`. Once every agent the request selected
 //! was handled, `closed how=restored` is written on the item's works when a
 //! fresh read finds every interrupted agent of the item brought back
@@ -3294,6 +3297,7 @@ async fn start(
         (Some(session), Some(mode)) => {
             let confirmed = confirm(
                 daemon.registry,
+                daemon.state,
                 &pane_id,
                 &agent_id,
                 session,
@@ -3312,6 +3316,7 @@ async fn start(
                 failure,
                 shim: shim_outcome,
                 seen,
+                at_question,
             }) = confirmed
             {
                 tracing::info!(
@@ -3320,11 +3325,18 @@ async fn start(
                     shim = ?shim_outcome,
                     requested = %session,
                     seen = ?seen,
+                    at_question,
                     "restore: the agent did not come back into its conversation; stopping it"
                 );
                 // Round-4 B2: where it went when it reported, else unknown.
                 let fence = Fence::new(std::iter::once(session.clone()).chain(seen.clone()))
                     .unknown_unless(seen.is_some());
+                // Issue #3023: an agent that waited at its own question did
+                // not fail to resume. No failure is recorded, so its
+                // conversation stays offered for Restore.
+                if at_question {
+                    return fail(None, fence, RestoreRefusal::StartupQuestion).await;
+                }
                 // Review R1: the shim refused an automatic restore's request,
                 // and ran nothing, because the agent's command gives it a
                 // task.
@@ -3363,6 +3375,7 @@ async fn start(
                 });
                 let checked = confirm_fresh(
                     daemon.registry,
+                    daemon.state,
                     &pane_id,
                     &agent_id,
                     (acks, token),
@@ -4230,6 +4243,44 @@ struct Unconfirmed {
     failure: RestoreFailure,
     shim: Option<ShimOutcome>,
     seen: Option<String>,
+    /// Issue #3023: the time ran out on an agent the shim had resumed and
+    /// that was seen at a question of its own ([`StartupQuestionSeen`]),
+    /// which says nothing of its conversation.
+    at_question: bool,
+}
+
+/// Issue #3023: whether the agent a restore waits for was seen at a question
+/// it asks before its session starts, such as whether to trust its folder
+/// (PRD #2905). Kept once seen: one answered just before the time ran out
+/// took that time too.
+struct StartupQuestionSeen<'a> {
+    state: &'a crate::state::SharedState,
+    pane: &'a str,
+    agent_id: &'a str,
+    seen: bool,
+}
+
+impl<'a> StartupQuestionSeen<'a> {
+    fn new(state: &'a crate::state::SharedState, pane: &'a str, agent_id: &'a str) -> Self {
+        Self {
+            state,
+            pane,
+            agent_id,
+            seen: false,
+        }
+    }
+
+    async fn look(&mut self) -> bool {
+        if !self.seen {
+            self.seen = self
+                .state
+                .read()
+                .await
+                .startup_question_session(self.pane, self.agent_id)
+                .is_some();
+        }
+        self.seen
+    }
 }
 
 /// Wait at most `bound` for the agent `agent_id` in `pane` to report its
@@ -4254,9 +4305,13 @@ struct Unconfirmed {
 /// 0.169.0 and later, which write no line before a prompt), that lock
 /// written at or after `spawned_at`, when the agent was started, confirms
 /// too ([`crate::resume_witness::WriterLock`]).
+///
+/// Issue #3023: running out of time at a question the agent asks before its
+/// session starts is told apart ([`Unconfirmed::at_question`]).
 #[allow(clippy::too_many_arguments)]
 async fn confirm(
     registry: &AgentPtyRegistry,
+    state: &crate::state::SharedState,
     pane: &str,
     agent_id: &str,
     session: &str,
@@ -4271,7 +4326,9 @@ async fn confirm(
         failure,
         shim: ack.map(|(acks, token)| ack_outcome(acks, token)),
         seen,
+        at_question: false,
     };
+    let mut question = StartupQuestionSeen::new(state, pane, agent_id);
     // Opened once, from the applied acknowledgement; `Some(None)` when it
     // named no file that could be watched.
     let mut watch: Option<Option<crate::resume_witness::WitnessWatch>> = None;
@@ -4360,17 +4417,21 @@ async fn confirm(
                 return Ok(());
             }
         }
+        let asked = question.look().await;
         if Instant::now() >= deadline {
             let applied =
                 ack.is_some_and(|(acks, token)| ack_state(acks, token) == AckState::Resumed);
-            return Err(give_up(
-                if applied {
-                    RestoreFailure::TimedOut
-                } else {
-                    RestoreFailure::ShimNotReached
-                },
-                None,
-            ));
+            return Err(Unconfirmed {
+                at_question: applied && asked,
+                ..give_up(
+                    if applied {
+                        RestoreFailure::TimedOut
+                    } else {
+                        RestoreFailure::ShimNotReached
+                    },
+                    None,
+                )
+            });
         }
         tokio::time::sleep(CONFIRM_POLL).await;
     }
@@ -4404,7 +4465,9 @@ struct Unfresh {
 /// arguments select an existing conversation; `not-fresh` when the shim was
 /// not reached (the agent reported a conversation first, or nothing came in
 /// time), refused the new id, the agent exited, or it reported another
-/// conversation than the new one.
+/// conversation than the new one; `startup-question` when the time ran out
+/// on an agent seen at a question it asks before its session starts (issue
+/// #3023).
 ///
 /// Review (Qodo #4): for an agent started without a new id, `old_session`
 /// is the conversation the interrupted agent was last in, given when the
@@ -4419,8 +4482,10 @@ struct Unfresh {
 /// PRD #2828: with nothing else to wait for, the acknowledgement is believed
 /// only once it has stood for [`START_REFUSED_WITHIN`]: the shim writes it
 /// before it starts the program, and takes it back when the system refuses.
+#[allow(clippy::too_many_arguments)]
 async fn confirm_fresh(
     registry: &AgentPtyRegistry,
+    state: &crate::state::SharedState,
     pane: &str,
     agent_id: &str,
     ack: (&crate::platform::trusted_dir::TrustedDir, &str),
@@ -4436,6 +4501,7 @@ async fn confirm_fresh(
         seen,
     };
     let mut applied_at: Option<Instant> = None;
+    let mut question = StartupQuestionSeen::new(state, pane, agent_id);
     loop {
         let state = ack_state(acks, token);
         // Round-4 B2: read before any answer, so a refusal keeps where the
@@ -4499,6 +4565,7 @@ async fn confirm_fresh(
             }
             return Err(not_fresh(None));
         }
+        let asked = question.look().await;
         if Instant::now() >= deadline {
             // Review (Qodo #4): an acknowledged start of an agent with no new
             // id that sent no report in time settles on the acknowledgement,
@@ -4507,6 +4574,14 @@ async fn confirm_fresh(
             // silence is no evidence against a fresh start.
             if state == AckState::Resumed && new_session.is_none() {
                 return Ok(None);
+            }
+            // Issue #3023: started under its new id, and not past a question
+            // of its own yet.
+            if state == AckState::Resumed && asked {
+                return Err(Unfresh {
+                    reason: RestoreRefusal::StartupQuestion,
+                    seen: None,
+                });
             }
             return Err(not_fresh(None));
         }
@@ -6585,9 +6660,11 @@ mod tests {
             let mut file = acks.create_new_owner_only(&name).unwrap();
             file.write_all(body.as_bytes()).unwrap();
         };
+        let state: crate::state::SharedState = Default::default();
         let confirm = |token: &'static str| {
             confirm_fresh(
                 &registry,
+                &state,
                 "no-pane",
                 &agent,
                 (&acks, token),
