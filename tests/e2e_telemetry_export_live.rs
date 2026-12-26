@@ -1079,6 +1079,7 @@ fn type_into_pane(socket: &std::path::Path, agent_id: &str, input: &str) {
         cols: None,
         geometry_updates: false,
         client_id: None,
+        shown: None,
     })
     .unwrap();
     for (kind, bytes) in [(KIND_REQ, &request[..]), (KIND_STREAM_IN, input.as_bytes())] {

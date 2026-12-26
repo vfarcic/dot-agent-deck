@@ -221,6 +221,19 @@ beforeEach(() => {
 afterEach(() => { cleanup(); window.localStorage.clear(); });
 
 describe("batch card actions (#2399)", () => {
+  /** Scenario: the confirmation of closing two agents at once, on a deck whose agents run in Substrate and on one whose agents do not. The first says that the agents' sandboxes and everything in them will be deleted; the second does not. */
+  it("substrate/work/003: a batch close on a cluster deck says the sandboxes are deleted", () => {
+    const entries = INCLUDED.map(({ prompt: _prompt, ...one }) => ({ ...one, kind: "close", label: "Close" }));
+    const view = { actionId: "close", label: "Close", stage: "review", scope: "2 selected agents", groups: [{ deckId: FIXTURE_DAEMON_ID, entries }], results: [] } as unknown as CardBatchView;
+    const shown = (cluster: boolean) => render(<AgentCardBatchDialog view={view} controls={{ sendCardBatch: vi.fn(), closeCardBatch: vi.fn() }} daemonName={() => "fixture"} inSubstrate={() => cluster} />);
+    const words = "The agents' sandboxes and everything in them will be deleted.";
+    const { unmount } = shown(true);
+    expect(screen.getByTestId("agent-cards-batch-confirm")).toHaveTextContent(words);
+    unmount();
+    shown(false);
+    expect(screen.getByTestId("agent-cards-batch-confirm")).not.toHaveTextContent(words);
+  });
+
   /// Scenario: Tick the checkbox of a closed root with a child and grandchild. The selection counts the whole subtree while its cards remain closed; clearing the root clears the selection and its bar, and an unrelated root stays unselected.
   it("desktop/agent-cards/028: selecting a closed root selects its whole subtree", async () => {
     const calls = setup();
@@ -1002,7 +1015,7 @@ describe("batch card actions (#2399)", () => {
           expect(queued.map((sample) => sample.target.textContent)).toEqual(["RACE-109-1 VERSION-1", "RACE-109-2 VERSION-1"]);
           deliver(raced[0], queued);
         }, [at]);
-        return <AgentCardBatchDialog view={version(at)} controls={controls} daemonName={() => "fixture"} />;
+        return <AgentCardBatchDialog view={version(at)} controls={controls} daemonName={() => "fixture"} inSubstrate={() => false} />;
       };
       const { rerender } = render(<Scene at={0} />);
       const send = () => screen.getByRole("button", { name: /^Send$/ });

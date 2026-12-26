@@ -137,7 +137,32 @@ impl Scenario {
 /// Scenarios whose TUI capture runs on Linux only. `collector-upgrade` shows
 /// the dialog offering the release resource collector, which is published for
 /// Linux alone, so the TUI offers nothing to capture on another host.
-pub const LINUX_ONLY_TUI: &[&str] = &["collector-upgrade"];
+pub const LINUX_ONLY_TUI: &[&str] = &[
+    "collector-upgrade",
+    // PRD #2662 M9a: staged with the agent-host processes and the daemon
+    // replacement the Linux-only Substrate restart tests use.
+    "substrate-start-failed",
+    "substrate-ended",
+    "substrate-restart-unconfirmed",
+    "substrate-kept-sandbox",
+    // The capture restarts each role's direct host, whose command line it
+    // reads from `/proc`.
+    "substrate-team-link-lost",
+    // PRD #2662 M9b: each opens a deck through the agent's direct host of a
+    // cluster deck without a cluster, and a stand-in `kubectl`.
+    "cluster-deck-open",
+    "cluster-deck-forward-lost",
+    // PRD #2662 M9e: opened over the deck's link, as `cluster-deck-open` is.
+    "cluster-deck-actions",
+    "cluster-deck-remove",
+    "cluster-deck-remove-short",
+    "cluster-deck-removed",
+    "cluster-deck-upgrade",
+    "cluster-deck-upgrade-all",
+    "cluster-deck-credentials",
+    "cluster-deck-credentials-confirm",
+    "cluster-deck-refused-agent-pane",
+];
 
 /// Every scenario, in `--list` order.
 pub const SCENARIOS: &[Scenario] = &[
@@ -387,28 +412,363 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "cluster-deck-list",
+        description: "A registered deck in a cluster beside an ssh one: `dot-agent-deck remote list` in a terminal, with its context and namespace, and the desktop's Daemon selector open on it.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-open",
+        description: "The deck in a cluster opened: `dot-agent-deck connect team-deck` in the TUI, and chosen in the desktop's Daemon selector, each listing its agents.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-no-kubectl",
+        description: "The same deck on a computer without kubectl: what `dot-agent-deck connect` says in the terminal, and the desktop's banner with Reconnect.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-forward-lost",
+        description: "The same deck after its kubectl port-forward failed: the TUI's lines below its button bar, and the desktop's banner with Reconnect, with what kubectl said.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-actions",
+        description: "What can be done with the deck in a cluster: the ⋯ menu of its section on the desktop's Dashboard, with Upgrade, Upgrade decks in a cluster and Remove deck, and the TUI's help with the keys for them.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-remove",
+        description: "Remove deck's question on the deck in a cluster: what it deletes, how many agents that is, and what is not deleted.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-remove-short",
+        description: "The same question in a window too short for it: it says to make the window bigger, and cannot be confirmed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-removed",
+        description: "The deck in a cluster removed: each step done, and what is left for a Substrate owner.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-upgrade",
+        description: "Upgrade's question on the deck in a cluster: the warning about a deck another tool manages, and what it runs.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-upgrade-all",
+        description: "Upgrade decks in a cluster: the same warning once, naming every deck in a cluster on this computer's list.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-credentials",
+        description: "Change credentials, opened from Change install settings: the deck's own list, each row naming a Secret.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-credentials-confirm",
+        description: "Applying the credentials list: the warning, and the whole new list, before anything changes.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-being-removed",
+        description: "The Substrate settings of a deck that is being removed: Being removed, and what it means, above everything else.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-refused-agent-pane",
+        description: "Remove deck confirmed in a client that an agent's pane started: refused, and left to the person.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-entry",
+        description: "Where the Substrate connection settings open: the TUI help naming `,`, and the desktop Settings with its Substrate section.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-settings",
+        description: "The Substrate settings of a deck in a cluster: what its installation fixed, and whether each setting was set, has a default or comes with the deck, the agent image among them.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-edit",
+        description: "Editing the image setting in the Substrate connection settings.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-saving",
+        description: "The Substrate connection settings just after Save, before the daemon has answered: the edit can no longer be cancelled.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-unconfirmed",
+        description: "The Substrate connection settings after a save whose answer was lost: the edit closed, the image not confirmed and perhaps saved, and the settings read back from the daemon.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-not-sent",
+        description: "The Substrate connection settings after a save that could not be sent: the image not saved, and the edit still open with the typed value.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-unconfirmed-unreadable",
+        description: "The Substrate connection settings after a save whose answer was lost and a reading of the settings that failed: both messages shown.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-pass",
+        description: "The Substrate connection check passing every piece, the router included, against a fixture cluster.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-router-fail",
+        description: "The Substrate connection check reaching the router and failing it on an unexpected answer, with its remedy.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-certificates",
+        description: "The Substrate connection check passing with a warning: the deck's account may request certificates from the cluster.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-new-agent",
+        description: "New agent on a deck in a cluster: the repository to start from, the agent's size with where each number comes from, and what Start approves.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-pane",
+        description: "An agent in Substrate at work, its card and pane wearing the Substrate badge.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-reconnecting",
+        description: "The same agent while the deck reconnects to its sandbox: the badge reads Substrate · reconnecting.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team",
+        description: "A cluster deck's team, its three roles in Substrate: the orchestrator and the reviewer marked Substrate, and the coder, whose pane is open, Substrate · reconnecting.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-cards",
+        description: "The same team on the desktop's Cards view, each role's card wearing its badge.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-card",
+        description: "The same team's coder opened on its Card tab in the desktop app, the badge reading Substrate · reconnecting.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-starting",
+        description: "The same team just started, before the deck has reached its roles' sandboxes: all read Substrate · starting.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-link-lost",
+        description: "The same team after each role's sandbox host restarted, taking its agent with it: every role ended, each Exited card or row marked Substrate · link lost and saying its host restarted.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-asleep",
+        description: "The same team with its reviewer idle and nobody viewing it: the deck put it to sleep, and its card reads Substrate · asleep beside the coder at work in Substrate.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-close",
+        description: "Closing an agent in Substrate: the question says that its sandbox and everything in it will be deleted.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-where",
+        description: "Add a deck's first step: where the new deck runs, Kubernetes cluster (Substrate) chosen, the agent that installs it, and Set it up by hand.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-settings",
+        description: "Set it up by hand for a deck in a cluster, `team-deck` typed as its name: the fields, kubectl and helm found, and a deck already in the cluster with Add.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-confirm",
+        description: "Set it up by hand without a usable helm, `team-deck` with its size typed, after Prepare and show the command: what it writes in the cluster and on this computer, before it writes, with Write them and show the command and Back.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-check",
+        description: "Set it up by hand after Check: a line for the cluster, Substrate, permission to install, storage, the name and a size, each passing.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-installing",
+        description: "Set it up by hand while Install runs: check, prepare, helm and the deck's start done, each with what it did, and the deck being added to this computer.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-name-taken",
+        description: "Set it up by hand after Install when another Helm release has the deck's name: refused before anything is written, asking for another name.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-unfinished",
+        description: "Set it up by hand after Install when this deck's own earlier install is unfinished: refused, saying to wait, with the helm uninstall command that clears it.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-ready",
+        description: "Set it up by hand once the install is done: team-deck is on this computer and ready, with Open it now.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-opened",
+        description: "After Open it now: the new deck in the cluster open in the client, with no agents yet; in the TUI, New agent is open on it and asks for a repository.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "change-install-settings",
+        description: "Change install settings on a deck in a cluster: what the install fixed, read-only, and the agents' size to edit, with Ask an agent.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked",
+        description: "The substrate-team coder after its network refused two sites: its card or row reads Blocked: docs.rs (+1 more) and Substrate · blocked.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-help",
+        description: "The TUI help naming b for the Blocked hosts list.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "substrate-blocked-cards",
+        description: "The same coder on the desktop's Cards view, the Blocked line at the foot of its card.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-pane",
+        description: "The same coder's pane in the desktop app, whose tile carries the Blocked line.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-list",
+        description: "The coder's Blocked hosts list with its second site chosen, how often and when each was blocked, and both allows.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-long",
+        description: "The same list with 40 sites, scrolled to the chosen 39th, and why an allow of it was refused, both in view.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-pending",
+        description: "Allow for this agent just pressed in that list: the site is being allowed, and both allows wait for the answer.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-agent",
+        description: "The list after Allow for this agent: docs.rs is allowed for this agent and no longer listed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-deck",
+        description: "The list after Allow on this deck: docs.example.com is allowed on this deck and no longer listed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-refused",
+        description: "The list after an allow the agent has no room for: why docs.rs was not allowed, the site still listed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-still-updating",
+        description: "The list after an allow the cluster has not finished writing: docs.rs is still being allowed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-deck-missed",
+        description: "The reviewer's list after Allow on this deck while the cluster refused the coder's update: the site was added and the coder was not updated.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-network-not-updated",
+        description: "The dashboard after that allow: the coder's card or row reads Network not updated.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-network-not-updated-cards",
+        description: "The same coder on the desktop's Cards view, Network not updated at the foot of its card.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-network-note",
+        description: "The coder's Blocked hosts list opened from Network not updated: why, and when the deck tries again.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-credentials",
+        description: "The Substrate connection settings with the credentials the deck was installed with, set at install, and network.allow saved.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-credentials",
+        description: "The Substrate connection check with its Credentials line passing and its Snapshots note.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-credentials-fail",
+        description: "The Substrate connection check failing its Credentials line, with what to ask the cluster's admin.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-start-failed",
+        description: "An agent in Substrate whose start failed for good: its pane and card read `Substrate · start failed`, with `Did not start:` and the cluster's reason.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-ended",
+        description: "An agent in Substrate that exited by itself: its card and pane read `Substrate · ended`, with `Ended:`, why, and that its sandbox was kept until the agent is closed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-restart-unconfirmed",
+        description: "An agent in Substrate after the deck restarted: its TUI card and desktop pane header say DOT Deck restarted and name the messages sent before it that the agent had not confirmed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-kept-sandbox",
+        description: "The Substrate connection settings naming a sandbox the deck kept when its agent ended, and why, with what to do: close the agent.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-not-deleted",
+        description: "The Substrate connection settings naming a closed agent whose sandbox could not be deleted, and that DOT Deck tries again each time it starts.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "add-deck",
         description: "The desktop Dashboard of several daemons scrolled to its foot, with the Add a deck button below the last daemon.",
         clients: &[Client::Desktop],
     },
     Scenario {
         name: "add-deck-picker",
-        description: "The desktop Add a deck dialog with Claude Code, Codex and OpenCode installed and no default command: one button per agent and Other…, Codex pre-selected from the last time.",
+        description: "The desktop Add a deck dialog with Claude Code, Codex and OpenCode installed and no default command, on Kubernetes cluster (Substrate): one button per agent and Other…, Codex pre-selected from the last time.",
         clients: &[Client::Desktop],
     },
     Scenario {
         name: "add-deck-starting",
-        description: "The desktop Add a deck dialog just after it was pressed with only Codex installed and no default command: no picker, and Starting the agent… naming `codex` and the home directory, until the agent has stayed up.",
+        description: "The desktop Add a deck dialog just after Start the agent, with only Codex installed and Another machine (SSH) chosen: Starting the agent… naming `codex` and the home directory, until the agent has stayed up.",
         clients: &[Client::Desktop],
     },
     Scenario {
         name: "add-deck-single",
-        description: "The desktop app once Add a deck, pressed with only Codex installed and no default command, has started Codex and it stayed up: the dialog gone and the briefed add a deck agent's pane open on this machine's daemon.",
+        description: "The desktop app once Add a deck, with only Codex installed and Another machine (SSH) chosen, has started Codex and it stayed up: the dialog gone and the briefed add a deck agent's pane open on this machine's daemon.",
         clients: &[Client::Desktop],
     },
     Scenario {
         name: "add-deck-none",
-        description: "The desktop Add a deck dialog when no supported agent is installed: the explanation, the Install an agent link, `dot-agent-deck remote add` as the manual route, and Other….",
+        description: "The desktop Add a deck dialog on Another machine (SSH) when no supported agent is installed: the explanation, the Install an agent link, `dot-agent-deck remote add` as the manual route, and Other….",
         clients: &[Client::Desktop],
     },
     Scenario {

@@ -202,6 +202,68 @@ impl CallerClass {
 pub struct Connection {
     pub endpoint: EndpointClass,
     pub caller: CallerClass,
+    /// PRD #2662 M3: the pane and hook capability the connection is bound
+    /// to by whoever opened it, when that is not the process table: a
+    /// connection an agent in a Substrate actor made, carried over its
+    /// pane's agent link ([`Connection::bound_agent`]). A request on it that
+    /// claims another caller is refused ([`Connection::claim_refusal`]).
+    pub bound: Option<BoundCaller>,
+}
+
+/// PRD #2662 M3: the pane an attach connection carried over an agent link is
+/// bound to: the pane the daemon started the link's agent in, and the hook
+/// capability it started that agent with.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BoundCaller {
+    pub pane_id: String,
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for BoundCaller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoundCaller")
+            .field("pane_id", &self.pane_id)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// What a bound connection ([`Connection::bound`]) answers a request that
+/// claims another caller with.
+pub const FOREIGN_CLAIM_REFUSED: &str =
+    "refused: this connection belongs to its own agent's pane, and the request claims another";
+
+impl Connection {
+    /// An agent endpoint connection bound to `bound`: an agent's pane,
+    /// whatever its process table would say, and never a person's.
+    pub fn bound_agent(bound: BoundCaller) -> Self {
+        Self {
+            endpoint: EndpointClass::Agent,
+            caller: CallerClass::AgentPane {
+                pane_id: Some(bound.pane_id.clone()),
+            },
+            bound: Some(bound),
+        }
+    }
+
+    /// Why `request` (an attach request's JSON) is refused on this
+    /// connection, or `None`: on a bound connection, a `caller` claim that
+    /// names another pane or presents another capability than the bound
+    /// one, or one that is not a claim at all.
+    pub fn claim_refusal(&self, request: &serde_json::Value) -> Option<&'static str> {
+        let bound = self.bound.as_ref()?;
+        let claim = match request.get("caller") {
+            None | Some(serde_json::Value::Null) => return None,
+            Some(serde_json::Value::Object(claim)) => claim,
+            Some(_) => return Some(FOREIGN_CLAIM_REFUSED),
+        };
+        let pane_ok = claim.get("pane_id").and_then(|v| v.as_str()) == Some(&bound.pane_id);
+        let token_ok = match (claim.get("token").and_then(|v| v.as_str()), &bound.token) {
+            (Some(have), Some(want)) => crate::agent_link::keys_match(have, want),
+            _ => false,
+        };
+        (!(pane_ok && token_ok)).then_some(FOREIGN_CLAIM_REFUSED)
+    }
 }
 
 /// What an agent caller may ask (design 3.1).
@@ -230,6 +292,48 @@ impl AgentAccess {
     }
 }
 
+/// PRD #2662 M9c: what an agent in a pane of one deck is told when it asks
+/// another deck's Substrate settings for more than its sizes.
+pub const OTHER_DECKS_AGENT_REFUSED: &str = "Refused: this request came from an agent in a pane of another deck, which may change only size.cpu and size.memory here. Ask the person to do the rest, from the TUI, the desktop app or their own terminal.";
+
+/// Whether an agent in a pane of another deck may set the Substrate setting
+/// `key`: the agents' sizes, which the person asks their agent to change.
+pub fn other_decks_agent_may_set(key: &str) -> bool {
+    matches!(key.trim(), "size.cpu" | "size.memory")
+}
+
+/// PRD #2662 M9c: the refusal of a Substrate request whose caller says it
+/// runs in an agent's pane of **another** deck (`from_agent_pane`).
+///
+/// A deck classifies its callers by its own panes ([`CallerClass`]), so one
+/// that reaches it over a deck's link, from another computer, is a client to
+/// it. `dot-agent-deck substrate … --deck` therefore says when an agent runs
+/// it, and the deck that is asked applies the rule. The claim can only take
+/// permission away, and a caller that hides it is one this deck cannot tell
+/// from the person: the rule keeps an agent from doing this by mistake, and
+/// is not a boundary against one that means to. This deck's own agents are
+/// refused by [`agent_access`], sizes included.
+pub fn other_decks_agent_refusal(request: &AttachRequest) -> Option<&'static str> {
+    let refused = match request {
+        AttachRequest::SetSubstrateSetting {
+            key,
+            from_agent_pane,
+            ..
+        } => *from_agent_pane && !other_decks_agent_may_set(key),
+        AttachRequest::GetSubstrateSettings { from_agent_pane }
+        | AttachRequest::AllowSubstrateHost {
+            from_agent_pane, ..
+        }
+        | AttachRequest::TestSubstrateConnection { from_agent_pane }
+        | AttachRequest::RemoveDeck { from_agent_pane }
+        | AttachRequest::RevokeRepositoryTrust {
+            from_agent_pane, ..
+        } => *from_agent_pane,
+        _ => false,
+    };
+    refused.then_some(OTHER_DECKS_AGENT_REFUSED)
+}
+
 /// What an agent caller may ask, per request kind (design 3.1). Exhaustive
 /// with no wildcard arm: a new [`AttachRequest`] variant does not compile
 /// until someone classifies it here.
@@ -248,6 +352,13 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::RestoreInterrupted { .. }
         | AttachRequest::StartOverInterrupted { .. }
         | AttachRequest::SendSavedTask { .. } => OwnRefusal,
+        // PRD #2662 M9f: an agent may ask what a repository would start, and
+        // prepare what a person already trusts; its handler refuses an
+        // approval that comes from an agent, and what waits for one.
+        AttachRequest::ResolveRepository { .. }
+        | AttachRequest::PrepareRepositoryOrchestration { .. } => OwnRefusal,
+        // Taking trust back is the person's, as giving it is.
+        AttachRequest::RevokeRepositoryTrust { .. } => Refused,
         AttachRequest::StopDaemon { .. } => Consent,
         AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }
@@ -256,6 +367,7 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::AttachStream { .. }
         | AttachRequest::Snapshot { .. }
         | AttachRequest::Resize { .. }
+        | AttachRequest::SetViewerShown { .. }
         | AttachRequest::SetAgentLabel { .. }
         | AttachRequest::SubscribeEvents { .. }
         | AttachRequest::SubscribeEventsWithSnapshot { .. }
@@ -297,6 +409,26 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::FleetControl { .. }
         | AttachRequest::AnswerAgentPermission { .. }
         | AttachRequest::WatchAgentPermissions => Refused,
+        // PRD #2662: the deck's Substrate settings and its connection check
+        // are the settings screen's (desktop Settings → Substrate, the TUI's
+        // `,`) and the person's `dot-agent-deck substrate` command. Setting
+        // one and testing the connection change or exercise the deck's
+        // access to its cluster, so they are the person's. Reading them is
+        // refused too: no released workflow has an agent read them, and they
+        // are a client screen's read like `HostMetrics` or
+        // `ProjectTrustState`, not one of the agent set's verbs; the settings
+        // hold addresses and names, not secrets, so this is the model's
+        // default, not a secrecy claim. These three arms are the one check:
+        // their handlers do not judge the caller again.
+        // PRD #2662 M5a: allowing a host widens what agents may reach; a
+        // person decides it (design MD-O3), never an agent.
+        AttachRequest::GetSubstrateSettings { .. }
+        | AttachRequest::SetSubstrateSetting { .. }
+        | AttachRequest::AllowSubstrateHost { .. }
+        | AttachRequest::TestSubstrateConnection { .. } => Refused,
+        // PRD #2662 M9e: removing the deck deletes every agent's sandbox; a
+        // person decides it, never an agent.
+        AttachRequest::RemoveDeck { .. } => Refused,
         #[cfg(feature = "e2e")]
         AttachRequest::E2eComposerControl { .. } => Refused,
     }
@@ -345,6 +477,10 @@ fn directory_record(record: &AgentRecord) -> AgentRecord {
         input_discarded: None,
         project_config_exists: None,
         restore_warning: None,
+        // PRD #2662: where the agent runs and its Substrate state is the
+        // card's badge, not an address `roles`, `inbox send` or `daemon stop`
+        // reads, so it is not allowlisted.
+        placement: None,
     }
 }
 
@@ -585,6 +721,57 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    /// PRD #2662 M3: a connection bound to an agent's pane is that pane's
+    /// agent, and a request claiming any other caller is refused: another
+    /// pane, another capability, a claim with no capability, or a value that
+    /// is not a claim. A request with no claim, or the pane's own, passes.
+    #[test]
+    fn a_bound_connection_refuses_any_other_callers_claim() {
+        let conn = Connection::bound_agent(BoundCaller {
+            pane_id: "p".into(),
+            token: Some("t".into()),
+        });
+        assert_eq!(
+            conn.caller,
+            CallerClass::AgentPane {
+                pane_id: Some("p".into())
+            }
+        );
+        assert!(conn.caller.is_agent());
+        let claim = |caller: serde_json::Value| {
+            conn.claim_refusal(&serde_json::json!({"op": "addressed-message", "caller": caller}))
+        };
+        assert_eq!(
+            conn.claim_refusal(&serde_json::json!({"op": "hello"})),
+            None
+        );
+        assert_eq!(claim(serde_json::Value::Null), None);
+        assert_eq!(
+            claim(serde_json::json!({"pane_id": "p", "token": "t"})),
+            None
+        );
+        for foreign in [
+            serde_json::json!({"pane_id": "q", "token": "t"}),
+            serde_json::json!({"pane_id": "p", "token": "u"}),
+            serde_json::json!({"pane_id": "p"}),
+            serde_json::json!("p"),
+        ] {
+            assert_eq!(
+                claim(foreign.clone()),
+                Some(FOREIGN_CLAIM_REFUSED),
+                "{foreign}"
+            );
+        }
+        let unbound = Connection {
+            bound: None,
+            ..conn.clone()
+        };
+        assert_eq!(
+            unbound.claim_refusal(&serde_json::json!({"caller": {"pane_id": "q"}})),
+            None
+        );
+    }
+
     fn full_record() -> AgentRecord {
         serde_json::from_value(json!({
             "id": "7",
@@ -604,6 +791,8 @@ mod tests {
             "authoring_kind": "dispatcher",
             "project_config_exists": true,
             "restore_warning": "careful",
+            "placement": {"atespace":"deck-space-7",
+                "actor":"actor-seven","link":"connected"},
         }))
         .unwrap()
     }
@@ -618,7 +807,9 @@ mod tests {
             orchestration: "team".into(),
             is_orchestrator: true,
         };
-        let reply = serde_json::to_value(agent_directory(&[full_record()], vec![role])).unwrap();
+        let full = full_record();
+        assert!(full.placement.is_some(), "the input carries a placement");
+        let reply = serde_json::to_value(agent_directory(&[full], vec![role])).unwrap();
         let keys: Vec<&str> = reply
             .as_object()
             .unwrap()
@@ -655,7 +846,15 @@ mod tests {
         );
         // Not one byte of the excluded values survives.
         let text = reply.to_string();
-        for excluded in ["claude", "/ctx", "careful", "dispatcher"] {
+        for excluded in [
+            "claude",
+            "/ctx",
+            "careful",
+            "dispatcher",
+            "substrate",
+            "deck-space-7",
+            "actor-seven",
+        ] {
             assert!(!text.contains(excluded), "{excluded} leaked: {text}");
         }
     }
@@ -678,6 +877,14 @@ mod tests {
             json!({"op":"dismiss-restart-notice","instance":"p"}),
             json!({"op":"start-agent","command":"sh","cwd":"/"}),
             json!({"op":"answer-agent-permission","request_id":"r","key":"stop-deck","allow":true}),
+            // PRD #2662 M5a (review R11-7): an agent never widens a network.
+            json!({"op":"allow-substrate-host","id":"1","host":"pypi.org","scope":"agent"}),
+            json!({"op":"allow-substrate-host","host":"pypi.org","scope":"deck"}),
+            // PRD #2662 M9e: an agent never removes the deck it runs in.
+            json!({"op":"remove-deck"}),
+            json!({"op":"remove-deck","from_agent_pane":false}),
+            // PRD #2662 M9f: nor takes back what a person approved.
+            json!({"op":"revoke-repository-trust","url":"https://github.com/acme/widgets"}),
         ] {
             assert_eq!(
                 agent_access(&request(refused.clone())),
@@ -701,6 +908,59 @@ mod tests {
             agent_access(&request(json!({"op":"list-agents"}))),
             AgentAccess::AllowedScoped
         );
+    }
+
+    /// PRD #2662 under PRD #1886: the deck's Substrate settings and its
+    /// connection check are client-only, the read included, so the gate is
+    /// the one check and their handlers never see an agent caller.
+    #[test]
+    fn the_substrate_verbs_are_client_only() {
+        for op in [
+            json!({"op":"get-substrate-settings"}),
+            json!({"op":"set-substrate-setting","key":"image","value":"img:agent"}),
+            json!({"op":"test-substrate-connection"}),
+        ] {
+            let access = agent_access(&request(op.clone()));
+            assert_eq!(access, AgentAccess::Refused, "{op}");
+            assert!(!access.reaches_handler(), "{op}");
+        }
+    }
+
+    /// PRD #2662 M9c: a caller that says it is an agent of another deck may
+    /// change the two sizes and nothing else; one that says nothing is not
+    /// judged by this rule, and a deck's own agent is refused sizes too.
+    #[test]
+    fn another_decks_agent_may_set_sizes_only() {
+        let claimed = |mut op: serde_json::Value| {
+            op["from_agent_pane"] = json!(true);
+            other_decks_agent_refusal(&request(op))
+        };
+        for key in ["size.cpu", "size.memory"] {
+            let op = json!({"op":"set-substrate-setting","key":key,"value":"2"});
+            assert_eq!(claimed(op.clone()), None, "{key}");
+            assert_eq!(agent_access(&request(op)), AgentAccess::Refused);
+        }
+        for op in [
+            json!({"op":"set-substrate-setting","key":"network.allow","value":"pypi.org"}),
+            json!({"op":"set-substrate-setting","key":"size","value":"2"}),
+            json!({"op":"set-substrate-setting","key":"size.cpu.x","value":"2"}),
+            json!({"op":"get-substrate-settings"}),
+            json!({"op":"test-substrate-connection"}),
+            json!({"op":"allow-substrate-host","host":"pypi.org","scope":"deck"}),
+            // PRD #2662 M9e: another deck's agent never removes this one.
+            json!({"op":"remove-deck"}),
+            // PRD #2662 M9f: nor takes back what a person approved in it.
+            json!({"op":"revoke-repository-trust","url":"https://github.com/acme/widgets"}),
+        ] {
+            assert_eq!(claimed(op.clone()), Some(OTHER_DECKS_AGENT_REFUSED), "{op}");
+            assert_eq!(
+                other_decks_agent_refusal(&request(op.clone())),
+                None,
+                "{op}"
+            );
+            let sent = serde_json::to_value(request(op.clone())).unwrap();
+            assert_eq!(sent, op, "a request that claims nothing is as it was");
+        }
     }
 
     #[test]

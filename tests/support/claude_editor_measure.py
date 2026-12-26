@@ -162,7 +162,7 @@ class Session:
         time.sleep(.3)
         self.send('\x1b', 'dismiss')
         self.pump(.15)
-        if 'Esc to cancel' in self.text():
+        if 'esc to cancel' in self.text().lower():
             self.send('\x1b', 'dismiss-dialog')
             self.pump(.15)
         self.send('reset', 'reset')
@@ -262,13 +262,15 @@ class Recorder:
         return [m.group(0).decode() for m in MODE_RE.finditer(bytes(data))]
 
     def export_rule(self, row):
-        """Claude's export: `<TMPDIR>/claude-<uid>/...`, the editor's last argument."""
+        """Claude's export: a per-user claude or claude-host temp directory, last argument."""
         start = row['start']
         tmpdir = start['tmpdir'] or '/tmp'
         root = Path(tmpdir).resolve() / f'claude-{os.getuid()}'
+        host_root = Path(tmpdir).resolve() / f'claude-host-{os.getuid()}'
         path = Path(start['path'])
         return {'last_argument': start['argv'][-1] == start['path'],
                 'under_tmpdir_claude_uid': str(path.resolve()).startswith(str(root) + os.sep),
+                'under_tmpdir_claude_host_uid': str(path.resolve()).startswith(str(host_root) + os.sep),
                 'tmpdir': tmpdir, 'root': str(root), 'path': start['path']}
 
     # ---- modes -------------------------------------------------------

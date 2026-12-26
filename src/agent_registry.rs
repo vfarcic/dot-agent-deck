@@ -1013,25 +1013,16 @@ fn classify_claude(args: &[std::ffi::OsString]) -> ClaudeArgs {
                 out.prompt |= flag == 'p';
                 out.reopen |= flag == 'c' || flag == 'r';
                 out.inspect |= flag == 'h' || flag == 'v';
-                let rest_empty = offset + flag.len_utf8() == cluster.len();
-                match flag {
-                    // A value: the rest of the cluster, else the next argument.
-                    'n' => {
-                        if rest_empty {
-                            at += 1;
-                        }
-                        break;
-                    }
-                    // An optional value: the rest of the cluster, else the next
-                    // argument when it is not an option.
-                    'r' | 'd' | 'w' => {
-                        if rest_empty && optional_value(at) {
-                            at += 1;
-                        }
-                        break;
-                    }
-                    _ => {}
+                let value = claude_short_value(flag);
+                if value == OptionValue::None {
+                    continue;
                 }
+                // The value is the rest of the cluster, else the next argument.
+                let rest_empty = offset + flag.len_utf8() == cluster.len();
+                if rest_empty && (value == OptionValue::Next || optional_value(at)) {
+                    at += 1;
+                }
+                break;
             }
         } else if !variadic {
             if positionals == 0 && CLAUDE_MANAGING_SUBCOMMANDS.contains(&arg) {
@@ -1045,6 +1036,17 @@ fn classify_claude(args: &[std::ffi::OsString]) -> ClaudeArgs {
         at += 1;
     }
     out
+}
+
+/// The value one of Claude Code's short options takes when nothing follows it
+/// in its own argument: `-n` one whatever it looks like, `-r`, `-d` and `-w`
+/// an optional one.
+fn claude_short_value(flag: char) -> OptionValue {
+    match flag {
+        'n' => OptionValue::Next,
+        'r' | 'd' | 'w' => OptionValue::NextUnlessOption,
+        _ => OptionValue::None,
+    }
 }
 
 fn claude_resume_conflicts(args: &[std::ffi::OsString]) -> bool {
@@ -1061,6 +1063,94 @@ fn claude_reopens(args: &[std::ffi::OsString]) -> bool {
 
 fn claude_prompts(args: &[std::ffi::OsString]) -> bool {
     classify_claude(args).prompt
+}
+
+/// What an option written without `=` does with the arguments after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OptionValue {
+    /// Nothing.
+    None,
+    /// The next one is its value, whatever it looks like.
+    Next,
+    /// The next one is its value unless it starts with `-`.
+    NextUnlessOption,
+    /// The next one, whatever it looks like, and then each up to one that
+    /// starts with `-`.
+    NextAndMore,
+    /// Each up to one that starts with `-`.
+    UpToOption,
+}
+
+/// What `option` of `agent`'s program, as its command line writes it, does
+/// with the arguments after it, by the agent's own option lists here. An
+/// option in none of them takes nothing. Of Claude Code's and OpenCode's short
+/// options given together (`-cn`), the first that takes a value decides: the
+/// rest of the word is its value, or, when it is the last, the next argument.
+/// Codex and Devin take short options together too, and no answer is given for
+/// those: neither reads a value that starts with `-`, so none is missed that
+/// looks like an option. Pi and Antigravity do not take them together.
+///
+/// Only an agent whose parser takes a value that looks like an option answers
+/// [`OptionValue::Next`]: Claude Code, Pi and Antigravity. The others refuse
+/// one or read it as the option it looks like, so a caller looking for an
+/// option has to see it.
+pub(crate) fn option_value(agent: &AgentType, option: &str) -> OptionValue {
+    use OptionValue::{Next, NextAndMore, NextUnlessOption, None, UpToOption};
+    match agent {
+        AgentType::ClaudeCode => {
+            if let Some(cluster) = option.strip_prefix('-').filter(|c| !c.starts_with('-')) {
+                let mut flags = cluster.chars();
+                let value = flags
+                    .by_ref()
+                    .map(claude_short_value)
+                    .find(|value| *value != None);
+                return match value {
+                    Some(value) if flags.as_str().is_empty() => value,
+                    _ => None,
+                };
+            }
+            if CLAUDE_VALUE_OPTIONS.contains(&option) {
+                Next
+            } else if CLAUDE_VARIADIC_OPTIONS.contains(&option) {
+                NextAndMore
+            } else if CLAUDE_OPTIONAL_VALUE_OPTIONS.contains(&option) {
+                NextUnlessOption
+            } else {
+                None
+            }
+        }
+        AgentType::Codex => match option {
+            "-i" | "--image" => UpToOption,
+            _ if CODEX_VALUE_OPTIONS.contains(&option) => NextUnlessOption,
+            _ => None,
+        },
+        AgentType::OpenCode if crate::opencode_version::takes_next_word(option) => NextUnlessOption,
+        AgentType::Pi => {
+            if PI_VALUE_OPTIONS.contains(&option) {
+                Next
+            } else if PI_MAYBE_VALUE_OPTIONS.contains(&option) {
+                NextUnlessOption
+            } else {
+                None
+            }
+        }
+        AgentType::Devin
+            if DEVIN_VALUE_OPTIONS.contains(&option)
+                || DEVIN_MAYBE_VALUE_OPTIONS.contains(&option) =>
+        {
+            NextUnlessOption
+        }
+        // `-opt` and `--opt` are one option to its parser.
+        AgentType::Antigravity
+            if option
+                .strip_prefix("--")
+                .or_else(|| option.strip_prefix('-'))
+                .is_some_and(|name| AGY_VALUE_OPTIONS.contains(&name)) =>
+        {
+            Next
+        }
+        _ => None,
+    }
 }
 
 /// Codex's options that take a value as the next argument (`codex --help`,
@@ -1435,8 +1525,8 @@ const OPENCODE_MANAGING_SUBCOMMANDS: [&str; 18] = [
 /// Whether OpenCode's own `args` start no conversation: a help or version
 /// query, or a first positional argument naming one of
 /// [`OPENCODE_MANAGING_SUBCOMMANDS`], before a `--`. The value of an option
-/// in [`crate::opencode_version::VALUE_FLAGS`] is skipped, so a prompt such
-/// as `--prompt session` is not read as a subcommand (PR #2635 review).
+/// that takes one ([`crate::opencode_version::takes_next_word`]) is skipped,
+/// so a prompt such as `--prompt session` is not read as a subcommand (PR #2635 review).
 fn opencode_inspects(args: &[std::ffi::OsString]) -> bool {
     let args: Vec<String> = args
         .iter()
@@ -1454,7 +1544,7 @@ fn opencode_inspects(args: &[std::ffi::OsString]) -> bool {
             return true;
         }
         if arg.starts_with('-') && arg.len() > 1 {
-            at += if !arg.contains('=') && crate::opencode_version::VALUE_FLAGS.contains(&arg) {
+            at += if crate::opencode_version::takes_next_word(arg) {
                 2
             } else {
                 1

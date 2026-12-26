@@ -99,6 +99,9 @@ pub enum Action {
     /// PRD #1258 M3: open the overlay showing the attached deck's host — disk
     /// per watched role, load per core, memory and the sample's age.
     HostMetrics,
+    /// PRD #2662 M5a: open the list of hosts the selected Substrate agent's
+    /// network refused, with its allows.
+    BlockedHosts,
     /// PRD #1666 §6.4: open the picker of the selected card's deck messages
     /// that wait on the user's Retry or Cancel.
     InboxAttention,
@@ -118,6 +121,15 @@ pub enum Action {
     /// PRD #1790 decision D4: send the selected card's agent the saved task
     /// the deck held when it started the agent over after a restart.
     SendSavedTask,
+    /// PRD #2662: open the Substrate connection form — the attached deck's
+    /// Substrate settings and the connection check.
+    SubstrateConnection,
+    /// PRD #2662 M9d: open **Add a deck**, which starts the agent that adds
+    /// a deck on another machine or in a Kubernetes cluster, or sets one up
+    /// in a cluster by hand.
+    AddDeck,
+    /// PRD #2662 M9e: Remove deck, on a deck in a cluster.
+    RemoveDeck,
     /// PRD #2905: open the What's new list, at any time.
     WhatsNew,
     /// PRD #2905: dismiss the What's new hint without opening the list.
@@ -468,6 +480,43 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "send_saved_task",
         default: "T",
         description: "Send saved task",
+    },
+    // PRD #2662: the Substrate connection form. `,` is free in command mode.
+    // Last in canonical order, for the reason `host_metrics` is.
+    ActionSpec {
+        action: Action::SubstrateConnection,
+        section: Section::Dashboard,
+        name: "substrate_connection",
+        default: ",",
+        description: "Substrate connection",
+    },
+    // PRD #2662 M5a: the selected Substrate agent's blocked hosts. `b` is
+    // free in command mode. Last in canonical order, for the reason
+    // `host_metrics` is.
+    ActionSpec {
+        action: Action::BlockedHosts,
+        section: Section::Dashboard,
+        name: "blocked_hosts",
+        default: "b",
+        description: "Blocked hosts",
+    },
+    // PRD #2662 M9d: Add a deck. `A` is free in command mode. Last in
+    // canonical order, for the reason `host_metrics` is.
+    ActionSpec {
+        action: Action::AddDeck,
+        section: Section::Dashboard,
+        name: "add_deck",
+        default: "A",
+        description: "Add a deck",
+    },
+    // PRD #2662 M9e: Remove deck, on a deck in a cluster. `D` is free in
+    // command mode. Last in canonical order, for the reason `add_deck` is.
+    ActionSpec {
+        action: Action::RemoveDeck,
+        section: Section::Dashboard,
+        name: "remove_deck",
+        default: "D",
+        description: "Remove deck",
     },
     // PRD #2905: the What's new list and its hint after an upgrade. `W` opens
     // the list at any time and `H` hides (dismisses) the hint while the footer
@@ -1765,10 +1814,15 @@ new_pane = "D"
             c.binding(Action::NewPane).is_unbound(),
             "later normalized-equivalent binding must be unbound, not silently co-firing"
         );
+        // PRD #2662 M9e: `remove_deck`'s default is `D` too, which adds its
+        // own warning; this test is about the one naming `new_pane`.
         assert_eq!(
-            warnings.iter().filter(|w| w.contains("conflict")).count(),
+            warnings
+                .iter()
+                .filter(|w| w.contains("conflict") && w.contains("'new_pane'"))
+                .count(),
             1,
-            "exactly one conflict warning expected: {warnings:?}"
+            "exactly one conflict warning for new_pane expected: {warnings:?}"
         );
 
         // (b) dispatch yields AT MOST ONE action for the colliding event, in

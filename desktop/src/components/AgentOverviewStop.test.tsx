@@ -52,6 +52,54 @@ function runtime(runAction: DeckRuntimeState["runAction"], fleet: DeckFleet = fl
 const row = (deckId: string, agentId: string) => screen.getByTestId(`overview-agent-${agentKey({ daemonId: deckId, id: agentId })}`);
 const confirmation = () => screen.queryByRole("alertdialog");
 
+/// Scenario: A cluster deck's orchestration shows Substrate beside its orchestrator and its worker in the table. After a clear replaces the worker, the replacement keeps the same mark.
+it("substrate/pane/001: an orchestration in Substrate keeps each role's mark after clear", () => {
+  const placed = (workerId: string): DeckFleet => createFixtureFleet("fleet").map((deck) => ({
+    ...deck,
+    agents: deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID
+      ? [{ ...role(FIXTURE_REMOTE_DAEMON_ID, "41", "orchestrator", 0), placement: "Substrate" }, { ...role(FIXTURE_REMOTE_DAEMON_ID, workerId, "worker", 1), placement: "Substrate" }]
+      : [],
+  }));
+  const view = render(<AgentOverview runtime={runtime(vi.fn(), placed("42"))} onNavigate={vi.fn()} />);
+  const check = (workerId: string) => {
+    expect(within(row(FIXTURE_REMOTE_DAEMON_ID, workerId)).getByText("Substrate")).toBeVisible();
+    expect(within(row(FIXTURE_REMOTE_DAEMON_ID, "41")).getByText("Substrate")).toBeVisible();
+    expect(screen.getAllByText("Substrate")).toHaveLength(2);
+  };
+  check("42");
+  view.rerender(<AgentOverview runtime={runtime(vi.fn(), placed("43"))} onNavigate={vi.fn()} />);
+  expect(screen.queryByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_REMOTE_DAEMON_ID, id: "42" })}`)).toBeNull();
+  check("43");
+});
+
+/// Scenario: On a deck whose agents run in Substrate, press Close on a role, then close the whole orchestration. Each question says that closing deletes the sandbox, or the sandboxes, and everything in it, asks the deck about no worktree and offers none to keep. The same question on a deck outside a cluster says nothing of sandboxes and asks about the worktree.
+it("substrate/work/003: closing agents in Substrate says their sandboxes are deleted and offers no worktree", async () => {
+  const preview = vi.fn(async () => undefined);
+  const ask = (placement: string | undefined, open: () => void) => {
+    const fleet = fleetWithOrchestration().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => (agent.tab.kind === "orchestration" && placement ? { ...agent, placement } : agent)) }));
+    const view = render(<AgentOverview runtime={{ ...runtime(vi.fn(), fleet), previewWorktreeClose: preview } as unknown as DeckRuntimeState} onNavigate={vi.fn()} />);
+    open();
+    return view;
+  };
+  const closeRole = () => fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "42")).getByTestId("overview-stop-agent"));
+  const closeTeam = () => fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "42").closest<HTMLElement>(".overview-card, .overview-group")!).getByTestId("overview-close-orchestration"));
+  const one = "The agent's sandbox and everything in it will be deleted.";
+  const team = "The agents' sandboxes and everything in them will be deleted.";
+
+  let view = ask("Substrate", closeRole);
+  expect(confirmation()).toHaveTextContent(one);
+  expect(within(confirmation()!).queryByRole("checkbox")).toBeNull();
+  view.unmount();
+  view = ask("Substrate", closeTeam);
+  expect(confirmation()).toHaveTextContent(team);
+  expect(within(confirmation()!).queryByRole("checkbox")).toBeNull();
+  expect(preview).not.toHaveBeenCalled();
+  view.unmount();
+  ask(undefined, closeRole);
+  expect(confirmation()).not.toHaveTextContent("sandbox");
+  await waitFor(() => expect(preview).toHaveBeenCalled());
+});
+
 describe("orchestration/on-demand/010: open instances in the orchestration view", () => {
   function instances(): DeckFleet {
     return createFixtureFleet("fleet").filter((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID).map((deck) => ({

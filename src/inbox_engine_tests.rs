@@ -4797,10 +4797,10 @@ async fn boundary_058_a_batch_superseded_before_its_release_is_not_handed() {
     let id = listed_id(&hub, "superseded meanwhile");
     let mut newer = open_once(&hub, Some(HOOK_INTEGRATION));
     assert!(newer.next().await.registered.is_some());
-    assert!(
-        older.next().await.superseded,
-        "the older waiter is superseded"
-    );
+    // The older waiter's own line comes only after the held write: whichever
+    // caller's spool work takes the staged batch writes it, and that can be
+    // the older waiter's task, whose dispatch after its registration line
+    // runs as the post stages the batch. Its supersession shows here already.
     assert_eq!(
         attempt_state(&hub, "p", "a", &id, 1, 1).0,
         Stage::Fenced,
@@ -4818,6 +4818,10 @@ async fn boundary_058_a_batch_superseded_before_its_release_is_not_handed() {
     go.send(()).unwrap();
     assert_eq!(posting.join().unwrap().as_str(), id);
     *hub.hold_caps.lock().unwrap() = None;
+    assert!(
+        older.next().await.superseded,
+        "the older waiter is superseded"
+    );
     let batch = newer.handout().await;
     assert_eq!(batch[0].id, id);
     assert_eq!((attempt(&batch[0]).a, attempt(&batch[0]).e), (1, 2));

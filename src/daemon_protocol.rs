@@ -1388,6 +1388,66 @@ pub const CAP_FLEET_VIEW_MESSAGE: &str = "fleet-view-message";
 /// every platform: none of the three arms is `#[cfg]`-gated.
 pub const CAP_TYPED_PRESSES: &str = "typed-presses";
 
+/// Capability string for PRD #2662 M4's viewing signal: the daemon reads
+/// `AttachStream.shown` and answers [`AttachRequest::SetViewerShown`], and
+/// lets an agent in Substrate sleep only while no client shows its pane. A
+/// client sends either only to a daemon whose `Hello` named this. A viewer
+/// that says nothing (an older client) counts as showing the pane, so an
+/// older client keeps every agent it attaches to awake. No
+/// [`PROTOCOL_VERSION`] bump: an optional field and a withheld verb. On both
+/// lists: deck-wide, not Substrate-only.
+pub const CAP_VIEWER_SHOWN: &str = "viewer-shown";
+
+/// Capability string for PRD #2662: this deck is installed in a cluster that
+/// runs Agent Substrate, and its agents run there. It answers
+/// [`AttachRequest::GetSubstrateSettings`],
+/// [`AttachRequest::SetSubstrateSetting`],
+/// [`AttachRequest::TestSubstrateConnection`] and
+/// [`AttachRequest::AllowSubstrateHost`], and fills
+/// [`crate::agent_pty::PlacementView::blocked`]. A client sends those only to
+/// a daemon whose `Hello` named this, so no [`PROTOCOL_VERSION`] bump. Not on
+/// [`DAEMON_CAPABILITIES`], because what is true of one deck's daemon is not
+/// true of the build: [`AttachResponse::for_deck`] adds it.
+pub const CAP_CLUSTER_DECK: &str = "cluster-deck";
+
+/// PRD #2662 M9a: this deck's agent ids outlive its daemon process: its
+/// `Hello` names, in [`AttachResponse::agent_ids`], the id they belong to,
+/// which a later process of the same deck names too, with the same agents
+/// under the same ids. A client that sees the same value after a reconnect
+/// keeps the panes it holds, though [`AttachResponse::instance_id`] names
+/// another process. Advertised by a cluster deck ([`AttachResponse::for_deck`]),
+/// not on [`DAEMON_CAPABILITIES`]; additive, so no [`PROTOCOL_VERSION`] bump.
+pub const CAP_AGENT_IDS_OUTLIVE_PROCESS: &str = "agent-ids-outlive-process";
+
+/// PRD #2662 M9e: this deck answers [`AttachRequest::RemoveDeck`]: it deletes
+/// its agents and everything in its atespace, starts nothing from then on,
+/// and shows that it is being removed
+/// ([`crate::substrate::settings::SubstrateSettingsView::being_removed`]).
+/// Advertised by a cluster deck ([`AttachResponse::for_deck`]), not on
+/// [`DAEMON_CAPABILITIES`]; a client sends the request only to a deck that
+/// names it, so no [`PROTOCOL_VERSION`] bump.
+pub const CAP_REMOVE_DECK: &str = "remove-deck";
+
+/// PRD #2662 M9f: this deck answers [`AttachRequest::ResolveRepository`],
+/// [`AttachRequest::PrepareRepositoryOrchestration`] and
+/// [`AttachRequest::RevokeRepositoryTrust`], and starts agents from a
+/// repository only as one of the starts it prepared. Advertised by a cluster
+/// deck ([`AttachResponse::for_deck`]), not on [`DAEMON_CAPABILITIES`]; a
+/// client sends the requests only to a deck that names it, so no
+/// [`PROTOCOL_VERSION`] bump.
+pub const CAP_REPOSITORY_ORCHESTRATION: &str = "repository-orchestration";
+
+/// PRD #2662 M5a: whom [`AttachRequest::AllowSubstrateHost`] allows a host
+/// for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AllowScope {
+    /// The one agent, until it ends.
+    Agent,
+    /// Every agent on the deck, now and later (`network.allow`).
+    Deck,
+}
+
 /// Capability string for [`AttachRequest::ListOutcomes`] (PRD #1666 part 3,
 /// round 5, plan D10): the deck's recovery rows — reports and dispatch results
 /// set aside because their recipient was gone. Sent only by
@@ -1617,6 +1677,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
+    CAP_VIEWER_SHOWN,
     CAP_ON_DEMAND_ORCHESTRATION,
 ];
 #[cfg(not(unix))]
@@ -1659,6 +1720,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
+    CAP_VIEWER_SHOWN,
     CAP_ON_DEMAND_ORCHESTRATION,
 ];
 
@@ -2586,6 +2648,21 @@ pub enum AttachRequest {
         command: Option<String>,
         #[serde(default)]
         cwd: Option<String>,
+        /// PRD #2662 M9a: the repository the agent works on, in place of
+        /// `cwd`. A deck in a cluster starts agents from nothing else, and
+        /// takes the request as its approval: it is refused to agents
+        /// ([`crate::control_plane`]), so a person sent it. A deck on a
+        /// machine refuses it.
+        ///
+        /// **Sent only to a daemon advertising [`CAP_CLUSTER_DECK`]**, as is
+        /// `size`: an older one drops the key and would start the agent in its
+        /// home. No `PROTOCOL_VERSION` bump: additive optional fields.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<crate::substrate::repository::RepositorySource>,
+        /// PRD #2662 M9a: the size of the agent's sandbox; a number it leaves
+        /// out is the deck's default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<crate::substrate::settings::SizeSettings>,
         #[serde(default = "default_rows")]
         rows: u16,
         #[serde(default = "default_cols")]
@@ -2978,6 +3055,34 @@ pub enum AttachRequest {
         /// `deny_unknown_fields`). Sending it needs no capability check.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_id: Option<String>,
+        /// PRD #2662 M4: whether this client shows the pane now. `Some(false)`
+        /// on a hydrate attach for a pane not on screen; absent counts as
+        /// shown, so an older client keeps the agent awake. Meaningful only
+        /// on an attach that registers a viewer. Sent only to a daemon whose
+        /// `Hello` named [`CAP_VIEWER_SHOWN`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<bool>,
+    },
+    /// PRD #2662 M4: viewer `viewer` (the token from this client's
+    /// `AttachStream`) of agent `id` is now shown on screen, or no longer is.
+    /// Showing a sleeping agent wakes it. On its own short-lived connection,
+    /// like [`Self::Resize`].
+    ///
+    /// **Withheld unless the daemon advertises [`CAP_VIEWER_SHOWN`]**, so no
+    /// [`PROTOCOL_VERSION`] bump.
+    SetViewerShown {
+        id: String,
+        viewer: String,
+        shown: bool,
+        /// Qodo finding 4883751554: the order the client made this update in,
+        /// larger for a later one. A client that gave up waiting on an update
+        /// sends the next one on a new connection, and the one it gave up on
+        /// can still arrive after it; the daemon applies an update only when
+        /// its number is larger than the last one it applied for this viewer,
+        /// so the latest wins. Absent, the update is applied as it arrives.
+        /// Additive and optional: no [`PROTOCOL_VERSION`] bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
     },
     Snapshot {
         id: String,
@@ -3877,6 +3982,135 @@ pub enum AttachRequest {
     CardCatalogEdit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edit: Option<crate::card_catalog::CatalogActionEdit>,
+    },
+    /// PRD #2662: the daemon's Substrate settings (`substrate.toml` beside
+    /// its own `config.toml`), each key with its value in effect and where it
+    /// came from. Reads only. Refused to an agent caller by PRD #1886's gate
+    /// ([`crate::control_plane::agent_access`]). The reply rides back on
+    /// [`AttachResponse::substrate_settings`]. **Withheld unless the daemon
+    /// advertises [`CAP_CLUSTER_DECK`]** on the connection that carries
+    /// it, so no [`PROTOCOL_VERSION`] bump.
+    GetSubstrateSettings {
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
+    /// PRD #2662: set one Substrate setting in the daemon's own
+    /// `substrate.toml` (`value` empty clears it), validated first and written
+    /// atomically under the config lock. A refused value is `ok: false` with
+    /// the reason, nothing written; a request from an agent caller is refused
+    /// by PRD #1886's gate ([`crate::control_plane::agent_access`]): a person
+    /// configures the deck. The reply is the settings after the
+    /// write, on [`AttachResponse::substrate_settings`]. **Withheld unless the
+    /// daemon advertises [`CAP_CLUSTER_DECK`].**
+    SetSubstrateSetting {
+        key: String,
+        value: String,
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
+    /// PRD #2662 M5a: allow `host` (a host name or `*.` pattern) through the
+    /// network of agent `id` (`scope` agent), or of every agent on the deck
+    /// (`scope` deck: added to `network.allow`, and each running agent's
+    /// network rewritten). The host leaves the agents' blocked lists at
+    /// once. The reply carries the settings after a deck-wide allow, on
+    /// [`AttachResponse::substrate_settings`]. A person's act: an agent
+    /// caller is refused by PRD #1886's gate. **Withheld unless the daemon
+    /// advertises [`CAP_CLUSTER_DECK`].**
+    AllowSubstrateHost {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        host: String,
+        scope: AllowScope,
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
+    /// PRD #2662: run the Substrate connection check from the daemon's
+    /// machine with its stored settings, answering each piece's state on
+    /// [`AttachResponse::substrate_test`]. It changes no setting and starts
+    /// no actor. A request from an agent caller is refused by PRD #1886's
+    /// gate ([`crate::control_plane::agent_access`]), with
+    /// [`CLIENT_ONLY_REFUSED_FROM_AGENT`]; one while two checks already run
+    /// is refused too. **Withheld unless the daemon advertises
+    /// [`CAP_CLUSTER_DECK`].**
+    TestSubstrateConnection {
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
+    /// PRD #2662 M9e: remove this deck's agents and everything in its
+    /// atespace ([`crate::substrate::removal`]). The deck notes on its volume
+    /// that it is being removed and starts nothing again, a restart
+    /// included; it ends the starts under way, deletes its agents, sleeping
+    /// ones included, and its templates, and answers on
+    /// [`AttachResponse::deck_removal`] with what is left and why. Sent
+    /// again, it carries on from wherever the last one stopped. A person's
+    /// act: an agent caller is refused by PRD #1886's gate. **Withheld
+    /// unless the daemon advertises [`CAP_REMOVE_DECK`].**
+    RemoveDeck {
+        /// The caller says it runs in an agent's pane of another deck
+        /// ([`crate::control_plane::other_decks_agent_refusal`]): refused.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
+    /// PRD #2662 M9f: what a repository would start on this deck, read at its
+    /// branch's newest commit in a sandbox that is then deleted, and whether
+    /// the deck trusts it: each team of its project file, or the one agent
+    /// `command` starts. Answered on [`AttachResponse::resolved_repository`].
+    /// It records nothing. It can take minutes. **Withheld unless the daemon
+    /// advertises [`CAP_REPOSITORY_ORCHESTRATION`].**
+    ResolveRepository {
+        repository: crate::substrate::repository::RepositorySource,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        /// The one agent's type, when its command does not say it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<crate::event::AgentType>,
+    },
+    /// PRD #2662 M9f: keep the start of a team, or of the one agent `command`
+    /// starts, pinned to `commit`, as [`AttachRequest::ResolveRepository`]
+    /// showed it: `digest` is the one shown, and the deck refuses another.
+    /// Refused too while the deck does not trust it, unless `approve` says a
+    /// person was shown it and started it, which an agent's request may not.
+    /// Answered on [`AttachResponse::prepared_repository`]; each agent is
+    /// then started with [`AttachRequest::StartAgent`], naming it. **Withheld
+    /// unless the daemon advertises [`CAP_REPOSITORY_ORCHESTRATION`].**
+    PrepareRepositoryOrchestration {
+        repository: crate::substrate::repository::RepositorySource,
+        commit: String,
+        digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orchestration: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<crate::event::AgentType>,
+        /// The team's task.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approve: bool,
+        /// The caller says it runs in an agent's pane of another deck: it may
+        /// not approve.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
+    /// PRD #2662 M9f: take back the trust in the repository at `url`,
+    /// whatever was started from it. What runs goes on; the next start asks a
+    /// person again. A person's act. **Withheld unless the daemon advertises
+    /// [`CAP_REPOSITORY_ORCHESTRATION`].**
+    RevokeRepositoryTrust {
+        url: String,
+        /// The caller says it runs in an agent's pane of another deck
+        /// ([`crate::control_plane::other_decks_agent_refusal`]): refused.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
     },
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
@@ -5017,6 +5251,14 @@ pub struct AttachResponse {
     /// older client ignores the key and an older daemon omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
+    /// PRD #2662 M9a: on a cluster deck's live `Hello` reply, the id this
+    /// deck's agent ids belong to, which every daemon process of the deck
+    /// names alike ([`CAP_AGENT_IDS_OUTLIVE_PROCESS`]). The same value after a
+    /// reconnect means each agent id still names the agent it named. It says
+    /// nothing of the process, which [`Self::instance_id`] names. Additive and
+    /// optional, so no [`PROTOCOL_VERSION`] bump.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_ids: Option<String>,
     /// Issue #1760: a service manager started this daemon and starts it again
     /// after a failure-status exit (`crate::daemon_restart::Supervisor`), on the
     /// live daemon's `Hello` reply only. A local restart onto a new build then
@@ -5208,6 +5450,33 @@ pub struct AttachResponse {
     /// request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted_start_over: Option<crate::interrupted_work::StartOverOutcome>,
+    /// PRD #2662: the answer to [`AttachRequest::GetSubstrateSettings`] and
+    /// [`AttachRequest::SetSubstrateSetting`]. Additive and optional; the
+    /// requests are capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substrate_settings: Option<crate::substrate::settings::SubstrateSettingsView>,
+    /// PRD #2662: the answer to [`AttachRequest::TestSubstrateConnection`].
+    /// Additive and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substrate_test: Option<crate::substrate::check::SubstrateTestReport>,
+    /// PRD #2662 M9e: the answer to [`AttachRequest::RemoveDeck`]. Additive
+    /// and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_removal: Option<crate::substrate::removal::DeckRemoval>,
+    /// PRD #2662 M9f: the answer to [`AttachRequest::ResolveRepository`].
+    /// Additive and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_repository: Option<crate::substrate::repository::ResolvedRepository>,
+    /// PRD #2662 M9f: the answer to
+    /// [`AttachRequest::PrepareRepositoryOrchestration`]. Additive and
+    /// optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_repository: Option<crate::substrate::repository::PreparedRepositoryStart>,
+    /// PRD #2662 M9f: the answer to [`AttachRequest::RevokeRepositoryTrust`]:
+    /// whether there was any trust to take back. Additive and optional; the
+    /// request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_revoked: Option<bool>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -5286,6 +5555,38 @@ pub(crate) fn send_saved_task_refusal(
         (Some(theirs), Some(ours)) if theirs == ours => None,
         _ => Some(crate::interrupted_work::SAVED_TASK_OTHER_PROCESS),
     }
+}
+
+/// PRD #2662 M9a: on a cluster deck, the id its agent ids belong to, which an
+/// earlier daemon process of the deck chose ([`keep_agent_ids_of`]).
+static AGENT_IDS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// PRD #2662 M9a: this process's agent ids belong to `id`, which a client
+/// is told in [`AttachResponse::agent_ids`]. For a cluster deck, whose next
+/// daemon process adopts its running agents under the same ids and never
+/// hands an id out again
+/// ([`crate::substrate::cluster_state::ClusterState::agent_ids`]): a client
+/// then finds every agent id naming the agent it named, and keeps its panes.
+/// [`AttachResponse::instance_id`] still names this process alone. The first
+/// call wins.
+pub fn keep_agent_ids_of(id: String) {
+    let _ = AGENT_IDS.set(id);
+}
+
+/// Whether `instance`, which a client names an agent's daemon with, names
+/// this one: this process ([`try_daemon_instance_id`]), or the id this
+/// process's agent ids belong to ([`keep_agent_ids_of`]).
+fn names_this_daemon(instance: Option<&str>) -> bool {
+    names_daemon(
+        instance,
+        try_daemon_instance_id().ok(),
+        AGENT_IDS.get().map(String::as_str),
+    )
+}
+
+/// [`names_this_daemon`]'s rule, on its values.
+fn names_daemon(instance: Option<&str>, process: Option<&str>, agent_ids: Option<&str>) -> bool {
+    instance.is_some_and(|theirs| process == Some(theirs) || agent_ids == Some(theirs))
 }
 
 /// PRD #1666 part 2 (G-fix6): [`daemon_instance_id`], or why this process
@@ -5581,13 +5882,29 @@ impl AttachResponse {
         self
     }
 
+    /// PRD #2662: advertise [`CAP_CLUSTER_DECK`] for a deck installed in its
+    /// cluster, beside what [`Self::with_capabilities`] advertised, less what
+    /// such a deck withholds ([`withheld_on_a_cluster_deck`]).
+    pub fn for_deck(mut self, kind: &crate::substrate::cluster_deck::DeckKind) -> Self {
+        if let Some(capabilities) = self.capabilities.as_mut().filter(|_| kind.is_cluster()) {
+            capabilities.retain(|c| withheld_on_a_cluster_deck(c).is_none());
+            capabilities.push(CAP_CLUSTER_DECK.to_string());
+            capabilities.push(CAP_AGENT_IDS_OUTLIVE_PROCESS.to_string());
+            capabilities.push(CAP_REMOVE_DECK.to_string());
+            capabilities.push(CAP_REPOSITORY_ORCHESTRATION.to_string());
+        }
+        self
+    }
+
     /// PRD #1487: name this daemon process on a handshake reply
-    /// ([`Self::instance_id`]). Only the live daemon's `Hello` handler calls
-    /// it. A process with no identity, which the daemon refuses to start as
-    /// ([`try_daemon_instance_id`]), names none, and a client then sends no
-    /// action aimed at an agent it listed.
+    /// ([`Self::instance_id`]); PRD #2662 M9a: and, on a cluster deck, the id
+    /// its agent ids belong to ([`Self::agent_ids`]). Only the live daemon's
+    /// `Hello` handler calls it. A process with no identity, which the daemon
+    /// refuses to start as ([`try_daemon_instance_id`]), names none, and a
+    /// client then sends no action aimed at an agent it listed.
     pub fn with_instance_id(mut self) -> Self {
         self.instance_id = try_daemon_instance_id().ok().map(str::to_string);
+        self.agent_ids = AGENT_IDS.get().cloned();
         self
     }
 }
@@ -5987,6 +6304,68 @@ pub async fn serve_attach_classified(
     // PRD #1258: one host sample per attach server, shared by every connection
     // so a cache hit holds across clients and reconnects.
     let host_metrics = Arc::new(crate::host_metrics::HostMetricsCache::new());
+    // PRD #2662 M3: the AGENT endpoint is also what an agent on an agent host
+    // reaches, over its pane's link: each such connection is served here, by
+    // `handle_connection`, as an agent caller bound to that pane.
+    #[cfg(unix)]
+    if endpoint == crate::control_plane::EndpointClass::Agent {
+        let runtime = tokio::runtime::Handle::current();
+        let weak_registry = Arc::downgrade(&registry);
+        let event_tx = event_tx.clone();
+        let state = state.clone();
+        let shutdown = shutdown.clone();
+        let scheduler = Arc::downgrade(&scheduler);
+        let reuse_registry = reuse_registry.clone();
+        let worktree_registry = worktree_registry.clone();
+        let restart = Arc::downgrade(&restart);
+        let host_metrics = host_metrics.clone();
+        let service: crate::agent_link::remote_pty::AgentAttachService = Arc::new(
+            move |stream, bound| {
+                let (Some(registry), Some(scheduler), Some(restart)) = (
+                    weak_registry.upgrade(),
+                    scheduler.upgrade(),
+                    restart.upgrade(),
+                ) else {
+                    return;
+                };
+                let event_tx = event_tx.clone();
+                let state = state.clone();
+                let shutdown = shutdown.clone();
+                let reuse_registry = reuse_registry.clone();
+                let worktree_registry = worktree_registry.clone();
+                let host_metrics = host_metrics.clone();
+                runtime.spawn(async move {
+                    let stream = match IpcStream::from_std(stream) {
+                        Ok(stream) => stream,
+                        Err(e) => {
+                            warn!(error = %e, "an agent link's attach connection could not be served");
+                            return;
+                        }
+                    };
+                    let conn = crate::control_plane::Connection::bound_agent(bound);
+                    if let Err(e) = handle_connection(
+                        stream,
+                        registry,
+                        event_tx,
+                        state,
+                        shutdown,
+                        scheduler,
+                        reuse_registry,
+                        worktree_registry,
+                        restart,
+                        host_metrics,
+                        None,
+                        conn,
+                    )
+                    .await
+                    {
+                        tracing::debug!(error = %e, "an agent link's attach connection ended with an error");
+                    }
+                });
+            },
+        );
+        registry.set_agent_attach_service(service);
+    }
     // Issue #1794: an accept error that concerns one connection or a passing
     // shortage (EMFILE, ECONNABORTED, ...) is retried after a capped delay;
     // only an error about the listener itself ends the server.
@@ -6887,6 +7266,580 @@ fn serves_tokenless_orchestration_for_test() -> bool {
             .is_some_and(|v| v == "1")
 }
 
+/// PRD #2662: whether `request` is about Substrate alone, so only a deck
+/// installed in a cluster serves it. Exhaustive with no wildcard arm, as
+/// [`crate::control_plane::agent_access`] is: a new [`AttachRequest`] variant
+/// does not compile until someone decides it here.
+/// PRD #2662 M9a (design section 9): why a deck in a cluster offers none of
+/// the verbs that work on its own folders. Its agents start from a
+/// repository, in sandboxes of their own.
+pub const WITHHELD_ON_A_CLUSTER_DECK: &str = "this deck runs its agents in sandboxes in its \
+     cluster, which start from a git repository, so it has no folders of its own to list, prepare \
+     a team or workflow from, or trust. Start an agent from a repository instead.";
+
+/// PRD #2662 M9a (design section 9): the capabilities a deck in a cluster
+/// withholds, with their verbs refused before any handler
+/// ([`withheld_request`]). Every other capability a deck on a machine
+/// advertises, a deck in a cluster advertises too.
+///
+/// PRD #2662 M9b: `stop-daemon` and `restart-daemon` too, with the
+/// `KIND_SHUTDOWN` frame (the TUI's Stop), because the cluster keeps the deck
+/// running: a client detaches instead ([`SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK`]).
+pub const CLUSTER_WITHHELD_CAPABILITIES: &[&str] = &[
+    CAP_STOP_DAEMON,
+    CAP_RESTART_DAEMON,
+    CAP_LIST_DIRECTORIES,
+    CAP_LIST_DIRECTORIES_OPTIONS,
+    CAP_LIST_PROJECTS,
+    CAP_RESOLVE_PROJECT,
+    CAP_PREPARE_ORCHESTRATION,
+    CAP_PREPARE_WORKFLOW,
+    CAP_PREPARE_DEADLINE,
+    CAP_PREPARED_ROLE_COMMAND,
+    CAP_START_PREPARED_AGENT,
+    CAP_PROJECT_TRUST,
+    CAP_TRUST_REQUESTS,
+    CAP_PROJECT_ROLE_COMMANDS,
+    CAP_KEEP_WORKTREE,
+];
+
+/// Why a deck in a cluster withholds `capability`, or `None` when it offers
+/// it. In an `e2e` build that lets a cluster deck start agents in directories
+/// ([`crate::substrate::repository::E2E_DIRECTORIES_ENV`]), nothing is
+/// withheld: its tests of teams start from folders until M9f.
+pub fn withheld_on_a_cluster_deck(capability: &str) -> Option<&'static str> {
+    if capability == CAP_STOP_DAEMON || capability == CAP_RESTART_DAEMON {
+        return Some(SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK);
+    }
+    (CLUSTER_WITHHELD_CAPABILITIES.contains(&capability)
+        && !crate::substrate::repository::e2e_directories())
+    .then_some(WITHHELD_ON_A_CLUSTER_DECK)
+}
+
+/// PRD #2662 M9b (design section 9): why a deck in a cluster refuses a stop
+/// or a restart from a client, `KIND_SHUTDOWN` included. Its cluster keeps
+/// it running, and starts it again if it stops.
+pub const SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK: &str = "this deck runs in its cluster, which keeps \
+     it running, so a client does not stop or restart it. Detach to close this view: the deck and \
+     its agents keep running.";
+
+/// The withheld capability ([`CLUSTER_WITHHELD_CAPABILITIES`]) `request`
+/// needs, or `None` when a cluster deck serves it.
+fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
+    match request {
+        AttachRequest::ListDirectories { .. } => Some(CAP_LIST_DIRECTORIES),
+        AttachRequest::ListProjects { .. } => Some(CAP_LIST_PROJECTS),
+        AttachRequest::ResolveProject { .. } => Some(CAP_RESOLVE_PROJECT),
+        AttachRequest::PrepareOrchestration { .. } => Some(CAP_PREPARE_ORCHESTRATION),
+        AttachRequest::PrepareWorkflow { .. } => Some(CAP_PREPARE_WORKFLOW),
+        AttachRequest::StartPreparedAgent { .. } => Some(CAP_START_PREPARED_AGENT),
+        AttachRequest::ProjectTrustState { .. } | AttachRequest::ApproveProjectTrust { .. } => {
+            Some(CAP_PROJECT_TRUST)
+        }
+        AttachRequest::DenyTrustRequest { .. } => Some(CAP_TRUST_REQUESTS),
+        AttachRequest::SetProjectRoleCommands { .. } => Some(CAP_PROJECT_ROLE_COMMANDS),
+        AttachRequest::StopDaemon { .. } => Some(CAP_STOP_DAEMON),
+        AttachRequest::RestartDaemon { .. } => Some(CAP_RESTART_DAEMON),
+        AttachRequest::RemoveDeck { .. } => Some(CAP_REMOVE_DECK),
+        AttachRequest::ResolveRepository { .. }
+        | AttachRequest::PrepareRepositoryOrchestration { .. }
+        | AttachRequest::RevokeRepositoryTrust { .. }
+        | AttachRequest::GetSubstrateSettings { .. }
+        | AttachRequest::SetSubstrateSetting { .. }
+        | AttachRequest::AllowSubstrateHost { .. }
+        | AttachRequest::TestSubstrateConnection { .. }
+        | AttachRequest::ListAgents
+        | AttachRequest::StartAgent { .. }
+        | AttachRequest::StopAgent { .. }
+        | AttachRequest::ListOutcomes
+        | AttachRequest::ListInterruptedWork { .. }
+        | AttachRequest::ShowInterrupted { .. }
+        | AttachRequest::DismissRestartNotice { .. }
+        | AttachRequest::ReclaimInterrupted { .. }
+        | AttachRequest::DismissInterrupted { .. }
+        | AttachRequest::RestoreInterrupted { .. }
+        | AttachRequest::StartOverInterrupted { .. }
+        | AttachRequest::SendSavedTask { .. }
+        | AttachRequest::CloseAgents { .. }
+        | AttachRequest::AddressedMessage { .. }
+        | AttachRequest::AttachStream { .. }
+        | AttachRequest::SetViewerShown { .. }
+        | AttachRequest::Snapshot { .. }
+        | AttachRequest::Resize { .. }
+        | AttachRequest::SetAgentLabel { .. }
+        | AttachRequest::SubscribeEvents { .. }
+        | AttachRequest::SubscribeEventsWithSnapshot { .. }
+        | AttachRequest::Hello { .. }
+        | AttachRequest::ReloadSchedules
+        | AttachRequest::RunNow { .. }
+        | AttachRequest::DispatchWorktreeClosePreview { .. }
+        | AttachRequest::FocusGained { .. }
+        | AttachRequest::RecordOrchestratorContext { .. }
+        | AttachRequest::NewAgentOptions { .. }
+        | AttachRequest::SeedLastCommand { .. }
+        | AttachRequest::PostMessage { .. }
+        | AttachRequest::GenerateConfig { .. }
+        | AttachRequest::InboxRetry { .. }
+        | AttachRequest::InboxCancel { .. }
+        | AttachRequest::ListInbox { .. }
+        | AttachRequest::HostMetrics
+        | AttachRequest::ListAgentCards
+        | AttachRequest::AgentCardCatalog
+        | AttachRequest::InvokeCardAction { .. }
+        | AttachRequest::InvokeCardActionBatch { .. }
+        | AttachRequest::CardCatalogEdit { .. }
+        | AttachRequest::AgentOpened { .. }
+        | AttachRequest::ListFleetViews
+        | AttachRequest::RequestFleetView { .. }
+        | AttachRequest::SendFleetViewMessage { .. }
+        | AttachRequest::TypedPress { .. }
+        | AttachRequest::TypedCardActionBatch { .. }
+        | AttachRequest::CancelTypedPress { .. }
+        | AttachRequest::TypedPressStatus { .. }
+        | AttachRequest::FleetControl { .. }
+        | AttachRequest::AnswerAgentPermission { .. }
+        | AttachRequest::WatchAgentPermissions => None,
+        #[cfg(feature = "e2e")]
+        AttachRequest::E2eComposerControl { .. } => None,
+    }
+}
+
+fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
+    match request {
+        AttachRequest::GetSubstrateSettings { .. }
+        | AttachRequest::SetSubstrateSetting { .. }
+        | AttachRequest::AllowSubstrateHost { .. }
+        | AttachRequest::TestSubstrateConnection { .. }
+        | AttachRequest::RemoveDeck { .. }
+        | AttachRequest::ResolveRepository { .. }
+        | AttachRequest::PrepareRepositoryOrchestration { .. }
+        | AttachRequest::RevokeRepositoryTrust { .. } => true,
+        AttachRequest::ListAgents
+        | AttachRequest::StartAgent { .. }
+        | AttachRequest::StopAgent { .. }
+        | AttachRequest::ListOutcomes
+        | AttachRequest::ListInterruptedWork { .. }
+        | AttachRequest::ShowInterrupted { .. }
+        | AttachRequest::DismissRestartNotice { .. }
+        | AttachRequest::ReclaimInterrupted { .. }
+        | AttachRequest::DismissInterrupted { .. }
+        | AttachRequest::RestoreInterrupted { .. }
+        | AttachRequest::StartOverInterrupted { .. }
+        | AttachRequest::SendSavedTask { .. }
+        | AttachRequest::CloseAgents { .. }
+        | AttachRequest::AddressedMessage { .. }
+        | AttachRequest::AttachStream { .. }
+        | AttachRequest::SetViewerShown { .. }
+        | AttachRequest::Snapshot { .. }
+        | AttachRequest::Resize { .. }
+        | AttachRequest::SetAgentLabel { .. }
+        | AttachRequest::SubscribeEvents { .. }
+        | AttachRequest::SubscribeEventsWithSnapshot { .. }
+        | AttachRequest::Hello { .. }
+        | AttachRequest::ReloadSchedules
+        | AttachRequest::RunNow { .. }
+        | AttachRequest::DispatchWorktreeClosePreview { .. }
+        | AttachRequest::ListProjects { .. }
+        | AttachRequest::ResolveProject { .. }
+        | AttachRequest::PrepareOrchestration { .. }
+        | AttachRequest::PrepareWorkflow { .. }
+        | AttachRequest::StartPreparedAgent { .. }
+        | AttachRequest::FocusGained { .. }
+        | AttachRequest::RecordOrchestratorContext { .. }
+        | AttachRequest::StopDaemon { .. }
+        | AttachRequest::ListDirectories { .. }
+        | AttachRequest::NewAgentOptions { .. }
+        | AttachRequest::SeedLastCommand { .. }
+        | AttachRequest::ProjectTrustState { .. }
+        | AttachRequest::ApproveProjectTrust { .. }
+        | AttachRequest::SetProjectRoleCommands { .. }
+        | AttachRequest::DenyTrustRequest { .. }
+        | AttachRequest::PostMessage { .. }
+        | AttachRequest::GenerateConfig { .. }
+        | AttachRequest::InboxRetry { .. }
+        | AttachRequest::InboxCancel { .. }
+        | AttachRequest::ListInbox { .. }
+        | AttachRequest::RestartDaemon { .. }
+        | AttachRequest::HostMetrics
+        | AttachRequest::ListAgentCards
+        | AttachRequest::AgentCardCatalog
+        | AttachRequest::InvokeCardAction { .. }
+        | AttachRequest::InvokeCardActionBatch { .. }
+        | AttachRequest::CardCatalogEdit { .. }
+        | AttachRequest::AgentOpened { .. }
+        | AttachRequest::ListFleetViews
+        | AttachRequest::RequestFleetView { .. }
+        | AttachRequest::SendFleetViewMessage { .. }
+        | AttachRequest::TypedPress { .. }
+        | AttachRequest::TypedCardActionBatch { .. }
+        | AttachRequest::CancelTypedPress { .. }
+        | AttachRequest::TypedPressStatus { .. }
+        | AttachRequest::FleetControl { .. }
+        | AttachRequest::AnswerAgentPermission { .. }
+        | AttachRequest::WatchAgentPermissions => false,
+        #[cfg(feature = "e2e")]
+        AttachRequest::E2eComposerControl { .. } => false,
+    }
+}
+
+/// PRD #2662 M9f: why a request that approves a repository is refused to an
+/// agent, of this deck or another.
+pub const APPROVAL_IS_A_PERSONS: &str = "Refused: only a person approves what a repository's \
+     agents may do. Ask them to start it from the TUI or the desktop app. Nothing was started.";
+
+/// PRD #2662 M9f: the three requests about a repository. `by_agent` is how
+/// the request arrived, not what it says.
+#[cfg(unix)]
+async fn repository_request(
+    registry: &Arc<AgentPtyRegistry>,
+    request: AttachRequest,
+    by_agent: bool,
+) -> Result<AttachResponse, String> {
+    use crate::substrate::repository_runs::{self as runs, Ask, What};
+    if crate::substrate::removal::is_removing() {
+        return Err(crate::substrate::removal::BEING_REMOVED.to_string());
+    }
+    let mut resp = AttachResponse::ok();
+    match request {
+        AttachRequest::ResolveRepository {
+            repository,
+            command,
+            agent_type,
+        } => {
+            let what = What::of(command, agent_type, None);
+            resp.resolved_repository = Some(runs::resolve(registry, &repository, &what).await?);
+        }
+        AttachRequest::PrepareRepositoryOrchestration {
+            repository,
+            commit,
+            digest,
+            orchestration,
+            command,
+            agent_type,
+            task,
+            approve,
+            from_agent_pane,
+        } => {
+            if approve && (by_agent || from_agent_pane) {
+                return Err(APPROVAL_IS_A_PERSONS.into());
+            }
+            let ask = Ask {
+                source: repository,
+                commit,
+                digest,
+                what: What::of(command, agent_type, orchestration),
+                task,
+                approved: approve,
+            };
+            resp.prepared_repository = Some(runs::prepare(registry, ask).await?);
+        }
+        AttachRequest::RevokeRepositoryTrust { url, .. } => {
+            resp.trust_revoked = Some(runs::revoke(registry, &url)?);
+        }
+        _ => return Err("not a request about a repository".to_string()),
+    }
+    Ok(resp)
+}
+
+/// No Windows deck runs in a cluster, so none gets here.
+#[cfg(not(unix))]
+async fn repository_request(
+    _registry: &Arc<AgentPtyRegistry>,
+    _request: AttachRequest,
+    _by_agent: bool,
+) -> Result<AttachResponse, String> {
+    Err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER.to_string())
+}
+
+/// PRD #2662 M5a: [`AttachRequest::AllowSubstrateHost`]'s handling.
+async fn allow_substrate_host(
+    registry: &Arc<crate::agent_pty::AgentPtyRegistry>,
+    id: Option<String>,
+    host: String,
+    scope: AllowScope,
+) -> AttachResponse {
+    allow_substrate_host_pausing(registry, id, host, scope, None).await
+}
+
+/// Every running agent in Substrate, by its id.
+#[cfg(unix)]
+fn running_in_substrate(
+    registry: &AgentPtyRegistry,
+) -> Vec<(String, Arc<crate::agent_link::remote_pty::RemoteLaunch>)> {
+    registry
+        .agent_ids()
+        .into_iter()
+        .filter_map(|agent| {
+            let launch = registry.remote_launch_of(&agent)?;
+            Some((agent, launch))
+        })
+        .collect()
+}
+
+/// Blocking: save a person's change to one Substrate setting. A change to the
+/// deck's network is queued for the running agents too (Qodo 4896924950), so
+/// a site taken out of it is withdrawn from them and no earlier allow brings
+/// it back; an agent whose write fails says so on its card. One that adds a
+/// site is checked against every running agent before it is saved, as a deck
+/// allow is (audit A18-3).
+fn edit_substrate_setting(
+    registry: &AgentPtyRegistry,
+    edit: &crate::substrate::settings::SubstrateSettingEdit,
+) -> Result<(), String> {
+    use crate::substrate::cluster_deck::{FIXED_AT_INSTALL, ONLY_IN_A_CLUSTER};
+    let install = registry.deck_kind().install().ok_or(ONLY_IN_A_CLUSTER)?;
+    if install.fixes(&edit.key) {
+        return Err(format!("{} {FIXED_AT_INSTALL}", edit.key));
+    }
+    if let Some(why) = crate::substrate::settings::cluster_deck_edit_refusal(edit) {
+        return Err(why);
+    }
+    registry.deck_network().edit(
+        edit,
+        |candidate| {
+            #[cfg(unix)]
+            if let Err(refused) = fits_every_agent(registry, candidate) {
+                return Err(format!(
+                    "{} was not saved, because these running agents' network could not take it: \
+                     {refused}",
+                    edit.key
+                ));
+            }
+            #[cfg(not(unix))]
+            let _ = candidate;
+            Ok(())
+        },
+        |revision, network| {
+            #[cfg(unix)]
+            for (_, launch) in running_in_substrate(registry) {
+                launch.catch_up(revision, network);
+            }
+            #[cfg(not(unix))]
+            let _ = (revision, network);
+        },
+    )
+}
+
+/// Whether every running agent's policy would still fit with the deck's
+/// network as `candidate` has it; `Err` names each agent whose would not, and
+/// why.
+#[cfg(unix)]
+fn fits_every_agent(
+    registry: &AgentPtyRegistry,
+    candidate: &crate::substrate::settings::NetworkSettings,
+) -> Result<(), String> {
+    let refused: Vec<String> = running_in_substrate(registry)
+        .into_iter()
+        .filter_map(|(agent, launch)| {
+            let why = launch.deck_fits(candidate).err()?;
+            Some(format!("{agent}: {why}"))
+        })
+        .collect();
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("; "))
+    }
+}
+
+/// Unit tests' pause of a deck allow, once its settings are saved and before
+/// they are queued for any running agent (on the save's blocking thread):
+/// the allow sends on the first and waits on the second.
+type DeckAllowPause = Option<(
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+)>;
+
+/// [`allow_substrate_host`], with a unit test's `pause`.
+async fn allow_substrate_host_pausing(
+    registry: &Arc<crate::agent_pty::AgentPtyRegistry>,
+    id: Option<String>,
+    host: String,
+    scope: AllowScope,
+    pause: DeckAllowPause,
+) -> AttachResponse {
+    let host = match crate::substrate::egress::validate_pattern(&host) {
+        Ok(host) => host,
+        Err(why) => return AttachResponse::err(why),
+    };
+    #[cfg(unix)]
+    {
+        match scope {
+            AllowScope::Agent => {
+                let Some(id) = id else {
+                    return AttachResponse::err("name the agent to allow the host for");
+                };
+                // A pane id names its agent too (`substrate allow --pane`).
+                let launch = launch_of(registry, &id);
+                let Some(launch) = launch else {
+                    return AttachResponse::err(format!("agent {id} does not run in Substrate"));
+                };
+                let path = registry.deck_network().settings_path();
+                let settings = tokio::task::spawn_blocking(move || {
+                    crate::substrate::settings::load_from(&path)
+                })
+                .await
+                .unwrap_or_else(|_| Err("reading the Substrate settings did not finish".into()));
+                if let Some(why) = match settings {
+                    Ok(settings) => settings.access_refusal(),
+                    Err(why) => Some(why),
+                } {
+                    return AttachResponse::err(format!("{host} was not allowed: {why}"));
+                }
+                // Review R13-1, R14-1: queued for the agent's writer, and
+                // its outcome waited on for a bounded time, so an agent that
+                // is starting, or whose writer is busy, holds up this answer
+                // only that long. The allow stays queued; if it is refused
+                // after this answer, nothing is kept to say so: a host the
+                // card showed blocked stays there, and allowing it again
+                // answers why (audit A14-4).
+                let in_flight = || registry.deck_network().in_flight();
+                let pending = match launch.allow_host(&host, &in_flight) {
+                    Ok(pending) => pending,
+                    Err(why) => return AttachResponse::err(why),
+                };
+                let limit = registry.deck_network().reach_limit();
+                match tokio::time::timeout(limit, pending.outcome()).await {
+                    Ok(Some(Ok(()))) => AttachResponse::ok(),
+                    Ok(Some(Err(why))) => AttachResponse::err(why),
+                    Ok(None) => AttachResponse::err(format!(
+                        "{host} was not allowed for agent {id}: its pane closed"
+                    )),
+                    Err(_) => AttachResponse::err(format!(
+                        "{host} is still being allowed for agent {id}: it is starting, or \
+                         another change to its network is being written, and the allow goes \
+                         on once that is done."
+                    )),
+                }
+            }
+            AllowScope::Deck => {
+                // Review R13-1: a save that takes long holds up this answer
+                // for at most `ANSWER_LIMIT`. Its settings are queued for the
+                // running agents by the save itself, so they reach them
+                // whether or not this answer waited.
+                match tokio::time::timeout(
+                    crate::substrate::deck_network::ANSWER_LIMIT,
+                    allow_on_deck(registry, host.clone(), pause),
+                )
+                .await
+                {
+                    Ok(answer) => answer,
+                    Err(_) => AttachResponse::err(format!(
+                        "{host} is still being added to the deck's network: saving the deck's \
+                         settings or writing the running agents' networks is taking long. It \
+                         goes on; an agent it does not reach says so on its card."
+                    )),
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (registry, id, host, scope, pause);
+        AttachResponse::err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER)
+    }
+}
+
+/// [`allow_substrate_host`]'s deck-wide allow (audit A10-3, A11-2, A11-3,
+/// A12-1, review R12-2, R13-1, R14-1, R14-3).
+///
+/// Every running agent in Substrate is asked, before the setting is saved,
+/// whether its policy would still fit with the host added and what is in
+/// force and queued for it (a check, nothing written); one that would not
+/// fit refuses the allow, and nothing is saved. Once saved, the settings are
+/// numbered with a revision and queued for every running agent's writer,
+/// under the save's lock. The answer waits up to the reach limit for their
+/// outcomes and names each agent whose write was refused (its card says so
+/// until a later write of the deck's settings succeeds) or is still queued.
+#[cfg(unix)]
+async fn allow_on_deck(
+    registry: &Arc<crate::agent_pty::AgentPtyRegistry>,
+    host: String,
+    pause: DeckAllowPause,
+) -> AttachResponse {
+    let saved = {
+        let registry = Arc::clone(registry);
+        let host = host.clone();
+        tokio::task::spawn_blocking(move || {
+            let running = || running_in_substrate(&registry);
+            registry.deck_network().save_allow(
+                &host,
+                |candidate| {
+                    fits_every_agent(&registry, candidate).map_err(|refused| {
+                        format!(
+                            "{host} was not added to the deck's network, because these running \
+                             agents' network could not take it: {refused}"
+                        )
+                    })
+                },
+                |revision, network| {
+                    if let Some((reached, release)) = pause {
+                        let _ = reached.send(());
+                        let _ = release.blocking_recv();
+                    }
+                    running()
+                        .into_iter()
+                        .map(|(agent, launch)| {
+                            let pending = launch.push_deck(revision, network.clone(), &host);
+                            (agent, pending)
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+        })
+        .await
+    };
+    let pushed = match saved {
+        Ok(Ok((_, _, pushed))) => pushed,
+        Ok(Err(why)) => return AttachResponse::err(why),
+        Err(_) => return AttachResponse::err("the deck's network was not saved"),
+    };
+    let deadline = tokio::time::Instant::now() + registry.deck_network().reach_limit();
+    let (mut failed, mut slow) = (Vec::new(), Vec::new());
+    for (agent, pending) in pushed {
+        match tokio::time::timeout_at(deadline, pending.outcome()).await {
+            Ok(Some(Ok(()))) => {}
+            Ok(Some(Err(why))) => failed.push(format!("{agent}: {why}")),
+            // Its pane closed: nothing runs there to update.
+            Ok(None) => {}
+            Err(_) => slow.push(agent),
+        }
+    }
+    let reading = Arc::clone(registry);
+    let view = tokio::task::spawn_blocking(move || substrate_settings_view(&reading).ok())
+        .await
+        .ok()
+        .flatten();
+    let mut problems = Vec::new();
+    if !failed.is_empty() {
+        problems.push(format!(
+            "these running agents were not updated, and their cards say so: {}",
+            failed.join("; ")
+        ));
+    }
+    if !slow.is_empty() {
+        problems.push(format!(
+            "these running agents are still being updated (starting, or another change to \
+             their network is being written); a card says so if its update fails: {}",
+            slow.join(", ")
+        ));
+    }
+    if problems.is_empty() {
+        AttachResponse {
+            substrate_settings: view,
+            ..AttachResponse::ok()
+        }
+    } else {
+        AttachResponse {
+            substrate_settings: view,
+            ..AttachResponse::err(format!(
+                "{host} was added to the deck's network, but {}",
+                problems.join("; and ")
+            ))
+        }
+    }
+}
+
 /// Issue #1445: [`AttachRequest::RecordOrchestratorContext`]'s handling — check
 /// the report and, if it holds, move the orchestration's recorded context file
 /// to the one the re-arm published.
@@ -7507,6 +8460,21 @@ async fn pause_before_seed_post(pane_id: &str) {
     }
 }
 
+/// The launch of agent `id`, which may name its pane instead.
+#[cfg(unix)]
+fn launch_of(
+    registry: &AgentPtyRegistry,
+    id: &str,
+) -> Option<Arc<crate::agent_link::remote_pty::RemoteLaunch>> {
+    registry.remote_launch_of(id).or_else(|| {
+        registry
+            .agent_records()
+            .into_iter()
+            .find(|r| r.pane_id_env.as_deref() == Some(id))
+            .and_then(|r| registry.remote_launch_of(&r.id))
+    })
+}
+
 /// The whole of [`AttachRequest::StopAgent`] for agent `id`: its pane-scoped
 /// cleanup, the stop itself and the dispatched-worktree cleanup or keep. PRD
 /// #2374: shared with an agent card's close, so a card's close is the same
@@ -7871,6 +8839,193 @@ pub(crate) async fn stop_agent_steps(
     }
 }
 
+/// PRD #2662: how many Substrate connection checks one daemon runs at once;
+/// a request beyond them is refused rather than queued.
+static SUBSTRATE_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// PRD #2662: the daemon's Substrate settings as a client sees them; `Err`
+/// on a deck that is not in a cluster. A file that cannot be read answers the
+/// empty settings with the reason among its problems.
+///
+/// PRD #2662 M9a (security audit of M9a part 2, finding 6): its problems also
+/// name each closed agent whose sandbox could not be deleted, which the deck
+/// tries again at its next start.
+fn substrate_settings_view(
+    registry: &AgentPtyRegistry,
+) -> Result<crate::substrate::settings::SubstrateSettingsView, String> {
+    use crate::substrate::{cluster_deck::ONLY_IN_A_CLUSTER, settings};
+    let install = registry.deck_kind().install().ok_or(ONLY_IN_A_CLUSTER)?;
+    let path = settings::settings_path();
+    let (stored, mut problems) = match settings::load_from(&path) {
+        Ok(stored) => (stored, Vec::new()),
+        Err(reason) => (settings::SubstrateSettings::default(), vec![reason]),
+    };
+    problems.extend(settings::size_not_saved());
+    if let Some(state) = registry.cluster_state() {
+        problems.extend(state.not_deleted());
+    }
+    // PRD #2662 M9b review P2-6: the certificate-request warning the deck
+    // found at its start or on its last readiness check.
+    problems.extend(crate::substrate::check::certificate_warning());
+    let mut view = settings::view(&stored, &path, install, problems);
+    view.being_removed = crate::substrate::removal::is_removing();
+    Ok(view)
+}
+
+/// PRD #2662 M9e: [`AttachRequest::RemoveDeck`]: note the removal on the
+/// deck's volume and refuse every start from then on, wait for the creates
+/// under way, close every agent, then empty the atespace.
+async fn remove_deck(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    worktree_registry: &crate::worktree::WorktreeRegistry,
+) -> AttachResponse {
+    use crate::substrate::removal;
+    let Some(cluster) = registry.cluster_state() else {
+        return AttachResponse::err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER);
+    };
+    let dir = cluster.dir().to_path_buf();
+    match tokio::task::spawn_blocking(move || removal::begin(&dir)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => return AttachResponse::err(why),
+        Err(_) => return AttachResponse::err("Nothing was removed: the removal did not start."),
+    }
+    // Another client's removal, or the one a restart carried on, ends first.
+    let turn = removal::sweep_turn().await;
+    let unanswered = turn.wait_for_creates(removal::CREATE_WAIT).await;
+    for record in registry.agent_records() {
+        let (outcome, hold) = stop_agent_request(
+            &record.id,
+            false,
+            registry,
+            state,
+            event_tx,
+            worktree_registry,
+        )
+        .await;
+        if let Err(why) = outcome {
+            tracing::warn!(agent_id = %record.id, why, "removing the deck: an agent did not close; its sandbox is deleted with the atespace's contents");
+        }
+        drop(hold);
+    }
+    AttachResponse {
+        deck_removal: Some(sweep_deck(&turn, registry, &unanswered).await),
+        ..AttachResponse::ok()
+    }
+}
+
+/// PRD #2662 M9e: empty this deck's atespace ([`crate::substrate::removal::sweep`]),
+/// counting `unanswered` creates as left. `turn` is this sweep's.
+pub(crate) async fn sweep_deck(
+    turn: &crate::substrate::removal::SweepTurn,
+    registry: &AgentPtyRegistry,
+    unanswered: &[crate::substrate::removal::Pending],
+) -> crate::substrate::removal::DeckRemoval {
+    use crate::substrate::removal::sweep;
+    // Only a cluster deck, which runs on unix, reaches Substrate's control API.
+    #[cfg(unix)]
+    use crate::substrate::removal::{DeckRemoval, unreachable};
+    match registry.deck_kind() {
+        #[cfg(unix)]
+        crate::substrate::cluster_deck::DeckKind::Cluster(deck) => {
+            let path = registry.deck_network().settings_path();
+            let settings = tokio::task::spawn_blocking(move || {
+                crate::substrate::settings::load_from(&path).unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            let connection = crate::substrate::actors::Connection::for_deck(deck, &settings);
+            let atespace = connection.resolved.atespace.clone();
+            match connection.control().await {
+                Ok(control) => {
+                    let mut space = crate::substrate::control::RemovalSpace {
+                        control,
+                        atespace: atespace.clone(),
+                    };
+                    sweep(turn, &mut space, &atespace, unanswered).await
+                }
+                // A deck that never created anything in its atespace, such as
+                // one installed before the Substrate owner's step, has
+                // nothing there to delete (PRD #2662 M9e review E9).
+                Err(_) if unanswered.is_empty() && crate::substrate::removal::never_created() => {
+                    DeckRemoval {
+                        atespace,
+                        deleted: 0,
+                        left: Vec::new(),
+                    }
+                }
+                Err(why) => unreachable(atespace, &why),
+            }
+        }
+        // The e2e stand-in for a cluster runs its agents on this machine:
+        // nothing is left once they are closed, but an unanswered create.
+        _ => {
+            #[cfg(not(feature = "e2e"))]
+            let mut space = StandInAtespace::default();
+            #[cfg(feature = "e2e")]
+            let mut space = {
+                let (actors, templates) = crate::substrate::test_hooks::atespace_objects();
+                StandInAtespace { actors, templates }
+            };
+            sweep(turn, &mut space, "", unanswered).await
+        }
+    }
+}
+
+/// The atespace of a deck that has none: empty, but for the objects an e2e
+/// build's [`crate::substrate::test_hooks::ATESPACE_ENV`] names.
+#[derive(Default)]
+struct StandInAtespace {
+    actors: Vec<String>,
+    templates: Vec<String>,
+}
+
+impl crate::substrate::removal::Atespace for StandInAtespace {
+    async fn actors(&mut self) -> Result<Vec<String>, crate::substrate::removal::Listing> {
+        Ok(self.actors.clone())
+    }
+    async fn delete_actor(
+        &mut self,
+        name: &str,
+    ) -> Result<(), crate::substrate::removal::DeleteError> {
+        self.actors.retain(|actor| actor != name);
+        Ok(())
+    }
+    async fn templates(&mut self) -> Result<Vec<String>, crate::substrate::removal::Listing> {
+        Ok(self.templates.clone())
+    }
+    async fn delete_template(
+        &mut self,
+        name: &str,
+    ) -> Result<(), crate::substrate::removal::DeleteError> {
+        self.templates.retain(|template| template != name);
+        Ok(())
+    }
+}
+
+/// PRD #2662: [`AttachRequest::TestSubstrateConnection`]'s answer, or why
+/// this deck has none.
+async fn test_substrate_connection(
+    kind: &crate::substrate::cluster_deck::DeckKind,
+) -> Result<crate::substrate::check::SubstrateTestReport, String> {
+    let _running = SUBSTRATE_CHECKS.try_acquire().map_err(|_| {
+        "another Substrate connection check is running on this deck; test again when it has finished"
+    })?;
+    #[cfg(feature = "e2e")]
+    if let Some(report) = crate::substrate::test_hooks::fixture_report().await {
+        return Ok(report);
+    }
+    let deck = kind
+        .cluster()
+        .ok_or(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER)?;
+    let path = crate::substrate::settings::settings_path();
+    let settings =
+        tokio::task::spawn_blocking(move || crate::substrate::settings::load_from(&path))
+            .await
+            .map_err(|_| "reading the Substrate settings did not finish")??;
+    Ok(crate::substrate::check::run(&settings, deck).await)
+}
+
 /// PRD #1886 (design 3.2): refuse a request from an agent caller with
 /// [`CLIENT_ONLY_REFUSED_FROM_AGENT`] on the `KIND_RESP` error channel, log it
 /// once, and end the connection. The write side is shut first and what the
@@ -7979,6 +9134,16 @@ async fn handle_connection(
             );
             return Ok(());
         }
+        // PRD #2662 M9b: a deck in a cluster is not stopped from a client.
+        // Refused as a restart under way refuses it, with a `KIND_RESP`
+        // error, which `send_shutdown` reports as a failed Stop.
+        if registry.deck_kind().is_cluster() {
+            let resp = AttachResponse::err(SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK.to_string());
+            if let Err(e) = write_resp(&mut stream, &resp).await {
+                warn!(error = %e, "failed to write the KIND_SHUTDOWN refusal");
+            }
+            return Ok(());
+        }
         // PRD #1886 (design 3.3, 7.1): judged by the class stored at accept.
         // An agent caller's stop is the one-time confirmation's ground: served
         // only once the person let agents stop the deck.
@@ -8058,6 +9223,16 @@ async fn handle_connection(
             return Ok(());
         }
     };
+    // PRD #2662 M3: a connection an agent in an actor made, carried over its
+    // pane's link, is bound to that pane: a request claiming another caller
+    // is refused before anything else looks at it.
+    if conn.bound.is_some()
+        && let Some(text) = serde_json::from_slice::<serde_json::Value>(&frame.1)
+            .ok()
+            .and_then(|request| conn.claim_refusal(&request))
+    {
+        return refuse_agent_caller_with(stream, &conn, "foreign-caller-claim", text).await;
+    }
     // PRD #1886 (design 3.1): an agent caller gets the agent set and nothing
     // else, decided by the class stored when the connection was accepted.
     if conn.caller.is_agent() {
@@ -8079,6 +9254,30 @@ async fn handle_connection(
         } else if !access.reaches_handler() {
             return refuse_agent_caller(stream, &conn, &name()).await;
         }
+    }
+
+    // PRD #2662 M9c: a caller that says it is an agent in a pane of another
+    // deck, which this daemon cannot see for itself. It only ever lowers what
+    // the caller may do.
+    if let Some(text) = crate::control_plane::other_decks_agent_refusal(&req) {
+        return refuse_agent_caller_with(stream, &conn, "other-decks-agent", text).await;
+    }
+
+    // PRD #2662: refused here for all of them, before any handler looks at a
+    // file or an agent. A client asks only a deck that advertises
+    // `CAP_CLUSTER_DECK`; a raw request gets the same answer.
+    if needs_a_cluster_deck(&req) && !registry.deck_kind().is_cluster() {
+        let refused = crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER;
+        write_resp(&mut stream, &AttachResponse::err(refused)).await?;
+        return Ok(());
+    }
+    // PRD #2662 M9a: and what a deck in a cluster withholds, before any
+    // handler reads a path. A client asks only what the deck advertised.
+    if registry.deck_kind().is_cluster()
+        && let Some(refused) = withheld_request(&req).and_then(withheld_on_a_cluster_deck)
+    {
+        write_resp(&mut stream, &AttachResponse::err(refused)).await?;
+        return Ok(());
     }
 
     // PRD #819 audit follow-up: `StartPreparedAgent` is `StartAgent` plus a
@@ -8158,6 +9357,8 @@ async fn handle_connection(
                 AttachRequest::StartAgent {
                     command,
                     cwd,
+                    repository: None,
+                    size: None,
                     rows,
                     cols,
                     env,
@@ -8254,6 +9455,10 @@ async fn handle_connection(
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             }
+            // PRD #2662 M9a: a person's client also sees the agents whose
+            // start failed, until their panes are closed.
+            records.extend(registry.failed_start_records());
+            records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(0));
             // PRD #162: enrich each registry record with the daemon's live,
             // event-derived session state so a reconnecting TUI restores the
             // real status / agent type / active tool / tool count / prompt
@@ -8509,6 +9714,8 @@ async fn handle_connection(
         AttachRequest::StartAgent {
             command,
             cwd,
+            repository,
+            size,
             rows,
             cols,
             env,
@@ -8789,6 +9996,36 @@ async fn handle_connection(
                 }
                 _ => (command, agent_type, display_name, seed),
             };
+            // PRD #2662 M9f: a role of a team from a repository runs as the
+            // project file of the prepared commit says, and the orchestrator
+            // is told its role and its task by the deck, since its sandbox
+            // has no file of the deck's to read them from.
+            #[cfg(unix)]
+            let (command, agent_type, display_name, seed) = {
+                let prepared = repository
+                    .as_ref()
+                    .and_then(|from| from.prepared.as_deref());
+                let role = prepared.map(|id| {
+                    crate::substrate::repository_runs::role(&registry, id, tab_membership.as_ref())
+                });
+                match role.transpose() {
+                    Ok(Some(Some(run))) => (
+                        Some(run.role.command.clone()),
+                        run.role.resolved_agent_type(),
+                        display_name.or(Some(run.role.name)),
+                        run.context.or(seed),
+                    ),
+                    Ok(_) => (command, agent_type, display_name, seed),
+                    Err(why) => {
+                        write_resp(
+                            &mut stream,
+                            &AttachResponse::start_refused(format!("start-agent: {why}")),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                }
+            };
 
             // PRD #1790 §1.5, review R7: while the daemon's automatic restore
             // is bringing back an agent with this command in this folder, or
@@ -8892,7 +10129,12 @@ async fn handle_connection(
                     }),
                     _ => None,
                 });
-            let cwd_for_state = cwd.clone();
+            // PRD #2662 M9f: a team from a repository has no folder of its
+            // own but the one its start was prepared in.
+            let cwd_for_state = cwd.clone().or_else(|| {
+                repository.as_ref()?.prepared.as_ref()?;
+                orchestration_meta.as_ref()?.orchestration_cwd.clone()
+            });
             // Issue #1540: whether an accepted start becomes the deck's last
             // command. Decided here, from the request as it stands, because
             // `tab_membership` moves into the spawn. A role start — a prepared
@@ -8912,6 +10154,26 @@ async fn handle_connection(
                         "start-agent: authoring_kind and client_seeded_kind are mutually \
                          exclusive; nothing was started",
                     ),
+                )
+                .await?;
+                return Ok(());
+            }
+            // PRD #2662 M9d: the agent that sets up a deck in a cluster runs
+            // the user's kubectl and helm, so it starts only with a command
+            // that names an agent the deck knows and keeps its CLI asking
+            // before each command, whichever client or kind field asked for
+            // it. No command at all would start the user's shell.
+            if authoring_kind.or(client_seeded_kind)
+                == Some(crate::authoring_seeds::AuthoringKind::AddClusterDeck)
+                && let Some(option) =
+                    crate::blanket_approval::in_start(command.as_deref().unwrap_or_default(), &env)
+            {
+                write_resp(
+                    &mut stream,
+                    &AttachResponse::start_refused(format!(
+                        "start-agent: {}. Nothing was started.",
+                        crate::blanket_approval::refusal(option)
+                    )),
                 )
                 .await?;
                 return Ok(());
@@ -9027,12 +10289,17 @@ async fn handle_connection(
                     _ => None,
                 };
 
+            // PRD #2662 M9a: an agent nobody named is called by its repository.
+            let display_name =
+                display_name.or_else(|| repository.as_ref().and_then(|from| from.name()));
             let agent_type_for_kind = agent_type.clone();
             let tab_membership_for_kind = tab_membership.clone();
             let authored = authoring_kind.is_some() || client_seeded_kind.is_some();
             let opts = SpawnOptions {
                 command: command.as_deref(),
                 cwd: cwd.as_deref(),
+                repository,
+                size,
                 display_name: display_name.as_deref(),
                 rows,
                 cols,
@@ -9118,7 +10385,10 @@ async fn handle_connection(
                         // card, before the seed is refused. So the rollback
                         // closes it as `StopAgent` would, generation-safely,
                         // taking its sessions and announcing the pane closed.
-                        crate::spawn::close_started_agents(
+                        // PRD #2662 M9b: an agent in Substrate whose
+                        // sandbox may hold work is left running, listed, and
+                        // so may one whose close failed be (recheck 2, A1).
+                        let left = crate::spawn::close_started_agents(
                             &registry,
                             Some(&state),
                             Some(&event_tx),
@@ -9128,7 +10398,21 @@ async fn handle_connection(
                                 role_name: None,
                             }],
                         )
-                        .await;
+                        .await
+                        .sentence();
+                        // Every attached client is shown the agent the reply
+                        // sends the person to: nothing has announced it but,
+                        // perhaps, its own hook.
+                        if left.is_some()
+                            && let Some(record) = registry.agent_record_any(&id)
+                        {
+                            crate::spawn::surface_attach_started_agent(
+                                &event_tx,
+                                &record,
+                                command.as_deref(),
+                                Some(registry.inbox()),
+                            );
+                        }
                         if let Some(identity) = title_claim.as_ref() {
                             state
                                 .write()
@@ -9139,7 +10423,8 @@ async fn handle_connection(
                             &mut stream,
                             &AttachResponse::start_failed_after_spawn(format!(
                                 "start-agent: the agent's inbox refused its first prompt: \
-                                 {error}. The agent was closed."
+                                 {error}. {}",
+                                left.as_deref().unwrap_or("The agent was closed.")
                             )),
                         )
                         .await?;
@@ -9543,10 +10828,18 @@ async fn handle_connection(
         } => {
             // PRD #1790 decision D4: a person's request only, like a restore,
             // and only for this daemon process's agent (review R6).
+            // PRD #2662 M9a: a client names a cluster deck's agent by the
+            // id its agent ids belong to, which names this process too.
+            let ours = try_daemon_instance_id().ok();
+            let instance = if names_this_daemon(instance.as_deref()) {
+                ours
+            } else {
+                instance.as_deref()
+            };
             let resp = if let Some(refused) = send_saved_task_refusal(
                 from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await,
-                instance.as_deref(),
-                try_daemon_instance_id().ok(),
+                instance,
+                ours,
             ) {
                 AttachResponse::err(refused.to_string())
             } else {
@@ -9656,6 +10949,7 @@ async fn handle_connection(
             cols,
             geometry_updates,
             client_id,
+            shown,
         } => {
             #[cfg(feature = "e2e")]
             crate::doorbell::record_for_test(&format!("attach-stream {id}"));
@@ -9701,6 +10995,7 @@ async fn handle_connection(
                 viewport,
                 geometry_updates,
                 client_id,
+                shown,
             )
             .await?;
         }
@@ -9720,6 +11015,15 @@ async fn handle_connection(
                 resp.applied_cols = Some(applied_cols);
                 write_resp(&mut stream, &resp).await?
             }
+            Err(e) => write_resp(&mut stream, &AttachResponse::err(e.to_string())).await?,
+        },
+        AttachRequest::SetViewerShown {
+            id,
+            viewer,
+            shown,
+            seq,
+        } => match registry.set_viewer_shown(&id, &viewer, shown, seq) {
+            Ok(()) => write_resp(&mut stream, &AttachResponse::ok()).await?,
             Err(e) => write_resp(&mut stream, &AttachResponse::err(e.to_string())).await?,
         },
         AttachRequest::FocusGained { client_id } => {
@@ -9942,6 +11246,87 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
+        AttachRequest::GetSubstrateSettings { .. } => {
+            // The docs screenshots' failed reading after a lost save reply.
+            #[cfg(feature = "e2e")]
+            if crate::substrate::test_hooks::get_unanswered().await {
+                return Ok(());
+            }
+            let reading = Arc::clone(&registry);
+            let resp = match tokio::task::spawn_blocking(move || substrate_settings_view(&reading))
+                .await
+            {
+                Ok(Ok(view)) => AttachResponse {
+                    substrate_settings: Some(view),
+                    ..AttachResponse::ok()
+                },
+                Ok(Err(reason)) => AttachResponse::err(reason),
+                Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::SetSubstrateSetting { key, value, .. } => {
+            // PRD #1886: an agent caller never reaches this arm
+            // (`control_plane::agent_access` refuses it at the gate), so the
+            // caller is not judged again here.
+            let resp = {
+                #[cfg(feature = "e2e")]
+                crate::substrate::test_hooks::set_barrier().await;
+                let edit = crate::substrate::settings::SubstrateSettingEdit { key, value };
+                let saving = Arc::clone(&registry);
+                let result = tokio::task::spawn_blocking(move || {
+                    edit_substrate_setting(&saving, &edit)?;
+                    substrate_settings_view(&saving)
+                })
+                .await;
+                match result {
+                    Ok(Ok(view)) => AttachResponse {
+                        substrate_settings: Some(view),
+                        ..AttachResponse::ok()
+                    },
+                    Ok(Err(reason)) => AttachResponse::err(reason),
+                    Err(_) => AttachResponse::err("the Substrate setting was not saved"),
+                }
+            };
+            // The docs screenshots' lost reply: the change is written and
+            // the connection closes without its answer.
+            #[cfg(feature = "e2e")]
+            if resp.ok && crate::substrate::test_hooks::set_unanswered().await {
+                return Ok(());
+            }
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::AllowSubstrateHost {
+            id, host, scope, ..
+        } => {
+            // PRD #1886: an agent caller never reaches this arm.
+            let resp = allow_substrate_host(&registry, id, host, scope).await;
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::RemoveDeck { .. } => {
+            // PRD #1886: an agent caller never reaches this arm.
+            let resp = remove_deck(&registry, &state, &event_tx, &worktree_registry).await;
+            write_resp(&mut stream, &resp).await?
+        }
+        request @ (AttachRequest::ResolveRepository { .. }
+        | AttachRequest::PrepareRepositoryOrchestration { .. }
+        | AttachRequest::RevokeRepositoryTrust { .. }) => {
+            let by_agent = conn.caller.is_agent();
+            let resp = repository_request(&registry, request, by_agent)
+                .await
+                .unwrap_or_else(AttachResponse::err);
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::TestSubstrateConnection { .. } => {
+            let resp = match test_substrate_connection(registry.deck_kind()).await {
+                Ok(report) => AttachResponse {
+                    substrate_test: Some(report),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(reason),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
         AttachRequest::CardCatalogEdit { edit } => {
             // The daemon's own user config, never a path from the client.
             let path = crate::config::user_config_path();
@@ -10061,6 +11446,17 @@ async fn handle_connection(
             client_build_version,
             follow_on,
         } => {
+            // The docs screenshots' save that is never sent: its connection's
+            // capability exchange is refused.
+            #[cfg(feature = "e2e")]
+            if follow_on && crate::substrate::test_hooks::hello_refused().await {
+                write_resp(
+                    &mut stream,
+                    &AttachResponse::err(crate::substrate::test_hooks::HELLO_REFUSED_MESSAGE),
+                )
+                .await?;
+                return Ok(());
+            }
             // PRD #76 M2.21: the daemon never enforces or rejects on
             // `client_version` — we always reply with our own
             // `PROTOCOL_VERSION` and let the caller decide. Centralizing the
@@ -10118,6 +11514,7 @@ async fn handle_connection(
             // successor from it.
             let mut resp = AttachResponse::hello(advertised_protocol_version())
                 .with_capabilities()
+                .for_deck(registry.deck_kind())
                 .with_instance_id();
             // PRD #1666 S3: the deck token every inbox address and message id
             // carries.
@@ -10422,6 +11819,7 @@ async fn handle_connection(
                     let deadline =
                         tokio::time::Instant::now() + crate::project_resolve::PREPARE_DEADLINE;
                     let work_deadline = deadline.into_std();
+                    let sandboxed = registry.deck_kind().is_cluster();
                     match crate::project_resolve::run_bounded_answer(deadline, move |latch| {
                         crate::project_resolve::prepare_orchestration_before(
                             &path,
@@ -10432,6 +11830,7 @@ async fn handle_connection(
                             Some(work_deadline),
                             &std::time::Instant::now,
                             Some(latch),
+                            sandboxed,
                         )
                     })
                     .await
@@ -11521,6 +12920,14 @@ async fn handle_subscribe_events_with_snapshot(
         let (rx, records) = registry.inbox().with_summaries(|summarize| {
             let rx = event_tx.subscribe();
             let mut records = registry.agent_records();
+            // PRD #2662 M9b: as `ListAgents` gives a person's client (an
+            // agent may not subscribe), the agents whose start failed or
+            // that ended with their sandbox kept, until they are closed.
+            // Without them a client resubscribing after the agent ended, a
+            // TUI across a deck restart among them, read it as gone and
+            // dropped its badge and its `Ended:` line.
+            records.extend(registry.failed_start_records());
+            records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(0));
             guard.attach_live_sessions(&mut records);
             guard.attach_orchestrator_context_paths(&mut records);
             crate::agent_pty::attach_inbox_summaries_from(&mut records, summarize);
@@ -11751,6 +13158,7 @@ impl AttachE2e {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_attach_stream(
     stream: IpcStream,
     registry: Arc<AgentPtyRegistry>,
@@ -11759,13 +13167,15 @@ async fn handle_attach_stream(
     viewport: Option<(u16, u16)>,
     geometry_updates: bool,
     client_id: Option<String>,
+    shown: Option<bool>,
 ) -> io::Result<()> {
     let attach_started = std::time::Instant::now();
-    let handle = match registry.subscribe_with_viewport_for_client(
+    let handle = match registry.subscribe_shown(
         &id,
         viewport,
         geometry_updates,
         client_id.as_deref(),
+        shown,
     ) {
         Ok(h) => h,
         Err(e) => {
@@ -11787,8 +13197,11 @@ async fn handle_attach_stream(
     }
     impl Drop for ViewerGuard {
         fn drop(&mut self) {
-            if let Some(token) = self.token.as_deref() {
-                self.registry.release_viewer(&self.agent_id, token);
+            match self.token.as_deref() {
+                Some(token) => self.registry.release_viewer(&self.agent_id, token),
+                // PRD #2662 M4: an attach with no viewer counted as viewing
+                // while it was open.
+                None => self.registry.plain_attach_closed(&self.agent_id),
             }
         }
     }
@@ -11892,6 +13305,9 @@ async fn handle_attach_stream(
     // read it as end-of-stream. A legacy attach gets a receiver that is never
     // ready, which parks that arm forever without affecting the others.
     let mut geometry_rx = handle.geometry_rx;
+    // PRD #2662 M9a: `None` once the bus is gone, whose closing the output
+    // arm reports itself.
+    let mut streams_ended = Some(handle.streams_ended);
     #[cfg(any(test, feature = "e2e"))]
     let attach_e2e = AttachE2e::of(client_id.as_deref());
     let output_loop = async move {
@@ -11984,6 +13400,30 @@ async fn handle_attach_stream(
                     // aborted — so unreachable in practice). Break rather than
                     // busy-spin on a permanently-ready closed channel.
                     None => break,
+                },
+                // PRD #2662 M9a: the agent never started, and its entry stays
+                // for its clients to show and close: what was published
+                // before goes out, then the stream ends, as for an agent that
+                // exited.
+                ended = async {
+                    match streams_ended.as_mut() {
+                        Some(ended) => ended.wait_for(|ended| *ended).await.map(|_| ()),
+                        None => std::future::pending().await,
+                    }
+                } => match ended {
+                    Ok(()) => {
+                        let mut written = true;
+                        while let Ok(bytes) = rx.try_recv() {
+                            if !write_or_timeout(&mut wr, KIND_STREAM_OUT, &bytes).await {
+                                written = false;
+                                break;
+                            }
+                        }
+                        let reason: &[u8] = if written { &[] } else { b"timeout" };
+                        let _ = write_or_timeout(&mut wr, KIND_STREAM_END, reason).await;
+                        break;
+                    }
+                    Err(_) => streams_ended = None,
                 },
             }
         }
@@ -12477,6 +13917,937 @@ mod tests {
     }
     use spec::spec;
 
+    /// A registry whose Substrate settings live in `dir`, with one agent in
+    /// Substrate per `(pane, launch)`, each published from `launch`.
+    #[cfg(unix)]
+    fn deck_allow_registry(
+        dir: &std::path::Path,
+        agents: Vec<(&str, crate::agent_link::remote_pty::RemoteLaunch)>,
+    ) -> (Arc<AgentPtyRegistry>, Vec<String>) {
+        let deck = crate::substrate::cluster_deck::fixture::kind(&dir.join("mounts"));
+        let registry = Arc::new(AgentPtyRegistry::for_deck(deck));
+        registry
+            .deck_network()
+            .use_settings_path(dir.join("substrate.toml"));
+        let ids = agents
+            .into_iter()
+            .map(|(pane, launch)| publish_remote(&registry, pane, launch))
+            .collect();
+        (registry, ids)
+    }
+
+    #[cfg(unix)]
+    fn publish_remote(
+        registry: &Arc<AgentPtyRegistry>,
+        pane: &str,
+        launch: crate::agent_link::remote_pty::RemoteLaunch,
+    ) -> String {
+        registry.run_next_agent_on(launch);
+        registry
+            .spawn_agent(crate::agent_pty::SpawnOptions {
+                command: Some("/bin/cat"),
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                    DOT_AGENT_DECK_PANE_ID.to_string(),
+                    pane.to_string(),
+                )]),
+                ..crate::agent_pty::SpawnOptions::default()
+            })
+            .expect("the remote pane is published without reaching a host")
+    }
+
+    #[cfg(unix)]
+    fn deck_allow_paused(
+        registry: &Arc<AgentPtyRegistry>,
+        host: &str,
+    ) -> (
+        tokio::task::JoinHandle<AttachResponse>,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached_tx, reached) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let registry = Arc::clone(registry);
+        let host = host.to_string();
+        let task = tokio::spawn(async move {
+            allow_substrate_host_pausing(
+                &registry,
+                None,
+                host,
+                AllowScope::Deck,
+                Some((reached_tx, release_rx)),
+            )
+            .await
+        });
+        (task, reached, release)
+    }
+
+    /// Scenario: an agent runs in Substrate; a deck allow of `x.example.com` saves the deck's network and is held there before writing any agent, while a second deck allow of `y.example.com` is asked for; then the first is let go. Both answer ok, and the agent's policy, its allow list and the saved settings all hold both hosts: the older snapshot never overwrites the newer one. (Audit A11-2, review R12-2.)
+    #[spec("substrate/net/010")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_010_overlapping_deck_allows_reach_an_agent_in_the_order_they_were_saved() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let (registry, ids) =
+            deck_allow_registry(dir.path(), vec![("net-010-a", launch(&recorder))]);
+        let (first, reached, release) = deck_allow_paused(&registry, "x.example.com");
+        tokio::time::timeout(Duration::from_secs(10), reached)
+            .await
+            .expect("the first allow saved the settings")
+            .unwrap();
+        let second = {
+            let registry = Arc::clone(&registry);
+            tokio::spawn(async move {
+                allow_substrate_host(&registry, None, "y.example.com".into(), AllowScope::Deck)
+                    .await
+            })
+        };
+        // Long enough for the second allow to finish, had it not waited.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = release.send(());
+        let (first, second) = (first.await.unwrap(), second.await.unwrap());
+        assert!(first.ok, "{:?}", first.error);
+        assert!(second.ok, "{:?}", second.error);
+        let deck = recorder.in_force().deck;
+        for host in ["x.example.com", "y.example.com"] {
+            assert!(
+                deck.contains(&host.to_string()),
+                "the policy holds {host}: {deck:?}"
+            );
+            let list = registry.remote_launch_of(&ids[0]).unwrap().allow_list();
+            assert!(
+                list.contains(&host.to_string()),
+                "the allow list holds {host}: {list:?}"
+            );
+        }
+        let saved = crate::substrate::settings::load_from(&registry.deck_network().settings_path())
+            .unwrap()
+            .network
+            .allow
+            .unwrap_or_default();
+        assert!(
+            saved.contains("x.example.com") && saved.contains("y.example.com"),
+            "{saved}"
+        );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: an agent's placement reads the deck's settings before a deck allow of `x.example.com` saves them, and the agent is published only after the allow answered. Once published, the agent's policy and its allow list get `x.example.com` without anyone allowing it again. (Audit A11-2, review R12-2.)
+    #[spec("substrate/net/010")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_010_an_agent_started_during_a_deck_allow_gets_the_new_list() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, _) = deck_allow_registry(dir.path(), Vec::new());
+        // Placed from the settings as they stood before the allow.
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let placed = launch(&recorder).with_deck_revision(registry.deck_network().revision());
+        let allowed =
+            allow_substrate_host(&registry, None, "x.example.com".into(), AllowScope::Deck).await;
+        assert!(allowed.ok, "{:?}", allowed.error);
+        let id = publish_remote(&registry, "net-010-b", placed);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !recorder
+            .in_force()
+            .deck
+            .contains(&"x.example.com".to_string())
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the agent started during the allow got the deck's new list: {:?}",
+                recorder.in_force()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let list = registry.remote_launch_of(&id).unwrap().allow_list();
+        assert!(list.contains(&"x.example.com".to_string()), "{list:?}");
+        registry.shutdown_all();
+    }
+
+    /// Scenario: an agent's policy has room for one more rule; a deck allow of `h.example.com` passes its check against the agent, saves the deck's network and is held there, while a person allows `k.example.com` for that agent alone; then the deck allow is let go. The deck allow answers ok and its host is in the agent's policy; the allow for the agent, which no longer fits, is refused and changes nothing. (Audit A11-3.)
+    #[spec("substrate/net/007")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_007_an_agent_allow_cannot_take_the_room_a_deck_allow_checked() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &["r.example.com"], Some(2)));
+        let (registry, ids) =
+            deck_allow_registry(dir.path(), vec![("net-007-a", launch(&recorder))]);
+        let (deck, reached, release) = deck_allow_paused(&registry, "h.example.com");
+        tokio::time::timeout(Duration::from_secs(10), reached)
+            .await
+            .expect("the deck allow passed its check and saved")
+            .unwrap();
+        let agent = {
+            let registry = Arc::clone(&registry);
+            let id = ids[0].clone();
+            tokio::spawn(async move {
+                allow_substrate_host(
+                    &registry,
+                    Some(id),
+                    "k.example.com".into(),
+                    AllowScope::Agent,
+                )
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = release.send(());
+        let (deck, agent) = (deck.await.unwrap(), agent.await.unwrap());
+        assert!(
+            deck.ok,
+            "the deck allow fits what it checked: {:?}",
+            deck.error
+        );
+        assert!(!agent.ok, "the agent's allow no longer fits");
+        let in_force = recorder.in_force();
+        assert_eq!(
+            in_force.deck,
+            vec!["h.example.com".to_string()],
+            "{in_force:?}"
+        );
+        assert!(in_force.agent.is_empty(), "{in_force:?}");
+        registry.shutdown_all();
+    }
+
+    /// Waits up to ten seconds for `done`.
+    #[cfg(unix)]
+    async fn eventually(what: &str, done: impl Fn() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(tokio::time::Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Scenario: two agents run in Substrate, one still starting (its policy write does not finish until it is let go) and one healthy. A deck allow of `x.example.com` writes the healthy agent and answers within its bound, naming the starting agent as still being updated; meanwhile an allow of `k.example.com` for the healthy agent alone and a restart of it signing in elsewhere both finish. Once the starting agent's write is let go, it has `x.example.com` too. (Audit A12-3, review R13-1.)
+    #[spec("substrate/net/010")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_010_a_starting_agent_holds_up_no_other_agents_allow_or_restart() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let starting = Arc::new(Recorder::new(&[], &[], None));
+        let release = Arc::new(tokio::sync::Notify::new());
+        starting.then(Step::Stall(Arc::clone(&release)));
+        let healthy = Arc::new(Recorder::new(&[], &["old.example.com"], None));
+        let (registry, ids) = deck_allow_registry(
+            dir.path(),
+            vec![
+                ("net-010-starting", launch(&starting)),
+                ("net-010-healthy", launch(&healthy)),
+            ],
+        );
+        registry
+            .deck_network()
+            .use_reach_limit(Duration::from_millis(500));
+        let deck = {
+            let registry = Arc::clone(&registry);
+            tokio::spawn(async move {
+                allow_substrate_host(&registry, None, "x.example.com".into(), AllowScope::Deck)
+                    .await
+            })
+        };
+        let x = "x.example.com".to_string();
+        eventually("the healthy agent gets the deck's host", || {
+            healthy.in_force().deck.contains(&x)
+        })
+        .await;
+        let agent = tokio::time::timeout(
+            Duration::from_secs(5),
+            allow_substrate_host(
+                &registry,
+                Some(ids[1].clone()),
+                "k.example.com".into(),
+                AllowScope::Agent,
+            ),
+        )
+        .await
+        .expect("an allow for the healthy agent is not held up by the starting one");
+        assert!(agent.ok, "{:?}", agent.error);
+        assert_eq!(healthy.in_force().agent, vec!["k.example.com".to_string()]);
+        registry.use_credentials(&[("git:new.example.com", "s/git")]);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            registry.respawn_agent_for_pane_declared("net-010-healthy", "/bin/cat", None),
+        )
+        .await
+        .expect("a restart of the healthy agent is not held up by the starting one")
+        .expect("the healthy agent restarts");
+        assert_eq!(healthy.in_force().sign_in, ["new.example.com"]);
+        let answer = tokio::time::timeout(Duration::from_secs(5), deck)
+            .await
+            .expect("the deck allow answers within its bound")
+            .unwrap();
+        let error = answer.error.clone().unwrap_or_default();
+        assert!(!answer.ok, "the starting agent was not written yet");
+        assert!(
+            error.contains("still being updated") && error.contains(&ids[0]),
+            "{error}"
+        );
+        assert!(!starting.in_force().deck.contains(&x));
+        release.notify_one();
+        eventually(
+            "the starting agent gets the deck's host once let go",
+            || starting.in_force().deck.contains(&x),
+        )
+        .await;
+        registry.shutdown_all();
+    }
+
+    /// Scenario: an agent's placement reads the deck's settings before a deck allow of `x.example.com` saves them, and its policy refuses the catch-up when it is published (as Substrate refuses a 257th rule). Its card says `Network not updated` and its Blocked hosts list says why. When another agent starts later, the catch-up is tried again; this time the policy takes it, the agent has `x.example.com`, and the note is gone. (Audit A12-1.)
+    #[spec("substrate/net/010")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_010_an_agent_that_missed_a_deck_allow_says_so_and_gets_it_later() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, _) = deck_allow_registry(dir.path(), Vec::new());
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        recorder.then(Step::Refuse(
+            "the agent's network names 257 hosts, more than the 256 Substrate takes".into(),
+        ));
+        let placed = launch(&recorder).with_deck_revision(registry.deck_network().revision());
+        let allowed =
+            allow_substrate_host(&registry, None, "x.example.com".into(), AllowScope::Deck).await;
+        assert!(allowed.ok, "{:?}", allowed.error);
+        let id = publish_remote(&registry, "net-010-missed", placed);
+        let launch_of = || registry.remote_launch_of(&id).unwrap();
+        eventually("the missed catch-up shows on the card", || {
+            launch_of().view().blocked_line().as_deref()
+                == Some(crate::agent_pty::NETWORK_NOT_UPDATED)
+        })
+        .await;
+        let note = launch_of().network_note().unwrap();
+        assert!(note.contains("257 hosts"), "{note}");
+        assert!(
+            !launch_of()
+                .allow_list()
+                .contains(&"x.example.com".to_string())
+        );
+
+        let other = Arc::new(Recorder::new(&[], &[], None));
+        publish_remote(&registry, "net-010-later", launch(&other));
+        eventually("a later start tries the catch-up again", || {
+            recorder
+                .in_force()
+                .deck
+                .contains(&"x.example.com".to_string())
+        })
+        .await;
+        eventually("the note goes once the deck's network is in force", || {
+            launch_of().network_note().is_none()
+        })
+        .await;
+        assert!(
+            launch_of()
+                .allow_list()
+                .contains(&"x.example.com".to_string())
+        );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: a deck allow of `gone.example.com` is saved but refused for a running agent, and the person then takes the site out of the deck's network in the settings (Qodo 4896924950). The running agent gets the network without it, another agent starts, and the running agent never gets the site. A site in force on the deck is withdrawn from the running agent by the same settings change. Then a deck allow is refused again and the site is taken out by editing the file by hand: the next agent's start brings the running agent the file as it stands, not what the allow saved.
+    #[spec("substrate/net/013")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_013_a_settings_edit_or_a_hand_edit_supersedes_an_older_allow() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let (registry, ids) =
+            deck_allow_registry(dir.path(), vec![("net-013-running", launch(&recorder))]);
+        let path = dir.path().join("substrate.toml");
+        let edit = |value: &str| crate::substrate::settings::SubstrateSettingEdit {
+            key: "network.allow".into(),
+            value: value.into(),
+        };
+        let start = |pane: &str| {
+            // As a placement does: the revision, then the settings.
+            let read_at = registry.deck_network().revision();
+            let settings = crate::substrate::settings::load_from(&path).unwrap();
+            let at = registry.deck_network().observe(read_at, &settings.network);
+            let other = Arc::new(Recorder::new(&[], &[], None));
+            publish_remote(&registry, pane, launch(&other).with_deck_revision(at));
+        };
+        let ever_had = |host: &str| {
+            let writes = recorder.writes.lock().unwrap();
+            writes.iter().any(|write| {
+                let deck = write.deck.as_ref().and_then(|deck| deck.allow.as_deref());
+                deck.is_some_and(|hosts| hosts.contains(host))
+            })
+        };
+        let note = || registry.remote_launch_of(&ids[0]).unwrap().network_note();
+
+        recorder.then(Step::Refuse("the control API is unavailable".into()));
+        let failed =
+            allow_substrate_host(&registry, None, "gone.example.com".into(), AllowScope::Deck)
+                .await;
+        assert!(!failed.ok, "the running agent was not updated");
+        assert!(note().is_some());
+        edit_substrate_setting(&registry, &edit("")).unwrap();
+        start("net-013-after-edit");
+        eventually("the running agent has the settings as they stand", || {
+            note().is_none()
+        })
+        .await;
+        assert!(!ever_had("gone.example.com"), "never granted again");
+
+        let allowed =
+            allow_substrate_host(&registry, None, "kept.example.com".into(), AllowScope::Deck)
+                .await;
+        assert!(allowed.ok, "{:?}", allowed.error);
+        assert_eq!(recorder.in_force().deck, ["kept.example.com"]);
+        edit_substrate_setting(&registry, &edit("")).unwrap();
+        eventually("a site taken out of the settings is withdrawn", || {
+            recorder.in_force().deck.is_empty()
+        })
+        .await;
+
+        recorder.then(Step::Refuse("the control API is unavailable".into()));
+        let failed = allow_substrate_host(
+            &registry,
+            None,
+            "byhand.example.com".into(),
+            AllowScope::Deck,
+        )
+        .await;
+        assert!(!failed.ok);
+        crate::substrate::settings::edit_at_checked(
+            &path,
+            &edit("docs.example.com"),
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        start("net-013-after-hand-edit");
+        eventually("the file as it stands reaches the running agent", || {
+            recorder.in_force().deck == ["docs.example.com"] && note().is_none()
+        })
+        .await;
+        assert!(!ever_had("byhand.example.com"), "never granted again");
+        registry.shutdown_all();
+    }
+
+    /// Scenario: a running agent's policy has room for two rules and its sign-in takes one. A settings change that puts `d1.example.com` and `d2.example.com` in the deck's network is refused, as a deck allow is, naming the agent, and the settings stay as they were; one that adds `d1.example.com` alone is saved and reaches the agent. The settings are then edited by hand to name two sites that do not fit, and a settings change that takes one of them out is saved, though what is left is more than the agent has room for beside what it has: taking a site out is never refused. (Audit A18-3.)
+    #[spec("substrate/net/013")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_013_a_settings_edit_is_checked_as_a_deck_allow_is() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &["r1.example.com"], Some(2)));
+        let (registry, ids) =
+            deck_allow_registry(dir.path(), vec![("net-013-checked", launch(&recorder))]);
+        let path = dir.path().join("substrate.toml");
+        let edit = |value: &str| crate::substrate::settings::SubstrateSettingEdit {
+            key: "network.allow".into(),
+            value: value.into(),
+        };
+        let saved = || {
+            let settings = crate::substrate::settings::load_from(&path).unwrap();
+            settings.network.allow.unwrap_or_default()
+        };
+        let refused = edit_substrate_setting(&registry, &edit("d1.example.com,d2.example.com"))
+            .expect_err("the running agent has no room for two");
+        assert!(refused.contains(&ids[0]), "{refused}");
+        assert_eq!(saved(), "", "nothing was saved");
+        assert!(registry.deck_network().in_flight().is_none());
+
+        edit_substrate_setting(&registry, &edit("d1.example.com")).unwrap();
+        eventually("the running agent gets the site", || {
+            recorder.in_force().deck == ["d1.example.com"]
+        })
+        .await;
+
+        let by_hand = "d1.example.com,d2.example.com,d3.example.com";
+        crate::substrate::settings::edit_at_checked(&path, &edit(by_hand), |_, _| Ok(())).unwrap();
+        edit_substrate_setting(&registry, &edit("d2.example.com,d3.example.com"))
+            .expect("taking a site out is never refused");
+        eventually("the site taken out is withdrawn", || {
+            recorder.in_force().deck.is_empty()
+        })
+        .await;
+        assert_eq!(recorder.in_force().sign_in, ["r1.example.com"]);
+        registry.shutdown_all();
+    }
+
+    /// Scenario: an agent runs in Substrate and the deck's settings file is then edited by hand so the curated sites' switch is not valid. A deck allow, an allow for the agent alone and a settings change that adds a site are each refused naming the setting, the file stays as it was and nothing is written to the agent's network. The file is then edited so the sites are not valid either, and a person corrects the two settings one at a time: each is saved, and the agent gets the deck's network once the second is right. (Audit 3 of the removal.)
+    #[spec("substrate/net/015")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_015_no_policy_changes_while_a_security_setting_is_not_valid() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let (registry, ids) =
+            deck_allow_registry(dir.path(), vec![("net-015-allow", launch(&recorder))]);
+        let path = dir.path().join("substrate.toml");
+        let broken = "[network]\nallow = \"kept.example.com\"\ndefaults = \"of\"\n";
+        std::fs::write(&path, broken).unwrap();
+        let edit = |key: &str, value: &str| {
+            edit_substrate_setting(
+                &registry,
+                &crate::substrate::settings::SubstrateSettingEdit {
+                    key: key.into(),
+                    value: value.into(),
+                },
+            )
+        };
+        let host = || "x.example.com".to_string();
+        let deck = allow_substrate_host(&registry, None, host(), AllowScope::Deck).await;
+        let agent =
+            allow_substrate_host(&registry, Some(ids[0].clone()), host(), AllowScope::Agent).await;
+        let changed = edit("network.allow", "kept.example.com,x.example.com");
+        for refused in [
+            deck.error.expect("the deck allow is refused"),
+            agent.error.expect("the agent's allow is refused"),
+            changed.expect_err("the settings change is refused"),
+        ] {
+            assert!(refused.contains("network.defaults"), "{refused}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+
+        let both = "[network]\nallow = \"https://kept\"\ndefaults = \"of\"\n";
+        std::fs::write(&path, both).unwrap();
+        edit("network.defaults", "off").expect("one is corrected while the other is not valid");
+        assert!(registry.deck_network().latest().is_none());
+        assert!(recorder.writes.lock().unwrap().is_empty());
+        edit("network.allow", "kept.example.com").expect("the other is corrected");
+        eventually("the agent gets the corrected network", || {
+            recorder.in_force().deck == ["kept.example.com"]
+        })
+        .await;
+        registry.shutdown_all();
+    }
+
+    /// Scenario: A client asks a cluster deck to set its credentials list, a row of it, and each setting that used to name a credential before any release. Each is refused saying credentials are set at install, and no settings file is written.
+    #[spec("substrate/creds/010")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn creds_010_the_credentials_list_is_not_set_from_a_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, _) = deck_allow_registry(dir.path(), Vec::new());
+        for key in [
+            "credentials",
+            "credentials.anthropic",
+            "credentials.git:gitlab.example.com",
+            "anthropic_key_secret",
+            "claude_token_secret",
+            "openai_key_secret",
+            "git_token_secret",
+            "claude_sign_in",
+            "git_hosts",
+        ] {
+            for value in ["dad-secrets/anthropic/api-key", ""] {
+                let refused = edit_substrate_setting(
+                    &registry,
+                    &crate::substrate::settings::SubstrateSettingEdit {
+                        key: key.into(),
+                        value: value.into(),
+                    },
+                )
+                .expect_err(key);
+                assert!(
+                    refused.contains(key) && refused.contains("set at install"),
+                    "{key}: {refused}"
+                );
+            }
+        }
+        assert!(!dir.path().join("substrate.toml").exists());
+    }
+
+    /// Scenario: a deck on a machine is sent each Substrate request as raw frames, with no capability check before them: read the settings, change one, test the connection, and allow a site for one agent, for the whole deck, and with a site that is no host name. Each is answered that agents run in Substrate only on a deck installed in the cluster, and no settings file appears. (Audit 5 of the removal.)
+    #[spec("substrate/placement/014")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn placement_014_a_machine_deck_refuses_every_raw_substrate_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("attach.sock");
+        let settings = dir.path().join("settings").join("substrate.toml");
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.deck_network().use_settings_path(settings.clone());
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = tokio::spawn({
+            let sock = sock.clone();
+            async move {
+                let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let _ =
+                    run_attach_server_with_counter(&sock, registry, event_tx, counter, state).await;
+            }
+        });
+        eventually("the attach socket is up", || sock.exists()).await;
+        let allow = |scope: &str, host: &str| {
+            serde_json::json!({
+                "op": "allow-substrate-host", "id": "a", "host": host, "scope": scope,
+            })
+        };
+        for request in [
+            serde_json::json!({"op": "get-substrate-settings"}),
+            serde_json::json!({
+                "op": "set-substrate-setting", "key": "network.allow", "value": "x.example.com",
+            }),
+            serde_json::json!({"op": "test-substrate-connection"}),
+            allow("agent", "x.example.com"),
+            allow("deck", "x.example.com"),
+            allow("deck", "no host"),
+        ] {
+            let reply = raw_attach_request(&sock, &request).await;
+            assert_eq!(reply["ok"], false, "{request}: {reply}");
+            assert_eq!(
+                reply["error"],
+                crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER,
+                "{request}"
+            );
+        }
+        assert!(!settings.parent().unwrap().exists(), "nothing was written");
+        server.abort();
+    }
+
+    /// Scenario: walk every `CAP_*` constant in this file. A deck on a machine advertises what it always did; a deck in a cluster advertises each capability or withholds it, never both and never neither, and withholds exactly the table's (PRD #2662 M9a, design section 9).
+    #[spec("substrate/start/004")]
+    #[cfg(unix)]
+    #[test]
+    fn start_004_every_capability_is_advertised_or_withheld_on_a_cluster_deck() {
+        let source = include_str!("daemon_protocol.rs");
+        let constants: Vec<&str> = source
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub const CAP_"))
+            .filter_map(|rest| rest.split_once(": &str = \""))
+            .filter_map(|(_, value)| value.split_once('"').map(|(value, _)| value))
+            .collect();
+        assert!(constants.len() > 40, "{constants:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let cluster = crate::substrate::cluster_deck::fixture::kind(&dir.path().join("cluster"));
+        let advertised = |kind: &crate::substrate::cluster_deck::DeckKind| {
+            AttachResponse::hello(PROTOCOL_VERSION)
+                .with_capabilities()
+                .for_deck(kind)
+                .capabilities
+                .unwrap()
+        };
+        let machine = advertised(&crate::substrate::cluster_deck::DeckKind::Machine);
+        assert_eq!(machine, DAEMON_CAPABILITIES.to_vec());
+        let on_cluster = advertised(&cluster);
+        for capability in &constants {
+            let offered = on_cluster.iter().any(|c| c == capability);
+            let withheld = withheld_on_a_cluster_deck(capability).is_some();
+            assert!(
+                offered != withheld,
+                "{capability}: a cluster deck must advertise or withhold it (offered {offered}, withheld {withheld})"
+            );
+        }
+        for capability in CLUSTER_WITHHELD_CAPABILITIES {
+            assert!(constants.contains(capability), "{capability}");
+            assert!(
+                cfg!(not(unix)) || DAEMON_CAPABILITIES.contains(capability),
+                "{capability}: withholding what no deck advertises says nothing"
+            );
+        }
+        assert!(on_cluster.iter().any(|c| c == CAP_CLUSTER_DECK));
+        assert!(!machine.iter().any(|c| c == CAP_CLUSTER_DECK));
+    }
+
+    /// Scenario: a deck in a cluster is sent, as raw frames with no capability check before them, each verb it withholds: list a folder, list or resolve a project, prepare a team or a workflow from a path, start a prepared agent, read, approve or deny a project's trust, and edit its role commands. Each is answered with the same reason, which says to start from a repository, and no file under the folder named is read or written.
+    #[spec("substrate/start/004")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_004_a_cluster_deck_refuses_every_withheld_verb_early() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("attach.sock");
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let path = project.to_string_lossy().into_owned();
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = tokio::spawn({
+            let sock = sock.clone();
+            async move {
+                let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let _ =
+                    run_attach_server_with_counter(&sock, registry, event_tx, counter, state).await;
+            }
+        });
+        eventually("the attach socket is up", || sock.exists()).await;
+        let team = |op: &str| serde_json::json!({"op": op, "path": path, "orchestration": "dev", "task": "t"});
+        let mut withheld = std::collections::BTreeSet::new();
+        for request in [
+            serde_json::json!({"op": "list-directories", "path": path}),
+            serde_json::json!({"op": "list-projects", "path": path}),
+            serde_json::json!({"op": "resolve-project", "path": path}),
+            team("prepare-orchestration"),
+            team("prepare-workflow"),
+            serde_json::json!({"op": "start-prepared-agent", "prep_token": "x"}),
+            serde_json::json!({"op": "project-trust-state", "path": path, "orchestration": "dev"}),
+            serde_json::json!({
+                "op": "approve-project-trust", "path": path, "orchestration": "dev", "digest": "d",
+            }),
+            serde_json::json!({"op": "deny-trust-request", "id": 1, "digest": "d"}),
+            serde_json::json!({
+                "op": "set-project-role-commands", "path": path, "orchestration": "dev",
+                "expected_revision": "r", "roles": [],
+            }),
+        ] {
+            let parsed: AttachRequest = serde_json::from_value(request.clone())
+                .unwrap_or_else(|e| panic!("{request}: {e}"));
+            withheld.insert(withheld_request(&parsed).expect("withheld"));
+            let reply = raw_attach_request(&sock, &request).await;
+            assert_eq!(reply["ok"], false, "{request}: {reply}");
+            assert_eq!(reply["error"], WITHHELD_ON_A_CLUSTER_DECK, "{request}");
+        }
+        assert!(
+            std::fs::read_dir(&project).unwrap().next().is_none(),
+            "nothing was written"
+        );
+        // Every withheld verb is asked; the rest of the table are options of
+        // those verbs.
+        let options = [
+            CAP_LIST_DIRECTORIES_OPTIONS,
+            CAP_PREPARE_DEADLINE,
+            CAP_PREPARED_ROLE_COMMAND,
+            CAP_KEEP_WORKTREE,
+        ];
+        // Stop and restart are asked by `cluster/shutdown/001`.
+        let shutdown = [CAP_STOP_DAEMON, CAP_RESTART_DAEMON];
+        for capability in CLUSTER_WITHHELD_CAPABILITIES {
+            assert!(
+                withheld.contains(capability)
+                    || options.contains(capability)
+                    || shutdown.contains(capability),
+                "{capability}"
+            );
+        }
+        server.abort();
+    }
+
+    /// Scenario: A deck in a cluster starts, and its background check of its certificate permissions cannot read the Kubernetes token it was mounted with. Without anyone running the connection check, a client that reads the Substrate settings over the attach socket gets, among the problems both clients show, the warning that the certificate requests could not be checked and why.
+    #[spec("substrate/check/009")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_009_the_certificate_warning_found_at_start_reaches_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("attach.sock");
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        std::fs::remove_file(
+            dir.path()
+                .join("cluster")
+                .join(crate::substrate::cluster_deck::KUBERNETES_TOKEN_FILE),
+        )
+        .unwrap();
+        let deck = registry
+            .deck_kind()
+            .cluster()
+            .cloned()
+            .expect("a deck in a cluster");
+        crate::substrate::check::check_certificate_requests_at_start(deck).await;
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = tokio::spawn({
+            let sock = sock.clone();
+            async move {
+                let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let _ =
+                    run_attach_server_with_counter(&sock, registry, event_tx, counter, state).await;
+            }
+        });
+        eventually("the attach socket is up", || sock.exists()).await;
+        let reply =
+            raw_attach_request(&sock, &serde_json::json!({"op": "get-substrate-settings"})).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let problems: Vec<String> =
+            serde_json::from_value(reply["substrate_settings"]["problems"].clone())
+                .unwrap_or_default();
+        assert!(
+            problems.iter().any(|p| p.starts_with(
+                "Certificate requests: could not be checked: the deck cannot reach the Kubernetes API"
+            ) && p.contains("kubernetes-token is missing")),
+            "{problems:?}"
+        );
+        server.abort();
+    }
+
+    /// Scenario: a deck in a cluster is sent, as raw frames with no capability check before them, a stop, a forced stop, a restart and the TUI's Stop frame. Each is refused with the words that say the cluster keeps the deck running and to detach instead, and the deck still answers a request afterwards.
+    #[spec("cluster/shutdown/001")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_001_a_cluster_deck_refuses_every_stop_and_restart() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("attach.sock");
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = tokio::spawn({
+            let sock = sock.clone();
+            async move {
+                let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let _ =
+                    run_attach_server_with_counter(&sock, registry, event_tx, counter, state).await;
+            }
+        });
+        eventually("the attach socket is up", || sock.exists()).await;
+        for request in [
+            serde_json::json!({"op": "stop-daemon"}),
+            serde_json::json!({"op": "stop-daemon", "force": true}),
+            serde_json::json!({"op": "restart-daemon"}),
+        ] {
+            let parsed: AttachRequest = serde_json::from_value(request.clone())
+                .unwrap_or_else(|e| panic!("{request}: {e}"));
+            assert!(withheld_request(&parsed).is_some(), "{request}");
+            let reply = raw_attach_request(&sock, &request).await;
+            assert_eq!(reply["ok"], false, "{request}: {reply}");
+            assert_eq!(
+                reply["error"], SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK,
+                "{request}"
+            );
+        }
+        let mut stream = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        stream
+            .write_all(&[KIND_SHUTDOWN, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        let mut header = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(15), stream.read_exact(&mut header))
+            .await
+            .expect("an answer")
+            .unwrap();
+        assert_eq!(header[0], KIND_RESP, "refused, not acknowledged");
+        let mut body = vec![0u8; u32::from_be_bytes(header[1..].try_into().unwrap()) as usize];
+        stream.read_exact(&mut body).await.unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(reply["error"], SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK);
+        let reply = raw_attach_request(&sock, &serde_json::json!({"op": "list-agents"})).await;
+        assert_eq!(reply["ok"], true, "the deck still answers: {reply}");
+        server.abort();
+    }
+
+    /// Scenario: an agent in Substrate is still starting (its host is not ready yet) when a person allows `k.example.com` for it; the allow answers that it is still being allowed. The pane is closed before the host is ready. The allow goes with the pane: nothing writes the agent's policy afterwards, even once the start would have finished, and a later change for it answers that its pane closed. (Review R14-1, audit A13-1.)
+    #[spec("substrate/net/010")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_010_closing_a_starting_pane_drops_the_allow_waiting_for_it() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, starting};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let (registry, ids) = deck_allow_registry(
+            dir.path(),
+            vec![("net-010-closing", starting(&recorder, &ready))],
+        );
+        registry
+            .deck_network()
+            .use_reach_limit(Duration::from_millis(300));
+        let answer = allow_substrate_host(
+            &registry,
+            Some(ids[0].clone()),
+            "k.example.com".into(),
+            AllowScope::Agent,
+        )
+        .await;
+        let error = answer.error.clone().unwrap_or_default();
+        assert!(
+            !answer.ok && error.contains("still being allowed"),
+            "the starting agent's policy is not written yet: {error}"
+        );
+        let launch = registry.remote_launch_of(&ids[0]).unwrap();
+        registry.close_agent(&ids[0]).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let pending = launch
+                .allow_host("j.example.com", &|| None)
+                .expect("the check passes");
+            match tokio::time::timeout(Duration::from_millis(50), pending.outcome()).await {
+                Ok(None) => break,
+                Ok(Some(outcome)) => panic!("a closed pane's change was settled: {outcome:?}"),
+                Err(_) => assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the pane's session ends once it is closed"
+                ),
+            }
+        }
+        ready.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            recorder.writes.lock().unwrap().is_empty(),
+            "nothing wrote the closed pane's policy: {:?}",
+            recorder.writes.lock().unwrap()
+        );
+        assert!(recorder.in_force().agent.is_empty());
+        registry.shutdown_all();
+    }
+
+    /// Scenario: two agents run in Substrate. A deck allow of `x.example.com` (change 1) reaches the healthy one while the other's write is still under way, and a deck allow of `y.example.com` (change 2) follows. The slow agent's write of change 1 then finishes, and the cluster refuses its write of change 2. The healthy agent has both hosts; the slow one has `x.example.com` only, and its card says change 2 did not reach it, with the cluster's reason. When another agent starts, the slow agent gets change 2 and the note goes. (Review R14-3, R14-4, audit A13-2, A13-3.)
+    #[spec("substrate/net/010")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_010_two_overlapping_deck_allows_with_one_failing_agent() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let healthy = Arc::new(Recorder::new(&[], &[], None));
+        let slow = Arc::new(Recorder::new(&[], &[], None));
+        let release = Arc::new(tokio::sync::Notify::new());
+        slow.then(Step::Stall(Arc::clone(&release)));
+        slow.then(Step::Refuse("the control API is unavailable".into()));
+        let (registry, ids) = deck_allow_registry(
+            dir.path(),
+            vec![
+                ("net-010-healthy", launch(&healthy)),
+                ("net-010-slow", launch(&slow)),
+            ],
+        );
+        registry
+            .deck_network()
+            .use_reach_limit(Duration::from_millis(300));
+        let x = "x.example.com".to_string();
+        let y = "y.example.com".to_string();
+        let first = allow_substrate_host(&registry, None, x.clone(), AllowScope::Deck).await;
+        let second = allow_substrate_host(&registry, None, y.clone(), AllowScope::Deck).await;
+        for answer in [&first, &second] {
+            let error = answer.error.clone().unwrap_or_default();
+            assert!(
+                !answer.ok && error.contains("still being updated") && error.contains(&ids[1]),
+                "{error}"
+            );
+        }
+        assert_eq!(healthy.in_force().deck, vec![x.clone(), y.clone()]);
+        release.notify_one();
+        let slow_launch = || registry.remote_launch_of(&ids[1]).unwrap();
+        eventually(
+            "the slow agent's card says change 2 did not reach it",
+            || slow_launch().network_note().is_some(),
+        )
+        .await;
+        let note = slow_launch().network_note().unwrap();
+        assert!(
+            note.contains("change 2") && note.contains("unavailable"),
+            "{note}"
+        );
+        assert_eq!(slow.in_force().deck, vec![x.clone()]);
+        assert_eq!(
+            slow_launch().view().blocked_line().as_deref(),
+            Some(crate::agent_pty::NETWORK_NOT_UPDATED)
+        );
+        let later = Arc::new(Recorder::new(&[], &[], None));
+        publish_remote(&registry, "net-010-later", launch(&later));
+        eventually("a later start gives the slow agent change 2", || {
+            slow.in_force().deck == vec![x.clone(), y.clone()]
+        })
+        .await;
+        eventually("the note goes once change 2 is in force", || {
+            slow_launch().network_note().is_none()
+        })
+        .await;
+        registry.shutdown_all();
+    }
+
     /// Audit F2: the attach `post-message` verb refuses a body over the inbox's
     /// limit, or one for a recipient whose inbox is full, before it saves the
     /// body to a file — and keeps the file of a long post it accepts.
@@ -12592,12 +14963,17 @@ mod tests {
                 clear: false,
             }],
         };
-        let startup =
-            prepare_orchestrator_prompt(&config, &cwd, Some("TASK-ALPHA"), Attendance::Unattended)
-                .expect("published")
-                .context_path;
+        let startup = prepare_orchestrator_prompt(
+            &config,
+            &cwd,
+            Some("TASK-ALPHA"),
+            Attendance::Unattended,
+            false,
+        )
+        .expect("published")
+        .context_path;
         let rearm = |known: &std::path::Path| {
-            reassert_orchestrator_prompt(&config, &cwd, Some(known))
+            reassert_orchestrator_prompt(&config, &cwd, Some(known), false)
                 .expect("re-armed")
                 .context_path
         };
@@ -14226,16 +16602,31 @@ mod tests {
         server.abort();
     }
 
-    /// PR #1735 third review, finding 1: a start whose seed is refused after
-    /// the agent's own `SessionStart` hook already surfaced its card. The hook
-    /// lands while the start is paused between its spawn and its seed post,
-    /// and the deck fills in the same window, so the post is refused. The
-    /// failed start must take the card back off every attached client — one
-    /// pane-closed announcement naming the agent — and leave nothing of the
-    /// pane registered in the daemon, the session the hook created included.
+    /// What a start whose first prompt was refused, after its agent's own hook
+    /// had surfaced its card, answered and left behind.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_start_whose_seed_is_refused_after_its_hook_surfaced_it_announces_the_pane_closed() {
+    struct RefusedSeedStart {
+        registry: Arc<AgentPtyRegistry>,
+        agent_id: String,
+        /// What the start answered.
+        error: String,
+        /// Each pane-closed announcement the attached clients were sent.
+        closures: Vec<crate::event::AgentEvent>,
+        /// Whether they were shown the agent after its start was refused.
+        shown_again: bool,
+        /// Whether the daemon still holds the pane, and how many sessions on it.
+        managed: bool,
+        sessions: usize,
+    }
+
+    /// Start an agent on `pane_id`, let its `SessionStart` hook land, fill the
+    /// deck so its first prompt is refused, and have the agent's close fail
+    /// when `close_fails`.
+    #[cfg(unix)]
+    async fn start_with_a_refused_seed(
+        pane_id: &'static str,
+        close_fails: bool,
+    ) -> RefusedSeedStart {
         use crate::daemon_client::{DaemonClient, StartAgentOptions};
 
         let dir = tempfile::tempdir().expect("tempdir for the attach socket");
@@ -14271,7 +16662,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
-        let pane_id = "seed-refused-after-hook";
         let reached = Arc::new(tokio::sync::Notify::new());
         let resume = Arc::new(tokio::sync::Notify::new());
         SEED_POST_PAUSES
@@ -14344,43 +16734,131 @@ mod tests {
                 }
             }
         }
+        if close_fails {
+            registry.fail_next_close_for_test(&agent_id);
+        }
         resume.notify_one();
         let refused = tokio::time::timeout(Duration::from_secs(15), start)
             .await
             .expect("the start answers")
             .expect("the start task");
         let error = refused.expect_err("a start that lost its seed fails");
-        assert!(
-            error.to_string().contains("first prompt"),
-            "the refusal names the first prompt: {error}"
-        );
-
-        let closures: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        let told: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
             .filter_map(|msg| match msg {
-                BroadcastMsg::Event(e) if e.is_daemon_pane_closed() => Some(e),
+                BroadcastMsg::Event(e) => Some(e),
                 _ => None,
             })
             .collect();
-        let [closure] = closures.as_slice() else {
-            panic!("expected exactly one pane-closed announcement, got {closures:#?}");
+        let shown_again = told.iter().any(|e| {
+            e.event_type == crate::event::EventType::SessionStart
+                && e.pane_id.as_deref() == Some(pane_id)
+        });
+        let closures = told
+            .into_iter()
+            .filter(|e| e.is_daemon_pane_closed())
+            .collect();
+        let (managed, sessions) = {
+            let guard = state.read().await;
+            (
+                guard.managed_pane_ids.contains(pane_id),
+                sessions_on_pane(&guard),
+            )
+        };
+        server.abort();
+        RefusedSeedStart {
+            registry,
+            agent_id,
+            error: error.to_string(),
+            closures,
+            shown_again,
+            managed,
+            sessions,
+        }
+    }
+
+    /// PR #1735 third review, finding 1: a start whose seed is refused after
+    /// the agent's own `SessionStart` hook already surfaced its card. The hook
+    /// lands while the start is paused between its spawn and its seed post,
+    /// and the deck fills in the same window, so the post is refused. The
+    /// failed start must take the card back off every attached client — one
+    /// pane-closed announcement naming the agent — and leave nothing of the
+    /// pane registered in the daemon, the session the hook created included.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_whose_seed_is_refused_after_its_hook_surfaced_it_announces_the_pane_closed() {
+        let pane_id = "seed-refused-after-hook";
+        let start = start_with_a_refused_seed(pane_id, false).await;
+        assert!(
+            start.error.contains("first prompt"),
+            "the refusal names the first prompt: {}",
+            start.error
+        );
+        assert!(
+            start.error.contains("The agent was closed."),
+            "{}",
+            start.error
+        );
+        let [closure] = start.closures.as_slice() else {
+            panic!(
+                "expected exactly one pane-closed announcement, got {:#?}",
+                start.closures
+            );
         };
         assert_eq!(closure.pane_id.as_deref(), Some(pane_id));
-        assert_eq!(closure.agent_id.as_deref(), Some(agent_id.as_str()));
-        let guard = state.read().await;
+        assert_eq!(closure.agent_id.as_deref(), Some(start.agent_id.as_str()));
         assert!(
-            !guard.managed_pane_ids.contains(pane_id),
+            !start.managed,
             "the failed start leaves the pane unregistered"
         );
         assert_eq!(
-            sessions_on_pane(&guard),
-            0,
+            start.sessions, 0,
             "nor any session of the start that failed"
         );
-        drop(guard);
-        assert_eq!(registry.pane_current_agent_id(pane_id), None);
+        assert!(!start.shown_again, "a closed agent is not shown again");
+        assert_eq!(start.registry.pane_current_agent_id(pane_id), None);
+        start.registry.shutdown_all();
+    }
 
-        registry.shutdown_all();
-        server.abort();
+    /// PRD #2662 M9b recheck 2, finding A1: the same refused start when the
+    /// deck then cannot close the agent. The start says so rather than that
+    /// the agent was closed, no client is told the pane is gone, and the
+    /// daemon keeps the pane's session, because the agent still runs there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_whose_agent_could_not_be_closed_says_it_may_still_be_running() {
+        let pane_id = "seed-refused-close-refused";
+        let start = start_with_a_refused_seed(pane_id, true).await;
+        assert_eq!(
+            start.registry.pane_current_agent_id(pane_id),
+            Some(start.agent_id.clone()),
+            "the premise: the close failed and the agent runs on"
+        );
+        assert!(
+            !start.error.contains("was closed"),
+            "a close that failed was reported as done: {}",
+            start.error
+        );
+        assert!(
+            start.error.contains("may still be running")
+                && start.error.contains("injected close failure"),
+            "the start says the agent was not closed, and why: {}",
+            start.error
+        );
+        assert!(
+            start.closures.is_empty(),
+            "clients were told a running agent's pane is gone: {:#?}",
+            start.closures
+        );
+        assert!(
+            start.shown_again,
+            "attached clients are shown the agent the reply sends the person to"
+        );
+        assert_eq!(start.sessions, 1, "the running agent keeps its session");
+        assert!(
+            !start.registry.is_pane_closing(pane_id),
+            "the pane takes delegations again"
+        );
+        start.registry.shutdown_all();
     }
 
     /// Round-3 review, blocker 1 — the same finding as the test above, one
@@ -14654,6 +17132,8 @@ mod tests {
     #[test]
     fn request_serde_round_trip() {
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -14693,6 +17173,8 @@ mod tests {
         // that doesn't carry `display_name`, and the field must not be
         // present in JSON when it's None.
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -14735,6 +17217,8 @@ mod tests {
         // PRD #76 M2.12: tab_membership round-trips through the wire format
         // and survives `serde_json::from_str` on a foreign client.
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -14773,6 +17257,8 @@ mod tests {
     #[test]
     fn start_agent_with_orchestration_tab_membership_round_trip() {
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -14828,6 +17314,7 @@ mod tests {
         // tab_membership so the TUI can rebuild tabs on reconnect. Older
         // clients ignore the unknown field; older daemons omit it (None).
         let rec = AgentRecord {
+            placement: None,
             id: "7".into(),
             pane_id_env: Some("pid-7".into()),
             display_name: Some("coder".into()),
@@ -14864,6 +17351,7 @@ mod tests {
     #[test]
     fn agent_record_omits_tab_membership_when_none() {
         let rec = AgentRecord {
+            placement: None,
             id: "1".into(),
             pane_id_env: None,
             display_name: None,
@@ -15041,6 +17529,7 @@ mod tests {
 
         // (b) An AgentRecord carrying a live snapshot round-trips with live == Some.
         let rec = AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -15439,6 +17928,7 @@ mod tests {
     #[test]
     fn cli_name_is_additive_and_optional_in_both_directions() {
         let mut rec = AgentRecord {
+            placement: None,
             id: "3".into(),
             pane_id_env: Some("pane-3".into()),
             display_name: None,
@@ -15619,6 +18109,7 @@ mod tests {
                 cols,
                 geometry_updates,
                 client_id,
+                shown: None,
             } => {
                 assert_eq!(id, "a1");
                 assert_eq!(
@@ -15668,6 +18159,7 @@ mod tests {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         })
         .unwrap();
         assert_eq!(json["op"], "attach-stream");
@@ -15686,6 +18178,7 @@ mod tests {
             cols: Some(100),
             geometry_updates: false,
             client_id: None,
+            shown: None,
         })
         .unwrap();
         assert_eq!(json["rows"], 30);
@@ -15923,6 +18416,7 @@ mod tests {
             cols: Some(46),
             geometry_updates: true,
             client_id: Some("c-desktop".into()),
+            shown: None,
         })
         .unwrap();
         assert_eq!(json["op"], "attach-stream");
@@ -16870,6 +19364,21 @@ mod tests {
     }
 
     #[test]
+    fn a_daemon_is_named_by_its_process_or_by_its_agent_ids() {
+        let named = |instance| names_daemon(instance, Some("this-process"), Some("first-process"));
+        assert!(named(Some("this-process")));
+        assert!(named(Some("first-process")));
+        assert!(!named(Some("another-process")));
+        assert!(!named(None));
+        assert!(!names_daemon(
+            Some("first-process"),
+            Some("this-process"),
+            None
+        ));
+        assert!(!names_daemon(Some("x"), None, None));
+    }
+
+    #[test]
     fn instance_id_is_additive_and_names_this_process() {
         let plain = serde_json::to_value(AttachResponse::hello(PROTOCOL_VERSION)).unwrap();
         assert!(
@@ -17000,6 +19509,8 @@ mod tests {
         assert_eq!(CAP_AUTHORING_KIND, "authoring-kind");
 
         let start = |authoring_kind| AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("claude".into()),
             cwd: Some("/srv/repo".into()),
             rows: 24,

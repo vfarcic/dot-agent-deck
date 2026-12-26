@@ -111,7 +111,7 @@ pub fn focus_signal(event: &Event) -> Option<FocusSignal> {
     match event {
         Event::FocusGained => Some(FocusSignal::Gained),
         Event::Key(key) => (key.kind != KeyEventKind::Release).then_some(FocusSignal::Input),
-        Event::Paste(_) => Some(FocusSignal::Input),
+        Event::Paste(_) | Event::PasteDropped => Some(FocusSignal::Input),
         Event::Mouse(mouse) => (mouse.kind != MouseEventKind::Moved).then_some(FocusSignal::Input),
         Event::FocusLost | Event::Resize(..) => None,
     }

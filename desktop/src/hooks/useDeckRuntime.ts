@@ -2,7 +2,7 @@ import { AGENT_IDENTITY_UNKNOWN } from "../lib/agentIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureSnapshot } from "../data/fixture";
 import { FLEET_VIEWS_UNSUPPORTED, createDeckBridge, selectRuntimeMode } from "../lib/bridge";
-import type { DesktopSettingsDto, RemoteEndpointDto } from "../lib/bridge";
+import type { ClusterDecksUpdate, DesktopSettingsDto, RemoteEndpointDto } from "../lib/bridge";
 import { agentKey, boundAgentKey } from "../lib/agentKey";
 import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
@@ -15,9 +15,9 @@ import type { WorktreeKeptEntry } from "../lib/worktreeClose";
 import type { UpgradeChoice, UpgradeEvent } from "../lib/upgrade";
 import type { UpgradeAllEvent } from "../lib/upgradeAll";
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
-import { acceptCardsSnapshot, reconcileCards, type CardsConnection } from "../lib/agentCards";
+import { acceptCardsSnapshot, connectionProcess, reconcileCards, type CardsConnection } from "../lib/agentCards";
 import { useInterruptedWork } from "./useInterruptedWork";
-import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
+import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type RuntimeMode, type SavedTaskTarget, type BlockedHostTarget, type TerminalBuffer } from "../types";
 
 /**
  * The snapshot a runtime starts with, before any deck has answered. Lifted out
@@ -424,6 +424,7 @@ export function useDeckRuntime(): DeckRuntimeState {
   const openWebPage = useMemo(() => (typeof bridge.openWebPage === "function" ? (url: string) => bridge.openWebPage!(url) : undefined), [bridge]);
   // Issue #2663: a bridge without the deck-list event leaves it absent, and the
   // settings show the deck list they loaded and saved.
+  const subscribeClusterDecks = useMemo(() => (typeof bridge.subscribeClusterDecks === "function" ? (listener: (update: ClusterDecksUpdate) => void) => bridge.subscribeClusterDecks!(listener) : undefined), [bridge]);
   const subscribeDeckList = useMemo(() => (typeof bridge.subscribeDeckList === "function" ? (listener: (settings: DesktopSettingsDto) => void) => bridge.subscribeDeckList!(listener) : undefined), [bridge]);
   const starPromptChoose = useMemo(() => (typeof bridge.starPromptChoose === "function" ? (choice: StarChoice) => bridge.starPromptChoose!(choice) : undefined), [bridge]);
   // PRD #211: the Antigravity notice, on the same terms.
@@ -590,7 +591,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     const connections = new Map<string, CardsConnection>();
     for (const deck of fleet) {
       if (deck.connection.deckId === undefined) continue;
-      connections.set(deck.connection.deckId, { connected: deck.connection.status === "connected", ...(deck.connection.incarnation !== undefined ? { incarnation: deck.connection.incarnation } : {}) });
+      connections.set(deck.connection.deckId, { connected: deck.connection.status === "connected", ...(deck.connection.incarnation !== undefined ? { incarnation: deck.connection.incarnation } : {}), ...(deck.connection.process !== undefined ? { process: deck.connection.process } : {}) });
     }
     cardsConnections.current = connections;
     // A deck that newly connected, or whose connection now names another
@@ -598,7 +599,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     const arrived = [...connections].filter(([deckId, connection]) => {
       if (!connection.connected) return false;
       const before = previous.get(deckId);
-      return !before?.connected || before.incarnation !== connection.incarnation;
+      return !before?.connected || connectionProcess(before) !== connectionProcess(connection);
     }).map(([deckId]) => deckId);
     for (const deckId of [...cardsPushed.current.keys()]) if (!connections.get(deckId)?.connected) cardsPushed.current.delete(deckId);
     // A deck that left the fleet, stopped answering or was replaced shows no
@@ -617,12 +618,15 @@ export function useDeckRuntime(): DeckRuntimeState {
     const toRead = cardsReadSinceConsumed.current ? arrived : [...connections].filter(([, connection]) => connection.connected).map(([deckId]) => deckId);
     cardsReadSinceConsumed.current = true;
     for (const deckId of toRead) {
-      // The read is bound to the connection it was asked under: an answer
-      // that lands after the deck reconnected to another process is dropped.
-      const askedOf = connections.get(deckId)?.incarnation;
+      // The read is bound to the process it was asked of: an answer that
+      // lands after the deck reconnected to another process is dropped, an
+      // empty one included (PRD #2662 M9a: a cluster deck keeps its
+      // incarnation across processes).
+      const asked = connections.get(deckId);
+      const askedOf = asked ? connectionProcess(asked) : undefined;
       void bridge.agentCards(deckId).then((snapshot) => {
         const now = cardsConnections.current.get(deckId);
-        if (!now?.connected || now.incarnation !== askedOf) return;
+        if (!now?.connected || connectionProcess(now) !== askedOf) return;
         if (snapshot) {
           offerCards(snapshot);
           return;
@@ -787,6 +791,11 @@ export function useDeckRuntime(): DeckRuntimeState {
       return refused;
     }
     : undefined), [bridge, interruptedWork]);
+  /* PRD #2662 M5a — allow a blocked host for one agent (bound to the process
+     that listed it) or, with `deck`, for every agent on its deck. */
+  const allowSubstrateHost = useMemo(() => (typeof bridge.allowSubstrateHost === "function"
+    ? (target: BlockedHostTarget & { host: string }, deck: boolean): Promise<string | undefined> => bridge.allowSubstrateHost!(target.deckId, target.host, deck ? undefined : { agentId: target.agentId, incarnation: target.incarnation })
+    : undefined), [bridge]);
   const invokeCardAction = useMemo(() => (typeof bridge.invokeCardAction === "function"
     ? (target: AgentCardTarget, actionId: string, options: CardActionOptions) => bridge.invokeCardAction!(target, actionId, options)
     : undefined), [bridge]);
@@ -839,6 +848,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(editCardCatalog ? { editCardCatalog } : {}),
     ...(interruptedWork ? { interruptedWork } : {}),
     ...(sendSavedTask ? { sendSavedTask } : {}),
+    ...(allowSubstrateHost ? { allowSubstrateHost } : {}),
     sendTerminalInput,
     resizeTerminal,
     previewWorktreeClose,
@@ -868,7 +878,10 @@ export function useDeckRuntime(): DeckRuntimeState {
     getSettings,
     saveSettings,
     ...(subscribeDeckList ? { subscribeDeckList } : {}),
+    ...(subscribeClusterDecks ? { subscribeClusterDecks } : {}),
     testEndpoint,
+    ...(bridge.substrate ? { substrate: bridge.substrate } : {}),
+    ...(bridge.clusterSetup ? { clusterSetup: bridge.clusterSetup } : {}),
     renameDeck,
     defaultDeckName,
     checkDeckName,

@@ -260,9 +260,30 @@ impl Incarnation {
     /// A daemon that named no process.
     pub const UNNAMED: Self = Self(None);
 
-    /// The incarnation a `Hello` reply names.
+    /// The incarnation a `Hello` reply names: PRD #2662 M9a, the id the
+    /// deck's agent ids belong to when it advertises that they outlive its
+    /// process ([`crate::daemon_protocol::CAP_AGENT_IDS_OUTLIVE_PROCESS`]),
+    /// so an id learned from one process of a cluster deck is bound to every
+    /// process of it, and a client keeps its panes across a restart;
+    /// otherwise the process itself.
     pub fn of_hello(resp: &AttachResponse) -> Self {
-        Self(resp.instance_id.clone())
+        let outlives = resp.capabilities.as_ref().is_some_and(|caps| {
+            caps.iter()
+                .any(|c| c == crate::daemon_protocol::CAP_AGENT_IDS_OUTLIVE_PROCESS)
+        });
+        match &resp.agent_ids {
+            Some(ids) if outlives => Self(Some(ids.clone())),
+            _ => Self(resp.instance_id.clone()),
+        }
+    }
+
+    /// Whether a handle bound to `self` may send to the daemon whose `Hello`
+    /// is `resp`: one that names the same incarnation ([`Self::of_hello`]),
+    /// or, for a binding to a process (a card list's, say), the same process
+    /// ([`AttachResponse::instance_id`]). Never for an unnamed one.
+    pub fn admits(&self, resp: &AttachResponse) -> bool {
+        self.same_process(&Self::of_hello(resp))
+            || self.same_process(&Self(resp.instance_id.clone()))
     }
 
     /// The process identity, or `None` for a daemon that named none.
@@ -371,6 +392,11 @@ pub enum Endpoint {
     /// stored shape; today it exists so the *type* distinction is real and the
     /// local-only operations have something to refuse.
     Remote(RemoteEndpoint),
+    /// PRD #2662 M9b: a deck installed in a Kubernetes cluster, reached
+    /// through this computer's `kubectl port-forward`
+    /// ([`crate::cluster_link`]). Nothing on this machine is its process, so
+    /// it refuses every local-only operation, as a remote deck does.
+    Cluster(crate::cluster_link::registry::ClusterDeckEntry),
 }
 
 impl Endpoint {
@@ -388,7 +414,7 @@ impl Endpoint {
     pub fn as_local(&self) -> Option<&LocalEndpoint> {
         match self {
             Self::Local(local) => Some(local),
-            Self::Remote(_) => None,
+            Self::Remote(_) | Self::Cluster(_) => None,
         }
     }
 
@@ -417,6 +443,9 @@ impl Endpoint {
             Self::Remote(remote) => Err(EndpointError::RemoteAddressIsTheTunnels {
                 deck: remote.describe(),
             }),
+            Self::Cluster(deck) => Err(EndpointError::RemoteAddressIsTheTunnels {
+                deck: deck.name.clone(),
+            }),
         }
     }
 
@@ -431,7 +460,7 @@ impl Endpoint {
     pub fn presence(&self) -> EndpointPresence {
         match self {
             Self::Local(_) => LOCAL_ENDPOINT_PRESENCE,
-            Self::Remote(_) => EndpointPresence::Elsewhere,
+            Self::Remote(_) | Self::Cluster(_) => EndpointPresence::Elsewhere,
         }
     }
 
@@ -447,6 +476,7 @@ impl Endpoint {
         match self {
             Self::Local(local) => local.path().to_string_lossy().into_owned(),
             Self::Remote(remote) => remote.describe(),
+            Self::Cluster(deck) => crate::deck_list::shown_field(&deck.name),
         }
     }
 
@@ -1010,6 +1040,12 @@ pub fn run_now_outcome_from_agents(agents: &Option<Vec<String>>) -> RunNowOutcom
 pub struct StartAgentOptions {
     pub command: Option<String>,
     pub cwd: Option<String>,
+    /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
+    /// on, in place of `cwd`. The start is refused here, with nothing sent,
+    /// when the daemon is not such a deck.
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
+    /// PRD #2662 M9a: the size of the agent's sandbox, as `repository`.
+    pub size: Option<crate::substrate::settings::SizeSettings>,
     /// Human-readable label captured into the daemon's per-agent registry
     /// (M2.11). Forwarded as `AttachRequest::StartAgent.display_name`; the
     /// daemon validates it via `is_valid_display_name` and stores `None`
@@ -1074,6 +1110,8 @@ impl Default for StartAgentOptions {
         Self {
             command: None,
             cwd: None,
+            repository: None,
+            size: None,
             display_name: None,
             rows: 24,
             cols: 80,
@@ -1115,6 +1153,15 @@ pub async fn read_response<R: AsyncRead + Unpin>(
             "expected RESP, got frame kind 0x{kind:02x}"
         ))),
     }
+}
+
+/// Qodo finding 4883751554: the next number for a
+/// [`AttachRequest::SetViewerShown`], larger than every one this process
+/// handed out before. One counter for the process: a viewer belongs to one
+/// client, so its updates are numbered in the order that client made them.
+fn next_shown_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// One-shot request/response: send `req`, read one RESP, return it. Used for
@@ -1183,6 +1230,12 @@ pub struct AgentListing {
     /// on one of these records to ([`DaemonClient::bound_to`]). `None` from an
     /// ungated, unbound handle, which sends no `Hello` and so learns none.
     pub incarnation: Option<Incarnation>,
+    /// PRD #2662 M9a: the daemon process the same `Hello` named
+    /// ([`AttachResponse::instance_id`]). It differs from
+    /// [`Self::incarnation`] only on a deck whose agent ids outlive its
+    /// process, where the process's own lists (its agent cards) are named by
+    /// it rather than by the incarnation. `None` exactly when `incarnation` is.
+    pub process: Option<Incarnation>,
 }
 
 /// Sanitize a single `AgentRecord` echoed by the daemon before it reaches the
@@ -1329,6 +1382,46 @@ impl CardCatalogEditConnection {
         }
         resp.card_catalog_edit
             .ok_or_else(|| ClientError::Unanswered("card-catalog-edit answered no catalog".into()))
+    }
+}
+
+/// PRD #2662 (PR #2732 review): a connection on which a Substrate settings
+/// change can be sent, its capability exchange done and nothing of the change
+/// written yet ([`DaemonClient::substrate_set_connection`]).
+pub struct SubstrateSetConnection {
+    rd: TransportReadHalf,
+    wr: TransportWriteHalf,
+    from_agent_pane: bool,
+}
+
+impl SubstrateSetConnection {
+    /// Write the change of `key` to `value` and wait for the daemon's answer.
+    /// A refused value is [`ClientError::Server`] with the daemon's reason,
+    /// nothing written; every other failure, from the request's first byte
+    /// on, is [`ClientError::Unanswered`]: the change may have been written
+    /// whatever became of the reply.
+    pub async fn send(
+        mut self,
+        key: &str,
+        value: &str,
+    ) -> Result<crate::substrate::settings::SubstrateSettingsView, ClientError> {
+        let request = AttachRequest::SetSubstrateSetting {
+            key: key.to_string(),
+            value: value.to_string(),
+            from_agent_pane: self.from_agent_pane,
+        };
+        let resp = issue_command(&mut self.rd, &mut self.wr, &request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "set-substrate-setting failed".into()),
+            ));
+        }
+        resp.substrate_settings.ok_or_else(|| {
+            ClientError::Unanswered("the daemon answered no Substrate settings".into())
+        })
     }
 }
 
@@ -1578,6 +1671,15 @@ fn cached_capabilities_for(
 // ---------------------------------------------------------------------------
 // Unix-socket transport
 // ---------------------------------------------------------------------------
+
+/// PRD #2662 M4 — what [`DaemonClient::set_viewer_shown`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShownReport {
+    /// The daemon recorded the viewer as shown or hidden.
+    Recorded,
+    /// The daemon does not advertise `viewer-shown`, so nothing was sent.
+    Withheld,
+}
 
 /// PRD #1105 — what [`DaemonClient::focus_gained`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1934,6 +2036,8 @@ pub struct DaemonClient {
     /// start the daemon never received (nothing to wait for) from one it may
     /// still be carrying out.
     start_sent: Option<Arc<AtomicBool>>,
+    /// Set by [`Self::from_agent_pane`].
+    from_agent_pane: bool,
 }
 
 /// A client's own verdict on a `Hello` reply that already names this binary's
@@ -1960,6 +2064,7 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            from_agent_pane: false,
         }
     }
 
@@ -1982,6 +2087,7 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            from_agent_pane: false,
         })
     }
 
@@ -2016,7 +2122,29 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            from_agent_pane: false,
         }
+    }
+
+    /// PRD #2662 M9c: say, with each Substrate request this handle sends,
+    /// that an agent in a pane of another deck makes it
+    /// ([`crate::control_plane::other_decks_agent_refusal`]).
+    pub fn from_agent_pane(mut self, from_agent_pane: bool) -> Self {
+        self.from_agent_pane = from_agent_pane;
+        self
+    }
+
+    /// PRD #2662 M9c: whether the daemon sees this process as an agent's, by
+    /// the processes above it. `None` from a daemon too old to say.
+    pub async fn caller_is_agent(&self) -> Result<Option<bool>, ClientError> {
+        let (mut rd, mut wr) = self.connect().await?;
+        let hello = AttachRequest::Hello {
+            client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+            client_build_version: None,
+            follow_on: false,
+        };
+        let reply = issue_command(&mut rd, &mut wr, &hello).await?;
+        Ok(reply.caller_class.map(|class| class == "agent"))
     }
 
     /// PRD #1105 — attach and claim focus as the client `client_id`.
@@ -2203,12 +2331,28 @@ impl DaemonClient {
     async fn admitted_connect_learning(
         &self,
     ) -> Result<(TransportReadHalf, TransportWriteHalf, Option<Incarnation>), ClientError> {
+        let (rd, wr, named) = self.admitted_connect_naming().await?;
+        Ok((rd, wr, named.map(|(incarnation, _)| incarnation)))
+    }
+
+    /// [`Self::admitted_connect_learning`], also answering the daemon process
+    /// ([`Self::protocol_hello_naming`]).
+    async fn admitted_connect_naming(
+        &self,
+    ) -> Result<
+        (
+            TransportReadHalf,
+            TransportWriteHalf,
+            Option<(Incarnation, Incarnation)>,
+        ),
+        ClientError,
+    > {
         if !self.protocol_gate && self.bound.is_none() {
             let (rd, wr) = self.connect().await?;
             return Ok((rd, wr, None));
         }
-        let (rd, wr, _, incarnation) = self.protocol_hello(true).await?;
-        Ok((rd, wr, Some(incarnation)))
+        let (rd, wr, _, incarnation, process) = self.protocol_hello_naming(true).await?;
+        Ok((rd, wr, Some((incarnation, process))))
     }
 
     /// Issue #405's protocol check on a fresh connection: one `Hello`, `Ok`
@@ -2238,6 +2382,27 @@ impl DaemonClient {
             TransportReadHalf,
             TransportWriteHalf,
             DaemonCapabilities,
+            Incarnation,
+        ),
+        ClientError,
+    > {
+        let (rd, wr, capabilities, incarnation, _) = self.protocol_hello_naming(follow_on).await?;
+        Ok((rd, wr, capabilities, incarnation))
+    }
+
+    /// [`Self::protocol_hello`], also answering the daemon process the reply
+    /// named ([`AttachResponse::instance_id`]). PRD #2662 M9a: on a deck whose
+    /// agent ids outlive its process the incarnation is the deck's, and what
+    /// the process itself names (its card list) is told apart by this.
+    async fn protocol_hello_naming(
+        &self,
+        follow_on: bool,
+    ) -> Result<
+        (
+            TransportReadHalf,
+            TransportWriteHalf,
+            DaemonCapabilities,
+            Incarnation,
             Incarnation,
         ),
         ClientError,
@@ -2280,6 +2445,7 @@ impl DaemonClient {
         };
         let capabilities = self.store_capabilities_from_hello(&resp);
         let incarnation = Incarnation::of_hello(&resp);
+        let process = Incarnation(resp.instance_id.clone());
         // After the capabilities are stored: the reply is this endpoint's
         // current daemon, which is all the cache describes. What a mismatch
         // refuses is this request, aimed at the process before it. A binding
@@ -2289,7 +2455,7 @@ impl DaemonClient {
             if bound.is_unnamed() || incarnation.is_unnamed() {
                 return Err(ClientError::DaemonUnnamed);
             }
-            if !bound.same_process(&incarnation) {
+            if !bound.admits(&resp) {
                 return Err(ClientError::DaemonRestarted);
             }
         }
@@ -2299,7 +2465,7 @@ impl DaemonClient {
                     .into(),
             ));
         }
-        Ok((rd, wr, capabilities, incarnation))
+        Ok((rd, wr, capabilities, incarnation, process))
     }
 
     /// List daemon-side agents. Returns one [`AgentRecord`] per agent,
@@ -2330,7 +2496,8 @@ impl DaemonClient {
     /// the rest. Both go down one code path, so the sanitisation and the
     /// older-daemon fallback below cannot differ between them.
     pub async fn list_agents_detailed(&self) -> Result<AgentListing, ClientError> {
-        let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
+        let (mut rd, mut wr, named) = self.admitted_connect_naming().await?;
+        let (incarnation, process) = named.unzip();
         let resp = issue_command(&mut rd, &mut wr, &AttachRequest::ListAgents).await?;
         if !resp.ok {
             return Err(ClientError::Server(
@@ -2355,6 +2522,7 @@ impl DaemonClient {
                 ended_roles,
                 on_demand_instance_agents,
                 incarnation,
+                process,
             });
         }
         Ok(AgentListing {
@@ -2363,6 +2531,7 @@ impl DaemonClient {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|id| AgentRecord {
+                    placement: None,
                     input_held: None,
                     input_discarded: None,
                     project_config_exists: None,
@@ -2397,6 +2566,7 @@ impl DaemonClient {
             ended_roles,
             on_demand_instance_agents,
             incarnation,
+            process,
         })
     }
 
@@ -2905,10 +3075,35 @@ impl DaemonClient {
             client_seeded_kind,
             from_snapshot,
         } = kind;
+        // PRD #2662 M9a: asked of this call's own `Hello`, as an authoring
+        // start's is: an older daemon would drop the fields and start the
+        // agent in its home.
+        if (opts.repository.is_some() || opts.size.is_some())
+            && !self
+                .fresh_capabilities()
+                .await?
+                .supports(crate::daemon_protocol::CAP_CLUSTER_DECK)
+        {
+            return Err(ClientError::Server(
+                crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK.into(),
+            ));
+        }
+        let mut opts = opts;
+        if let Some(from) = opts.repository.take() {
+            opts.repository = Some(match from.prepared {
+                Some(_) => from,
+                None => {
+                    self.approve_single_agent(from, opts.command.clone(), opts.agent_type.clone())
+                        .await?
+                }
+            });
+        }
         let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
         let req = AttachRequest::StartAgent {
             command: opts.command,
             cwd: opts.cwd,
+            repository: opts.repository,
+            size: opts.size,
             display_name: opts.display_name,
             rows: opts.rows,
             cols: opts.cols,
@@ -5474,6 +5669,296 @@ impl DaemonClient {
             .map(|(rd, wr, _)| CardCatalogEditConnection { rd, wr }))
     }
 
+    /// PRD #2662: send one Substrate request on a connection whose `Hello`
+    /// advertised `capability`, answering [`GatedQuery::Unsupported`] without
+    /// sending anything when the daemon does not. Every failure after the
+    /// request's first byte is [`ClientError::Unanswered`]: a set may have
+    /// been written whatever became of the reply.
+    async fn substrate_request(
+        &self,
+        req: &AttachRequest,
+        what: &str,
+        capability: &str,
+    ) -> Result<GatedQuery<AttachResponse>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self.follow_on_connection(capability).await? else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, req)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error.unwrap_or_else(|| format!("{what} failed")),
+            ));
+        }
+        Ok(GatedQuery::Answered(resp))
+    }
+
+    /// PRD #2662: the daemon's Substrate settings. **Withheld unless the
+    /// daemon advertises [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
+    pub async fn substrate_settings(
+        &self,
+    ) -> Result<GatedQuery<crate::substrate::settings::SubstrateSettingsView>, ClientError> {
+        match self
+            .substrate_request(
+                &AttachRequest::GetSubstrateSettings {
+                    from_agent_pane: self.from_agent_pane,
+                },
+                "substrate-settings",
+                crate::daemon_protocol::CAP_CLUSTER_DECK,
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => resp
+                .substrate_settings
+                .map(GatedQuery::Answered)
+                .ok_or_else(|| {
+                    ClientError::Malformed("the daemon answered no Substrate settings".into())
+                }),
+        }
+    }
+
+    /// PRD #2662 (PR #2732 review): why a change of `key` to `value` would
+    /// be refused before a byte of it is written — its frame is over
+    /// [`crate::daemon_protocol::MAX_FRAME_LEN`], or it does not encode — or
+    /// `None` when it can be sent. Nothing is sent, so nothing is saved.
+    pub fn substrate_set_unsendable(key: &str, value: &str) -> Option<ClientError> {
+        Self::unsendable(&AttachRequest::SetSubstrateSetting {
+            key: key.to_string(),
+            value: value.to_string(),
+            from_agent_pane: false,
+        })
+    }
+
+    /// PRD #2662 (PR #2732 review): the first step of changing a setting: a
+    /// connection whose `Hello` advertised
+    /// [`crate::daemon_protocol::CAP_CLUSTER_DECK`], with nothing of
+    /// the change written yet, or `None` when the daemon does not advertise
+    /// it. A failure or a timeout here is a change that was never sent.
+    pub async fn substrate_set_connection(
+        &self,
+    ) -> Result<Option<SubstrateSetConnection>, ClientError> {
+        Ok(self
+            .follow_on_connection(crate::daemon_protocol::CAP_CLUSTER_DECK)
+            .await?
+            .map(|(rd, wr, _)| SubstrateSetConnection {
+                rd,
+                wr,
+                from_agent_pane: self.from_agent_pane,
+            }))
+    }
+
+    /// PRD #2662 M5a: allow `host` through agent `id`'s network (`scope`
+    /// agent) or every agent's on the deck (`scope` deck). Answers the
+    /// settings after a deck-wide allow. **Withheld unless the daemon
+    /// advertises [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
+    pub async fn allow_substrate_host(
+        &self,
+        id: Option<&str>,
+        host: &str,
+        scope: crate::daemon_protocol::AllowScope,
+    ) -> Result<GatedQuery<Option<crate::substrate::settings::SubstrateSettingsView>>, ClientError>
+    {
+        let req = AttachRequest::AllowSubstrateHost {
+            id: id.map(str::to_string),
+            host: host.to_string(),
+            scope,
+            from_agent_pane: self.from_agent_pane,
+        };
+        match self
+            .substrate_request(
+                &req,
+                "allow-substrate-host",
+                crate::daemon_protocol::CAP_CLUSTER_DECK,
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => Ok(GatedQuery::Answered(resp.substrate_settings)),
+        }
+    }
+
+    /// PRD #2662: run the Substrate connection check on the daemon's
+    /// machine. **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
+    pub async fn test_substrate_connection(
+        &self,
+    ) -> Result<GatedQuery<crate::substrate::check::SubstrateTestReport>, ClientError> {
+        match self
+            .substrate_request(
+                &AttachRequest::TestSubstrateConnection {
+                    from_agent_pane: self.from_agent_pane,
+                },
+                "test-substrate-connection",
+                crate::daemon_protocol::CAP_CLUSTER_DECK,
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => {
+                resp.substrate_test
+                    .map(GatedQuery::Answered)
+                    .ok_or_else(|| {
+                        ClientError::Malformed("the daemon answered no connection report".into())
+                    })
+            }
+        }
+    }
+
+    /// PRD #2662 M9e: remove this deck's agents and everything in its
+    /// atespace; the answer says what is left. **Withheld unless the daemon
+    /// advertises [`crate::daemon_protocol::CAP_REMOVE_DECK`].** A person's
+    /// act: an agent caller is refused by the deck.
+    pub async fn remove_deck(
+        &self,
+    ) -> Result<GatedQuery<crate::substrate::removal::DeckRemoval>, ClientError> {
+        match self
+            .substrate_request(
+                &AttachRequest::RemoveDeck {
+                    from_agent_pane: self.from_agent_pane,
+                },
+                "remove-deck",
+                crate::daemon_protocol::CAP_REMOVE_DECK,
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => resp
+                .deck_removal
+                .map(GatedQuery::Answered)
+                .ok_or_else(|| ClientError::Malformed("the deck answered no removal".into())),
+        }
+    }
+
+    /// PRD #2662 M9f: what `repository` would start on this deck: each team of
+    /// its project file, or the one agent `command` starts. It can take
+    /// minutes. **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
+    pub async fn resolve_repository(
+        &self,
+        repository: crate::substrate::repository::RepositorySource,
+        command: Option<String>,
+        agent_type: Option<AgentType>,
+    ) -> Result<GatedQuery<crate::substrate::repository::ResolvedRepository>, ClientError> {
+        let req = AttachRequest::ResolveRepository {
+            repository,
+            command,
+            agent_type,
+        };
+        self.repository_request(&req, |resp| resp.resolved_repository)
+            .await
+    }
+
+    /// PRD #2662 M9f: keep `start` of `repository`, as
+    /// [`Self::resolve_repository`] showed it at `commit`, for its agents to
+    /// be started. With `approve`, a person was shown it and started it. A
+    /// single agent is named by the command that was resolved, as it was typed
+    /// (the one in `start` is written for a person to read), and its type. A
+    /// team has none.
+    /// **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
+    pub async fn prepare_repository_start(
+        &self,
+        repository: crate::substrate::repository::RepositorySource,
+        commit: String,
+        start: &crate::substrate::repository::RepositoryStart,
+        agent: Option<(String, Option<AgentType>)>,
+        task: Option<String>,
+        approve: bool,
+    ) -> Result<GatedQuery<crate::substrate::repository::PreparedRepositoryStart>, ClientError>
+    {
+        let (command, agent_type) = agent.unzip();
+        let req = AttachRequest::PrepareRepositoryOrchestration {
+            repository,
+            commit,
+            digest: start.digest.clone(),
+            orchestration: start.orchestration.clone(),
+            command,
+            agent_type: agent_type.flatten(),
+            task,
+            approve,
+            from_agent_pane: self.from_agent_pane,
+        };
+        self.repository_request(&req, |resp| resp.prepared_repository)
+            .await
+    }
+
+    /// PRD #2662 M9f: take back the trust in the repository at `url`, and say
+    /// whether there was any. A person's act: an agent caller is refused by
+    /// the deck. **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
+    pub async fn revoke_repository_trust(
+        &self,
+        url: String,
+    ) -> Result<GatedQuery<bool>, ClientError> {
+        let req = AttachRequest::RevokeRepositoryTrust {
+            url,
+            from_agent_pane: self.from_agent_pane,
+        };
+        self.repository_request(&req, |resp| resp.trust_revoked)
+            .await
+    }
+
+    async fn repository_request<T>(
+        &self,
+        req: &AttachRequest,
+        answer: impl FnOnce(AttachResponse) -> Option<T>,
+    ) -> Result<GatedQuery<T>, ClientError> {
+        let capability = crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION;
+        match self.substrate_request(req, capability, capability).await? {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => answer(resp).map(GatedQuery::Answered).ok_or_else(|| {
+                ClientError::Malformed("the deck did not answer about the repository".into())
+            }),
+        }
+    }
+
+    /// PRD #2662 M9f: `from` as the start the deck prepared for the one agent
+    /// `command` starts. The New agent forms say that Start approves what the
+    /// repository's settings let its agent do, so pressing it is the approval.
+    async fn approve_single_agent(
+        &self,
+        from: crate::substrate::repository::RepositorySource,
+        command: Option<String>,
+        agent_type: Option<AgentType>,
+    ) -> Result<crate::substrate::repository::RepositorySource, ClientError> {
+        let unsupported = || {
+            ClientError::Server(
+                "this deck cannot check what an agent may do in a repository: upgrade the deck. \
+                 Nothing was started."
+                    .into(),
+            )
+        };
+        let command = command.unwrap_or_default();
+        let GatedQuery::Answered(resolved) = self
+            .resolve_repository(from.clone(), Some(command.clone()), agent_type.clone())
+            .await?
+        else {
+            return Err(unsupported());
+        };
+        let start = resolved.starts.first().ok_or_else(|| {
+            ClientError::Malformed("the deck named nothing to start from the repository".into())
+        })?;
+        let prepared = self
+            .prepare_repository_start(
+                from.clone(),
+                resolved.commit.clone(),
+                start,
+                Some((command, agent_type)),
+                None,
+                true,
+            )
+            .await?;
+        let GatedQuery::Answered(prepared) = prepared else {
+            return Err(unsupported());
+        };
+        Ok(crate::substrate::repository::RepositorySource {
+            prepared: Some(prepared.prepared),
+            ..from
+        })
+    }
+
     /// Stop agent `id`. On a gated handle the request goes only to a daemon
     /// admitted on its own connection (PRD #1666 part 2): agent ids are a
     /// per-daemon counter, so a replacement the client would refuse may hold an
@@ -6027,7 +6512,102 @@ impl DaemonClient {
     /// resizing afterwards would send that resize with no token, and the daemon
     /// would apply it as an unattributed override across every other client.
     pub async fn attach_pending_viewport(&self, id: &str) -> Result<AttachConnection, ClientError> {
-        self.attach_inner(id, None, true).await
+        self.attach_inner(id, None, true, None).await
+    }
+
+    /// PRD #2662 M4: [`Self::attach_as_viewer`] with a viewport, saying
+    /// whether this client shows the pane now (sent only to a daemon that
+    /// advertises [`crate::daemon_protocol::CAP_VIEWER_SHOWN`]). A pane
+    /// attached but not on screen says `false`, so the agent may sleep.
+    pub async fn attach_as_viewer_shown(
+        &self,
+        id: &str,
+        viewport: (u16, u16),
+        shown: bool,
+    ) -> Result<AttachConnection, ClientError> {
+        let shown = self.viewer_shown_supported().await.then_some(shown);
+        self.attach_inner(id, Some(viewport), true, shown).await
+    }
+
+    /// PRD #2662 M4: [`Self::attach_as_viewer`] for a pane that is not drawn
+    /// yet: a viewer attach says it is hidden, and the frame that draws the
+    /// pane shows it ([`Self::set_viewer_shown`]). With no viewport this is
+    /// the plain attach, which registers no viewer to hide.
+    pub async fn attach_as_viewer_hidden(
+        &self,
+        id: &str,
+        viewport: Option<(u16, u16)>,
+    ) -> Result<AttachConnection, ClientError> {
+        match viewport {
+            Some(viewport) => self.attach_as_viewer_shown(id, viewport, false).await,
+            None => self.attach_as_viewer(id, None).await,
+        }
+    }
+
+    /// Whether the daemon reads the viewing signal; `false` when it cannot
+    /// be asked.
+    async fn viewer_shown_supported(&self) -> bool {
+        self.capabilities()
+            .await
+            .is_ok_and(|caps| caps.supports(crate::daemon_protocol::CAP_VIEWER_SHOWN))
+    }
+
+    /// PRD #2662 M4: viewer `viewer` (this client's token from its attach) of
+    /// agent `id` is now shown on screen, or no longer is. Showing a sleeping
+    /// agent wakes it.
+    ///
+    /// **Withholds unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_VIEWER_SHOWN`]**, answering
+    /// [`ShownReport::Withheld`] with nothing sent. A daemon whose
+    /// capabilities cannot be read is an error, not a withheld update, so a
+    /// caller retries it (Qodo finding 11).
+    ///
+    /// Qodo finding 4883751554: each update is numbered when it is made
+    /// ([`next_shown_seq`]), so a caller that gives up waiting on one and
+    /// sends the next cannot have the one it gave up on undo it by arriving
+    /// late: the daemon applies only the newest it has seen for the viewer.
+    pub async fn set_viewer_shown(
+        &self,
+        id: &str,
+        viewer: &str,
+        shown: bool,
+    ) -> Result<ShownReport, ClientError> {
+        // Numbered before the first await, in the order the caller made it.
+        let seq = next_shown_seq();
+        if !self
+            .capabilities()
+            .await?
+            .supports(crate::daemon_protocol::CAP_VIEWER_SHOWN)
+        {
+            return Ok(ShownReport::Withheld);
+        }
+        // Review R5-5: viewer tokens are per-process counters, so a caller
+        // holding one binds the handle to the daemon that issued it
+        // (`bound_to`), and the request then rides a connection whose `Hello`
+        // named that process, as `resize_agent_as_viewer` does.
+        let (mut rd, mut wr) = if self.bound.is_some() {
+            self.admitted_connect().await?
+        } else {
+            self.connect().await?
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::SetViewerShown {
+                id: id.to_string(),
+                viewer: viewer.to_string(),
+                shown,
+                seq: Some(seq),
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "set-viewer-shown failed".into()),
+            ));
+        }
+        Ok(ShownReport::Recorded)
     }
 
     /// PRD #882 — attach, optionally declaring the geometry this client can draw
@@ -6052,7 +6632,7 @@ impl DaemonClient {
         // A caller that names a viewport always participates; one that does not
         // is the legacy shape and stays out of the policy entirely.
         let participates = viewport.is_some();
-        self.attach_inner(id, viewport, participates).await
+        self.attach_inner(id, viewport, participates, None).await
     }
 
     async fn attach_inner(
@@ -6060,6 +6640,7 @@ impl DaemonClient {
         id: &str,
         viewport: Option<(u16, u16)>,
         geometry_updates: bool,
+        shown: Option<bool>,
     ) -> Result<AttachConnection, ClientError> {
         let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
         let resp = issue_command(
@@ -6071,6 +6652,7 @@ impl DaemonClient {
                 cols: viewport.map(|(_, c)| c),
                 geometry_updates,
                 client_id: self.client_id.clone(),
+                shown,
             },
         )
         .await?;
@@ -6835,6 +7417,7 @@ mod tests {
             admission: None,
             bound: None,
             start_sent: None,
+            from_agent_pane: false,
         };
         assert!(
             pipe_client.ensure_socket_exists().is_ok(),
@@ -6852,6 +7435,7 @@ mod tests {
             admission: None,
             bound: None,
             start_sent: None,
+            from_agent_pane: false,
         };
         assert!(
             remote_client.ensure_socket_exists().is_ok(),
@@ -7270,6 +7854,8 @@ mod tests {
             crate::agent_pty::Viewer {
                 geometry: Some((22, 153)),
                 client_id: desktop.client_id().map(str::to_string),
+                shown: None,
+                shown_seq: None,
             }
         );
         assert_eq!(
@@ -7277,6 +7863,8 @@ mod tests {
             crate::agent_pty::Viewer {
                 geometry: Some((42, 58)),
                 client_id: None,
+                shown: None,
+                shown_seq: None,
             },
             "a client that sends no identity is recorded as having none"
         );
@@ -7290,6 +7878,8 @@ mod tests {
             crate::agent_pty::Viewer {
                 geometry: Some((30, 120)),
                 client_id: desktop.client_id().map(str::to_string),
+                shown: None,
+                shown_seq: None,
             },
             "a resize moves the viewer's geometry and keeps the client it attached as"
         );
@@ -7424,6 +8014,237 @@ mod tests {
             );
             server.abort();
         }
+    }
+
+    /// Wait until `cond` holds of agent `id`'s viewing, for a release that
+    /// happens as the attach stream's task notices its connection closed.
+    #[cfg(unix)]
+    async fn wait_viewing(registry: &AgentPtyRegistry, id: &str, shown: bool, what: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while registry.shown_by_anyone(id) != shown {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: shown_by_anyone stayed {}",
+                !shown
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Scenario: A client tells a daemon it cannot reach that a viewer is shown. It is told the update failed, not that the daemon does not read it, so the TUI and the desktop app send it again rather than taking "an older daemon" for an answer (Qodo finding 11).
+    #[spec("substrate/sleep/012")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sleep_012_a_shown_update_whose_capabilities_cannot_be_read_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = DaemonClient::new(dir.path().join("no-daemon.sock"));
+        assert!(
+            client.set_viewer_shown("1", "v1", true).await.is_err(),
+            "an unreachable daemon is a failure, not a withheld update"
+        );
+    }
+
+    /// Scenario: Start a shell agent under a real daemon and attach to it as a viewer that says its pane is hidden, show and hide it, attach as an older client that says nothing, and attach with no viewport; then point the same client at an older daemon. The daemon advertises `viewer-shown`, counts a hidden viewer as not viewing, a shown one, a silent one and a plain attach as viewing, and stops counting each as it closes; the older daemon is sent no `set-viewer-shown` and no `shown` field.
+    #[cfg(unix)]
+    #[spec("substrate/sleep/006")]
+    #[tokio::test]
+    async fn sleep_006_viewers_say_whether_they_show_the_pane() {
+        let (_dir, path, registry) = spawn_test_server().await;
+        let client = DaemonClient::new(path).with_client_id(generate_client_id());
+        assert!(
+            client
+                .capabilities()
+                .await
+                .unwrap()
+                .supports(crate::daemon_protocol::CAP_VIEWER_SHOWN),
+            "the daemon advertises the verb"
+        );
+        let id = client
+            .start_agent(StartAgentOptions {
+                command: Some("/bin/sh".into()),
+                ..Default::default()
+            })
+            .await
+            .expect("start");
+        assert!(
+            !registry.shown_by_anyone(&id),
+            "an agent nobody attached to is not viewed"
+        );
+
+        let hidden = client
+            .attach_as_viewer_shown(&id, (24, 80), false)
+            .await
+            .expect("a hydrate attach");
+        let token = hidden.viewer().expect("a viewer token").to_string();
+        assert_eq!(registry.viewers_of(&id)[&token].shown, Some(false));
+        assert!(
+            !registry.shown_by_anyone(&id),
+            "a viewer whose pane is not on screen does not view it"
+        );
+        assert_eq!(
+            client.set_viewer_shown(&id, &token, true).await.unwrap(),
+            ShownReport::Recorded
+        );
+        assert!(registry.shown_by_anyone(&id), "shown");
+        assert_eq!(
+            client.set_viewer_shown(&id, &token, false).await.unwrap(),
+            ShownReport::Recorded
+        );
+        assert!(!registry.shown_by_anyone(&id), "hidden again");
+        let err = client
+            .set_viewer_shown(&id, "v-no-such-viewer", true)
+            .await
+            .expect_err("an unknown viewer is refused");
+        assert!(matches!(err, ClientError::Server(_)), "{err:?}");
+
+        let older_client = client
+            .attach_as_viewer(&id, Some((24, 80)))
+            .await
+            .expect("an attach that says nothing");
+        let older_token = older_client.viewer().unwrap().to_string();
+        assert_eq!(registry.viewers_of(&id)[&older_token].shown, None);
+        assert!(
+            registry.shown_by_anyone(&id),
+            "a viewer that does not say counts as showing the pane"
+        );
+        drop(older_client);
+        wait_viewing(&registry, &id, false, "the silent viewer left").await;
+
+        let plain = client.attach(&id).await.expect("a plain attach");
+        assert!(plain.viewer().is_none());
+        assert!(
+            registry.shown_by_anyone(&id),
+            "an attach with no viewer counts as viewing"
+        );
+        drop(plain);
+        wait_viewing(&registry, &id, false, "the plain attach closed").await;
+        drop(hidden);
+        registry.shutdown_all();
+
+        // An older daemon: nothing new is sent to it.
+        let (_dir, path, listener) = {
+            let _guard = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("older-daemon.sock");
+            let listener = bind_attach_listener(&path).expect("bind older daemon");
+            (dir, path, listener)
+        };
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            loop {
+                let mut stream = listener.accept().await.expect("accept");
+                let (_, payload) = read_frame(&mut stream).await.unwrap().expect("request");
+                let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                let op = request["op"].as_str().unwrap().to_string();
+                seen_tx.send(request).unwrap();
+                let response = if op == "hello" {
+                    AttachResponse {
+                        capabilities: Some(vec![
+                            crate::daemon_protocol::CAP_FOCUS_GAINED.to_string(),
+                        ]),
+                        ..AttachResponse::hello(PROTOCOL_VERSION)
+                    }
+                } else {
+                    AttachResponse::err("not an agent here")
+                };
+                crate::daemon_protocol::write_resp(&mut stream, &response)
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = DaemonClient::new(path);
+        assert_eq!(
+            client.set_viewer_shown("a1", "v1", true).await.unwrap(),
+            ShownReport::Withheld
+        );
+        let _ = client.attach_as_viewer_shown("a1", (24, 80), false).await;
+        let mut ops = Vec::new();
+        while let Ok(request) = seen_rx.try_recv() {
+            if request["op"] == "attach-stream" {
+                assert!(
+                    request.get("shown").is_none(),
+                    "an older daemon is not sent `shown`: {request}"
+                );
+            }
+            ops.push(request["op"].as_str().unwrap().to_string());
+        }
+        assert!(ops.contains(&"attach-stream".to_string()), "{ops:?}");
+        assert!(
+            !ops.contains(&"set-viewer-shown".to_string()),
+            "the verb is withheld from an older daemon: {ops:?}"
+        );
+        server.abort();
+    }
+
+    /// Scenario: A client hides a pane, but the daemon is slow to answer, so the client gives up on it and shows the pane again; the show lands first and the late hide arrives after it. The daemon keeps the pane shown, because the hide carries an older update number than the show (Qodo finding 4883751554); an update that carries no number is still applied.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_late_shown_update_does_not_undo_a_newer_one() {
+        let (_dir, path, registry) = spawn_test_server().await;
+        let client = DaemonClient::new(path).with_client_id(generate_client_id());
+        let id = client
+            .start_agent(StartAgentOptions {
+                command: Some("/bin/sh".into()),
+                ..Default::default()
+            })
+            .await
+            .expect("start");
+        let viewer = client
+            .attach_as_viewer_shown(&id, (24, 80), false)
+            .await
+            .expect("a hydrate attach");
+        let token = viewer.viewer().expect("a viewer token").to_string();
+        // Raw requests, so the test, not the client, numbers the updates.
+        let send = |shown: bool, seq: Option<u64>| {
+            let client = client.clone();
+            let id = id.clone();
+            let token = token.clone();
+            async move {
+                let mut request = serde_json::json!({
+                    "op": "set-viewer-shown",
+                    "id": id,
+                    "viewer": token,
+                    "shown": shown,
+                });
+                if let Some(seq) = seq {
+                    request["seq"] = seq.into();
+                }
+                let (mut rd, mut wr) = client.connect().await.expect("connect");
+                crate::daemon_protocol::write_frame(
+                    &mut wr,
+                    crate::daemon_protocol::KIND_REQ,
+                    &serde_json::to_vec(&request).unwrap(),
+                )
+                .await
+                .expect("send");
+                let resp = read_response(&mut rd).await.expect("an answer");
+                assert!(resp.ok, "{shown} #{seq:?}: {:?}", resp.error);
+            }
+        };
+        send(true, Some(2)).await;
+        assert!(registry.shown_by_anyone(&id), "the show is applied");
+        send(false, Some(1)).await;
+        assert!(
+            registry.shown_by_anyone(&id),
+            "a hide numbered before the show it arrived after left the pane hidden"
+        );
+        send(false, Some(3)).await;
+        assert!(!registry.shown_by_anyone(&id), "a newer hide is applied");
+        send(true, None).await;
+        assert!(
+            registry.shown_by_anyone(&id),
+            "an update with no number is applied as it arrives"
+        );
+        drop(viewer);
+        registry.shutdown_all();
+    }
+
+    /// Scenario: A client makes two shown updates. The later one carries the larger update number, so a daemon can tell which is newer whatever order they arrive in (Qodo finding 4883751554).
+    #[test]
+    fn shown_updates_are_numbered_in_the_order_they_are_made() {
+        let first = next_shown_seq();
+        let second = next_shown_seq();
+        assert!(second > first, "{first} then {second}");
     }
 
     /// Audit A2: a daemon that advertises `host-metrics` and answers it with
@@ -9423,7 +10244,7 @@ mod tests {
         assert_eq!(options.agents, crate::new_agent_options::registry_agents());
         assert_eq!(
             options.authoring_kinds,
-            ["schedule", "dispatcher", "add-deck"],
+            ["schedule", "dispatcher", "add-deck", "add-cluster-deck"],
             "PRD #1223 M7: a daemon at this build composes every authoring kind"
         );
     }
@@ -10885,6 +11706,8 @@ start = true
             &mut rd,
             &mut wr,
             &AttachRequest::StartAgent {
+                repository: None,
+                size: None,
                 command: Some("cat".into()),
                 cwd: Some("/tmp".into()),
                 rows: 24,
@@ -10952,8 +11775,16 @@ start = true
             .to_str()
             .expect("scratch paths are UTF-8")
             .to_string();
-        let start = |pane: &str| StartAgentOptions {
-            command: Some("/bin/sh".into()),
+        // A stand-in named after an agent: the one that sets up a deck in a
+        // cluster starts as nothing else, and would be refused for that first.
+        let agent = scratch.path().join("claude");
+        crate::test_isolation::write_script(&agent, "#!/bin/sh\nexec cat\n")
+            .expect("write the stand-in");
+        std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("make the stand-in executable");
+        let agent = agent.to_str().expect("scratch paths are UTF-8");
+        let start = |command: &str, pane: &str| StartAgentOptions {
+            command: Some(command.into()),
             cwd: Some(hostile.clone()),
             env: vec![(crate::agent_pty::DOT_AGENT_DECK_PANE_ID.into(), pane.into())],
             ..StartAgentOptions::default()
@@ -10961,7 +11792,7 @@ start = true
 
         for kind in crate::authoring_seeds::AuthoringKind::ALL {
             let refusal = client
-                .start_authoring_agent(start("hostile-authoring-pane"), kind)
+                .start_authoring_agent(start(agent, "hostile-authoring-pane"), kind)
                 .await
                 .expect_err("a control-byte cwd is the daemon's refusal, not a withhold");
             assert!(
@@ -10976,7 +11807,7 @@ start = true
         );
 
         let id = client
-            .start_agent(start("hostile-plain-pane"))
+            .start_agent(start("/bin/sh", "hostile-plain-pane"))
             .await
             .expect("a plain start's cwd rules are unchanged");
         assert_eq!(
@@ -11906,6 +12737,7 @@ start = true
         // prefers that map over the session's own name — and it was the one
         // string on this record with no scrub here at all.
         let mut rec = AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -11974,6 +12806,7 @@ start = true
         // TUI's bucketing / tracing never sees control bytes — the
         // agent is still real and lands on the dashboard.
         let mut rec = AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -12001,6 +12834,7 @@ start = true
 
         // And a valid record round-trips untouched.
         let mut ok = AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -12258,6 +13092,8 @@ mod protocol_gate_tests {
 
     fn start() -> StartAgentOptions {
         StartAgentOptions {
+            repository: None,
+            size: None,
             command: Some("cat".into()),
             cwd: None,
             display_name: None,
@@ -13009,6 +13845,34 @@ mod incarnation_binding_tests {
         );
     }
 
+    /// Scenario: a cluster deck's Hello names its process and, advertised by a capability, the id its agent ids belong to. A client binds the ids it learns to the latter, so a handle bound to it is admitted by the next process of the deck as well, and a handle bound to the process (a card list's) by that process alone; a deck that does not advertise the capability is bound by its process, whatever else its Hello carries.
+    #[spec("substrate/restart/028")]
+    #[test]
+    fn restart_028_ids_are_bound_to_the_deck_whose_agent_ids_outlive_its_process() {
+        let hello = |process: &str, advertised: bool| {
+            let mut resp = AttachResponse::hello(crate::daemon_protocol::PROTOCOL_VERSION);
+            resp.instance_id = Some(process.to_string());
+            resp.agent_ids = Some("deck-ids".to_string());
+            resp.capabilities = Some(if advertised {
+                vec![crate::daemon_protocol::CAP_AGENT_IDS_OUTLIVE_PROCESS.to_string()]
+            } else {
+                Vec::new()
+            });
+            resp
+        };
+        let named = |name: &str| Incarnation::from(Some(name.to_string()));
+        let (first, next) = (hello("process-1", true), hello("process-2", true));
+        assert_eq!(Incarnation::of_hello(&first), named("deck-ids"));
+        assert!(Incarnation::of_hello(&first).admits(&next));
+        assert!(named("process-1").admits(&first));
+        assert!(!named("process-1").admits(&next));
+        assert!(!named("another-deck").admits(&next));
+        assert!(!Incarnation::UNNAMED.admits(&next));
+        let unadvertised = hello("process-3", false);
+        assert_eq!(Incarnation::of_hello(&unadvertised), named("process-3"));
+        assert!(!named("deck-ids").admits(&unadvertised));
+    }
+
     /// Scenario: two daemons that name no process are never the same process, and a handle bound to one — or answered by one — is refused as a deck that did not identify itself, not as a restart; two named alike are the same process.
     #[spec("lifecycle/handshake/013")]
     #[tokio::test]
@@ -13088,6 +13952,10 @@ mod incarnation_binding_tests {
                 "attach-stream",
                 client.attach_as_viewer("1", Some((24, 80))).await.map(drop),
             ),
+            (
+                "set-viewer-shown",
+                client.set_viewer_shown("1", "v1", false).await.map(drop),
+            ),
             ("list-agents", client.list_agents().await.map(drop)),
         ]
     }
@@ -13148,6 +14016,7 @@ mod incarnation_binding_tests {
             "record-orchestrator-context",
             "resize",
             "attach-stream",
+            "set-viewer-shown",
             "list-agents",
         ] {
             assert!(

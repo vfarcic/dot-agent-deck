@@ -106,6 +106,8 @@ fn rename_005_a_rename_from_another_client_retitles_a_card_this_tui_never_opened
     let (initial, renamed) = ("elsewhere-initial-label", "elsewhere-renamed-label");
     let id = runtime
         .block_on(client.start_agent(StartAgentOptions {
+            repository: None,
+            size: None,
             command: Some("sleep 600".into()),
             cwd: cwd.clone(),
             display_name: Some(initial.into()),
@@ -349,6 +351,8 @@ fn rename_008_a_label_looked_up_before_a_reattach_does_not_rename_the_successor(
         .expect("the old agent stops");
     let successor = runtime
         .block_on(client.start_agent(StartAgentOptions {
+            repository: None,
+            size: None,
             command: Some("printf successor-ready; sleep 600".into()),
             cwd: old.cwd.clone(),
             display_name: Some("successor-name".into()),

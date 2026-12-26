@@ -589,8 +589,22 @@ impl EndpointSettings {
             endpoint: crate::local_deck::local_endpoint(),
             fallback: None,
         };
-        let Selection::One(id) = &self.selection else {
-            return local();
+        let id = match &self.selection {
+            Selection::Local | Selection::All => return local(),
+            // PRD #2662 M9b: from `cluster-decks.toml`, never from a row.
+            Selection::Cluster(id) => {
+                return match crate::cluster_decks::find(id) {
+                    Some(endpoint) => ResolvedEndpoint {
+                        endpoint,
+                        fallback: None,
+                    },
+                    None => ResolvedEndpoint {
+                        endpoint: crate::local_deck::local_endpoint(),
+                        fallback: Some(SelectionFallback::UnknownClusterDeck { id: id.clone() }),
+                    },
+                };
+            }
+            Selection::One(id) => id,
         };
         let Some(deck) = self.find(id) else {
             return ResolvedEndpoint {
@@ -651,6 +665,8 @@ impl EndpointSettings {
                 .filter_map(|deck| deck.endpoint())
                 .map(Endpoint::Remote),
         );
+        // PRD #2662 M9b: the decks in clusters, after the ssh rows.
+        observed.extend(crate::cluster_decks::endpoints());
         observed
     }
 
@@ -1122,8 +1138,8 @@ impl<'de> Deserialize<'de> for EndpointId {
 ///
 /// # The wire form, and why an unknown token round-trips
 ///
-/// One string: the reserved word `local`, the reserved word `all`, or an
-/// endpoint id. A token this build does not recognise — one a *newer* build
+/// One string: the reserved word `local`, the reserved word `all`, an endpoint
+/// id, or `cluster:<deck id>` for a deck in a cluster. A token this build does not recognise — one a *newer* build
 /// wrote, as `all` itself was until #742 — parses as an [`EndpointId`],
 /// resolves to no row, and therefore reads as the local deck with
 /// [`SelectionFallback::UnknownDeck`]; and because it is *stored* as the id it
@@ -1144,6 +1160,10 @@ pub enum Selection {
     Local,
     /// The remote deck with this id, if the document still holds one.
     One(EndpointId),
+    /// PRD #2662 M9b: the deck in a cluster with this id, if
+    /// `cluster-decks.toml` still holds one. A variant of its own, with a token
+    /// no [`EndpointId`] can be, so it is never taken for a row.
+    Cluster(crate::cluster_decks::ClusterDeckId),
     /// Every configured deck at once — the local one and the stored rows — which
     /// is PRD #742's fleet view.
     ///
@@ -1162,6 +1182,7 @@ impl Selection {
             Self::Local => LOCAL_SELECTION_TOKEN,
             Self::All => ALL_SELECTION_TOKEN,
             Self::One(id) => id.as_str(),
+            Self::Cluster(id) => id.as_str(),
         }
     }
 }
@@ -1186,7 +1207,7 @@ impl serde::de::Visitor<'_> for SelectionVisitor {
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "'{LOCAL_SELECTION_TOKEN}', '{ALL_SELECTION_TOKEN}' or an endpoint id"
+            "'{LOCAL_SELECTION_TOKEN}', '{ALL_SELECTION_TOKEN}', an endpoint id or 'cluster:<deck id>'"
         )
     }
 
@@ -1199,6 +1220,9 @@ impl serde::de::Visitor<'_> for SelectionVisitor {
         // a parse error rather than into `All`.
         if raw.eq_ignore_ascii_case(ALL_SELECTION_TOKEN) {
             return Ok(Selection::All);
+        }
+        if let Some(id) = crate::cluster_decks::ClusterDeckId::parse(raw) {
+            return Ok(Selection::Cluster(id));
         }
         EndpointId::parse(raw)
             .map(Selection::One)
@@ -1223,6 +1247,11 @@ pub enum SelectionFallback {
     /// The selection names a deck this document no longer holds — a row the
     /// user removed, or a token a newer build wrote. Test-plan item 17.
     UnknownDeck { id: EndpointId },
+    /// PRD #2662 M9b: the same for a deck in a cluster that
+    /// `cluster-decks.toml` no longer holds.
+    UnknownClusterDeck {
+        id: crate::cluster_decks::ClusterDeckId,
+    },
     /// The selected deck has no remote socket path yet, so there is nothing to
     /// forward to. PRD #741 M10's `Test connection` is what fills it in; see
     /// [`RemoteEndpointSettings::socket`].
@@ -1235,6 +1264,11 @@ impl std::fmt::Display for SelectionFallback {
             Self::UnknownDeck { id } => write!(
                 f,
                 "the selected daemon {id} is no longer configured; using the local daemon"
+            ),
+            Self::UnknownClusterDeck { id } => write!(
+                f,
+                "the selected daemon {} is no longer configured; using the local daemon",
+                id.as_str()
             ),
             Self::NoRemoteSocket { id } => write!(
                 f,
@@ -1413,6 +1447,16 @@ pub struct DesktopSettingsSnapshot {
     /// receives.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
+    /// PRD #2662 M9b: the decks in clusters the CLI registered
+    /// ([`crate::cluster_decks`]), which the deck selector lists after the
+    /// ssh rows. Not part of the document: the app does not edit them.
+    #[serde(rename = "clusterDecks", skip_serializing_if = "Vec::is_empty")]
+    pub cluster_decks: Vec<crate::cluster_decks::ClusterDeckDto>,
+    /// The revision [`Self::cluster_decks`] was put into force at
+    /// ([`crate::cluster_decks::ClusterDecksUpdate`]), which the window
+    /// orders them by against the change events.
+    #[serde(rename = "clusterDecksRevision")]
+    pub cluster_decks_revision: u64,
 }
 
 /// Issue #2663: the order of the settings snapshots the app hands its window.
@@ -1491,6 +1535,7 @@ pub(crate) fn load_snapshot_at(path: &Path, remotes: &Path) -> DesktopSettingsSn
         log_document_problem(problem);
     }
     attach_deck_rows(&mut settings, remotes);
+    let cluster_decks = crate::cluster_decks::listed();
     DesktopSettingsSnapshot {
         settings,
         path: path.display().to_string(),
@@ -1498,6 +1543,10 @@ pub(crate) fn load_snapshot_at(path: &Path, remotes: &Path) -> DesktopSettingsSn
         // straight to the webview.
         problem: problem.map(|problem| problem.public().to_string()),
         revision: None,
+        // The list in force, never the file: only the deck-list watch puts a
+        // changed file into force (M9b recheck 2).
+        cluster_decks: cluster_decks.decks,
+        cluster_decks_revision: cluster_decks.revision,
     }
 }
 
@@ -2568,9 +2617,9 @@ pub(crate) fn migrate_legacy_decks_at(path: &Path, remotes: &Path) {
     }
 }
 
-/// The public half of a deck-list failure never carries the file's bytes or
-/// its path: [`RemoteConfigError`]'s own `Display` names the path, and a parse
-/// error's quotes the offending line.
+/// The public half of a deck-list failure never carries the file's path, which
+/// [`RemoteConfigError`]'s own `Display` names. Neither half carries the
+/// file's text ([`dot_agent_deck::deck_list::describe_parse_error`]).
 ///
 /// [`RemoteConfigError`]: dot_agent_deck::remote::RemoteConfigError
 pub(crate) fn deck_list_error(
@@ -2598,6 +2647,14 @@ pub(crate) fn deck_list_error(
         // carries the path.
         RemoteConfigError::Locked { reason, .. } => {
             format!("could not save the deck list: {reason}")
+        }
+        // PRD #2662 M9b: the other file a name is checked against. Named, so
+        // the user is not sent to fix a `remotes.toml` that is fine.
+        RemoteConfigError::ClusterDecks { .. } => {
+            "could not save the deck list: cluster-decks.toml, the list of decks in clusters, \
+             cannot be read, so the name could not be checked against it. Fix it, then try \
+             again — nothing was saved"
+                .to_string()
         }
     };
     SettingsWriteError {
@@ -6735,6 +6792,8 @@ forms it is.";
             // so it cannot be reached from a `DesktopSettings`.
             problem: None,
             revision: Some(1),
+            cluster_decks: Vec::new(),
+            cluster_decks_revision: 0,
         };
         assert_free_of_sentinel(
             &format!("{what}: the `desktop_get_settings` snapshot"),

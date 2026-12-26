@@ -169,6 +169,19 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // file at all, names no FORBIDDEN_SYMBOL or project-state literal, and
     // contains no `std::env::current_dir` — all zero for it.
     "authoring_seeds",
+    // PRD #2662 M9d, argued rather than added quietly. Add a deck's first step
+    // turns Start the agent off for a command that carries an option letting
+    // the cluster setup agent run commands without asking, before the daemon
+    // is asked, in the daemon's own words (`in_start`, `refusal`), so both read
+    // the command with one implementation. They can still answer differently
+    // for Devin, whose mode the daemon also reads from its own environment,
+    // which the app's need not match; the daemon's refusal is the one that
+    // holds. Checked against this rule's lines: the module reads a command
+    // string, an environment it is handed and one variable of its process's
+    // environment, reads no file, resolves no project, names no
+    // FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
+    "blanket_approval",
     "build_id",
     // Issue #2399 (PR #2491 scope extension, PRD #2374 decision 2026-11-24),
     // argued rather than added quietly, on `agent_cards`' terms above. The
@@ -184,6 +197,32 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // FORBIDDEN_SYMBOL or project-state literal, and contains no
     // `std::env::current_dir` — all zero for it.
     "card_catalog",
+    // PRD #2662 M9b, argued rather than added quietly. The desktop opens a
+    // deck in a Kubernetes cluster through this module's supervised
+    // `kubectl port-forward` and pinned TLS link, as the second kind of
+    // `TunnelLease`, and lists the decks from its registry
+    // (`cluster-decks.toml`, the USER config `remote add --kubernetes`
+    // writes). A desktop-side copy would be a second link to keep in step
+    // with the one the TUI's `connect` and the deck's listener use. Checked
+    // against this rule's lines: the module resolves no project, reads no
+    // project state file (its files are that registry, and the deck's own
+    // link certificates, which only the daemon's listener reads), names no
+    // FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
+    "cluster_link",
+    // PRD #2662 M9d, argued rather than added quietly. Set it up by hand runs
+    // on this computer, as the TUI's does: the desktop reads the shared form,
+    // tools, install and readiness (`cluster_setup`) and the check's report
+    // (`cluster_deck_cli`'s `Report` and `check::run`) so both clients check
+    // and install through one implementation in the same words (CLAUDE.md
+    // rules 18 and 22). They run `kubectl` and `helm` with the user's
+    // kubeconfig and write the deck's values file and `cluster-decks.toml`
+    // entry in the USER config, never a project's. Checked against this
+    // rule's lines: neither module resolves a project, names a
+    // FORBIDDEN_SYMBOL or project-state literal, or contains
+    // `std::env::current_dir` — all zero for both.
+    "cluster_deck_cli",
+    "cluster_setup",
     "config",
     "daemon_attach",
     "daemon_client",
@@ -496,6 +535,20 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // project, no FORBIDDEN_SYMBOL or project-state literal, and no
     // `std::env::current_dir` — all zero for it.
     "submitted_prompt",
+    // PRD #2662, argued rather than added quietly, on `agent_cards`' terms.
+    // The desktop's Substrate settings name the WIRE types the daemon answers
+    // with — `settings::SubstrateSettingsView` and `check::SubstrateTestReport`
+    // with its `PieceId`/`PieceState` — and the words both clients show for
+    // them (`ONLY_IN_A_CLUSTER`, `piece_mark`, the two verdict sentences), so the
+    // TUI and the desktop say the same thing (CLAUDE.md rule 22) without a
+    // second copy to keep in step. The module also holds the daemon's settings
+    // store and its connection check, which read the USER config's
+    // `substrate.toml` and the deck's own files (never a project's); the
+    // desktop's production code calls neither, and asks the daemon instead.
+    // Checked against this rule's lines: it resolves no project, names no
+    // FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
+    "substrate",
     // Issue #2936, argued rather than added quietly. `trust_diff` is the ONE
     // comparison of an orchestration's text with the text that was approved,
     // which the TUI's review and `trust approve` show too, so the clients say

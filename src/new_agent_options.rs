@@ -562,7 +562,7 @@ mod tests {
     fn every_authoring_kind_is_offered() {
         assert_eq!(
             compose(&config_with("claude")).authoring_kinds,
-            ["schedule", "dispatcher", "add-deck"],
+            ["schedule", "dispatcher", "add-deck", "add-cluster-deck"],
             "PRD #1223 M7: the daemon lists every kind it can compose"
         );
     }
@@ -573,7 +573,7 @@ mod tests {
         assert!(json.get("default_command").is_none());
         assert_eq!(
             json["authoring_kinds"],
-            serde_json::json!(["schedule", "dispatcher", "add-deck"])
+            serde_json::json!(["schedule", "dispatcher", "add-deck", "add-cluster-deck"])
         );
         assert_eq!(
             json["agents"][0],

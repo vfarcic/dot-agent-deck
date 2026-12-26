@@ -398,6 +398,31 @@ enum Commands {
         #[command(subcommand)]
         action: CardAction,
     },
+    /// Agent Substrate, which runs the agents of a deck installed in a
+    /// Kubernetes cluster: `show` prints the settings, `set` changes one,
+    /// `test` checks the connection piece by piece. The settings belong to
+    /// the deck's daemon.
+    ///
+    /// Exit status: 0 done (for `test`: every piece passed); 1 refused, a
+    /// piece failed, or the daemon stopped answering; 2 the deck is
+    /// not installed in a cluster; 3 no deck daemon could be reached.
+    Substrate {
+        #[command(subcommand)]
+        action: SubstrateAction,
+    },
+    /// Install a deck in a Kubernetes cluster that runs Agent Substrate:
+    /// `check` says whether the cluster can take one; `prepare` creates what
+    /// the chart needs and prints the `helm` command; `owner-commands` prints
+    /// the Substrate owner's step; `verify` checks an installed deck. Each
+    /// runs your `kubectl` with the context, namespace and kubeconfig given,
+    /// and names the context in every command it shows.
+    ///
+    /// Exit status: 0 done, with no line failed; 1 refused or failed (the
+    /// message says what was already done); 3 `check` has a warning to accept.
+    ClusterDeck {
+        #[command(subcommand)]
+        action: ClusterDeckAction,
+    },
     /// The fleet view: a dispatcher's picture of the work it runs and of what
     /// needs the user. `catalog` prints the components a view may use;
     /// `send` sends this dispatcher's view to the deck.
@@ -547,7 +572,8 @@ enum Commands {
         cmd: RemoteCmd,
     },
     /// Attach a local TUI to a remote daemon (PRD #76, M2.4). With no
-    /// argument, runs an interactive picker over the configured remotes.
+    /// argument, runs an interactive picker over the configured remotes and
+    /// the decks in clusters.
     Connect {
         /// Friendly name from `dot-agent-deck remote list`. If omitted, the
         /// picker runs.
@@ -604,6 +630,52 @@ enum Commands {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// PRD #2662 M2: run one deck agent for a daemon elsewhere — the process
+    /// a Substrate actor runs. Not run by hand: it boots empty and serves the
+    /// agent link on `--listen` until the daemon that claims it starts the
+    /// agent.
+    #[command(hide = true)]
+    AgentHost {
+        /// `tcp:<address>:<port>` or `unix:<absolute path>`.
+        #[arg(long)]
+        listen: String,
+        /// The host's own files (its listen address, its e2e controls).
+        #[arg(long)]
+        state: std::path::PathBuf,
+        /// The socket the agent's hooks connect to.
+        #[arg(long)]
+        hook_socket: Option<std::path::PathBuf>,
+        /// The agent's `HOME`.
+        #[arg(long)]
+        home: Option<std::path::PathBuf>,
+        /// The agent's working directory.
+        #[arg(long)]
+        work: Option<std::path::PathBuf>,
+        /// Run the agent as this uid (through `setpriv`).
+        #[arg(long)]
+        agent_uid: Option<u32>,
+        /// The deck binary the agent's hooks run; this one by default.
+        #[arg(long)]
+        exe: Option<std::path::PathBuf>,
+        /// Exit, ending the agent, once the process that started the host is
+        /// gone.
+        #[arg(long)]
+        exit_with_parent: bool,
+        /// A file holding the actor's name, whose last `-` part commits to
+        /// the session key the provisioning daemon attaches with.
+        #[arg(long)]
+        claim_file: Option<std::path::PathBuf>,
+    },
+    /// PRD #2662 M2: seed an agent's home as the user running it — the
+    /// agent's, dropped to by the agent host through `setpriv`. Reads its
+    /// request as JSON on stdin. Not run by hand.
+    #[command(hide = true)]
+    AgentHostSeed,
+    /// PRD #2662 M5b: run git on an agent's project as the user running it —
+    /// the agent's, dropped to by the agent host through `setpriv`. Its
+    /// request is JSON. Not run by hand.
+    #[command(hide = true)]
+    AgentHostGit { request: String },
 }
 
 #[derive(Subcommand)]
@@ -733,6 +805,149 @@ enum InstanceCmd {
     },
 }
 
+/// Where a deck in a cluster is, for every `cluster-deck` command.
+#[derive(clap::Args)]
+struct ClusterDeckTarget {
+    /// The kubeconfig context of the cluster.
+    #[arg(long)]
+    context: String,
+    /// The deck's namespace.
+    #[arg(long)]
+    namespace: String,
+    /// The deck's name: lowercase letters, digits and `-`.
+    #[arg(long)]
+    name: String,
+    /// The kubeconfig file, when it is not kubectl's default.
+    #[arg(long)]
+    kubeconfig: Option<std::path::PathBuf>,
+}
+
+impl ClusterDeckTarget {
+    fn into_target(self) -> dot_agent_deck::cluster_deck_cli::Target {
+        dot_agent_deck::cluster_deck_cli::Target {
+            kubeconfig: self.kubeconfig,
+            context: self.context,
+            namespace: self.namespace,
+            name: self.name,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ClusterDeckAction {
+    /// Check that a cluster can take a deck, and write nothing: the cluster
+    /// answers, Agent Substrate is there and of a supported version, you may
+    /// create what the deck needs, its volume has a StorageClass, and the
+    /// name is free. Suggests an agent size from the cluster's workers.
+    Check {
+        #[command(flatten)]
+        target: ClusterDeckTarget,
+        /// The StorageClass the deck's own volume will use; the cluster's
+        /// default when left out.
+        #[arg(long)]
+        storage_class: Option<String>,
+        /// A credential you will give the deck, as `prepare` takes it
+        /// (FOR=REF, repeated): whether its Secret is there with the keys it
+        /// needs.
+        #[arg(long = "credential", value_name = "FOR=REF")]
+        credentials: Vec<String>,
+        /// Accept a Substrate whose version cannot be read, such as one
+        /// built from source. A version that is read and not supported is
+        /// still refused.
+        #[arg(long)]
+        allow_unknown_substrate_version: bool,
+    },
+    /// Create what a new deck needs before `helm` installs it: the namespace
+    /// with its Substrate label, the link's two key Secrets, and the values
+    /// file (names and sizes, never a key). Prints the `helm` command. Run
+    /// again, it keeps the deck's id and the keys that exist.
+    Prepare {
+        #[command(flatten)]
+        target: ClusterDeckTarget,
+        /// The CPU each agent gets until someone chooses another: cores (2)
+        /// or millicores (500m).
+        #[arg(long)]
+        cpu: String,
+        /// The memory each agent gets until someone chooses another (8Gi).
+        #[arg(long)]
+        memory: String,
+        /// The StorageClass of the deck's own volume; the cluster's default
+        /// when left out.
+        #[arg(long)]
+        storage_class: Option<String>,
+        /// A credential the deck gives its agents, as FOR=REF; repeat for
+        /// each, or leave it out for none. FOR is anthropic,
+        /// claude-subscription, openai, git:<host> or custom:<host>. REF
+        /// names the Kubernetes Secret that holds it, never the value:
+        /// namespace/secret/key, or namespace/secret for git:<host>. For
+        /// custom:<host>, any other key sent in a header, add the variable
+        /// the agent reads after it, as in
+        /// custom:openrouter.ai=ns/secret/key,env=OPENROUTER_API_KEY, and
+        /// header=NAME or prefix=TEXT when they are not authorization and
+        /// "Bearer ".
+        #[arg(long = "credential", value_name = "FOR=REF")]
+        credentials: Vec<String>,
+        /// Where to write the chart's values for this deck.
+        #[arg(long)]
+        values_file: std::path::PathBuf,
+        /// A chart to install in place of the published one, such as a
+        /// checkout's `charts/dot-agent-deck`.
+        #[arg(long)]
+        chart: Option<String>,
+        /// Prepare although Substrate's version cannot be read, such as one
+        /// built from source. A version that is read and not supported is
+        /// still refused.
+        #[arg(long)]
+        allow_unknown_substrate_version: bool,
+    },
+    /// Check an installed deck against what the chart renders, and write
+    /// nothing: its pod runs, with one container, the chart's security
+    /// context and mounts, no Service that selects it, link Secrets no tool
+    /// owns, and a Secret for each listed credential, which the deck may use.
+    /// Says why a pod is not running. It does not compare the
+    /// image, the command or the deck's roles, and does not see a network
+    /// endpoint somebody made by hand.
+    Verify {
+        #[command(flatten)]
+        target: ClusterDeckTarget,
+    },
+    /// Print the commands a Substrate owner runs for the deck: its atespace,
+    /// its role there, the router's allow-list and the credential grants.
+    /// Runs none of them.
+    OwnerCommands {
+        #[command(flatten)]
+        target: ClusterDeckTarget,
+        /// The commands that undo the step once the deck is removed: list
+        /// what is left in its atespace, delete the atespace, and take back
+        /// the rest.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Replace the credentials list an installed deck gives its agents,
+    /// through `helm upgrade`, keeping its other values. The deck's pod is
+    /// replaced; agents started afterwards get the new list, and running
+    /// agents keep the credentials they started with until they are
+    /// restarted.
+    Credentials {
+        #[command(flatten)]
+        target: ClusterDeckTarget,
+        /// A credential, as FOR=REF; repeat for each. The list replaces the
+        /// deck's whole list.
+        #[arg(long = "credential", value_name = "FOR=REF", conflicts_with = "none")]
+        credentials: Vec<String>,
+        /// Give the deck no credentials at all.
+        #[arg(long)]
+        none: bool,
+        /// A chart in place of the published one, such as a checkout's
+        /// `charts/dot-agent-deck`.
+        #[arg(long)]
+        chart: Option<String>,
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 #[derive(Subcommand)]
 enum DaemonCmd {
     /// Run the daemon as a foreground process, binding the hook-ingestion
@@ -740,7 +955,27 @@ enum DaemonCmd {
     /// internally by lazy-spawn-on-attach (PRD #76, M4.3) and by callers
     /// that want a long-lived daemon to outlive the spawning shell. Not
     /// part of the everyday user surface.
-    Serve,
+    Serve {
+        /// Run as a deck installed in a cluster that runs Agent Substrate:
+        /// what its pod runs, reading the files the pod mounts.
+        #[arg(long, hide = true)]
+        cluster: bool,
+        /// PRD #2662 M9b: with `--cluster`, also listen for clients on this
+        /// loopback address, inside TLS with the deck's link keys from
+        /// `--link-dir`. What the deck's pod runs; clients reach it through
+        /// `kubectl port-forward`.
+        #[arg(long, hide = true, requires = "cluster", value_name = "ADDRESS")]
+        link_listen: Option<std::net::SocketAddr>,
+        /// PRD #2662 M9b: where the deck's link keys are mounted.
+        #[arg(
+            long,
+            hide = true,
+            requires = "link_listen",
+            value_name = "DIR",
+            default_value = dot_agent_deck::cluster_link::LINK_DIR
+        )]
+        link_dir: std::path::PathBuf,
+    },
     /// Print the binary's attach-protocol version as JSON. Used by the
     /// laptop-side `connect` flow (PRD #76 M2.21) to detect wire-format skew
     /// across an ssh hop without spawning the remote daemon: the protocol
@@ -832,6 +1067,11 @@ enum DaemonCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Plumbing (PRD #2662 M9b): a cluster deck's liveness probe. Exits 0
+    /// while the daemon has written its heartbeat within the last minute,
+    /// otherwise 1, saying why.
+    #[command(hide = true)]
+    Alive,
     /// Plumbing (PRD #1487): report whether a daemon is running at this host's
     /// endpoint, and its `Hello` reply when one is. Never lazy-spawns. Run over
     /// ssh by the laptop's `remote upgrade`, because `daemon hello` prints this
@@ -882,19 +1122,41 @@ enum DaemonCmd {
 enum CliRemoteType {
     #[default]
     Ssh,
-    Kubernetes,
 }
 
 #[derive(Subcommand)]
 enum RemoteCmd {
-    /// Register a remote ssh-reachable host as a deck environment.
+    /// Register a remote ssh-reachable host as a deck environment, or with
+    /// `--kubernetes` a deck installed in a Kubernetes cluster.
     Add {
         /// Friendly name for the registry (e.g. hetzner-1). Must be unique.
+        /// With `--kubernetes`, the name the deck was installed with.
         name: String,
-        /// ssh target: `[user@]host`.
-        target: String,
-        /// Remote type. Defaults to `ssh` (the only transport implemented today);
-        /// `kubernetes` is planned in PRD #81.
+        /// ssh target: `[user@]host`. Not with `--kubernetes`.
+        #[arg(required_unless_present = "kubernetes")]
+        target: Option<String>,
+        /// PRD #2662 M9b: register a deck installed in a Kubernetes cluster,
+        /// reached through this computer's `kubectl port-forward`. Finds the
+        /// deck by its name in `--namespace`, checks that it answers, and
+        /// records it in `cluster-decks.toml`.
+        #[arg(long, conflicts_with_all = ["target", "key", "no_install", "service"])]
+        kubernetes: bool,
+        /// With `--kubernetes`: the kubeconfig context of the deck's cluster.
+        #[arg(long, requires = "kubernetes", required_if_eq("kubernetes", "true"))]
+        context: Option<String>,
+        /// With `--kubernetes`: the deck's namespace.
+        #[arg(long, requires = "kubernetes", required_if_eq("kubernetes", "true"))]
+        namespace: Option<String>,
+        /// With `--kubernetes`: the kubeconfig `kubectl` reads; its own
+        /// default when omitted.
+        #[arg(long, requires = "kubernetes")]
+        kubeconfig: Option<std::path::PathBuf>,
+        /// With `--kubernetes`: the deck's id, when more than one deck in the
+        /// namespace has its name.
+        #[arg(long, requires = "kubernetes")]
+        id: Option<String>,
+        /// Remote type: `ssh`, the one kind of remote. A deck in a
+        /// Kubernetes cluster is registered with `--kubernetes`.
         #[arg(long = "type", value_enum, default_value_t = CliRemoteType::Ssh)]
         kind: CliRemoteType,
         /// ssh port.
@@ -918,14 +1180,42 @@ enum RemoteCmd {
         service: bool,
     },
     /// Print the configured remotes from the local registry. Offline metadata
-    /// only — does not probe remote hosts.
-    List,
+    /// only — does not probe remote hosts. With `--discover`, print instead
+    /// the decks installed in a Kubernetes cluster, whoever installed them.
+    List {
+        /// Look in a Kubernetes cluster for the decks installed there, in
+        /// each namespace you may list, with the command that adds each one
+        /// to this computer.
+        #[arg(long, requires = "context")]
+        discover: bool,
+        /// With `--discover`: the kubeconfig context of the cluster.
+        #[arg(long, requires = "discover")]
+        context: Option<String>,
+        /// With `--discover`: the kubeconfig `kubectl` reads; its own default
+        /// when omitted.
+        #[arg(long, requires = "discover")]
+        kubeconfig: Option<std::path::PathBuf>,
+    },
     /// Remove a remote from the local registry. Does not touch the remote
     /// host (the binary and hooks remain installed there until you ssh in
     /// and clean them up explicitly).
+    ///
+    /// For a deck in a cluster, `--uninstall` removes the deck itself after
+    /// one confirmation: it deletes every agent and its sandbox, uninstalls
+    /// the deck, deletes its keys and this entry, and prints what a Substrate
+    /// owner runs then. Run again, it carries on from wherever the last one
+    /// stopped. Exit status: 0 removed or forgotten; 1 refused or failed; 4
+    /// incomplete, or stopped for you to remove it from its repository.
     Remove {
         /// Friendly name of the registry entry to remove.
         name: String,
+        /// A deck in a cluster: remove the deck and its agents from the
+        /// cluster, not only this computer's entry.
+        #[arg(long)]
+        uninstall: bool,
+        /// With `--uninstall`: do not ask for confirmation.
+        #[arg(long, requires = "uninstall")]
+        yes: bool,
     },
     /// Diagnose a remote's ssh setup: reachability, the deck's install, the
     /// forwards ssh actually resolved, and the remote sshd policy behind them
@@ -943,7 +1233,9 @@ enum RemoteCmd {
     /// open the same ssh tunnel, and check that the daemon answers and is
     /// compatible with this deck. When a daemon answered at a socket it found,
     /// it records that socket for the remote, which is what lets the desktop
-    /// app connect to it. Exits 0 when the remote is reachable and compatible,
+    /// app connect to it. For a deck in a Kubernetes cluster it opens the
+    /// link through `kubectl` and checks the same.
+    /// Exits 0 when the remote is reachable and compatible,
     /// 1 for any other result, and 2 when the remote is unknown or cannot be
     /// tested.
     Test {
@@ -959,11 +1251,19 @@ enum RemoteCmd {
     /// Without `--command` it starts the configured `default_command`, or the
     /// one supported agent installed here; with several installed it asks you
     /// to choose with `--command`.
+    ///
+    /// With `--cluster` the agent installs the deck in a Kubernetes cluster
+    /// that runs Agent Substrate instead, with your kubeconfig, asking before
+    /// each command that changes the cluster. It starts only with a command
+    /// that keeps the agent asking before it runs a command.
     Setup {
         /// The command that starts the agent, such as `claude` or
         /// `devbox run claude`.
         #[arg(long)]
         command: Option<String>,
+        /// Add a deck in a Kubernetes cluster instead of on another machine.
+        #[arg(long)]
+        cluster: bool,
     },
     /// Install a new build on a remote and restart its daemon onto it. On a
     /// host whose deck Homebrew installed, runs `brew upgrade dot-agent-deck`
@@ -997,6 +1297,16 @@ enum RemoteCmd {
         /// stderr).
         #[arg(long)]
         json: bool,
+        /// A deck in a cluster: upgrade without asking. Its upgrade runs
+        /// `helm upgrade` to this client's version, keeping the deck's
+        /// values; someone who manages the deck through GitOps upgrades it
+        /// there instead.
+        #[arg(long)]
+        yes: bool,
+        /// A deck in a cluster: a chart in place of the published one, such
+        /// as a checkout's `charts/dot-agent-deck`.
+        #[arg(long)]
+        chart: Option<String>,
     },
 }
 
@@ -1215,6 +1525,72 @@ enum FleetAction {
         /// Print the held view as JSON.
         #[arg(long)]
         json: bool,
+    },
+}
+
+/// PRD #2662: `dot-agent-deck substrate …`. See [`dot_agent_deck::substrate::cli`].
+#[derive(Subcommand)]
+enum SubstrateAction {
+    /// Print each Substrate setting with its value, and whether it is set,
+    /// a default, or missing.
+    Show {
+        /// Print the settings as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Ask this deck in a Kubernetes cluster, by its name in `remote
+        /// list`, instead of the deck on this computer.
+        #[arg(long, value_name = "NAME")]
+        deck: Option<String>,
+    },
+    /// Set one setting; an empty value clears it. Keys: image,
+    /// network.allow, network.defaults (on or off), size.cpu, size.memory,
+    /// sleep_after (90s, 5m, 1h or off).
+    /// No key holds a secret, and the credentials agents use are set when
+    /// the deck is installed.
+    Set {
+        /// The setting to change.
+        key: String,
+        /// Its new value, or "" to clear it.
+        value: String,
+        /// Print the settings after the change as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Change this deck in a Kubernetes cluster, by its name in `remote
+        /// list`, instead of the deck on this computer. From an agent's pane
+        /// it takes size.cpu and size.memory only.
+        #[arg(long, value_name = "NAME")]
+        deck: Option<String>,
+    },
+    /// Allow a host (a name such as pypi.org, or *.example.com) through the
+    /// network of the agent in one pane (--pane, until it ends) or of every
+    /// agent on the deck (--all-agents, added to network.allow). The host
+    /// leaves the agents' blocked lists. Refused from an agent's pane.
+    Allow {
+        /// The host to allow.
+        host: String,
+        /// The pane (or agent id) whose agent may reach it.
+        #[arg(long, required_unless_present = "all_agents")]
+        pane: Option<String>,
+        /// Every agent on the deck may reach it.
+        #[arg(long, conflicts_with = "pane")]
+        all_agents: bool,
+        /// Allow it on this deck in a Kubernetes cluster, by its name in
+        /// `remote list`, instead of on the deck on this computer.
+        #[arg(long, value_name = "NAME")]
+        deck: Option<String>,
+    },
+    /// Check the deck's connection to Substrate: settings, control API,
+    /// atespace, credentials, router identity and router, each with what to
+    /// do when it fails. It changes nothing and starts no actor. Refused
+    /// from an agent's pane.
+    Test {
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Ask this deck in a Kubernetes cluster, by its name in `remote
+        /// list`, instead of the deck on this computer.
+        #[arg(long, value_name = "NAME")]
+        deck: Option<String>,
     },
 }
 
@@ -2157,9 +2533,87 @@ fn send_signal_and_report_ack(json: &str, verb: &str, subject: &str) -> ExitCode
             eprintln!("Failed to send {verb} signal to daemon socket.");
             ExitCode::FAILURE
         }
+        // PRD #2662 M3: see `delegate`'s arm for why no answer is a failure
+        // from a Substrate actor.
+        SocketReply::NoReply if dot_agent_deck::agent_link::in_agent_host() => {
+            eprintln!("{}", unconfirmed_from_actor(subject));
+            ExitCode::FAILURE
+        }
         SocketReply::NoReply => ExitCode::SUCCESS,
         SocketReply::Line(line) => report_signal_ack_line(&line, subject),
     }
+}
+
+/// PRD #2662 M3: how long a request from a Substrate actor over the attach
+/// protocol (`inbox send`, `roles`, `card list`/`catalog`/`act`) waits for the
+/// deck's answer through the agent host's link before it fails as
+/// unconfirmed. Outside an actor these commands wait as they always did.
+const ACTOR_REPLY_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// PRD #2662 M3: [`ACTOR_REPLY_LIMIT`] for `close`, whose answer follows the
+/// agents' own teardown.
+const ACTOR_CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// PRD #2662 M3: `run`, bounded by `limit` when this agent runs in a
+/// Substrate actor. A request the deck does not answer in time is a failure,
+/// never a success: a change (`changes`) may or may not have been made, and a
+/// read reports that it got no answer.
+async fn bounded_in_actor(
+    what: &str,
+    changes: bool,
+    limit: std::time::Duration,
+    run: impl std::future::Future<Output = dot_agent_deck::roles_cli::CliOutput>,
+) -> dot_agent_deck::roles_cli::CliOutput {
+    match unanswered_in_actor(what, changes, limit, run).await {
+        Ok(output) => output,
+        Err(stderr) => dot_agent_deck::roles_cli::CliOutput {
+            stdout: String::new(),
+            stderr,
+            code: 1,
+        },
+    }
+}
+
+/// [`bounded_in_actor`] for any output: `Err` carries what to print on
+/// stderr when the deck did not answer in time.
+async fn unanswered_in_actor<T>(
+    what: &str,
+    changes: bool,
+    limit: std::time::Duration,
+    run: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    if !dot_agent_deck::agent_link::in_agent_host() {
+        return Ok(run.await);
+    }
+    tokio::time::timeout(limit, run).await.map_err(|_| {
+        format!(
+            "{}\n",
+            if changes {
+                unconfirmed_from_actor(what)
+            } else {
+                unanswered_from_actor(what)
+            }
+        )
+    })
+}
+
+/// PRD #2662 M3: what a read from a Substrate actor says when the deck did not
+/// answer it.
+fn unanswered_from_actor(what: &str) -> String {
+    format!(
+        "Error: the deck did not answer this {what}. This agent runs in a Substrate actor, and \
+         its link to the deck may be down. Try again later."
+    )
+}
+
+/// PRD #2662 M3: what a command from a Substrate actor says when the deck did
+/// not answer it: it may or may not have arrived.
+fn unconfirmed_from_actor(what: &str) -> String {
+    format!(
+        "Error: the deck did not confirm this {what}. This agent runs in a Substrate actor, and \
+         its link to the deck may be down. It may or may not have arrived: check before sending \
+         it again."
+    )
 }
 
 /// What a signal's acknowledgement line means for the exit status: only a
@@ -2740,7 +3194,7 @@ fn main() -> ExitCode {
     }
 
     match cli.command {
-        None => run_dashboard(),
+        None => then_open(run_dashboard()),
         Some(Commands::Hook { agent }) => {
             let agent_str = match agent {
                 CliAgent::ClaudeCode => "claude-code",
@@ -2973,6 +3427,18 @@ fn main() -> ExitCode {
                 // double-dispatches the worker. Exit 0 with no output is the
                 // "do not resend" signal; the record of the broken write is
                 // the `warn!` `request_from_socket_at_detailed` logs.
+                // PRD #2662 M3: from a Substrate actor, an answer is always
+                // owed (the deck carrying the actor's commands answers this
+                // verb), so none means the deck could not be reached through
+                // the agent host's link in time. That is not a success; it is
+                // not a proven failure either, and the words say both.
+                SocketReply::NoReply if dot_agent_deck::agent_link::in_agent_host() => {
+                    eprintln!(
+                        "{}",
+                        unconfirmed_from_actor(&format!("delegate to {}", signal_roles.join(", ")))
+                    );
+                    return ExitCode::FAILURE;
+                }
                 SocketReply::NoReply => {
                     return match unanswered_delegate_message(support, silence, &signal_roles) {
                         Some(message) => {
@@ -3021,6 +3487,17 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            // PRD #2662 M3: `--dir` names a folder on the daemon's machine,
+            // which an agent in a Substrate actor has no view of: refused here,
+            // before anything is sent (the daemon refuses it from an actor too).
+            if dir.is_some() && dot_agent_deck::agent_link::in_agent_host() {
+                eprintln!(
+                    "Error: --dir names a folder on the deck's machine, and this agent runs in a \
+                     Substrate actor, which cannot use one. Run `dispatch` without --dir: the \
+                     deck dispatches from this pane's own project."
+                );
+                return ExitCode::FAILURE;
+            }
             // PRD #468: `--dir` is resolved HERE, against this process's own
             // directory, because that is what a path typed at this shell
             // means (`--dir .` is where the caller stands). The daemon gets an
@@ -3198,6 +3675,8 @@ fn main() -> ExitCode {
             run_work_done(pane_id, task, done, task_id)
         }
         Some(Commands::Card { action }) => run_card_cli(action),
+        Some(Commands::Substrate { action }) => run_substrate_cli(action),
+        Some(Commands::ClusterDeck { action }) => run_cluster_deck_cli(action),
         Some(Commands::Fleet { action }) => run_fleet_cli(action),
         Some(Commands::Instance { action }) => {
             use dot_agent_deck::instance_cli as cli;
@@ -3598,10 +4077,7 @@ fn main() -> ExitCode {
                     println!("Restarted role {role}");
                     ExitCode::SUCCESS
                 } else {
-                    eprintln!(
-                        "Error: restart of role {role} failed: {}",
-                        resp.error.as_deref().unwrap_or("unknown error")
-                    );
+                    eprintln!("{}", resp.failure_line(&role));
                     ExitCode::FAILURE
                 }
             }
@@ -3687,7 +4163,63 @@ fn main() -> ExitCode {
             }
         },
         Some(Commands::Daemon { cmd }) => match cmd {
-            DaemonCmd::Serve => {
+            DaemonCmd::Serve {
+                cluster,
+                link_listen,
+                link_dir,
+            } => {
+                // PRD #2662: before any other work, so a cluster deck missing a
+                // file says so at once and starts nothing.
+                let deck_kind =
+                    match dot_agent_deck::substrate::cluster_deck::DeckKind::at_start(cluster) {
+                        Ok(kind) => kind,
+                        Err(why) => {
+                            eprintln!("Daemon error: {why}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                // PRD #2662 M9a: a cluster deck's saved agents, checked before
+                // anything is written to its state directory: a format from a
+                // newer build, or a map that cannot be read, stops it here.
+                let cluster_state = if deck_kind.is_cluster() {
+                    match dot_agent_deck::substrate::cluster_state::ClusterState::open(
+                        &dot_agent_deck::config::state_dir(),
+                    ) {
+                        Ok(state) => {
+                            // PRD #2662 M9b: the installation's default size
+                            // becomes the deck's own setting at its first
+                            // start, only once the saved state is this
+                            // build's and this process holds the volume; one
+                            // already saved is kept, so a later chart change
+                            // does not change it. A failed save is retried
+                            // at every new agent start, which is refused
+                            // until the size is saved; an agent this deck
+                            // takes back, restarts in its pane or wakes keeps
+                            // the sandbox it has.
+                            if let Some(install) = deck_kind.install()
+                                && let Err(why) =
+                                    dot_agent_deck::substrate::settings::seed_default_size(
+                                        &dot_agent_deck::substrate::settings::settings_path(),
+                                        install,
+                                    )
+                            {
+                                eprintln!("Daemon warning: {why}");
+                            }
+                            // PRD #2662 M9a: this deck's agent ids, which a
+                            // client keeps across a restart.
+                            dot_agent_deck::daemon_protocol::keep_agent_ids_of(
+                                state.agent_ids().to_string(),
+                            );
+                            Some(state)
+                        }
+                        Err(why) => {
+                            eprintln!("Daemon error: {why}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                } else {
+                    None
+                };
                 // PRD #170 M1.2: capture the login-shell PATH and apply it to
                 // the daemon's OWN environment HERE — in the synchronous `main`
                 // dispatch, BEFORE `run_daemon_serve_cli` builds its tokio
@@ -3776,7 +4308,8 @@ fn main() -> ExitCode {
                     elapsed_ms = pre_bind_started.elapsed().as_millis() as u64,
                     "daemon serve: pre-bind work done, starting the server"
                 );
-                run_daemon_serve_cli(hook_binaries)
+                let link = link_listen.map(|address| (address, link_dir));
+                run_daemon_serve_cli(hook_binaries, deck_kind, cluster_state, link)
             }
             DaemonCmd::Hello => run_daemon_hello_cli(),
             DaemonCmd::Stop { force } => run_daemon_stop_cli(force),
@@ -3802,6 +4335,21 @@ fn main() -> ExitCode {
             DaemonCmd::Endpoint => run_daemon_endpoint_cli(),
             DaemonCmd::ProxyStdio => dot_agent_deck::daemon_proxy_stdio::run_cli(),
             DaemonCmd::Probe { json } => run_daemon_probe_cli(json),
+            DaemonCmd::Alive => {
+                let path = dot_agent_deck::substrate::heartbeat::path_in(
+                    &dot_agent_deck::config::state_dir(),
+                );
+                match dot_agent_deck::substrate::heartbeat::check(
+                    &path,
+                    std::time::SystemTime::now(),
+                ) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(why) => {
+                        eprintln!("daemon alive: {why}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
             DaemonCmd::Forecast { json } => run_daemon_forecast_cli(json),
             DaemonCmd::RestartInstalled {
                 json,
@@ -3812,6 +4360,15 @@ fn main() -> ExitCode {
         },
         Some(Commands::Remote { cmd }) => match cmd {
             RemoteCmd::Add {
+                kubernetes: true,
+                name,
+                context,
+                namespace,
+                kubeconfig,
+                id,
+                ..
+            } => run_remote_add_cluster(name, context, namespace, kubeconfig, id),
+            RemoteCmd::Add {
                 name,
                 target,
                 kind,
@@ -3820,12 +4377,16 @@ fn main() -> ExitCode {
                 version,
                 no_install,
                 service,
+                ..
             } => {
+                let Some(target) = target else {
+                    eprintln!("remote add: give the ssh target ([user@]host), or --kubernetes");
+                    return ExitCode::FAILURE;
+                };
                 let opts = dot_agent_deck::remote::AddOptions {
                     name,
                     remote_type: match kind {
                         CliRemoteType::Ssh => "ssh".to_string(),
-                        CliRemoteType::Kubernetes => "kubernetes".to_string(),
                     },
                     target,
                     port,
@@ -3845,18 +4406,49 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            RemoteCmd::List => {
+            RemoteCmd::List {
+                discover: true,
+                context: Some(context),
+                kubeconfig,
+            } => run_discover(kubeconfig, &context),
+            RemoteCmd::List { .. } => {
                 let path = dot_agent_deck::remote::default_remotes_path();
                 let mut stdout = std::io::stdout().lock();
                 match dot_agent_deck::remote::list(&path, &mut stdout) {
-                    Ok(()) => ExitCode::SUCCESS,
+                    Ok(()) => list_cluster_decks(&mut stdout),
                     Err(e) => {
                         eprintln!("{e}");
                         ExitCode::FAILURE
                     }
                 }
             }
-            RemoteCmd::Remove { name } => {
+            RemoteCmd::Remove {
+                name,
+                uninstall,
+                yes,
+            } => {
+                // PRD #2662 M9e: remove the deck from its cluster.
+                if uninstall {
+                    return run_cluster_remove(&name, yes);
+                }
+                // PRD #2662 M9b: a cluster deck's entry, by the same name.
+                match dot_agent_deck::cluster_link::registry::remove(
+                    &dot_agent_deck::remote::default_remotes_path(),
+                    &name,
+                ) {
+                    Ok(true) => {
+                        println!(
+                            "Removed cluster deck '{}' from this computer's list. The deck and its agents keep running in the cluster.",
+                            dot_agent_deck::deck_list::shown_field(&name)
+                        );
+                        return ExitCode::SUCCESS;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
                 let path = dot_agent_deck::remote::default_remotes_path();
                 match dot_agent_deck::remote::remove(&name, &path) {
                     Ok(removed) => {
@@ -3870,7 +4462,8 @@ fn main() -> ExitCode {
                             format!("rm {}", dot_agent_deck::remote::REMOTE_INSTALL_PATH)
                         };
                         println!(
-                            "Removed remote '{name}' from local registry. The dot-agent-deck binary on the remote and its hooks are unaffected; if you want to clean those up, ssh in and run `dot-agent-deck hooks uninstall` and `{uninstall}`."
+                            "Removed remote '{shown}' from local registry. The dot-agent-deck binary on the remote and its hooks are unaffected; if you want to clean those up, ssh in and run `dot-agent-deck hooks uninstall` and `{uninstall}`.",
+                            shown = dot_agent_deck::deck_list::shown_field(&name)
                         );
                         ExitCode::SUCCESS
                     }
@@ -3882,16 +4475,60 @@ fn main() -> ExitCode {
             }
             RemoteCmd::Doctor { name } => run_remote_doctor(&name),
             RemoteCmd::Test { name } => run_remote_test(&name),
-            RemoteCmd::Setup { command } => run_remote_setup(command),
+            RemoteCmd::Setup { command, cluster } => run_remote_setup(command, cluster),
             RemoteCmd::Upgrade {
                 name,
                 all,
                 version,
                 no_install,
                 json,
-            } => match name {
-                Some(name) if !all => run_remote_upgrade(&name, version, no_install, json),
-                _ => run_remote_upgrade_all(json),
+                yes,
+                chart,
+            } => match name.filter(|_| !all) {
+                // PRD #2662 M9e: a deck in a cluster upgrades through Helm.
+                Some(name) => match cluster_deck_entry(&name) {
+                    // Refused before anything runs: its Helm upgrade prints
+                    // prose and asks first (audit of M9e, E7).
+                    Some(_) if json => {
+                        eprintln!("Error: {} Nothing was upgraded.", CLUSTER_UPGRADE_NO_JSON);
+                        ExitCode::FAILURE
+                    }
+                    Some(entry) => run_cluster_upgrade(&[entry], yes, chart),
+                    None => run_remote_upgrade(&name, version, no_install, json),
+                },
+                _ => {
+                    let clusters = cluster_deck_entries();
+                    // PRD #2662 M9e: under --json each deck in a cluster is
+                    // in the report, skipped, since its Helm upgrade asks first.
+                    let skipped = if json {
+                        clusters
+                            .iter()
+                            .map(|entry| {
+                                dot_agent_deck::daemon_upgrade_batch::DeckReport::new(
+                                    &entry.name,
+                                    dot_agent_deck::daemon_upgrade_batch::DeckResult::Skipped {
+                                        reason: dot_agent_deck::daemon_upgrade_batch::SkipReason::InACluster,
+                                    },
+                                )
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let remotes = run_remote_upgrade_all(json, skipped);
+                    if clusters.is_empty() {
+                        remotes
+                    } else if json {
+                        // A deck left out is not a success (review of M9e,
+                        // D2): the report says which and why.
+                        ExitCode::FAILURE
+                    } else {
+                        match run_cluster_upgrade(&clusters, yes, chart) {
+                            code if code == ExitCode::SUCCESS => remotes,
+                            code => code,
+                        }
+                    }
+                }
             },
         },
         Some(Commands::Worktree { cmd }) => match cmd {
@@ -3959,6 +4596,29 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some(Commands::AgentHost {
+            listen,
+            state,
+            hook_socket,
+            home,
+            work,
+            agent_uid,
+            exe,
+            exit_with_parent,
+            claim_file,
+        }) => run_agent_host(
+            listen,
+            state,
+            hook_socket,
+            home,
+            work,
+            agent_uid,
+            exe,
+            exit_with_parent,
+            claim_file,
+        ),
+        Some(Commands::AgentHostSeed) => run_agent_host_seed(),
+        Some(Commands::AgentHostGit { request }) => run_agent_host_git(&request),
         Some(Commands::Wrap { agent, command }) => {
             // Issue #243: the wrapper LOGS. Until this call it did not — the
             // subcommand went straight into `run_wrap`, so the two `tracing`
@@ -4344,14 +5004,24 @@ async fn run_tui_session() -> ExitCode {
     if std::env::var_os("DOT_AGENT_DECK_EXIT_AFTER_HANDSHAKE").is_some() {
         return ExitCode::SUCCESS;
     }
-    // PRD #76 M2.17: subscribe to the daemon's `AgentEvent` broadcast so
-    // the TUI's `AppState` mirrors live agent activity.
-    spawn_event_subscriber(attach_path.clone(), state.clone());
-
     // Issue #1635: check for a newer release at start and every re-check
     // interval, and plan this machine's copies, for the footer badge and the
     // upgrade dialog.
     tokio::spawn(dot_agent_deck::upgrade_dialog::run_checker(state.clone()));
+    run_tui_attached(attach_path, state, startup_hooks.0.take()).await
+}
+
+/// The TUI on the deck at `attach_path`, once it answers: this machine's
+/// daemon ([`run_tui_session`]), or PRD #2662 M9b's deck in a cluster
+/// through its link ([`run_connect_cluster`]).
+async fn run_tui_attached(
+    attach_path: std::path::PathBuf,
+    state: dot_agent_deck::state::SharedState,
+    startup_note: Option<dot_agent_deck::hooks_refresh::StartupNote>,
+) -> ExitCode {
+    // PRD #76 M2.17: subscribe to the daemon's `AgentEvent` broadcast so
+    // the TUI's `AppState` mirrors live agent activity.
+    spawn_event_subscriber(attach_path.clone(), state.clone());
 
     let config = dot_agent_deck::config::DashboardConfig::load();
 
@@ -4368,7 +5038,6 @@ async fn run_tui_session() -> ExitCode {
             .with_protocol_gate(),
     );
     let tui_state = state.clone();
-    let startup_note = startup_hooks.0.take();
     let tui_result = tokio::task::spawn_blocking(move || {
         run_tui(
             tui_state,
@@ -4510,7 +5179,8 @@ fn e2e_subscriber_applied(event: &dot_agent_deck::event::AgentEvent) {
 /// `dot-agent-deck remote setup` — issue #2663. Connect-only, like `close`:
 /// the agent it starts has to be in a daemon the user is watching.
 #[tokio::main]
-async fn run_remote_setup(command: Option<String>) -> ExitCode {
+async fn run_remote_setup(command: Option<String>, cluster: bool) -> ExitCode {
+    use dot_agent_deck::authoring_seeds::AuthoringKind;
     let socket = client_attach_socket_path();
     let client = DaemonClient::new(socket.clone());
     let home = dot_agent_deck::platform::paths::home_dir();
@@ -4519,6 +5189,11 @@ async fn run_remote_setup(command: Option<String>) -> ExitCode {
         &socket,
         command.as_deref(),
         &home.to_string_lossy(),
+        if cluster {
+            AuthoringKind::AddClusterDeck
+        } else {
+            AuthoringKind::AddDeck
+        },
     )
     .await;
     print!("{}", output.stdout);
@@ -4571,6 +5246,9 @@ fn run_remote_doctor(name: &str) -> ExitCode {
 /// compatible remote, 1 for any other result, 2 when it could not be tested.
 fn run_remote_test(name: &str) -> ExitCode {
     let registry_path = dot_agent_deck::remote::default_remotes_path();
+    if let Some(deck) = registered_cluster_deck(name) {
+        return run_remote_test_cluster(&deck);
+    }
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     match dot_agent_deck::remote_test::run(name, &registry_path, &mut out) {
@@ -4586,6 +5264,53 @@ fn run_remote_test(name: &str) -> ExitCode {
     }
 }
 
+/// PRD #2662 M9c: [`run_remote_test`] for a deck in a cluster.
+#[tokio::main]
+async fn run_remote_test_cluster(
+    deck: &dot_agent_deck::cluster_link::registry::ClusterDeckEntry,
+) -> ExitCode {
+    let mut out = Vec::new();
+    let code = dot_agent_deck::remote_test::run_cluster(deck, &mut out).await;
+    print!("{}", String::from_utf8_lossy(&out));
+    ExitCode::from(code)
+}
+
+/// The deck in a cluster registered on this computer as `name`.
+fn registered_cluster_deck(
+    name: &str,
+) -> Option<dot_agent_deck::cluster_link::registry::ClusterDeckEntry> {
+    use dot_agent_deck::cluster_link::registry::{ClusterDecksFile, default_path};
+    match ClusterDecksFile::load(&default_path()) {
+        Ok(file) => file.find(name).cloned(),
+        Err(e) => {
+            eprintln!("warning: {e}");
+            None
+        }
+    }
+}
+
+/// PRD #2662 M9c: `remote list --discover --context C`.
+fn run_discover(kubeconfig: Option<std::path::PathBuf>, context: &str) -> ExitCode {
+    use dot_agent_deck::cluster_link::registry::{ClusterDecksFile, default_path};
+    let known = match ClusterDecksFile::load(&default_path()) {
+        Ok(file) => file.decks,
+        Err(e) => {
+            eprintln!("warning: {e}");
+            Vec::new()
+        }
+    };
+    match dot_agent_deck::cluster_deck_cli::discover::run(kubeconfig, context, &known) {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("remote list: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `dot-agent-deck connect [name]` — PRD #76 M2.9.
 ///
 /// Resolves the remote (via lookup or picker), probes the remote
@@ -4594,7 +5319,22 @@ fn run_remote_test(name: &str) -> ExitCode {
 /// mode. The laptop process blocks until ssh exits and propagates the
 /// exit code.
 fn run_connect(name: Option<String>) -> ExitCode {
+    use dot_agent_deck::connect::PickedDeck;
     let registry_path = dot_agent_deck::remote::default_remotes_path();
+    // PRD #2662 M9b: a deck in a cluster is opened here, through this
+    // computer's `kubectl port-forward`, and this computer's TUI runs on it.
+    let cluster = dot_agent_deck::cluster_link::registry::default_path();
+    let cluster_decks =
+        match dot_agent_deck::cluster_link::registry::ClusterDecksFile::load(&cluster) {
+            Ok(file) => file,
+            Err(e) => {
+                eprintln!("warning: {e}");
+                Default::default()
+            }
+        };
+    if let Some(deck) = name.as_deref().and_then(|n| cluster_decks.find(n)) {
+        return then_open(run_connect_cluster(deck.clone()));
+    }
 
     let entry = match name {
         Some(n) => match dot_agent_deck::connect::lookup_remote(&n, &registry_path) {
@@ -4609,8 +5349,21 @@ fn run_connect(name: Option<String>) -> ExitCode {
             let mut input = stdin.lock();
             let stdout = std::io::stdout();
             let mut output = stdout.lock();
-            match dot_agent_deck::connect::pick_remote(&registry_path, &mut input, &mut output) {
-                Ok(e) => e,
+            let picked = dot_agent_deck::connect::pick_deck(
+                &registry_path,
+                cluster_decks.decks,
+                &mut input,
+                &mut output,
+            );
+            match picked {
+                Ok(PickedDeck::Remote(e)) => *e,
+                Ok(PickedDeck::Cluster(deck)) => {
+                    let _ = output.flush();
+                    // The TUI reads the keyboard from here on.
+                    drop(input);
+                    drop(output);
+                    return then_open(run_connect_cluster(deck));
+                }
                 Err(e) => {
                     let _ = output.flush();
                     eprintln!("{e}");
@@ -4640,6 +5393,132 @@ fn run_connect(name: Option<String>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// PRD #2662 M9b: `remote list`'s second part, the decks in clusters.
+fn list_cluster_decks(out: &mut impl std::io::Write) -> ExitCode {
+    let path = dot_agent_deck::cluster_link::registry::default_path();
+    match dot_agent_deck::cluster_link::registry::ClusterDecksFile::load(&path) {
+        Ok(file) if file.decks.is_empty() => ExitCode::SUCCESS,
+        Ok(file) => {
+            let _ = writeln!(out, "\nDecks in clusters (reached through kubectl):");
+            for deck in &file.decks {
+                // PRD #2662 M9b audit F2: as a deck list shows a field.
+                let shown = dot_agent_deck::deck_list::shown_field;
+                let _ = writeln!(
+                    out,
+                    "  {}  context {}, namespace {}, id {}",
+                    shown(&deck.name),
+                    shown(&deck.context),
+                    shown(&deck.namespace),
+                    shown(&deck.id)
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// PRD #2662 M9b: `remote add <name> --kubernetes`: find the deck in its
+/// namespace, open its link once to check that it answers as a deck in a
+/// cluster, then record it.
+#[tokio::main]
+async fn run_remote_add_cluster(
+    name: String,
+    context: Option<String>,
+    namespace: Option<String>,
+    kubeconfig: Option<std::path::PathBuf>,
+    id: Option<String>,
+) -> ExitCode {
+    use dot_agent_deck::cluster_link::registry;
+    use dot_agent_deck::cluster_setup::readiness;
+    let (Some(context), Some(namespace)) = (context, namespace) else {
+        eprintln!("remote add --kubernetes: give --context and --namespace");
+        return ExitCode::FAILURE;
+    };
+    let id_given = id.is_some();
+    let entry = registry::ClusterDeckEntry {
+        name,
+        id: id.unwrap_or_default(),
+        // Read again from whatever folder a later command runs in.
+        kubeconfig: kubeconfig.map(|path| std::path::absolute(&path).unwrap_or(path)),
+        context,
+        namespace,
+    };
+    let remotes = dot_agent_deck::remote::default_remotes_path();
+    match dot_agent_deck::cluster_link::add_deck(entry, id_given, &remotes).await {
+        Ok(entry) => {
+            println!("{}", entry.added_line());
+            print!(
+                "{}",
+                readiness::render(&readiness::check(&entry).await, &entry)
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("remote add: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// PRD #2662 M9d: once a TUI on this computer has left for **Open it now**
+/// in Add a deck, open the deck it chose in its place, as `connect <name>`
+/// does; otherwise exit with the TUI's `code`.
+fn then_open(code: ExitCode) -> ExitCode {
+    match dot_agent_deck::ui::take_open_after_exit() {
+        Some(name) => run_connect(Some(name)),
+        None => code,
+    }
+}
+
+/// PRD #2662 M9b: `connect <name>` for a deck in a cluster: open its link
+/// through `kubectl port-forward` and run this computer's TUI over it. The
+/// forward is stopped when the TUI exits; the deck keeps running.
+#[tokio::main]
+async fn run_connect_cluster(
+    deck: dot_agent_deck::cluster_link::registry::ClusterDeckEntry,
+) -> ExitCode {
+    use dot_agent_deck::cluster_link::connection::ClusterConnection;
+    let connection = match ClusterConnection::open(&deck).await {
+        Ok(connection) => connection,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let attach_path = connection.address().to_path_buf();
+    let client = DaemonClient::new(attach_path.clone()).with_protocol_gate();
+    match client.capabilities().await {
+        Ok(caps) if caps.supports(dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK) => {}
+        Ok(_) => {
+            eprintln!(
+                "cannot open {}: it answered, but not as a deck in a cluster",
+                dot_agent_deck::deck_list::shown_field(&deck.name)
+            );
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            eprintln!(
+                "cannot open {}: {e}",
+                dot_agent_deck::deck_list::shown_field(&deck.name)
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+    let publisher = connection.publish_problems();
+    // PRD #2662 M9e: what Remove deck, Upgrade and the credentials list act on.
+    dot_agent_deck::cluster_link::connection::set_attached(deck.clone());
+    dot_agent_deck::features::init_and_watch(&launch_project_dir());
+    let state = Arc::new(RwLock::new(AppState::default()));
+    let code = run_tui_attached(attach_path, state, None).await;
+    publisher.abort();
+    drop(connection);
+    code
 }
 
 /// `dot-agent-deck worktree list [--json]`. Pure CLI-subprocess operation
@@ -4987,7 +5866,12 @@ fn run_remote_upgrade(name: &str, version: String, no_install: bool, json: bool)
 /// deck failed or could not be checked ([`BatchReport::is_failure`]).
 ///
 /// [`BatchReport::is_failure`]: dot_agent_deck::daemon_upgrade_batch::BatchReport::is_failure
-fn run_remote_upgrade_all(json: bool) -> ExitCode {
+/// `skipped`: decks the report lists as skipped without checking them
+/// (PRD #2662 M9e: decks in a cluster under `--json`).
+fn run_remote_upgrade_all(
+    json: bool,
+    skipped: Vec<dot_agent_deck::daemon_upgrade_batch::DeckReport>,
+) -> ExitCode {
     use dot_agent_deck::daemon_upgrade::{NoDecider, RestartDecider, TtyDecider};
     use dot_agent_deck::daemon_upgrade_batch::{
         BatchDeck, BatchEvent, RemoteBatchDeck, check_all, run_plan,
@@ -5030,14 +5914,18 @@ fn run_remote_upgrade_all(json: bool) -> ExitCode {
     } else {
         &NoDecider
     };
-    let result = run_plan(
+    let mut result = run_plan(
         &decks,
         &plan,
         decider,
         &|| false,
         &mut |event| match event {
             BatchEvent::Started { deck, .. } => {
-                let _ = writeln!(out, "\nUpgrading '{deck}'…");
+                let _ = writeln!(
+                    out,
+                    "\nUpgrading '{}'…",
+                    dot_agent_deck::deck_list::shown_field(&deck)
+                );
             }
             BatchEvent::Progress { deck, progress, .. } => {
                 dot_agent_deck::connect::print_upgrade_progress(&deck, &progress, &mut *out)
@@ -5052,7 +5940,11 @@ fn run_remote_upgrade_all(json: bool) -> ExitCode {
         },
     );
 
+    result.decks.extend(skipped);
     if json {
+        for report in &mut result.decks {
+            report.deck = dot_agent_deck::deck_list::shown_field(&report.deck);
+        }
         match serde_json::to_string(&result) {
             Ok(line) => println!("{line}"),
             Err(e) => {
@@ -5435,7 +6327,21 @@ async fn run_close_cli(args: dot_agent_deck::close_cli::CloseArgs) -> ExitCode {
         }
     };
     let client = DaemonClient::new(client_attach_socket_path());
-    let output = dot_agent_deck::close_cli::run_close(&client, &args, &identity).await;
+    let output = match unanswered_in_actor(
+        "close",
+        true,
+        ACTOR_CLOSE_LIMIT,
+        dot_agent_deck::close_cli::run_close(&client, &args, &identity),
+    )
+    .await
+    {
+        Ok(output) => output,
+        Err(stderr) => dot_agent_deck::close_cli::CloseOutput {
+            stdout: String::new(),
+            stderr,
+            code: 1,
+        },
+    };
     print!("{}", output.stdout);
     eprint!("{}", output.stderr);
     ExitCode::from(output.code)
@@ -5654,9 +6560,13 @@ fn run_card_cli(action: CardAction) -> ExitCode {
             },
             daemon_card_catalog,
         ),
-        CardAction::List => run_card_attach(|client| async move { cli::run_list(&client).await }),
+        CardAction::List => run_card_attach_bounded("card list", false, |client| async move {
+            cli::run_list(&client).await
+        }),
         CardAction::Catalog { json } => {
-            run_card_attach(move |client| async move { cli::run_catalog(&client, json).await })
+            run_card_attach_bounded("card catalog", false, move |client| async move {
+                cli::run_catalog(&client, json).await
+            })
         }
         CardAction::Act {
             entry,
@@ -5679,12 +6589,542 @@ fn run_card_cli(action: CardAction) -> ExitCode {
                 json,
             };
             let in_pane = std::env::var(DOT_AGENT_DECK_PANE_ID).is_ok_and(|v| !v.trim().is_empty());
-            run_card_attach(move |client| async move {
+            run_card_attach_bounded("card action", true, move |client| async move {
                 cli::run_act(&client, &args, in_pane, std::io::stdin()).await
             })
         }
     };
     print_cli_output(output)
+}
+
+/// `dot-agent-deck agent-host` — PRD #2662 M2.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn run_agent_host(
+    listen: String,
+    state: std::path::PathBuf,
+    hook_socket: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+    work: Option<std::path::PathBuf>,
+    agent_uid: Option<u32>,
+    exe: Option<std::path::PathBuf>,
+    exit_with_parent: bool,
+    claim_file: Option<std::path::PathBuf>,
+) -> ExitCode {
+    use dot_agent_deck::agent_host;
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("DOT_AGENT_DECK_LOG")
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+    let listen = match listen.parse::<agent_host::Listen>() {
+        Ok(listen) => listen,
+        Err(e) => {
+            eprintln!("dot-agent-deck agent-host: --listen {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let exe = exe
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from(agent_host::IMAGE_EXE));
+    agent_host::run(agent_host::HostOptions {
+        listen,
+        state,
+        hook_socket: hook_socket
+            .unwrap_or_else(|| std::path::PathBuf::from(agent_host::DEFAULT_HOOK_SOCKET)),
+        home: home.unwrap_or_else(|| std::path::PathBuf::from(agent_host::DEFAULT_HOME)),
+        work: work.unwrap_or_else(|| std::path::PathBuf::from(agent_host::DEFAULT_WORK)),
+        agent_uid,
+        exe,
+        exit_with_parent,
+        claim_file,
+    })
+}
+
+/// `dot-agent-deck agent-host-git` — PRD #2662 M5b.
+#[cfg(unix)]
+fn run_agent_host_git(request: &str) -> ExitCode {
+    match dot_agent_deck::agent_host::repo::run(request) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `dot-agent-deck agent-host-git` — PRD #2662 M5b: Unix only.
+#[cfg(not(unix))]
+fn run_agent_host_git(_request: &str) -> ExitCode {
+    eprintln!("dot-agent-deck agent-host-git: not supported on Windows");
+    ExitCode::from(2)
+}
+
+/// `dot-agent-deck agent-host-seed` — PRD #2662 M2.
+#[cfg(unix)]
+fn run_agent_host_seed() -> ExitCode {
+    match dot_agent_deck::agent_host::home::seed_from_stdin() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `dot-agent-deck agent-host-seed` — PRD #2662 M2: Unix only.
+#[cfg(not(unix))]
+fn run_agent_host_seed() -> ExitCode {
+    eprintln!("dot-agent-deck agent-host-seed: not supported on Windows");
+    ExitCode::from(2)
+}
+
+/// `dot-agent-deck agent-host` — PRD #2662 M2: the agent host runs in a
+/// Linux actor (or on a Unix test machine), never on Windows.
+#[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
+fn run_agent_host(
+    _listen: String,
+    _state: std::path::PathBuf,
+    _hook_socket: Option<std::path::PathBuf>,
+    _home: Option<std::path::PathBuf>,
+    _work: Option<std::path::PathBuf>,
+    _agent_uid: Option<u32>,
+    _exe: Option<std::path::PathBuf>,
+    _exit_with_parent: bool,
+    _claim_file: Option<std::path::PathBuf>,
+) -> ExitCode {
+    eprintln!("dot-agent-deck agent-host: not supported on Windows; it runs in a Linux container");
+    ExitCode::from(2)
+}
+
+/// `dot-agent-deck substrate …` — PRD #2662. Connect-only, like `card`.
+/// PRD #2662 M9b: `cluster-deck`, run on the user's machine with their
+/// `kubectl`; it needs no daemon.
+/// PRD #2662 M9e: the cluster deck of this computer's list named `name`.
+fn cluster_deck_entry(
+    name: &str,
+) -> Option<dot_agent_deck::cluster_link::registry::ClusterDeckEntry> {
+    cluster_deck_entries().into_iter().find(|e| e.name == name)
+}
+
+/// PRD #2662 M9e: every cluster deck on this computer's list; none when the
+/// list cannot be read.
+fn cluster_deck_entries() -> Vec<dot_agent_deck::cluster_link::registry::ClusterDeckEntry> {
+    use dot_agent_deck::cluster_link::registry::{ClusterDecksFile, path_beside};
+    let path = path_beside(&dot_agent_deck::remote::default_remotes_path());
+    ClusterDecksFile::load(&path)
+        .map(|file| file.decks)
+        .unwrap_or_default()
+}
+
+/// PRD #2662 M9e: ask on the terminal whether to go on past `text`; `false`
+/// with no terminal to ask on.
+fn confirm_on_terminal(text: &str, question: &str) -> bool {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        eprintln!("{text}\nNo terminal to confirm on: pass --yes to go on.");
+        return false;
+    }
+    eprintln!("{text}");
+    eprint!("{question} [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    if std::io::stdin().lock().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// PRD #2662 M9e: why `remote upgrade <a deck in a cluster> --json` is
+/// refused.
+const CLUSTER_UPGRADE_NO_JSON: &str = "a deck in a cluster is upgraded through Helm after a question, and --json neither asks nor reports it: run `dot-agent-deck remote upgrade` with its name and without --json.";
+
+/// Why a deck in a cluster is not removed, upgraded or changed, said before
+/// anything is asked or done: `agent`, an agent in a deck pane asked for what
+/// is the person's to do (PRD #2662 M9e review E1), or `HELM_DRIVER` hides
+/// the deck's release.
+fn refuse_cluster_change(agent: bool) -> Option<ExitCode> {
+    let why = if agent {
+        dot_agent_deck::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT.to_string()
+    } else {
+        dot_agent_deck::cluster_setup::manage::helm_driver_refused().err()?
+    };
+    eprintln!("Error: {why}");
+    Some(ExitCode::FAILURE)
+}
+
+/// PRD #2662 M9e: `remote remove <name> --uninstall`.
+fn run_cluster_remove(name: &str, yes: bool) -> ExitCode {
+    use dot_agent_deck::cluster_setup::manage;
+    let Some(entry) = cluster_deck_entry(name) else {
+        // The typed name is not repeated: it may be a credential pasted in
+        // the wrong place (audit of M9e, E3).
+        eprintln!(
+            "That name is not a deck in a cluster on this computer's list: --uninstall removes only those. `dot-agent-deck remote list` shows the decks; without --uninstall, `remote remove` forgets an entry."
+        );
+        return ExitCode::FAILURE;
+    };
+    let agent = manage::caller_is_agent();
+    if let Some(refused) = refuse_cluster_change(agent) {
+        return refused;
+    }
+    let text = manage::remove_confirmation(&entry.name, manage::agent_count(&entry));
+    let question = format!(
+        "{} {}?",
+        manage::REMOVE_DECK,
+        dot_agent_deck::deck_list::shown_field(&entry.name)
+    );
+    if !yes && !confirm_on_terminal(&text, &question) {
+        eprintln!("Nothing was removed.");
+        return ExitCode::FAILURE;
+    }
+    let remotes = dot_agent_deck::remote::default_remotes_path();
+    if let Err(why) = manage::still_listed(&remotes, std::slice::from_ref(&entry)) {
+        eprintln!("Error: {why}");
+        return ExitCode::FAILURE;
+    }
+    let outcome = manage::remove(
+        &manage::Programs::this_computer(),
+        &entry,
+        &remotes,
+        // Refused above already; the deck refuses an agent caller as well.
+        &mut |entry| manage::ask_deck(entry, agent),
+        &mut |line| match &line.done {
+            Ok(what) => eprintln!("✓ {}: {what}", line.step.label()),
+            Err(why) => eprintln!("✗ {}: {why}", line.step.label()),
+        },
+    );
+    match outcome {
+        Ok(outcome) => {
+            println!("{}", outcome.render());
+            match outcome {
+                manage::RemoveOutcome::Removed { .. }
+                | manage::RemoveOutcome::NotInCluster { .. } => ExitCode::SUCCESS,
+                manage::RemoveOutcome::NotItsRelease { .. }
+                | manage::RemoveOutcome::NoAnswer { .. }
+                | manage::RemoveOutcome::Unknown { .. } => ExitCode::FAILURE,
+                _ => ExitCode::from(4),
+            }
+        }
+        Err(why) => {
+            eprintln!("Error: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// PRD #2662 M9e: `remote upgrade` for decks in a cluster: the warning
+/// once, for all of `entries`, then each deck older than this client.
+fn run_cluster_upgrade(
+    entries: &[dot_agent_deck::cluster_link::registry::ClusterDeckEntry],
+    yes: bool,
+    chart: Option<String>,
+) -> ExitCode {
+    use dot_agent_deck::cluster_setup::manage;
+    if let Some(refused) = refuse_cluster_change(manage::caller_is_agent()) {
+        return refused;
+    }
+    let names: Vec<String> = entries
+        .iter()
+        .map(|e| dot_agent_deck::deck_list::shown_field(&e.name))
+        .collect();
+    let text = format!(
+        "{}\nDecks in a cluster: {}.",
+        manage::UPGRADE_WARNING,
+        names.join(", ")
+    );
+    if !yes && !confirm_on_terminal(&text, "Upgrade them through Helm?") {
+        eprintln!("Nothing was upgraded.");
+        return ExitCode::FAILURE;
+    }
+    let remotes = dot_agent_deck::remote::default_remotes_path();
+    if let Err(why) = manage::still_listed(&remotes, entries) {
+        eprintln!("Error: {why}");
+        return ExitCode::FAILURE;
+    }
+    let mut failed = false;
+    for entry in entries {
+        let request = manage::ChangeRequest {
+            entry: entry.clone(),
+            change: manage::Change::Upgrade,
+            chart: chart.clone(),
+        };
+        match manage::change(&manage::Programs::this_computer(), &request, &mut |note| {
+            eprintln!(
+                "  {}: {note}",
+                dot_agent_deck::deck_list::shown_field(&entry.name)
+            )
+        }) {
+            Ok(done) => println!("{done}"),
+            Err(why) => {
+                println!(
+                    "{}: {why}",
+                    dot_agent_deck::deck_list::shown_field(&entry.name)
+                );
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// PRD #2662 M9e: `cluster-deck credentials`.
+fn run_cluster_credentials(
+    target: dot_agent_deck::cluster_deck_cli::Target,
+    flags: Vec<String>,
+    none: bool,
+    chart: Option<String>,
+    yes: bool,
+) -> ExitCode {
+    use dot_agent_deck::cluster_setup::manage;
+    use dot_agent_deck::substrate::credential_list::CredentialList;
+    if let Some(refused) = refuse_cluster_change(manage::caller_is_agent()) {
+        return refused;
+    }
+    let fail = |why: String| {
+        eprintln!("Error: {why}");
+        ExitCode::FAILURE
+    };
+    if flags.is_empty() && !none {
+        return fail(
+            "give the whole list with --credential FOR=REF for each, or --none for no credentials"
+                .into(),
+        );
+    }
+    let list = match CredentialList::from_flags(&flags) {
+        Ok(list) => list,
+        Err(why) => return fail(why),
+    };
+    let target = match target.validated() {
+        Ok(target) => target,
+        Err(why) => return fail(why),
+    };
+    let id = match dot_agent_deck::cluster_deck_cli::existing_deck_id(&target) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return fail(format!(
+                "namespace {} has no deck named {}",
+                dot_agent_deck::deck_list::shown_field(&target.namespace),
+                dot_agent_deck::deck_list::shown_field(&target.name)
+            ));
+        }
+        Err(why) => return fail(why),
+    };
+    let entry = dot_agent_deck::cluster_link::registry::ClusterDeckEntry {
+        name: target.name.clone(),
+        id,
+        kubeconfig: target.kubeconfig.clone(),
+        context: target.context.clone(),
+        namespace: target.namespace.clone(),
+    };
+    let rows: Vec<String> = list.rows().iter().map(|row| list.describe(row)).collect();
+    let text = format!(
+        "This replaces {}'s credentials list with {}. Its pod is replaced; running agents keep the credentials they started with until they are restarted.\n{}",
+        dot_agent_deck::deck_list::shown_field(&entry.name),
+        if rows.is_empty() {
+            "nothing".to_string()
+        } else {
+            rows.join("; ")
+        },
+        manage::CHANGE_WARNING
+    );
+    if !yes && !confirm_on_terminal(&text, "Apply it through Helm?") {
+        eprintln!("Nothing was changed.");
+        return ExitCode::FAILURE;
+    }
+    let request = manage::ChangeRequest {
+        entry,
+        change: manage::Change::Credentials(list),
+        chart,
+    };
+    match manage::change(&manage::Programs::this_computer(), &request, &mut |note| {
+        eprintln!("  {note}")
+    }) {
+        Ok(done) => {
+            println!("{done}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => fail(why),
+    }
+}
+
+fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
+    use dot_agent_deck::cluster_deck_cli::{check, owner, prepare, verify};
+    let report = |result: Result<dot_agent_deck::cluster_deck_cli::Report, String>| match result {
+        Ok(report) => {
+            print!("{}", report.render());
+            ExitCode::from(report.exit_code())
+        }
+        Err(why) => {
+            eprintln!("Error: {why}");
+            ExitCode::FAILURE
+        }
+    };
+    let result = match action {
+        ClusterDeckAction::Check {
+            target,
+            storage_class,
+            credentials,
+            allow_unknown_substrate_version,
+        } => {
+            return report(check::run(&check::CheckOptions {
+                target: target.into_target(),
+                storage_class,
+                credentials,
+                allow_unknown_substrate_version,
+            }));
+        }
+        ClusterDeckAction::Verify { target } => {
+            return report(verify::run(&target.into_target()));
+        }
+        ClusterDeckAction::Prepare {
+            target,
+            cpu,
+            memory,
+            storage_class,
+            credentials,
+            values_file,
+            chart,
+            allow_unknown_substrate_version,
+        } => prepare::run(&prepare::PrepareOptions {
+            target: target.into_target(),
+            cpu,
+            memory,
+            storage_class,
+            credentials,
+            values_file,
+            chart,
+            allow_unknown_substrate_version,
+        })
+        .map(|prepared| prepared.render()),
+        ClusterDeckAction::OwnerCommands { target, remove } => match remove {
+            true => owner::run_remove(target.into_target()),
+            false => owner::run(target.into_target()),
+        },
+        ClusterDeckAction::Credentials {
+            target,
+            credentials,
+            none,
+            chart,
+            yes,
+        } => return run_cluster_credentials(target.into_target(), credentials, none, chart, yes),
+    };
+    match result {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("Error: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
+    use dot_agent_deck::control_plane::other_decks_agent_may_set;
+    // Whether an agent in a pane of another deck may ask it.
+    let (deck, agent_may) = match &action {
+        SubstrateAction::Set { key, deck, .. } => (deck.clone(), other_decks_agent_may_set(key)),
+        SubstrateAction::Show { deck, .. }
+        | SubstrateAction::Test { deck, .. }
+        | SubstrateAction::Allow { deck, .. } => (deck.clone(), false),
+    };
+    print_cli_output(match deck {
+        Some(deck) => run_substrate_on(&deck, agent_may, action),
+        None => run_card_attach(move |client| async move {
+            run_substrate_action(&client, action, None).await
+        }),
+    })
+}
+
+/// Run `action` on `client`'s deck; `target` is where that deck is, when it
+/// is one in a cluster on this computer's list.
+async fn run_substrate_action(
+    client: &DaemonClient,
+    action: SubstrateAction,
+    target: Option<&dot_agent_deck::cluster_deck_cli::Target>,
+) -> dot_agent_deck::roles_cli::CliOutput {
+    use dot_agent_deck::substrate::cli;
+    match action {
+        SubstrateAction::Show { json, .. } => cli::run_show(client, json).await,
+        SubstrateAction::Set {
+            key, value, json, ..
+        } => cli::run_set(client, &key, &value, json).await,
+        SubstrateAction::Test { json, .. } => cli::run_test(client, json, target).await,
+        SubstrateAction::Allow { host, pane, .. } => {
+            cli::run_allow(client, &host, pane.as_deref()).await
+        }
+    }
+}
+
+/// PRD #2662 M9c: `substrate … --deck <name>`: the same command on a deck in
+/// a cluster that this computer knows, over its link. It says when an agent
+/// in a pane here runs it; the deck that is asked applies the rule
+/// (`control_plane::other_decks_agent_refusal`), and what it would refuse is
+/// refused here before the link is opened.
+#[tokio::main]
+async fn run_substrate_on(
+    name: &str,
+    agent_may: bool,
+    action: SubstrateAction,
+) -> dot_agent_deck::roles_cli::CliOutput {
+    use dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK;
+    let refused = |message: String, code: u8| dot_agent_deck::roles_cli::CliOutput {
+        stdout: String::new(),
+        stderr: format!("{message}\n"),
+        code,
+    };
+    let Some(deck) = registered_cluster_deck(name) else {
+        return refused(
+            "--deck: no deck in a cluster has that name on this computer. `dot-agent-deck remote list` shows the ones that do, and `dot-agent-deck remote add <name> --kubernetes` adds one.".into(),
+            2,
+        );
+    };
+    // Printed as a deck list shows it (M9b recheck 7).
+    let name = &dot_agent_deck::deck_list::shown_field(name);
+    // The deck on this computer knows its agents by the processes above a
+    // caller; without one, or with one too old to say, the pane's own variables
+    // have to do.
+    let agent = dot_agent_deck::cluster_setup::manage::caller_is_agent_async().await;
+    if agent && !agent_may {
+        return refused(
+            dot_agent_deck::control_plane::OTHER_DECKS_AGENT_REFUSED.into(),
+            1,
+        );
+    }
+    let connection =
+        match dot_agent_deck::cluster_link::connection::ClusterConnection::open(&deck).await {
+            Ok(connection) => connection,
+            Err(e) => return refused(e.to_string(), 3),
+        };
+    let client = DaemonClient::new(connection.address().to_path_buf())
+        .with_protocol_gate()
+        .from_agent_pane(agent);
+    match client.capabilities().await {
+        Ok(caps) if caps.supports(CAP_CLUSTER_DECK) => {
+            let target = dot_agent_deck::cluster_setup::manage::target_of(&deck);
+            run_substrate_action(&client, action, Some(&target)).await
+        }
+        Ok(_) => refused(
+            format!("{name} answered, but not as a deck in a cluster."),
+            2,
+        ),
+        Err(e) => refused(
+            format!(
+                "{name} did not answer: {}. `dot-agent-deck remote test {name}` says more.",
+                dot_agent_deck::untrusted_text::escape_control_and_bidi(&e.to_string())
+            ),
+            3,
+        ),
+    }
 }
 
 /// The catalog the running daemon resolves cards with, for typing `card
@@ -5714,6 +7154,27 @@ where
     run(DaemonClient::new(client_attach_socket_path())).await
 }
 
+/// [`run_card_attach`], bounded by [`ACTOR_REPLY_LIMIT`] from a Substrate
+/// actor ([`bounded_in_actor`]).
+#[tokio::main]
+async fn run_card_attach_bounded<F, Fut>(
+    what: &str,
+    changes: bool,
+    run: F,
+) -> dot_agent_deck::roles_cli::CliOutput
+where
+    F: FnOnce(DaemonClient) -> Fut,
+    Fut: std::future::Future<Output = dot_agent_deck::roles_cli::CliOutput>,
+{
+    bounded_in_actor(
+        what,
+        changes,
+        ACTOR_REPLY_LIMIT,
+        run(DaemonClient::new(client_attach_socket_path())),
+    )
+    .await
+}
+
 /// `dot-agent-deck roles` — issue #1947. See [`dot_agent_deck::roles_cli`].
 #[tokio::main]
 async fn run_roles_cli(
@@ -5721,7 +7182,15 @@ async fn run_roles_cli(
     address: dot_agent_deck::orchestrator_address::MessageAddress,
 ) -> ExitCode {
     let client = DaemonClient::new(client_attach_socket_path());
-    print_cli_output(dot_agent_deck::roles_cli::run_roles(&client, json, &address).await)
+    print_cli_output(
+        bounded_in_actor(
+            "roles request",
+            false,
+            ACTOR_REPLY_LIMIT,
+            dot_agent_deck::roles_cli::run_roles(&client, json, &address),
+        )
+        .await,
+    )
 }
 
 /// `dot-agent-deck inbox send` — issue #1947. Connect-only, like `close`:
@@ -5750,7 +7219,15 @@ async fn run_inbox_send_cli(
         }
     };
     let client = DaemonClient::new(client_attach_socket_path());
-    print_cli_output(dot_agent_deck::roles_cli::run_send(&client, &identity, address, text).await)
+    print_cli_output(
+        bounded_in_actor(
+            "message",
+            true,
+            ACTOR_REPLY_LIMIT,
+            dot_agent_deck::roles_cli::run_send(&client, &identity, address, text),
+        )
+        .await,
+    )
 }
 
 #[tokio::main]
@@ -5797,6 +7274,10 @@ async fn run_daemon_stop_cli(force: bool) -> ExitCode {
         }
         Ok(dot_agent_deck::daemon_stop::StopOutcome::ForceKilled { pid }) => {
             println!("daemon force-killed via SIGKILL (pid {pid})");
+            ExitCode::SUCCESS
+        }
+        Ok(dot_agent_deck::daemon_stop::StopOutcome::Requested) => {
+            println!("the deck accepted the stop");
             ExitCode::SUCCESS
         }
         Err(dot_agent_deck::daemon_stop::StopError::LiveOrchestrations { roles }) => {
@@ -5849,6 +7330,10 @@ async fn run_daemon_restart_cli(force: bool) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        Ok(dot_agent_deck::daemon_stop::StopOutcome::Requested) => {
+            println!("the deck accepted the stop");
+            ExitCode::SUCCESS
+        }
         Err(dot_agent_deck::daemon_stop::StopError::LiveOrchestrations { roles }) => {
             eprint!(
                 "{}",
@@ -5890,6 +7375,9 @@ async fn run_daemon_restart_cli(force: bool) -> ExitCode {
 #[tokio::main]
 async fn run_daemon_serve_cli(
     hook_binaries: dot_agent_deck::hook_binary::HookBinaryState,
+    deck_kind: dot_agent_deck::substrate::cluster_deck::DeckKind,
+    cluster_state: Option<std::sync::Arc<dot_agent_deck::substrate::cluster_state::ClusterState>>,
+    link: Option<(std::net::SocketAddr, std::path::PathBuf)>,
 ) -> ExitCode {
     // NOTE: logging is initialized by the `DaemonCmd::Serve` dispatch arm in
     // `main`, before the login-shell PATH capture and before this runtime is
@@ -5956,7 +7444,15 @@ async fn run_daemon_serve_cli(
     // older daemon still running after an upgrade from a rolled-back deck.
     dot_agent_deck::opencode_manage::note_own_executable();
     let refresh_state = state.clone();
+    // PRD #2662 M9b review P2-6: a deck in a cluster asks, as it starts,
+    // whether its account may request certificates, and lists a warning with
+    // its Substrate settings' problems. It stops nothing.
+    let certificate_check = deck_kind.cluster().cloned().map(|deck| {
+        tokio::spawn(dot_agent_deck::substrate::check::check_certificate_requests_at_start(deck))
+    });
     let daemon = Daemon::with_attach(state, attach_path.clone())
+        .with_deck_kind(deck_kind)
+        .with_cluster_state(cluster_state)
         .with_restart_control(restart_control.clone());
     // Issue #1637: re-read the agents' hook configs periodically, so a notice
     // about an older copy the hooks are still set up to call stays, and one
@@ -5981,9 +7477,39 @@ async fn run_daemon_serve_cli(
         )),
     );
     let trust_sweep = tokio::spawn(dot_agent_deck::trust_requests::run_sweep());
+    // PRD #2662 M9b: a deck in a cluster's link, which reads its keys and
+    // makes its TLS before it binds, so it never listens without them. Each
+    // connection it verifies is handed to the attach socket, which serves it
+    // as it serves a client on this machine.
+    let link_task = match link {
+        Some((address, dir)) => {
+            match dot_agent_deck::cluster_link::listener::LinkListener::bind(
+                address,
+                &dir,
+                attach_path.clone(),
+            )
+            .await
+            {
+                Ok(listener) => Some(tokio::spawn(listener.serve())),
+                Err(reason) => {
+                    eprintln!("Daemon error: the deck's link cannot listen: {reason}");
+                    pin_refresh.abort();
+                    trust_sweep.abort();
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        None => None,
+    };
     let result = run_daemon_with(&path, daemon).await;
     pin_refresh.abort();
     trust_sweep.abort();
+    if let Some(link_task) = link_task {
+        link_task.abort();
+    }
+    if let Some(certificate_check) = certificate_check {
+        certificate_check.abort();
+    }
     if let Err(e) = result {
         eprintln!("Daemon error: {e}");
         // Issue #2861: a service manager restarts a failure, and this one lasts
@@ -6024,7 +7550,23 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
         ScheduleAction::RunNow { name } => {
             use dot_agent_deck::daemon_client::RunNowOutcome;
             let client = DaemonClient::new(client_attach_socket_path());
-            return match client.run_now(name).await {
+            // Review S3: bounded from a Substrate actor, as its other
+            // requests to the deck are.
+            let ran = match unanswered_in_actor(
+                "schedule run-now",
+                true,
+                ACTOR_REPLY_LIMIT,
+                client.run_now(name),
+            )
+            .await
+            {
+                Ok(ran) => ran,
+                Err(stderr) => {
+                    eprint!("{stderr}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            return match ran {
                 // PRD #127 C5: report skipped distinctly (still exit 0 — the
                 // task is registered and the request succeeded).
                 Ok(RunNowOutcome::Started) => {
@@ -6043,7 +7585,21 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
         }
         ScheduleAction::Reload => {
             let client = DaemonClient::new(client_attach_socket_path());
-            return match client.reload_schedules().await {
+            let reloaded = match unanswered_in_actor(
+                "schedule reload",
+                true,
+                ACTOR_REPLY_LIMIT,
+                client.reload_schedules(),
+            )
+            .await
+            {
+                Ok(reloaded) => reloaded,
+                Err(stderr) => {
+                    eprint!("{stderr}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            return match reloaded {
                 Ok(names) => {
                     println!("reloaded; registered: {}", names.join(", "));
                     ExitCode::SUCCESS
@@ -6055,6 +7611,16 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             };
         }
         ScheduleAction::List => {
+            // Review S3: the actor's own schedules file is not the deck's;
+            // listing it would answer "No schedules." about the wrong machine.
+            if dot_agent_deck::agent_link::in_agent_host() {
+                eprintln!(
+                    "Error: this agent runs in a Substrate actor, and schedules are kept on the \
+                     deck's machine: they cannot be listed from here. Ask the person running the \
+                     deck, or run `dot-agent-deck schedule list` there."
+                );
+                return ExitCode::FAILURE;
+            }
             let loaded = LoadedSchedules::load();
             for err in &loaded.errors {
                 eprintln!("warning: skipped malformed entry: {}", err.message);
@@ -6070,6 +7636,18 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         _ => {}
+    }
+
+    // PRD #2662 M3: a schedule is the deck's, kept on the deck's machine; an
+    // agent in a Substrate actor would only write a file in its own actor,
+    // which no deck reads. Refused before anything is read or written.
+    if dot_agent_deck::agent_link::in_agent_host() {
+        eprintln!(
+            "Error: this agent runs in a Substrate actor, and schedules are kept on the deck's \
+             machine: a schedule cannot be added, changed or removed from here. Ask the person \
+             running the deck to do it."
+        );
+        return ExitCode::FAILURE;
     }
 
     // Mutating subcommands: load → apply → atomic write → reload trigger.

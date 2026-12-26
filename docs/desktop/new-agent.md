@@ -55,6 +55,8 @@ The form is enabled once a directory is chosen, shown as **Dir**. **Mode** choos
 
 **Mode** starts on **dispatcher** when the directory is in a git repository and the daemon can start a dispatcher, and on **No mode** otherwise. Until you pick a chip, it follows the directory: choosing one in a git repository selects **dispatcher**, choosing one outside selects **No mode**. A chip you pick stays selected when you choose another directory, unless it is an `Orch: <name>` chip, which belongs to the project you left. A restored draft keeps a Mode you picked; one left on its default follows the directory again. A daemon from an earlier release does not say whether a directory is a git repository, so on it **Mode** starts on **No mode**.
 
+On a daemon in a Kubernetes cluster there is no **Mode**: the form asks for a git **Repository** instead of a directory and starts a single agent in it, as the TUI's form does ([Run an agent in Substrate](../substrate.md#run-an-agent-in-substrate)).
+
 Two orchestrations with the same name show disabled chips asking you to rename one. A daemon too old to say which schedule and dispatcher agents it can start gets a sentence saying why those chips are missing, and a daemon from a release before **add a deck** does not offer that chip.
 
 **Name** is pre-filled with the directory's name. For an orchestration, a name a live orchestration uses on that daemon is refused, and you are warned when the directory already runs an orchestration on that daemon.
@@ -80,4 +82,4 @@ Closing the dialog (`Escape`, `q`, the close button, or a click outside) keeps a
 | No `Orch:` chip for a project | The chosen directory is not the one holding `.dot-agent-deck.toml`, or the file has an error; the form shows the daemon's reason when it has one. [Orchestration](../orchestration.md) covers the file. |
 | "This deck's daemon is older than this app and cannot show the review…" after **Activate orchestration** | Upgrade that daemon, or approve on its host with the command in the message and start from the TUI there ([Approving Project Commands](../project-trust.md#a-daemon-from-an-older-release)). |
 | An error under the form after **Create agent** | The daemon refused the start; **Detail** shows the full text. |
-| The agent starts but its status never leaves **RUNNING** | Its hooks are not reporting; see [Troubleshooting → Hooks](../troubleshooting-agents.md#hooks). |
+| The agent starts but its status stays **IDLE** while it works | Its hooks are not reporting; see [Troubleshooting → Hooks](../troubleshooting-agents.md#hooks). |

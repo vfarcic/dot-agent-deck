@@ -1,0 +1,11 @@
+apiVersion: v2
+name: dot-agent-deck
+description: DOT Deck (dot-agent-deck), a control deck for AI coding agents, installed in a Kubernetes cluster that runs Agent Substrate. Every agent it starts runs in a Substrate sandbox of its own.
+type: application
+# The release injects its own version here, as it does into every other
+# manifest (CLAUDE.md rule 18); 0.1.0 is the placeholder they all carry.
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://deck.devopstoolkit.ai
+sources:
+  - https://github.com/vfarcic/dot-agent-deck

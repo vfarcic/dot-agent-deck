@@ -505,9 +505,14 @@ pub trait BoundedConn: std::io::Read + std::io::Write {
 
 #[cfg(unix)]
 impl BoundedConn for std::os::unix::net::UnixStream {
+    /// On macOS a daemon that answered and closed leaves a socket that takes
+    /// no more options; its answer is still there to read
+    /// ([`crate::hook::timeouts_set`]).
     fn bound(&mut self, left: std::time::Duration) -> std::io::Result<()> {
-        self.set_read_timeout(Some(left))?;
-        self.set_write_timeout(Some(left))
+        let set = self
+            .set_read_timeout(Some(left))
+            .and_then(|()| self.set_write_timeout(Some(left)));
+        crate::hook::timeouts_set(set, || crate::hook::peer_hung_up(self))
     }
 }
 

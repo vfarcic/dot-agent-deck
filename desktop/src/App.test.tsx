@@ -29,6 +29,8 @@ vi.mock("./components/TerminalViewport", () => ({
 
 import { DeckShell } from "./App";
 import { SETTINGS_SECTIONS } from "./lib/settingsRegistry";
+import { fixtureSubstrateApi } from "./lib/substrate";
+import { fixtureClusterSetupApi } from "./lib/clusterSetup";
 
 /**
  * A settings store with the shape the real bridges have: `getSettings` answers
@@ -370,6 +372,38 @@ describe("DeckShell", () => {
     await waitFor(() => expect(screen.queryByTestId("settings-panel")).not.toBeInTheDocument());
   });
 
+  /// Scenario: two decks are connected and the second one in the fleet is selected; opening Settings → Substrate reads that deck's settings, not the first deck's.
+  it("opens the Substrate section on the selected deck, not the fleet's first", async () => {
+    const other = createFixtureSnapshot("connected");
+    other.connection = { ...other.connection, deckId: "deck-00000000000000aa", clusterDeck: true };
+    const selected = createFixtureSnapshot("connected");
+    selected.connection = { ...selected.connection, clusterDeck: true };
+    const substrate = fixtureSubstrateApi();
+    const settings = vi.spyOn(substrate, "settings");
+    render(<DeckShell runtime={runtime({ snapshot: selected, fleet: [other, selected], substrate })} />);
+    fireEvent.click(screen.getByTestId("open-settings"));
+    await act(async () => { fireEvent.click(screen.getByTestId("settings-section-substrate")); });
+
+    expect(settings).toHaveBeenCalledWith(selected.connection.deckId);
+    expect(settings).not.toHaveBeenCalledWith("deck-00000000000000aa");
+  });
+
+  /// Scenario: two connected decks on the Dashboard, one of them in a cluster and waiting for the Substrate owner's step (PRD #2662 M9d). Only the cluster deck's section says why it is not ready, with the owner's command, and its readiness is asked of that deck alone.
+  it("desktop/cluster-setup/003: shows a cluster deck's readiness on its section of the Dashboard", async () => {
+    const cluster = createFixtureSnapshot("connected");
+    cluster.connection = { ...cluster.connection, deckId: "cluster:k7m2q4xa", clusterDeck: true };
+    const local = createFixtureSnapshot("connected");
+    const clusterSetup = fixtureClusterSetupApi({ deckReady: false });
+    const asked = vi.spyOn(clusterSetup, "deckReadiness");
+    render(<DeckShell runtime={runtime({ snapshot: local, fleet: [local, cluster], clusterSetup })} initialView={{ kind: "overview" }} />);
+    const readiness = await screen.findByTestId("cluster-deck-readiness");
+    expect(readiness).toHaveTextContent("Waiting for the Substrate owner's step");
+    expect(readiness).toHaveTextContent("owner-commands");
+    expect(screen.getAllByTestId("cluster-deck-readiness")).toHaveLength(1);
+    expect(asked).toHaveBeenCalledWith("cluster:k7m2q4xa");
+    expect(asked).not.toHaveBeenCalledWith(local.connection.deckId);
+  });
+
   /**
    * Scenario: open Settings over the dashboard, then open an agent's pane
    * over Settings, and press Escape in the pane with the keyboard out of its
@@ -428,9 +462,9 @@ describe("DeckShell", () => {
     // still that the real registry reaches the real sheet. The column's own two
     // states stay pinned with stub sections in
     // `components/SettingsSheet.test.tsx`, so this does not become their only
-    // coverage. It holds six now: Appearance, Daemons, Zoom, Notifications,
-    // GitHub and What's new.
-    expect(SETTINGS_SECTIONS).toHaveLength(6);
+    // coverage. It holds seven now: Appearance, Daemons, Zoom, Notifications,
+    // GitHub, Substrate (PRD #2662) and What's new.
+    expect(SETTINGS_SECTIONS).toHaveLength(7);
     expect(screen.getByTestId("settings-layout")).not.toHaveClass("is-single");
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
 

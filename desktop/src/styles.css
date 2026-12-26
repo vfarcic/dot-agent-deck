@@ -611,7 +611,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .agent-identity > div { min-width: 0; }
 .agent-state-mark { width: 8px; height: 8px; margin-top: 5px; flex: 0 0 8px; border: 2px solid var(--paper-strong); border-radius: 50%; background: var(--faint); box-shadow: 0 0 0 1px currentColor; }
 /* Issue #2411: the daemon's three working states, each shown by its own word, share Running's colour. */
-.agent-state-mark.status-running, .agent-state-mark.status-working, .agent-state-mark.status-thinking, .agent-state-mark.status-compacting { color: var(--teal); background: var(--teal); }
+.agent-state-mark.status-working, .agent-state-mark.status-thinking, .agent-state-mark.status-compacting { color: var(--teal); background: var(--teal); }
 .agent-state-mark.status-passed { color: var(--green); background: var(--green); }
 .agent-state-mark.status-failed, .agent-state-mark.status-error { color: var(--red); background: var(--red); }
 /* Issue #714: blocked shares failed's colour (a person has to act) but not its
@@ -636,7 +636,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .agent-title-line > .agent-identity-facts { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
 .agent-identity p { margin: 3px 0 0; overflow: hidden; color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
 .status-label { padding: 2px 4px; border-radius: 2px; color: var(--faint); background: var(--paper-sunken-strong); font-size: var(--text-xs); font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
-.status-label.status-running, .status-label.status-working, .status-label.status-thinking, .status-label.status-compacting { color: var(--teal); background: var(--teal-soft); }
+.status-label.status-working, .status-label.status-thinking, .status-label.status-compacting { color: var(--teal); background: var(--teal-soft); }
 .status-label.status-passed { color: var(--green); background: var(--green-soft); }
 .status-label.status-failed, .status-label.status-error { color: var(--red); background: var(--red-soft); }
 .status-label.status-blocked { color: var(--red); background: var(--red-soft); outline: 1px dashed var(--red); outline-offset: -1px; }
@@ -648,6 +648,8 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* PRD #1666: the inbox line beside the status, and the undelivered-message notice under it. */
 /* Issue #2075 — a question waiting, and for how long: the overview's ORCHESTRATOR
    chip's shape in the Needs Input colour, since this one is asking for a person. */
+/* PRD #2662 M2 — where an agent runs, when not on its deck's machine. */
+.placement-badge { flex: 0 0 auto; padding: 1px 4px; border-radius: 2px; color: var(--violet); background: var(--violet-soft); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
 .question-badge { flex: 0 0 auto; padding: 1px 4px; border-radius: 2px; color: var(--amber); background: var(--amber-soft); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
 .agent-inbox-badge { color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); white-space: nowrap; flex-shrink: 0; }
 /* PRD #1666 §6.4: a long list of deliveries waiting on Retry or Cancel scrolls in
@@ -1116,6 +1118,59 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .add-deck-choices .button[aria-pressed="true"] { border-color: var(--teal); background: var(--teal-soft); color: var(--ink); box-shadow: inset 0 0 0 1px var(--teal); }
 .add-deck-command { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-sm); color: var(--muted); }
 .add-deck-command input { padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--paper); color: var(--ink); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); }
+/* PRD #2662 M9d — Add a deck's first step, and Set it up by hand for a deck in a cluster. */
+.add-deck-dialog.is-by-hand { width: min(760px, 100%); }
+.add-deck-where { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 6px; }
+.add-deck-where legend { padding: 0; margin-bottom: 4px; font-weight: 600; font-size: var(--text-base); }
+.add-deck-where-choice { display: flex; align-items: center; gap: 8px; font-size: var(--text-base); }
+.cluster-setup { display: flex; flex-direction: column; gap: 10px; }
+.cluster-setup-fields { display: flex; flex-direction: column; gap: 8px; }
+.cluster-setup-field { grid-template-columns: 132px minmax(0, 1fr); width: 100%; }
+.cluster-setup-control { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.cluster-setup-control .settings-input, .cluster-setup-control select { width: 100%; }
+.cluster-setup-advanced { align-self: flex-start; padding: 2px 0; border: 0; background: none; color: var(--ink); font: inherit; cursor: pointer; }
+.cluster-setup-credentials { display: flex; flex-direction: column; gap: 6px; }
+.cluster-setup-credential { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 6px; align-items: center; }
+.cluster-setup-credential .settings-error { grid-column: 1 / -1; }
+.cluster-setup-tools, .cluster-setup-lines, .cluster-setup-progress ul, .cluster-setup-found ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: var(--text-base); line-height: 1.45; }
+.cluster-setup-tools li { display: flex; align-items: flex-start; gap: 6px; }
+.cluster-setup-tools li.is-pass, .cluster-setup-progress li.is-pass { color: var(--green); }
+.cluster-setup-tools li.is-fail, .cluster-setup-progress li.is-fail { color: var(--red-ink); }
+.cluster-setup-tools li.is-warn { color: var(--amber-ink); }
+.cluster-setup-progress li.is-note { color: var(--muted); padding-left: 16px; }
+.cluster-setup-lines li.is-fail .substrate-mark { color: var(--red-ink); }
+.cluster-setup-lines li.is-pass .substrate-mark { color: var(--teal); }
+.cluster-setup-lines li.is-warn .substrate-mark { color: var(--amber-ink); }
+.cluster-setup-lines li.is-info .substrate-mark { color: var(--amber-ink); }
+.cluster-setup-lines .substrate-remedy { display: block; padding-left: 16px; color: var(--muted); }
+.cluster-setup-found h3 { margin: 0 0 4px; font-size: var(--text-base); }
+.cluster-setup-found li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cluster-setup-shown p, .cluster-setup-added p { margin: 0; font-size: var(--text-base); line-height: 1.5; }
+.cluster-setup-confirm { display: grid; gap: 8px; }
+.cluster-setup-confirm p { margin: 0; font-size: var(--text-base); line-height: 1.5; }
+.cluster-setup-confirm ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: var(--text-base); line-height: 1.5; overflow-wrap: anywhere; }
+.cluster-setup-command, .cluster-setup-values { margin: 0; padding: 6px 8px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); white-space: pre-wrap; word-break: break-all; }
+.cluster-setup-values { max-height: 12em; color: var(--muted); }
+.cluster-setup-added-lead { color: var(--green); }
+/* PRD #2662 M9e — Remove deck, Upgrade and Change credentials. The warning keeps its height, the text below it and a run's lines scroll, and a dialog that still does not fit scrolls as a whole, which turns its confirming button off. */
+.confirm-dialog.cluster-manage-dialog { width: min(560px, 100%); display: flex; flex-direction: column; }
+.confirm-dialog.cluster-manage-dialog > * { flex-shrink: 0; }
+.confirm-dialog.cluster-manage-dialog p { max-width: none; }
+.confirm-dialog.cluster-manage-dialog .cluster-manage-warning { color: var(--ink); }
+.confirm-dialog.cluster-manage-dialog > .cluster-manage-detail { min-height: 3em; flex-shrink: 1; overflow-y: auto; }
+.cluster-manage-credentials { margin-bottom: 14px; text-align: left; }
+.confirm-dialog.cluster-manage-dialog > .cluster-manage-log { min-height: 3em; max-height: 45vh; margin-bottom: 14px; flex-shrink: 1; overflow-y: auto; text-align: left; }
+.confirm-dialog.cluster-manage-dialog .cluster-manage-log p { margin: 0 0 4px; color: var(--ink); white-space: pre-wrap; user-select: text; }
+.cluster-manage-result { margin-top: 8px; }
+.confirm-dialog.cluster-manage-dialog .cluster-manage-result.is-failed p { color: var(--red-ink); }
+.cluster-readiness { display: flex; flex-direction: column; gap: 5px; }
+.cluster-readiness p { margin: 0; }
+.cluster-readiness.is-ready .cluster-readiness-headline { color: var(--green); }
+.cluster-deck-readiness { margin: 0 12px 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; border: 1px solid var(--amber); border-radius: var(--radius); background: var(--paper); font-size: var(--text-base); }
+.cluster-deck-readiness p { margin: 0; }
+.substrate-install-settings { display: flex; flex-direction: column; gap: 8px; }
+.substrate-install-settings h3, .substrate-install-settings h4 { margin: 0; }
+.substrate-ask-agent p { margin: 0 0 4px; }
 /* Issue #2663 — Add a deck, at the foot of the Dashboard. */
 .overview-add-deck { display: flex; justify-content: center; padding: 14px 0 6px; }
 
@@ -1164,7 +1219,12 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .new-agent-current .new-agent-keys { flex: 1; }
 .new-agent-unset { color: var(--faint); font-family: inherit; font-weight: 400; }
 .new-agent-field { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 9px; font-size: var(--text-base); }
-.new-agent-field > span { color: var(--muted); font-weight: 650; }
+.new-agent-field > span, .new-agent-field > label { color: var(--muted); font-weight: 650; }
+.new-agent-field > .new-agent-hint { grid-column: 2; }
+/* PRD #2662 M9a — a deck in a cluster: a wider label column for Subdirectory, and each size beside where it comes from. */
+.new-agent-form.is-repository .new-agent-field { grid-template-columns: 92px minmax(0, 1fr); }
+.new-agent-form.is-repository .new-agent-field.is-size { grid-template-columns: 92px 96px minmax(0, 1fr); }
+.new-agent-field.is-size > .new-agent-hint { grid-column: 3; }
 .new-agent-field > strong { min-width: 0; overflow: hidden; font-family: "JetBrains Mono", monospace; font-size: var(--text-base); text-overflow: ellipsis; white-space: nowrap; }
 .new-agent-field input[data-testid="new-agent-command"] { font-family: "JetBrains Mono", monospace; }
 .new-agent-chips { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -1784,6 +1844,10 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .agent-card-foot { flex: none; height: 22px; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .agent-card-foot > .agent-card-rollup-block { flex: 1 1 auto; min-width: 0; }
 .agent-card-foot-actions { flex: none; margin-left: auto; }
+/* PRD #2662 M5a (review R11-2) — the Blocked line, in red as the table row's, cut to the row so it never resizes a card. */
+.agent-card-blocked { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.agent-card-blocked-line { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+span.agent-card-blocked-line { cursor: default; }
 /* PR #2491 review — one box around every set of action icons, drawn the same on a card, in the selection bar and in an overlay's batch row, so the actions are found in the same place everywhere; each icon keeps its own outline and focus ring inside it. */
 .action-icon-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; justify-self: start; width: fit-content; min-width: 0; max-width: 100%; padding: 1px; border: 1px solid var(--teal-rim); border-radius: 6px; background: var(--teal-soft); }
 .agent-card-action-icons { flex: none; flex-wrap: nowrap; }
@@ -1811,6 +1875,16 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
    truncates the kind ("ORCHES…") instead of cutting the status chip at the card's edge. The ended text yields first, as it did when the line
    was a single run of text, and the status itself truncates only when it alone is wider than the line. */
 .agent-card-meta > * { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* PRD #2662 — the Substrate mark on a card keeps to the status line's height, and its words are read without hovering: on a card whose
+   kind, status and mark do not fit one line, the line wraps and the mark, which never shrinks, takes a line of its own below them,
+   whole (desktop/agent-cards/147). A card with no mark keeps its one fixed line. Only a card narrower than the mark itself cuts it,
+   with an ellipsis; the line's label and title name it whole. An ended role's reason fills what room is left on its line when that
+   leaves it room for its first words (96px), and otherwise wraps onto a line of its own, so it is never squeezed to a sliver; a card
+   narrower than that cuts it with an ellipsis (badge review SF-4, desktop/agent-cards/147). */
+.agent-card-meta-row:has(> .has-placement) { height: auto; min-height: 18px; }
+.agent-card-meta.has-placement { flex-wrap: wrap; row-gap: 2px; height: auto; min-height: 18px; }
+.agent-card-meta > .placement-badge { flex: 0 0 auto; max-width: 100%; font-size: var(--text-xs); line-height: 14px; }
+.agent-card-meta.has-placement > .agent-card-ended { flex: 1 1 96px; max-width: 100%; }
 .agent-card-meta > .card-status { flex: 0 0 auto; max-width: 100%; line-height: normal; }
 .agent-card-meta > .agent-card-ended { flex-shrink: 1000; }
 .agent-card-kind { text-transform: uppercase; letter-spacing: .04em; }
@@ -1936,12 +2010,22 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 /* PRD #1790 PR C: the cell wraps for the warning alone, which takes a line of its own under the name, so the name keeps its width and the sentence is read whole. */
 .overview-agent-name:has(.overview-restore-warning) { flex-wrap: wrap; }
 .overview-restore-warning { order: 1; flex: 1 0 100%; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
+/* PRD #2662 M5a — the row's Blocked line, which opens the blocked hosts list. */
+.overview-agent-name:has(.overview-blocked-line) { flex-wrap: wrap; }
+.overview-blocked-line { order: 1; flex: 0 1 auto; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
+.overview-blocked-line.button.secondary { color: var(--red); }
+.blocked-hosts-dialog { width: min(560px, 100%); }
+.blocked-hosts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; }
+.blocked-hosts-list label { display: flex; gap: 8px; align-items: center; font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
+.blocked-hosts-status { margin: 0; font-size: var(--text-sm); }
+.blocked-hosts-status.failed { color: var(--red); }
 .overview-card-menu { position: relative; flex: 0 0 auto; }
 .overview-card-menu-button { width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 4px; color: var(--faint); background: transparent; cursor: pointer; }
 .overview-card-menu-button:hover, .overview-card-menu-button:focus-visible, .overview-card-menu-button[aria-expanded="true"] { color: var(--teal); border-color: var(--teal-focus); background: var(--teal-soft); }
 .overview-card-menu-list { position: absolute; z-index: 20; top: 24px; right: 0; min-width: 160px; padding: 4px; display: grid; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper-strong); box-shadow: 0 10px 30px rgb(var(--scrim-rgb) / .2); }
 /* PR #2491 — a ⋯ menu stays inside the window: MoreMenu places it (placeMenu) and caps its width to the window, and a long item ellipsizes, its whole text on hover. */
-.overview-card-menu-list { max-width: calc(100vw - 16px); grid-template-columns: minmax(0, 1fr); }
+/* `width`: the list hangs from its small button, so without it the list takes its minimum width and cuts a longer item there. */
+.overview-card-menu-list { width: max-content; max-width: calc(100vw - 16px); grid-template-columns: minmax(0, 1fr); }
 .more-menu-label { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .overview-card-menu-list button { min-width: 0; padding: 6px 8px; border: 0; border-radius: 4px; color: var(--ink); background: transparent; font-size: var(--text-sm); text-align: left; cursor: pointer; }
 .overview-card-menu-list button:hover, .overview-card-menu-list button:focus-visible { background: var(--teal-soft); }
@@ -2273,6 +2357,41 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-cancel-press { align-self: center; }
 .fleet-delivery.is-queued .fleet-delivery-state { color: var(--ink-soft); }
 .fleet-updated-view-line { flex-basis: 100%; margin: 0; font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
+
+/* PRD #2662 — Settings → Substrate: the deck's settings as a table (key,
+   value, where the value comes from, Edit), the inline edit, and the
+   connection check's lines in the CLI's marks. */
+.substrate-panel code { font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
+.substrate-settings { width: 100%; border-collapse: collapse; font-size: var(--text-base); }
+.substrate-settings th, .substrate-settings td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+.substrate-settings thead th { color: var(--muted); font-size: var(--text-sm); font-weight: 650; }
+.substrate-settings tbody th { font-weight: 500; white-space: nowrap; }
+.substrate-settings td:nth-child(3) { white-space: nowrap; }
+.substrate-settings td:last-child { width: 1%; }
+.substrate-value { color: var(--ink); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.substrate-value.is-muted { color: var(--muted); }
+.substrate-source { color: var(--muted); font-size: var(--text-sm); }
+.substrate-source.is-set { color: var(--teal); }
+/* The edited row spans the Value, Source and Edit columns, and the field takes
+   its whole width, so a long address or image is shown whole; Save, Cancel
+   and the source sit under it. */
+.substrate-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.substrate-edit .settings-input { flex: 1 1 100%; min-width: 0; }
+.substrate-refusal { margin-top: 6px; }
+.substrate-check-head { display: flex; align-items: center; gap: 10px; }
+.substrate-report ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: var(--text-base); line-height: 1.45; }
+.substrate-report li { color: var(--ink); }
+.substrate-report li.is-skipped { color: var(--muted); }
+.substrate-report li.is-fail .substrate-mark { color: var(--red-ink); }
+.substrate-report li.is-pass .substrate-mark { color: var(--teal); }
+/* A `[note]` and a `[warn]` line are amber, the app's warning colour, as the TUI draws them in yellow; the word tells them apart. Red is a piece that failed. */
+.substrate-report li:is(.is-info, .is-warn) .substrate-mark { color: var(--amber-ink); }
+.substrate-description { margin: 2px 0 0; color: var(--muted); font-size: var(--text-sm); font-weight: 400; white-space: normal; }
+.substrate-remedy { display: block; padding-left: 4.5ch; color: var(--ink); }
+.substrate-verdict { margin: 8px 0 0; font-weight: 650; }
+.substrate-verdict.is-ok { color: var(--teal); }
+.substrate-verdict.is-not-yet { color: var(--red-ink); }
+
 /* PRD #2737 — a page the dispatcher designed: a frame as wide as the view and as tall as its page, then the frame's dock (a press's progress and the message box), kept in view while the page scrolls. */
 .fleet-page { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .fleet-page-frame { display: block; width: 100%; height: 480px; min-height: 120px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); color-scheme: normal; }

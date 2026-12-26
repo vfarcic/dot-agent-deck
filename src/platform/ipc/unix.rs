@@ -198,9 +198,19 @@ impl IpcStream {
     /// `PermissionDenied`, and it is the same kind `connect(2)` itself reports
     /// for a socket we may not talk to.
     pub async fn connect(endpoint: &Path) -> io::Result<Self> {
+        check_endpoint_len(endpoint)?;
         let stream = UnixStream::connect(endpoint).await?;
         refuse_foreign_peer(stream.as_raw_fd(), endpoint)?;
         Ok(Self(stream))
+    }
+
+    /// PRD #2662 M3: an attach connection the daemon made itself, one end of
+    /// a socket pair whose other end carries an agent link's logical
+    /// connection ([`crate::agent_link::remote_pty`]). No peer check: both
+    /// ends are this process's. Must run inside the daemon's runtime.
+    pub fn from_std(stream: std::os::unix::net::UnixStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self(UnixStream::from_std(stream)?))
     }
 
     /// Split into owned read/write halves via
@@ -282,6 +292,7 @@ impl IpcListener {
     /// and a defense-in-depth 0o600 restate.
     /// The caller still owns the stale-socket probe/remove orchestration.
     pub fn bind(endpoint: &Path) -> io::Result<Self> {
+        check_endpoint_len(endpoint)?;
         let listener = crate::platform::fsperm::bind_owner_only(endpoint)?;
         listener.set_nonblocking(true)?;
         let listener = UnixListener::from_std(listener)?;
@@ -331,6 +342,7 @@ impl IpcListener {
                     ),
                 )
             })?;
+        check_endpoint_len(endpoint)?;
         crate::platform::fsperm::ensure_owner_only_dir(parent)?;
         let listener = UnixListener::bind(endpoint)?;
         crate::platform::fsperm::set_endpoint_mode_owner_only(endpoint)?;
@@ -371,6 +383,7 @@ impl IpcClient {
     ///
     /// [`connect_timeout`]: Self::connect_timeout
     pub fn connect(endpoint: &Path) -> io::Result<Self> {
+        check_endpoint_len(endpoint)?;
         let stream = std::os::unix::net::UnixStream::connect(endpoint)?;
         refuse_foreign_peer(stream.as_raw_fd(), endpoint)?;
         Ok(Self(stream))
@@ -634,6 +647,45 @@ pub(crate) fn max_endpoint_path_len() -> usize {
     addr.sun_path.len() - 1
 }
 
+/// Refuse a socket path longer than [`max_endpoint_path_len`], in words a
+/// person can act on. The system's own error names neither the path nor what
+/// to do ("path must be shorter than SUN_LEN").
+pub(crate) fn check_endpoint_len(endpoint: &Path) -> io::Result<()> {
+    let (bytes, limit) = (endpoint.as_os_str().len(), max_endpoint_path_len());
+    if bytes <= limit {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "the socket path {} is too long: {bytes} bytes, and this system allows {limit}. \
+             Set XDG_RUNTIME_DIR to a shorter directory, or, where DOT_AGENT_DECK_SOCKET or \
+             DOT_AGENT_DECK_ATTACH_SOCKET names the socket, name a shorter path there",
+            shown_path(endpoint)
+        ),
+    ))
+}
+
+/// The longest part of a socket path [`check_endpoint_len`] repeats.
+const SHOWN_PATH_LIMIT: usize = 240;
+
+/// `endpoint` as an error may show it (audit F4 of the combined M9c): it
+/// comes from the environment, so every control and bidi character is
+/// escaped, a long one is cut to its first [`SHOWN_PATH_LIMIT`] characters,
+/// and one holding what the deck's token detector recognises is not shown.
+fn shown_path(endpoint: &Path) -> String {
+    let text = endpoint.to_string_lossy();
+    if crate::substrate::repository::holds_credential(&text) {
+        return crate::deck_list::HIDDEN_CREDENTIAL.to_string();
+    }
+    let escaped = crate::untrusted_text::escape_control_and_bidi(&text);
+    let mut shown: String = escaped.chars().take(SHOWN_PATH_LIMIT).collect();
+    if shown.len() < escaped.len() {
+        shown.push('…');
+    }
+    shown
+}
+
 /// Encode `endpoint` as a filesystem `AF_UNIX` address, returning the address
 /// and the exact `socklen_t` to pass to `connect(2)`/`bind(2)`.
 ///
@@ -658,18 +710,13 @@ pub(crate) fn sockaddr_un(endpoint: &Path) -> io::Result<(libc::sockaddr_un, lib
             "socket path contains an interior NUL byte",
         ));
     }
-    // `<` and not `<=`: `sun_path` must still hold the terminating NUL.
-    if bytes.len() >= addr.sun_path.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "socket path is longer than the platform's sun_path limit",
-        ));
-    }
-    // SAFETY: `bytes.len()` is strictly less than `sun_path`'s length (checked
-    // above), the two regions cannot overlap (`addr` is a fresh stack local),
-    // and `sun_path` is a byte array whose element type is `c_char` — written
-    // through a `u8` pointer to avoid a same-width cast that flips signedness
-    // between targets.
+    check_endpoint_len(endpoint)?;
+    // SAFETY: `bytes.len()` is strictly less than `sun_path`'s length, since
+    // `check_endpoint_len` leaves room for the terminating NUL, the two
+    // regions cannot overlap (`addr` is a fresh stack local), and `sun_path`
+    // is a byte array whose element type is `c_char` — written through a `u8`
+    // pointer to avoid a same-width cast that flips signedness between
+    // targets.
     unsafe {
         std::ptr::copy_nonoverlapping(
             bytes.as_ptr(),
@@ -689,6 +736,69 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    /// A path no socket can have is named, with what to do, wherever the deck
+    /// would open or listen on it; the system's own words are not shown.
+    #[tokio::test]
+    async fn a_socket_path_that_is_too_long_is_named_with_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = dir.path().join("x".repeat(max_endpoint_path_len()));
+        let budget = Duration::from_secs(1);
+        for (what, said) in [
+            ("bind", IpcListener::bind(&long).err()),
+            (
+                "bind in a private directory",
+                IpcListener::bind_in_owner_only_dir(&long).err(),
+            ),
+            ("connect", IpcStream::connect(&long).await.err()),
+            ("blocking connect", IpcClient::connect(&long).err()),
+            (
+                "bounded connect",
+                IpcClient::connect_timeout(&long, budget).err(),
+            ),
+        ] {
+            let said = said.unwrap_or_else(|| panic!("{what} took the path"));
+            assert_eq!(said.kind(), io::ErrorKind::InvalidInput, "{what}");
+            let said = said.to_string();
+            assert!(said.contains(long.to_str().unwrap()), "{what}: {said}");
+            assert!(said.contains("is too long"), "{what}: {said}");
+            assert!(
+                said.contains("Set XDG_RUNTIME_DIR to a shorter directory"),
+                "{what}: {said}"
+            );
+        }
+        let fits = "/".repeat(max_endpoint_path_len());
+        assert!(check_endpoint_len(Path::new(&fits)).is_ok());
+    }
+
+    /// A socket path from the environment is shown escaped, cut short when
+    /// it is long, and not at all when it holds a token; the byte count and
+    /// what to do are kept (audit F4 of the combined M9c).
+    #[test]
+    fn a_long_socket_path_is_shown_safely() {
+        let token = format!("ghp_{}", "Fk7x2m9q4w".repeat(4).get(..36).unwrap());
+        let said = |path: String| {
+            check_endpoint_len(Path::new(&path))
+                .unwrap_err()
+                .to_string()
+        };
+        let with_token = said(format!("/run/{token}/{}", "x".repeat(200)));
+        assert!(!with_token.contains("ghp_"), "{with_token}");
+        assert!(with_token.contains("is too long") && with_token.contains("Set XDG_RUNTIME_DIR"));
+        let controls = said(format!("/run/a\u{1b}[31m\nb\u{202e}/{}", "x".repeat(200)));
+        assert!(
+            !controls.contains('\u{1b}')
+                && !controls.contains('\n')
+                && !controls.contains('\u{202e}'),
+            "{controls:?}"
+        );
+        let huge = said(format!("/{}", "y".repeat(100_000)));
+        assert!(huge.len() < 1_000, "{} bytes", huge.len());
+        assert!(
+            huge.contains("100001 bytes"),
+            "the count is the whole path's"
+        );
+    }
 
     /// How long the reproduction waits for a connect to come back before
     /// declaring it hung. Comfortably above [`CONNECT_BUDGET`] so a slow CI box

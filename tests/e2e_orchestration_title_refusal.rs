@@ -75,6 +75,8 @@ fn identity_010_a_title_taken_by_another_client_after_the_form_opened_is_refused
     let rival = common::attach_request_on(
         &socket,
         &AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("cat".to_string()),
             cwd: Some(cwd.to_string_lossy().into_owned()),
             rows: 24,

@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "DOT Deck (dot-agent-deck) in a cluster",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["deck", "defaultSize", "credentials", "images", "substrate", "storage", "resources"],
+  "properties": {
+    "global": {
+      "type": "object"
+    },
+    "deck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "id"],
+      "properties": {
+        "name": {
+          "description": "The deck's name: lowercase letters, digits and -, starting and ending with a letter or digit.",
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$"
+        },
+        "id": {
+          "description": "The deck id cluster-deck prepare drew: eight characters of lowercase base 32.",
+          "type": "string",
+          "pattern": "^[a-z2-7]{8}$"
+        }
+      }
+    },
+    "defaultSize": {
+      "description": "The size an agent gets until someone chooses another. Required.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu", "memory"],
+      "properties": {
+        "cpu": {
+          "description": "Cores (2, \"1.5\", \"0.001\") with at most three decimals, or millicores (\"500m\"), more than zero: a whole number of cores up to 9007199254740991, or a string. The deck and cluster-deck prepare check the same form; they also refuse an amount too large for the deck to count in millicores, which this schema cannot check.",
+          "oneOf": [
+            { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            {
+              "type": "string",
+              "pattern": "^([0-9]+(\\.[0-9]{1,3})?|[0-9]+m)$",
+              "not": { "pattern": "^0+(\\.0+)?m?$" }
+            }
+          ]
+        },
+        "memory": {
+          "description": "Whole bytes, or an amount with a unit and up to three decimals: 8Gi, 1.5Gi, 512Mi, 4G; more than zero. The deck and cluster-deck prepare check the same form; they also refuse an amount too large for the deck to count in bytes, which this schema cannot check.",
+          "type": "string",
+          "pattern": "^([0-9]+|[0-9]+(\\.[0-9]{1,3})?(Ki|K|k|Mi|M|Gi|G|Ti|T))$",
+          "not": { "pattern": "^0+(\\.0+)?[A-Za-z]*$" }
+        }
+      }
+    },
+    "credentials": {
+      "description": "The credentials the deck gives its agents: any number of rows, none included, each for something else. The chart refuses a row that is listed twice, and two rows that set the same header for one host or give the agent the same variable, or a list with more than 16 credentials for one host, the most Substrate takes.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/credential" }
+    },
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deck", "agent"],
+      "properties": {
+        "deck": { "$ref": "#/definitions/pinnedImage" },
+        "agent": { "$ref": "#/definitions/pinnedImage" }
+      }
+    },
+    "substrate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["controlApi", "router"],
+      "properties": {
+        "controlApi": { "$ref": "#/definitions/address" },
+        "router": { "$ref": "#/definitions/address" }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size", "className"],
+      "properties": {
+        "size": { "$ref": "#/definitions/quantity" },
+        "className": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)?$"
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": { "$ref": "#/definitions/resourceList" },
+        "limits": { "$ref": "#/definitions/resourceList" }
+      }
+    }
+  },
+  "definitions": {
+    "credential": {
+      "description": "What a credential is for, and the Kubernetes Secret that holds it: namespace/secret/key, or namespace/secret for a git host. A row for custom:<host> also names the variable the agent reads (env), and may name the header and the prefix its key is sent with. Never the credential itself. The deck and cluster-deck prepare check the same form. Each pattern stands inside two nots, so that an error does not quote the value, which may be a credential pasted by mistake.",
+      "type": "object",
+      "required": ["for", "secret"],
+      "properties": {
+        "for": {
+          "description": "anthropic, claude-subscription, openai, git:<host> or custom:<host>, with a lowercase host name.",
+          "type": "string",
+          "allOf": [
+          {"not": {"not": {"pattern": "^(anthropic|claude-subscription|openai|(git|custom):[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)$"}}},
+          {"not": {"not": {"pattern": "^((git|custom):)?.{1,253}$"}}},
+          {"not": {"pattern": "^(git|custom):[0-9.]+$"}},
+          {"not": {"pattern": "^git:(api\\.github\\.com|api\\.anthropic\\.com|api\\.openai\\.com)$"}},
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
+          ]
+        },
+        "secret": { "type": "string", "allOf": [{"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}] },
+        "env": {
+          "description": "The variable the agent reads the key from; it holds a placeholder. Not one the deck itself sets, nor one starting with LD_, which change how programs start.",
+          "type": "string",
+          "allOf": [
+          {"not": {"not": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"}}},
+          {"not": {"pattern": "^(DOT_AGENT_DECK_.*|GIT_CONFIG_.*|LD_.*|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|GIT_SSL_CAINFO|HOME|PATH|SHELL|TERM|CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION|AGY_CLI_OSC7501)$"}},
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
+          ]
+        },
+        "header": {
+          "description": "The header the key is sent in; authorization when left out. Not one HTTP needs for itself.",
+          "type": "string",
+          "allOf": [
+          {"not": {"not": {"pattern": "^[A-Za-z0-9_-]{1,128}$"}}},
+          {"not": {"pattern": "^(?i)(host|connection|content-encoding|content-length|content-type|expect|keep-alive|proxy-authenticate|proxy-authorization|proxy-connection|te|trailer|transfer-encoding|upgrade|via)$"}},
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
+          ]
+        },
+        "prefix": {
+          "description": "What goes before the key in the header; Bearer and a space when left out, and it may be empty.",
+          "type": "string",
+          "allOf": [
+          {"not": {"not": {"pattern": "^([A-Za-z0-9._=:/-][A-Za-z0-9 ._=:/-]{0,63})?$"}}},
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[^A-Za-z0-9_-])"}}
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "for": { "pattern": "^custom:" } } },
+          "then": { "required": ["env"], "maxProperties": 5 },
+          "else": { "maxProperties": 2 }
+        }
+      ],
+      "if": { "properties": { "for": { "pattern": "^git:" } } },
+      "then": {
+        "properties": {
+          "secret": { "allOf": [
+          {"not": {"not": {"pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"}}},
+          {"not": {"not": {"pattern": "^[^/]+/[^/]{1,253}$"}}}
+          ] }
+        }
+      },
+      "else": {
+        "properties": {
+          "secret": { "allOf": [
+          {"not": {"not": {"pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/[A-Za-z0-9._-]+$"}}},
+          {"not": {"not": {"pattern": "^[^/]+/[^/]{1,253}/[^/]{1,253}$"}}},
+          {"not": {"pattern": "/(\\.|\\.\\.[^/]*)$"}}
+          ] }
+        }
+      }
+    },
+    "pinnedImage": {
+      "description": "An image pinned by digest: name@sha256:<64 lowercase hex digits>.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$"
+    },
+    "address": {
+      "description": "host:port, without a scheme.",
+      "type": "string",
+      "pattern": "^([a-zA-Z0-9]([-a-zA-Z0-9.]*[a-zA-Z0-9])?|\\[[0-9a-fA-F:]+\\]):[0-9]{1,5}$"
+    },
+    "quantity": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|K|k|M|G|T)?$"
+    },
+    "resourceList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": { "$ref": "#/definitions/quantity" },
+        "memory": { "$ref": "#/definitions/quantity" }
+      }
+    }
+  }
+}

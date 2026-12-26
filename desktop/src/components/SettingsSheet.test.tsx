@@ -98,9 +98,9 @@ describe("SettingsSheet section column", () => {
     // is pinned so adding a section is a deliberate edit here rather than a
     // silent one. PRD #1401's GitHub row (Sign out of GitHub) and issue
     // #2075's Notifications row each added one, PRD #2875 removed one, and
-    // PRD #2905's What's new row added one, which makes six; this line is
-    // that deliberate edit.
-    expect(SETTINGS_SECTIONS).toHaveLength(6);
+    // PRD #2662's Substrate row and PRD #2905's What's new row each added
+    // one, which makes seven; this line is that deliberate edit.
+    expect(SETTINGS_SECTIONS).toHaveLength(7);
     renderSheet();
     expect(screen.getByTestId("settings-layout")).not.toHaveClass("is-single");
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeVisible();

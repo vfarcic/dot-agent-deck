@@ -1643,7 +1643,7 @@ fn probe_072_what_only_looks_like_a_launch_through_a_shim_does_not_bind() {
     );
 }
 
-/// Scenario: Have `A` start a helper copy that holds itself where a helper is partway through its `execve(2)`, running the helper copy with no argv published yet, wait for it to report reaching that hold, then publish a liability so the child scan runs. The scan makes no record of it in that state; once the helper publishes its Claude-shaped argv the scan records it `Owned`, and its `Armed` invocation on IPC consumes the liability rather than being kept `NotConsumed(Unattributed)`.
+/// Scenario: Have `A` start a helper copy that holds itself where a helper is partway through its `execve(2)`, running the helper copy with no argv published yet, wait for it to report reaching that hold, then publish a liability so the child scan runs. The scan makes no record of it in that state; once the helper publishes its Claude-shaped argv in its inherited temporary directory the scan records it `Owned`, and its `Armed` invocation on IPC consumes the liability rather than being kept `NotConsumed(Unattributed)`.
 #[spec("inbox/probe/072")]
 #[test]
 fn probe_072_a_helper_seen_mid_exec_is_attributed_once_its_argv_is_published() {

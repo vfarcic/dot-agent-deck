@@ -580,10 +580,36 @@ async fn a_spawn_is_handed_its_work_and_a_respawn_keeps_it() {
         .expect("the work is pinned on the generation");
     assert_eq!(work_env(&first), vec![work.to_string()]);
 
+    // The predecessor's reader reads its end within a short bound, and a
+    // respawn that has not published its successor by then reads as pending
+    // (an Unknown end). A loaded runner can take that long to spawn `cat`
+    // (macOS runs 48707432361 and 48740405129), so the reader is held until
+    // the respawn returned: its observation starts after the successor is
+    // published, and the end it records is always Replaced. The publication
+    // is delayed past the bound so that a successor slower than the bound
+    // still reads as Replaced here. This test does not take the pending
+    // branch; `status_032_a_replacement_counts_only_once_its_successor_is_published`
+    // in `agent_pty_termination_tests.rs` does (Qodo summary item 44).
+    let (capture_reached, release_capture) = registry.hold_termination_capture_for_test(&first);
+    let (publish_reached, release_publish) = registry.pause_next_publish_for_test();
+    let delayed = std::thread::spawn(move || {
+        capture_reached
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the predecessor's reader reached its capture");
+        publish_reached
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the successor reached publication");
+        std::thread::sleep(Duration::from_millis(400));
+        release_publish.send(()).expect("release publication");
+    });
     let second = registry
         .respawn_agent_for_pane("wj-pane", "cat")
         .await
         .expect("respawn");
+    delayed.join().expect("delayed publication");
+    release_capture
+        .send(())
+        .expect("release the capture after the respawn returned");
     assert_ne!(first, second);
     assert_eq!(
         work_env(&second),

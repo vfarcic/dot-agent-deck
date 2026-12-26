@@ -57,7 +57,9 @@ export interface OfferedRemedies {
 export function incompatibleRemedy(connection: ConnectionView, offered: OfferedRemedies): string {
   const sentences: string[] = [];
   if (offered.upgrade) {
-    sentences.push("Upgrade installs this app's version on that machine and restarts its daemon onto it; if agents are running there, you are asked before any is stopped.");
+    sentences.push(connection.clusterEntry
+      ? "Upgrade runs helm upgrade to this app's version and replaces the deck's pod; it asks before it starts."
+      : "Upgrade installs this app's version on that machine and restarts its daemon onto it; if agents are running there, you are asked before any is stopped.");
   }
   if (offered.replaceDaemon) {
     const count = connection.runningAgentCount;

@@ -445,6 +445,82 @@ enum CredentialImport {
     Pi,
 }
 
+/// What a deck's credential imports seeded into its test HOME
+/// ([`DeckCredentials::import`]).
+#[derive(Debug, Default)]
+pub(crate) struct DeckCredentials {
+    /// The values the deck's recordings must redact.
+    pub(crate) redactions: Vec<String>,
+    /// PRD #2662: the long-lived Claude token this deck's Claude import
+    /// authorised its run by ([`ClaudeLogin::token`]), and `None` for a deck
+    /// with no Claude import. It is held per deck, not per process, so a deck
+    /// without a Claude import of its own is not handed another deck's.
+    pub(crate) claude_token: Option<String>,
+}
+
+impl DeckCredentials {
+    /// Run each of `imports` into the test HOME `home`.
+    pub(crate) fn import(imports: &[CredentialImport], home: &Path) -> Result<Self, String> {
+        let mut imported = DeckCredentials::default();
+        for kind in imports {
+            match kind {
+                // Issue #502/#785, PR #805 audit blocker 2: the Claude importer
+                // now returns redactions like the other three. It used to
+                // return none, on the ground that the credential set is "never
+                // rendered" — a convention, not a structural property, and the
+                // route most real-agent tests take. The run's credential source is
+                // recorded in `CLAUDE_OAUTH_SEEDED` for the launch's
+                // `seed_claude_project_trust` rather than threaded through every
+                // builder field.
+                CredentialImport::ClaudeCode => {
+                    let login = import_claude_login(home).map_err(|e| e.to_string())?;
+                    imported.redactions.extend(login.redactions);
+                    imported.claude_token = login.token;
+                }
+                CredentialImport::OpenCode => {
+                    imported
+                        .redactions
+                        .extend(import_opencode_credentials(home).map_err(|e| e.to_string())?);
+                }
+                // Issue #502/#785 audit S2: the Codex importer now returns
+                // redactions like the OpenCode and Devin ones. It used to
+                // return none at all — and since a key-only host provisions
+                // `~/.codex/auth.json` FROM the raw OPENAI_API_KEY, and this
+                // importer copies those bytes into every isolated Codex HOME,
+                // anything that rendered codex's auth state put the raw key
+                // into `final-grid.*` and `full-stream.cast` unredacted.
+                CredentialImport::Codex => {
+                    imported
+                        .redactions
+                        .extend(import_codex_credentials(home).map_err(|e| e.to_string())?);
+                }
+                CredentialImport::Devin => {
+                    imported
+                        .redactions
+                        .extend(import_devin_credentials(home).map_err(|e| e.to_string())?);
+                }
+                CredentialImport::Pi => {
+                    imported.redactions.extend(
+                        import_pi_credentials(&home.join(".pi").join("agent"))
+                            .map_err(|e| e.to_string())?,
+                    );
+                }
+            }
+        }
+        Ok(imported)
+    }
+
+    /// The variables these imports add to the deck's environment: the
+    /// long-lived Claude token, by the variable Claude Code reads it from,
+    /// when the Claude import authorised the run by it. A run on a copied
+    /// login is not also handed a second credential to choose between.
+    pub(crate) fn env(&self) -> Option<(&'static str, &str)> {
+        self.claude_token
+            .as_deref()
+            .map(|token| (CLAUDE_OAUTH_TOKEN_ENV, token))
+    }
+}
+
 /// Builder for [`TuiDeck`]. Use the test surface
 /// [`TuiDeck::builder`].
 pub struct TuiDeckBuilder {
@@ -464,9 +540,22 @@ pub struct TuiDeckBuilder {
     keep_startup_hook_install: bool,
     skip_trust_preapproval: bool,
     trusted_projects: Vec<PathBuf>,
+    #[cfg(unix)]
+    cluster_daemon: bool,
 }
 
 impl TuiDeckBuilder {
+    /// PRD #2662: start `daemon serve --cluster` at this deck's sockets before
+    /// the TUI, which then attaches to it instead of starting a daemon of its
+    /// own, as a TUI does to a deck installed in a cluster. A `with_env` names
+    /// the directory that stands in for the pod's mounts.
+    #[cfg(unix)]
+    #[allow(dead_code)]
+    pub fn with_cluster_daemon(mut self) -> Self {
+        self.cluster_daemon = true;
+        self
+    }
+
     /// Override an environment variable for the spawned binary. Tests
     /// use this when their behaviour-under-test demands a different
     /// value than Decision 20's pinned default (e.g. `NO_COLOR=1`).
@@ -948,6 +1037,35 @@ pub fn fixture_git(dir: &Path, sandbox_root: &Path) -> std::process::Command {
     cmd
 }
 
+/// Git ignore patterns for the files a running deck writes at the root of its
+/// fixture directory, where [`TuiDeck`] and [`DaemonProc`] point it: its saved
+/// session, reminder states, schedules, logs and sockets, and the names it
+/// gives the temporary and lock files beside them. [`commit_fixture_repo`]
+/// ignores these, and commits a fixture's own `session.toml.example`. Git has
+/// no pattern for a run of digits, so a temporary name's `[0-9]*` also takes
+/// a `session.toml.42.notes.tmp`.
+pub(crate) const DECK_FILES_IN_FIXTURE: &[&str] = &[
+    "/session.toml",
+    // `SavedSession::save`: `<name>.<pid>.tmp`.
+    "/session.toml.[0-9]*.tmp",
+    "/star-prompt-state.json",
+    "/.star-prompt-state.json.lock",
+    "/antigravity-notice-state.json",
+    "/.antigravity-notice-state.json.lock",
+    // `write_config_atomically`, which saves both reminder states:
+    // `.dot-agent-deck-config.<pid>.<n>.tmp`.
+    "/.dot-agent-deck-config.[0-9]*.tmp",
+    "/.dot-agent-deck-config.lock",
+    "/schedules.toml",
+    // `schedule_cli`: `.schedules.toml.tmp.<pid>.<n>`.
+    "/.schedules.toml.tmp.[0-9]*",
+    "/deck.log",
+    "/daemon-stderr.log",
+    "/hook.sock",
+    "/attach.sock",
+    "/attach-agent.sock",
+];
+
 /// Give a `TuiDeck` fixture repo (`deck.workdir()`) an initial commit, so a
 /// `dispatch` in it can create its sibling worktree — the harness `git init`s
 /// the copied fixture but never commits, and `git worktree add` cannot branch
@@ -972,6 +1090,10 @@ pub fn fixture_git(dir: &Path, sandbox_root: &Path) -> std::process::Command {
 /// store's `.pending-*.json` that is renamed away between `git add -A`'s scan
 /// and its stat fails the commit ("unable to stat"). `dispatch_return_008` went
 /// red on it twice in a row on `main`'s run for 982e120b.
+///
+/// What the harness points the deck at in `dir` itself is ignored for that
+/// reason too ([`DECK_FILES_IN_FIXTURE`]): `telemetry_otlp_027` went red on a
+/// `session.toml` the running TUI removed between the scan and the stat.
 pub fn commit_fixture_repo(dir: &Path) {
     let run = |args: &[&str]| {
         let out = fixture_git(dir, dir)
@@ -991,7 +1113,10 @@ pub fn commit_fixture_repo(dir: &Path) {
         .expect("create the fixture's info dir");
     let mut ignored = std::fs::read_to_string(&exclude).unwrap_or_default();
     ignored.push_str("\n/home/\n/state/\n");
-    std::fs::write(&exclude, ignored).expect("ignore the per-test HOME and state");
+    for pattern in DECK_FILES_IN_FIXTURE {
+        ignored.push_str(&format!("{pattern}\n"));
+    }
+    std::fs::write(&exclude, ignored).expect("ignore the deck's own files");
     run(&["add", "-A"]);
     run(&["commit", "-qm", "fixture baseline"]);
 }
@@ -1025,6 +1150,8 @@ impl TuiDeck {
             keep_startup_hook_install: false,
             skip_trust_preapproval: false,
             trusted_projects: Vec::new(),
+            #[cfg(unix)]
+            cluster_daemon: false,
         }
     }
 
@@ -1136,48 +1263,8 @@ impl TuiDeck {
         // (M3.1 reviewer Nit 3) so the test's harness frame doesn't
         // panic mid-suite — callers can choose whether to skip or
         // bubble up.
-        let mut recording_redactions = Vec::new();
-        for kind in &builder.credential_imports {
-            match kind {
-                // Issue #502/#785, PR #805 audit blocker 2: the Claude importer
-                // now returns redactions like the other three. It used to
-                // return none, on the ground that the credential set is "never
-                // rendered" — a convention, not a structural property, and the
-                // route most real-agent tests take. The run's credential source is
-                // recorded in `CLAUDE_OAUTH_SEEDED` for
-                // `seed_claude_project_trust` below rather than threaded
-                // through every builder field.
-                CredentialImport::ClaudeCode => {
-                    recording_redactions
-                        .extend(import_claude_credentials(&home).map_err(|e| e.to_string())?);
-                }
-                CredentialImport::OpenCode => {
-                    recording_redactions
-                        .extend(import_opencode_credentials(&home).map_err(|e| e.to_string())?);
-                }
-                // Issue #502/#785 audit S2: the Codex importer now returns
-                // redactions like the OpenCode and Devin ones. It used to
-                // return none at all — and since a key-only host provisions
-                // `~/.codex/auth.json` FROM the raw OPENAI_API_KEY, and this
-                // importer copies those bytes into every isolated Codex HOME,
-                // anything that rendered codex's auth state put the raw key
-                // into `final-grid.*` and `full-stream.cast` unredacted.
-                CredentialImport::Codex => {
-                    recording_redactions
-                        .extend(import_codex_credentials(&home).map_err(|e| e.to_string())?);
-                }
-                CredentialImport::Devin => {
-                    recording_redactions
-                        .extend(import_devin_credentials(&home).map_err(|e| e.to_string())?);
-                }
-                CredentialImport::Pi => {
-                    recording_redactions.extend(
-                        import_pi_credentials(&home.join(".pi").join("agent"))
-                            .map_err(|e| e.to_string())?,
-                    );
-                }
-            }
-        }
+        let imported = DeckCredentials::import(&builder.credential_imports, &home)?;
+        let mut recording_redactions = imported.redactions.clone();
         // Issue #502/#785 — the API-key sink, closed the same way the OpenCode
         // and Devin ones are. Two strings, both registered whenever a key is
         // present, because `inherit_pass` now puts the key into every deck this
@@ -1431,6 +1518,13 @@ impl TuiDeck {
                 final_env.insert(k.into(), v);
             }
         }
+        // PRD #2662: the long-lived Claude token crosses too, when this deck's
+        // own Claude import authorised its run by it: the value that import
+        // read and registered for redaction, not a second read of the host.
+        // It is not an `INHERIT_PASS` entry, since it may come from a file.
+        if let Some((name, value)) = imported.env() {
+            final_env.insert(name.into(), value.into());
+        }
         for (k, v) in pinned {
             final_env.insert((*k).into(), (*v).into());
         }
@@ -1561,6 +1655,10 @@ impl TuiDeck {
             .unwrap_or_else(|| home.clone());
         for (k, v) in &final_env {
             cmd.env(k, v);
+        }
+        #[cfg(unix)]
+        if builder.cluster_daemon {
+            start_cluster_daemon(&deck_binary, &launch_dir, &final_env);
         }
 
         let child = pair.slave.spawn_command(cmd).expect("spawn dot-agent-deck");
@@ -3027,6 +3125,43 @@ impl TuiDeck {
             outcome => eprintln!("[tui-harness] sandbox daemon at {socket:?}: {outcome:?}"),
         }
     }
+}
+
+/// [`TuiDeckBuilder::with_cluster_daemon`]: start the daemon the TUI will find
+/// at its attach socket, detached as one the TUI starts is, with its output in
+/// the same log. The deck's teardown stops it by that socket.
+#[cfg(unix)]
+fn start_cluster_daemon(bin: &Path, cwd: &Path, env: &HashMap<String, String>) {
+    let var = |name: &str| PathBuf::from(env.get(name).expect("the harness pins it"));
+    let state = var("DOT_AGENT_DECK_STATE_DIR");
+    std::fs::create_dir_all(&state).expect("create the daemon's state dir");
+    let log = std::fs::File::create(state.join("daemon.log")).expect("create the daemon's log");
+    let mut command = std::process::Command::new(bin);
+    command
+        .args(["daemon", "serve", "--cluster"])
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().expect("share the daemon's log"))
+        .stderr(log);
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().expect("spawn `daemon serve --cluster`");
+    let attach = var("DOT_AGENT_DECK_ATTACH_SOCKET");
+    let deadline = Instant::now() + load_scaled(DAEMON_START_POLL_TIMEOUT);
+    while std::os::unix::net::UnixStream::connect(&attach).is_err() {
+        assert!(
+            Instant::now() < deadline && matches!(child.try_wait(), Ok(None)),
+            "the cluster daemon did not come up; its log:\n{}",
+            std::fs::read_to_string(state.join("daemon.log")).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Reaped when it exits, so the teardown sees it gone.
+    std::thread::spawn(move || child.wait());
 }
 
 /// What [`stop_fixture_daemon`] did.
@@ -4792,6 +4927,13 @@ pub fn install_credential_redaction() {
         if let Some(key) = openai_api_key() {
             ambient.push(key);
         }
+        // The long-lived Claude token, from the variable only (MD1 fix round
+        // 2, audit L2-1): its file is read by the explicit Claude import,
+        // which registers the token before it writes it anywhere, so a test
+        // that never imports Claude credentials never reads the file.
+        if let Some(token) = claude_oauth_token_from_env() {
+            ambient.push(token);
+        }
         if let Ok(key) = std::env::var("GEMINI_API_KEY")
             && !key.trim().is_empty()
         {
@@ -6365,6 +6507,15 @@ pub fn check_claude_available() -> Result<(), String> {
             if claude_keychain_credentials_present() {
                 return Ok(());
             }
+            // PRD #2662: a long-lived subscription token (`claude setup-token`)
+            // is the next path, before the key: it is a subscription
+            // credential, so a run on it is not billed to the key, and it needs
+            // no lifetime margin, which is what a copied login can fail on.
+            // `import_claude_credentials` writes it into the test HOME and the
+            // launch passes it to the deck, and both are coupled to this.
+            if claude_oauth_token().is_some() {
+                return Ok(());
+            }
             // Issue #502/#785: a non-empty ANTHROPIC_API_KEY is a THIRD auth
             // path, not a replacement for the other two — note it is consulted
             // last, so a host with a usable file or Keychain item still
@@ -6424,8 +6575,11 @@ pub fn check_claude_available() -> Result<(), String> {
                 return Ok(());
             }
             Err(format!(
-                "{file_reason}{CLAUDE_KEYCHAIN_HINT} (and {ANTHROPIC_API_KEY_ENV} is unset, \
-                 empty or whitespace-only, which is the third way this check can be satisfied)"
+                "{file_reason}{CLAUDE_KEYCHAIN_HINT} (and no long-lived token is in \
+                 {CLAUDE_OAUTH_TOKEN_ENV} or the file {CLAUDE_OAUTH_TOKEN_FILE_ENV} names, \
+                 by default ~/{DEFAULT_CLAUDE_OAUTH_TOKEN_FILE}, and {ANTHROPIC_API_KEY_ENV} \
+                 is unset, empty or whitespace-only: those are the other ways this check can \
+                 be satisfied)"
             ))
         }
     }
@@ -6457,6 +6611,113 @@ pub fn anthropic_api_key() -> Option<String> {
         .filter(|key| !key.trim().is_empty())
 }
 
+/// The variable Claude Code reads a long-lived subscription token from — the
+/// one `claude setup-token` makes. A FOURTH auth path for lane 2, consulted
+/// after the two credential stores and before [`ANTHROPIC_API_KEY_ENV`]; see
+/// [`check_claude_available`]. Like the key, it is a developer's own: lane 2
+/// runs on no runner and this repository registers no test credential
+/// (CLAUDE.md rule 5).
+pub const CLAUDE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+/// Names the file [`claude_oauth_token`] reads when [`CLAUDE_OAUTH_TOKEN_ENV`]
+/// is unset or blank, in place of [`DEFAULT_CLAUDE_OAUTH_TOKEN_FILE`] under
+/// the host HOME. It lets a run whose `HOME` is moved away from the host's
+/// login (to prove the token alone authenticates) still find the token.
+pub const CLAUDE_OAUTH_TOKEN_FILE_ENV: &str = "DOT_AGENT_DECK_CLAUDE_OAUTH_TOKEN_FILE";
+
+/// Where the token file is by default, relative to the host HOME.
+pub const DEFAULT_CLAUDE_OAUTH_TOKEN_FILE: &str = ".config/dot-agent-deck/claude-oauth-token";
+
+/// The long-lived Claude subscription token, from [`CLAUDE_OAUTH_TOKEN_ENV`]
+/// when that is set and not blank, else from the token file
+/// ([`CLAUDE_OAUTH_TOKEN_FILE_ENV`], or [`DEFAULT_CLAUDE_OAUTH_TOKEN_FILE`]
+/// under the host HOME) when that is a regular file — a symlink is not
+/// followed, the same stance as the credential stores — holding a non-blank
+/// value. Trimmed either way: a file written by hand ends in a newline, which
+/// is not part of the token. `None` otherwise.
+///
+/// This is a secret, with [`anthropic_api_key`]'s discipline: returned only to
+/// authorise a run, to be written into a test HOME or a deck's environment and
+/// to be registered for redaction; never printed, formatted into an error or
+/// written into an artifact.
+pub fn claude_oauth_token() -> Option<String> {
+    let trimmed = |value: String| Some(value.trim().to_string()).filter(|v| !v.is_empty());
+    if let Some(token) = claude_oauth_token_from_env() {
+        return Some(token);
+    }
+    // Not `host_home()`, which panics without a HOME: this is read inside the
+    // redaction seam's `Once` too.
+    let file = std::env::var_os(CLAUDE_OAUTH_TOKEN_FILE_ENV)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(DEFAULT_CLAUDE_OAUTH_TOKEN_FILE))
+        })?;
+    std::fs::symlink_metadata(&file)
+        .is_ok_and(|meta| meta.file_type().is_file())
+        .then(|| std::fs::read_to_string(&file).ok())
+        .flatten()
+        .and_then(trimmed)
+}
+
+/// [`CLAUDE_OAUTH_TOKEN_ENV`], trimmed, when it is set and not blank; never
+/// the token file. What [`install_credential_redaction`] registers from the
+/// ambient environment (MD1 fix round 2, audit L2-1).
+pub fn claude_oauth_token_from_env() -> Option<String> {
+    std::env::var(CLAUDE_OAUTH_TOKEN_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// PRD #2662 MD1 fix round 2 (audit L2-1): keep the host's Claude
+/// subscription token out of a test that uses dummy credentials only (the
+/// KinD and Substrate script tests): [`CLAUDE_OAUTH_TOKEN_FILE_ENV`] is set to
+/// `/dev/null`, which is not a regular file, and [`CLAUDE_OAUTH_TOKEN_ENV`]
+/// is removed, so [`claude_oauth_token`] answers `None` in this process.
+/// Call it before the test starts a thread: nextest runs each test in its
+/// own process. Only the first call in a process changes the environment.
+pub fn dummy_credentials_only() {
+    static SCRUBBED: std::sync::Once = std::sync::Once::new();
+    SCRUBBED.call_once(|| {
+        // SAFETY: the first call comes before the test starts a thread, in a
+        // test nextest runs alone in its process, so nothing reads the
+        // environment concurrently.
+        unsafe {
+            std::env::set_var(CLAUDE_OAUTH_TOKEN_FILE_ENV, "/dev/null");
+            std::env::remove_var(CLAUDE_OAUTH_TOKEN_ENV);
+        }
+    });
+    assert!(
+        claude_oauth_token().is_none(),
+        "a dummy-credential test reaches no Claude token"
+    );
+}
+
+/// The access-only Claude Code credential document a test HOME gets from the
+/// long-lived token: the token as `claudeAiOauth.accessToken`, with no refresh
+/// token, the inference scope a `claude setup-token` token carries, and an
+/// expiry a day after `now`. That expiry is not the token's, which the harness
+/// cannot read; it only keeps Claude Code from treating the copy as spent and
+/// trying a refresh it has nothing to make it with. A token that has really
+/// expired fails at its first request, loudly. Unlike [`claude_scratch_login`],
+/// no lifetime check: the token is long-lived, which is why it is used.
+pub(crate) fn claude_token_login(token: &str, now: std::time::SystemTime) -> serde_json::Value {
+    let day = Duration::from_secs(24 * 60 * 60);
+    let expires_ms = (now + day)
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    serde_json::json!({
+        "claudeAiOauth": {
+            "accessToken": token,
+            "expiresAt": u64::try_from(expires_ms).unwrap_or(u64::MAX),
+            "scopes": ["user:inference"],
+        }
+    })
+}
+
 /// Issue #502/#785: the OpenAI key a key-only host derives `~/.codex/auth.json`
 /// from. Nothing in the harness authenticates from it directly — codex reads
 /// the FILE, never the variable (measured: `codex exec` with the variable
@@ -6477,10 +6738,16 @@ pub(crate) const INHERIT_PASS: [&str; 3] = ["PATH", ANTHROPIC_API_KEY_ENV, "GEMI
 
 /// The agent credential variables [`TuiDeckBuilder::without_agent_credentials`]
 /// keeps out of a deck's environment: the Anthropic and Gemini keys
-/// [`INHERIT_PASS`] carries across `env_clear`, and the OpenAI key a
-/// `with_env` could add back.
-pub const AGENT_CREDENTIAL_ENV: [&str; 3] =
-    [ANTHROPIC_API_KEY_ENV, OPENAI_API_KEY_ENV, "GEMINI_API_KEY"];
+/// [`INHERIT_PASS`] carries across `env_clear`, the OpenAI key a `with_env`
+/// could add back, and the long-lived Claude token a Claude import adds
+/// ([`DeckCredentials::env`]). It removes the variables only: a credentials
+/// file an import wrote into the test HOME stays there.
+pub const AGENT_CREDENTIAL_ENV: [&str; 4] = [
+    ANTHROPIC_API_KEY_ENV,
+    OPENAI_API_KEY_ENV,
+    "GEMINI_API_KEY",
+    CLAUDE_OAUTH_TOKEN_ENV,
+];
 
 /// The ambient OpenAI API key, or `None` when unset, empty or whitespace-only.
 /// Same trim rule and same secret discipline as [`anthropic_api_key`]: returned
@@ -6546,9 +6813,10 @@ fn host_claude_api_key_rejected(key: &str) -> bool {
         .is_some_and(|cfg| response_list_contains(&cfg, "rejected", &id))
 }
 
-/// Whether the HOST carries an OAuth credential set the gate accepts — the file
-/// first, then the macOS Keychain. Exactly the pair [`check_claude_available`]
-/// consulted before the API key became a third path, so "was this run
+/// Whether the HOST carries a subscription credential the gate accepts — the
+/// file first, then the macOS Keychain, then the long-lived token
+/// ([`claude_oauth_token`], PRD #2662). These are the paths
+/// [`check_claude_available`] consults ahead of the API key, so "was this run
 /// authorised by OAuth?" has ONE answer that the gate, the import and the
 /// `~/.claude.json` seeding all read.
 ///
@@ -6565,7 +6833,9 @@ fn host_claude_api_key_rejected(key: &str) -> bool {
 /// between them cannot make them disagree. This function is still the source of
 /// the answer — it is now consulted once instead of twice.
 fn host_claude_oauth_usable() -> bool {
-    check_claude_credentials_file().is_ok() || claude_keychain_credentials_present()
+    check_claude_credentials_file().is_ok()
+        || claude_keychain_credentials_present()
+        || claude_oauth_token().is_some()
 }
 
 /// What [`import_claude_credentials`] ACTUALLY seeded, the first time it ran in
@@ -8599,6 +8869,26 @@ fn host_home() -> PathBuf {
 /// fields are registered separately and by NAME, where they are written — see
 /// [`claude_identity_redactions`] (PR #805 audit P2).
 pub fn import_claude_credentials(test_home: &Path) -> std::io::Result<Vec<String>> {
+    import_claude_login(test_home).map(|login| login.redactions)
+}
+
+/// What [`import_claude_login`] seeded into a test HOME.
+#[derive(Debug, Default)]
+pub(crate) struct ClaudeLogin {
+    /// The values the recording must redact, as [`import_claude_credentials`]
+    /// returns them.
+    pub(crate) redactions: Vec<String>,
+    /// PRD #2662: the long-lived token ([`claude_oauth_token`]) this import
+    /// wrote into the test HOME, when it authorised the run by one: the very
+    /// value it registered for redaction, read once. A launch hands its deck
+    /// this value rather than reading the host again, so a token file replaced
+    /// after the import does not hand the deck a token the import did not register.
+    pub(crate) token: Option<String>,
+}
+
+/// [`import_claude_credentials`], also returning the long-lived token it
+/// seeded, if any.
+pub(crate) fn import_claude_login(test_home: &Path) -> std::io::Result<ClaudeLogin> {
     // The ambient API key this import defers to is rendered through the
     // approval prompt's 20-character suffix, and the documents copied below are
     // registered at the point they are read. Installing here registers every
@@ -8648,11 +8938,15 @@ pub fn import_claude_credentials(test_home: &Path) -> std::io::Result<Vec<String
     // Writing a spent or malformed file beside an authorising key would only
     // make the agent's choice of credential ambiguous.
     let src_creds = src_root.join(".credentials.json");
-    let key_authorises = anthropic_api_key().is_some();
+    // PRD #2662: the long-lived token comes after both stores and before the
+    // key, in the gate's order.
+    let token = claude_oauth_token();
+    let key_authorises = token.is_some() || anthropic_api_key().is_some();
     let creds_bytes = match read_credential_file_no_symlink(
         &src_creds,
         "Claude Code credentials not found at ~/.claude/.credentials.json \
-         nor in the macOS login Keychain, and no usable ANTHROPIC_API_KEY — \
+         nor in the macOS login Keychain, no long-lived token in \
+         CLAUDE_CODE_OAUTH_TOKEN or its file, and no usable ANTHROPIC_API_KEY — \
          log in with `claude login`",
         "~/.claude/.credentials.json",
     ) {
@@ -8686,8 +8980,19 @@ pub fn import_claude_credentials(test_home: &Path) -> std::io::Result<Vec<String
     // approval decision in `seed_claude_project_trust` is taken from what was
     // actually written rather than from a second read of the host — see
     // [`CLAUDE_OAUTH_SEEDED`].
-    let seeded_oauth = creds_bytes.is_some();
+    let token = token.filter(|_| creds_bytes.is_none());
+    // The token is a subscription credential too, so a run on it counts as
+    // OAuth-backed for the key's approval: an ambient key is recorded rejected.
+    let seeded_oauth = creds_bytes.is_some() || token.is_some();
     let _ = CLAUDE_OAUTH_SEEDED.set(seeded_oauth);
+    if let Some(token) = &token {
+        // Registered before it is written, as the host documents are.
+        register_diagnostic_redactions([token.clone()]);
+        redactions.push(token.clone());
+        let login = claude_token_login(token, std::time::SystemTime::now());
+        let bytes = serde_json::to_vec_pretty(&login).map_err(std::io::Error::other)?;
+        write_credential_file_atomic_0o600(&dst_root.join(".credentials.json"), &bytes)?;
+    }
     if let Some(bytes) = creds_bytes {
         // Registered from the SOURCE document the copy is made from, not from a
         // second read of the host — the Keychain fallback and the API-key branch
@@ -8761,7 +9066,7 @@ pub fn import_claude_credentials(test_home: &Path) -> std::io::Result<Vec<String
     // `seeded_oauth` is not returned any more — it never had a reader, because
     // both call sites always discarded it and `seed_claude_project_trust` takes
     // the answer from [`CLAUDE_OAUTH_SEEDED`], which is set above.
-    Ok(redactions)
+    Ok(ClaudeLogin { redactions, token })
 }
 
 /// The credential values inside a Claude Code document a recording must redact.
@@ -12387,7 +12692,22 @@ pub fn spawn_daemon_serve_with_env(
     idle_shutdown_secs: &str,
     extra_env: &[(&str, &str)],
 ) -> DaemonProc {
-    spawn_daemon_serve_inner(initial_schedules_toml, idle_shutdown_secs, extra_env, true)
+    spawn_daemon_serve_inner(
+        initial_schedules_toml,
+        idle_shutdown_secs,
+        extra_env,
+        &[],
+        true,
+    )
+}
+
+/// PRD #2662: [`spawn_daemon_serve_with_env`] for a deck installed in a
+/// cluster, `daemon serve --cluster`. `extra_env` names the directory that
+/// stands in for its pod's mounts.
+#[cfg(unix)]
+#[allow(dead_code)]
+pub fn spawn_cluster_daemon_serve(extra_env: &[(&str, &str)]) -> DaemonProc {
+    spawn_daemon_serve_inner(None, "0", extra_env, &["--cluster"], true)
 }
 
 /// PRD #1885: [`spawn_daemon_serve_with_env`] WITHOUT its default
@@ -12400,7 +12720,13 @@ pub fn spawn_daemon_serve_untrusted(
     idle_shutdown_secs: &str,
     extra_env: &[(&str, &str)],
 ) -> DaemonProc {
-    spawn_daemon_serve_inner(initial_schedules_toml, idle_shutdown_secs, extra_env, false)
+    spawn_daemon_serve_inner(
+        initial_schedules_toml,
+        idle_shutdown_secs,
+        extra_env,
+        &[],
+        false,
+    )
 }
 
 /// The `working_dir` of every `[[scheduled_tasks]]` in `toml` that holds a
@@ -12425,6 +12751,7 @@ fn spawn_daemon_serve_inner(
     initial_schedules_toml: Option<&str>,
     idle_shutdown_secs: &str,
     extra_env: &[(&str, &str)],
+    serve_args: &[&str],
     preapprove: bool,
 ) -> DaemonProc {
     let tempdir = race_safe_tempdir();
@@ -12544,7 +12871,7 @@ fn spawn_daemon_serve_inner(
     }
 
     let mut cmd = std::process::Command::new(bin);
-    cmd.arg("daemon").arg("serve");
+    cmd.arg("daemon").arg("serve").args(serve_args);
     cmd.env_clear();
     for (k, v) in &env {
         cmd.env(k, v);
@@ -12846,6 +13173,7 @@ impl DaemonProc {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         };
         let payload = serde_json::to_vec(&req).expect("serialize AttachStream");
         let mut header = [0u8; 5];
@@ -12883,6 +13211,7 @@ impl DaemonProc {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         };
         let payload = serde_json::to_vec(&req).expect("serialize AttachStream");
         let mut header = [0u8; 5];
@@ -14148,7 +14477,9 @@ pub fn exec_profiled_recorder(script: &Path, bin: &str, record: &Path) -> String
 /// [`write_late_announcing_paste_agent`]'s prologue and genuine
 /// `SessionStart`, then [`PROFILED_AGENT`] in its `late` style as the
 /// reader. Answers the command to start, which names the profiled agent's
-/// path, and that path.
+/// path, and that path. The wrapper it starts is a file named `claude`, since
+/// the agent that sets up a deck in a cluster starts only as an agent the
+/// deck knows.
 #[cfg(unix)]
 #[allow(dead_code)]
 pub fn write_late_announcing_profiled_agent(
@@ -14174,11 +14505,13 @@ pub fn write_late_announcing_profiled_agent(
             bin = quote(bin),
         ),
     );
+    let agent = dir.join("claude");
+    std::fs::rename(&shell, &agent).expect("name the stand-in after an agent");
     // `exec` all the way down, so the pane's own process is the one that runs
     // the profiled agent's path.
     let command = format!(
         "exec {} {}",
-        quote(&shell.to_string_lossy()),
+        quote(&agent.to_string_lossy()),
         quote(&script.to_string_lossy())
     );
     (command, script)
@@ -15201,6 +15534,7 @@ impl AttachInput {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         };
         let payload = serde_json::to_vec(&request).expect("serialize AttachStream");
         let mut header = [0u8; 5];

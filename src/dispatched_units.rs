@@ -406,8 +406,21 @@ pub struct DispatchedUnits {
     /// of this one, and can be recognised as foreign.
     epoch: String,
     next_seq: u64,
+    next_start: u64,
     live: Vec<DispatchedUnit>,
     tombstones: VecDeque<Tombstone>,
+    /// Dispatches whose agents are being started and whose unit is not
+    /// recorded yet ([`Self::begin_start`]).
+    starting: Vec<StartingUnit>,
+}
+
+/// A dispatch in progress: what a name is matched against until its unit is
+/// recorded.
+#[derive(Debug)]
+struct StartingUnit {
+    token: u64,
+    slug: String,
+    dispatcher_agent_id: String,
 }
 
 /// How many hex characters of OS randomness a daemon's epoch keeps: 64 bits.
@@ -435,9 +448,45 @@ impl DispatchedUnits {
         Self {
             epoch: epoch.to_string(),
             next_seq: 1,
+            next_start: 1,
             live: Vec::new(),
             tombstones: VecDeque::new(),
+            starting: Vec::new(),
         }
+    }
+
+    /// A dispatch of `name` by `dispatcher` is about to start its agents. They
+    /// are listed as soon as they run, before [`Self::register`] can record the
+    /// unit (its record names their ids), so until [`Self::end_start`] takes
+    /// the returned token a name that matches reads as starting
+    /// ([`Self::is_starting`]) rather than as unknown.
+    pub fn begin_start(&mut self, name: &str, dispatcher: &Dispatcher) -> u64 {
+        let token = self.next_start;
+        self.next_start += 1;
+        self.starting.push(StartingUnit {
+            token,
+            slug: slug_of(name),
+            dispatcher_agent_id: dispatcher.agent_id.clone(),
+        });
+        token
+    }
+
+    /// The dispatch `token` stands for recorded its unit, or failed.
+    pub fn end_start(&mut self, token: u64) {
+        self.starting.retain(|s| s.token != token);
+    }
+
+    /// Whether a dispatch `caller` may name as `name` is starting: any for a
+    /// person, its own for an agent.
+    pub fn is_starting(&self, name: &str, caller: &Caller) -> bool {
+        let slug = slug_of(name);
+        self.starting.iter().any(|s| {
+            s.slug == slug
+                && match caller {
+                    Caller::Person => true,
+                    Caller::Agent { agent_id, .. } => &s.dispatcher_agent_id == agent_id,
+                }
+        })
     }
 
     /// Record a unit and return its new id. Called once the spawn's identities
@@ -701,6 +750,10 @@ impl DispatchedUnits {
     /// consulted, so a sibling's old unit never masks this caller's. A name the
     /// caller does not own but a sibling does is [`RefusalReason::NotYourUnit`].
     ///
+    /// While a dispatch the caller may name this way is starting
+    /// ([`Self::is_starting`]), the name is refused as still starting, whatever
+    /// live unit or tombstone also carries it.
+    ///
     /// An ambiguous refusal lists the ids of at most `max_candidates`
     /// candidates, collected without holding more than that, and counts them
     /// all in [`Refused::candidates_total`] (auditor S3).
@@ -710,6 +763,15 @@ impl DispatchedUnits {
         caller: &Caller,
         max_candidates: usize,
     ) -> Result<&DispatchedUnit, Refused> {
+        // Before any recorded unit or tombstone: the caller may mean the unit
+        // that is starting, so another of the same name never answers for it.
+        if self.is_starting(name, caller) {
+            return Err(Refused::new(
+                RefusalReason::UnknownUnit,
+                "the deck is still starting the unit of that name; run the same command again \
+                 in a moment",
+            ));
+        }
         let slug = slug_of(name);
         let mut matched = false;
         let mut first = None;
@@ -1134,6 +1196,87 @@ mod tests {
             .resolve_name_all("never-dispatched", &Caller::Person)
             .expect_err("unknown");
         assert_eq!(refused.reason, RefusalReason::UnknownUnit);
+    }
+
+    /// Scenario: a name whose dispatch is still starting is refused as still
+    /// starting, to a person and to its own dispatcher but not to a sibling,
+    /// and reads as unknown again once that dispatch is over.
+    #[test]
+    fn a_starting_unit_is_refused_as_starting_to_those_who_may_name_it() {
+        let mut units = DispatchedUnits::with_epoch("aaaaaa");
+        let agent = |agent_id: &str| Caller::Agent {
+            pane_id: format!("pane-{agent_id}"),
+            agent_id: agent_id.to_string(),
+            orchestration_id: None,
+        };
+        let dispatcher = Dispatcher {
+            pane_id: "pane-mine".to_string(),
+            agent_id: "mine".to_string(),
+        };
+        let token = units.begin_start("issue 1531", &dispatcher);
+        let message = |units: &DispatchedUnits, caller: &Caller| {
+            let refused = units
+                .resolve_name_all("issue-1531", caller)
+                .expect_err("nothing is recorded");
+            assert_eq!(refused.reason, RefusalReason::UnknownUnit);
+            refused.message
+        };
+        for caller in [Caller::Person, agent("mine")] {
+            assert!(units.is_starting("issue-1531", &caller));
+            assert!(message(&units, &caller).contains("still starting"));
+        }
+        assert!(!units.is_starting("issue-1531", &agent("sibling")));
+        assert!(!message(&units, &agent("sibling")).contains("still starting"));
+        assert!(!units.is_starting("another", &Caller::Person));
+        units.end_start(token);
+        assert!(!units.is_starting("issue-1531", &Caller::Person));
+        assert!(!message(&units, &Caller::Person).contains("still starting"));
+    }
+
+    /// Scenario: while a dispatch of a name is starting, that name is refused
+    /// as still starting to those who may name the start, although a live unit
+    /// or an ended one already carries it; a sibling's own unit of that name
+    /// still resolves for the sibling. Once the start is over, the name
+    /// resolves as before.
+    #[test]
+    fn a_starting_unit_is_not_answered_by_another_of_the_same_name() {
+        let mut units = DispatchedUnits::with_epoch("aaaaaa");
+        let dispatcher = Dispatcher {
+            pane_id: "b-pane".to_string(),
+            agent_id: "b".to_string(),
+        };
+        let starting = |units: &DispatchedUnits, caller: &Caller| {
+            let refused = units
+                .resolve_name_all("fix", caller)
+                .expect_err("the name is still starting");
+            assert_eq!(refused.reason, RefusalReason::UnknownUnit);
+            assert!(refused.message.contains("still starting"), "{refused:?}");
+        };
+
+        let theirs = units.register(single("fix", "a", "p1", "1"));
+        let token = units.begin_start("fix", &dispatcher);
+        starting(&units, &Caller::Person);
+        starting(&units, &agent("b"));
+        assert_eq!(
+            units.resolve_name_all("fix", &agent("a")).unwrap().id,
+            theirs
+        );
+        units.end_start(token);
+        assert_eq!(
+            units.resolve_name_all("fix", &Caller::Person).unwrap().id,
+            theirs
+        );
+        units.end(&theirs, EndReason::Stopped, 5);
+
+        let mine = units.register(single("fix", "b", "p2", "2"));
+        let token = units.begin_start("fix", &dispatcher);
+        starting(&units, &agent("b"));
+        units.end_start(token);
+        units.end(&mine, EndReason::Stopped, 6);
+
+        units.begin_start("fix", &dispatcher);
+        starting(&units, &Caller::Person);
+        starting(&units, &agent("b"));
     }
 
     #[test]

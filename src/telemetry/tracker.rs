@@ -221,7 +221,7 @@ impl RunStart {
     /// command names — read as the spawn path reads it, through leading
     /// `VAR=VALUE` assignments and `env`, `sudo` and shell launchers
     /// ([`AgentType::from_command`]) — and the orchestration the pane is a
-    /// role of. The run id is left for [`super::Telemetry::prepare_run`] to
+    /// role of. The run id is left for [`super::Telemetry::prepare_run_on`] to
     /// mint.
     pub fn for_spawn(
         pane_id: &str,

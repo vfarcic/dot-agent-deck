@@ -9,7 +9,7 @@
  * changing at all.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { DEFAULT_DESKTOP_SETTINGS, isOlderSettings, newestSettingsRevision, type DesktopSettingsDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, isOlderSettings, newestSettingsRevision, type ClusterDeckDto, type DesktopSettingsDto } from "../lib/bridge";
 import { PartialSettingsSaveError } from "../lib/settingsError";
 import type { SaveOutcome } from "../lib/settingsContract";
 import type { DeckRuntimeState } from "../types";
@@ -23,6 +23,11 @@ export interface DesktopSettingsState {
   path?: string;
   /** False until the first load resolves, so the UI can avoid claiming a value it has not read. */
   loaded: boolean;
+  /**
+   * PRD #2662 M9b: the decks in Kubernetes clusters the CLI registered, as the
+   * last load read them. The app does not edit them.
+   */
+  clusterDecks?: readonly ClusterDeckDto[];
   /**
    * Whether `settings` holds a document somebody actually has — read from disk,
    * or changed in this session — rather than the placeholder this hook seeds
@@ -177,7 +182,7 @@ function rebaseUnsavedEdit(disk: DesktopSettingsDto, base: DesktopSettingsDto, s
 }
 
 export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsState {
-  const { getSettings, saveSettings, subscribeDeckList } = runtime;
+  const { getSettings, saveSettings, subscribeDeckList, subscribeClusterDecks } = runtime;
   const [settings, setSettings] = useState<DesktopSettingsDto>(DEFAULT_DESKTOP_SETTINGS);
   // The document as last COMMITTED to the screen (issue #828). A save sends it
   // as the `base` its edit was made against, so the Rust side writes only what
@@ -198,6 +203,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     rendered.current = settings;
   }, [settings]);
   const [path, setPath] = useState<string>();
+  const [clusterDecks, setClusterDecks] = useState<readonly ClusterDeckDto[]>();
   const [loaded, setLoaded] = useState(false);
   // Whether a document actually came back, which `loaded` does NOT answer:
   // `loaded` is true once the read has SETTLED, failure included. The two part
@@ -385,6 +391,24 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     let answered = 0;
     // Whether a read's path has been taken.
     let pathTaken = false;
+    // PRD #2662 M9b: the decks in clusters are ordered on their own, by the
+    // revision the backend put them into force at, which snapshots and change
+    // events both carry: a list is taken only when its revision is newer than
+    // the one shown, however the replies and events arrive. A reply without a
+    // revision, from a bridge that sends none, falls back to send order and
+    // never replaces a list that carried one.
+    let clusterRevision: number | undefined;
+    let clusterOrder = 0;
+    const takeClusterDecks = (decks: readonly ClusterDeckDto[] | undefined, revision: number | undefined, order: number) => {
+      if (revision !== undefined) {
+        if (clusterRevision !== undefined && revision <= clusterRevision) return;
+        clusterRevision = revision;
+      } else if (clusterRevision !== undefined || order <= clusterOrder) {
+        return;
+      }
+      clusterOrder = Math.max(clusterOrder, order);
+      setClusterDecks(decks);
+    };
     const load = () => {
       const order = ++readsSent.current;
       // Taken when the read is sent, as it always was: a save accepted before
@@ -405,6 +429,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
             pathTaken = true;
             setPath(snapshot.path);
           }
+          if (snapshot.path !== undefined) takeClusterDecks(snapshot.clusterDecks, snapshot.clusterDecksRevision, order);
           if (newerFile) {
             fileRevision.current = stamped ?? fileRevision.current;
             fileOrder.current = Math.max(fileOrder.current, order);
@@ -473,11 +498,32 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
         })
         .catch(() => undefined);
     }
+    // PRD #2662 M9b: the decks in clusters, again whenever their file changes
+    // while the app is open. Once the listener is in place the settings are
+    // read again, as for the deck list: a change announced before it was
+    // installed reached no one, and the backend announces each change once.
+    let stopClusters: (() => void) | undefined;
+    if (subscribeClusterDecks) {
+      subscribeClusterDecks((update) => {
+        // Without a revision, newer than every read sent before it.
+        if (!cancelled) takeClusterDecks(update.decks, update.revision, readsSent.current + 0.5);
+      })
+        .then((unsubscribe) => {
+          if (cancelled) {
+            unsubscribe();
+            return;
+          }
+          stopClusters = unsubscribe;
+          load();
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
       stop?.();
+      stopClusters?.();
     };
-  }, [getSettings, subscribeDeckList, takeNewer, adoptDeckList, recoveryFor]);
+  }, [getSettings, subscribeDeckList, subscribeClusterDecks, takeNewer, adoptDeckList, recoveryFor]);
 
   const save = useCallback((next: DesktopSettingsDto, from?: DesktopSettingsDto) => {
     // Applied first, written behind it. PRD #743 requires the appearance change
@@ -621,5 +667,5 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   // here, because it is monotonic (false to true, never back) and every write
   // to it is paired with a `setSettings` in the same call, so the render that
   // observes the new value is one React was already going to perform.
-  return { settings, path, loaded, chosen: read || edited.current, saveError: saveFailure ?? documentProblem, problem: documentProblem, save, apply };
+  return { settings, path, clusterDecks, loaded, chosen: read || edited.current, saveError: saveFailure ?? documentProblem, problem: documentProblem, save, apply };
 }

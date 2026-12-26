@@ -158,6 +158,21 @@ title = "Remote Recipes"
 description = "Bootstrap commands for a Linux or macOS host, the reverse-tunnel recipes, and reading remote doctor's output."
 
 [[page]]
+slug = "remote-kubernetes"
+title = "Connect to a Deck in a Kubernetes Cluster"
+description = "Work from your own computer, in the TUI or the desktop app, with a DOT Deck installed in a Kubernetes cluster, through kubectl port-forward: what you need (kubectl and a context), remote add --kubernetes and its options, connect from the TUI, the desktop app's Daemon selector, Detach instead of Stop, what each connection failure says (kubectl not found, a port-forward that ended), and how the connection is protected."
+
+[[page]]
+slug = "substrate"
+title = "Run Agents in Agent Substrate"
+description = "A DOT Deck installed in a Kubernetes cluster runs each of its agents in a sandbox of Agent Substrate: what you bring, each setting and where to change it (the desktop app's Settings → Substrate, the TUI's `,` or dot-agent-deck substrate show/set/test), the connection check and how to fix each failing piece, starting an agent from a git repository (Repository, Branch, Subdirectory, CPU, Memory) and keeping its work before closing deletes its sandbox, what the router identity reaches, the Substrate badge and its starting, asleep and reconnecting states, and what does not work in Substrate yet."
+
+[[page]]
+slug = "substrate-credentials"
+title = "Credentials and Network for Agents in Substrate"
+description = "Give agents running in Agent Substrate their model and git credentials from Kubernetes Secrets without the agent holding them: the list fixed at install with cluster-deck prepare --credential (anthropic, claude-subscription, openai, git:<host>), what each agent gets, the namespace-policy grant, what is not offered yet (Codex and OpenCode logins, cloud identities), which sites an agent can reach (package registries, network.allow, network.defaults), and how to allow a blocked site from the card in the TUI (b) or the desktop app, or with dot-agent-deck substrate allow."
+
+[[page]]
 slug = "keyboard-shortcuts"
 title = "Keyboard Shortcuts"
 description = "Every DOT Deck TUI keyboard shortcut and mouse action, the prompt-editing keys shared with the desktop app, and how to customize them in keybindings.toml."

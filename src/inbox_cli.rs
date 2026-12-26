@@ -356,12 +356,13 @@ fn wait_once(json: &str, question: Option<&str>) -> ExitCode {
                     crate::inbox_oneshot::report_foreign_socket();
                     return ExitCode::FAILURE;
                 }
-                Opened::Refused(_) | Opened::Unreachable => return ExitCode::SUCCESS,
+                Opened::Refused(reply) => return quiet_or_refused(Some(&reply)),
+                Opened::Unreachable => return quiet_or_refused(None),
             }
         }
         None => match Connection::open(&path, json) {
             Ok(connection) => connection,
-            Err(_) => return ExitCode::SUCCESS,
+            Err(_) => return quiet_or_refused(None),
         },
     };
     let mut grant_ttl = crate::inbox::DEFAULT_ACK_WAIT;
@@ -385,6 +386,10 @@ fn wait_once(json: &str, question: Option<&str>) -> ExitCode {
             continue;
         }
         // A refusal, a supersession, an empty batch: nothing to wake for.
+        // Inside an agent host a refusal is said, and fails (below).
+        if reply.refused.is_some() && !reply.superseded {
+            return quiet_or_refused(Some(&reply));
+        }
         match reply.messages {
             Some(messages) if !messages.is_empty() => break messages,
             _ => return ExitCode::SUCCESS,
@@ -425,6 +430,34 @@ fn wait_once(json: &str, question: Option<&str>) -> ExitCode {
         // Nothing reached Claude, and the deck was told so.
         ExitCode::FAILURE
     }
+}
+
+/// PRD #2662 M3: how a once-waiter ends when the deck refused it (`reply`)
+/// or could not be reached (`None`). On the daemon's machine it exits 0 with
+/// no output, so a global hook never disturbs a session the deck does not
+/// manage. Beside an agent on an agent host the deck runs the session, and a
+/// waiter that cannot arm leaves its mail to the deck's doorbell: it says
+/// why on stderr and exits 1, so the refusal is seen rather than read as
+/// "no mail".
+#[cfg(unix)]
+fn quiet_or_refused(reply: Option<&InboxWaitReply>) -> ExitCode {
+    if !crate::agent_link::in_agent_host() {
+        return ExitCode::SUCCESS;
+    }
+    let why = match reply {
+        Some(reply) => match (&reply.error, &reply.refused) {
+            (Some(error), Some(code)) => format!("{error} ({code})"),
+            (Some(error), None) => error.clone(),
+            (None, Some(code)) => code.clone(),
+            (None, None) => "no reason given".to_string(),
+        },
+        None => "the deck could not be reached".to_string(),
+    };
+    eprintln!(
+        "dot-agent-deck inbox wait: the deck did not arm this waiter, so its messages wait for `dot-agent-deck inbox fetch`: {}",
+        crate::untrusted_text::display_line(&why, 400)
+    );
+    ExitCode::FAILURE
 }
 
 /// This process's stderr as the descriptor itself, with no buffer between a
@@ -526,7 +559,7 @@ pub const CLI_RECEIPTS_TIMED_OUT: &str = "Could not fetch messages: the deck dae
 /// What `inbox fetch` says when the connection was lost before the deck
 /// answered whether it serves this command: nothing was asked that could take
 /// mail.
-pub const CLI_RECEIPTS_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost before it answered, so no message was taken. Check that it is running with `dot-agent-deck daemon status`.";
+pub const CLI_RECEIPTS_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost before it answered (the deck may have restarted), so no message was taken. Check that it is running with `dot-agent-deck daemon status`, then run the command again.";
 
 /// What `inbox fetch` says when the fetch was sent and its answer did not
 /// come in time. Unlike [`CLI_RECEIPTS_TIMED_OUT`], it does not say nothing
@@ -534,8 +567,9 @@ pub const CLI_RECEIPTS_CONNECTION_LOST: &str = "Could not fetch messages: the co
 pub const CLI_FETCH_TIMED_OUT: &str = "Could not fetch messages: the deck daemon did not answer this fetch in time. It may have set messages aside for it; the deck offers any it did again later, marked as a possible repeat.";
 
 /// What `inbox fetch` says when the connection was lost after the fetch was
-/// sent and before its answer.
-pub const CLI_FETCH_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost after this fetch was sent. It may have set messages aside for it; the deck offers any it did again later, marked as a possible repeat.";
+/// sent and before its answer: a restart of the deck ends it this way too
+/// (PRD #2662 M9a).
+pub const CLI_FETCH_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost after this fetch was sent (the deck may have restarted). The deck may already have set messages aside for it, and offers any it did again later, marked as a possible repeat: check whether you already acted on such a message before acting on it again, then run the command again.";
 
 /// What `inbox fetch` says when the deck socket refused it access
 /// ([`crate::inbox_oneshot::Opened::Foreign`]): nothing was asked.

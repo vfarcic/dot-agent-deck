@@ -1,0 +1,535 @@
+//! PRD #2662: `dot-agent-deck substrate show | set <key> <value> | test`.
+//!
+//! Every subcommand talks to the running daemon over its attach socket and
+//! never edits `substrate.toml` itself: the settings are the daemon's, and a
+//! client for another machine's deck reaches them the same way. Connect-only:
+//! a daemon this command started would have nothing to configure yet.
+
+use std::time::Duration;
+
+use crate::cluster_deck_cli::Target;
+use crate::daemon_client::{ClientError, DaemonClient, GatedQuery};
+use crate::roles_cli::CliOutput;
+
+use super::check::SubstrateTestReport;
+use super::settings::{SettingSource, SubstrateSettingsView};
+
+fn out(stdout: String, code: u8) -> CliOutput {
+    CliOutput {
+        stdout,
+        stderr: String::new(),
+        code,
+    }
+}
+
+fn err(message: String, code: u8) -> CliOutput {
+    CliOutput {
+        stdout: String::new(),
+        stderr: format!("{message}\n"),
+        code,
+    }
+}
+
+// Text this module prints from the cluster, the settings file or the daemon is
+// escaped with this helper, so a hostile name cannot drive the terminal it is
+// written to.
+use crate::untrusted_text::escape_control_and_bidi;
+
+/// A deck outside a cluster has no Substrate settings.
+fn unsupported() -> CliOutput {
+    err(format!("{}.", super::cluster_deck::ONLY_IN_A_CLUSTER), 2)
+}
+
+/// A failed request as the CLI reports it. Exit 3, "start DOT Deck", only
+/// when no daemon could be reached; a daemon that answered badly or stopped
+/// answering after the request went out is exit 1, since a `set` may have
+/// been written by then.
+fn client_error(error: ClientError, was_set: bool) -> CliOutput {
+    match error {
+        // The daemon's words can quote a cluster's, so they are escaped as
+        // the report is.
+        ClientError::Server(reason) => err(escape_control_and_bidi(&reason), 1),
+        ClientError::SocketMissing(_) | ClientError::Io(_) => err(
+            format!(
+                "Could not reach the deck's daemon: {}. Start DOT Deck (`dot-agent-deck`), then try again.",
+                escape_control_and_bidi(&error.to_string())
+            ),
+            3,
+        ),
+        ClientError::Unanswered(_) | ClientError::TimedOut(_) => err(
+            format!(
+                "The deck's daemon did not answer: {}.{}",
+                escape_control_and_bidi(&error.to_string()),
+                if was_set {
+                    " The change was not confirmed: it may or may not have been saved. Run `dot-agent-deck substrate show` to see."
+                } else {
+                    ""
+                }
+            ),
+            1,
+        ),
+        other => err(
+            escape_control_and_bidi(&format!("The deck's daemon answered badly: {other}")),
+            1,
+        ),
+    }
+}
+
+/// `request` within `timeout`, from connecting through the capability
+/// exchange to the answer; a daemon that keeps the socket open and never
+/// answers is [`ClientError::TimedOut`] once it runs out.
+async fn within<T>(
+    timeout: Duration,
+    request: impl std::future::Future<Output = Result<T, ClientError>>,
+) -> Result<T, ClientError> {
+    tokio::time::timeout(timeout, request)
+        .await
+        .unwrap_or_else(|_| Err(ClientError::TimedOut(timeout)))
+}
+
+/// The settings as `substrate show` prints them.
+pub fn render_settings(view: &SubstrateSettingsView) -> String {
+    let width = view.entries.iter().map(|e| e.key.len()).max().unwrap_or(0);
+    let mut text = format!(
+        "Substrate settings ({})\n",
+        escape_control_and_bidi(&view.file)
+    );
+    for entry in &view.entries {
+        // Escaped (fix round 4, A4-4): a hand-edited file can hold anything.
+        let value = escape_control_and_bidi(entry.value.as_deref().unwrap_or(""));
+        let note = match entry.source {
+            SettingSource::Set => String::new(),
+            SettingSource::Default => "  (default)".into(),
+            SettingSource::Unset => "  (not set)".into(),
+            SettingSource::Installed => format!("  ({})", super::cluster_deck::SET_AT_INSTALL),
+        };
+        text.push_str(&format!(
+            "  {:width$}  {value}{note}\n",
+            escape_control_and_bidi(&entry.key)
+        ));
+    }
+    // PRD #2662 M5a: the deck's allow list as it resolves, from a daemon
+    // that has the network keys.
+    if view.entry("network.defaults").is_some() {
+        let list = network_resolved(view);
+        text.push_str(&format!(
+            "  every agent may reach: {}\n",
+            if list.is_empty() {
+                "only the hosts its credentials are for".to_string()
+            } else {
+                escape_control_and_bidi(&list.join(", "))
+            }
+        ));
+    }
+    for problem in &view.problems {
+        text.push_str(&format!("problem: {}\n", escape_control_and_bidi(problem)));
+    }
+    text
+}
+
+/// PRD #2662 M5a: the deck's own allow list (`network.allow` plus the
+/// curated registries unless `network.defaults` is off), from the values in
+/// effect `view` lists.
+pub fn network_resolved(view: &SubstrateSettingsView) -> Vec<String> {
+    let mut settings = super::settings::SubstrateSettings::default();
+    for key in ["network.allow", "network.defaults"] {
+        if let Some(value) = view.entry(key).and_then(|e| e.value.as_deref()) {
+            let _ = settings.apply(key, value);
+        }
+    }
+    super::egress::deck_list(&settings)
+}
+
+/// The report as `substrate test` prints it, its text escaped for the
+/// terminal ([`SubstrateTestReport::for_display`]).
+pub fn render_report(report: &SubstrateTestReport) -> String {
+    let report = report.for_display();
+    let mut text = String::new();
+    for piece in &report.pieces {
+        let mark = super::piece_mark(piece.state);
+        text.push_str(&format!(
+            "[{mark}] {}: {}\n",
+            piece.id.label(),
+            piece.message
+        ));
+        if let Some(remedy) = &piece.remedy {
+            text.push_str(&format!("       → {remedy}\n"));
+        }
+    }
+    text.push_str(if report.ok {
+        super::VERDICT_OK
+    } else {
+        super::VERDICT_NOT_YET
+    });
+    text.push('\n');
+    text
+}
+
+fn json<T: serde::Serialize>(value: &T) -> String {
+    let mut s = serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into());
+    s.push('\n');
+    s
+}
+
+/// `substrate show`.
+pub async fn run_show(client: &DaemonClient, as_json: bool) -> CliOutput {
+    run_show_within(client, as_json, super::SETTINGS_TIMEOUT).await
+}
+
+/// `substrate show`, waiting at most `timeout` for the daemon.
+pub async fn run_show_within(client: &DaemonClient, as_json: bool, timeout: Duration) -> CliOutput {
+    match within(timeout, client.substrate_settings()).await {
+        Ok(GatedQuery::Answered(view)) => out(
+            if as_json {
+                json(&view)
+            } else {
+                render_settings(&view)
+            },
+            0,
+        ),
+        Ok(GatedQuery::Unsupported) => unsupported(),
+        Err(e) => client_error(e, false),
+    }
+}
+
+/// `substrate set <key> <value>`.
+pub async fn run_set(client: &DaemonClient, key: &str, value: &str, as_json: bool) -> CliOutput {
+    run_set_within(client, key, value, as_json, super::SETTINGS_TIMEOUT).await
+}
+
+/// `substrate set`, waiting at most `timeout` for the daemon.
+pub async fn run_set_within(
+    client: &DaemonClient,
+    key: &str,
+    value: &str,
+    as_json: bool,
+    timeout: Duration,
+) -> CliOutput {
+    set_output(
+        key,
+        value,
+        as_json,
+        super::save_within(client, key, value, timeout).await,
+    )
+}
+
+/// What `substrate set` prints for how the save of `key` ended: the
+/// daemon's refusal and the stored value escaped (fix round 4, R4-3, A4-4).
+fn set_output(
+    key: &str,
+    value: &str,
+    as_json: bool,
+    outcome: Result<GatedQuery<SubstrateSettingsView>, super::SaveFailure>,
+) -> CliOutput {
+    match outcome {
+        Ok(GatedQuery::Answered(view)) => out(
+            if as_json {
+                json(&view)
+            } else {
+                let shown = view
+                    .entry(key)
+                    .and_then(|e| e.value.as_deref())
+                    .map(escape_control_and_bidi)
+                    .unwrap_or_default();
+                if value.trim().is_empty() {
+                    format!("Cleared {key}.\n")
+                } else {
+                    format!("Set {key} to {shown}.\n")
+                }
+            },
+            0,
+        ),
+        Ok(GatedQuery::Unsupported) => unsupported(),
+        Err(super::SaveFailure::Refused(reason)) => err(escape_control_and_bidi(&reason), 1),
+        Err(super::SaveFailure::NotSent(e)) => not_sent(e),
+        Err(super::SaveFailure::Unconfirmed(e)) => client_error(e, true),
+    }
+}
+
+/// A `set` that never left this command (PR #2732 review): nothing was
+/// saved. Exit 3 when no daemon could be reached, as for every subcommand;
+/// otherwise exit 1, saying the change was not sent.
+fn not_sent(error: ClientError) -> CliOutput {
+    // An `InvalidInput` I/O error is the request refused before connecting
+    // (over the frame limit), not an unreachable daemon.
+    let unreachable = match &error {
+        ClientError::SocketMissing(_) => true,
+        ClientError::Io(io) => io.kind() != std::io::ErrorKind::InvalidInput,
+        _ => false,
+    };
+    if unreachable {
+        return client_error(error, false);
+    }
+    match error {
+        ClientError::TimedOut(_) => err(
+            format!(
+                "The deck's daemon did not answer: {}. The change was not sent, so it was not saved; try again.",
+                escape_control_and_bidi(&error.to_string())
+            ),
+            1,
+        ),
+        other => err(
+            format!(
+                "The change was not sent to the deck's daemon ({}), so it was not saved.",
+                escape_control_and_bidi(&other.to_string())
+            ),
+            1,
+        ),
+    }
+}
+
+/// `substrate test`: exit 0 when every piece passes, 1 when one does not.
+/// `target` is the deck `--deck` names, whose cluster the printed commands
+/// are pointed at; `--json` prints the report as the deck sent it.
+pub async fn run_test(client: &DaemonClient, as_json: bool, target: Option<&Target>) -> CliOutput {
+    run_test_within(client, as_json, target, super::TEST_TIMEOUT).await
+}
+
+/// PRD #2662 M5a: `substrate allow <host> (--pane <id> | --all-agents)`: allow a
+/// host through one agent's network (`pane`: its pane or agent id) or every
+/// agent's on the deck. Refused from an agent's pane.
+pub async fn run_allow(client: &DaemonClient, host: &str, pane: Option<&str>) -> CliOutput {
+    use crate::daemon_protocol::AllowScope;
+    let scope = if pane.is_some() {
+        AllowScope::Agent
+    } else {
+        AllowScope::Deck
+    };
+    match within(
+        ALLOW_TIMEOUT,
+        client.allow_substrate_host(pane, host, scope),
+    )
+    .await
+    {
+        Ok(GatedQuery::Answered(_)) => out(
+            match pane {
+                Some(pane) => format!("Allowed {host} for agent {pane}.\n"),
+                None => format!("Allowed {host} on this deck: every agent may reach it.\n"),
+            },
+            0,
+        ),
+        Ok(GatedQuery::Unsupported) => unsupported(),
+        Err(e) => client_error(e, true),
+    }
+}
+
+/// How long `substrate allow` waits: the daemon rewrites agents' network
+/// policies in the cluster.
+const ALLOW_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `substrate test`, waiting at most `timeout` for the daemon.
+pub async fn run_test_within(
+    client: &DaemonClient,
+    as_json: bool,
+    target: Option<&Target>,
+    timeout: Duration,
+) -> CliOutput {
+    match within(timeout, client.test_substrate_connection()).await {
+        Ok(GatedQuery::Answered(report)) => {
+            let code = if report.ok { 0 } else { 1 };
+            out(
+                if as_json {
+                    json(&report)
+                } else {
+                    match target {
+                        Some(target) => render_report(&report.for_cluster(target)),
+                        None => render_report(&report),
+                    }
+                },
+                code,
+            )
+        }
+        Ok(GatedQuery::Unsupported) => unsupported(),
+        Err(e) => client_error(e, false),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// `substrate test`'s rendering escapes a server's words, and `--json`
+    /// keeps the report as it was sent.
+    #[test]
+    fn the_rendered_report_escapes_a_servers_words() {
+        use super::super::check::{CheckPiece, PieceId, PieceState};
+        let report = SubstrateTestReport::from_pieces(
+            "ns".into(),
+            vec![CheckPiece {
+                id: PieceId::ControlApi,
+                state: PieceState::Pass,
+                message: "it said evil\u{1b}]52;c;REVB\u{7}words.".into(),
+                remedy: Some("look \u{202e}here".into()),
+            }],
+        );
+        let text = render_report(&report);
+        assert!(
+            !text
+                .chars()
+                .any(|c| (c.is_control() && c != '\n')
+                    || crate::untrusted_text::is_bidi_format_char(c)),
+            "{text:?}"
+        );
+        assert!(text.contains("evil\\u{1b}]52;c;REVB\\u{7}words"), "{text}");
+        assert!(text.contains("look \\u{202e}here"), "{text}");
+        let sent: SubstrateTestReport = serde_json::from_str(&json(&report)).unwrap();
+        assert_eq!(sent, report, "--json keeps the daemon's report");
+    }
+
+    /// PRD #2662 M5c fix round 5 (R5-4): a change that was not sent prints
+    /// the daemon's words escaped, as `substrate show` prints its own.
+    #[test]
+    fn a_change_not_sent_escapes_the_daemon_s_words() {
+        let hostile = "bad\u{1b}[2J\u{202e}";
+        let failed = not_sent(ClientError::Server(hostile.into()));
+        assert!(!failed.stderr.contains('\u{1b}'), "{:?}", failed.stderr);
+        assert!(!failed.stderr.contains('\u{202e}'), "{:?}", failed.stderr);
+    }
+
+    /// PRD #2662 M5c fix round 4 (R4-3, A4-4): `substrate set` escapes the
+    /// daemon's refusal and the value it echoes.
+    #[test]
+    fn substrate_set_escapes_the_refusal_and_the_saved_value() {
+        let refused = set_output(
+            "image",
+            "repo/img\u{202e}gnp",
+            false,
+            Err(super::super::SaveFailure::Refused(
+                "\"repo/img\u{202e}gnp\" is not pinned by digest".into(),
+            )),
+        );
+        assert_eq!(refused.code, 1);
+        assert!(!refused.stderr.contains('\u{202e}'), "{refused:?}");
+        assert!(
+            refused.stderr.contains("repo/img\\u{202e}gnp"),
+            "{refused:?}"
+        );
+        // MD1 fix round 3: this deck withholds every value that is not
+        // valid, so only another daemon could send one with a control
+        // character; it is escaped all the same.
+        let mut view = super::super::settings::view(
+            &super::super::settings::SubstrateSettings::default(),
+            std::path::Path::new("/x"),
+            &super::super::cluster_deck::fixture::install(),
+            vec![],
+        );
+        if let Some(entry) = view.entries.iter_mut().find(|e| e.key == "network.allow") {
+            entry.value = Some("k/x\u{1b}[2J".into());
+        }
+        let saved = set_output(
+            "network.allow",
+            "k/x",
+            false,
+            Ok(GatedQuery::Answered(view)),
+        );
+        assert!(!saved.stdout.contains('\u{1b}'), "{saved:?}");
+        assert!(saved.stdout.contains("k/x\\u{1b}[2J"), "{saved:?}");
+    }
+
+    /// A daemon that accepts the connection and never answers: every
+    /// subcommand ends with a finite error, in the text and the JSON form,
+    /// and a `set` says its change was not confirmed.
+    #[tokio::test]
+    async fn a_daemon_that_never_answers_ends_each_subcommand_with_an_error() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let socket = dir.path().join("attach.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((conn, _)) = listener.accept().await {
+                held.push(conn);
+            }
+        });
+        let client = DaemonClient::new(socket);
+        let wait = Duration::from_millis(300);
+        for as_json in [false, true] {
+            for output in [
+                run_show_within(&client, as_json, wait).await,
+                run_set_within(&client, "image", "img:1", as_json, wait).await,
+                run_test_within(&client, as_json, None, wait).await,
+            ] {
+                assert_eq!(output.code, 1, "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(
+                    output
+                        .stderr
+                        .contains("did not answer: no answer from the daemon within 300ms"),
+                    "{output:?}"
+                );
+            }
+            // It never answered the capability exchange: the change was
+            // never sent (PR #2732 review).
+            let set = run_set_within(&client, "image", "img:1", as_json, wait).await;
+            assert!(
+                set.stderr
+                    .contains("The change was not sent, so it was not saved"),
+                "{set:?}"
+            );
+            assert!(!set.stderr.contains("was not confirmed"), "{set:?}");
+        }
+    }
+
+    /// A daemon that answers the capability exchange, reads the change and
+    /// never answers it: the change may have been written, so `set` says it
+    /// was not confirmed. A value too big to send is not sent at all, and no
+    /// daemon is asked (PR #2732 review).
+    #[tokio::test]
+    async fn a_change_sent_and_unanswered_is_unconfirmed_and_one_too_big_is_not_sent() {
+        use crate::daemon_protocol::{
+            AttachResponse, CAP_CLUSTER_DECK, CAP_HELLO_FOLLOW_ON, PROTOCOL_VERSION, read_frame,
+            write_resp,
+        };
+        let dir = crate::test_temp::tempdir().unwrap();
+        let socket = dir.path().join("attach.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((mut conn, _)) = listener.accept().await {
+                let seen_tx = seen_tx.clone();
+                let (_, hello) = read_frame(&mut conn).await.unwrap().unwrap();
+                let hello: serde_json::Value = serde_json::from_slice(&hello).unwrap();
+                assert_eq!(hello["op"], "hello");
+                write_resp(
+                    &mut conn,
+                    &AttachResponse {
+                        capabilities: Some(vec![
+                            CAP_CLUSTER_DECK.to_string(),
+                            CAP_HELLO_FOLLOW_ON.to_string(),
+                        ]),
+                        ..AttachResponse::hello(PROTOCOL_VERSION)
+                    },
+                )
+                .await
+                .unwrap();
+                let (_, request) = read_frame(&mut conn).await.unwrap().unwrap();
+                let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
+                seen_tx
+                    .send(request["op"].as_str().unwrap().to_string())
+                    .unwrap();
+                held.push(conn);
+            }
+        });
+        let client = DaemonClient::new(socket);
+        let set =
+            run_set_within(&client, "image", "img:1", false, Duration::from_millis(500)).await;
+        assert_eq!(set.code, 1, "{set:?}");
+        assert!(set.stderr.contains("was not confirmed"), "{set:?}");
+        assert_eq!(
+            seen_rx.recv().await.as_deref(),
+            Some("set-substrate-setting")
+        );
+
+        let huge = "x".repeat(crate::daemon_protocol::MAX_FRAME_LEN + 1);
+        let too_big = run_set_within(&client, "image", &huge, false, Duration::from_secs(5)).await;
+        assert_eq!(too_big.code, 1, "{too_big:?}");
+        assert!(
+            too_big
+                .stderr
+                .contains("The change was not sent to the deck's daemon")
+                && too_big.stderr.contains("over the"),
+            "{too_big:?}"
+        );
+        assert!(seen_rx.try_recv().is_err(), "nothing reached the daemon");
+    }
+}

@@ -87,6 +87,12 @@ struct Script {
     /// this attach protocol, when set, while the establishment `Hello` names
     /// this build's.
     follow_on_hello_protocol: Option<u32>,
+    /// PRD #2662 M9a: every process names this id its agent ids belong to,
+    /// and advertises that they outlive it, when set — a cluster deck.
+    agent_ids: Option<&'static str>,
+    /// PRD #2662 M9b: a `list-agents` is answered with these records, when
+    /// set, in place of the two minimal ones.
+    agent_records: Option<Vec<dot_agent_deck::agent_pty::AgentRecord>>,
 }
 
 /// A deck whose daemon restarts at its socket as the same build. Every request
@@ -344,6 +350,14 @@ impl RestartingDeck {
                                         hello.server_version = Some(protocol);
                                     }
                                 }
+                                if let Some(ids) = script.lock().unwrap().agent_ids {
+                                    hello.agent_ids = Some(ids.to_string());
+                                    let capabilities = hello.capabilities.get_or_insert_default();
+                                    let outlive = dot_agent_deck::daemon_protocol::CAP_AGENT_IDS_OUTLIVE_PROCESS;
+                                    if !capabilities.iter().any(|cap| cap == outlive) {
+                                        capabilities.push(outlive.into());
+                                    }
+                                }
                                 hello
                             } else {
                                 // A snapshot's host sample is observation, not
@@ -405,6 +419,14 @@ impl RestartingDeck {
                                         card_action_batch: Some(answer),
                                         ..AttachResponse::ok()
                                     }
+                                } else if let Some(records) = script
+                                    .lock()
+                                    .unwrap()
+                                    .agent_records
+                                    .clone()
+                                    .filter(|_| op == "list-agents")
+                                {
+                                    AttachResponse::agent_records(records)
                                 } else {
                                     serve(&op)
                                 };
@@ -488,6 +510,17 @@ impl RestartingDeck {
 
     pub(crate) fn enable_terminal_probe(&self) {
         self.script.lock().unwrap().terminal_probe = true;
+    }
+
+    /// PRD #2662 M9a: every process of this deck names `ids` as the id its
+    /// agent ids belong to, as a cluster deck does.
+    pub(crate) fn name_agent_ids(&self, ids: &'static str) {
+        self.script.lock().unwrap().agent_ids = Some(ids);
+    }
+
+    /// PRD #2662 M9b: every `list-agents` from here on lists `records`.
+    pub(crate) fn list(&self, records: Vec<dot_agent_deck::agent_pty::AgentRecord>) {
+        self.script.lock().unwrap().agent_records = Some(records);
     }
 
     /// The daemon restarts as `next` right after the current process serves
@@ -986,6 +1019,8 @@ async fn handshake_013_a_start_result_names_the_process_that_answered_it() {
             &state,
             &wire,
             crate::StartAgentRequest {
+                repository: None,
+                size: None,
                 command: Some("cat".into()),
                 cwd: Some("/project".into()),
                 display_name: None,

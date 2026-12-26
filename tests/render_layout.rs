@@ -29,11 +29,23 @@
 //! The fourth (`render/layout/007`, PRD #168) pins the new-pane form's Mode
 //! chip row wrapping, rather than clipping, once it is wider than the modal's
 //! 90%-of-terminal cap.
+//!
+//! The fifth (`render/layout/008`, PRD #2662 M3) renders an orchestration tab
+//! whose roles run in Substrate, through
+//! `render_orchestration_frame_with_placements_to_buffer`, and pins the
+//! worker's Substrate mark on its sidebar card and its pane border, and its
+//! absence on the orchestrator's.
+//!
+//! The sixth (`render/layout/009`, PRD #2662 M3) narrows that tab until the
+//! focused Substrate role's card cannot hold its whole title, and pins that
+//! the agent type, the role name and the mark's state word all stay whole,
+//! the mark on a row of its own.
 
+use dot_agent_deck::agent_pty::{LinkView, PlacementView};
 use dot_agent_deck::keybindings::KeybindingConfig;
 use dot_agent_deck::ui::{
     render_button_bar_with_bindings_to_buffer, render_new_pane_form_to_buffer,
-    render_orchestration_frame_to_buffer,
+    render_orchestration_frame_to_buffer, render_orchestration_frame_with_placements_to_buffer,
 };
 use ratatui::style::Modifier;
 use spec::spec;
@@ -297,4 +309,156 @@ fn layout_007_new_pane_mode_chips_wrap_instead_of_clipping() {
     }
 
     insta::assert_snapshot!("layout_007_new_pane_mode_chips_wrapped", text);
+}
+
+/// Scenario: Render a cluster deck's orchestration tab with the `worker`
+/// focused, once for each state of the worker's link. The worker's sidebar card
+/// and its pane border say `Substrate`, with `starting`, `reconnecting` or
+/// `link lost` after it while its link is not up, and the orchestrator's card,
+/// whose link is up, says `Substrate`.
+#[spec("render/layout/008")]
+#[test]
+fn layout_008_each_role_in_substrate_carries_its_own_mark() {
+    const ROLES: [&str; 2] = ["orchestrator", "worker"];
+    let with_link = |link: LinkView| {
+        let placements = [
+            Some(PlacementView {
+                link: LinkView::Connected,
+                ..PlacementView::default()
+            }),
+            Some(PlacementView {
+                link,
+                ..PlacementView::default()
+            }),
+        ];
+        joined_rows(&render_orchestration_frame_with_placements_to_buffer(
+            &ROLES,
+            &placements,
+            1,
+            false,
+            false,
+            180,
+            30,
+        ))
+    };
+    // A role's sidebar card title row, cut at the card's own top-right corner
+    // so the pane beside it (whose border names the focused role) is not read.
+    let card_line = |grid: &str, role: &str| -> String {
+        grid.lines()
+            .find(|line| line.contains(&format!("ClaudeCode · {role}")))
+            .map(|line| {
+                let mut title = String::new();
+                for ch in line.chars() {
+                    title.push(ch);
+                    if title.chars().count() > 1 && matches!(ch, '┐' | '┓') {
+                        break;
+                    }
+                }
+                title
+            })
+            .unwrap_or_default()
+    };
+
+    for (link, badge) in [
+        (LinkView::Starting, "Substrate · starting"),
+        (LinkView::Connected, "Substrate"),
+        (LinkView::Reconnecting, "Substrate · reconnecting"),
+        (LinkView::Failed, "Substrate · link lost"),
+    ] {
+        let grid = with_link(link);
+        assert_eq!(
+            role_pane_border_title(&grid, "worker").as_deref(),
+            Some(format!("worker · {badge}").as_str()),
+            "the focused Substrate worker's pane border says where it runs\n{grid}"
+        );
+        let orchestrator = card_line(&grid, "orchestrator");
+        assert!(
+            orchestrator.contains("Substrate") && !orchestrator.contains("Substrate ·"),
+            "the orchestrator's card carries its own plain Substrate mark: {orchestrator:?}\n{grid}"
+        );
+        let worker = card_line(&grid, "worker");
+        assert!(
+            worker.contains(&format!("worker  {badge} ")),
+            "the Substrate worker's sidebar card carries {badge:?} after its name: {worker:?}\n{grid}"
+        );
+        if link == LinkView::Connected {
+            insta::assert_snapshot!("layout_008_substrate_team", grid);
+        }
+    }
+}
+
+/// Scenario: Render an orchestration tab narrow enough that the focused
+/// `reviewer` card (`▸ 1 ClaudeCode · reviewer`), whose Substrate link is
+/// reconnecting, cannot show its name and its mark beside its status on one
+/// line. The title keeps the agent type and role name whole, the mark
+/// `Substrate · reconnecting` takes a row of its own in the card, whole, and
+/// the orchestrator's card says `Substrate`.
+#[spec("render/layout/009")]
+#[test]
+fn layout_009_a_cramped_substrate_card_keeps_its_name_and_its_mark_whole() {
+    const ROLES: [&str; 2] = ["reviewer", "orchestrator"];
+    let placements = [
+        Some(PlacementView {
+            link: LinkView::Reconnecting,
+            ..PlacementView::default()
+        }),
+        Some(PlacementView {
+            link: LinkView::Connected,
+            ..PlacementView::default()
+        }),
+    ];
+    let grid = joined_rows(&render_orchestration_frame_with_placements_to_buffer(
+        &ROLES,
+        &placements,
+        0,
+        false,
+        false,
+        150,
+        30,
+    ));
+    // The sidebar's cards, each row cut at the card's right border so the
+    // pane beside them is not read.
+    let sidebar: Vec<String> = grid
+        .lines()
+        .map(|line| {
+            let mut row = String::new();
+            for (i, ch) in line.chars().enumerate() {
+                row.push(ch);
+                if i > 0 && matches!(ch, '┐' | '┓' | '┃' | '│' | '┘' | '┛') {
+                    break;
+                }
+            }
+            row
+        })
+        .collect();
+    let top = sidebar
+        .iter()
+        .position(|row| row.contains("▸ 1 "))
+        .unwrap_or_else(|| panic!("the focused card's title row\n{grid}"));
+    let title = &sidebar[top];
+    assert!(
+        title.contains("▸ 1 ClaudeCode · reviewer ") && title.contains("Idle"),
+        "the title keeps the agent type, the role name and the status whole: {title:?}\n{grid}"
+    );
+    let card_rows: Vec<&String> = sidebar[top..]
+        .iter()
+        .take_while(|row| !row.contains('┛') && !row.contains('┘'))
+        .collect();
+    assert!(
+        card_rows
+            .iter()
+            .any(|row| row.contains("Substrate · reconnecting") && !row.contains('…')),
+        "the mark's state word stays whole on a cramped card: {card_rows:?}\n{grid}"
+    );
+    let orchestrator: Vec<&String> = sidebar
+        .iter()
+        .skip_while(|row| !row.contains("2 ClaudeCode · orchestrator"))
+        .take_while(|row| !row.contains('┛') && !row.contains('┘'))
+        .collect();
+    assert!(
+        orchestrator.iter().any(|row| row.contains("Substrate"))
+            && orchestrator.iter().all(|row| !row.contains("Substrate ·")),
+        "the orchestrator's card carries its own plain Substrate mark: {orchestrator:?}\n{grid}"
+    );
+    insta::assert_snapshot!("layout_009_cramped_substrate_card", grid);
 }

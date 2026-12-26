@@ -1,6 +1,6 @@
 # Settings
 
-**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with six sections: **Appearance**, **Daemons**, **Zoom**, **Notifications**, **GitHub** and **What's new**. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md).
+**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with these sections: **Appearance**, **Daemons**, **Zoom**, **Notifications**, **GitHub** and **What's new**, and **Substrate** when the app shows a deck installed in a cluster. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md), and **Substrate** on [Run Agents in Agent Substrate](../substrate.md); a deck's Substrate settings are stored with that deck's daemon, not in the settings file.
 
 ## Appearance
 

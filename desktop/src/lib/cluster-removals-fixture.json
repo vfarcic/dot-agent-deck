@@ -1,0 +1,50 @@
+{
+  "incomplete": {
+    "lines": [
+      "Removal is incomplete: 1 thing is left. Remove again to carry on.",
+      "- actor a-1: the deck may not delete actors here",
+      "  kubectl ate --context prod delete actor a-1 -a dot-agent-deck-k7m2q4xa",
+      "The deck stays installed until nothing is left."
+    ],
+    "steps": [
+      "✓ Check your access: installed by Helm",
+      "✗ Delete the agents: Removal is incomplete: 1 thing is left. Remove again to carry on."
+    ]
+  },
+  "removed": {
+    "lines": [
+      "Not deleted: your credential Secrets, the namespace, and branches on the remote.",
+      "",
+      "# Undo the Substrate owner's step for deck team-deck (id k7m2q4xa) in namespace agent-decks, on context prod.",
+      "# A Substrate owner runs these. Until they run, a copied token of the deck's works until it",
+      "# expires (an hour at most for the control API).",
+      "",
+      "# 1. What is left in its atespace. Delete a sandbox with: kubectl ate --context prod delete actor <name> -a dot-agent-deck-k7m2q4xa",
+      "kubectl ate --context prod get actors -a dot-agent-deck-k7m2q4xa",
+      "kubectl ate --context prod get actor-templates -a dot-agent-deck-k7m2q4xa",
+      "",
+      "# 2. The atespace. Substrate refuses this while a sandbox or a template's snapshot is in it,",
+      "#    so it succeeding also proves that nothing was left.",
+      "kubectl ate --context prod delete atespace dot-agent-deck-k7m2q4xa",
+      "",
+      "# 3. Take the deck out of the router's allow-list: remove spiffe://cluster.local/ns/agent-decks/sa/dot-agent-deck-k7m2q4xa from the value of",
+      "#    --ingress-allowed-spiffe-ids, keeping the other identities.",
+      "kubectl --context prod --namespace ate-system edit deployment atenet-router",
+      "",
+      "# 4. Remove the entry for atespace dot-agent-deck-k7m2q4xa under policies: in namespace-policy.yaml, then",
+      "#    restart the provider.",
+      "kubectl --context prod --namespace ate-system edit configmap k8s-credential-provider-namespace-policy",
+      "kubectl --context prod --namespace ate-system rollout restart deployment/k8s-credential-provider",
+      "",
+      "# 5. The role that let the deck read that grant.",
+      "kubectl --context prod --namespace ate-system delete rolebinding dot-agent-deck-k7m2q4xa-policy-read --ignore-not-found",
+      "kubectl --context prod --namespace ate-system delete role dot-agent-deck-k7m2q4xa-policy-read --ignore-not-found"
+    ],
+    "steps": [
+      "✓ Check your access: installed by Helm",
+      "✓ Delete the agents: The deck deleted its agents and templates (3 in all); nothing it made is left in its atespace.",
+      "✓ Uninstall the deck: release team-deck uninstalled",
+      "✓ Delete its keys and this entry: deleted its keys and this entry"
+    ]
+  }
+}

@@ -112,6 +112,29 @@ DAD_AGENT_BIN=$HOME/pinned DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 devbox run -- cargo
 
 **Every value of the host document is registered for redaction before anything is written**, refresh tokens and everything the copy leaves out included, so a later diagnostic cannot print one in the clear.
 
+### A long-lived Claude subscription token
+
+`claude setup-token` makes a long-lived Claude subscription token, so a lane-2 run on it does not depend on the hour-long margin a copied login has to clear (the section above). The harness reads it from `CLAUDE_CODE_OAUTH_TOKEN` when that is set and not blank, and otherwise from the file `~/.config/dot-agent-deck/claude-oauth-token`; `DOT_AGENT_DECK_CLAUDE_OAUTH_TOKEN_FILE` names another file. Keep the file mode `600`. The harness reads it only when it is a regular file (a symlink is not followed), and trims surrounding whitespace from it.
+
+**It is a fourth path, after the two credential stores and before `ANTHROPIC_API_KEY`.** `check_claude_available` accepts it when `~/.claude/.credentials.json` and the macOS Keychain give no usable login. A machine whose login is usable authenticates as before, and a login with less than an hour left falls through to the token rather than to the key. The token is a subscription credential, so a run on it is not billed to a key: an ambient `ANTHROPIC_API_KEY` is recorded **rejected** in the test HOME, as on a machine with a usable login (the API-key section below).
+
+The coupled changes, which are one change for the same reason as the key's:
+
+- `import_claude_credentials` writes the token into the test HOME as an access-only `~/.claude/.credentials.json`, with no refresh token and no lifetime check, when the token is what authorises the run. That file is what reaches an agent whose environment the deck does not pass on, such as a Substrate sandbox's, whose seeded home is all it has (`substrate/live/004`).
+- A deck whose own Claude import was authorised by the token gets `CLAUDE_CODE_OAUTH_TOKEN` across `env_clear`, so a daemon-spawned agent receives it as it would the key. The value is the one that import read, wrote and registered for redaction, kept with that deck rather than read from the host again, so a token file replaced after the import does not reach the deck. A deck without a Claude import is not handed it, even when another deck in the same test process had one. `without_agent_credentials` removes the variable, with the other agent credentials; the credentials file the import wrote stays in the test HOME.
+- No prompt needs answering for it. With the token, Claude Code shows no approval question like the key's, and `seed_claude_project_trust`'s onboarding and folder-trust entries are enough (measured on Claude Code 2.1.346, 2026-12-13, in print mode from the file and from the variable, and interactively by `live_002`, `live_003` and `live_004`).
+
+**The token is registered for redaction like the key**, from whichever source it came, before any agent starts, and the code that reads it and hands it on does not print it.
+
+To run lane 2 on the token alone, hide the other credentials from the harness: unset `ANTHROPIC_API_KEY`, and point `HOME` at a directory with no `~/.claude/.credentials.json` while `DOT_AGENT_DECK_CLAUDE_OAUTH_TOKEN_FILE` names the token file in your real home. A `HOME` that moves also moves cargo's, so keep `CARGO_HOME` and `RUSTUP_HOME` pointing at yours:
+
+```sh
+env -u ANTHROPIC_API_KEY HOME=/var/tmp/token-only-home \
+  CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" \
+  DOT_AGENT_DECK_CLAUDE_OAUTH_TOKEN_FILE="$HOME/.config/dot-agent-deck/claude-oauth-token" \
+  DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 cargo test-e2e-live live_002
+```
+
 ### A skip is a pass, so set the flag
 
 Real-agent tests open with `skip_unless!(check_<agent>_available())`. That macro prints `SKIP: [e2e] <reason>` and **returns normally**, so nextest counts the test as **passed**. An absent or unusable credential therefore removes coverage silently rather than reddening the run — and because `cargo test-e2e-live` is a superset run, lane 1's deterministic files carry the result green on their own. "It passed" and "no agent ran" look identical. One gate fails instead of skipping: `check_codex_available`, when a logged-in Codex refuses the test model (issue #656, below).

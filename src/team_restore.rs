@@ -819,6 +819,78 @@ pub(crate) use relinking::listing_omits_for_test;
 #[cfg(unix)]
 pub(crate) use relinking::relink;
 
+/// PRD #2662 M9f: give the agents a cluster deck took back after its restart
+/// their seats in their teams again: their roles, their team's title and, for
+/// an on-demand instance, the instance it was, then the tasks they owe and
+/// the reports they had not read. They kept their ids and went on working, so
+/// nothing is restored through the journal, as it is on a machine.
+#[cfg(unix)]
+pub(crate) async fn reseat_adopted(
+    registry: &std::sync::Arc<crate::agent_pty::AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+) {
+    let Some(cluster) = registry.cluster_state() else {
+        return;
+    };
+    let mut orchestrators = Vec::new();
+    for saved in cluster.agents() {
+        let pane = crate::substrate::launch::saved_pane(&saved);
+        let Some(crate::agent_pty::TabMembership::Orchestration {
+            name,
+            role_name,
+            is_start_role,
+            orchestration_cwd,
+            display_title,
+            orchestration_id: Some(id),
+            ..
+        }) = &saved.tab_membership
+        else {
+            continue;
+        };
+        if !registry.agent_is_live_on_pane(&saved.agent_id, &pane) {
+            continue;
+        }
+        if *is_start_role {
+            orchestrators.push(crate::inbox::Recipient::bound(&pane, &saved.agent_id));
+        }
+        let identity = crate::state::OrchestrationIdentity {
+            id: id.clone(),
+            name: name.clone(),
+        };
+        let project = orchestration_cwd.as_deref().or(saved.cwd.as_deref());
+        let instances =
+            crate::state::on_demand::instance_role_names_for(project, name, role_name).await;
+        let mut state = state.write().await;
+        state.record_orchestration_title(
+            &identity,
+            display_title.as_deref(),
+            project.unwrap_or_default(),
+        );
+        state.register_orchestration_role(
+            &pane,
+            role_name,
+            *is_start_role,
+            identity.clone(),
+            project,
+        );
+        if let Some(names) = instances {
+            state.adopt_restored_instances(&identity, &names);
+        }
+    }
+    let registry = std::sync::Arc::clone(registry);
+    let restored = tokio::task::spawn_blocking(move || {
+        crate::substrate::repository_runs::prune(&registry);
+        registry
+            .inbox()
+            .restore_team_work(cluster.dir(), &orchestrators, &|pane, agent| {
+                registry.agent_is_live_on_pane(agent, pane)
+            });
+    });
+    if let Err(e) = restored.await {
+        tracing::warn!(error = %e, "the team's open tasks could not be carried over");
+    }
+}
+
 #[cfg(unix)]
 mod relinking {
     use super::*;

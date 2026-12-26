@@ -80,10 +80,233 @@ pub const MAX_REGISTRY_BYTES: u64 = 1024 * 1024;
 pub fn read_registry(path: &Path) -> Result<Option<String>, RemoteConfigError> {
     crate::bounded_read::read_config_file(path, MAX_REGISTRY_BYTES).map_err(|source| {
         RemoteConfigError::Io {
-            path: path.display().to_string(),
+            path: shown_path(path),
             source,
         }
     })
+}
+
+/// What is wrong in a registry that does not parse, without its text (PRD
+/// #2662 M9b audit B2): the line and column, and which of a few kinds of
+/// mistake it is. `toml`'s own message quotes the line and the value, which
+/// may be a secret pasted there by mistake, so it reaches no message and no
+/// log.
+pub fn describe_parse_error(contents: &str, error: &toml::de::Error) -> String {
+    let message = error.message();
+    let kind = if message.starts_with("missing field") {
+        "a required key is missing"
+    } else if message.starts_with("duplicate key") {
+        "a key is there twice"
+    } else if message.starts_with("invalid type") {
+        "a value has the wrong type"
+    } else if contents.parse::<toml::Table>().is_ok() {
+        "a value is not one its key takes"
+    } else {
+        "it is not valid TOML"
+    };
+    let Some(before) = error
+        .span()
+        .and_then(|span| contents.as_bytes().get(..span.start))
+    else {
+        return kind.to_string();
+    };
+    let line = before
+        .split(|byte| *byte == b'\n')
+        .next_back()
+        .unwrap_or(before);
+    format!(
+        "line {}, column {}: {kind}",
+        before.iter().filter(|byte| **byte == b'\n').count() + 1,
+        String::from_utf8_lossy(line).chars().count() + 1
+    )
+}
+
+/// `path` as a registry error shows it: what a deck list hides hidden
+/// ([`hide_credentials`]), control and bidi characters escaped, and its start
+/// left out when it is very long. For display only: what is read or written
+/// is the path itself.
+pub fn shown_path(path: &Path) -> String {
+    const MAX_CHARS: usize = 300;
+    let shown = crate::untrusted_text::escape_control_and_bidi(&hide_credentials(
+        &path.display().to_string(),
+    ));
+    match shown.chars().count().checked_sub(MAX_CHARS) {
+        None | Some(0) => shown,
+        Some(over) => format!("…{}", shown.chars().skip(over).collect::<String>()),
+    }
+}
+
+/// PRD #2662 M9b audit F2: what a deck list shows in place of a field that
+/// holds a credential.
+pub const HIDDEN_CREDENTIAL: &str = "(hidden: it looks like a credential)";
+
+/// PRD #2662 M9b audit F2: a deck list's field (a host, a context, a
+/// namespace) as a deck list prints it. A hand-edited list can hold
+/// anything, so a field holding a token [`hide_credentials`] hides is not
+/// printed at all; any other has its control and bidi characters
+/// escaped and is cut to 120 characters. Only the display changes: what the
+/// deck reaches, `kubectl`'s context included, is the field as written.
+pub fn shown_field(value: &str) -> String {
+    const MAX_CHARS: usize = 120;
+    if hides(value) {
+        return HIDDEN_CREDENTIAL.to_string();
+    }
+    let shown = crate::untrusted_text::escape_control_and_bidi(value);
+    if shown.chars().count() <= MAX_CHARS {
+        shown
+    } else {
+        format!("{}…", shown.chars().take(MAX_CHARS).collect::<String>())
+    }
+}
+
+/// Whether a deck list hides `value`, or a part of it: what every other text
+/// that repeats a saved value, or what a program said about one, asks too.
+pub fn hides(value: &str) -> bool {
+    hide_credentials(value) != value
+}
+
+/// Whether `text` holds a known token
+/// ([`crate::substrate::repository::holds_credential`]), one split by the
+/// control or bidi characters a display drops or escapes included.
+fn holds_credential(text: &str) -> bool {
+    use crate::substrate::repository::holds_credential;
+    holds_credential(text)
+        || holds_credential(&crate::untrusted_text::strip_control_and_bidi(text, true))
+}
+
+/// PRD #2662 M9b (recheck 7): `text`, which another program wrote (`ssh`,
+/// `kubectl`), with each token a deck list would hide replaced by
+/// [`HIDDEN_CREDENTIAL`]: such a program repeats the host or the context it
+/// was given. A token split by control or bidi characters other than a line
+/// break is hidden with them, and with whatever follows it up to the next
+/// character neither a token nor such a character holds; a text that hides
+/// one behind percent-escapes is hidden whole. The pieces a line break makes
+/// of a token are not joined to look for it: each is hidden only when it is
+/// a token by itself.
+///
+/// It knows a token by its beginning and its length, so `text` is hidden
+/// before it is cut, and text already cut loses its cut word first
+/// ([`drop_cut_word`]).
+pub fn hide_credentials(text: &str) -> String {
+    use crate::substrate::settings::is_credential_token_starting;
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let run = rest
+            .find(|c| !in_token(c) && !unseen(c))
+            .unwrap_or(rest.len());
+        let (words, after) = rest.split_at(run);
+        // A token may begin after any character that splits it, as a column
+        // begins after a tab (PRD #2662 M9b recheck 3, B1).
+        match split_token_begin(words, is_credential_token_starting) {
+            Some(at) => {
+                shown.push_str(&words[..at]);
+                shown.push_str(HIDDEN_CREDENTIAL);
+            }
+            None => shown.push_str(words),
+        }
+        let gap = after
+            .find(|c| in_token(c) || unseen(c))
+            .unwrap_or(after.len());
+        shown.push_str(&after[..gap]);
+        rest = &after[gap..];
+    }
+    if holds_credential(&shown) {
+        return HIDDEN_CREDENTIAL.to_string();
+    }
+    shown
+}
+
+/// A character a token is made of.
+fn in_token(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// A character that may split a token and still let it be read: a control or
+/// bidi character a display drops or escapes. A line break ends a token.
+fn unseen(c: char) -> bool {
+    c != '\n' && (c.is_control() || crate::untrusted_text::is_bidi_format_char(c))
+}
+
+/// Where in `words`, a run of characters a token is made of ([`in_token`])
+/// and characters that may split one ([`unseen`]), the first token begins
+/// that runs, without its splitting characters, to the run's end; `None`
+/// when none does. A token may begin at the run's first such character and
+/// after each splitting one. `is_token` is
+/// [`crate::substrate::settings::is_credential_token_starting`]: it is given
+/// the length a token beginning there would have and at most
+/// [`crate::substrate::settings::CREDENTIAL_PREFIX_MAX`] of its first
+/// characters, so the search reads each character of `words` once and then
+/// that many per place a token may begin (PRD #2662 M9b review, B4).
+fn split_token_begin(words: &str, mut is_token: impl FnMut(&[u8], usize) -> bool) -> Option<usize> {
+    use crate::substrate::settings::CREDENTIAL_PREFIX_MAX;
+    // The run without its splitting characters, which are all that is not
+    // ASCII in it, and where in `words` each place a token may begin is.
+    let mut joined = Vec::with_capacity(words.len());
+    let mut begins = Vec::new();
+    let mut split = true;
+    for (at, c) in words.char_indices() {
+        if unseen(c) {
+            split = true;
+            continue;
+        }
+        debug_assert!(in_token(c), "{c:?} is in no run");
+        if split {
+            begins.push((at, joined.len()));
+            split = false;
+        }
+        joined.push(c as u8);
+    }
+    begins.into_iter().find_map(|(at, from)| {
+        let rest = &joined[from..];
+        is_token(&rest[..rest.len().min(CREDENTIAL_PREFIX_MAX)], rest.len()).then_some(at)
+    })
+}
+
+/// PRD #2662 M9b recheck 2, A2: `text`, which another program wrote, as a
+/// client shows it: without control and bidi characters
+/// ([`crate::untrusted_text::strip_control_and_bidi`]) and without a token
+/// ([`hide_credentials`]). Looked for before and after the stripping, which
+/// can join a token to the text before it as well as join its two halves.
+/// Shown on one line (`keep_newlines` false), each line break is a space: a
+/// line break ends a token ([`hide_credentials`]), and a capture may be cut
+/// at one ([`ends_word`]), so lines stay apart as words, and the stripping
+/// joins no part of a token to the line before it. So the pieces a line break
+/// makes of a token are looked at one by one: one that is a token by itself
+/// is hidden, any other stays visible, and a space is between them.
+pub fn shown_text(text: &str, keep_newlines: bool) -> String {
+    let hidden = hide_credentials(text);
+    let hidden = if keep_newlines {
+        hidden
+    } else {
+        hidden.replace('\n', " ")
+    };
+    hide_credentials(&crate::untrusted_text::strip_control_and_bidi(
+        &hidden,
+        keep_newlines,
+    ))
+}
+
+/// Drop the last word of `bytes`, which a capture's cap ended, back to the
+/// last space or line break ([`ends_word`]): the first half of a token is no longer known
+/// as one ([`hide_credentials`]).
+pub(crate) fn drop_cut_word(bytes: &mut Vec<u8>) {
+    let whole = bytes
+        .iter()
+        .rposition(|byte| ends_word(*byte))
+        .map_or(0, |at| at + 1);
+    bytes.truncate(whole);
+}
+
+/// PRD #2662 M9b recheck 3, B1: whether a capture of another program's
+/// output may end a word at `byte`, keeping what is before it whole when it
+/// cuts what follows ([`drop_cut_word`], `kubectl`'s reader). Only a space or
+/// a line break, which end a token for [`hide_credentials`] and stay between
+/// words wherever the text is shown ([`shown_text`]); a tab, a carriage
+/// return or another control character does not, since a token is read
+/// across it.
+pub(crate) fn ends_word(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\n')
 }
 
 /// The longest deck name [`validate_deck_name`] accepts.
@@ -691,9 +914,22 @@ impl DeckRef<'_> {
 /// Why [`add`] refused to add a row.
 #[derive(Debug, Error)]
 pub enum AddDeckError {
-    #[error("A remote named '{name}' already exists.")]
+    #[error(
+        "A remote named '{shown_name}' already exists.",
+        shown_name = shown_field(name)
+    )]
     DuplicateName { name: String },
-    #[error("A remote with id '{id}' already exists.")]
+    /// PRD #2662 M9b: a deck in a cluster has the name; names are unique
+    /// across both lists ([`crate::cluster_link::registry::name_holder`]).
+    #[error(
+        "A deck in a cluster is already named '{shown_name}'. Names are unique across remote decks and decks in clusters.",
+        shown_name = shown_field(name)
+    )]
+    NameHeldByClusterDeck { name: String },
+    #[error(
+        "A remote with id '{shown_id}' already exists.",
+        shown_id = shown_field(id)
+    )]
     DuplicateId { id: String },
     #[error("Invalid remote name: {0}.")]
     InvalidName(#[from] DeckNameError),
@@ -710,6 +946,9 @@ impl From<AddDeckError> for crate::remote::RemoteAddError {
         use crate::remote::RemoteAddError;
         match error {
             AddDeckError::DuplicateName { name } => RemoteAddError::DuplicateName { name },
+            AddDeckError::NameHeldByClusterDeck { name } => {
+                RemoteAddError::NameHeldByClusterDeck { name }
+            }
             AddDeckError::InvalidName(reason) => RemoteAddError::InvalidName(reason),
             AddDeckError::InvalidAddress(reason) => RemoteAddError::InvalidAddress(reason),
             AddDeckError::Config(error) => RemoteAddError::Registry(error),
@@ -786,7 +1025,7 @@ fn registry_dir(path: &Path) -> &Path {
 fn acquire_edit_lock(path: &Path) -> Result<Option<std::fs::File>, RemoteConfigError> {
     let lock_path = edit_lock_path(path);
     let locked = |reason: String| RemoteConfigError::Locked {
-        path: path.display().to_string(),
+        path: shown_path(path),
         reason,
     };
 
@@ -839,7 +1078,7 @@ fn acquire_edit_lock(path: &Path) -> Result<Option<std::fs::File>, RemoteConfigE
                 eprintln!(
                     "Editing {} without the cross-process lock, which this filesystem does not \
                      support: {error}",
-                    path.display()
+                    shown_path(path)
                 );
                 return Ok(None);
             }
@@ -859,20 +1098,20 @@ pub struct DeckDocument {
 
 impl DeckDocument {
     fn open(path: &Path, contents: Option<&str>) -> Result<Self, RemoteConfigError> {
-        let display = path.display().to_string();
+        let display = shown_path(path);
         let mut doc = match contents {
             Some(contents) => {
                 // The strict read first: an edit never lands on a file this
                 // build cannot load, since the load would then have refused it.
-                toml::from_str::<RemotesFile>(contents).map_err(|source| {
+                toml::from_str::<RemotesFile>(contents).map_err(|error| {
                     RemoteConfigError::Parse {
                         path: display.clone(),
-                        source,
+                        reason: describe_parse_error(contents, &error),
                     }
                 })?;
                 contents
                     .parse::<toml_edit::DocumentMut>()
-                    .map_err(|error| unwritable(&display, &error.to_string()))?
+                    .map_err(|_| unwritable(&display, "it is not TOML this version can edit"))?
             }
             None => toml_edit::DocumentMut::new(),
         };
@@ -912,11 +1151,12 @@ impl DeckDocument {
 
     /// Every row, as this build reads it, in file order.
     pub fn entries(&self) -> Result<Vec<RemoteEntry>, RemoteConfigError> {
-        toml::from_str::<RemotesFile>(&self.doc.to_string())
+        let contents = self.doc.to_string();
+        toml::from_str::<RemotesFile>(&contents)
             .map(|file| file.remotes)
-            .map_err(|source| RemoteConfigError::Parse {
+            .map_err(|error| RemoteConfigError::Parse {
                 path: self.path.clone(),
-                source,
+                reason: describe_parse_error(&contents, &error),
             })
     }
 
@@ -1052,7 +1292,7 @@ where
     let dir = registry_dir(path);
     crate::platform::fsperm::create_owner_only_dir(dir).map_err(|source| {
         RemoteConfigError::Io {
-            path: dir.display().to_string(),
+            path: shown_path(dir),
             source,
         }
     })?;
@@ -1071,12 +1311,41 @@ where
     }
     toml::from_str::<RemotesFile>(&rendered).map_err(|_| {
         unwritable(
-            &path.display().to_string(),
+            &shown_path(path),
             "the edit would leave the file unreadable, so nothing was written",
         )
     })?;
     write_resolved(path, &rendered)?;
     Ok(value)
+}
+
+/// Run `f` holding the locks every [`edit`] of the registry at `remotes`
+/// holds: the in-process lock, then the cross-process file lock
+/// ([`acquire_edit_lock`]), with that lock's policy unchanged.
+///
+/// PRD #2662 M9b recheck P2-4: the list of decks in clusters beside the
+/// registry (`crate::cluster_link::registry`) is checked and written under
+/// them, as [`add`] and [`rename`] check that list under them, so writers in
+/// one process, and writers in several processes on a filesystem that can
+/// lock, check and write one at a time and cannot both take one name. On a
+/// filesystem that cannot lock, [`acquire_edit_lock`] goes ahead without the
+/// file lock and says so on stderr; writers in different processes can then
+/// still interleave there, as they can for every other edit of the registry.
+/// `f` must not call [`edit`]: the in-process lock is not reentrant.
+pub fn while_locked<T>(remotes: &Path, f: impl FnOnce() -> T) -> Result<T, RemoteConfigError> {
+    let _guard = EDIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = &publish_path(remotes)?;
+    let dir = registry_dir(path);
+    crate::platform::fsperm::create_owner_only_dir(dir).map_err(|source| {
+        RemoteConfigError::Io {
+            path: shown_path(dir),
+            source,
+        }
+    })?;
+    let _lock = acquire_edit_lock(path)?;
+    Ok(f())
 }
 
 /// Append `entry`, refusing a name or [`deck_id`] already in the file.
@@ -1097,6 +1366,13 @@ pub fn add(path: &Path, mut entry: RemoteEntry) -> Result<RemoteEntry, AddDeckEr
         let existing = document.entries()?;
         if existing.iter().any(|row| row.name == entry.name) {
             return Err(AddDeckError::DuplicateName {
+                name: entry.name.clone(),
+            });
+        }
+        if crate::cluster_link::registry::name_holder(path, &entry.name)?
+            == Some(crate::cluster_link::registry::NameHolder::ClusterDeck)
+        {
+            return Err(AddDeckError::NameHeldByClusterDeck {
                 name: entry.name.clone(),
             });
         }
@@ -1181,7 +1457,10 @@ pub enum RenameDeckError {
          is now; try again."
     )]
     Changed,
-    #[error("A daemon named '{name}' already exists.")]
+    #[error(
+        "A daemon named '{shown_name}' already exists.",
+        shown_name = shown_field(name)
+    )]
     DuplicateName { name: String },
     #[error("Invalid daemon name: {0}.")]
     InvalidName(#[from] DeckNameError),
@@ -1240,7 +1519,10 @@ pub fn rename(
         if current.name == new_name {
             return Ok(current.clone());
         }
-        if entries.iter().any(|row| row.name == new_name) {
+        if entries.iter().any(|row| row.name == new_name)
+            || crate::cluster_link::registry::name_holder(path, new_name)?
+                == Some(crate::cluster_link::registry::NameHolder::ClusterDeck)
+        {
             return Err(RenameDeckError::DuplicateName {
                 name: new_name.to_string(),
             });
@@ -1284,13 +1566,13 @@ fn publish_path(path: &Path) -> Result<std::path::PathBuf, RemoteConfigError> {
             std::fs::canonicalize(path).map_err(|source| {
                 if source.kind() == std::io::ErrorKind::NotFound {
                     unwritable(
-                        &path.display().to_string(),
+                        &shown_path(path),
                         "it is a symlink to a file that does not exist, so nothing was written. \
                          Create the file it points at, or remove the link",
                     )
                 } else {
                     RemoteConfigError::Io {
-                        path: path.display().to_string(),
+                        path: shown_path(path),
                         source,
                     }
                 }
@@ -1299,7 +1581,7 @@ fn publish_path(path: &Path) -> Result<std::path::PathBuf, RemoteConfigError> {
         Ok(_) => Ok(path.to_path_buf()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
         Err(source) => Err(RemoteConfigError::Io {
-            path: path.display().to_string(),
+            path: shown_path(path),
             source,
         }),
     }
@@ -1354,7 +1636,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
     };
     crate::platform::fsperm::create_owner_only_dir(parent).map_err(|source| {
         RemoteConfigError::Io {
-            path: parent.display().to_string(),
+            path: shown_path(parent),
             source,
         }
     })?;
@@ -1396,7 +1678,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(source) => {
                 return Err(RemoteConfigError::Io {
-                    path: tmp_path.display().to_string(),
+                    path: shown_path(&tmp_path),
                     source,
                 });
             }
@@ -1404,7 +1686,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
     }
     let Some((tmp_path, mut tmp_file)) = opened else {
         return Err(RemoteConfigError::Io {
-            path: parent.display().to_string(),
+            path: shown_path(parent),
             source: std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 "every temp file name tried for the save was already taken",
@@ -1426,7 +1708,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
     if let Err(source) = crate::platform::fsperm::set_file_owner_only(&tmp_file) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(RemoteConfigError::Io {
-            path: tmp_path.display().to_string(),
+            path: shown_path(&tmp_path),
             source,
         });
     }
@@ -1435,7 +1717,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
         // Best-effort cleanup; ignore secondary errors.
         let _ = std::fs::remove_file(&tmp_path);
         return Err(RemoteConfigError::Io {
-            path: tmp_path.display().to_string(),
+            path: shown_path(&tmp_path),
             source,
         });
     }
@@ -1444,7 +1726,7 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
     std::fs::rename(&tmp_path, path).map_err(|source| {
         let _ = std::fs::remove_file(&tmp_path);
         RemoteConfigError::Io {
-            path: path.display().to_string(),
+            path: shown_path(path),
             source,
         }
     })
@@ -1453,6 +1735,167 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder named like a token is hidden in every error about a list in
+    /// it, one that cannot be read and one that cannot be locked; the file
+    /// itself is read at its own path.
+    #[test]
+    fn a_token_in_a_list_s_path_is_in_no_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("glpat-aaaaaaaaaaaaaaaaaaaa");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("remotes.toml");
+        std::fs::write(&path, "remotes = 1").unwrap();
+        assert_eq!(read_registry(&path).unwrap().unwrap(), "remotes = 1");
+        let unread = RemotesFile::load(&path).unwrap_err().to_string();
+        std::fs::create_dir(edit_lock_path(&path)).unwrap();
+        let locked = while_locked(&path, || ()).unwrap_err().to_string();
+        for error in [unread, locked] {
+            assert!(!error.contains("glpat"), "{error}");
+            assert!(
+                error.contains(HIDDEN_CREDENTIAL) && error.contains("remotes.toml"),
+                "{error}"
+            );
+        }
+    }
+
+    /// PRD #2662: a line break's two pieces are looked at one by one. The first
+    /// 40 characters are a token by themselves and are hidden; the one after
+    /// the break is not. Split so that neither piece is one, both stay visible.
+    #[test]
+    fn a_line_break_s_pieces_are_hidden_one_by_one() {
+        let token = format!("ghp_{}", "F".repeat(37));
+        let split_at = |at: usize| format!("{}\n{}", &token[..at], &token[at..]);
+        assert_eq!(
+            shown_text(&split_at(40), false),
+            format!("{HIDDEN_CREDENTIAL} F")
+        );
+        let halves = split_at(20);
+        assert_eq!(shown_text(&halves, false), halves.replace('\n', " "));
+        assert_eq!(shown_text(&token, false), HIDDEN_CREDENTIAL);
+    }
+
+    /// PRD #2662 M9b review, B4: the search for a split token reads at most
+    /// the longest token prefix per place a token may begin, so a long run
+    /// with no token, split thousands of times, costs work in proportion to
+    /// its length; a token split as often is still found.
+    #[test]
+    fn a_long_run_split_many_times_is_searched_in_bounded_steps() {
+        use crate::substrate::settings::{CREDENTIAL_PREFIX_MAX, is_credential_token_starting};
+        let split_token = format!("ghp_{}", "F\t".repeat(36));
+        for (words, found) in [
+            ("ab\t".repeat(20_000), None),
+            (format!("a{}", "\t".repeat(60_000)), None),
+            // As much as `remote test`'s proxy capture keeps (64 KiB).
+            (format!("{}x", "\t".repeat(60_000)), None),
+            ("\u{202e}x".repeat(20_000), None),
+            (
+                format!("{}{split_token}", "ab\t".repeat(20_000)),
+                Some(60_000),
+            ),
+        ] {
+            let (mut asked, mut read) = (0usize, 0usize);
+            let begin = split_token_begin(&words, |start, len| {
+                asked += 1;
+                read += start.len();
+                is_credential_token_starting(start, len)
+            });
+            assert_eq!(begin, found);
+            assert!(
+                asked <= words.len(),
+                "asked {asked} times of {}",
+                words.len()
+            );
+            assert!(
+                read <= CREDENTIAL_PREFIX_MAX * asked,
+                "read {read} bytes in {asked} questions"
+            );
+            assert_eq!(
+                hide_credentials(&words).len() < words.len(),
+                found.is_some()
+            );
+        }
+    }
+
+    /// PRD #2662 M9b recheck 3, finding B1: a token a control or bidi
+    /// character splits is hidden though such a character also joins it to
+    /// the word before it, as the columns of a table are joined.
+    #[test]
+    fn a_split_token_after_a_tab_is_hidden() {
+        let (first, rest) = ("ghp_FFFFFFFFFFFFFFFF", "F".repeat(20));
+        for unseen in ['\t', '\r', '\u{202e}'] {
+            let text = format!("NAME{unseen}{first}{unseen}{rest} is not found");
+            assert_eq!(
+                hide_credentials(&text),
+                format!("NAME{unseen}{HIDDEN_CREDENTIAL} is not found")
+            );
+            assert_eq!(shown_field(&text), HIDDEN_CREDENTIAL);
+        }
+    }
+
+    /// PRD #2662 M9b audit F2: a deck list's field is shown hidden when it
+    /// holds a fabricated token anywhere in it, escaped when it holds control
+    /// or bidi characters, and cut when it is long; an ordinary field is
+    /// shown as it is.
+    #[test]
+    fn a_deck_list_field_is_shown_without_a_token_a_control_or_its_whole_length() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        assert_eq!(shown_field(&format!("{token}.prod")), HIDDEN_CREDENTIAL);
+        assert_eq!(shown_field(&format!("a/{token}")), HIDDEN_CREDENTIAL);
+        assert_eq!(shown_field("ctx-\u{202e}x\u{1b}"), "ctx-\\u{202e}x\\u{1b}");
+        assert_eq!(
+            hide_credentials(&format!("ssh: no host {token}.example, {token}: gone\nté")),
+            format!("ssh: no host {HIDDEN_CREDENTIAL}.example, {HIDDEN_CREDENTIAL}: gone\nté"),
+        );
+        assert_eq!(
+            hide_credentials(&format!("at https%3A%2F%2F{}", token.replace('_', "%5F"))),
+            HIDDEN_CREDENTIAL
+        );
+        assert_eq!(hide_credentials("no such host"), "no such host");
+        // A control or bidi character inside a token does not show the rest.
+        let split = token.replace("FFFF", "F\u{202e}F\u{7}FF");
+        assert_eq!(shown_field(&split), HIDDEN_CREDENTIAL);
+        assert_eq!(
+            hide_credentials(&format!("no host {split}\nsee\t{token}, x\u{7}y")),
+            format!("no host {HIDDEN_CREDENTIAL}\nsee\t{HIDDEN_CREDENTIAL}, x\u{7}y"),
+        );
+        let long = shown_field(&"l".repeat(10_000));
+        assert_eq!(long.chars().count(), 121, "{long}");
+        assert!(long.ends_with('…'));
+        assert_eq!(shown_field("team-context"), "team-context");
+    }
+
+    /// Scenario: Break remotes.toml by hand on a line that holds a secret, control characters and a very long value, then list the remotes, add one and read the list for an edit. Each refusal names the file, the line and column and the kind of mistake, and repeats nothing the file says.
+    #[spec::spec("cluster/registry/016")]
+    #[test]
+    fn registry_016_a_broken_remotes_file_is_reported_without_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+        let secret = format!("fabricated-secret {}", "long ".repeat(2000));
+        for (text, at) in [
+            (
+                format!("[[remotes]]\nname = \"{secret}\u{1b}[2J\u{202e}\n"),
+                "line 2, column ",
+            ),
+            (
+                format!("[[remotes]]\nname = \"box\"\nport = \"{secret}\"\n"),
+                "line 3, column 8",
+            ),
+        ] {
+            std::fs::write(&path, &text).unwrap();
+            let loaded = crate::remote::RemotesFile::load(&path).unwrap_err();
+            let removed = remove(&path, DeckRef::Name("box")).unwrap_err();
+            for error in [loaded, removed] {
+                for shown in [error.to_string(), format!("{error:?}")] {
+                    assert!(shown.contains("remotes.toml"), "{shown}");
+                    assert!(shown.contains(at), "{at}: {shown}");
+                    assert!(!shown.contains("fabricated-secret"), "{shown}");
+                    assert!(!shown.chars().any(char::is_control), "{shown}");
+                    assert!(shown.len() < 1000, "{} bytes", shown.len());
+                }
+            }
+        }
+    }
 
     fn entry(name: &str, host: &str) -> RemoteEntry {
         RemoteEntry {

@@ -85,6 +85,9 @@ pub struct HydratedPane {
     /// PRD #1790 PR C: why this agent will not come back after a restart, as
     /// its record says ([`crate::agent_pty::AgentRecord::restore_warning`]).
     pub restore_warning: Option<String>,
+    /// PRD #2662 M2: where the agent runs when that is not the daemon's
+    /// machine ([`crate::agent_pty::AgentRecord::placement`]).
+    pub placement: Option<crate::agent_pty::PlacementView>,
     /// Issue #929 (review on PR #2778, F8): the daemon lists this agent among
     /// its on-demand instances
     /// ([`crate::daemon_client::AgentListing::on_demand_instance_agents`]), so
@@ -222,6 +225,15 @@ struct StreamBackend {
     /// can move without this client asking at all, so the client tracks what it
     /// last REQUESTED here and reconciles against what the daemon answers.
     requested: Arc<Mutex<Option<(u16, u16)>>>,
+    /// PRD #2662 M4: whether this pane is drawn, for the daemon's sleep
+    /// check. Coalesced like `resize_tx`, and sent by `shown_task`.
+    shown_tx: tokio::sync::watch::Sender<Option<bool>>,
+    /// PRD #2662 M4: the worker sending `shown_tx`; aborted on `Drop`.
+    shown_task: Option<tokio::task::JoinHandle<()>>,
+    /// PRD #2662 M4: the viewer token and value last handed to `shown_task`,
+    /// so a steady frame sends nothing and a reattach (a new token) sends
+    /// again.
+    shown_sent: Mutex<Option<(Option<String>, bool)>>,
 }
 
 /// What a pane is attached to, read and replaced as ONE value (PRD #1666 part
@@ -434,6 +446,14 @@ pub enum PaneLostReason {
     /// now, named no daemon process, so there is no telling whether it is the
     /// one the pane's agent ran under. Not attached, for the same reason.
     DeckUnidentified,
+    /// PRD #2662 M9a: the pane's agent never started: the daemon lists it,
+    /// still, with its start failed ([`crate::agent_pty::LinkView::StartFailed`]),
+    /// until the pane is closed. Nothing will come back to attach to.
+    StartFailed,
+    /// PRD #2662 M9b: the pane's agent ended without being closed, and its
+    /// sandbox was kept: the daemon lists it until the pane is closed, which
+    /// deletes the sandbox ([`crate::agent_pty::PlacementView::kept`]).
+    SandboxKept,
 }
 
 impl PaneLostReason {
@@ -456,6 +476,8 @@ impl PaneLostReason {
             Self::DeckUnidentified => {
                 "The deck did not identify itself, so this pane was not reconnected — pane is disconnected. Close it to start over."
             }
+            Self::StartFailed => START_FAILED_MESSAGE,
+            Self::SandboxKept => SANDBOX_KEPT_MESSAGE,
         }
     }
 
@@ -464,6 +486,26 @@ impl PaneLostReason {
         "disconnected"
     }
 }
+
+/// PRD #2662 M9a: what typing into the pane of an agent that never started
+/// says; the desktop's terminal says the same (`START_FAILED_NOTICE` in its
+/// `terminalInput.ts`, CLAUDE.md rule 22).
+pub const START_FAILED_MESSAGE: &str =
+    "The agent did not start — pane is disconnected. Close it to start over.";
+
+/// PRD #2662 M9b: what a start says when its pane could not attach to an
+/// agent in Substrate, which is then not stopped.
+pub const KEPT_AFTER_FAILED_ATTACH: &str = "The agent was left running in Substrate with its sandbox: open it from the dashboard, or close it to delete the sandbox";
+
+/// PRD #2662 M9b (recheck 7): what a start says when its pane could not attach
+/// and the deck did not answer where its agents run: the agent is not stopped,
+/// since it may be in Substrate, and nothing is claimed about where it is.
+pub const KEPT_WITH_PLACE_UNKNOWN: &str = "The agent was not stopped and may still be running; where it runs was not confirmed. Open it from the dashboard, or close it there to stop it, which deletes its sandbox if it has one";
+
+/// PRD #2662 M9b: what typing into the pane of an agent that ended with its
+/// sandbox kept says; the desktop's terminal says the same
+/// (`SANDBOX_KEPT_NOTICE` in its `terminalInput.ts`, CLAUDE.md rule 22).
+pub const SANDBOX_KEPT_MESSAGE: &str = "The agent ended and its sandbox was kept — pane is disconnected. Close it to delete the sandbox.";
 
 /// The error every pane-input path returns when its send finds no receiver.
 ///
@@ -501,6 +543,9 @@ impl Drop for StreamBackend {
         // the cleanup window so a slow daemon can't keep the worker (and
         // its open socket FD) alive past pane removal.
         if let Some(h) = self.resize_task.take() {
+            h.abort();
+        }
+        if let Some(h) = self.shown_task.take() {
             h.abort();
         }
     }
@@ -912,6 +957,28 @@ const TRUST_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// render thread, before it counts the daemon as not re-arming.
 const DAEMON_REARM_FILE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// PRD #2662: the attached daemon's client and the runtime to ask it on, for a
+/// TUI view that sends its own requests off the render thread (the Substrate
+/// connection form). The client is the controller's own, so a TUI attached to
+/// a deck reaches that deck's daemon, wherever it runs.
+#[derive(Clone)]
+pub struct DaemonLink {
+    pub client: DaemonClient,
+    pub runtime: tokio::runtime::Handle,
+}
+
+impl DaemonLink {
+    /// Whether the daemon advertises `capability`, blocking the calling (TUI)
+    /// thread for at most `timeout`; `false` when it does not answer in time.
+    pub fn advertises(&self, capability: &str, timeout: Duration) -> bool {
+        self.runtime.block_on(async {
+            tokio::time::timeout(timeout, self.client.daemon_advertises(capability))
+                .await
+                .is_ok_and(|answer| answer.unwrap_or(false))
+        })
+    }
+}
+
 pub type HostMetricsAnswer = Result<crate::daemon_client::HostMetricsReport, String>;
 
 /// PRD #1258 M3 — fetches the attached daemon's host sample for the TUI's host
@@ -1243,6 +1310,14 @@ impl EmbeddedPaneController {
     /// as one value, or `None` when this TUI has no pane for it.
     fn pane_attachment(&self, pane_id: &str) -> Option<PaneAttachment> {
         pane_attachment_in(&self.panes, pane_id)
+    }
+
+    /// PRD #2662: this controller's daemon client and runtime.
+    pub fn daemon_link(&self) -> DaemonLink {
+        DaemonLink {
+            client: self.client.clone(),
+            runtime: self.runtime.clone(),
+        }
     }
 
     pub fn host_metrics_reader(&self) -> HostMetricsReader {
@@ -1789,6 +1864,7 @@ impl EmbeddedPaneController {
         // Dropped immediately: an inert backend must not be able to resize an
         // agent that does not exist.
         let (resize_tx, _resize_rx) = tokio::sync::watch::channel::<Option<(u16, u16)>>(None);
+        let (shown_tx, _shown_rx) = tokio::sync::watch::channel::<Option<bool>>(None);
 
         let pane = Pane {
             backend: StreamBackend {
@@ -1804,6 +1880,9 @@ impl EmbeddedPaneController {
                 lost: Arc::new(Mutex::new(None)),
                 // Render-only seam: nothing requested, for the pane's life.
                 requested: Arc::new(Mutex::new(None)),
+                shown_tx,
+                shown_task: None,
+                shown_sent: Mutex::new(None),
             },
             screen: Arc::new(Mutex::new(parser)),
             name: pane_id.to_string(),
@@ -1978,6 +2057,42 @@ impl EmbeddedPaneController {
         // holding an optimistic value cannot suppress a needed request.
         set_parser_size_if_changed(&pane.screen, rows, cols);
         Ok(())
+    }
+
+    /// PRD #2662 M4: tell the daemon which panes are drawn this frame:
+    /// each pane in `drawn` is shown, every other is not. Sends only what
+    /// changed since the last call (or since the pane's viewer token did), so
+    /// a steady frame costs nothing.
+    pub fn set_shown_panes(&self, drawn: &[&str]) {
+        let panes = self.panes.lock().unwrap();
+        for (pane_id, pane) in panes.iter() {
+            let backend = &pane.backend;
+            if backend.shown_task.is_none() {
+                continue;
+            }
+            let shown = drawn.contains(&pane_id.as_str());
+            let token = backend.attached.lock().unwrap().viewer.clone();
+            let mut sent = backend.shown_sent.lock().unwrap();
+            let now = Some((token, shown));
+            if *sent != now {
+                *sent = now;
+                backend.shown_tx.send_replace(Some(shown));
+            }
+        }
+    }
+
+    /// PRD #2662 M4: what [`Self::set_shown_panes`] last sent for `pane_id`.
+    #[cfg(all(test, unix))]
+    fn shown_sent(&self, pane_id: &str) -> Option<bool> {
+        let panes = self.panes.lock().unwrap();
+        let sent = panes
+            .get(pane_id)?
+            .backend
+            .shown_sent
+            .lock()
+            .unwrap()
+            .clone();
+        sent.map(|(_, shown)| shown)
     }
 
     /// PRD #882 — this pane's viewer token, or `None` if the pane never attached
@@ -2169,6 +2284,9 @@ impl EmbeddedPaneController {
         authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
         // PRD #1790 review R7: a replay of the saved workspace.
         from_snapshot: bool,
+        // PRD #2662 M9a: what a deck in a cluster starts the agent from.
+        repository: Option<crate::substrate::repository::RepositorySource>,
+        size: Option<crate::substrate::settings::SizeSettings>,
     ) -> Result<String, PaneError> {
         // Tag the spawned process so daemon-spawned agents see
         // DOT_AGENT_DECK_PANE_ID and can emit hook events back to this
@@ -2185,6 +2303,8 @@ impl EmbeddedPaneController {
         let runtime = self.runtime.clone();
 
         let opts = StartAgentOptions {
+            repository,
+            size,
             command: command.map(|c| c.to_string()),
             cwd: cwd.map(|c| c.to_string()),
             display_name: Some(label.clone()),
@@ -2224,7 +2344,10 @@ impl EmbeddedPaneController {
         // Cleanup on `attach` error OR `attach` timeout is best-effort
         // and bounded by `CREATE_PANE_STOP_TIMEOUT`; the original attach
         // error (or synthesized timeout error) is what propagates.
-        let start_bound = create_pane_start_timeout();
+        let start_bound = match &opts.repository {
+            Some(_) => crate::substrate::repository::START_TIMEOUT,
+            None => create_pane_start_timeout(),
+        };
         // `journal/restore/247`: one bound covers the `Hello` that binds the
         // handle and the start itself, so whether the start request was
         // written decides what running out of it means.
@@ -2240,7 +2363,24 @@ impl EmbeddedPaneController {
                 // start's bound.
                 let start = async {
                     let client_for_calls = client.bound_to_current().await?;
-                    let id = if remember_command {
+                    // PRD #2662 M9d: a kind not every daemon knows (the
+                    // add-a-deck agents of the Add a deck overlay) is one
+                    // the daemon composes, so it goes through the start that
+                    // first checks the deck advertises it.
+                    let daemon_seeded =
+                        authoring_kind.filter(|kind| !kind.known_to_every_daemon());
+                    let id = if let (true, Some(kind)) = (remember_command, daemon_seeded) {
+                        match client_for_calls.start_form_authoring_agent(opts, kind).await? {
+                            GatedQuery::Answered(form) => form.agent_id,
+                            GatedQuery::Unsupported => {
+                                return Err(ClientError::Server(
+                                    "this deck is too old to start the agent that adds a deck; \
+                                     nothing was started"
+                                        .to_string(),
+                                ));
+                            }
+                        }
+                    } else if remember_command {
                         client_for_calls
                             .start_client_seeded_form_agent(opts, authoring_kind)
                             .await
@@ -2274,7 +2414,7 @@ impl EmbeddedPaneController {
                                 format!(
                                     "the daemon did not answer within {}s, before the start \
                                      was sent; the agent was not started",
-                                    CREATE_PANE_START_TIMEOUT.as_secs()
+                                    start_bound.as_secs()
                                 ),
                             ),
                         )));
@@ -2288,7 +2428,7 @@ impl EmbeddedPaneController {
                                 "the daemon did not answer the start within {}s; the agent \
                                  may still appear, so check the dashboard before starting \
                                  it again",
-                                CREATE_PANE_START_TIMEOUT.as_secs()
+                                start_bound.as_secs()
                             ),
                         ))));
                     }
@@ -2305,7 +2445,7 @@ impl EmbeddedPaneController {
                     // waiting for the first layout sweep means a second client
                     // attaching in between cannot size the agent as if this pane
                     // were not there.
-                    client_for_calls.attach_as_viewer(&id, Some((rows, cols))),
+                    client_for_calls.attach_as_viewer_hidden(&id, Some((rows, cols))),
                 )
                 .await
                 {
@@ -2319,6 +2459,37 @@ impl EmbeddedPaneController {
                         ),
                     )),
                 };
+
+                // PRD #2662 M9b: on a deck whose agents run in Substrate the
+                // agent is not stopped: its sandbox may already hold work, and
+                // only a person's close deletes it. It stays listed, with a
+                // card in every client, for a person to open or close. An
+                // agent of a deck that does not say what it is is kept too, so
+                // nothing is deleted on a guess, and the message says that
+                // where it runs was not confirmed (recheck 7).
+                let kept = match tokio::time::timeout(
+                    CREATE_PANE_STOP_TIMEOUT,
+                    client_for_calls.capabilities(),
+                )
+                .await
+                {
+                    Ok(Ok(caps)) => caps
+                        .supports(crate::daemon_protocol::CAP_CLUSTER_DECK)
+                        .then_some(KEPT_AFTER_FAILED_ATTACH),
+                    Ok(Err(_)) | Err(_) => Some(KEPT_WITH_PLACE_UNKNOWN),
+                };
+                if let Some(kept) = kept {
+                    tracing::warn!(
+                        agent_id = %id,
+                        error = %attach_err,
+                        kept,
+                        "create_stream_pane: the pane could not attach to its agent, which is not \
+                         stopped"
+                    );
+                    return Err(CreateFailure::MayHaveStarted(ClientError::Server(format!(
+                        "{attach_err}. {kept}"
+                    ))));
+                }
 
                 // Best-effort, bounded cleanup. On failure OR timeout we
                 // log at warn (the daemon-side agent may be leaked) but
@@ -2470,6 +2641,19 @@ impl EmbeddedPaneController {
             Arc::clone(&shared_attached),
             Arc::clone(&parser),
         ));
+        // PRD #2662 M4: every attach here says its pane is hidden, so the
+        // daemon has heard `false` for this token; the frame that draws the
+        // pane sends `true`.
+        let (shown_tx, shown_rx) = tokio::sync::watch::channel::<Option<bool>>(None);
+        let shown_sent = Mutex::new(Some((
+            shared_attached.lock().unwrap().viewer.clone(),
+            false,
+        )));
+        let shown_task = runtime.spawn(shown_worker(
+            shown_rx,
+            self.client.clone(),
+            Arc::clone(&shared_attached),
+        ));
 
         let parser_for_task = Arc::clone(&parser);
         let mouse_mode_for_task = Arc::clone(&mouse_mode);
@@ -2536,6 +2720,9 @@ impl EmbeddedPaneController {
                 resize_task: Some(resize_task),
                 lost,
                 requested,
+                shown_tx,
+                shown_task: Some(shown_task),
+                shown_sent,
             },
             screen: parser,
             name,
@@ -2665,7 +2852,7 @@ impl EmbeddedPaneController {
                     // thing that can move the size afterwards is another client.
                     // The pane's real target arrives one frame later from
                     // `resize_panes_to_layout` and reconciles it.
-                    client_for_attach.attach_as_viewer(&id_for_attach, viewport_for_attach),
+                    client_for_attach.attach_as_viewer_hidden(&id_for_attach, viewport_for_attach),
                 )
                 .await
             });
@@ -2787,6 +2974,7 @@ impl EmbeddedPaneController {
                     .map(std::path::PathBuf::from),
                 incarnation: attached_on,
                 restore_warning: record.restore_warning.clone(),
+                placement: record.placement.clone(),
                 on_demand_instance,
             });
         }
@@ -3039,7 +3227,7 @@ impl EmbeddedPaneController {
                 HYDRATE_ATTACH_TIMEOUT,
                 // PRD #882: see the sibling hydration attach — the daemon's own
                 // geometry, so this viewer joins the policy without changing it.
-                client_for_attach.attach_as_viewer(&id_for_attach, viewport_for_attach),
+                client_for_attach.attach_as_viewer_hidden(&id_for_attach, viewport_for_attach),
             )
             .await
         }) {
@@ -4479,6 +4667,15 @@ async fn run_pane_io_task(
                 });
                 break 'outer;
             }
+            Err(ReattachEnd::Over(reason)) => {
+                tracing::info!(
+                    pane_id = %pane_id,
+                    reason = ?reason,
+                    "auto-reattach: the pane's agent is over until it is closed; not reattaching"
+                );
+                *lost.lock().unwrap() = Some(reason);
+                break 'outer;
+            }
             Err(ReattachEnd::GaveUp(gave_up)) => {
                 // See the `warn!` rationale above: terminal and user-visible.
                 // `reason` now separates "the daemon stopped answering" from
@@ -4520,6 +4717,10 @@ async fn run_pane_io_task(
 
 /// How a [`resolve_and_reattach`] lookup ended without an attach.
 enum ReattachEnd {
+    /// PRD #2662 M9a, M9b: the daemon lists the pane's agent with its start
+    /// failed, or ended with its sandbox kept: nothing will take its place
+    /// until the pane is closed. Carries what the pane then says.
+    Over(PaneLostReason),
     /// It ran out its budget; the struct says why.
     GaveUp(ReattachGiveUp),
     /// PRD #1666 part 2 (G-fix5): a check on the lookup's bound handle refused
@@ -4776,10 +4977,26 @@ async fn resolve_and_reattach(
                 // with the count, so neither can survive as stale evidence.
                 trailing_list_errors = 0;
                 last_list_error = None;
-                let new_id_opt = records
+                let listed = records
                     .into_iter()
-                    .find(|r| r.pane_id_env.as_deref() == Some(pane_id_env))
-                    .map(|r| r.id);
+                    .find(|r| r.pane_id_env.as_deref() == Some(pane_id_env));
+                // PRD #2662 M9a, M9b: an agent whose start failed, or that
+                // ended with its sandbox kept, stays listed until its pane is
+                // closed, and attaching to it again would only end again.
+                if let Some(placement) = listed
+                    .as_ref()
+                    .and_then(|r| r.placement.as_ref())
+                    .filter(|p| p.is_over())
+                {
+                    return Err(ReattachEnd::Over(
+                        if placement.link == crate::agent_pty::LinkView::StartFailed {
+                            PaneLostReason::StartFailed
+                        } else {
+                            PaneLostReason::SandboxKept
+                        },
+                    ));
+                }
+                let new_id_opt = listed.map(|r| r.id);
                 match new_id_opt {
                     None => {
                         // AUTHORITATIVE: the daemon answered and has no agent for
@@ -4795,7 +5012,7 @@ async fn resolve_and_reattach(
                     // attach below), and the next round lists again — which,
                     // on the pane's bound lookup, refuses the successor.
                     Some(new_id) => match bound_to_known(client, incarnation.as_ref())
-                        .attach_as_viewer(&new_id, viewport)
+                        .attach_as_viewer_hidden(&new_id, viewport)
                         .await
                     {
                         Ok(conn) => return Ok((new_id, conn)),
@@ -4929,6 +5146,112 @@ async fn resize_worker(
                     timeout_ms = RESIZE_DAEMON_TIMEOUT.as_millis() as u64,
                     "resize-agent timed out (transient — next resize will reconcile)"
                 );
+            }
+        }
+    }
+}
+
+/// PRD #2662 M4: per-pane worker telling the daemon whether the pane is
+/// drawn, so an agent in Substrate whose pane nobody sees may sleep and one
+/// that is shown wakes. Coalesced like [`resize_worker`]; exits when
+/// `shown_tx` drops. A daemon that does not read the signal is sent nothing
+/// ([`DaemonClient::set_viewer_shown`] withholds).
+async fn shown_worker(
+    rx: tokio::sync::watch::Receiver<Option<bool>>,
+    client: DaemonClient,
+    attached: Arc<Mutex<PaneAttachment>>,
+) {
+    send_shown_until_current(rx, |shown| {
+        let client = client.clone();
+        let attached = Arc::clone(&attached);
+        async move {
+            let held = attached.lock().unwrap().clone();
+            let Some(token) = held.viewer.clone() else {
+                return ShownSend::Done;
+            };
+            let bound = held.client(&client);
+            match tokio::time::timeout(
+                RESIZE_DAEMON_TIMEOUT,
+                bound.set_viewer_shown(&held.agent_id, &token, shown),
+            )
+            .await
+            {
+                Ok(Ok(_)) => ShownSend::Done,
+                Ok(Err(e)) => {
+                    tracing::debug!(
+                        agent_id = %held.agent_id,
+                        shown,
+                        error = %e,
+                        "set-viewer-shown failed"
+                    );
+                    ShownSend::Failed
+                }
+                Err(_) => {
+                    tracing::debug!(agent_id = %held.agent_id, shown, "set-viewer-shown timed out");
+                    ShownSend::Failed
+                }
+            }
+        }
+    })
+    .await;
+}
+
+/// Qodo finding 11: the first wait before a failed shown update is sent
+/// again, doubling up to [`SHOWN_RETRY_MAX`].
+const SHOWN_RETRY_FIRST: Duration = Duration::from_millis(250);
+/// The longest wait between retries of a failed shown update.
+const SHOWN_RETRY_MAX: Duration = Duration::from_secs(5);
+
+/// How one [`shown_worker`] send ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShownSend {
+    /// Recorded, withheld from a daemon that does not read it, or there is
+    /// no viewer to send it for: nothing to retry.
+    Done,
+    /// It did not reach the daemon.
+    Failed,
+}
+
+/// [`shown_worker`]'s loop: send each value `rx` holds with `send`. Qodo
+/// finding 11: [`EmbeddedPaneController::set_shown_panes`] hands a value
+/// over once, so one that fails to reach the daemon is sent again here,
+/// after [`SHOWN_RETRY_FIRST`] and then less often, up to
+/// [`SHOWN_RETRY_MAX`] apart, until it lands or a newer value replaces it;
+/// otherwise a visible pane would stay registered hidden until the layout
+/// changed.
+async fn send_shown_until_current<F, Fut>(
+    mut rx: tokio::sync::watch::Receiver<Option<bool>>,
+    mut send: F,
+) where
+    F: FnMut(bool) -> Fut,
+    Fut: std::future::Future<Output = ShownSend>,
+{
+    let mut pending = None;
+    loop {
+        let shown = match pending.take() {
+            Some(shown) => shown,
+            None => {
+                if rx.changed().await.is_err() {
+                    return;
+                }
+                match *rx.borrow_and_update() {
+                    Some(shown) => shown,
+                    None => continue,
+                }
+            }
+        };
+        let mut wait = SHOWN_RETRY_FIRST;
+        while send(shown).await == ShownSend::Failed {
+            tokio::select! {
+                changed = rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    // A newer value replaces the one being retried.
+                    pending = *rx.borrow_and_update();
+                    break;
+                }
+                () = tokio::time::sleep(wait) => wait = (wait * 2).min(SHOWN_RETRY_MAX),
             }
         }
     }
@@ -5547,7 +5870,6 @@ impl PaneController for EmbeddedPaneController {
     fn try_hydrate_pane(&self, card: &BoundPane) -> bool {
         self.hydrate_pane(card)
     }
-
     fn focus_pane(&self, pane_id: &str) -> Result<(), PaneError> {
         let mut panes = self.panes.lock().unwrap();
         if !panes.contains_key(pane_id) {
@@ -5588,6 +5910,17 @@ impl PaneController for EmbeddedPaneController {
         // agent that is not coming.
         let removed = self.panes.lock().unwrap().remove(pane_id);
         removed.is_some()
+    }
+
+    /// Asked through the capability handshake (cached per endpoint). A daemon
+    /// that does not answer in time reads as one on a machine.
+    fn deck_in_cluster(&self) -> bool {
+        let client = self.client.clone();
+        self.runtime.block_on(async move {
+            let capabilities =
+                tokio::time::timeout(TRUST_REQUEST_TIMEOUT, client.capabilities()).await;
+            matches!(capabilities, Ok(Ok(caps)) if caps.supports(crate::daemon_protocol::CAP_CLUSTER_DECK))
+        })
     }
 
     /// Issue #929: asked of the daemon this controller attaches to, through
@@ -5657,6 +5990,8 @@ impl PaneController for EmbeddedPaneController {
             opts.remember_command,
             opts.authoring_kind,
             opts.from_snapshot,
+            opts.repository,
+            opts.size,
         );
         result.map(|id| (id, resolved))
     }
@@ -5740,6 +6075,7 @@ impl PaneController for EmbeddedPaneController {
     fn close_pane_keeping_worktree(&self, pane_id: &str) -> Result<(), PaneError> {
         self.close_pane_with(pane_id, true)
     }
+
     fn list_panes(&self) -> Result<Vec<PaneInfo>, PaneError> {
         let panes = self.panes.lock().unwrap();
         let mut list: Vec<(u64, PaneInfo)> = panes
@@ -6453,6 +6789,8 @@ mod tests {
             PaneLostReason::AgentGone,
             PaneLostReason::DeckRestarted,
             PaneLostReason::DeckUnidentified,
+            PaneLostReason::StartFailed,
+            PaneLostReason::SandboxKept,
         ] {
             let msg = reason.user_message();
             assert!(
@@ -8191,6 +8529,83 @@ mod tests {
             drop((controller, other));
             registry.shutdown_all();
         }
+
+        /// The viewer `agent`'s one viewer says it is: `Some(true)` shown,
+        /// `Some(false)` hidden.
+        fn viewer_shown(registry: &AgentPtyRegistry, agent: &str) -> Option<Option<bool>> {
+            let viewers = registry.viewers_of(agent);
+            assert!(viewers.len() <= 1, "{viewers:?}");
+            viewers.values().next().map(|viewer| viewer.shown)
+        }
+
+        /// Scenario: Two agents run under a real daemon and the TUI hydrates both panes, then draws one pane, then the other, then none, and an agent is replaced under a drawn pane. Every attach says its pane is hidden, so no agent counts as viewed until a frame draws it; each frame shows exactly the panes it draws; and the re-attach to the replacement is shown again on the next frame.
+        #[spec("substrate/sleep/013")]
+        #[test]
+        fn sleep_013_the_tui_shows_the_panes_it_draws_and_hides_the_rest() {
+            let runtime = runtime();
+            let (_dir, path, registry) = real_daemon(&runtime);
+            let spawn = |pane: &str| {
+                registry
+                    .spawn_agent(SpawnOptions {
+                        command: Some("/bin/cat"),
+                        env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
+                        ..SpawnOptions::default()
+                    })
+                    .expect("spawn a PTY agent")
+            };
+            let a = spawn("shown-a");
+            let b = spawn("shown-b");
+            let controller = EmbeddedPaneController::new(path, runtime.handle().clone());
+            assert_eq!(controller.hydrate_from_daemon().expect("listed").len(), 2);
+            assert_eq!(
+                viewer_shown(&registry, &a),
+                Some(Some(false)),
+                "hidden at attach"
+            );
+            assert_eq!(
+                viewer_shown(&registry, &b),
+                Some(Some(false)),
+                "hidden at attach"
+            );
+            assert!(!registry.shown_by_anyone(&a) && !registry.shown_by_anyone(&b));
+
+            controller.set_shown_panes(&["shown-a"]);
+            wait_until("a is shown", || {
+                viewer_shown(&registry, &a) == Some(Some(true))
+            });
+            assert_eq!(viewer_shown(&registry, &b), Some(Some(false)));
+
+            controller.set_shown_panes(&["shown-b"]);
+            wait_until("b is shown and a hidden", || {
+                viewer_shown(&registry, &b) == Some(Some(true))
+                    && viewer_shown(&registry, &a) == Some(Some(false))
+            });
+
+            controller.set_shown_panes(&[]);
+            wait_until("neither is shown", || {
+                viewer_shown(&registry, &a) == Some(Some(false))
+                    && viewer_shown(&registry, &b) == Some(Some(false))
+            });
+
+            controller.set_shown_panes(&["shown-a"]);
+            wait_until("a is shown again", || {
+                viewer_shown(&registry, &a) == Some(Some(true))
+            });
+            registry.close_agent(&a).expect("close a");
+            let replacement = spawn("shown-a");
+            wait_until("the pane re-attached hidden", || {
+                viewer_shown(&registry, &replacement) == Some(Some(false))
+            });
+            controller.set_shown_panes(&["shown-a"]);
+            wait_until("the drawn pane's new viewer is shown", || {
+                viewer_shown(&registry, &replacement) == Some(Some(true))
+            });
+            assert_eq!(controller.shown_sent("shown-a"), Some(true));
+            assert_eq!(controller.shown_sent("shown-b"), Some(false));
+
+            drop(controller);
+            registry.shutdown_all();
+        }
     }
 }
 
@@ -8414,6 +8829,133 @@ mod start_timeout_tests {
             drop(controller);
         }
         START_TIMEOUT_FOR_TEST.with(|bound| bound.set(None));
+        drop(runtime);
+    }
+
+    /// What [`refusing_attach_daemon`]'s daemon says about where its agents run.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum DeckSays {
+        InItsCluster,
+        OnAMachine,
+        /// Nothing: it hangs up on the question once an agent was started.
+        Nothing,
+    }
+
+    /// A daemon that answers `Hello` (advertising a deck in its cluster when
+    /// `deck` says so), starts every agent as `7`, refuses every attach, and
+    /// counts the `stop-agent` requests it is sent.
+    fn refusing_attach_daemon(
+        runtime: &tokio::runtime::Runtime,
+        deck: DeckSays,
+    ) -> (tempfile::TempDir, PathBuf, Arc<AtomicUsize>) {
+        static BIND_LOCK: Mutex<()> = Mutex::new(());
+        let (dir, path, listener) = {
+            let _guard = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let _runtime = runtime.enter();
+            let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
+            let path = dir.path().join("attach-refused.sock");
+            let listener = bind_attach_listener(&path).expect("bind the attach socket");
+            (dir, path, listener)
+        };
+        let stops = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&stops);
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        runtime.spawn(async move {
+            while let Ok(mut stream) = listener.accept().await {
+                let seen = Arc::clone(&seen);
+                let started = Arc::clone(&started);
+                tokio::spawn(async move {
+                    loop {
+                        let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await else {
+                            return;
+                        };
+                        let request: serde_json::Value =
+                            serde_json::from_slice(&payload).expect("a JSON request");
+                        let reply = match request["op"].as_str() {
+                            // Asked what it is after the start, it hangs up.
+                            Some("hello")
+                                if deck == DeckSays::Nothing && started.load(Ordering::SeqCst) =>
+                            {
+                                return;
+                            }
+                            Some("hello") => {
+                                let mut reply =
+                                    AttachResponse::hello(PROTOCOL_VERSION).with_capabilities();
+                                if deck == DeckSays::InItsCluster
+                                    && let Some(caps) = reply.capabilities.as_mut()
+                                {
+                                    caps.push(crate::daemon_protocol::CAP_CLUSTER_DECK.into());
+                                }
+                                reply.instance_id = Some("attach-refused-067".into());
+                                reply
+                            }
+                            Some("start-agent") => {
+                                started.store(true, Ordering::SeqCst);
+                                AttachResponse::with_id("7".into())
+                            }
+                            Some("stop-agent") => {
+                                seen.fetch_add(1, Ordering::SeqCst);
+                                AttachResponse::ok()
+                            }
+                            Some("attach-stream") => AttachResponse::err("refused by the test"),
+                            _ => AttachResponse::ok(),
+                        };
+                        if write_resp(&mut stream, &reply).await.is_err() {
+                            return;
+                        }
+                        if request["op"] == "hello" && request["follow_on"] != true {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (dir, path, stops)
+    }
+
+    /// Scenario: Open an agent pane against a daemon that starts the agent
+    /// and then refuses the pane's attach. On a deck whose agents run in
+    /// Substrate, or one that does not say where they run, the start fails
+    /// saying the agent was left running and which of the two it is. On a
+    /// deck on a machine the pane stops the agent.
+    #[spec("substrate/restart/068")]
+    #[test]
+    fn restart_068_a_pane_that_cannot_attach_leaves_an_agent_in_substrate_running() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build the test runtime");
+        for deck in [
+            DeckSays::InItsCluster,
+            DeckSays::OnAMachine,
+            DeckSays::Nothing,
+        ] {
+            let (_dir, path, stops) = refusing_attach_daemon(&runtime, deck);
+            let controller =
+                EmbeddedPaneController::new(path, runtime.handle().clone()).with_protocol_gate();
+            let created = controller.create_pane_with_options(
+                Some("cat"),
+                None,
+                crate::pane::AgentSpawnOptions::default(),
+            );
+            let Err(PaneError::MayHaveStarted(message)) = created else {
+                panic!("the start must fail as may-have-started ({deck:?}): {created:?}");
+            };
+            let stopped = usize::from(deck == DeckSays::OnAMachine);
+            assert_eq!(stops.load(Ordering::SeqCst), stopped, "{deck:?}: stops");
+            assert_eq!(
+                message.contains(KEPT_AFTER_FAILED_ATTACH),
+                deck == DeckSays::InItsCluster,
+                "{deck:?}: {message}"
+            );
+            assert_eq!(
+                message.contains(KEPT_WITH_PLACE_UNKNOWN),
+                deck == DeckSays::Nothing,
+                "{deck:?}: {message}"
+            );
+            drop(controller);
+        }
         drop(runtime);
     }
 }
@@ -9254,6 +9796,71 @@ mod resize_worker_tests {
         }
         worker.abort();
         drop(resize_tx);
+    }
+}
+
+#[cfg(test)]
+mod shown_worker_tests {
+    use super::*;
+
+    /// Scenario: The TUI draws a pane and tells the daemon it is shown, but that message fails to reach the daemon. With nothing changing on screen, the TUI sends it again after a short wait and stops once it is recorded; a newer value that arrives while it waits replaces the one being retried (Qodo finding 11).
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_shown_update_is_retried_until_it_lands_or_is_replaced() {
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let sends = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let failures = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+        let worker = tokio::spawn({
+            let sends = Arc::clone(&sends);
+            let failures = Arc::clone(&failures);
+            send_shown_until_current(rx, move |shown| {
+                sends.lock().unwrap().push(shown);
+                let fail = failures.load(std::sync::atomic::Ordering::SeqCst) > 0;
+                if fail {
+                    failures.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                async move {
+                    if fail {
+                        ShownSend::Failed
+                    } else {
+                        ShownSend::Done
+                    }
+                }
+            })
+        });
+        let settle = || async {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        };
+
+        // Shown fails once, and lands on the retry with no new frame.
+        tx.send_replace(Some(true));
+        settle().await;
+        assert_eq!(*sends.lock().unwrap(), [true]);
+        tokio::time::sleep(SHOWN_RETRY_MAX).await;
+        settle().await;
+        assert_eq!(*sends.lock().unwrap(), [true, true], "retried, once");
+        tokio::time::sleep(SHOWN_RETRY_MAX * 4).await;
+        settle().await;
+        assert_eq!(
+            sends.lock().unwrap().len(),
+            2,
+            "nothing more once it landed"
+        );
+
+        // A failed hide is replaced by a show before its retry: only the show
+        // is sent next.
+        failures.store(1, std::sync::atomic::Ordering::SeqCst);
+        tx.send_replace(Some(false));
+        settle().await;
+        tx.send_replace(Some(true));
+        settle().await;
+        tokio::time::sleep(SHOWN_RETRY_MAX).await;
+        settle().await;
+        assert_eq!(*sends.lock().unwrap(), [true, true, false, true]);
+
+        drop(tx);
+        worker.await.unwrap();
     }
 }
 

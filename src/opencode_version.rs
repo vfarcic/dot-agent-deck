@@ -698,11 +698,33 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--hostname",
 ];
 
+/// Whether `arg`, an OpenCode flag as typed, takes the next word as its value:
+/// a [`VALUE_FLAGS`] flag written without `=`, or short flags given together
+/// whose first one that takes a value is the last (`-cm`, but not `-mc`, where
+/// `c` is the value of `-m`).
+pub(crate) fn takes_next_word(arg: &str) -> bool {
+    if arg.contains('=') {
+        return false;
+    }
+    if arg.starts_with("--") {
+        return VALUE_FLAGS.contains(&arg);
+    }
+    let takes = |c: char| {
+        VALUE_FLAGS
+            .iter()
+            .any(|flag| flag.strip_prefix('-') == Some(c.encode_utf8(&mut [0; 4])))
+    };
+    arg.strip_prefix('-')
+        .and_then(|letters| letters.find(takes).map(|at| &letters[at..]))
+        .is_some_and(|from| from.chars().count() == 1)
+}
+
 /// The index in `args` (a command's words after its program) of the first
 /// word that is not a flag or a flag's value: OpenCode's subcommand, or a
 /// directory, when the command names one. Flags may come before the
 /// subcommand (`opencode --auto mini`, accepted by 2.2.5), so they are
-/// skipped; a [`VALUE_FLAGS`] flag written without `=` skips its value too.
+/// skipped, each with the value it takes from the next word
+/// ([`takes_next_word`]).
 pub fn first_positional<S: AsRef<str>>(args: &[S]) -> Option<usize> {
     let mut n = 0;
     while let Some(arg) = args.get(n).map(AsRef::as_ref) {
@@ -710,11 +732,7 @@ pub fn first_positional<S: AsRef<str>>(args: &[S]) -> Option<usize> {
             return (n + 1 < args.len()).then_some(n + 1);
         }
         if arg.starts_with('-') && arg.len() > 1 {
-            n += if !arg.contains('=') && VALUE_FLAGS.contains(&arg) {
-                2
-            } else {
-                1
-            };
+            n += if takes_next_word(arg) { 2 } else { 1 };
             continue;
         }
         return Some(n);

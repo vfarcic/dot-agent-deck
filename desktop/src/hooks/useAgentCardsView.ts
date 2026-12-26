@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { actionLabel, cardTarget, disabledReasonSentence, placeCards, placedCardKey, pruneCardResults, readOverviewMode, sendableUnread, stepCard, writeOverviewMode, type CardResults, type CardStep, type OverviewMode, type PlacedCard } from "../lib/agentCards";
+import { actionLabel, cardIncarnation, cardTarget, disabledReasonSentence, placeCards, placedCardKey, pruneCardResults, readOverviewMode, sendableUnread, stepCard, writeOverviewMode, type CardResults, type CardStep, type OverviewMode, type PlacedCard } from "../lib/agentCards";
 import { boundOpenCards, cardTree, openableReference, pathTo, pruneOpenCards, readOpenCards, writeOpenCards } from "../lib/agentCardsTree";
 import { newCardRequestId } from "../lib/bridge";
 import type { CardReferenceTarget } from "../lib/prBrowser";
@@ -240,7 +240,7 @@ function selectedBatchCards(placed: readonly PlacedCard[], selected: ReadonlySet
 }
 
 function sameIncarnation(card: PlacedCard, incarnation: string | undefined): boolean {
-  return incarnation === undefined || card.entry.instance_id === "" || card.entry.instance_id === incarnation;
+  return incarnation === undefined || card.entry.instance_id === "" || cardIncarnation(card) === incarnation;
 }
 
 /**

@@ -1,0 +1,1051 @@
+//! PRD #2662 M9f: starting a team, or one agent, from a repository.
+//!
+//! A start has three parts. [`resolve`] reads the repository and answers what
+//! would run, what decides its permissions and whether the deck trusts that.
+//! [`prepare`] works the same out again from the same commit, refuses it when
+//! it is not what the client showed, and keeps it on the deck's volume as a
+//! run. Each agent of the run is then started like any other, naming the run,
+//! and [`admit`] is asked at the one place every start on a cluster deck
+//! passes: the launch has to be the run's, and the run trusted at that
+//! moment, so a run prepared before its trust was taken back starts nothing.
+//!
+//! A run is a folder: what was approved, and the project file at the run's
+//! commit. A team's agents have that folder as their orchestration's
+//! directory, so what reads the project file for a delegate, a new instance
+//! or a restarted daemon reads the pinned one, on whatever commit the branch
+//! is by then.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use super::bootstrap::{self, For, Known};
+use super::repository::{
+    ApprovedStart, PreparedRepositoryStart, RepositoryRole, RepositorySource, RepositoryStart,
+    RepositoryTrust, ResolvedRepository,
+};
+use super::repository_trust::{self as trust, Permissions, Started, TeamSetup, Verdict, shown};
+use crate::agent_pty::{AgentPtyRegistry, SpawnOptions, TabMembership};
+use crate::event::AgentType;
+use crate::orchestrator_context::{Attendance, compose_orchestrator_context};
+use crate::project_config::{CONFIG_FILE_NAME, OrchestrationConfig, OrchestrationRoleConfig};
+
+/// The runs' folder, in the deck's state directory.
+const FOLDER: &str = "repository-runs";
+/// What was approved, in a run's own folder.
+const FILE: &str = "run.json";
+/// How long a run nothing was started from is kept.
+const UNUSED_FOR: Duration = Duration::from_secs(60 * 60);
+
+const NO_STATE: &str = "this deck has no volume to keep its starts on. Nothing was started.";
+
+/// Why a start that names a repository and no run is refused.
+const PREPARE_FIRST: &str = "a start from a repository is prepared first, so the deck can check \
+     what its agents may do there. Nothing was started.";
+
+const UNKNOWN_RUN: &str = "that start is not one this deck prepared, or it was prepared too long \
+     ago: start it from its repository again. Nothing was started.";
+
+const NOT_WHAT_WAS_SHOWN: &str = "the repository, or what its agents may do, is not what was \
+     shown: look at it again before you start it. Nothing was started.";
+
+const READ_AGAIN: &str = "the deck no longer remembers that commit of the repository: resolve the \
+     repository again. Nothing was started.";
+
+const UNSAFE_NAME: &str = "the repository's project file has a team or a role with hidden \
+     characters, or what looks like a credential, in its name: rename it. Nothing was started.";
+
+const NOT_THE_RUNS: &str = "this start is not the one that was approved for the repository: its \
+     agent, command or credentials differ. Start it from its repository again. Nothing was \
+     started.";
+
+/// One prepared start.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Run {
+    /// The repository's canonical URL, which its trust is kept under.
+    url: String,
+    source: RepositorySource,
+    commit: String,
+    started: Started,
+    permissions: Permissions,
+    /// The orchestrator's first message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<String>,
+}
+
+/// What a client asks [`prepare`] for.
+pub(crate) struct Ask {
+    pub source: RepositorySource,
+    pub commit: String,
+    pub digest: String,
+    pub what: What,
+    /// The team's task.
+    pub task: Option<String>,
+    /// Whether a person approves what they were shown.
+    pub approved: bool,
+}
+
+/// What is started from a repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum What {
+    /// The team of this name; any of the project's, to [`resolve`].
+    Team(Option<String>),
+    /// One agent, with this command, and its type when that does not say it.
+    Agent(String, Option<AgentType>),
+}
+
+impl What {
+    pub(crate) fn of(
+        command: Option<String>,
+        agent: Option<AgentType>,
+        orchestration: Option<String>,
+    ) -> Self {
+        match command {
+            Some(command) => What::Agent(command, agent),
+            None => What::Team(orchestration),
+        }
+    }
+
+    fn read_for(&self) -> For {
+        match self {
+            What::Team(_) => For::Team,
+            What::Agent(command, _) => For::Agent(command.clone()),
+        }
+    }
+}
+
+/// What starting `what` from `source` would run, at the branch's newest
+/// commit, and whether the deck trusts it.
+pub(crate) async fn resolve(
+    registry: &Arc<AgentPtyRegistry>,
+    source: &RepositorySource,
+    what: &What,
+) -> Result<ResolvedRepository, String> {
+    let dir = state_dir(registry)?;
+    if let What::Agent(command, _) = what
+        && crate::dispatch::opens_an_interactive_shell(command)
+    {
+        return Err(super::repository::NOT_FOR_SHELLS.into());
+    }
+    let known = bootstrap::read(registry, source, what.read_for()).await?;
+    let starts = starts(&known, what)?;
+    let starts = starts
+        .iter()
+        .map(|start| start.view(registry, &dir, &known))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ResolvedRepository {
+        url: known.url.clone(),
+        branch: known.contents.branch.clone(),
+        commit: known.contents.commit.clone(),
+        starts,
+    })
+}
+
+/// Keep the start `ask` names as a run, once it is what the client showed
+/// and the deck trusts it: already, or because a person approves it now.
+pub(crate) async fn prepare(
+    registry: &Arc<AgentPtyRegistry>,
+    ask: Ask,
+) -> Result<PreparedRepositoryStart, String> {
+    let registry = Arc::clone(registry);
+    tokio::task::spawn_blocking(move || prepare_blocking(&registry, ask))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn prepare_blocking(
+    registry: &Arc<AgentPtyRegistry>,
+    ask: Ask,
+) -> Result<PreparedRepositoryStart, String> {
+    let dir = state_dir(registry)?;
+    let checkout = ask.source.checkout()?;
+    let url = ask.source.canonical().ok_or(UNKNOWN_RUN)?;
+    let known = bootstrap::recall(&url, &ask.commit, &checkout.subdir, &ask.what.read_for())
+        .ok_or(READ_AGAIN)?;
+    let start = starts(&known, &ask.what)?
+        .pop()
+        .ok_or("the repository has no team to start")?;
+    let permissions = start.permissions(registry, &known);
+    if trust::digest(&url, &ask.commit, &start.started, &permissions) != ask.digest {
+        return Err(NOT_WHAT_WAS_SHOWN.into());
+    }
+    let news = match trust::verdict(&dir, &url, &start.started, &permissions)? {
+        Verdict::Trusted { news } => {
+            trust::note_told(&dir, &url, &start.started, &permissions)?;
+            news
+        }
+        _ if ask.approved => {
+            trust::approve(&dir, &url, &start.started, &permissions)?;
+            Vec::new()
+        }
+        verdict => return Err(waits(&url, &verdict)),
+    };
+    prune(registry);
+    let context = start.team.as_ref().map(|team| {
+        let task = ask.task.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        compose_orchestrator_context(team, task, Attendance::Attended, None, true)
+    });
+    let id = crate::prep_token::random_hex128();
+    let project = dir.join(FOLDER).join(&id).join(&checkout.name);
+    let run = Run {
+        url,
+        source: RepositorySource {
+            branch: known.contents.branch.clone(),
+            subdirectory: checkout.subdir.clone(),
+            ..ask.source
+        },
+        commit: ask.commit,
+        started: start.started,
+        permissions,
+        context,
+    };
+    keep(&dir, &project, &run, known.contents.config.as_deref()).map_err(|e| {
+        format!("the deck could not keep the start on its volume: {e}. Nothing was started.")
+    })?;
+    Ok(PreparedRepositoryStart {
+        prepared: id,
+        project_dir: project.to_string_lossy().into_owned(),
+        news,
+    })
+}
+
+/// Write `run` and its project file, read only from here on.
+fn keep(dir: &Path, project: &Path, run: &Run, config: Option<&str>) -> std::io::Result<()> {
+    use crate::platform::fsperm::ensure_owner_only_dir;
+    let own = project.parent().unwrap_or(project);
+    for folder in [&dir.join(FOLDER), own, project] {
+        std::fs::create_dir_all(folder)?;
+        ensure_owner_only_dir(folder)?;
+    }
+    if let Some(config) = config {
+        let at = project.join(CONFIG_FILE_NAME);
+        super::cluster_state::write_owner_only(project, &at, config.as_bytes())?;
+    }
+    // Last: a folder without it is no run.
+    let bytes = serde_json::to_vec_pretty(run)?;
+    super::cluster_state::write_owner_only(own, &own.join(FILE), &bytes)
+}
+
+/// Why a start nobody approved waits.
+fn waits(url: &str, verdict: &Verdict) -> String {
+    let why = match verdict {
+        Verdict::Changed(changes) => format!(
+            "what decides what its agents may do changed since a person approved it: {}",
+            changes.join("; ")
+        ),
+        _ => "no person has approved it on this deck".to_string(),
+    };
+    format!(
+        "the deck does not start anything from {url} yet: {why}. A person has to start it once, \
+         from the TUI or the desktop app. Nothing was started."
+    )
+}
+
+/// Take back the trust in the repository at `url`. What runs goes on; nothing
+/// more is started from it until a person starts it again.
+pub(crate) fn revoke(registry: &Arc<AgentPtyRegistry>, url: &str) -> Result<bool, String> {
+    let source = RepositorySource {
+        url: url.to_string(),
+        ..Default::default()
+    };
+    // The checkout says why a URL is refused, without repeating it.
+    source.checkout()?;
+    let url = source.canonical().ok_or(UNKNOWN_RUN)?;
+    trust::revoke(&state_dir(registry)?, &url)
+}
+
+/// One thing a repository can start.
+struct Start {
+    started: Started,
+    team: Option<OrchestrationConfig>,
+    roles: Vec<OrchestrationRoleConfig>,
+    setup: TeamSetup,
+}
+
+/// What of `known` is `what`: each team with roles, or the one named, or the
+/// one agent.
+fn starts(known: &Known, what: &What) -> Result<Vec<Start>, String> {
+    let named = match what {
+        What::Agent(command, agent) => {
+            let declared = crate::agent_registry::ALL
+                .iter()
+                .find(|spec| Some(&spec.agent_type) == agent.as_ref())
+                .and_then(|spec| spec.detect_basenames.first());
+            let role = OrchestrationRoleConfig {
+                name: String::new(),
+                command: command.clone(),
+                agent: declared.map(|name| name.to_string()),
+                start: false,
+                description: None,
+                prompt_template: None,
+                clear: false,
+            };
+            let kind = role.resolved_agent_type().map(|a| a.to_string());
+            return Ok(vec![Start {
+                started: Started::Agent(kind.unwrap_or_default()),
+                team: None,
+                roles: vec![role],
+                setup: TeamSetup::default(),
+            }]);
+        }
+        What::Team(named) => named,
+    };
+    let config = known.config.as_ref().ok_or_else(|| {
+        format!("the repository has no {CONFIG_FILE_NAME} at its top, so it has no team to start")
+    })?;
+    let mut found: Vec<Start> = Vec::new();
+    for team in config.orchestrations.iter().filter(|o| !o.roles.is_empty()) {
+        if named.as_ref().is_some_and(|name| *name != team.name) {
+            continue;
+        }
+        // Clients name the team and its roles back to the deck, so what they
+        // are shown has to be the name.
+        let mut names = team.roles.iter().map(|role| &role.name).chain([&team.name]);
+        if names.any(|name| shown(name) != *name) {
+            return Err(UNSAFE_NAME.into());
+        }
+        let started = Started::Team(team.name.clone());
+        if found.iter().any(|one| one.started == started) {
+            return Err(format!(
+                "the repository's project file has two teams called {:?}, so the deck cannot tell \
+                 which one to start",
+                team.name
+            ));
+        }
+        found.push(Start {
+            started,
+            team: Some(team.clone()),
+            roles: team.roles.clone(),
+            setup: TeamSetup {
+                on_demand: team.on_demand,
+                worker_response_timeout_minutes: Some(config.worker_response_timeout_minutes),
+            },
+        });
+    }
+    if let (Some(name), true) = (named, found.is_empty()) {
+        return Err(format!("the repository has no team called {}", shown(name)));
+    }
+    Ok(found)
+}
+
+impl Start {
+    fn permissions(&self, registry: &AgentPtyRegistry, known: &Known) -> Permissions {
+        Permissions::of(
+            &known.contents,
+            &self.roles,
+            self.setup.clone(),
+            known.folder.as_deref(),
+            &registry.credentials(),
+        )
+    }
+
+    fn view(
+        &self,
+        registry: &AgentPtyRegistry,
+        dir: &Path,
+        known: &Known,
+    ) -> Result<RepositoryStart, String> {
+        let permissions = self.permissions(registry, known);
+        let start = self
+            .team
+            .as_ref()
+            .map(|team| team.live_orchestrator_seat([]));
+        let roles = self
+            .roles
+            .iter()
+            .enumerate()
+            .map(|(at, role)| {
+                let may = permissions
+                    .roles
+                    .get(&role.name)
+                    .cloned()
+                    .unwrap_or_default();
+                RepositoryRole {
+                    name: role.name.clone(),
+                    start: start == Some(at),
+                    agent: may.agent,
+                    command: shown(&may.command),
+                    description: role.description.as_deref().map(shown),
+                    credentials: may.credentials,
+                    files: may.files.keys().map(|path| shown(path)).collect(),
+                    any_change: may.tree.map(|_| format!("its {}", trust::ANY_CHANGE)),
+                }
+            })
+            .collect();
+        let trust = match trust::verdict(dir, &known.url, &self.started, &permissions)? {
+            Verdict::Trusted { news } => RepositoryTrust::Trusted { news },
+            Verdict::New => RepositoryTrust::New,
+            Verdict::Changed(changes) => RepositoryTrust::Changed { changes },
+        };
+        Ok(RepositoryStart {
+            orchestration: self.team.as_ref().map(|team| team.name.clone()),
+            default: self.team.as_ref().is_some_and(|team| team.default),
+            on_demand: self.team.as_ref().is_some_and(|team| team.on_demand),
+            digest: trust::digest(
+                &known.url,
+                &known.contents.commit,
+                &self.started,
+                &permissions,
+            ),
+            roles,
+            trust,
+        })
+    }
+}
+
+fn state_dir(registry: &AgentPtyRegistry) -> Result<PathBuf, String> {
+    registry
+        .cluster_state()
+        .map(|state| state.dir().to_path_buf())
+        .ok_or_else(|| NO_STATE.to_string())
+}
+
+/// The id of the run whose project folder `project` is.
+fn run_of(project: &Path) -> Option<&str> {
+    let own = project.parent()?;
+    let of_runs = own.parent()?.file_name()? == FOLDER;
+    let id = own.file_name()?.to_str()?;
+    (of_runs && is_id(id)).then_some(id)
+}
+
+/// Whether `project` is the folder of a run of this deck, a cluster deck.
+/// What a team there may do is decided by its repository's trust, at each
+/// start ([`admit`]), and not by the approvals a deck on a machine keeps for
+/// its own folders.
+pub(crate) fn is_run(registry: &AgentPtyRegistry, project: &Path) -> bool {
+    registry.deck_kind().is_cluster()
+        && state_dir(registry).is_ok_and(|dir| is_run_in(&dir, project))
+}
+
+fn is_run_in(state: &Path, project: &Path) -> bool {
+    run_of(project)
+        .is_some_and(|id| project.parent() == Some(state.join(FOLDER).join(id).as_path()))
+}
+
+fn is_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn load(dir: &Path, id: &str) -> Result<Run, String> {
+    if !is_id(id) {
+        return Err(UNKNOWN_RUN.into());
+    }
+    let own = dir.join(FOLDER).join(id);
+    let bytes =
+        super::cluster_state::read_trusted(&own.join(FILE)).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => UNKNOWN_RUN.to_string(),
+            _ => format!("the deck cannot read the start it prepared ({e}). Nothing was started."),
+        })?;
+    serde_json::from_slice(&bytes).map_err(|_| UNKNOWN_RUN.to_string())
+}
+
+/// What a start of the prepared run `id` runs, for a client that names only
+/// the run and the role.
+pub(crate) struct Prepared {
+    pub role: OrchestrationRoleConfig,
+    /// The orchestrator's first message.
+    pub context: Option<String>,
+}
+
+/// The role `membership` names of the team run `id`, as its pinned project
+/// file has it. `None` for a run of a single agent, whose start says all.
+pub(crate) fn role(
+    registry: &AgentPtyRegistry,
+    id: &str,
+    membership: Option<&TabMembership>,
+) -> Result<Option<Prepared>, String> {
+    let run = load(&state_dir(registry)?, id)?;
+    let Started::Team(_) = run.started else {
+        return Ok(None);
+    };
+    let (_, role) = seat(registry, &run, id, membership)?;
+    let context = is_start(membership).then(|| run.context.clone()).flatten();
+    Ok(Some(Prepared { role, context }))
+}
+
+fn is_start(membership: Option<&TabMembership>) -> bool {
+    matches!(
+        membership,
+        Some(TabMembership::Orchestration {
+            is_start_role: true,
+            ..
+        })
+    )
+}
+
+/// The seat in the team of run `id` that `membership` takes: the role's name
+/// in its project file, which an instance's own differs from, and the role.
+fn seat(
+    registry: &AgentPtyRegistry,
+    run: &Run,
+    id: &str,
+    membership: Option<&TabMembership>,
+) -> Result<(String, OrchestrationRoleConfig), String> {
+    let (
+        Started::Team(team),
+        Some(TabMembership::Orchestration {
+            name,
+            role_index,
+            is_start_role,
+            orchestration_cwd: Some(project),
+            ..
+        }),
+    ) = (&run.started, membership)
+    else {
+        return Err(NOT_THE_RUNS.into());
+    };
+    let project = Path::new(project);
+    let ours = state_dir(registry)?.join(FOLDER).join(id);
+    if name != team || project.parent() != Some(ours.as_path()) {
+        return Err(NOT_THE_RUNS.into());
+    }
+    let config = crate::project_config::load_project_config(project)
+        .ok()
+        .flatten()
+        .ok_or(UNKNOWN_RUN)?;
+    let team = config
+        .orchestrations
+        .iter()
+        .find(|o| o.name == *team && !o.roles.is_empty());
+    let team = team.ok_or(UNKNOWN_RUN)?;
+    let role = team.roles.get(*role_index).ok_or(NOT_THE_RUNS)?;
+    if *is_start_role != (*role_index == team.live_orchestrator_seat([])) {
+        return Err(NOT_THE_RUNS.into());
+    }
+    Ok((role.name.clone(), role.clone()))
+}
+
+/// Whether the deck may start `opts`, which names a run or is an agent of a
+/// team that has one: it is the launch that was approved, and the run's
+/// repository is trusted now. The launch then clones the run's commit, with
+/// nothing of the client's in its environment but its pane's id, and carries
+/// what it was approved as. Blocking.
+pub(crate) fn admit(
+    registry: &AgentPtyRegistry,
+    opts: &mut SpawnOptions<'_>,
+) -> Result<Option<ApprovedStart>, String> {
+    let team = match &opts.tab_membership {
+        Some(TabMembership::Orchestration {
+            orchestration_cwd: Some(project),
+            ..
+        }) => run_of(Path::new(project)).map(str::to_string),
+        _ => None,
+    };
+    let named = opts.repository.as_ref().map(|from| from.prepared.clone());
+    let shell = opts
+        .command
+        .is_none_or(crate::dispatch::opens_an_interactive_shell);
+    let id = match (named, team) {
+        // No preparation helps a shell.
+        (Some(None), _) if shell => return Err(super::repository::NOT_FOR_SHELLS.into()),
+        (Some(None), _) => return Err(PREPARE_FIRST.into()),
+        (Some(Some(id)), _) | (None, Some(id)) => id,
+        // No repository at all: the start's own check says so.
+        (None, None) => return Ok(None),
+    };
+    let dir = state_dir(registry)?;
+    let run = load(&dir, &id)?;
+    let name = match (&run.started, &opts.tab_membership) {
+        (Started::Agent(_), None) => String::new(),
+        (_, membership) => seat(registry, &run, &id, membership.as_ref())?.0,
+    };
+    let approved = run.permissions.roles.get(&name).ok_or(NOT_THE_RUNS)?;
+    let command = opts.command.unwrap_or_default();
+    // An agent type that was not declared is the command's own.
+    let agent = opts
+        .agent_type
+        .clone()
+        .or_else(|| AgentType::from_command(opts.command));
+    let credentials = trust::credentials_of(agent.as_ref(), &registry.credentials());
+    let agent = agent.map(|a| a.to_string()).unwrap_or_default();
+    if approved.command != command || approved.agent != agent || approved.credentials != credentials
+    {
+        return Err(NOT_THE_RUNS.into());
+    }
+    match trust::verdict(&dir, &run.url, &run.started, &run.permissions)? {
+        Verdict::Trusted { .. } => {}
+        verdict => return Err(waits(&run.url, &verdict)),
+    }
+    opts.cwd = None;
+    opts.repository = Some(RepositorySource {
+        commit: Some(run.commit),
+        prepared: Some(id),
+        ..run.source
+    });
+    // The shell a command runs in and the variables it reads could change
+    // what it does; the deck adds its own after this.
+    opts.env
+        .retain(|(name, _)| name == crate::agent_pty::DOT_AGENT_DECK_PANE_ID);
+    Ok(Some(ApprovedStart {
+        url: run.url,
+        started: run.started,
+    }))
+}
+
+/// Whether the agent that was approved as `start` may be run again in the
+/// sandbox it has: a person's approval of it is still there, for this version
+/// of it or another. Only a repository whose trust was taken back stops it; a
+/// new sandbox is [`admit`]'s. Blocking.
+pub(crate) fn may_run_again(
+    registry: &AgentPtyRegistry,
+    start: &ApprovedStart,
+) -> Result<(), String> {
+    if trust::approved(&state_dir(registry)?, &start.url, &start.started)? {
+        return Ok(());
+    }
+    Err(format!(
+        "the approval of {} was taken back, so the deck runs nothing more from it, and what runs \
+         now was left alone. A person has to start it from the New agent form once.",
+        start.url
+    ))
+}
+
+/// Delete the runs nothing on the deck needs: a team's is kept while one of
+/// its agents is, and any for [`UNUSED_FOR`] after it was prepared.
+pub(crate) fn prune(registry: &AgentPtyRegistry) {
+    let Some(state) = registry.cluster_state() else {
+        return;
+    };
+    let used: BTreeSet<String> = state
+        .agents()
+        .into_iter()
+        .filter_map(|agent| match agent.tab_membership {
+            Some(TabMembership::Orchestration {
+                orchestration_cwd, ..
+            }) => run_of(Path::new(&orchestration_cwd?)).map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    let old = |path: &Path| {
+        let made = std::fs::symlink_metadata(path).and_then(|m| m.modified());
+        made.is_ok_and(|made| made.elapsed().is_ok_and(|age| age >= UNUSED_FOR))
+    };
+    for entry in std::fs::read_dir(state.dir().join(FOLDER))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if is_id(&id)
+            && !used.contains(&id)
+            && old(&entry.path())
+            && let Err(e) = std::fs::remove_dir_all(entry.path())
+        {
+            tracing::warn!(error = %e, "an unused start from a repository could not be deleted");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::cluster_state::ClusterState;
+    use super::*;
+    use crate::agent_link::frame::RepositoryContents;
+    use spec::spec;
+
+    const CONFIG: &str = r#"
+        [[orchestrations]]
+        name = "feature"
+        on_demand = true
+        [[orchestrations.roles]]
+        name = "lead"
+        command = "claude"
+        start = true
+        [[orchestrations.roles]]
+        name = "coder"
+        command = "codex"
+        prompt_template = "Write the code."
+        [[orchestrations]]
+        name = "docs"
+        default = true
+        [[orchestrations.roles]]
+        name = "writer"
+        command = "pi"
+        start = true
+    "#;
+
+    fn deck() -> (tempfile::TempDir, Arc<AgentPtyRegistry>) {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.set_cluster_state(ClusterState::open(&dir.path().join("state")).unwrap());
+        (dir, registry)
+    }
+
+    fn source(name: &str) -> RepositorySource {
+        RepositorySource {
+            url: format!("git@github.com:acme/{name}.git"),
+            ..Default::default()
+        }
+    }
+
+    /// The deck read repository `name` at commit `commit`, whose project file
+    /// is `config` and which holds `files`.
+    fn read(name: &str, commit: char, what: &What, config: &str, files: &[(&str, &str)]) -> Known {
+        let known = || Known {
+            url: format!("https://github.com/acme/{name}"),
+            folder: None,
+            read_for: what.read_for(),
+            contents: RepositoryContents {
+                branch: Some("main".into()),
+                commit: commit.to_string().repeat(40),
+                config: Some(config.into()),
+                tree: String::new(),
+                files: files
+                    .iter()
+                    .map(|(path, holds)| (path.to_string(), holds.to_string()))
+                    .collect(),
+            },
+            config: Some(
+                crate::project_config::parse_project_config(config, Path::new(name)).unwrap(),
+            ),
+        };
+        bootstrap::remember(known());
+        known()
+    }
+
+    fn view(registry: &AgentPtyRegistry, known: &Known, what: &What) -> RepositoryStart {
+        let dir = state_dir(registry).unwrap();
+        starts(known, what).unwrap()[0]
+            .view(registry, &dir, known)
+            .unwrap()
+    }
+
+    fn ask(name: &str, known: &Known, what: &What, shown: &RepositoryStart, approved: bool) -> Ask {
+        Ask {
+            source: source(name),
+            commit: known.contents.commit.clone(),
+            digest: shown.digest.clone(),
+            what: what.clone(),
+            task: Some("Fix the build.".into()),
+            approved,
+        }
+    }
+
+    fn seat_of(run: &PreparedRepositoryStart, at: usize, role: &str) -> TabMembership {
+        TabMembership::Orchestration {
+            name: "feature".into(),
+            role_index: at,
+            role_name: role.into(),
+            is_start_role: at == 0,
+            orchestration_cwd: Some(run.project_dir.clone()),
+            display_title: None,
+            orchestration_id: Some("o-1".into()),
+        }
+    }
+
+    /// Ask for the start of `command` with `seat`, naming `prepared`; the
+    /// repository it would be given.
+    fn start(
+        registry: &AgentPtyRegistry,
+        command: &str,
+        seat: Option<TabMembership>,
+        from: Option<RepositorySource>,
+    ) -> Result<Option<RepositorySource>, String> {
+        let mut opts = SpawnOptions {
+            command: Some(command),
+            cwd: Some("/somewhere"),
+            repository: from,
+            size: None,
+            display_name: None,
+            rows: 24,
+            cols: 80,
+            env: Vec::new(),
+            tab_membership: seat,
+            agent_type: None,
+            origin: None,
+            work_id: None,
+            pane_kind: None,
+            authoring_kind: None,
+        };
+        admit(registry, &mut opts)?.expect("it is approved");
+        assert_eq!(opts.cwd, None);
+        Ok(opts.repository)
+    }
+
+    fn naming(name: &str, run: &PreparedRepositoryStart) -> Option<RepositorySource> {
+        Some(RepositorySource {
+            prepared: Some(run.prepared.clone()),
+            ..source(name)
+        })
+    }
+
+    fn feature() -> What {
+        What::Team(Some("feature".into()))
+    }
+
+    /// Scenario: A team's repository is new to the deck. Preparing its start with nobody approving is refused and says a person has to start it once; so is one whose digest is not the one shown. A person approves it: the start is kept, and from then on the same team is prepared with nobody asked, until the trust is taken back.
+    #[spec("substrate/trust/006")]
+    #[test]
+    fn trust_006_a_team_waits_until_a_person_starts_it_once() {
+        let (_dir, deck) = deck();
+        let known = read("once", 'a', &feature(), CONFIG, &[(".mcp.json", "1")]);
+        let shown = view(&deck, &known, &feature());
+        assert_eq!(shown.trust, RepositoryTrust::New);
+        assert_eq!(shown.orchestration.as_deref(), Some("feature"));
+        assert!(shown.on_demand && !shown.default);
+        assert_eq!(shown.roles[0].files, [".mcp.json"]);
+        assert!(shown.roles[0].start && !shown.roles[1].start);
+
+        let refused = |approved, digest: &str| {
+            let mut ask = ask("once", &known, &feature(), &shown, approved);
+            ask.digest = digest.into();
+            prepare_blocking(&deck, ask).unwrap_err()
+        };
+        assert!(refused(false, &shown.digest).contains("A person has to start it once"));
+        assert_eq!(refused(true, "another"), NOT_WHAT_WAS_SHOWN);
+        assert_eq!(view(&deck, &known, &feature()).trust, RepositoryTrust::New);
+
+        let start_it =
+            |approved| prepare_blocking(&deck, ask("once", &known, &feature(), &shown, approved));
+        start_it(true).unwrap();
+        start_it(false).unwrap();
+        assert!(revoke(&deck, "https://github.com/Acme/Once").unwrap());
+        assert!(!revoke(&deck, "https://github.com/acme/once").unwrap());
+        assert!(
+            start_it(false)
+                .unwrap_err()
+                .contains("no person has approved")
+        );
+    }
+
+    /// Scenario: A team was approved and prepared at one commit. Its lead, its coder and an on-demand second coder are each started from that commit, with no folder of the deck's. A start with another command, another role's seat, no preparation or an unknown one is refused, and the orchestrator is told its role and its task.
+    #[spec("substrate/trust/007")]
+    #[test]
+    fn trust_007_a_prepared_team_starts_what_was_approved_at_its_commit() {
+        let (_dir, deck) = deck();
+        let known = read("pinned", 'a', &feature(), CONFIG, &[]);
+        let shown = view(&deck, &known, &feature());
+        let run = prepare_blocking(&deck, ask("pinned", &known, &feature(), &shown, true)).unwrap();
+        let project = Path::new(&run.project_dir);
+        assert_eq!(project.file_name().unwrap(), "pinned");
+
+        let from = |command: &str, seat: TabMembership, named: bool| {
+            let from = named.then(|| naming("pinned", &run)).flatten();
+            start(&deck, command, Some(seat), from)
+        };
+        for (command, seat, named) in [
+            ("claude", seat_of(&run, 0, "lead"), true),
+            ("codex", seat_of(&run, 1, "coder"), true),
+            // What a delegate starts names no repository.
+            ("codex", seat_of(&run, 1, "coder-2"), false),
+        ] {
+            let source = from(command, seat, named).unwrap().unwrap();
+            assert_eq!(source.commit, Some("a".repeat(40)));
+            assert_eq!(source.branch.as_deref(), Some("main"));
+        }
+        for (command, seat) in [
+            ("codex --yolo", seat_of(&run, 1, "coder")),
+            ("codex", seat_of(&run, 0, "lead")),
+            ("codex", seat_of(&run, 7, "coder")),
+        ] {
+            assert_eq!(from(command, seat, true).unwrap_err(), NOT_THE_RUNS);
+        }
+        let unprepared = start(&deck, "claude", None, Some(source("pinned")));
+        assert_eq!(unprepared.unwrap_err(), PREPARE_FIRST);
+        let mut unknown = naming("pinned", &run).unwrap();
+        for id in ["../../etc", &"0".repeat(32)] {
+            unknown.prepared = Some(id.to_string());
+            let refused = start(&deck, "claude", None, Some(unknown.clone()));
+            assert_eq!(refused.unwrap_err(), UNKNOWN_RUN);
+        }
+
+        let lead = role(&deck, &run.prepared, Some(&seat_of(&run, 0, "lead")));
+        let lead = lead.unwrap().unwrap();
+        assert_eq!(lead.role.command, "claude");
+        assert!(lead.context.unwrap().contains("Fix the build."));
+        let coder = role(&deck, &run.prepared, Some(&seat_of(&run, 1, "coder")));
+        assert!(coder.unwrap().unwrap().context.is_none());
+    }
+
+    /// Scenario: A team runs from an approved commit when a person starts it again from a newer one whose MCP servers were cut down, which the deck asks about. The older run then starts no further agent, since what it may do is no longer what is approved, and neither does the newer one once the trust is taken back. Its agents may run again in the sandboxes they have until then, and not after.
+    #[spec("substrate/trust/007")]
+    #[test]
+    fn trust_007_a_run_starts_nothing_once_its_approval_is_gone() {
+        let (_dir, deck) = deck();
+        let run_at = |commit: char, mcp: &str| {
+            let known = read("moved", commit, &feature(), CONFIG, &[(".mcp.json", mcp)]);
+            let shown = view(&deck, &known, &feature());
+            let run = prepare_blocking(&deck, ask("moved", &known, &feature(), &shown, true));
+            (shown.trust, run.unwrap())
+        };
+        let more = |run: &PreparedRepositoryStart| {
+            start(&deck, "codex", Some(seat_of(run, 1, "coder-3")), None)
+        };
+        let (_, older) = run_at('a', "two servers");
+        assert!(more(&older).is_ok());
+        let (trust, newer) = run_at('b', "one server");
+        assert!(
+            matches!(trust, RepositoryTrust::Changed { .. }),
+            "{trust:?}"
+        );
+        assert!(more(&older).unwrap_err().contains("changed since"));
+        assert!(more(&newer).is_ok());
+        // The older run's agents run again in the sandboxes they have.
+        let team = ApprovedStart {
+            url: "https://github.com/acme/moved".into(),
+            started: Started::Team("feature".into()),
+        };
+        assert_eq!(may_run_again(&deck, &team), Ok(()));
+        revoke(&deck, "https://github.com/acme/moved").unwrap();
+        assert!(more(&newer).unwrap_err().contains("no person has approved"));
+        let why = may_run_again(&deck, &team).unwrap_err();
+        assert!(why.contains("from the New agent form once"), "{why}");
+    }
+
+    /// Scenario: A client starts a prepared agent and sends, beside its pane's id, a shell of its own, a variable that holds what looks like one of the deck's placeholders, a git setting and a setting of the agent's. Only the pane's id is left: the shell and the rest of the environment are the deck's to give.
+    #[spec("substrate/trust/007")]
+    #[test]
+    fn trust_007_a_start_takes_no_environment_from_its_client() {
+        let (_dir, deck) = deck();
+        let what = What::Agent("opencode".into(), None);
+        let known = read("env", 'a', &what, CONFIG, &[]);
+        let shown = view(&deck, &known, &what);
+        let run = prepare_blocking(&deck, ask("env", &known, &what, &shown, true)).unwrap();
+        let pane = ("DOT_AGENT_DECK_PANE_ID".to_string(), "p".to_string());
+        let mut opts = SpawnOptions {
+            command: Some("opencode"),
+            repository: naming("env", &run),
+            env: crate::test_isolation::pin_unreachable_endpoints(
+                [
+                    ("SHELL", "/deck/work/env/sh"),
+                    ("OPENCODE_CONFIG", "dad-custom-placeholder-policy.json"),
+                    ("GH_TOKEN", "dad-placeholder-x"),
+                    ("GIT_CONFIG_COUNT", "1"),
+                    ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
+                ]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .to_vec(),
+            ),
+            ..SpawnOptions::default()
+        };
+        opts.env.push(pane.clone());
+        admit(&deck, &mut opts).unwrap();
+        assert_eq!(opts.env, [pane]);
+    }
+
+    /// Scenario: A folder of a machine's is laid out like one of a cluster deck's runs, its marker file included. The machine deck still asks for the project's own approval before it starts anything there.
+    #[spec("substrate/trust/007")]
+    #[test]
+    fn trust_007_a_machine_decks_folder_is_never_a_run() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let own = dir.path().join(FOLDER).join("1".repeat(32));
+        let project = own.join("widgets");
+        std::fs::create_dir_all(&project).unwrap();
+        crate::substrate::cluster_state::write_owner_only(&own, &own.join(FILE), b"").unwrap();
+        std::fs::write(project.join(CONFIG_FILE_NAME), CONFIG).unwrap();
+        let configs = crate::state::ProjectConfigs::load_blocking([project.to_str().unwrap()]);
+        let asks = |deck: &AgentPtyRegistry| {
+            let asked = configs.trust_check(deck, project.to_str().unwrap(), "feature");
+            asked.is_some()
+        };
+        let machine = AgentPtyRegistry::new();
+        assert!(asks(&machine));
+        // In the state directory itself: only a cluster deck's is one.
+        let state = ClusterState::open(dir.path()).unwrap();
+        machine.set_cluster_state(Arc::clone(&state));
+        assert!(asks(&machine));
+        assert!(is_run_in(dir.path(), &project));
+        assert!(!is_run_in(&dir.path().join("state"), &project));
+        assert!(!is_run_in(dir.path(), &own));
+    }
+
+    /// Scenario: A repository's project file holds a colour code in a role's description and what looks like a token in its command, and one of its files has a line break in its name. What the deck answers shows the codes written out and says where a credential was hidden; what it would run is the command as it stands. A team whose own name is unsafe is refused.
+    #[spec("substrate/trust/007")]
+    #[test]
+    fn trust_007_what_a_repository_says_is_cleaned_before_it_is_shown() {
+        let (_dir, deck) = deck();
+        let token = format!("ghp_{}", "a".repeat(36));
+        let config = format!(
+            "[[orchestrations]]\nname = \"feature\"\n[[orchestrations.roles]]\nname = \"lead\"\n\
+             start = true\ncommand = \"claude --name {token}\"\ndescription = \"\\u001b[31mred {token}\"\n"
+        );
+        let file = ".claude/agents/a\nb.md";
+        let known = read("words", 'a', &feature(), &config, &[(file, "x")]);
+        let shown = view(&deck, &known, &feature());
+        let said = serde_json::to_string(&shown).unwrap();
+        assert!(!said.contains(&token), "{said}");
+        assert_eq!(
+            shown.roles[0].command,
+            format!("claude --name {}", crate::agent_host::repo::HIDDEN)
+        );
+        let description = shown.roles[0].description.as_deref().unwrap();
+        assert!(description.starts_with("\\u{1b}[31mred "), "{description}");
+        assert_eq!(shown.roles[0].files, [".claude/agents/a\\nb.md"]);
+
+        let glued = trust::shown(&format!("\u{1b}[31m{token}"));
+        assert_eq!(glued, crate::agent_host::repo::HIDDEN);
+
+        let run = prepare_blocking(&deck, ask("words", &known, &feature(), &shown, true)).unwrap();
+        let lead = role(&deck, &run.prepared, Some(&seat_of(&run, 0, "lead"))).unwrap();
+        assert_eq!(lead.unwrap().role.command, format!("claude --name {token}"));
+
+        for name in [token.as_str(), "a\\u202eb"] {
+            let config = config.replace("\"feature\"", &format!("\"{name}\""));
+            let known = read("words", 'b', &What::Team(None), &config, &[]);
+            let why = starts(&known, &What::Team(None)).err().expect("refused");
+            assert!(why.contains("rename it") && !why.contains(&token), "{why}");
+        }
+    }
+
+    /// Scenario: One agent is started from a repository, with no team. It is approved as one role: the same agent starts again with nobody asked, another command asks, and a team's seat is no way to start it.
+    #[spec("substrate/trust/007")]
+    #[test]
+    fn trust_007_a_single_agent_is_one_role() {
+        let (_dir, deck) = deck();
+        let what = What::Agent("claude".into(), None);
+        let known = read(
+            "solo",
+            'a',
+            &what,
+            CONFIG,
+            &[(".claude/settings.json", "1")],
+        );
+        let shown = view(&deck, &known, &what);
+        assert_eq!(shown.orchestration, None);
+        assert_eq!(shown.roles[0].files, [".claude/settings.json"]);
+        let run = prepare_blocking(&deck, ask("solo", &known, &what, &shown, true)).unwrap();
+        let from = naming("solo", &run);
+        assert!(start(&deck, "claude", None, from.clone()).is_ok());
+        let seat = Some(seat_of(&run, 0, "lead"));
+        for (command, seat) in [("claude --continue", None), ("claude", seat)] {
+            assert_eq!(
+                start(&deck, command, seat, from.clone()).unwrap_err(),
+                NOT_THE_RUNS
+            );
+        }
+
+        // A type the command does not say is part of what is approved.
+        let wrapped = What::Agent("./start.sh".into(), Some(AgentType::Pi));
+        let pi = view(&deck, &read("solo", 'a', &wrapped, CONFIG, &[]), &wrapped);
+        assert_eq!(pi.trust, RepositoryTrust::New);
+        assert_eq!(pi.roles[0].agent, AgentType::Pi.to_string());
+
+        let other = What::Agent("claude --settings x.json".into(), None);
+        let known = read("solo", 'a', &other, CONFIG, &[]);
+        let trust = view(&deck, &known, &other).trust;
+        assert!(
+            matches!(trust, RepositoryTrust::Changed { .. }),
+            "{trust:?}"
+        );
+    }
+
+    /// Scenario: A repository's project file cannot be started from: it has two teams of one name, or no team of the name asked for. Either is refused with its reason.
+    #[spec("substrate/trust/007")]
+    #[test]
+    fn trust_007_a_team_that_cannot_be_told_apart_is_refused() {
+        let one = "[[orchestrations]]\nname = \"feature\"\n\
+                   [[orchestrations.roles]]\nname = \"lead\"\ncommand = \"claude\"\n";
+        for (config, says) in [
+            (format!("{one}{one}"), "two teams"),
+            (one.replace("feature", "docs"), "no team called"),
+        ] {
+            let known = read("odd", 'a', &feature(), &config, &[]);
+            let refused = starts(&known, &feature()).err();
+            let why = refused.unwrap_or_else(|| panic!("started from:\n{config}"));
+            assert!(why.contains(says), "{why}");
+        }
+    }
+}

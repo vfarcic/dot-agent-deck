@@ -1350,14 +1350,23 @@ desktopScenario("add-deck-picker", async (page) => {
   await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
 });
 
-// Issue #2663 — Add a deck with only Codex installed and no default command:
-// pressing it starts Codex at once, with no picker. Reported 2026-12-07: the
+/** Add a deck opened on Another machine (SSH), with the first choice chosen, and Start the agent pressed (PRD #2662 M9d: nothing starts by itself). */
+async function startOnSsh(page: Page): Promise<Locator> {
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await dialog.getByTestId("add-deck-where-ssh").check();
+  await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
+  await dialog.getByTestId("add-deck-start").click();
+  return dialog;
+}
+
+// Issue #2663 — Add a deck with only Codex installed and no default command,
+// Start the agent pressed on Another machine (SSH). Reported 2026-12-07: the
 // dialog stays on Starting the agent… until the agent has stayed up, so a
 // launch that fails at once is shown rather than closed over.
 desktopScenario("add-deck-starting", async (page) => {
   await overview(page, "docs", "&installed=codex");
-  await page.getByTestId("overview-add-deck").click();
-  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  const dialog = await startOnSsh(page);
   await expect(dialog.getByTestId("add-deck-waiting")).toContainText("codex");
 });
 
@@ -1365,7 +1374,7 @@ desktopScenario("add-deck-starting", async (page) => {
 // over to the briefed `add a deck` agent's pane on this machine's daemon.
 desktopScenario("add-deck-single", async (page) => {
   await overview(page, "docs", "&installed=codex");
-  await page.getByTestId("overview-add-deck").click();
+  await startOnSsh(page);
   const pane = page.getByTestId("agent-pane-overlay");
   await expect(pane).toBeVisible({ timeout: 20_000 });
   await expect(pane).toContainText("add a deck");
@@ -1379,6 +1388,7 @@ desktopScenario("add-deck-none", async (page) => {
   await overview(page, "docs", "&installed=");
   await page.getByTestId("overview-add-deck").click();
   const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await dialog.getByTestId("add-deck-where-ssh").check();
   await expect(dialog.getByTestId("add-deck-none")).toBeVisible();
   await expect(dialog.getByRole("link", { name: "Install an agent" })).toBeVisible();
   await expect(dialog.getByTestId("add-deck-other")).toHaveAttribute("aria-pressed", "false");
@@ -1395,6 +1405,136 @@ desktopScenario("add-deck-other", async (page) => {
   await expect(dialog.getByTestId("add-deck-other")).toHaveAttribute("aria-pressed", "true");
   await expect(dialog.getByTestId("add-deck-agent-claude")).toHaveText("Claude Code");
   await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
+});
+
+// PRD #2662 M9d — Add a deck's first step, the TUI's `add-deck-where`: the
+// cluster chosen, the agents installed here with Codex first, and Set it up
+// by hand.
+desktopScenario("add-deck-where", async (page) => {
+  await page.addInitScript(() => window.localStorage.setItem("dot-agent-deck.add-deck.agent", "codex"));
+  await overview(page, "docs", "&installed=claude,codex,opencode");
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await expect(dialog.getByTestId("add-deck-where-cluster")).toBeChecked();
+  await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
+  await expect(dialog.getByTestId("add-deck-by-hand")).toBeEnabled();
+});
+
+// PRD #2662 M9d — Set it up by hand, the TUI's `add-deck-settings`: the
+// fixture cluster's contexts, kubectl and helm found, the deck the cluster
+// already holds, and `team-deck` typed as the name.
+desktopScenario("add-deck-settings", async (page) => {
+  await overview(page, "docs", "&installed=claude,codex,opencode");
+  await page.getByTestId("overview-add-deck").click();
+  await page.getByRole("dialog", { name: "Add a deck" }).getByTestId("add-deck-by-hand").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck in a Kubernetes cluster" });
+  await expect(dialog.getByTestId("cluster-setup-tool-helm")).toContainText("helm v3.16.2");
+  await expect(dialog.getByTestId("cluster-setup-found-r3v13wdk")).toContainText("review");
+  await dialog.getByLabel("Deck name").fill("team-deck");
+  await dialog.getByLabel("Deck name").blur();
+});
+
+// PRD #2662 M9d — Prepare and show the command, the TUI's
+// `add-deck-confirm`: without a usable helm, what it writes in the cluster
+// and on this computer, before it writes.
+desktopScenario("add-deck-confirm", async (page) => {
+  await overview(page, "docs", "&installed=claude,codex,opencode&cluster-helm=missing");
+  await page.getByTestId("overview-add-deck").click();
+  await page.getByRole("dialog", { name: "Add a deck" }).getByTestId("add-deck-by-hand").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck in a Kubernetes cluster" });
+  await expect(dialog.getByTestId("cluster-setup-found-r3v13wdk")).toContainText("review");
+  await dialog.getByLabel("Deck name").fill("team-deck");
+  await dialog.getByLabel("Agent CPU").fill("2");
+  await dialog.getByLabel("Agent memory").fill("8Gi");
+  await dialog.getByLabel("Agent memory").blur();
+  await expect(dialog.getByTestId("cluster-setup-install")).toHaveText(/Prepare and show the command/);
+  await dialog.getByTestId("cluster-setup-install").click();
+  await expect(dialog.getByTestId("cluster-setup-confirm-writes")).toContainText("Before it shows the command, this writes:");
+});
+
+/** Set it up by hand with `team-deck` and its size typed, on a preview with `query`. */
+async function setUpByHand(page: Page, query = ""): Promise<Locator> {
+  await overview(page, "docs", `&installed=claude,codex,opencode${query}`);
+  await page.getByTestId("overview-add-deck").click();
+  await page.getByRole("dialog", { name: "Add a deck" }).getByTestId("add-deck-by-hand").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck in a Kubernetes cluster" });
+  await expect(dialog.getByTestId("cluster-setup-found-r3v13wdk")).toContainText("review");
+  await dialog.getByLabel("Deck name").fill("team-deck");
+  await dialog.getByLabel("Agent CPU").fill("2");
+  await dialog.getByLabel("Agent memory").fill("8Gi");
+  await dialog.getByLabel("Agent memory").blur();
+  return dialog;
+}
+
+// PRD #2662 M9d — Check, the TUI's `add-deck-check`: its lines in place.
+desktopScenario("add-deck-check", async (page) => {
+  const dialog = await setUpByHand(page);
+  await dialog.getByTestId("cluster-setup-check-button").click();
+  const lines = dialog.getByTestId("cluster-setup-check");
+  await expect(lines).toContainText("Permission to install");
+  await lines.scrollIntoViewIfNeeded();
+  await expect(lines).toBeInViewport();
+});
+
+// PRD #2662 M9d — Install, the TUI's `add-deck-installing`: each step done,
+// the last one running.
+desktopScenario("add-deck-installing", async (page) => {
+  const dialog = await setUpByHand(page, "&cluster-install=held");
+  await dialog.getByTestId("cluster-setup-install").click();
+  const steps = dialog.getByTestId("cluster-setup-progress");
+  await expect(steps.locator("li.is-pass")).toHaveCount(4);
+  await expect(dialog.getByTestId("cluster-setup-back")).toBeDisabled();
+});
+
+// PRD #2662 M9d — Install refused because another Helm release has the name,
+// the TUI's `add-deck-name-taken`.
+desktopScenario("add-deck-name-taken", async (page) => {
+  const dialog = await setUpByHand(page, "&cluster-name=taken");
+  await dialog.getByTestId("cluster-setup-install").click();
+  const steps = dialog.getByTestId("cluster-setup-progress");
+  await expect(steps).toContainText("choose another name for this deck");
+  await steps.scrollIntoViewIfNeeded();
+});
+
+// PRD #2662 M9d — Install refused because this deck's own earlier install is
+// unfinished, with the command that clears it: the TUI's
+// `add-deck-unfinished`.
+desktopScenario("add-deck-unfinished", async (page) => {
+  const dialog = await setUpByHand(page, "&cluster-name=unfinished");
+  await dialog.getByTestId("cluster-setup-install").click();
+  const steps = dialog.getByTestId("cluster-setup-progress");
+  await expect(steps).toContainText("clear it with helm uninstall team-deck --kube-context kind-dot --namespace dot-agent-deck --wait");
+  await steps.scrollIntoViewIfNeeded();
+});
+
+// PRD #2662 M9d — the installed deck ready, with Open it now: the TUI's
+// `add-deck-ready`.
+desktopScenario("add-deck-ready", async (page) => {
+  const dialog = await setUpByHand(page, "&cluster-added=ready");
+  await dialog.getByTestId("cluster-setup-install").click();
+  await expect(dialog.getByTestId("cluster-readiness")).toContainText("Ready");
+  await expect(dialog.getByTestId("cluster-setup-open")).toBeEnabled();
+});
+
+// PRD #2662 M9d — Open it now pressed, the TUI's `add-deck-opened`: the
+// Dashboard on the new deck, which has no agents yet.
+desktopScenario("add-deck-opened", async (page) => {
+  const dialog = await setUpByHand(page, "&cluster=added&cluster-added=ready");
+  await dialog.getByTestId("cluster-setup-install").click();
+  await dialog.getByTestId("cluster-setup-open").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("daemon-identity")).toContainText("team-deck");
+  await expect(page.locator(".overview-row")).toHaveCount(0);
+});
+
+// PRD #2662 M9d — Change install settings, the TUI's
+// `change-install-settings`, opened from agent_image in Settings → Substrate.
+desktopScenario("change-install-settings", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await panel.getByRole("button", { name: "Change install settings: agent_image" }).click();
+  const view = panel.getByTestId("substrate-install-settings");
+  await expect(view.getByTestId("substrate-install-row-agent_image")).toContainText("set at install");
+  await expect(view.getByTestId("substrate-row-size.memory")).toBeVisible();
 });
 
 // Issue #2663 — what Add a deck leaves behind: the deck the agent registered
@@ -2143,4 +2283,653 @@ desktopScenario("agent-card-review-full-text", async (page) => {
   const prompt = page.getByTestId("agent-card-confirm-prompt");
   await expect(prompt).toHaveText("Answer to your question \"Ship the change behind a version flag?\": Yes, behind a flag");
   await expect(page.getByTestId("agent-card-confirm-send")).toBeVisible();
+});
+
+// PRD #2662 — the Substrate settings of a deck in a cluster. The values are the TUI
+// captures' (`SUBSTRATE_*` in tests/e2e_docs_screenshots.rs), so the two
+// clients' images show the same settings and the same check.
+// Pinned by digest, as the image setting requires.
+const SUBSTRATE_IMAGE = "registry.example.test/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
+
+// `scene` adds the fixture's Substrate options (`substrateFixtureOptions` in
+// desktop/src/lib/bridge.ts): a held save, an unanswered one, or a named check
+// report.
+async function openSubstrateSettings(page: Page, scene = ""): Promise<Locator> {
+  await page.goto(`/?fixture=1&state=docs&substrate=1${scene}`);
+  await page.getByTestId("open-settings").click();
+  await page.getByTestId("settings-section-substrate").click();
+  const panel = page.getByTestId("settings-panel-substrate");
+  await expect(panel.getByTestId("substrate-row-size.memory")).toBeVisible();
+  return panel;
+}
+
+async function setSubstrate(panel: Locator, key: string, value: string): Promise<void> {
+  await panel.getByRole("button", { name: `Edit ${key}`, exact: true }).click();
+  await panel.getByLabel(`New value for ${key}`).fill(value);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(panel.getByText(`Saved ${key}.`)).toBeVisible();
+}
+
+// PRD #2662 M9b — a deck in a cluster in the Daemon selector, and what choosing
+// it shows (`cluster=<scene>`, `fixtureClusterScene` in desktop/src/data/fixture.ts).
+// The deck is the one the TUI captures connect to (`CLUSTER_DECK` in
+// tests/e2e_docs_screenshots.rs).
+async function listClusterDeck(page: Page, scene: string): Promise<Locator> {
+  await page.goto(`/?fixture=1&state=docs&cluster=${scene}`);
+  await page.getByTestId("deck-selector-toggle").click();
+  const deck = page.getByTestId("deck-selector-option-cluster:k7m2q4xa");
+  await expect(deck).toContainText("team-deck");
+  // Its address is the option's tooltip, which no screenshot shows.
+  await expect(deck).toHaveAttribute("title", "kubectl: prod, namespace agent-decks");
+  return deck;
+}
+
+async function chooseClusterDeck(page: Page, scene: string): Promise<void> {
+  await (await listClusterDeck(page, scene)).click();
+  await expect(page.getByTestId("deck-selector-current")).toHaveText("team-deck");
+}
+
+desktopScenario("cluster-deck-list", async (page) => {
+  await (await listClusterDeck(page, "open")).hover();
+});
+
+desktopScenario("cluster-deck-open", async (page) => {
+  await chooseClusterDeck(page, "open");
+  await expect(page.locator(".overview-row")).toHaveCount(2);
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate");
+});
+
+desktopScenario("cluster-deck-no-kubectl", async (page) => {
+  await chooseClusterDeck(page, "no-kubectl");
+  const note = page.getByTestId("overview-disconnected");
+  await expect(note).toContainText("kubectl was not found");
+  await expect(note.getByRole("button", { name: "Reconnect" })).toBeVisible();
+});
+
+desktopScenario("cluster-deck-forward-lost", async (page) => {
+  await chooseClusterDeck(page, "forward-lost");
+  const note = page.getByTestId("overview-disconnected");
+  await expect(note).toContainText("kubectl said: error: lost connection to pod");
+  await expect(note.getByRole("button", { name: "Reconnect" })).toBeVisible();
+});
+
+// PRD #2662 M9e — what can be done with that deck, from the ⋯ menu of its
+// section on the Dashboard. `scene` adds the cluster setup fixture's options.
+async function openClusterDeckMenu(page: Page, scene = ""): Promise<void> {
+  await chooseClusterDeck(page, `open${scene}`);
+  await page.getByTestId("daemon-more").click();
+  await expect(page.getByTestId("daemon-cluster-remove")).toBeVisible();
+}
+
+async function askToRemove(page: Page, scene = ""): Promise<Locator> {
+  await openClusterDeckMenu(page, scene);
+  await page.getByTestId("daemon-cluster-remove").click();
+  const dialog = page.getByTestId("cluster-manage-dialog");
+  await expect(dialog.getByTestId("cluster-manage-warning")).toContainText("its 2 agents");
+  return dialog;
+}
+
+desktopScenario("cluster-deck-actions", async (page) => {
+  await openClusterDeckMenu(page);
+  await expect(page.getByTestId("daemon-cluster-upgrade-all")).toBeVisible();
+});
+
+desktopScenario("cluster-deck-remove", async (page) => {
+  await expect((await askToRemove(page)).getByTestId("cluster-manage-confirm")).toBeEnabled();
+});
+
+desktopScenario("cluster-deck-remove-short", async (page) => {
+  const dialog = await askToRemove(page);
+  let height = 260;
+  const { width } = page.viewportSize()!;
+  const confirm = dialog.getByTestId("cluster-manage-confirm");
+  // Short enough to cut the dialog off, and just tall enough to show its disabled button.
+  await expect(async () => {
+    height += 4;
+    await page.setViewportSize({ width, height });
+    await expect(confirm).toBeInViewport({ ratio: 1, timeout: 100 });
+  }).toPass({ intervals: [0], timeout: 20_000 });
+  await expect(dialog.getByTestId("cluster-manage-too-small")).toBeInViewport({ ratio: 1 });
+  await expect(confirm).toBeDisabled();
+});
+
+desktopScenario("cluster-deck-removed", async (page) => {
+  const dialog = await askToRemove(page);
+  await dialog.getByTestId("cluster-manage-confirm").click();
+  await expect(dialog.getByTestId("cluster-manage-result")).toContainText("A Substrate owner runs these.");
+  // Back up from the owner's commands at its end to the steps.
+  await dialog.getByTestId("cluster-manage-log").evaluate((log) => { log.scrollTop = 0; });
+  await expect(dialog.getByText("✓ Check your access")).toBeInViewport();
+});
+
+desktopScenario("cluster-deck-refused-agent-pane", async (page) => {
+  const dialog = await askToRemove(page, "&cluster-removal=agent");
+  await dialog.getByTestId("cluster-manage-confirm").click();
+  await expect(dialog.getByTestId("cluster-manage-result")).toContainText("Refused: this request came from an agent");
+});
+
+desktopScenario("cluster-deck-upgrade", async (page) => {
+  await openClusterDeckMenu(page);
+  await page.getByTestId("daemon-cluster-upgrade").click();
+  await expect(page.getByTestId("cluster-manage-warning")).toContainText("GitOps");
+  await expect(page.getByTestId("cluster-manage-confirm")).toBeEnabled();
+});
+
+desktopScenario("cluster-deck-upgrade-all", async (page) => {
+  await openClusterDeckMenu(page);
+  await page.getByTestId("daemon-cluster-upgrade-all").click();
+  await expect(page.getByTestId("cluster-manage-detail")).toContainText("review");
+  await expect(page.getByTestId("cluster-manage-confirm")).toBeEnabled();
+});
+
+async function openChangeCredentials(page: Page): Promise<Locator> {
+  const panel = await openSubstrateSettings(page);
+  await panel.getByRole("button", { name: "Change install settings: agent_image" }).click();
+  await panel.getByTestId("substrate-change-credentials").click();
+  const dialog = page.getByTestId("cluster-manage-dialog");
+  await expect(dialog.getByTestId("cluster-manage-apply")).toBeVisible();
+  return dialog;
+}
+
+desktopScenario("cluster-deck-credentials", async (page) => {
+  await openChangeCredentials(page);
+});
+
+desktopScenario("cluster-deck-credentials-confirm", async (page) => {
+  const dialog = await openChangeCredentials(page);
+  await dialog.getByTestId("cluster-manage-apply").click();
+  await expect(dialog.getByTestId("cluster-manage-detail")).toContainText("git:github.com from agent-secrets/github");
+  await expect(dialog.getByTestId("cluster-manage-confirm")).toBeEnabled();
+});
+
+desktopScenario("cluster-deck-being-removed", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-removing=1");
+  await expect(panel.getByText("Being removed")).toBeVisible();
+});
+
+desktopScenario("substrate-entry", async (page) => {
+  await page.goto("/?fixture=1&state=docs&substrate=1");
+  await page.getByTestId("open-settings").click();
+  await expect(page.getByTestId("settings-section-substrate")).toBeVisible();
+  await page.getByTestId("settings-section-substrate").hover();
+});
+
+desktopScenario("substrate-settings", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await expect(panel.getByTestId("substrate-row-control_api")).toContainText("set at install");
+});
+
+desktopScenario("substrate-edit", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await panel.getByRole("button", { name: "Edit image", exact: true }).click();
+  await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
+  await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeVisible();
+});
+
+// The daemon has the save and has not answered (`substrate-hold=image`): the
+// edit stays open, saving, with Cancel disabled.
+desktopScenario("substrate-saving", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-hold=image");
+  await panel.getByRole("button", { name: "Edit image", exact: true }).click();
+  await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const row = panel.getByTestId("substrate-row-image");
+  await expect(row.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await expect(row.getByRole("button", { name: "Cancel" })).toBeDisabled();
+});
+
+// The daemon wrote the save and its answer was lost
+// (`substrate-unanswered=image`): the edit is closed, the message says the
+// image was not confirmed, and the row shows the value read back.
+desktopScenario("substrate-unconfirmed", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-unanswered=image");
+  await panel.getByRole("button", { name: "Edit image", exact: true }).click();
+  await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(panel.getByTestId("substrate-unconfirmed")).toContainText("image was not confirmed");
+  await expect(panel.getByTestId("substrate-row-image")).toContainText(SUBSTRATE_IMAGE);
+  await expect(panel.getByLabel("New value for image")).toHaveCount(0);
+  await panel.getByTestId("substrate-unconfirmed").scrollIntoViewIfNeeded();
+});
+
+// The save's connection is refused before anything is sent
+// (`substrate-unsent=image`): the edit stays open with the typed value, and
+// the message says the image was not saved because it was not sent.
+desktopScenario("substrate-not-sent", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-unsent=image");
+  await panel.getByRole("button", { name: "Edit image", exact: true }).click();
+  await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const row = panel.getByTestId("substrate-row-image");
+  await expect(row.getByRole("alert")).toContainText("image was not saved: it was not sent to the deck");
+  await expect(panel.getByLabel("New value for image")).toHaveValue(SUBSTRATE_IMAGE);
+  await expect(row.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+  await row.getByRole("alert").scrollIntoViewIfNeeded();
+});
+
+// The daemon wrote the save, its answer was lost, and the reading after it
+// failed too (`substrate-unanswered=image&substrate-unreadable=1`): the panel
+// says both, that the image was not confirmed and that the settings could
+// not be read.
+desktopScenario("substrate-unconfirmed-unreadable", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-unanswered=image&substrate-unreadable=1");
+  await panel.getByRole("button", { name: "Edit image", exact: true }).click();
+  await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(panel.getByTestId("substrate-unconfirmed")).toContainText("image was not confirmed");
+  await expect(panel.getByText("The settings could not be read:", { exact: false })).toBeVisible();
+  await panel.getByTestId("substrate-unconfirmed").scrollIntoViewIfNeeded();
+});
+
+// Every setting set, then Test connection against the fixture's
+// report `report` (tests/fixtures/substrate-check-reports.json), with the
+// router's line in view.
+async function checkSubstrateAgainst(page: Page, report: string): Promise<Locator> {
+  const panel = await openSubstrateSettings(page, `&substrate-check=${report}`);
+  await setSubstrate(panel, "image", SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Test connection", exact: true }).click();
+  return panel.getByTestId("substrate-report");
+}
+
+desktopScenario("substrate-check-pass", async (page) => {
+  const report = await checkSubstrateAgainst(page, "router-pass");
+  await expect(report.getByTestId("substrate-piece-router")).toContainText("accepted the deck's identity");
+  await expect(report).toContainText("The deck can reach Substrate.");
+  await report.getByTestId("substrate-piece-router").scrollIntoViewIfNeeded();
+});
+
+desktopScenario("substrate-check-router-fail", async (page) => {
+  const report = await checkSubstrateAgainst(page, "router-fail");
+  await expect(report.getByTestId("substrate-piece-router")).toContainText("did not confirm the deck's identity");
+  await expect(report).toContainText("The deck cannot use Substrate yet");
+  await report.getByTestId("substrate-piece-router").scrollIntoViewIfNeeded();
+});
+
+// PRD #2662 M9b: the check's warning that the deck's account may request
+// certificates, which does not fail the check.
+desktopScenario("substrate-check-certificates", async (page) => {
+  const report = await checkSubstrateAgainst(page, "certificates-allowed");
+  const piece = report.getByTestId("substrate-piece-certificate_requests");
+  await expect(piece).toContainText("may request certificates cluster-wide");
+  await expect(report).toContainText("The deck can reach Substrate.");
+  await piece.scrollIntoViewIfNeeded();
+});
+
+// PRD #2662 M9a — New agent on a deck in a cluster, whose fixture reports an
+// agent's link as `state` (`1` for connected), filled in as the TUI's image is.
+async function repositoryInNewAgent(page: Page, state: string): Promise<void> {
+  await page.goto(`/?fixture=1&state=docs&substrate=${state}`);
+  await page.getByTestId("overview-new-agent").click();
+  await page.getByTestId("new-agent-repository").fill("https://github.com/acme/widgets");
+  await page.getByTestId("new-agent-memory").fill("16Gi");
+  await page.getByTestId("new-agent-command").fill("claude");
+  await page.getByTestId("new-agent-command").evaluate((input) => (input as HTMLInputElement).blur());
+}
+
+desktopScenario("substrate-new-agent", async (page) => {
+  await repositoryInNewAgent(page, "1");
+  await expect(page.getByTestId("new-agent-cpu-source")).toHaveText("2, the deck's default");
+  await expect(page.getByTestId("new-agent-memory-source")).toHaveText("set here");
+});
+
+// Start that agent and wait for its pane.
+async function startInSubstrate(page: Page, state: string): Promise<void> {
+  await repositoryInNewAgent(page, state);
+  await page.getByTestId("new-agent-start").click();
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.locator(".xterm-screen canvas").first()).toBeVisible();
+}
+
+// The started agent's pane, wearing the Substrate badge while it works.
+desktopScenario("substrate-pane", async (page) => {
+  await startInSubstrate(page, "1");
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate");
+});
+
+// The same pane while the deck reconnects to the agent's sandbox.
+desktopScenario("substrate-reconnecting", async (page) => {
+  await startInSubstrate(page, "reconnecting");
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · reconnecting");
+});
+
+// PRD #2662 M9a — a start the cluster had no room for, which ended for good:
+// the pane's tile wears `Substrate · start failed`, says `Did not start:` and
+// why, and its terminal takes no input.
+desktopScenario("substrate-start-failed", async (page) => {
+  await useDomTerminal(page);
+  await repositoryInNewAgent(page, "start-failed");
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · start failed");
+  await expect(page.locator("[data-testid^='start-failed-line-']").first()).toContainText("Did not start: the cluster has no room for the agent");
+  await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("no worker has room for the actor");
+});
+
+// PRD #2662 M9b — an agent that exited by itself, whose sandbox the deck
+// kept: the tile wears `Substrate · ended`, says `Ended:`, why and that a
+// close deletes the sandbox, and its terminal takes no input.
+desktopScenario("substrate-ended", async (page) => {
+  await useDomTerminal(page);
+  await repositoryInNewAgent(page, "ended");
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · ended");
+  await expect(page.locator("[data-testid^='kept-line-']").first()).toContainText("Ended: the agent exited by itself. Its sandbox was kept");
+  await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("Pushed agent/widgets-fix. Done.");
+});
+
+// PRD #2662 M9a — the agent taken back after the deck restarted: its pane
+// header says so and names the message it had not confirmed, while its
+// terminal shows only what the full-screen agent drew again.
+desktopScenario("substrate-restart-unconfirmed", async (page) => {
+  await useDomTerminal(page);
+  await repositoryInNewAgent(page, "restarted");
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate");
+  await expect(page.locator("[data-testid^='restart-line-'][data-testid$='-0']").first()).toContainText("DOT Deck restarted: earlier output is gone");
+  await expect(page.locator("[data-testid^='restart-line-'][data-testid$='-1']").first()).toContainText("not sent again: m-oj4hazfz-5d1c2e7a90b34f61");
+  await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("Ready for a task.");
+});
+
+// PRD #2662 M9a — the Substrate settings naming a sandbox the deck kept when
+// its agent ended, and one a close could not delete.
+desktopScenario("substrate-kept-sandbox", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-problem=kept");
+  await expect(panel).toContainText("was kept: the agent image's dot-agent-deck is too old to be taken back");
+  await panel.getByText(/^Problem:/).first().scrollIntoViewIfNeeded();
+});
+
+desktopScenario("substrate-not-deleted", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-problem=not-deleted");
+  await expect(panel).toContainText("could not be deleted: its deletion was not confirmed");
+  await panel.getByText(/^Problem:/).first().scrollIntoViewIfNeeded();
+});
+
+// PRD #2662 M3 — the cluster deck's team the TUI's `substrate-team*` images run
+// (`substrate-team=<scene>`, `substrateTeamAgents` in the fixture):
+// `checkout-team`, its three roles in Substrate. The Table view first, each
+// role's row wearing its badge.
+async function substrateTeamTable(page: Page, scene: "reconnecting" | "starting" | "link-lost" | "asleep"): Promise<void> {
+  await overview(page, "docs", `&substrate-team=${scene}`);
+  await expect(page.locator(".overview-row")).toHaveCount(3);
+}
+
+// The orchestrator and the reviewer marked Substrate and the coder
+// Substrate · reconnecting, as the TUI's cards show them.
+desktopScenario("substrate-team", async (page) => {
+  await substrateTeamTable(page, "reconnecting");
+  const badges = page.getByTestId("overview-placement-badge");
+  await expect(badges).toHaveCount(3);
+  await expect(page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-placement-badge")).toHaveText("Substrate · reconnecting");
+  await expect(page.locator(".overview-row").filter({ hasText: "reviewer" }).getByTestId("overview-placement-badge")).toHaveText("Substrate");
+  await expect(page.locator(".overview-row").filter({ hasText: "orchestrator" }).getByTestId("overview-placement-badge")).toHaveText("Substrate");
+});
+
+// Desktop-only: the TUI has no Cards view. The same team's cards, the
+// orchestrator's tree opened to show its two other roles.
+async function substrateTeamCardsView(page: Page): Promise<void> {
+  await substrateTeamTable(page, "reconnecting");
+  await page.getByTestId("overview-mode-cards").click();
+  await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+  await expect(page.locator("article[data-card-key]")).toHaveCount(3);
+}
+
+desktopScenario("substrate-team-cards", async (page) => {
+  await substrateTeamCardsView(page);
+  const card = (name: string) => page.locator("article[data-card-key]").filter({ hasText: name });
+  await expect(card("coder").getByTestId("agent-card-placement")).toHaveText("Substrate · reconnecting");
+  await expect(card("reviewer").getByTestId("agent-card-placement")).toHaveText("Substrate");
+  await expect(card("orchestrator").getByTestId("agent-card-placement")).toHaveText("Substrate");
+});
+
+// Desktop-only: the coder's card opened on its Card tab, the badge beside its status.
+desktopScenario("substrate-team-card", async (page) => {
+  await useDomTerminal(page);
+  await substrateTeamCardsView(page);
+  await page.locator("article[data-card-key]").filter({ hasText: "coder" }).getByTestId("agent-card-details").click();
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await pane.getByRole("tab", { name: /^Card/ }).click();
+  const panel = pane.getByTestId("agent-card-panel");
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId("agent-card-panel-placement")).toHaveText("Substrate · reconnecting");
+});
+
+// The team just started: the deck has not reached any role's sandbox, so all
+// three read Substrate · starting.
+desktopScenario("substrate-team-starting", async (page) => {
+  await substrateTeamTable(page, "starting");
+  const badges = page.getByTestId("overview-placement-badge");
+  await expect(badges).toHaveCount(3);
+  for (const badge of await badges.all()) await expect(badge).toHaveText("Substrate · starting");
+});
+
+// PRD #2662 M4 — the reviewer is idle with nobody viewing it, so the deck
+// put it to sleep: its row reads Substrate · asleep beside the orchestrator and
+// the coder at work in Substrate, as the TUI's cards read.
+desktopScenario("substrate-team-asleep", async (page) => {
+  await substrateTeamTable(page, "asleep");
+  const badges = page.getByTestId("overview-placement-badge");
+  await expect(badges).toHaveCount(3);
+  await expect(page.locator(".overview-row").filter({ hasText: "reviewer" }).getByTestId("overview-placement-badge")).toHaveText("Substrate · asleep");
+  await expect(page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-placement-badge")).toHaveText("Substrate");
+  await expect(page.locator(".overview-row").filter({ hasText: "orchestrator" }).getByTestId("overview-placement-badge")).toHaveText("Substrate");
+});
+
+// Each role's sandbox host restarted, taking its agent with it: each ended,
+// and its Exited row keeps its badge, reading Substrate · link lost, as the
+// TUI's ended cards read.
+desktopScenario("substrate-team-link-lost", async (page) => {
+  await substrateTeamTable(page, "link-lost");
+  const ended = page.getByTestId("overview-ended-role");
+  await expect(ended).toHaveCount(3);
+  for (const row of await ended.all()) await expect(row.getByTestId("overview-ended-placement")).toHaveText("Substrate · link lost");
+});
+
+// PRD #2662 M5a — the blocked hosts of an agent in Substrate, and the
+// credential and network settings. `substrate-team=blocked` is the TUI
+// captures' team with the coder's network refusing docs.rs and
+// docs.example.com; `substrate-allow` picks what an allow comes to
+// (`allowSubstrateHost` in the fixture bridge).
+async function blockedTeam(page: Page, query = ""): Promise<Locator> {
+  await overview(page, "docs", `&substrate-team=blocked${query}`);
+  await expect(page.locator(".overview-row")).toHaveCount(3);
+  const line = page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-blocked-line");
+  await expect(line).toHaveText("Blocked: docs.rs (+1 more)");
+  return line;
+}
+
+/** Open the coder's Blocked hosts list by clicking its row's line. */
+async function blockedList(page: Page, query = ""): Promise<Locator> {
+  await (await blockedTeam(page, query)).click();
+  const dialog = page.getByTestId("blocked-hosts-dialog");
+  await expect(dialog).toContainText("docs.rs 3 times, last 40s ago");
+  return dialog;
+}
+
+// Closing an agent in Substrate: the question says what the close deletes and
+// offers no worktree to keep.
+desktopScenario("substrate-close", async (page) => {
+  await substrateTeamTable(page, "reconnecting");
+  await page.locator(".overview-row").filter({ hasText: "reviewer" }).getByTestId("overview-stop-agent").click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText("The agent's sandbox and everything in it will be deleted.");
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+});
+
+// The entry point in the Table view: the coder's row names a blocked site.
+desktopScenario("substrate-blocked", async (page) => {
+  await blockedTeam(page);
+  await expect(page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-placement-badge")).toHaveText("Substrate · blocked");
+});
+
+// The same line at the foot of the coder's card.
+desktopScenario("substrate-blocked-cards", async (page) => {
+  await blockedTeam(page);
+  await page.getByTestId("overview-mode-cards").click();
+  await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+  const card = page.locator("article[data-card-key]").filter({ hasText: "coder" });
+  await expect(card.getByTestId("agent-card-blocked-line")).toHaveText("Blocked: docs.rs (+1 more)");
+});
+
+// The same line in the coder's open pane, where it is for reading only.
+desktopScenario("substrate-blocked-pane", async (page) => {
+  await useDomTerminal(page);
+  await blockedTeam(page);
+  await page.getByRole("row", { name: "Open coder" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByTestId("blocked-line-2")).toHaveText("Blocked: docs.rs (+1 more)");
+  await expect(pane.locator(".xterm-rows")).toContainText("Implementing the checkout retry");
+});
+
+// The list, with its second site chosen and both allows.
+desktopScenario("substrate-blocked-list", async (page) => {
+  const dialog = await blockedList(page);
+  await dialog.getByTestId("blocked-host-docs.example.com").check();
+  await expect(dialog).toContainText("docs.example.com 1 time, last 5m ago");
+  await expect(dialog.getByTestId("blocked-hosts-allow-agent")).toBeEnabled();
+  await expect(dialog.getByTestId("blocked-hosts-allow-deck")).toBeEnabled();
+});
+
+// Forty sites, docs.rs the 39th chosen, and an allow of it refused: the list
+// scrolls to it, and the reason and the buttons stay in view.
+desktopScenario("substrate-blocked-long", async (page) => {
+  await overview(page, "docs", "&substrate-team=blocked&substrate-blocked=many&substrate-allow=full");
+  await page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-blocked-line").click();
+  const dialog = page.getByTestId("blocked-hosts-dialog");
+  const chosen = dialog.getByTestId("blocked-host-docs.rs");
+  await chosen.check();
+  await dialog.getByTestId("blocked-hosts-allow-agent").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toContainText("the agent's network names 257 hosts");
+  await expect(chosen).toBeInViewport();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toBeInViewport();
+});
+
+// Allow for this agent pressed, the deck not answered yet: both allows wait.
+desktopScenario("substrate-allow-pending", async (page) => {
+  const dialog = await blockedList(page, "&substrate-allow=hold");
+  await dialog.getByTestId("blocked-hosts-allow-agent").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toHaveText("Allowing docs.rs…");
+  await expect(dialog.getByTestId("blocked-hosts-allow-agent")).toBeDisabled();
+  await expect(dialog.getByTestId("blocked-hosts-allow-deck")).toBeDisabled();
+});
+
+desktopScenario("substrate-allow-agent", async (page) => {
+  const dialog = await blockedList(page);
+  await dialog.getByTestId("blocked-hosts-allow-agent").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toHaveText("docs.rs is allowed for this agent.");
+  await expect(dialog.getByTestId("blocked-host-docs.rs")).toHaveCount(0);
+  // The choice went with its site: the next allow needs a new one.
+  await expect(dialog.getByTestId("blocked-host-docs.example.com")).not.toBeChecked();
+  await expect(dialog.getByTestId("blocked-hosts-allow-agent")).toBeDisabled();
+});
+
+desktopScenario("substrate-allow-deck", async (page) => {
+  const dialog = await blockedList(page);
+  await dialog.getByTestId("blocked-host-docs.example.com").check();
+  await dialog.getByTestId("blocked-hosts-allow-deck").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toHaveText("docs.example.com is allowed on this deck.");
+  await expect(dialog.getByTestId("blocked-host-docs.example.com")).toHaveCount(0);
+  await expect(dialog.getByTestId("blocked-host-docs.rs")).not.toBeChecked();
+  await expect(dialog.getByTestId("blocked-hosts-allow-deck")).toBeDisabled();
+});
+
+// The agent's list is full: the deck says why, and the site stays listed.
+desktopScenario("substrate-allow-refused", async (page) => {
+  const dialog = await blockedList(page, "&substrate-allow=full");
+  await dialog.getByTestId("blocked-hosts-allow-agent").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toContainText("the agent's network names 257 hosts");
+  await expect(dialog.getByTestId("blocked-host-docs.rs")).toBeChecked();
+});
+
+// The cluster has not written the agent's network yet.
+desktopScenario("substrate-allow-still-updating", async (page) => {
+  const dialog = await blockedList(page, "&substrate-allow=still");
+  await dialog.getByTestId("blocked-hosts-allow-agent").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toContainText("docs.rs is still being allowed for agent 2");
+});
+
+/**
+ * Allow docs.example.com on the deck from the reviewer's list while the
+ * cluster refuses the coder's update (`substrate-allow=missed`); the list is
+ * still open.
+ */
+async function deckAllowMissed(page: Page): Promise<Locator> {
+  await overview(page, "docs", "&substrate-team=missed&substrate-allow=missed");
+  await page.locator(".overview-row").filter({ hasText: "reviewer" }).getByTestId("overview-blocked-line").click();
+  const dialog = page.getByTestId("blocked-hosts-dialog");
+  await dialog.getByTestId("blocked-hosts-allow-deck").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toContainText("these running agents were not updated");
+  return dialog;
+}
+
+/** That list closed; answers the coder's row's line. */
+async function coderNotUpdated(page: Page): Promise<Locator> {
+  const dialog = await deckAllowMissed(page);
+  await dialog.getByTestId("blocked-hosts-close").click();
+  await expect(dialog).toHaveCount(0);
+  const line = page.getByTestId("overview-blocked-line");
+  await expect(line).toHaveCount(1);
+  await expect(line).toHaveText("Network not updated");
+  return line;
+}
+
+desktopScenario("substrate-allow-deck-missed", async (page) => {
+  await deckAllowMissed(page);
+});
+
+desktopScenario("substrate-network-not-updated", async (page) => {
+  await coderNotUpdated(page);
+});
+
+desktopScenario("substrate-network-not-updated-cards", async (page) => {
+  await coderNotUpdated(page);
+  await page.getByTestId("overview-mode-cards").click();
+  await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+  const card = page.locator("article[data-card-key]").filter({ hasText: "coder" });
+  await expect(card.getByTestId("agent-card-blocked-line")).toHaveText("Network not updated");
+});
+
+desktopScenario("substrate-network-note", async (page) => {
+  await (await coderNotUpdated(page)).click();
+  const dialog = page.getByTestId("blocked-hosts-dialog");
+  await expect(dialog.getByTestId("blocked-hosts-note")).toContainText("this agent's network was not updated");
+  await expect(dialog.getByTestId("blocked-hosts-none")).toBeVisible();
+});
+
+// The credentials the fixture deck was installed with, read-only, beside the
+// sites a person allows.
+desktopScenario("substrate-credentials", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await setSubstrate(panel, "network.allow", "docs.example.com,*.example.org");
+  for (const key of ["credentials.anthropic", "credentials.git:github.com", "credentials.custom:openrouter.ai"]) {
+    const row = panel.getByTestId(`substrate-row-${key}`);
+    await expect(row).toContainText("set at install");
+    await expect(row.getByRole("button", { name: /^Edit / })).toHaveCount(0);
+  }
+  await panel.getByTestId("substrate-row-network.defaults").scrollIntoViewIfNeeded();
+});
+
+/** Test connection against `report`, which names the fixture deck's credentials. */
+async function checkCredentials(page: Page, report: string): Promise<Locator> {
+  const panel = await openSubstrateSettings(page, `&substrate-check=${report}`);
+  await setSubstrate(panel, "image", SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Test connection", exact: true }).click();
+  return panel.getByTestId("substrate-report");
+}
+
+desktopScenario("substrate-check-credentials", async (page) => {
+  const report = await checkCredentials(page, "credentials-granted");
+  await expect(report.getByTestId("substrate-piece-credentials")).toContainText("may use Secrets in agent-secrets");
+  await expect(report.getByTestId("substrate-piece-snapshots")).toContainText("A sleeping agent's snapshot holds");
+  await report.getByTestId("substrate-piece-credentials").evaluate((el) => el.scrollIntoView({ block: "start" }));
+});
+
+desktopScenario("substrate-check-credentials-fail", async (page) => {
+  const report = await checkCredentials(page, "credentials-refused");
+  await expect(report.getByTestId("substrate-piece-credentials")).toContainText("may not use Secrets in agent-secrets");
+  await report.getByTestId("substrate-piece-credentials").evaluate((el) => el.scrollIntoView({ block: "start" }));
 });

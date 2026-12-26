@@ -2054,7 +2054,10 @@ async fn restore_as(
         outcome.refused.push(RestoreRefused::new(None, reason));
         outcome
     };
-    if !cfg!(unix) {
+    // PRD #2662 M9a: a cluster deck's agents outlive a restart of the deck
+    // and the next daemon process adopts them, so none is restored from the
+    // journal; their hosts keep no launch record to restore one from.
+    if !cfg!(unix) || daemon.registry.deck_kind().is_cluster() {
         return whole(outcome, RestoreRefusal::Unsupported);
     }
     // Issue #2751: the daemon's own restore brings an item's agents back in
@@ -2238,7 +2241,7 @@ async fn start_over_as(
         ..StartOverOutcome::default()
     };
     let whole = |reason| refused(RestoreRefused::new(None, reason), None);
-    if !cfg!(unix) {
+    if !cfg!(unix) || daemon.registry.deck_kind().is_cluster() {
         return whole(RestoreRefusal::Unsupported);
     }
     if attempt.is_empty() {
@@ -2842,6 +2845,8 @@ async fn start(
         }
     });
     let opts = SpawnOptions {
+        repository: None,
+        size: None,
         command: record.command.as_deref(),
         cwd: record.cwd.as_deref(),
         display_name: record.name.as_deref(),
@@ -7025,6 +7030,30 @@ mod tests {
         .into_iter()
         .map(|item| item.id)
         .collect()
+    }
+
+    /// PRD #2662. Scenario: On a cluster deck, whose agents outlive a restart of the deck and are adopted by the next daemon process instead of restored, the deck's own restore after its start and a person's start over of a listed agent are each refused as something this deck does not do, before its journal is read, and no agent starts on the deck's own machine.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cluster_deck_restores_no_agent() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        let state = crate::state::SharedState::default();
+        let (event_tx, _) = broadcast::channel(4);
+        let daemon = || Daemon {
+            registry: &registry,
+            state: &state,
+            event_tx: &event_tx,
+        };
+        let restored = restore_automatically(daemon(), "i".into(), vec!["a".into()]).await;
+        let reasons: Vec<_> = restored.refused.iter().map(|r| r.reason).collect();
+        assert_eq!(reasons, [RestoreRefusal::Unsupported]);
+        let over = start_over_as(daemon(), "i".into(), "a".into(), false, true).await;
+        assert_eq!(
+            over.refused.map(|r| r.reason),
+            Some(RestoreRefusal::Unsupported)
+        );
+        assert!(registry.agent_records().is_empty());
     }
 
     /// PR #2646 audit N2: a send whose record cannot be written posts

@@ -174,3 +174,29 @@ fn help_003_overlay_documents_open_pull_request() {
         "dashboard help must advertise o to open the selected pull request:\n{buf}"
     );
 }
+
+/// Scenario: Render the `?` help overlay on a 120×40 terminal and on one tall
+/// enough for all of it. Every row of the tall one is also on the 40-row one,
+/// so no shortcut is cut off its end.
+#[spec("dashboard/help/004")]
+#[test]
+fn help_004_overlay_fits_a_40_row_terminal() {
+    let rows = |height: u16| -> Vec<String> {
+        buffer_text_lower(&render_help_overlay_to_buffer(120, height))
+            .lines()
+            .map(|row| row.trim().to_string())
+            .filter(|row| row.chars().any(char::is_alphanumeric))
+            .collect()
+    };
+    let short = rows(40);
+    let cut: Vec<String> = rows(60)
+        .into_iter()
+        .filter(|row| !short.contains(row))
+        .collect();
+    assert!(
+        cut.is_empty(),
+        "help rows cut off at 40 rows:\n{}",
+        cut.join("\n")
+    );
+    assert!(short.iter().any(|row| row.contains("remove deck")));
+}

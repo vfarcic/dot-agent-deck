@@ -51,6 +51,47 @@ pub struct EndedRole {
     /// sanitises it before display ([`EndedRole::sanitized`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub last_output: Vec<String>,
+    /// PRD #2662 M3: where the role's agent ran, when that was not on the
+    /// deck's machine, so its ended card keeps the mark its live card wore:
+    /// [`crate::agent_pty::LinkView::Failed`] (`Substrate · link lost`) when
+    /// the deck lost the link for good, and
+    /// [`crate::agent_pty::LinkView::Connected`] (`Substrate`) when the role
+    /// ended any other way ([`placement_at_end`]). `None` for a local role,
+    /// and from a daemon that predates it.
+    ///
+    /// Additive, so no `PROTOCOL_VERSION` bump: a client predating it ignores
+    /// the field, and shows the ended card unmarked as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<crate::agent_pty::PlacementView>,
+}
+
+/// PRD #2662 M3: the placement an ended role's card shows, from its agent's
+/// placement when its pane ended. The link word says why the role ended,
+/// not how the link was at that instant: `link lost` only when the deck lost
+/// the link for good (which ends the agent), and no word otherwise. `None`
+/// for a local agent. The actor's names stay out: the badge does not read
+/// them.
+pub fn placement_at_end(
+    view: Option<crate::agent_pty::PlacementView>,
+) -> Option<crate::agent_pty::PlacementView> {
+    use crate::agent_pty::LinkView;
+    view.map(|view| crate::agent_pty::PlacementView {
+        link: match view.link {
+            LinkView::Failed => LinkView::Failed,
+            // PRD #2662 M9a: and `start failed`, with its reason, when the
+            // agent never started.
+            LinkView::StartFailed => LinkView::StartFailed,
+            _ => LinkView::Connected,
+        },
+        start_error: view
+            .start_error
+            .filter(|_| view.link == LinkView::StartFailed),
+        kept: None,
+        wake_error: None,
+        blocked: None,
+        network_note: None,
+        restarted: None,
+    })
 }
 
 /// How many of the pane's last screen lines an [`EndedRole`] carries.
@@ -72,20 +113,53 @@ pub const REASON_COMMAND_EXITED: &str = "its command exited (code {code})";
 pub const REASON_CONNECTION_ENDED: &str = "the deck's connection to its pane ended";
 /// Why the role ended, when the deck cannot say how.
 pub const REASON_UNKNOWN: &str = "its pane ended";
+/// Why the role ended, for a Substrate agent whose link the deck lost for
+/// good (its host restarted, its sandbox went, the deck could not take it
+/// back after a restart): the `Substrate · link lost` its card wears, said
+/// as a reason. Its last output keeps the specific cause.
+pub const REASON_LINK_LOST: &str = "its Substrate link was lost";
 /// One line naming the role and why it ended: `{role}` and `{reason}`.
 pub const HEADLINE: &str = "{role} exited: {reason}";
+/// [`HEADLINE`] for a role the deck lost ([`REASON_LINK_LOST`]): the deck
+/// lost the agent's link, so it cannot say how the agent's command ended,
+/// and the headline does not say it exited.
+pub const HEADLINE_LINK_LOST: &str = "{role} ended: {reason}";
 
 impl EndedRole {
     /// Why the role ended, in the words both clients show.
+    ///
+    /// PRD #2662 M9a (Qodo 27): a role whose Substrate link was lost reads
+    /// [`REASON_LINK_LOST`]. The deck lost the agent's link, so it cannot
+    /// report how the agent's command ended; the exit code its pane ended
+    /// with is the one the deck gave the pane as it closed it. Worded from
+    /// the fields already on the wire, so a client older than these words
+    /// shows that exit code instead.
     pub fn reason(&self) -> String {
+        if self.link_lost() {
+            return REASON_LINK_LOST.to_string();
+        }
         reason_words(self.termination.as_ref())
     }
 
-    /// `<role> exited: <reason>`.
+    /// `<role> exited: <reason>`, or `<role> ended: <reason>` for a role the
+    /// deck lost.
     pub fn headline(&self) -> String {
-        HEADLINE
+        let template = if self.link_lost() {
+            HEADLINE_LINK_LOST
+        } else {
+            HEADLINE
+        };
+        template
             .replace("{role}", &self.role_name)
             .replace("{reason}", &self.reason())
+    }
+
+    /// Whether the deck lost this role's Substrate link for good, as its
+    /// `Substrate · link lost` mark says ([`placement_at_end`]).
+    fn link_lost(&self) -> bool {
+        self.placement
+            .as_ref()
+            .is_some_and(|placement| placement.link == crate::agent_pty::LinkView::Failed)
     }
 
     /// This record with every producer-supplied string made safe for one line
@@ -149,6 +223,9 @@ pub struct PaneEnding {
     pub termination: Option<PaneTermination>,
     /// The pane's last screen lines.
     pub last_output: Vec<String>,
+    /// PRD #2662 M3: where its agent ran, as [`placement_at_end`] reads it
+    /// when the pane ended.
+    pub placement: Option<crate::agent_pty::PlacementView>,
 }
 
 #[cfg(test)]
@@ -167,6 +244,7 @@ mod tests {
             display_title: None,
             termination,
             last_output: Vec::new(),
+            placement: None,
         }
     }
 
@@ -236,6 +314,103 @@ mod tests {
         assert!(matches!(unknown, crate::event::BroadcastMsg::Unknown));
     }
 
+    /// PRD #2662 M3: an ended Substrate role keeps its mark: `link lost`
+    /// only when the deck lost the link for good, plain `Substrate` for any
+    /// other end, and none for a local role.
+    #[test]
+    fn an_ended_role_keeps_its_substrate_mark_and_says_link_lost_only_for_a_lost_link() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let substrate = |link| PlacementView {
+            link,
+            wake_error: None,
+            start_error: None,
+            blocked: None,
+            network_note: None,
+            restarted: None,
+            kept: None,
+        };
+        let badge = |link| placement_at_end(Some(substrate(link))).map(|p| p.badge());
+        assert_eq!(
+            badge(LinkView::Failed).as_deref(),
+            Some("Substrate · link lost")
+        );
+        for other in [
+            LinkView::Starting,
+            LinkView::Connected,
+            LinkView::Reconnecting,
+            LinkView::Unknown,
+        ] {
+            assert_eq!(
+                badge(other).as_deref(),
+                Some("Substrate"),
+                "{other:?} ends unmarked by a link word"
+            );
+        }
+        assert_eq!(placement_at_end(None), None);
+    }
+
+    /// PRD #2662 M9a (Qodo 27): a role whose Substrate link was lost says so
+    /// in its reason and headline, though its pane's command exited as the
+    /// deck let it go; a Substrate role that ended any other way, a start
+    /// that failed for good and a local role keep their command's words.
+    #[test]
+    fn a_role_whose_substrate_link_was_lost_says_so_not_that_its_command_exited() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let exited = || {
+            Some(PaneTermination::PaneCommandExited {
+                code: 1,
+                reported_by: TerminationSource::Deck,
+            })
+        };
+        let at = |link| {
+            let mut ended = role(exited());
+            ended.placement = placement_at_end(Some(PlacementView {
+                link,
+                ..PlacementView::default()
+            }));
+            ended
+        };
+        let lost = at(LinkView::Failed);
+        assert_eq!(lost.reason(), "its Substrate link was lost");
+        assert_eq!(
+            lost.headline(),
+            "reviewer ended: its Substrate link was lost"
+        );
+        let mut unsettled = lost.clone();
+        unsettled.termination = None;
+        assert_eq!(unsettled.reason(), REASON_LINK_LOST);
+        for other in [LinkView::Connected, LinkView::StartFailed] {
+            let ended = at(other);
+            assert_eq!(ended.reason(), "its command exited (code 1)", "{other:?}");
+            assert_eq!(
+                ended.headline(),
+                "reviewer exited: its command exited (code 1)",
+                "{other:?}"
+            );
+        }
+        assert_eq!(role(exited()).reason(), "its command exited (code 1)");
+    }
+
+    /// PRD #2662 M3: the ended role's placement rides the record additively:
+    /// absent for a local role, read back when present, and a record from a
+    /// daemon that predates it reads as local.
+    #[test]
+    fn an_ended_roles_placement_is_additive_on_the_wire() {
+        let local = serde_json::to_value(role(None)).unwrap();
+        assert!(local.get("placement").is_none(), "{local}");
+        let mut lost = role(None);
+        lost.placement = placement_at_end(Some(crate::agent_pty::PlacementView {
+            link: crate::agent_pty::LinkView::Failed,
+            ..crate::agent_pty::PlacementView::default()
+        }));
+        let wire = serde_json::to_value(&lost).unwrap();
+        assert_eq!(wire["placement"]["link"], "failed", "{wire}");
+        let back: EndedRole = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, lost);
+        let old: EndedRole = serde_json::from_value(local).unwrap();
+        assert_eq!(old.placement, None);
+    }
+
     /// The words are the ones the desktop reads from the shared fixture.
     #[test]
     fn the_words_match_the_shared_fixture() {
@@ -253,5 +428,7 @@ mod tests {
             REASON_CONNECTION_ENDED
         );
         assert_eq!(words["reasons"]["unknown"], REASON_UNKNOWN);
+        assert_eq!(words["reasons"]["link_lost"], REASON_LINK_LOST);
+        assert_eq!(words["headlineLinkLost"], HEADLINE_LINK_LOST);
     }
 }

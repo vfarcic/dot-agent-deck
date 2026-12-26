@@ -1823,10 +1823,13 @@ fn is_recognised_refusal(stderr: &str) -> bool {
 ///
 /// Capped at [`QUOTED_STDERR_CAP`] **characters before escaping**, the same
 /// order [`render`] uses for ssh's own complaint, so an escape that expands to
-/// several characters cannot smuggle bytes past the cap. Returns an empty
-/// string when there is nothing to quote; the caller words that case.
+/// several characters cannot smuggle bytes past the cap; and after a token in
+/// it is hidden ([`crate::deck_list::hide_credentials`]), which a cut token
+/// would no longer be. Returns an empty string when there is nothing to
+/// quote; the caller words that case.
 fn first_line_capped(text: &str) -> String {
-    text.lines()
+    crate::deck_list::hide_credentials(text)
+        .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(|line| line.chars().take(QUOTED_STDERR_CAP).collect())
@@ -2111,11 +2114,11 @@ fn render(
     checks: &[CheckResult],
     overall: Verdict,
 ) -> io::Result<()> {
-    let safe_name = escape_control_and_bidi(name);
+    let safe_name = crate::deck_list::shown_field(name);
     writeln!(
         out,
         "Diagnosing remote '{safe_name}' at {}:{} (read-only)",
-        escape_control_and_bidi(&target.user_host()),
+        crate::deck_list::shown_field(&target.user_host()),
         target.port
     )?;
     if let Some(detail) = &observations.ssh_detail {
@@ -2125,7 +2128,10 @@ fn render(
         // to several characters cannot smuggle bytes past the cap.
         let first = detail.lines().next().unwrap_or_default().trim();
         if !first.is_empty() {
-            let quoted: String = first.chars().take(200).collect();
+            let quoted: String = crate::deck_list::hide_credentials(first)
+                .chars()
+                .take(200)
+                .collect();
             writeln!(out, "ssh itself said: {}", escape_control_and_bidi(&quoted))?;
         }
     }
@@ -2136,7 +2142,12 @@ fn render(
         // note N3). Only fixes use the placeholder today; substituting both
         // removes the trap where a headline that adopts it silently renders
         // the literal `<name>`.
-        let headline = escape_control_and_bidi(&check.headline).replace("<name>", &safe_name);
+        // A token in what either quotes is hidden (PRD #2662 M9b recheck 2).
+        let shown = |text: &str| {
+            escape_control_and_bidi(&crate::deck_list::hide_credentials(text))
+                .replace("<name>", &safe_name)
+        };
+        let headline = shown(&check.headline);
         let verdict_line = format!(
             "{verdict:<VERDICT_WIDTH$} {check_id:<CHECK_WIDTH$} {headline}",
             verdict = check.verdict.label(),
@@ -2146,7 +2157,7 @@ fn render(
             String::new()
         } else {
             let indent = " ".repeat(VERDICT_WIDTH + 1);
-            let fix = escape_control_and_bidi(&check.fix).replace("<name>", &safe_name);
+            let fix = shown(&check.fix);
             format!("{indent}-> {fix}")
         };
         debug_assert!(
@@ -3947,6 +3958,31 @@ remoteforward 1080 [socks]:0
             !report.contains("all fine"),
             "only ssh's first line may be quoted:\n{report}"
         );
+    }
+
+    /// PRD #2662 M9b recheck 2, finding A2: a check's headline and its fix hide
+    /// a token what they quote holds.
+    #[test]
+    fn render_hides_a_token_a_check_quotes() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        // M9b recheck 3, finding B1: hidden before the quote is cut.
+        let quoted = first_line_capped(&format!("{} {token}", "x".repeat(185)));
+        assert!(!quoted.contains("FFFF"), "{quoted}");
+        let mut inputs = healthy_inputs();
+        inputs.ssh.forwards = vec![ResolvedForward::Remote {
+            listen: "1080".to_string(),
+            destination: format!("{token}.internal:5432"),
+        }];
+        let report = rendered(
+            "prod",
+            &Observations {
+                inputs,
+                ssh_detail: Some(format!("no host {token}")),
+                ssh_config_unreadable: None,
+            },
+        );
+        assert!(report.contains(".internal:5432"), "the premise: {report}");
+        assert!(!report.contains(&token), "{report}");
     }
 
     /// Scenario: Render a healthy report and read it back the way the L2 tests

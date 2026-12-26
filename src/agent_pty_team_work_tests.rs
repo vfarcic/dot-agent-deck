@@ -1,0 +1,246 @@
+//! PRD #2662 M9f: what a cluster deck's restart does to a team's open tasks
+//! and unread reports: two daemon processes in turn, each with a registry and
+//! an inbox of its own, on one state directory, with `cat` stand-ins that
+//! keep their ids as adopted agents do.
+#![cfg(unix)]
+
+use std::path::Path;
+
+use spec::spec;
+
+use super::dispatch_lifecycle_tests::deck;
+use super::report_tests::{Team, reply, team_on};
+use super::*;
+use crate::event::WorkDoneDisposition;
+use crate::inbox::StateName;
+
+/// The next daemon process of the deck in `dir`, with the same team.
+fn process(dir: &Path) -> Team {
+    let team = team_on(deck(), "restarted");
+    let registry = Arc::clone(team.registry());
+    let orchestrators = [crate::inbox::Recipient::bound(&team.orch_pane, &team.orch)];
+    team.registry()
+        .inbox()
+        .restore_team_work(dir, &orchestrators, &|pane, agent| {
+            registry.agent_is_live_on_pane(agent, pane)
+        });
+    team
+}
+
+impl Team {
+    /// [`Self::delegate`], with the task on the volume.
+    fn delegate_saved(&self, text: &str) -> String {
+        let task = self.delegate(text);
+        self.registry().inbox().keep_team_work();
+        task
+    }
+
+    /// A task of the worker's that is not posted yet.
+    fn coming(&self) -> crate::report_recovery::TaskBinding {
+        crate::report_recovery::TaskBinding {
+            worker_pane: self.worker_pane.clone(),
+            worker_agent: self.worker.clone(),
+            instance: Some(self.instance.clone()),
+            role: "coder".into(),
+            orchestrator: Some(crate::inbox::Recipient::bound(&self.orch_pane, &self.orch)),
+            arm_id: None,
+            seq: None,
+        }
+    }
+}
+
+fn waiting(team: &Team, pane: &str) -> Vec<(String, String)> {
+    let messages = team.registry().inbox().list(pane);
+    let waiting = messages
+        .into_iter()
+        .filter(|m| m.state == StateName::Queued);
+    waiting.map(|m| (m.id.to_string(), m.subject)).collect()
+}
+
+/// Scenario: An orchestrator gave its worker a task. The deck restarts before the worker confirmed it: the worker still owes it, nothing is sent to the worker again, and the orchestrator is told by the task's id that it may not have arrived. Delegated again, the new task replaces it. When the worker had confirmed the task, the restart tells nobody anything.
+#[spec("substrate/restart/071")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_071_an_open_task_outlives_the_deck_and_an_unconfirmed_one_is_reported() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    let task = first.delegate_saved("write it");
+    drop(first);
+
+    let second = process(dir.path());
+    let inbox = second.registry().inbox();
+    assert_eq!(
+        inbox.open_tasks_of(&second.worker_pane),
+        std::slice::from_ref(&task)
+    );
+    assert_eq!(waiting(&second, &second.worker_pane), []);
+    let told = waiting(&second, &second.orch_pane);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].1, "a task may not have arrived");
+    let again = second.delegate("write it, again");
+    let open = inbox.open_tasks_of(&second.worker_pane);
+    assert_eq!(open, std::slice::from_ref(&again), "{task} is replaced");
+    second.acknowledge();
+    inbox.keep_team_work();
+    drop(second);
+
+    let third = process(dir.path());
+    let open = third.registry().inbox().open_tasks_of(&third.worker_pane);
+    assert_eq!(open, [again]);
+    assert_eq!(waiting(&third, &third.orch_pane), []);
+}
+
+/// Scenario: A worker reports its task and is told the report was taken; the orchestrator has not read it when the deck restarts, twice. Each time the report is in the orchestrator's inbox again under the same message id, and the worker running `work-done` again is told it was taken already, so it arrives once. After the orchestrator read it, a restart posts nothing.
+#[spec("substrate/restart/072")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_072_a_report_is_posted_again_until_its_orchestrator_read_it() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    let task = first.delegate("write it");
+    first.acknowledge();
+    let taken = reply(first.report_task(&task, "It is written.").await);
+    assert_eq!(taken.disposition, WorkDoneDisposition::Accepted);
+    let posted = waiting(&first, &first.orch_pane);
+    assert_eq!(posted.len(), 1);
+    let kept = crate::inbox_hub::unread_reports(dir.path());
+    assert!(kept.contains(&posted[0].0), "saved before the answer");
+    drop(first);
+
+    for _ in 0..2 {
+        let next = process(dir.path());
+        assert_eq!(waiting(&next, &next.orch_pane), posted);
+        let open = next.registry().inbox().open_tasks_of(&next.worker_pane);
+        assert!(open.is_empty(), "{open:?}");
+        let again = reply(next.report_task(&task, "It is written.").await);
+        assert_eq!(again.disposition, WorkDoneDisposition::AlreadyAccepted);
+        assert_eq!(waiting(&next, &next.orch_pane), posted);
+    }
+
+    let read = process(dir.path());
+    let inbox = read.registry().inbox();
+    inbox.test_take_acked(&read.orch_pane, &read.orch);
+    inbox.keep_team_work();
+    drop(read);
+    let last = process(dir.path());
+    assert_eq!(waiting(&last, &last.orch_pane), []);
+}
+
+/// Scenario: The deck restarts with a task open and a report unread, and neither the worker nor the orchestrator is there any more. Nothing is bound or posted for them, and nothing is kept.
+#[spec("substrate/restart/072")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_072_nothing_is_kept_for_an_agent_that_is_gone() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    let reported = first.delegate("one");
+    reply(first.report_task(&reported, "Done.").await);
+    first.delegate_saved("two");
+    drop(first);
+
+    let next = team_on(deck(), "restarted");
+    let inbox = next.registry().inbox();
+    inbox.restore_team_work(dir.path(), &[], &|_, _| false);
+    assert!(inbox.open_tasks_of(&next.worker_pane).is_empty());
+    assert_eq!(waiting(&next, &next.orch_pane), []);
+    assert!(crate::inbox_hub::unread_reports(dir.path()).is_empty());
+}
+
+/// Scenario: The deck saves a task and dies before its worker is sent it. After the restart the worker owes it, and the orchestrator is told that it may not have arrived. Where the task cannot be saved, that is an error and nothing is kept of it, and the next save writes what there is.
+#[spec("substrate/restart/074")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_074_a_task_is_saved_before_its_worker_can_have_it() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    let inbox = first.registry().inbox();
+    let task = inbox.mint_id().to_string();
+    assert_eq!(inbox.save_coming_task(&task, first.coming()), Ok(()));
+    drop(first);
+
+    let second = process(dir.path());
+    let inbox = second.registry().inbox();
+    let open = inbox.open_tasks_of(&second.worker_pane);
+    assert_eq!(open, std::slice::from_ref(&task));
+    assert_eq!(waiting(&second, &second.worker_pane), []);
+    let told = waiting(&second, &second.orch_pane);
+    assert_eq!(told[0].1, "a task may not have arrived");
+
+    // A folder where the file goes: it cannot be written.
+    let file = dir.path().join("team-work.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("x")).unwrap();
+    let lost = inbox.mint_id().to_string();
+    assert!(inbox.save_coming_task(&lost, second.coming()).is_err());
+    std::fs::remove_dir_all(&file).unwrap();
+    inbox.keep_team_work();
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(kept.contains(&task) && !kept.contains(&lost), "{kept}");
+}
+
+/// Scenario: A worker is busy with a task it confirmed when the deck saves the next one for it and dies before the two are swapped. After the restart the worker owes the new task, and the orchestrator is told that it may not have arrived.
+#[spec("substrate/restart/074")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_074_a_task_being_handed_out_wins_over_the_older_one() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    let older = first.delegate_saved("write it");
+    first.acknowledge();
+    let inbox = first.registry().inbox();
+    // Whichever sorts first must not matter: here it is the older one.
+    let newer = std::iter::repeat_with(|| inbox.mint_id().to_string())
+        .find(|id| *id > older)
+        .unwrap();
+    inbox.save_coming_task(&newer, first.coming()).unwrap();
+    drop(first);
+
+    let second = process(dir.path());
+    let open = second.registry().inbox().open_tasks_of(&second.worker_pane);
+    assert_eq!(open, std::slice::from_ref(&newer));
+    let told = waiting(&second, &second.orch_pane);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].1, "a task may not have arrived");
+}
+
+/// Scenario: The deck saves two tasks at once. The one that waits for its turn is not in what the other writes, so a save that then fails leaves nothing of its task in the file.
+#[spec("substrate/restart/074")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_074_a_task_waiting_to_be_saved_is_in_no_other_save() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let team = process(dir.path());
+    let inbox = team.registry().inbox();
+    let id = inbox.mint_id().to_string();
+    std::thread::scope(|scope| {
+        let saving = inbox.hold_team_work_for_test();
+        let waits = scope.spawn(|| inbox.save_coming_task(&id, team.coming()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!inbox.team_work_for_test().contains(&id));
+        drop(saving);
+        waits.join().unwrap().unwrap();
+    });
+    assert!(inbox.team_work_for_test().contains(&id));
+}
+
+/// Scenario: The file with a deck's open tasks cannot be read when the deck comes back. It is kept as it was under another name, the orchestrator gets one message to ask its workers what they have, and the deck saves its tasks again from then on.
+#[spec("substrate/restart/075")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_075_an_unreadable_task_file_is_kept_and_the_orchestrator_told() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    std::fs::write(dir.path().join("team-work.json"), "{\"tasks\": [{\"id\"").unwrap();
+    let team = process(dir.path());
+    let told = waiting(&team, &team.orch_pane);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].1, "open tasks may be lost");
+    let kept = std::fs::read_dir(dir.path()).unwrap().find_map(|entry| {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        name.starts_with("team-work.unreadable-")
+            .then(|| std::fs::read_to_string(entry.path()).unwrap())
+    });
+    assert_eq!(kept.as_deref(), Some("{\"tasks\": [{\"id\""));
+
+    let task = team.delegate_saved("write it");
+    team.acknowledge();
+    team.registry().inbox().keep_team_work();
+    drop(team);
+    let next = process(dir.path());
+    let open = next.registry().inbox().open_tasks_of(&next.worker_pane);
+    assert_eq!(open, [task]);
+    assert_eq!(waiting(&next, &next.orch_pane), []);
+}

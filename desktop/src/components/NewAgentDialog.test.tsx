@@ -1670,6 +1670,35 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
   });
 
   /**
+   * Scenario (issue #2895, PRD #2662): reach the form in a git repository on
+   * this computer's deck, where dispatcher is preselected, then choose a deck
+   * in a cluster, whose daemon lists the dispatcher too. Its form asks for a
+   * git repository and has no Mode, so Start sends a single agent in that
+   * repository and no dispatcher.
+   */
+  it("leaves the dispatcher default behind on a deck in a cluster", async () => {
+    const runtime = gitRuntime(["/home/dev/beta/leaf"], {
+      fleet: [deck(LOCAL, { deckKind: "local" }), deck(REMOTE, { clusterDeck: true })],
+    });
+    renderDialog(runtime);
+    await waitFor(() => expect(deckList().querySelector(`[data-deck-id="${LOCAL}"]`)).not.toBeNull());
+    fireEvent.click(deckList().querySelector(`[data-deck-id="${LOCAL}"]`)!);
+    await reachForm();
+    await waitFor(() => expect(pressed()).toBe("dispatcher"));
+
+    fireEvent.click(deckList().querySelector(`[data-deck-id="${REMOTE}"]`)!);
+    fireEvent.change(await screen.findByRole("textbox", { name: /^Repository$/i }), { target: { value: "https://github.com/acme/widgets" } });
+    expect(screen.queryByTestId("new-agent-modes")).toBeNull();
+    fireEvent.change(screen.getByTestId("new-agent-command"), { target: { value: "claude" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Start$/i }));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+    const [sent] = vi.mocked(runtime.runAction).mock.calls[0]!;
+    expect(sent).toMatchObject({ type: "start_agent", deckId: REMOTE, command: "claude", repository: { url: "https://github.com/acme/widgets" } });
+    expect(sent).not.toHaveProperty("authoringKind");
+    expect(sent).not.toHaveProperty("cwd");
+  });
+
+  /**
    * Scenario (issue #2895): a deck that cannot compose a dispatcher offers no
    * dispatcher chip, so even in a git repository the row starts at No mode,
    * selected.
@@ -2802,4 +2831,25 @@ describe("New agent dialog — reviewing project commands (PRD #1885)", () => {
     expect(runtime.approveProjectTrust).toHaveBeenCalledWith({ deckId: LOCAL, path: PROJECT, orchestration: "loop" }, "d2");
   });
 
+});
+
+describe("a deck in a cluster (PRD #2662 M9a)", () => {
+  /** Scenario: open New agent on a cluster deck, fill its repository, branch and subdirectory, and override its default memory size. The form shows where each size comes from and says Start approves the repository's settings and hooks on this deck; machine decks retain the directory form in the adjacent control test. */
+  it("substrate/work/004: starts from a repository with size sources and the approval", async () => {
+    const runtime = fakeRuntime({ fleet: [deck(LOCAL, { deckKind: "local", clusterDeck: true })] });
+    renderDialog(runtime);
+    const repository = await screen.findByRole("textbox", { name: /^Repository$/i });
+    fireEvent.change(repository, { target: { value: "https://github.com/acme/widgets" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /^Branch$/i }), { target: { value: "feature" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /^Subdirectory$/i }), { target: { value: "packages/app" } });
+    expect(screen.getByTestId("new-agent-cpu-source")).toHaveTextContent("the deck's default");
+    expect(screen.getByTestId("new-agent-memory-source")).toHaveTextContent("the deck's default");
+    fireEvent.change(screen.getByRole("textbox", { name: /^Memory$/i }), { target: { value: "2Gi" } });
+    expect(screen.getByTestId("new-agent-memory-source")).toHaveTextContent("set here");
+    expect(screen.getByTestId("new-agent-approval")).toHaveTextContent("The agent loads the repository's own settings, hooks included. Start approves them on this deck, for later starts too.");
+    expect(screen.queryByTestId("new-agent-directory-list")).toBeNull();
+    expect(screen.queryByTestId("new-agent-mode-none")).toBeNull();
+    expect(runtime.listDirectories).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /^Start$/i })).toBeEnabled();
+  });
 });

@@ -152,6 +152,8 @@ From native Windows you can work with a deck on a Linux or macOS machine. `dot-a
   - **Starting a daemon there from this machine is refused**, because whether a process started from a Windows ssh session outlives it is not established; run `dot-agent-deck daemon install` on that machine so the daemon starts at logon.
   - **A `cmd.exe` line that runs the deck by its path is wrapped in one more pair of quotes**, because `cmd /c` removes the first and the last quote of a line holding more than two. A recorded path may hold only letters, digits, spaces and `._+-\()`, so it needs no escaping inside them.
 
+**A deck in a Kubernetes cluster** is reached from native Windows as from Linux and macOS, through `kubectl` ([Connect to a Deck in a Kubernetes Cluster](../remote-kubernetes.md)): `dot-agent-deck remote add --kubernetes` and `dot-agent-deck connect`. It is not tried yet. The commands `dot-agent-deck cluster-deck prepare` and `owner-commands` print are written for a Linux or macOS shell, so run those in WSL. The deck itself and its agents run in the cluster, on Linux; a deck on a Windows machine runs its agents on that machine, not in [Agent Substrate](../substrate.md).
+
 ### Run the daemon as a service
 
 This is part of the native Windows **preview**; see [this page](#the-user-page-for-a-release-that-has-windows-builds) for what else works there. The service is a Task Scheduler task. It runs as you, without administrator rights, and starts when you log in. Its name is `dot-agent-deck-daemon-` and your account's ID, so it stays the same if your user name changes. Install prints the name, in something like:

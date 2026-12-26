@@ -117,6 +117,15 @@ if os.path.exists(os.path.join(root, 'ignore-term-child')):
                    {'pid':os.getpid(), 'sid':os.getsid(0)})
         while True:
             time.sleep(0.1)
+# A child is up once its file is there: reporting before that lets a stop reach
+# this launch while a slow machine has not run the child yet.
+for flag, name in (('survive-stop', 'survivor.json'),
+                   ('ignore-term-child', 'term-survivor.json')):
+    deadline = time.monotonic() + 60
+    while (os.path.exists(os.path.join(root, flag))
+           and not os.path.exists(os.path.join(root, name))
+           and time.monotonic() < deadline):
+        time.sleep(0.02)
 while os.path.exists(os.path.join(root, 'hold-start')):
     time.sleep(0.05)
 trust = os.path.join(root, 'trust-question')

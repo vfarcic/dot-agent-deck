@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BellRing } from "lucide-react";
 
-import { cardPressCancellable, cardStatusClass, cardStatusLabel, deliverySentence, fieldValueText, formatClockTime, multilineText, needsYouSentence, reportStatusLabel, resultSentence, disabledReasonSentence, type CardResults, type PlacedCard } from "../lib/agentCards";
+import { cardEntryStatus, cardPressCancellable, cardStatusClass, cardStatusLabel, deliverySentence, fieldValueText, formatClockTime, multilineText, needsYouSentence, reportStatusLabel, resultSentence, disabledReasonSentence, type CardResults, type PlacedCard } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayIdentity, displayText, displayTitle } from "../lib/displayText";
 import { agentTypeText, issueLabels, referenceDetail, referenceView } from "../lib/agentCardsTree";
 import { reportRefusal, cardRefOf } from "../lib/appControls";
@@ -26,7 +26,7 @@ import { CardActionIconRow, CardReference, cardRef, ExactText, ExactTextNote, Is
  * It is drawn over the terminal's box, which stays mounted under it, so
  * switching tabs never changes the terminal's size.
  */
-export function AgentCardPanel({ card, name, results, tree, ended, notice, section, controls, readOnly = false, cardActions = false }: {
+export function AgentCardPanel({ card, name, results, tree, ended, placement, notice, section, controls, readOnly = false, cardActions = false }: {
   /** The agent's card; `undefined` when the dashboard lists none for it (any more). */
   card: PlacedCard | undefined;
   /** What the pane calls the agent, for a panel with no card. */
@@ -36,6 +36,8 @@ export function AgentCardPanel({ card, name, results, tree, ended, notice, secti
   tree: boolean;
   /** Issue #1965 — the exited orchestration role this card is for: the panel says why and shows its last output in full. */
   ended?: EndedRole;
+  /** PRD #2662 — where the card's agent runs, in the words its card, its table row and the TUI use; absent for a local agent. */
+  placement?: string;
   /** Why the last thing pressed did not happen. */
   notice?: string;
   /** The part of the Card tab the pane was opened at: a card's references `+N` opens it at the references, its actions `+N` at the actions. */
@@ -55,6 +57,7 @@ export function AgentCardPanel({ card, name, results, tree, ended, notice, secti
   cardActions?: boolean;
 }) {
   const entry = card?.entry;
+  const placementText = placement ? displayText(placement, DISPLAY_LIMITS.name) : undefined;
   const shownName = entry ? displayIdentity(entry.name, DISPLAY_LIMITS.name, entry.pane_id) : displayText(name, DISPLAY_LIMITS.name);
   /* Opened from a card's `+N`: the part it counted (the references, or the
      actions) is scrolled into view and takes the keyboard, once per
@@ -96,8 +99,9 @@ export function AgentCardPanel({ card, name, results, tree, ended, notice, secti
           <section className="agent-card-section agent-card-panel-part" aria-label="Checked by the deck" data-testid="agent-card-panel-deck">
             <h3>Status <SourceBadge source="deck" /></h3>
             <p className="agent-card-panel-status">
-              <span className={`status-label card-status ${cardStatusClass(entry.status)}`} data-testid="agent-card-panel-status">{cardStatusLabel(entry.status)}</span>
+              <span className={`status-label card-status ${cardStatusClass(cardEntryStatus(entry))}`} data-testid="agent-card-panel-status">{cardStatusLabel(cardEntryStatus(entry))}</span>
               {agentTypeText(entry.agent_type) && <span className="agent-card-agent-type" data-testid="agent-card-panel-agent-type">{displayText(agentTypeText(entry.agent_type)!, DISPLAY_LIMITS.name)}</span>}
+              {placementText && <span className="placement-badge" data-testid="agent-card-panel-placement" title={`${ended || readOnly ? "Ran" : "Runs"} in ${placementText}`}>{placementText}</span>}
             </p>
             {ended && (
               <div className="agent-card-ended-full" aria-label="Why this role exited" data-testid="agent-card-panel-ended" title={displayTitle(ended.headline)}>

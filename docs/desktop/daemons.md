@@ -1,8 +1,10 @@
 # Daemons
 
-The desktop app of DOT Deck (`dot-agent-deck`) can watch several daemons at once: the one on this machine and remote ones reached over ssh. To put the deck on another machine and add it, press **Add a deck** at the bottom of the Dashboard; this page also covers starting, stopping and upgrading a daemon from the app.
+The desktop app of DOT Deck (`dot-agent-deck`) can watch several daemons at once: the one on this machine and remote ones reached over ssh. To put a deck on another machine or in a Kubernetes cluster and add it, press **Add a deck** at the bottom of the Dashboard; this page also covers starting, stopping and upgrading a daemon from the app.
 
-The TUI attaches to one daemon at a time and reaches a remote one with `dot-agent-deck connect` ([Remote Environments](../remote-environments.md)), so watching several daemons on one dashboard is a desktop app feature, and so is [Add a deck](#add-a-deck-on-another-machine); from a terminal, `dot-agent-deck remote setup` starts the same agent. The app shares its list of remote daemons with the CLI: both read and write `remotes.toml` in `~/.config/dot-agent-deck/` (or the file `DOT_AGENT_DECK_REMOTES` names). A host registered with `dot-agent-deck remote add <name> <user@host>` appears in the app within a few seconds, and a daemon added in the app is listed by `dot-agent-deck remote list`. The app shows only `ssh` entries.
+The TUI attaches to one daemon at a time and reaches a remote one with `dot-agent-deck connect` ([Remote Environments](../remote-environments.md)), so watching several daemons on one dashboard is a desktop app feature. [Add a deck](#add-a-deck-on-another-machine) is in the TUI too, under `A`, with the same first step; a deck in a Kubernetes cluster is covered in [Add a deck in a cluster](../remote-kubernetes.md#add-a-deck-in-a-cluster); from a terminal, `dot-agent-deck remote setup` starts the same agent.
+
+The app shares its list of remote daemons with the CLI: both read and write `remotes.toml` in `~/.config/dot-agent-deck/` (or the file `DOT_AGENT_DECK_REMOTES` names). A host registered with `dot-agent-deck remote add <name> <user@host>` appears in the app within a few seconds, and a daemon added in the app is listed by `dot-agent-deck remote list`. From that file the app shows the `ssh` entries. A deck in a Kubernetes cluster, registered with `dot-agent-deck remote add <name> --kubernetes …`, is kept in `cluster-decks.toml` beside it and appears in the **Daemon** selector too ([Connect to a Deck in a Kubernetes Cluster](../remote-kubernetes.md)).
 
 The **Add a deck** button and the selector's **Add a deck…** entry use *deck* for a whole installation on a machine; elsewhere the app calls the process that runs your agents a *daemon*, as this page does.
 
@@ -18,12 +20,14 @@ Its last entry, **Add a deck…**, does what the Dashboard's **Add a deck** butt
 
 ## Add a deck on another machine
 
-Press **Add a deck** at the bottom of the Dashboard (it is always there). It opens no form: it starts an agent in a pane on **this** machine's daemon, which has your ssh keys, ssh config and network, briefed to install and add the deck with you. Which agent starts:
+Press **Add a deck** at the bottom of the Dashboard (it is always there). Its first step asks **Where should the new deck run?**: **Another machine (SSH)** or **Kubernetes cluster (Substrate)**, which is chosen when it opens, as in the TUI. Choose **Another machine (SSH)** for a deck on another machine; [Add a deck in a cluster](../remote-kubernetes.md#add-a-deck-in-a-cluster) covers the other choice and its **Set it up by hand** (`m`).
+
+Under it, choose the agent and press **Start the agent**: it starts in a pane on **this** machine's daemon, which has your ssh keys, ssh config and network, briefed to install and add the deck with you. Nothing starts until you press it. The agents offered, the first one chosen:
 
 - the daemon's `default_command`, when one is set ([Configuration](../configuration.md));
-- otherwise the one agent the app finds installed here (Claude Code, OpenCode, Codex, Devin, Antigravity or Pi);
-- with several, a picker with one button per agent, which remembers your choice, plus **Other…** to type a command such as `devbox run agent`;
-- with none, a message pointing to installing an agent and to `dot-agent-deck remote add`.
+- the agents the app finds installed here (Claude Code, OpenCode, Codex, Devin, Antigravity or Pi), one button each; without a `default_command`, the one you started last is chosen, or the only one installed;
+- **Other…** to type a command such as `devbox run agent`;
+- with none installed, a message pointing to installing an agent and to `dot-agent-deck remote add`.
 
 The dialog stays on **Starting the agent…** until the agent is running, then opens the agent's pane with the keyboard in its terminal, which takes a few seconds. **Close** leaves the agent running; open it from its row on the Dashboard.
 
@@ -150,6 +154,8 @@ In the TUI, quitting with **Stop** stops its daemon ([Session Management](../ses
 
 When a remote daemon runs an older release than the app, the app offers **Upgrade**: it installs the app's version on that machine and restarts the daemon onto it. It is the same upgrade as `dot-agent-deck remote upgrade <name>` ([Upgrading a Remote → Upgrade one remote](../remote-upgrade.md#upgrade-one-remote)), with the same question and results.
 
+For a deck in a cluster, see [Upgrade a deck in a cluster](../remote-kubernetes.md#upgrade-a-deck-in-a-cluster).
+
 **Upgrade** appears on the daemon's section header while it is connected (hovering it shows both versions), and in the **Incompatible daemon** note when the app refused an older daemon. It does not appear when the daemon runs the app's release or a newer one (then [upgrade the app](index.md#upgrade-the-app)). The daemon on this machine is covered in [Upgrade the CLI and the daemon on this machine](#upgrade-the-cli-and-the-daemon-on-this-machine).
 
 1. A dialog says what it will do, such as `This installs 0.45.0 on build-box (its daemon runs 0.44.0 now) and restarts the daemon onto it.` Press **Upgrade**, or **Cancel**.
@@ -173,7 +179,7 @@ When a remote daemon runs an older release than the app, the app offers **Upgrad
 | **Upgrade failed** | The dialog says which step failed and why, and whether the new version is installed. The old daemon keeps running unless it says `may have stopped`. | Fix what it names and press **Upgrade** again. `dot-agent-deck remote doctor <name>` diagnoses the ssh setup and the install of a host. |
 | **Upgrade stopped unexpectedly** | The upgrade could not report how far it got. Panes on that daemon's agents close. | Press **Reconnect**, then **Upgrade** again if it still runs the old version. |
 
-In **Upgrade failed**, `was replaced` means the new binary failed its version check (the dialog names what is installed now), and `may have stopped` means the old daemon no longer answers: press **Reconnect**.
+In **Upgrade failed**, `was replaced` means the new binary failed its version check, and `may have stopped` means the old daemon no longer answers: press **Reconnect**.
 
 **Check it worked:** the daemon's section shows its agents (or **No agents are running yet**) and no longer offers **Upgrade**.
 
@@ -225,15 +231,17 @@ The dialog ends with one of the titles in the [Upgrade a remote daemon](#upgrade
 
 In the TUI, `dot-agent-deck` restarts a daemon from a different build when it starts; with agents running it prints `Daemon version mismatch` and the agents a restart would stop. Press `S` to restart, or any other key to attach to the current daemon ([Upgrading](../upgrading.md)).
 
-**Check it worked:** the **Local daemon** section lists its agents and no longer offers **Upgrade**. If it still does, hover it: what it names is still behind, such as a CLI Homebrew does not offer the new release for yet.
+**Check it worked:** the **Local daemon** section lists its agents and no longer offers **Upgrade**. If it still does, hover it to see what is still behind.
 
 ## Rename a remote daemon
 
-In **Settings → Daemons**, choose the daemon, change **Daemon name**, and press **Rename**. The name is saved to `remotes.toml`, so `dot-agent-deck connect <new name>` works straight away. If the daemon was changed or removed elsewhere since the app showed it, nothing is renamed and the app shows the current list.
+In **Settings → Daemons**, choose the daemon, change **Daemon name**, and press **Rename**. `dot-agent-deck connect <new name>` works straight away. If the daemon was changed elsewhere meanwhile, nothing is renamed and the app shows the current list.
 
 ## Remove a remote daemon
 
-In **Settings → Daemons**, press the trash icon beside the daemon. This removes its `remotes.toml` entry, as `dot-agent-deck remote remove <name>` does, so `dot-agent-deck connect` and `remote list` forget it too. Nothing changes on the host: the binary, the hooks and a running daemon stay. If another program changed the same entry since the app loaded the list, the app refuses the save and shows the current list.
+For a deck in a cluster, see [Remove a deck in a cluster](../remote-kubernetes.md#remove-a-deck-in-a-cluster).
+
+In **Settings → Daemons**, press the trash icon beside the daemon. This removes its `remotes.toml` entry, as `dot-agent-deck remote remove <name>` does. Nothing changes on the host: the binary, the hooks and a running daemon stay. If the entry changed elsewhere meanwhile, the app shows the current list instead.
 
 ## Limits
 

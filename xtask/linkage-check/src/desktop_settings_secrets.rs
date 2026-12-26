@@ -357,7 +357,7 @@ const KEYLESS_MEMBERS: [&str; 3] = ["clear", "key", "length"];
 /// name scan on this side would repeat the mistake #827 is about: `endpoint:
 /// string` passes any name check and is a free-text field. A diff here is the
 /// review prompt.
-const PINNED_TS_FIELDS: [(&str, &str, &str); 21] = [
+const PINNED_TS_FIELDS: [(&str, &str, &str); 27] = [
     ("DesktopSettingsDto", "version", "number"),
     (
         "DesktopSettingsDto",
@@ -419,6 +419,27 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 21] = [
     // Pinned on the Rust side by
     // `a_document_problem_carries_a_locator_and_never_the_documents_bytes`.
     ("DesktopSettingsSnapshotDto", "problem?", "string"),
+    // PRD #2662 M9b: the decks in clusters the CLI registered, which the
+    // Daemon selector lists. Names only: the deck's id as a selection token,
+    // its registered name, its kubeconfig context and namespace. Not the
+    // kubeconfig path, and nothing the link's key could travel in — the
+    // client reads that through `kubectl` into memory, never into a DTO.
+    (
+        "DesktopSettingsSnapshotDto",
+        "clusterDecks?",
+        "ClusterDeckDto[]",
+    ),
+    // The revision those decks were put into force at, a counter the window
+    // orders them by against the change events.
+    (
+        "DesktopSettingsSnapshotDto",
+        "clusterDecksRevision?",
+        "number",
+    ),
+    ("ClusterDeckDto", "id", "string"),
+    ("ClusterDeckDto", "name", "string"),
+    ("ClusterDeckDto", "context", "string"),
+    ("ClusterDeckDto", "namespace", "string"),
 ];
 
 /// The keys the desktop app stores under, and the literal each one is built
@@ -1309,6 +1330,7 @@ pub struct SampleSettings {
             "RemoteEndpointDto",
             "QuestionSettingsDto",
             "DesktopSettingsSnapshotDto",
+            "ClusterDeckDto",
         ] {
             let body = block_after(&source, &format!("export interface {interface} "))
                 .unwrap_or_else(|| {

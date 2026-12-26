@@ -27,7 +27,7 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck           # the new TUI starts a new daemon 
 
 `<temp dir>` is `$TMPDIR`, else `/tmp`. If another user owns `dot-agent-deck-<uid>` there, the daemon uses a sibling with a random suffix, and clients find it. On Windows the endpoints are the named pipes `\\.\pipe\dot-agent-deck-<user>-hook` and `\\.\pipe\dot-agent-deck-<user>-attach`.
 
-`dot-agent-deck daemon endpoint` prints where the running daemon listens. Every process that should reach the same daemon needs the same socket variables, or without them the same `XDG_RUNTIME_DIR` and `TMPDIR`; a TUI that looks elsewhere starts a daemon of its own. Put custom sockets in a directory only you can write to.
+`dot-agent-deck daemon endpoint` prints where the running daemon listens. Every process that should reach the same daemon needs the same socket variables, or without them the same `XDG_RUNTIME_DIR` and `TMPDIR`; a TUI that looks elsewhere starts a daemon of its own. Put custom sockets in a directory only you can write to. When DOT Deck says a socket path is too long, it names the path: the operating system limits a socket's path to about 100 characters, so set `XDG_RUNTIME_DIR`, or the variable that names that socket, to a shorter one.
 
 ## Logging
 

@@ -36,8 +36,9 @@
 //! }
 //! ```
 //!
-//! (That is the deck's patched copy in `vendor/crossterm`; upstream 0.29.0
-//! returns the event there instead of breaking.)
+//! (Upstream 0.29.0 returns the event there instead of breaking. The deck's
+//! patched copy in `vendor/crossterm` breaks after any read that took bytes,
+//! parsed or not, which changes nothing for a read of 0.)
 //!
 //! There is **no break on `Ok(0)`**. A hung-up terminal polls readable forever
 //! and reads 0 bytes forever, so that loop never terminates: `event::poll` does

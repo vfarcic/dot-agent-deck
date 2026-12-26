@@ -26,6 +26,12 @@ compile_error!(
 // `devin_hooks_manage`, `antigravity_hooks_manage`); nothing outside the
 // crate calls it.
 mod agent_hook_config;
+// PRD #2662 M2: `dot-agent-deck agent-host`, the process that runs an agent
+// for a daemon elsewhere. Unix only.
+#[cfg(unix)]
+pub mod agent_host;
+// PRD #2662 M2: the wire between the daemon and an agent host.
+pub mod agent_link;
 pub mod agent_notice;
 pub mod agent_permission_prompt;
 pub mod agent_permissions;
@@ -39,6 +45,8 @@ pub mod antigravity_hooks_manage;
 pub mod antigravity_notice;
 pub mod attach_recovery;
 pub mod authoring_seeds;
+// PRD #2662 M9d: the agent CLI options that stop an agent asking before it acts.
+pub mod blanket_approval;
 pub mod bounded_read;
 // PRD #2374: the agent-card catalog (defaults + the user's `[catalog]`).
 pub mod card_catalog;
@@ -50,6 +58,8 @@ pub mod build_id;
 pub mod build_version_handshake;
 // PRD #385: a pane selection copied to the native clipboard and OSC 52.
 pub mod clipboard;
+/// PRD #2662 M9b: `cluster-deck prepare` and `owner-commands`.
+pub mod cluster_deck_cli;
 pub mod copy_mode;
 // PRD #1589: the daemon side of `close` — resolve, authorize, refuse or close.
 pub mod close_agents;
@@ -57,6 +67,9 @@ pub mod control_plane;
 // PRD #1589: the `close` command's request building and report rendering.
 pub mod claude_interrupt;
 pub mod close_cli;
+pub mod cluster_link;
+// PRD #2662 M9d: Add a deck in a cluster, the part both clients share.
+pub mod cluster_setup;
 pub mod codex_hooks_manage;
 pub mod codex_rollout_tail;
 pub mod config;
@@ -267,6 +280,8 @@ pub mod self_upgrade;
 pub mod service_wait;
 pub mod spawn;
 pub mod state;
+// PRD #2662: connecting a deck to Agent Substrate (settings, check, clients).
+pub mod substrate;
 // PRD #211: agent status read from OSC 7501 sequences in a pane's output.
 pub mod status_osc;
 pub mod submitted_prompt;
