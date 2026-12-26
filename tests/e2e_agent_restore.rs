@@ -119,6 +119,16 @@ if os.path.exists(os.path.join(root, 'ignore-term-child')):
             time.sleep(0.1)
 while os.path.exists(os.path.join(root, 'hold-start')):
     time.sleep(0.05)
+trust = os.path.join(root, 'trust-question')
+if os.path.exists(trust):
+    # Asks whether to trust the folder before its session starts, in the bytes
+    # measured on Claude Code 2.1.353 (tests/fixtures/startup-trust), until the
+    # sentinel is gone: the person's answer.
+    os.write(1, b'\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07')
+    open(os.path.join(root, 'trust-asked-' + pane), 'w').close()
+    while os.path.exists(trust):
+        time.sleep(0.05)
+    os.write(1, b'\x1b]7501;state=clear\x07')
 slow = os.path.join(root, 'slow-start')
 if os.path.exists(slow):
     # Hold the SessionStart report, so a restore waits on its confirmation.
@@ -8597,6 +8607,117 @@ fn journal_restore_012_a_different_session_is_stopped_without_a_first_message() 
         "{}",
         text(&show)
     );
+}
+
+/// Scenario: After a restart a scripted Claude asks whether to trust its folder before it reports its conversation, and nobody answers in time. The restore says it stopped at the agent's question, not that the conversation could not be restored, and the item still offers Restore; with the question answered, the same restore brings the agent back. A question answered just before the time runs out does not cost the conversation either.
+#[spec("journal/restore/303")]
+#[test]
+fn journal_restore_303_a_restore_stopped_at_the_trust_question_can_be_tried_again() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("restore-trust-303");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", "8")]);
+    let trust = decks.root.join("trust-question");
+    std::fs::write(&trust, "").unwrap();
+    let id = string(&decks.item_for(&attempt), "id");
+
+    let still_offered = |reply: &Value| {
+        assert_refused(reply, &attempt, "startup-question");
+        assert!(
+            common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+                common::agent_records_on(&decks.live.attach_socket).is_empty()
+            }),
+            "the agent waiting at its question is stopped"
+        );
+        assert!(decks.inbox(None).is_empty(), "nothing is sent to it");
+        assert_eq!(
+            decks.item_for(&attempt)["agents"][0]["restore"],
+            json!({"kind":"resume"}),
+            "the conversation is still offered for Restore"
+        );
+    };
+
+    let reply = final_reply(&decks, restore_request(&id, &attempt));
+    assert_eq!(decks.starts().len(), 2, "premise: it was started: {reply}");
+    still_offered(&reply);
+
+    // Answered while the restore waits, with the session not reported in the
+    // time that is left.
+    std::fs::write(decks.root.join("slow-start"), "60").unwrap();
+    let asked = |root: &Path| {
+        std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("trust-asked-"))
+            .count()
+    };
+    let before = asked(&decks.root);
+    let reply = std::thread::scope(|scope| {
+        let answer = scope.spawn(|| {
+            let asks =
+                common::wait_until(common::child_boot_budget(), || asked(&decks.root) > before);
+            // Long enough for the deck to have read the question.
+            std::thread::sleep(Duration::from_secs(1));
+            std::fs::remove_file(&trust).unwrap();
+            asks
+        });
+        let reply = final_reply(&decks, restore_request(&id, &attempt));
+        assert!(answer.join().unwrap(), "premise: it asked again: {reply}");
+        reply
+    });
+    still_offered(&reply);
+
+    std::fs::remove_file(decks.root.join("slow-start")).unwrap();
+    let known: Vec<_> = decks.starts().iter().map(|s| string(s, "pane")).collect();
+    let reply = final_reply(&decks, restore_request(&id, &attempt));
+    assert_eq!(
+        reply["interrupted_restore"]["restored"][0]["attempt"],
+        attempt.as_str(),
+        "with the question answered, the restore brings it back: {reply}"
+    );
+    let resumed = decks
+        .starts()
+        .into_iter()
+        .find(|s| !known.contains(&string(s, "pane")))
+        .unwrap();
+    assert_eq!(resumed["session"], SESSION);
+    decks.assert_first_message(&resumed, "restart note", CONTINUE_NOTE);
+    decks.assert_gone_from_list(&id);
+}
+
+/// Scenario: Restart the deck with automatic restore on and a scripted Claude that asks whether to trust its folder. The automatic restore stops it at the question, says so in its outcome, and the item still offers Restore; Start over stopped at the same question says so too and leaves the item as it was.
+#[spec("journal/restore/304")]
+#[test]
+fn journal_restore_304_automatic_restore_and_start_over_name_the_startup_question() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("restore-trust-304");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    std::fs::write(decks.root.join("trust-question"), "").unwrap();
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", "4")]);
+    let status = decks.auto_status("settled");
+    let outcome = &status["outcomes"][0];
+    assert_eq!(outcome["outcome"], "not_restored", "{status}");
+    assert_eq!(outcome["reason"], "startup-question", "{status}");
+    let item = decks.item_for(&attempt);
+    assert_eq!(
+        item["agents"][0]["restore"],
+        json!({"kind":"resume"}),
+        "{item}"
+    );
+
+    let reply = final_reply(
+        &decks,
+        json!({"op":"start-over-interrupted", "id":item["id"], "agent":attempt, "dry_run":false}),
+    );
+    assert_eq!(
+        reply["interrupted_start_over"]["refused"]["reason"], "startup-question",
+        "{reply}"
+    );
+    assert_eq!(
+        decks.item_for(&attempt)["agents"][0]["restore"],
+        json!({"kind":"resume"})
+    );
+    assert!(decks.inbox(None).is_empty(), "nothing is sent to either");
 }
 
 #[cfg(target_os = "linux")]
