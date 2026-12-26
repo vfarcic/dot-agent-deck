@@ -1321,6 +1321,8 @@ pub fn every_interrupted_attempt_restored(
 
 /// Issue #3025: [`every_interrupted_attempt_restored`] but for the held saved
 /// task: whether sending it leaves no agent of the item to bring back.
+/// Unix, as the start over that holds a task is.
+#[cfg(any(unix, test))]
 pub(crate) fn nobody_left_but_the_task(
     read: &JournalRead,
     root: &WorkId,
@@ -1650,6 +1652,10 @@ pub enum RestoreRefusal {
     /// Round 5: another restore or start over is acting now, in this deck or
     /// in another one on the same state folder; one acts at a time.
     RestoreBusy,
+    /// Issue #3025: a dispatched team's lead is told its role from its
+    /// project's configuration, which has no approved orchestration of its
+    /// name now.
+    TeamNotApproved,
     /// A refusal of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1754,6 +1760,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         }
         RestoreRefusal::RestoreBusy => {
             "Refused: another restore or start over is in progress. Try again in a moment."
+        }
+        RestoreRefusal::TeamNotApproved => {
+            "Refused: the lead's orchestration is not in its folder's .dot-agent-deck.toml, or its text there is not approved. Approve it, then try again."
         }
         RestoreRefusal::Unknown => REFUSED_UNKNOWN,
     }
@@ -2684,6 +2693,17 @@ pub fn dispatch_of(read: &JournalRead, work: &WorkId) -> Option<WorkId> {
     index.dispatch_of(work).cloned()
 }
 
+/// [`dispatch_of`] for every work of `read` that has one, from one index of it.
+pub(crate) fn dispatches(read: &JournalRead) -> HashMap<WorkId, WorkId> {
+    let no_records = LaunchRead::default();
+    let index = Index::build(read, &no_records, |_| true);
+    index
+        .works
+        .iter()
+        .filter_map(|work| Some(((*work).clone(), index.dispatch_of(work)?.clone())))
+        .collect()
+}
+
 /// [`CloseSets::works_under`] for one root, indexing `read` for it alone.
 pub fn works_under(read: &JournalRead, root: &WorkId) -> Vec<WorkId> {
     CloseSets::build(read).works_under(root)
@@ -3323,7 +3343,7 @@ impl<'a> Index<'a> {
                 }
             }
             for before in self.came_from.get(at).into_iter().flatten().copied() {
-                if seen.len() < MAX_WALK && seen.insert(before) {
+                if seen.insert(before) {
                     queue.push(before);
                 }
             }

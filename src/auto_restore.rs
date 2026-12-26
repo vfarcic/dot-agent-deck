@@ -2254,6 +2254,7 @@ fn plan(
     let idle = idle_attempts(&store, &snap.read.lines);
     let mut planned_items = Vec::new();
     let mut count = 0usize;
+    let dispatches = crate::interrupted_work::dispatches(&snap.read);
     for item in items {
         let mut agents = Vec::new();
         for (at, agent) in item.agents.iter().enumerate() {
@@ -2340,7 +2341,7 @@ fn plan(
                 },
                 unit,
                 work: unit
-                    .then(|| crate::interrupted_work::dispatch_of(&snap.read, &record.work))
+                    .then(|| dispatches.get(&record.work).cloned())
                     .flatten()
                     .unwrap_or_else(|| record.work.clone()),
                 lead: (unit && record.is_role()).then(|| record.clone()),

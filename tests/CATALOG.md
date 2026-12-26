@@ -2794,7 +2794,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless `daemon serve` and CLI, automatic restore on, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude orchestrator that cannot be resumed and a worker that can; no credentials.
-- **Asserts:** the lead's outcome offers Send saved task, which gives it its role, team and task once; a second send is refused, and the next restart does not offer the first lead again. Unsent and interrupted again, the lead is offered in one place, and Start over there gives it its task (issue #3025).
+- **Asserts:** the lead's outcome offers Send saved task, which is refused with its reason while the team's orchestration is not in the folder's configuration, and otherwise gives it its role, team and task once; a second send is refused, and the next restart does not offer the first lead again. Unsent and interrupted again, the lead is offered in one place, and Start over there gives it its task (issue #3025).
 - **Does not assert:** the clients' buttons, which read the same `saved_task_held` as for a single unit.
 - **Platform coverage:** mac+linux (Unix).
 

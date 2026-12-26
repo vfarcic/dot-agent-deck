@@ -2476,6 +2476,28 @@ fn a_held_lead_keeps_its_unit_open_and_is_traced_back_to_its_dispatch() {
     for from in [&unit, &team, &next, &later] {
         assert_eq!(dispatch_of(&j.read(), from), Some(unit.clone()));
     }
+    // However many restarts ago the dispatch was.
+    let mut from = (later.clone(), attempt(LIVE, 3));
+    for n in 100..200 {
+        let (w, to) = (work(n), attempt(LIVE, n));
+        j.opened(&w, Launch::Orchestration, None, Refs::default(), None);
+        j.started(&w, &to);
+        j.push(
+            LIVE,
+            Event::AttemptRestored {
+                work: from.0,
+                from: from.1,
+                to: to.clone(),
+                how: RestoredHow::Resumed,
+                session: None,
+                auto: true,
+                task_held: false,
+            },
+        );
+        from = (w, to);
+    }
+    assert_eq!(dispatch_of(&j.read(), &from.0), Some(unit.clone()));
+    assert_eq!(dispatches(&j.read()).get(&from.0), Some(&unit));
     let (plain, _) = pane(&mut j, 9);
     assert_eq!(dispatch_of(&j.read(), &plain), None);
 }

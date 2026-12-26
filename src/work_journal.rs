@@ -3662,6 +3662,8 @@ struct WorkFacts {
     closed: bool,
     /// Its `opened` names it a delegation, which never gets a new attempt.
     delegation: bool,
+    /// A dispatched unit's work.
+    dispatch: bool,
     /// PRD #1790 round-4 F1: the successors its restore safety evidence
     /// names ([`Index::guards`]).
     guards: Vec<u32>,
@@ -3685,6 +3687,9 @@ struct Index<'a> {
     attempt_ids: Vec<AttemptId>,
     /// Attempt -> the work whose `attempt_started` line started it.
     starter: Vec<Option<u32>>,
+    /// For each attempt, the work of the one it was brought back from (issue
+    /// #3025): a dispatched unit's saved task is found through it.
+    origin: Vec<Option<u32>>,
     entries: usize,
     limit: usize,
     /// Over `limit`: the index is incomplete and drives no retention.
@@ -3701,6 +3706,7 @@ impl<'a> Index<'a> {
             ender: Vec::new(),
             attempt_ids: Vec::new(),
             starter: Vec::new(),
+            origin: Vec::new(),
             entries: 0,
             limit,
             full: false,
@@ -3734,6 +3740,7 @@ impl<'a> Index<'a> {
             files: Vec::new(),
             closed: false,
             delegation: false,
+            dispatch: false,
             live_attempt: false,
             guards: Vec::new(),
         });
@@ -3752,6 +3759,7 @@ impl<'a> Index<'a> {
         self.ender.push(None);
         self.attempt_ids.push(id.clone());
         self.starter.push(None);
+        self.origin.push(None);
         self.attempts.insert(id.clone(), a);
         Some(a)
     }
@@ -3775,11 +3783,17 @@ impl<'a> Index<'a> {
                 }
             }
         }
+        if let Event::AttemptRestored { to, .. } = &line.event
+            && let Some(a) = self.attempt(to)
+        {
+            self.origin[a as usize].get_or_insert(w);
+        }
         match &line.event {
             Event::Opened { parent, launch, .. } => {
                 if *launch == Launch::Delegation {
                     self.works[w as usize].delegation = true;
                 }
+                self.works[w as usize].dispatch |= *launch == Launch::Dispatch;
                 if let Some(parent) = parent
                     && self.works[w as usize].parent.is_none()
                     && let Some(p) = self.work(parent)
@@ -3915,7 +3929,8 @@ impl<'a> Index<'a> {
     /// unfinished for good), and the work that started each successor its
     /// restore safety evidence names (PRD #1790 round-4 F1), so that
     /// successor's launch record, which the evidence is checked against, is
-    /// kept with it.
+    /// kept with it. Issue #3025: and the work each agent it started was
+    /// brought back from, when it leads back to a dispatch.
     fn needs(&self, w: u32) -> impl Iterator<Item = u32> + '_ {
         let facts = &self.works[w as usize];
         facts
@@ -3924,10 +3939,42 @@ impl<'a> Index<'a> {
             .chain(facts.started.iter().filter_map(|a| self.ender[*a as usize]))
             .chain(
                 facts
+                    .started
+                    .iter()
+                    .filter_map(|a| self.origin[*a as usize])
+                    .filter(|from| self.of_dispatch(*from)),
+            )
+            .chain(
+                facts
                     .guards
                     .iter()
                     .filter_map(|a| self.starter[*a as usize]),
             )
+    }
+
+    /// Issue #3025: whether `w` is a dispatch's work, or leads back to one
+    /// through its parent and the works its agents were brought back from.
+    fn of_dispatch(&self, w: u32) -> bool {
+        let mut seen = HashSet::from([w]);
+        let mut stack = vec![w];
+        while let Some(w) = stack.pop() {
+            let facts = &self.works[w as usize];
+            if facts.dispatch {
+                return true;
+            }
+            let origins = facts
+                .started
+                .iter()
+                .filter_map(|a| self.origin[*a as usize]);
+            stack.extend(
+                facts
+                    .parent
+                    .into_iter()
+                    .chain(origins)
+                    .filter(|n| seen.insert(*n)),
+            );
+        }
+        false
     }
 
     /// Clear `drop` for everything a kept work needs, transitively.

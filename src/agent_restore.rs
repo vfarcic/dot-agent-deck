@@ -2385,29 +2385,49 @@ pub(crate) async fn send_saved_task(
     let Some(held) = registry.auto_restore().take_saved_task(agent_id) else {
         return Err(crate::interrupted_work::SAVED_TASK_NONE);
     };
+    // PR #3027 review: a lead's teammate may be coming back meanwhile, and
+    // whether one is left decides what the send records, so both take the
+    // restore lock. A unit's one agent has no teammate to wait for.
+    let _lock = match (&held.lead, registry.work().journal()) {
+        (Some(_), Some(journal)) => match acting_lock(journal).await {
+            Ok(lock) => Some(lock),
+            Err(reason) => {
+                registry.auto_restore().hold_saved_task(agent_id, held);
+                return Err(crate::interrupted_work::restore_refusal_sentence(reason));
+            }
+        },
+        _ => None,
+    };
     let cwd = held.cwd.clone();
     let expected = held.cwd_identity;
     let work = held.work.clone();
     let lead = held.lead.clone();
     let read = tokio::task::spawn_blocking(move || {
-        let dir = verified_folder(&cwd, expected).ok()?;
-        let task = crate::dispatch_task::read_saved_in(dir.as_fd(), &work).ok()?;
+        let failed = crate::interrupted_work::SAVED_TASK_FAILED;
+        let dir = verified_folder(&cwd, expected).map_err(|_| failed)?;
+        let task = crate::dispatch_task::read_saved_in(dir.as_fd(), &work).map_err(|_| failed)?;
         match lead {
             Some(record) => {
-                let team = approved_team(&record)?;
-                let (line, brief) = brief_lead(&team, &cwd, dir.identity(), &task)?;
-                Some((line, Some(brief)))
+                let team = approved_team(&record).ok_or_else(|| {
+                    crate::interrupted_work::restore_refusal_sentence(
+                        RestoreRefusal::TeamNotApproved,
+                    )
+                })?;
+                let (line, brief) = brief_lead(&team, &cwd, dir.identity(), &task).ok_or(failed)?;
+                Ok((line, Some(brief)))
             }
-            None => Some((task, None)),
+            None => Ok((task, None)),
         }
     })
     .await
-    .ok()
-    .flatten();
-    let (task, brief) = read.map_or((None, None), |(task, brief)| (Some(task), brief));
+    .unwrap_or(Err(crate::interrupted_work::SAVED_TASK_FAILED));
+    let (task, brief) = match read {
+        Ok((task, brief)) => (Ok(task), brief),
+        Err(sentence) => (Err(sentence), None),
+    };
     let attempt = |journal: &WorkJournal| journal.attempt_id(agent_id.parse::<u64>().ok()?);
     let delivered = match task {
-        Some(task) if crate::spawn::admit_seed(registry, SAVED_TASK_REASON, &task).is_ok() => {
+        Ok(task) if crate::spawn::admit_seed(registry, SAVED_TASK_REASON, &task).is_ok() => {
             let journal = registry.work().journal().cloned();
             let to = journal.as_ref().and_then(attempt);
             deliver_saved_task(journal.as_ref(), &held.item, to.as_ref(), || {
@@ -2416,7 +2436,8 @@ pub(crate) async fn send_saved_task(
             })
             .await
         }
-        _ => Err(crate::interrupted_work::SAVED_TASK_FAILED),
+        Ok(_) => Err(crate::interrupted_work::SAVED_TASK_FAILED),
+        Err(sentence) => Err(sentence),
     };
     match delivered {
         Ok(()) => {
@@ -2424,10 +2445,15 @@ pub(crate) async fn send_saved_task(
             if let (Some(brief), Some(identity)) =
                 (brief, held.lead.as_ref().and_then(team_identity))
             {
-                state
-                    .write()
-                    .await
-                    .record_orchestration_context(&identity, brief.path);
+                // Checked under the guard a stop unregisters under, as in
+                // `start`: a stopped lead's cleanup has run already.
+                let mut state = state.write().await;
+                if registry.agent_is_live_on_pane(agent_id, &held.pane_id) {
+                    state.record_orchestration_context(&identity, brief.path);
+                } else {
+                    drop(state);
+                    withdraw_brief(Some(brief)).await;
+                }
             }
             Ok(crate::interrupted_work::SAVED_TASK_SENT)
         }
@@ -2830,7 +2856,7 @@ async fn start(
         // Issue #3025: the task alone would leave a lead working by itself,
         // with no word of its role or its team.
         let team = match lead {
-            Some(record) => Some(approved_team(&record).ok_or(RestoreRefusal::NotRestorable)?),
+            Some(record) => Some(approved_team(&record).ok_or(RestoreRefusal::TeamNotApproved)?),
             None => None,
         };
         Ok((dir, task, team))
@@ -3510,6 +3536,10 @@ async fn start(
                 state.adopt_restored_instances(&identity, &names);
             }
         }
+    }
+    // Not recorded for a lead that stopped, so no cleanup would remove it.
+    if !daemon.registry.agent_is_live_on_pane(&agent_id, &pane_id) {
+        withdraw_brief(brief).await;
     }
     // Review (Qodo #5): the item's works are closed by the caller once every
     // agent the request selected was handled ([`settle_item`]): closing them

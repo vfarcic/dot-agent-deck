@@ -10551,7 +10551,8 @@ fn journal_restore_310_a_unit_interrupted_again_is_started_over_with_its_task() 
     let restored = decks.auto_successor(&original);
     decks.wait_journaled(&string(&restored, "agent"), &restored);
     let mut attempt = successor_of(&decks, &attempt);
-    for _ in 0..2 {
+    for restart in ["second", "third"] {
+        eprintln!("start over after the {restart} restart");
         decks.restart();
         let fresh = person_starts_over(&decks, &attempt);
         decks.assert_first_message(&fresh, "saved task", TASK);
@@ -10649,13 +10650,30 @@ fn journal_restore_312_a_lead_started_over_on_its_own_keeps_its_task_until_it_is
     decks.restart_auto(&[]);
     let status = decks.auto_status("settled");
     let agent = held_successor(&status, &attempt);
+    // The lead is told its role from the configuration, so only while its
+    // text is the approved one.
+    let config = PathBuf::from(string(&lead, "cwd")).join(".dot-agent-deck.toml");
+    let approved = std::fs::read_to_string(&config).unwrap();
+    std::fs::remove_file(&config).unwrap();
+    let refused = decks.person(&["send-saved-task", &agent]);
+    assert!(
+        !refused.status.success()
+            && text(&refused).contains(dot_agent_deck::interrupted_work::restore_refusal_sentence(
+                dot_agent_deck::interrupted_work::RestoreRefusal::TeamNotApproved
+            )),
+        "a lead with no approved team is refused, and says why: {}",
+        text(&refused)
+    );
+    std::fs::write(&config, approved).unwrap();
     exit(&decks.person(&["send-saved-task", &agent]), 0);
-    let fresh = decks
-        .starts()
+    // By its live pane: agent ids start again with each daemon, so the first
+    // daemon's worker may have had this one's.
+    let pane = common::agent_records_on(&decks.live.attach_socket)
         .into_iter()
-        .find(|s| s["agent"] == agent && s["pane"] != lead["pane"] && s["cwd"] == lead["cwd"])
-        .unwrap();
-    assert_lead_briefed(&decks, &fresh);
+        .find(|r| r.id == agent)
+        .and_then(|r| r.pane_id_env)
+        .expect("the lead is live in a pane");
+    assert_lead_briefed(&decks, &decks.wait_start(&pane));
     assert!(
         !decks.person(&["send-saved-task", &agent]).status.success(),
         "the task is not sent twice"
