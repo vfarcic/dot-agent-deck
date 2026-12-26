@@ -155,8 +155,8 @@ mod cluster_install;
 use std::time::Duration;
 
 use cluster_install::*;
-use dot_agent_deck::daemon_client::Endpoint;
-use dot_agent_deck::substrate::repository::RepositorySource;
+use dot_agent_deck::daemon_client::{Endpoint, GatedQuery};
+use dot_agent_deck::substrate::repository::{RepositoryAnswer, RepositorySource};
 use dot_agent_deck::substrate::settings::SizeSettings;
 
 /// A stand-in agent that prints the cloned file and `ready`, and answers each
@@ -278,7 +278,42 @@ fn start_request(name: &str, ready: &str) -> crate::StartAgentRequest {
     }
 }
 
-/// Scenario: Install a deck on KinD as a person does and register it with `remote add --kubernetes`. The desktop's backend reads the registry as the app does at start, selects the deck, and through its own lease on the deck and its own actions saves a default size and starts an agent from the stub repository, whose output shows the cloned file and answers a typed line through the same lease. The stop action then stops it, and the deck lists no agent.
+/// `request` as the dialog sends it once a person pressed Start in the
+/// review: the deck read the repository, the person approved what it showed,
+/// and the start names what the deck prepared.
+async fn reviewed(
+    state: &crate::terminal::DesktopState,
+    wire: &str,
+    mut request: crate::StartAgentRequest,
+) -> Result<crate::StartAgentRequest, String> {
+    let scope = crate::dto::DeckScope::resolve(Some(wire))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    let from = request.repository.clone().expect("a repository");
+    let command = request.command.clone();
+    let found = daemon
+        .client
+        .resolve_repository(from.clone(), command.clone(), None)
+        .await
+        .map_err(|e| format!("the reading: {e}"))?;
+    let GatedQuery::Answered(found) = found else {
+        return Err("the deck cannot read a repository".into());
+    };
+    let agent = command.map(|command| (command, None));
+    let answer = daemon
+        .client
+        .prepare_repository_start(from, found.commit, &found.starts[0], agent, None, true)
+        .await
+        .map_err(|e| format!("the approval: {e}"))?;
+    let GatedQuery::Answered(RepositoryAnswer::Prepared(prepared)) = answer else {
+        return Err("the approved start was not prepared".into());
+    };
+    if let Some(repository) = &mut request.repository {
+        repository.prepared = Some(prepared.prepared);
+    }
+    Ok(request)
+}
+
+/// Scenario: Install a deck on KinD as a person does and register it with `remote add --kubernetes`. The desktop's backend reads the registry as the app does at start, selects the deck, and through its own lease on the deck and its own actions saves a default size, approves an agent from the stub repository and starts it; its output shows the cloned file and answers a typed line through the same lease. The stop action then stops it, and the deck lists no agent.
 #[spec::spec("substrate/kind/032")]
 #[test]
 fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
@@ -302,10 +337,9 @@ fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
         }
         drop(daemon);
 
-        // The New agent dialog's start.
-        let started =
-            crate::start_agent_action(&state, &wire, start_request("kind032", "KIND032-READY"))
-                .await?;
+        // The New agent dialog's review and start.
+        let request = reviewed(&state, &wire, start_request("kind032", "KIND032-READY")).await?;
+        let started = crate::start_agent_action(&state, &wire, request).await?;
         if started.scope.identity() != endpoint.identity() {
             return Err("the start landed on another deck".into());
         }
@@ -382,11 +416,10 @@ fn kind_056_the_desktop_backend_removes_a_cluster_deck() {
     let install = &opened.install;
     let wire = crate::dto::deck_wire_id(&Endpoint::Cluster(opened.deck.clone()));
     let state = crate::terminal::DesktopState::default();
-    let started = opened.runtime.block_on(crate::start_agent_action(
-        &state,
-        &wire,
-        start_request("kind056", "KIND056-READY"),
-    ));
+    let started = opened.runtime.block_on(async {
+        let request = reviewed(&state, &wire, start_request("kind056", "KIND056-READY")).await?;
+        crate::start_agent_action(&state, &wire, request).await
+    });
     opened.close(&state);
     if let Err(why) = started {
         panic!("{why}\n{}", install.deck_log());
