@@ -936,6 +936,11 @@ pub enum AgentPtyError {
     /// refused before the PTY is opened. The payload is the path as given.
     #[error("working directory \"{}\" is not a directory", crate::platform::paths::shown(.0))]
     CwdNotADirectory(String),
+    /// PRD #2828: the command needs Windows' `cmd.exe`, which cannot work in the
+    /// network folder it was to start in. The payload is the whole sentence
+    /// ([`crate::platform::shell::no_cmd_exe_on_the_network`]).
+    #[error("{0}")]
+    NoCmdExeOnTheNetwork(String),
     /// A spawn's working directory lies inside a directory this daemon is
     /// removing (issue #1612): a worktree that
     /// [`AgentPtyRegistry::hold_dir_for_removal`] found unused and is about to
@@ -2255,23 +2260,13 @@ fn start_windows_command(
     command: &str,
     shell: &str,
 ) -> Result<(), AgentPtyError> {
-    use crate::platform::exe_lookup::{LookupStyle, is_batch_file, windows_command_program};
+    use crate::platform::exe_lookup::is_batch_file;
     use crate::platform::shell::{cmd_exe_line, cmd_exe_path};
 
     let line = if command_needs_shell_wrap(command) || command.contains('"') {
         cmd_exe_line(command)
     } else {
-        let style = LookupStyle::Windows {
-            pathext: cmd.get_env("PATHEXT").map(Into::into),
-        };
-        // Where `portable-pty` starts a child that was given no working directory.
-        let cwd = cmd
-            .get_cwd()
-            .map(|dir| dir.as_os_str())
-            .or_else(|| cmd.get_env("USERPROFILE"))
-            .map(std::path::PathBuf::from);
-        let program = windows_command_program(command, cmd.get_env("PATH"), cwd.as_deref(), &style)
-            .map_err(AgentPtyError::Spawn)?;
+        let program = windows_program(cmd, command)?;
         match program.to_str().filter(|_| is_batch_file(&program)) {
             Some(path) => cmd_exe_line(&cmd_exe_path(path)),
             None => {
@@ -2286,6 +2281,92 @@ fn start_windows_command(
     for (name, value) in line.env {
         cmd.env(name, value);
     }
+    Ok(())
+}
+
+/// The file that `word`, a command's first one, starts for `cmd`'s child.
+#[cfg(windows)]
+fn windows_program(cmd: &CommandBuilder, word: &str) -> Result<std::path::PathBuf, AgentPtyError> {
+    use crate::platform::exe_lookup::{LookupStyle, windows_command_program};
+
+    let style = LookupStyle::Windows {
+        pathext: cmd.get_env("PATHEXT").map(Into::into),
+    };
+    // Where `portable-pty` starts a child that was given no working directory.
+    let cwd = cmd
+        .get_cwd()
+        .map(|dir| dir.as_os_str())
+        .or_else(|| cmd.get_env("USERPROFILE"))
+        .map(std::path::PathBuf::from);
+    windows_command_program(word, cmd.get_env("PATH"), cwd.as_deref(), &style)
+        .map_err(AgentPtyError::Spawn)
+}
+
+/// [`start_windows_command`] for a child whose folder is the network path
+/// `folder`, where `cmd.exe` runs in `C:\Windows` instead (PRD #2828). A
+/// command that is one program with its arguments is started without `cmd.exe`,
+/// npm's launchers through what they start, with the Node on the agent's own
+/// `PATH`. Anything else is refused, the
+/// `cmd.exe` of a pane without a command included. `launch` is that command as
+/// it would be started, `None` for such a pane.
+///
+/// What the deck's wrapper is to start is judged here too, so that nothing is
+/// started when it could not be. A batch file found only behind the launch shim
+/// is refused by the shim, in the pane.
+#[cfg(windows)]
+fn start_command_on_the_network(
+    cmd: &mut CommandBuilder,
+    launch: Option<&crate::wrap::LaunchCommand>,
+    folder: &std::path::Path,
+) -> Result<(), AgentPtyError> {
+    use crate::platform::exe_lookup::is_batch_file;
+    use crate::platform::shell::{no_cmd_exe_on_the_network, shown_folder};
+    use crate::telemetry::shim::{NpmLauncher, no_node, npm_launcher};
+    use crate::wrap::{LaunchCommand, is_cmd_exe, words_without_cmd_exe};
+
+    let refused =
+        || AgentPtyError::NoCmdExeOnTheNetwork(no_cmd_exe_on_the_network(&shown_folder(folder)));
+    let words = match launch.ok_or_else(refused)? {
+        LaunchCommand::Line(line) => words_without_cmd_exe(line),
+        // `<deck> wrap … -- cmd.exe /C <command>`
+        LaunchCommand::Argv(argv) => argv
+            .iter()
+            .position(|word| word == "--")
+            .zip(argv.last())
+            .and_then(|(at, command)| {
+                let mut words = argv[..=at].to_vec();
+                words.extend(words_without_cmd_exe(command)?);
+                Some(words)
+            }),
+    }
+    .ok_or_else(refused)?;
+
+    // The program `word` starts, and the script npm's launcher gives it.
+    let direct = |cmd: &CommandBuilder, word: &str| {
+        let program = windows_program(cmd, word)?;
+        if is_batch_file(&program) {
+            match npm_launcher(&program, cmd.get_env("PATH")) {
+                Some(NpmLauncher::Starts(program, script)) => Ok((program, script)),
+                Some(NpmLauncher::NoNode) => Err(AgentPtyError::Spawn(no_node(&program))),
+                None => Err(refused()),
+            }
+        } else if is_cmd_exe(&program) {
+            Err(refused())
+        } else {
+            Ok((program, None))
+        }
+    };
+    let (program, script) = direct(cmd, &words[0])?;
+    if words.get(1).is_some_and(|word| word == "wrap")
+        && let Some(at) = words.iter().position(|word| word == "--")
+        && let Some(wrapped) = words.get(at + 1)
+    {
+        direct(cmd, wrapped)?;
+    }
+    *cmd.get_argv_mut() = std::iter::once(program.into_os_string())
+        .chain(script.map(std::path::PathBuf::into_os_string))
+        .chain(words.into_iter().skip(1).map(Into::into))
+        .collect();
     Ok(())
 }
 
@@ -2416,10 +2497,7 @@ fn spawn_with_dir(
         .map(|c| crate::wrap::wrap_launch_command(c, &resolved_agent, &default_shell));
 
     #[cfg(windows)]
-    let windows_command = match &launch_command {
-        Some(crate::wrap::LaunchCommand::Line(c)) => Some(c.clone()),
-        _ => None,
-    };
+    let windows_command = launch_command.clone();
 
     let mut cmd = match launch_command {
         Some(crate::wrap::LaunchCommand::Argv(argv)) => {
@@ -2678,9 +2756,24 @@ fn spawn_with_dir(
         prepared_launch = Some(prepared_launch_folder(opts.cwd, dir));
     }
     #[cfg(windows)]
-    if let Some(command) = windows_command {
-        agent_argv = Some(cmd.get_argv().clone());
-        start_windows_command(&mut cmd, &command, &default_shell)?;
+    {
+        // Without a folder, `portable-pty` starts the child in its
+        // `USERPROFILE`, where that is a folder.
+        let folder = cmd
+            .get_cwd()
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                let home = std::path::PathBuf::from(cmd.get_env("USERPROFILE")?);
+                home.is_dir().then_some(home)
+            })
+            .filter(|dir| crate::platform::shell::is_network_path(dir));
+        if let Some(folder) = folder {
+            agent_argv = Some(cmd.get_argv().clone());
+            start_command_on_the_network(&mut cmd, windows_command.as_ref(), &folder)?;
+        } else if let Some(crate::wrap::LaunchCommand::Line(command)) = &windows_command {
+            agent_argv = Some(cmd.get_argv().clone());
+            start_windows_command(&mut cmd, command, &default_shell)?;
+        }
     }
     // Issue #1233 item 2: as late as the parent can decide it. See `spawn_in`.
     #[cfg(unix)]
@@ -2932,6 +3025,17 @@ pub struct AgentBus {
     /// reader read before then is older than that event, and is not applied
     /// over it ([`AgentPtyRegistry::hook_received_after`]).
     hook_receipt: Mutex<Option<Instant>>,
+    /// PRD #2905: the same of the latest such event that is not only a wrapper
+    /// saying what it saw of its child's terminal
+    /// ([`crate::event::AgentEvent::is_wrapper_observation`]).
+    agent_report: Mutex<Option<Instant>>,
+    /// PRD #2905: when the hook loop read the line of the first event of the
+    /// agent this generation was spawned as, attested to it and not only a
+    /// wrapper's observation: its session runs from there on
+    /// ([`AgentPtyRegistry::session_hook_read_before`]).
+    session_hook: Mutex<Option<Instant>>,
+    /// PRD #2905: the support queries of its agent answered so far.
+    query_replies: Mutex<QueryReplies>,
     /// PRD #211 (review): the line-read instant of the latest such event the
     /// hook loop has finished ingesting ([`AgentPtyRegistry::note_hook_applied`]).
     hook_applied: Mutex<Option<Instant>>,
@@ -2961,6 +3065,9 @@ struct PushCost {
     /// PRD #211: the push completed OSC 7501 status sequences, which
     /// [`AgentBus::take_status_signals`] hands over.
     status_signals: bool,
+    /// PRD #2905: the push completed the agent's OSC 7501 support query,
+    /// which the daemon answers with this ([`answer_status_query`]).
+    status_query: Option<crate::status_osc::QueryReply>,
 }
 
 struct AgentBusState {
@@ -3017,6 +3124,11 @@ struct AgentBusState {
     shell_mark: u64,
     /// The terminal's size, for the scan of a new session's header.
     size: (u16, u16),
+    /// PRD #2905: when the last output was pushed, on the monotonic clock
+    /// ([`crate::input_mode::monotonic_ns`]), 0 before any: the frame read
+    /// under this lock has stood since then. Read by the doorbell's hold
+    /// after a Codex dialog ([`crate::doorbell_generation::DialogQuiet`]).
+    last_output_ns: u64,
 }
 
 /// PRD #211 (second review, findings 3 and 4): an OSC 7501 agent's session
@@ -3123,6 +3235,7 @@ impl AgentBus {
                 output_total: 0,
                 shell_mark: 0,
                 size: (rows, cols),
+                last_output_ns: 0,
             }),
             label: String::new(),
             #[cfg(test)]
@@ -3133,6 +3246,9 @@ impl AgentBus {
             composer_bell,
             spawned_as: None,
             hook_receipt: Mutex::new(None),
+            agent_report: Mutex::new(None),
+            session_hook: Mutex::new(None),
+            query_replies: Mutex::default(),
             hook_applied: Mutex::new(None),
         }
     }
@@ -3150,7 +3266,7 @@ impl AgentBus {
                 .map(|osc| {
                     (
                         agent.clone(),
-                        crate::status_osc::Osc7501Scanner::new(osc.app),
+                        crate::status_osc::Osc7501Scanner::for_agent(&osc),
                     )
                 })
         });
@@ -3196,7 +3312,11 @@ impl AgentBus {
         ends: bool,
         starts: bool,
     ) -> Option<ShellReaderChange> {
-        let osc = crate::agent_registry::spec(agent).status_osc7501;
+        // PRD #2905: an agent read for its startup question alone has started
+        // its session once a hook of its own names it.
+        let osc = crate::agent_registry::spec(agent)
+            .status_osc7501
+            .filter(|osc| !osc.startup_only);
         let mut state = self.state.lock().unwrap();
         let state = &mut *state;
         let mut same = state
@@ -3301,6 +3421,17 @@ impl AgentBus {
         }
     }
 
+    /// PRD #2905: the agent whose startup question this generation's reader
+    /// reads, if it reads one.
+    fn startup_question_agent(&self) -> Option<AgentType> {
+        let state = self.state.lock().unwrap();
+        state
+            .status_osc
+            .as_ref()
+            .filter(|(_, reader)| reader.reads_startup_question())
+            .map(|(agent, _)| agent.clone())
+    }
+
     /// PRD #211: the OSC 7501 status sequences read since the last call, in
     /// the order the agent wrote them, with the agent the reader reads for.
     fn take_status_signals(&self) -> Option<(AgentType, Vec<crate::status_osc::OscSignal>, u64)> {
@@ -3377,6 +3508,7 @@ impl AgentBus {
         let arc = Arc::new(data);
         let mut state = self.state.lock().unwrap();
         let held = Instant::now();
+        state.last_output_ns = crate::input_mode::monotonic_ns().unwrap_or(0);
         // PRD #1666 part 3, round 5-wake: a parser that starts at a redraw
         // marker inside this push starts in the modes in force at the marker.
         let modes_before = state.live_modes.clone();
@@ -3406,15 +3538,16 @@ impl AgentBus {
         state.output_hook.on_output(&arc);
         // PRD #211: off for every agent that does not report through OSC
         // 7501, so this is one branch for them.
-        let status_signals = match state.status_osc.as_mut() {
+        let (status_signals, status_query) = match state.status_osc.as_mut() {
             Some((_, reader)) => {
                 let mut found = Vec::new();
                 reader.scan(&arc, &mut found);
+                let asked = reader.take_query();
                 let any = !found.is_empty();
                 state.status_signals.extend(found);
-                any
+                (any, asked)
             }
-            None => false,
+            None => (false, None),
         };
         state.output_total += arc.len() as u64;
         for &b in arc.iter() {
@@ -3457,6 +3590,7 @@ impl AgentBus {
             scanner,
             latch_changed,
             status_signals,
+            status_query,
         }
     }
 
@@ -4295,6 +4429,88 @@ fn read_plain(
     }
 }
 
+/// The most support queries one generation is answered. An agent asks once as
+/// it starts; output can print the query any number of times.
+const MAX_QUERY_REPLIES: usize = 8;
+
+/// PRD #2905: a generation's turn to have its support query answered
+/// ([`answer_status_query`]): one at a time, at most [`MAX_QUERY_REPLIES`] in
+/// all. So a program that prints the query and never reads its input has at
+/// most one reply waiting ahead of the user's keys, and all of them together
+/// are too few bytes to fill a terminal nobody reads.
+struct QueryReplyTurn(Arc<AgentBus>);
+
+impl QueryReplyTurn {
+    fn take(bus: &Arc<AgentBus>) -> Option<Self> {
+        let mut replies = bus.query_replies.lock().unwrap();
+        if replies.in_flight || replies.given == MAX_QUERY_REPLIES {
+            return None;
+        }
+        replies.in_flight = true;
+        replies.given += 1;
+        Some(Self(Arc::clone(bus)))
+    }
+}
+
+impl Drop for QueryReplyTurn {
+    fn drop(&mut self) {
+        self.0.query_replies.lock().unwrap().in_flight = false;
+    }
+}
+
+/// The replies a generation's support queries have had ([`QueryReplyTurn`]).
+#[derive(Debug, Default)]
+struct QueryReplies {
+    in_flight: bool,
+    given: usize,
+}
+
+/// PRD #2905: answer generation `agent_id`'s OSC 7501 support query as a
+/// terminal does, with [`crate::status_osc::QUERY_REPLY`]. The daemon answers
+/// rather than a client, since an agent can start with none attached. Best
+/// effort: an agent that gets no answer reports nothing, as before. `turn` is
+/// held until the reply is written or refused.
+///
+/// Called on the pane's reader thread, which queues the reply itself where the
+/// writer is free: an answer that goes ahead of the query has a few
+/// milliseconds ([`crate::status_osc::QueryReply::Ahead`]).
+fn answer_status_query(
+    registry: &Weak<AgentPtyRegistry>,
+    agent_id: &str,
+    reply: crate::status_osc::QueryReply,
+    turn: QueryReplyTurn,
+    runtime: &tokio::runtime::Handle,
+) {
+    let writer = registry.upgrade().and_then(|registry| {
+        let inner = registry.inner.lock();
+        inner.agents.get(agent_id).map(|a| Arc::clone(&a.writer))
+    });
+    let Some(writer) = writer else {
+        return;
+    };
+    let queued = writer
+        .try_lock()
+        .ok()
+        .map(|writer| writer.queue_terminal_reply(reply));
+    let agent_id = agent_id.to_string();
+    runtime.spawn(async move {
+        let _turn = turn;
+        let job = match queued {
+            Some(job) => job,
+            None => writer.lock().await.queue_terminal_reply(reply),
+        };
+        if let Some(mut job) = job {
+            let written = job.done().await.is_some_and(|(_, ok)| ok);
+            tracing::debug!(
+                agent_id,
+                written,
+                ?reply,
+                "status osc: answered the agent's query"
+            );
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pump_reader(
     reader: Box<dyn std::io::Read + Send>,
@@ -4316,6 +4532,13 @@ fn pump_reader(
             && let (Some(registry), Some(pane)) = (registry.upgrade(), pane_id_env.as_deref())
         {
             registry.request_reprojection(pane, &agent_id);
+        }
+        // PRD #2905: the agent asked whether its terminal reads its status.
+        if let Some(reply) = cost.status_query
+            && let Some(runtime) = &runtime_handle
+            && let Some(turn) = QueryReplyTurn::take(&bus)
+        {
+            answer_status_query(&registry, &agent_id, reply, turn, runtime);
         }
         // PRD #211: the agent's own status reports, handed to the daemon in
         // the order they were written.
@@ -4401,6 +4624,14 @@ fn pump_reader(
     // registry leaves nothing to wake.
     if let Some(registry) = registry.upgrade() {
         registry.signal_agent_exit(&agent_id);
+        // PRD #2905: after `exited` is published, so nothing this generation
+        // said can raise its question again behind this.
+        if let (Some(pane), Some(agent)) = (pane_id_env.as_deref(), bus.startup_question_agent()) {
+            let sink = registry.startup_question_end_sink.lock().unwrap().clone();
+            if let Some(sink) = sink {
+                sink(pane.to_string(), agent_id.clone(), agent);
+            }
+        }
     }
     // Issue #2028: the e2e hold between the exit's publication and its
     // telemetry, with no lock held.
@@ -6878,6 +7109,18 @@ impl PaneWriter {
         self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring), Some(admitted))
     }
 
+    /// PRD #2905: queue the deck's answer to the agent's OSC 7501 support
+    /// query. It starts under a deck line's conditions, and is not typing: it
+    /// moves neither the input epoch nor the pane's input record.
+    fn queue_terminal_reply(&self, reply: crate::status_osc::QueryReply) -> Option<DeckJob> {
+        self.queue_deck_job_as(
+            reply.input(),
+            Arc::default(),
+            ByteSource::TerminalReply,
+            None,
+        )
+    }
+
     fn queue_deck_job_as(
         &self,
         bytes: Vec<u8>,
@@ -7055,6 +7298,10 @@ enum ByteSource {
     /// ([`crate::composer_probe::epoch::DeckJobId::ring`]), so the ring's
     /// `Submitted` reconcile can find its own line the last thing in.
     Ring(crate::composer_probe::epoch::DeckJobId),
+    /// PRD #2905: the deck's answer, as the pane's terminal, to a query the
+    /// agent wrote ([`PaneWriter::queue_terminal_reply`]): no input of
+    /// anyone's.
+    TerminalReply,
     User,
 }
 
@@ -7066,7 +7313,7 @@ impl ByteSource {
             ByteSource::Deck => true,
             #[cfg(target_os = "linux")]
             ByteSource::Probe(_) => true,
-            ByteSource::Ring(_) => true,
+            ByteSource::Ring(_) | ByteSource::TerminalReply => true,
             ByteSource::User => false,
         }
     }
@@ -7106,6 +7353,8 @@ impl InputRecorder {
             #[cfg(target_os = "linux")]
             ByteSource::Probe(_) => state.note_deck_bytes(pane_id, accepted),
             ByteSource::Ring(_) => state.note_deck_bytes(pane_id, accepted),
+            // The terminal's own answer is nobody's typing.
+            ByteSource::TerminalReply => return,
             ByteSource::User => state.note_user_bytes(pane_id, accepted),
         }
         // PRD #1666 part 3 (Q35-21, OQ2): the user's own submit or clear, in
@@ -7482,6 +7731,7 @@ impl PtyOp {
             #[cfg(target_os = "linux")]
             ByteSource::Probe(job) => Writer::Deck(job),
             ByteSource::Ring(job) => Writer::Deck(job),
+            ByteSource::TerminalReply => Writer::TerminalReply,
             ByteSource::User => Writer::Human,
         };
         match self {
@@ -8943,10 +9193,11 @@ pub struct AgentPtyRegistry {
     /// Test seam: holds the publisher before each run while set.
     #[cfg(test)]
     publisher_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
-    /// Test seam: run once by the next ring, holding the writer, after its
-    /// ledger drained and before admission reads the ledger.
+    /// Test seam: run once by the next ring, typed press or box check,
+    /// holding the writer, right before its admission reads
+    /// ([`Self::set_admission_seam`]).
     #[cfg(test)]
-    ring_admission_seam: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    admission_seam: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Test seam: the first-ring settle window every typed generation gets
     /// while set, in place of the one its agent's facts give
     /// (`inbox/doorbell/041`).
@@ -9023,6 +9274,9 @@ pub struct AgentPtyRegistry {
     /// `None` for a registry with no owning daemon (in-process unit tests),
     /// where publishing is a silent no-op. See [`DeliveryNotice`].
     delivery_notice_sink: Mutex<Option<DeliveryNoticeSink>>,
+    /// PRD #2905: told of the end of each generation whose startup question is
+    /// read ([`Self::set_startup_question_end_sink`]).
+    startup_question_end_sink: Mutex<Option<StartupQuestionEndSink>>,
     /// PRD #211: where the OSC 7501 status a pane's agent writes is reported.
     /// `None` for a registry with no owning daemon, which drops it.
     status_signal_sink: Mutex<Option<StatusSignalSink>>,
@@ -9087,6 +9341,8 @@ pub struct AgentPtyRegistry {
     focus_applied: tokio::sync::watch::Sender<u64>,
     /// Issue #714: see [`Self::codex_rollout_arms`].
     codex_rollout_arms: crate::codex_rollout_tail::CodexRolloutArms,
+    /// Issue #2944: see [`Self::claude_turns`].
+    claude_turns: crate::claude_interrupt::ClaudeTurns,
     /// PRD #1666: see [`AgentPtyRegistry::inbox`].
     inbox: std::sync::OnceLock<Arc<crate::inbox_hub::InboxHub>>,
     /// PRD #1889: see [`AgentPtyRegistry::work`].
@@ -10815,13 +11071,15 @@ struct RegistryInner {
     /// spawn whose working directory lies inside one, so a spawn can never
     /// start in a directory between the removal's last "unused" check and the
     /// deletion. A list rather than a set so two holds on one directory each
-    /// release only their own entry. See [`DirRemovalHold`].
+    /// release only their own entry. Each is here under both its spellings
+    /// ([`spellings`]). See [`DirRemovalHold`].
     removal_holds: Vec<PathBuf>,
     /// PRD #468: directories a `dispatch --dir` is checking and starting a
     /// unit in, from before its interlock check until its spawn returns. Each
     /// counts as in use ([`AgentPtyRegistry::dir_in_use`]), so a removal does
     /// not take one while the unit is starting there, and a second `--dir`
-    /// dispatch into one is refused. See [`DispatchDirHold`].
+    /// dispatch into one is refused. Each is here as the unit is rooted in it
+    /// and in its canonical form. See [`DispatchDirHold`].
     dispatch_dir_holds: Vec<PathBuf>,
     /// PRD #1589 D4: orchestration instances a `close` is taking down. While an
     /// instance is here, [`AgentPtyRegistry::reserve_spawn`] refuses any spawn
@@ -11050,14 +11308,14 @@ impl Drop for ReleaseAbandonedTurns<'_> {
 /// Held from that check through the deletion it authorises and released on
 /// every exit, including a panic. While it is held no spawn can reserve a
 /// working directory inside the held one, so the check cannot go stale under
-/// the deletion that acts on it. Borrows the registry: the deletion it guards
-/// runs in the caller's own task.
-pub struct DirRemovalHold<'a> {
-    registry: &'a AgentPtyRegistry,
-    dir: PathBuf,
+/// the deletion that acts on it.
+pub struct DirRemovalHold {
+    registry: Arc<AgentPtyRegistry>,
+    /// The entries this hold added, one for each spelling.
+    dirs: Vec<PathBuf>,
 }
 
-impl Drop for DirRemovalHold<'_> {
+impl Drop for DirRemovalHold {
     fn drop(&mut self) {
         // A poisoned lock leaves the hold behind, which refuses spawns into one
         // directory for the rest of the daemon's life: the fail-safe direction
@@ -11066,9 +11324,8 @@ impl Drop for DirRemovalHold<'_> {
             .registry
             .inner
             .lock_in_drop(crate::lock_rank::OnPoison::Skip)
-            && let Some(at) = inner.removal_holds.iter().position(|d| *d == self.dir)
         {
-            inner.removal_holds.swap_remove(at);
+            release_dirs(&mut inner.removal_holds, &self.dirs);
         }
     }
 }
@@ -11078,7 +11335,8 @@ impl Drop for DirRemovalHold<'_> {
 /// exit from the dispatch, a cancelled one included.
 pub struct DispatchDirHold {
     registry: Arc<AgentPtyRegistry>,
-    dir: PathBuf,
+    /// The entries this hold added, one for each spelling.
+    dirs: Vec<PathBuf>,
 }
 
 impl Drop for DispatchDirHold {
@@ -11089,9 +11347,8 @@ impl Drop for DispatchDirHold {
             .registry
             .inner
             .lock_in_drop(crate::lock_rank::OnPoison::Skip)
-            && let Some(at) = inner.dispatch_dir_holds.iter().position(|d| *d == self.dir)
         {
-            inner.dispatch_dir_holds.swap_remove(at);
+            release_dirs(&mut inner.dispatch_dir_holds, &self.dirs);
         }
     }
 }
@@ -11418,6 +11675,27 @@ fn path_within(path: &std::path::Path, dir: &std::path::Path) -> bool {
     path.starts_with(dir)
 }
 
+/// Take one entry for each of `dirs` out of `held`.
+fn release_dirs(held: &mut Vec<PathBuf>, dirs: &[PathBuf]) {
+    for dir in dirs {
+        if let Some(at) = held.iter().position(|d| d == dir) {
+            held.swap_remove(at);
+        }
+    }
+}
+
+/// `dir` as given, and in its canonical form when that is spelled differently
+/// and `dir` exists: a symlink's target, or `\\?\UNC\server\share\proj` for
+/// `Z:\proj` on a drive connected to that share. Two spellings of one existing
+/// directory have the second in common, so comparing these by path
+/// ([`path_within`]) finds it under either. Blocking, so never called under the
+/// registry lock.
+fn spellings(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = vec![dir.to_path_buf()];
+    out.extend(std::fs::canonicalize(dir).ok().filter(|c| c != dir));
+    out
+}
+
 /// Issue #1612: the working directories a spawn with these options roots
 /// itself in — its `cwd`, and an orchestration role's orchestration cwd, which
 /// is the worktree every role of a dispatched orchestration shares.
@@ -11456,13 +11734,9 @@ fn spawn_dirs(cwd: Option<&str>, tab_membership: Option<&TabMembership>) -> Vec<
                 None => dir,
             }
         };
-        let canonical = std::fs::canonicalize(&dir).ok();
-        out.push(dir);
-        if let Some(canonical) = canonical
-            && !out.contains(&canonical)
-        {
-            out.push(canonical);
-        }
+        let mut spelled = spellings(&dir).into_iter();
+        out.extend(spelled.next());
+        out.extend(spelled.find(|canonical| !out.contains(canonical)));
     }
     out
 }
@@ -11575,6 +11849,11 @@ pub struct DeliveryNotice {
 /// concrete type because publishing needs the daemon's `SharedState` and event
 /// broadcast, neither of which the registry owns.
 pub type DeliveryNoticeSink = Arc<dyn Fn(DeliveryNotice) + Send + Sync>;
+
+/// PRD #2905: told of a generation whose output ended, by its pane, its id and
+/// the agent whose startup question its reader read
+/// ([`AgentPtyRegistry::set_startup_question_end_sink`]).
+pub type StartupQuestionEndSink = Arc<dyn Fn(String, String, AgentType) + Send + Sync>;
 
 /// PRD #211: OSC 7501 status sequences one generation wrote, read off its PTY
 /// output by the reader thread ([`crate::status_osc`]).
@@ -11691,7 +11970,7 @@ impl AgentPtyRegistry {
             #[cfg(test)]
             publisher_gate: Mutex::new(None),
             #[cfg(test)]
-            ring_admission_seam: Mutex::new(None),
+            admission_seam: Mutex::new(None),
             #[cfg(test)]
             doorbell_settle_for_test: Mutex::new(None),
             #[cfg(test)]
@@ -11719,6 +11998,7 @@ impl AgentPtyRegistry {
             fleet_views: crate::fleet_view_store::FleetViewStore::default(),
             typed_deliveries: crate::typed_delivery::TypedDeliveryStore::default(),
             delivery_notice_sink: Mutex::new(None),
+            startup_question_end_sink: Mutex::new(None),
             status_signal_sink: Mutex::new(None),
             delegations: crate::lock_rank::RankedMutex::new(DelegationTracker::default()),
             delegation_seq: AtomicU64::new(1),
@@ -11729,6 +12009,7 @@ impl AgentPtyRegistry {
             focus_pass: Mutex::new(()),
             focus_applied: tokio::sync::watch::Sender::new(0),
             codex_rollout_arms: crate::codex_rollout_tail::CodexRolloutArms::default(),
+            claude_turns: crate::claude_interrupt::ClaudeTurns::default(),
             inbox: std::sync::OnceLock::new(),
             work: crate::work_tracking::WorkTracker::default(),
             permissions: crate::agent_permissions::AgentPermissions::default(),
@@ -11974,6 +12255,18 @@ impl AgentPtyRegistry {
         &self.codex_rollout_arms
     }
 
+    /// Issue #2944: the Claude Code turns the hook loop has seen, which the
+    /// daemon's interrupt monitor watches (`crate::claude_interrupt`).
+    pub fn claude_turns(&self) -> &crate::claude_interrupt::ClaudeTurns {
+        &self.claude_turns
+    }
+
+    /// Issue #2944: a counter that moves with each write a person makes to
+    /// `pane_id`, `0` before the first.
+    pub fn person_input_seq(&self, pane_id: &str) -> u64 {
+        self.pane_input.lock().unwrap().human_input_seq(pane_id)
+    }
+
     /// Record the hook-ingestion socket the owning daemon bound, so
     /// [`spawn_agent`](Self::spawn_agent) can inject it into every child as
     /// [`DOT_AGENT_DECK_SOCKET`]. Called once from
@@ -12016,6 +12309,23 @@ impl AgentPtyRegistry {
     /// (every in-process unit test) simply drops notices.
     pub fn set_delivery_notice_sink(&self, sink: DeliveryNoticeSink) {
         *self.delivery_notice_sink.lock().unwrap() = Some(sink);
+    }
+
+    /// PRD #2905: `sink` is called with the pane, generation and agent of each
+    /// generation whose startup question is read, once its output has ended: an
+    /// agent that died at that question takes it back no more. Called from the
+    /// pane's reader thread, which is no runtime thread.
+    pub fn set_startup_question_end_sink(&self, sink: StartupQuestionEndSink) {
+        *self.startup_question_end_sink.lock().unwrap() = Some(sink);
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn startup_question_end_sink_for_test(&self) -> StartupQuestionEndSink {
+        self.startup_question_end_sink
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("a sink is installed")
     }
 
     /// PRD #211: install the daemon's sink for [`StatusSignals`]. A registry
@@ -14415,6 +14725,56 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// PRD #2905: the event generation `agent_id` sent on the line read at `at`
+    /// ([`Self::note_hook_receipt`]) is its own report, not a wrapper's
+    /// observation of its terminal. Kept as the latest such instant.
+    pub fn note_agent_report(&self, agent_id: &str, at: Instant) {
+        let Some(bus) = self.generation_bus(agent_id) else {
+            return;
+        };
+        let mut report = bus.agent_report.lock().unwrap();
+        if report.is_none_or(|latest| latest < at) {
+            *report = Some(at);
+        }
+    }
+
+    /// PRD #2905: a hook of `agent`'s own, attested to generation `agent_id`
+    /// and read at `at`, says its session runs. Spawned as that agent, the
+    /// generation's OSC 7501 reader raises no further startup question
+    /// ([`crate::status_osc::Osc7501Scanner::session_started`]), and one it
+    /// read after `at` is not applied ([`Self::session_hook_read_before`]).
+    pub fn note_session_hook(&self, agent_id: &str, agent: &AgentType, at: Instant) {
+        let Some(bus) = self.generation_bus(agent_id) else {
+            return;
+        };
+        if bus.spawned_as.as_ref() != Some(agent) {
+            return;
+        }
+        bus.session_hook.lock().unwrap().get_or_insert(at);
+        if let Some((_, reader)) = bus.state.lock().unwrap().status_osc.as_mut() {
+            reader.session_started();
+        }
+    }
+
+    /// PRD #2905: whether generation `agent_id`'s session was said to run
+    /// ([`Self::note_session_hook`]) by a hook whose line was read before
+    /// `at`. A startup question read at `at` is then no startup question of
+    /// its agent's: it was read after the session began, in the moment before
+    /// the reader learned so.
+    pub fn session_hook_read_before(&self, agent_id: &str, at: Instant) -> bool {
+        self.generation_bus(agent_id)
+            .is_some_and(|bus| bus.session_hook.lock().unwrap().is_some_and(|h| h < at))
+    }
+
+    /// PRD #2905: [`Self::hook_received_after`] for the question an agent asks
+    /// before its session starts: whether one of its own reports was received
+    /// after `at`. A wrapper's boot and output frames come with the very output
+    /// that carries the question, so they are no newer word on it.
+    pub fn agent_report_received_after(&self, agent_id: &str, at: Instant) -> bool {
+        self.generation_bus(agent_id)
+            .is_some_and(|bus| bus.agent_report.lock().unwrap().is_some_and(|r| r > at))
+    }
+
     /// PRD #211 (review): the hook loop finished ingesting the event attested
     /// to generation `agent_id` whose line it read at `at`, whether
     /// it applied it or refused it.
@@ -15975,11 +16335,10 @@ impl AgentPtyRegistry {
         // own opt-in (`AGY_CLI_OSC7501`), and the sequences a pane carries
         // that the deck does not read are an OSC that vt100 and the deck's
         // clients ignore.
-        for osc in crate::agent_registry::ALL
+        for (name, value) in crate::agent_registry::ALL
             .iter()
-            .filter_map(|spec| spec.status_osc7501)
+            .filter_map(|spec| spec.status_osc7501?.enable_env)
         {
-            let (name, value) = osc.enable_env;
             opts.env.retain(|(k, _)| k != name);
             opts.env.push((name.to_string(), value.to_string()));
         }
@@ -17143,7 +17502,7 @@ impl AgentPtyRegistry {
     /// already on the pane and never clears it, so once a successor is
     /// published this stays `false`; a generation that exited with nothing
     /// published after it still holds the pane.
-    fn publication_owns_pane(&self, pane_id_env: &str, agent_id: &str) -> bool {
+    pub(crate) fn publication_owns_pane(&self, pane_id_env: &str, agent_id: &str) -> bool {
         let inner = self.inner.lock();
         inner
             .agents
@@ -20985,7 +21344,9 @@ impl AgentPtyRegistry {
 
     /// The **classification half** of the snapshot: lock-free work over a table
     /// the caller already sampled, plus one executable lookup per Codex daemon
-    /// process ([`Self::classify_command_sessions_with`]) (PRD #386 Route A — one sample reused
+    /// process ([`Self::classify_command_sessions_with`]) and, for each session
+    /// found, a state read per listed process up to the first that still runs
+    /// ([`crate::platform::proc::probe_command`]) (PRD #386 Route A — one sample reused
     /// for every pane, and every pane in a tick classified against one
     /// consistent sample).
     ///
@@ -21009,7 +21370,9 @@ impl AgentPtyRegistry {
     /// are one command in the count a card shows (issue #1757,
     /// [`crate::platform::proc::CommandSessions`]) — paired with the candidate
     /// (and so the spawn) it was classified for. A candidate the table cannot
-    /// answer for is dropped, never reported as zero.
+    /// answer for is dropped, never reported as zero. A session that had
+    /// ended is left out
+    /// ([`crate::platform::proc::CommandSessions::without_ended`]).
     pub fn classify_command_sessions<'c>(
         candidates: &'c [ShellActivityCandidate],
         table: &[crate::platform::proc::ProcessInfo],
@@ -21020,6 +21383,17 @@ impl AgentPtyRegistry {
         Self::classify_command_sessions_with(candidates, table, |pid| {
             crate::platform::proc::executable_of(u32::try_from(pid).ok()?)
         })
+        .into_iter()
+        .map(|(candidate, sessions)| {
+            let sessions = sessions.without_ended(table, |pid| {
+                u32::try_from(pid).map_or(
+                    crate::platform::proc::ProcessProbe::Unknown,
+                    crate::platform::proc::probe_command,
+                )
+            });
+            (candidate, sessions)
+        })
+        .collect()
     }
 
     /// [`Self::classify_command_sessions`] with the executable of a process
@@ -22108,24 +22482,27 @@ impl AgentPtyRegistry {
     /// Issue #1612: whether anything this registry runs or is starting is
     /// rooted in `dir` — a live agent, an unconfirmed child, a reserved spawn
     /// not yet published, or a pane in its respawn window, whose working
-    /// directory or orchestration cwd is `dir` or lies inside it.
-    /// Confirmed-exited agents do not count, matching [`Self::agent_records`].
-    fn dir_in_use_locked(inner: &RegistryInner, dir: &std::path::Path) -> bool {
-        let agent_in_dir = inner.agents.values().any(|a| {
-            !a.exited.load(Ordering::SeqCst) && a.rooted_dirs().any(|d| path_within(&d, dir))
-        });
+    /// directory or orchestration cwd is the directory `dirs` spells, or lies
+    /// inside it. Confirmed-exited agents do not count, matching
+    /// [`Self::agent_records`].
+    fn dir_in_use_locked(inner: &RegistryInner, dirs: &[PathBuf]) -> bool {
+        let within = |path: &std::path::Path| dirs.iter().any(|dir| path_within(path, dir));
+        let agent_in_dir = inner
+            .agents
+            .values()
+            .any(|a| !a.exited.load(Ordering::SeqCst) && a.rooted_dirs().any(|d| within(&d)));
         agent_in_dir
             || inner
                 .unconfirmed_agents
                 .values()
-                .any(|agent| agent.root_dirs.iter().any(|d| path_within(d, dir)))
+                .any(|agent| agent.root_dirs.iter().any(|d| within(d)))
             || inner
                 .pending_spawn_dirs
                 .values()
                 .chain(inner.respawning_dirs.values())
                 .flatten()
-                .any(|d| path_within(d, dir))
-            || inner.dispatch_dir_holds.iter().any(|d| path_within(d, dir))
+                .any(|d| within(d))
+            || inner.dispatch_dir_holds.iter().any(|d| within(d))
     }
 
     /// PRD #1790 stage 2: every directory something this registry runs or is
@@ -22157,9 +22534,27 @@ impl AgentPtyRegistry {
     /// Issue #1612: [`Self::dir_in_use_locked`], asked under one acquisition of
     /// the registry lock. A spawn publishing in between cannot fall between its
     /// reservation and its record, because its reservation is released under
-    /// the same acquisition that publishes it.
+    /// the same acquisition that publishes it. Blocking: it resolves `dir`
+    /// first ([`spellings`]).
     pub fn dir_in_use(&self, dir: &std::path::Path) -> bool {
-        Self::dir_in_use_locked(&self.inner.lock(), dir)
+        let dirs = spellings(dir);
+        Self::dir_in_use_locked(&self.inner.lock(), &dirs)
+    }
+
+    /// PRD #2828: how many agents run or are starting in `dir`, for a message.
+    /// Told from the directories recorded at their starts, as
+    /// [`Self::dir_in_use`] is, so it waits for no other agent's. Blocking: it
+    /// resolves `dir`.
+    pub fn agents_in_dir(&self, dir: &std::path::Path) -> usize {
+        let dirs = spellings(dir);
+        let within = |path: &PathBuf| dirs.iter().any(|dir| path_within(path, dir));
+        let inner = self.inner.lock();
+        let live = inner.agents.values().filter(|agent| {
+            !agent.exited.load(Ordering::SeqCst) && agent.rooted_dirs().any(|d| within(&d))
+        });
+        let unconfirmed = inner.unconfirmed_agents.values().map(|a| &a.root_dirs);
+        let recorded = unconfirmed.chain(inner.pending_spawn_dirs.values());
+        live.count() + recorded.filter(|dirs| dirs.iter().any(within)).count()
     }
 
     /// Issue #1612: authorise deleting `dir`. `None` when anything this
@@ -22174,16 +22569,18 @@ impl AgentPtyRegistry {
     /// its working directory deleted under it by a caller that deletes only
     /// while it holds this. It says nothing about a process another daemon, or
     /// no daemon at all, starts in `dir`, and directories are compared by path
-    /// ([`path_within`]).
-    pub fn hold_dir_for_removal(&self, dir: &std::path::Path) -> Option<DirRemovalHold<'_>> {
+    /// ([`path_within`]), as given and in their canonical form ([`spellings`]).
+    /// Blocking: it resolves `dir` before it takes the lock.
+    pub fn hold_dir_for_removal(self: &Arc<Self>, dir: &std::path::Path) -> Option<DirRemovalHold> {
+        let dirs = spellings(dir);
         let mut inner = self.inner.lock();
-        if Self::dir_in_use_locked(&inner, dir) {
+        if Self::dir_in_use_locked(&inner, &dirs) {
             return None;
         }
-        inner.removal_holds.push(dir.to_path_buf());
+        inner.removal_holds.extend(dirs.iter().cloned());
         Some(DirRemovalHold {
-            registry: self,
-            dir: dir.to_path_buf(),
+            registry: Arc::clone(self),
+            dirs,
         })
     }
 
@@ -22193,35 +22590,40 @@ impl AgentPtyRegistry {
     /// ([`Self::hold_dir_for_removal`]). Taken under the lock removals and
     /// spawns reserve under, so a removal that starts after it finds the
     /// directory in use, and one already holding it is seen here. Directories
-    /// are compared by path ([`path_within`]), so pass the spelling the
-    /// worktree registry records when there is one.
+    /// are compared by path ([`path_within`]), `dir` as the unit is rooted in it
+    /// and as `canonical`, its canonical form: a second dispatch may name it by
+    /// a drive letter where the first named the share.
     pub fn hold_dir_for_dispatch(
         self: &Arc<Self>,
         dir: &std::path::Path,
+        canonical: &std::path::Path,
     ) -> Result<DispatchDirHold, DispatchDirRefusal> {
+        let mut dirs = vec![dir.to_path_buf()];
+        if canonical != dir {
+            dirs.push(canonical.to_path_buf());
+        }
         let mut inner = self.inner.lock();
         if let Some(held) = inner
             .removal_holds
             .iter()
-            .find(|held| path_within(dir, held))
+            .find(|held| dirs.iter().any(|dir| path_within(dir, held)))
         {
             return Err(DispatchDirRefusal::BeingRemoved(held.clone()));
         }
-        if inner.dispatch_dir_holds.iter().any(|d| d == dir) {
+        if inner.dispatch_dir_holds.iter().any(|d| dirs.contains(d)) {
             return Err(DispatchDirRefusal::AlreadyHeld);
         }
-        inner.dispatch_dir_holds.push(dir.to_path_buf());
+        inner.dispatch_dir_holds.extend(dirs.iter().cloned());
         Ok(DispatchDirHold {
             registry: Arc::clone(self),
-            dir: dir.to_path_buf(),
+            dirs,
         })
     }
 
-    /// PRD #468: the directories removals hold right now, as each removal
-    /// spelled it. [`Self::hold_dir_for_dispatch`] compares them by path; a
-    /// `--dir` dispatch also resolves these off the runtime, to catch a
-    /// removal holding another spelling of its target (a symlinked parent)
-    /// whose worktree entry the removal has already taken.
+    /// PRD #468: the directories removals hold right now, each as the removal
+    /// spelled it and in the canonical form it had then.
+    /// [`Self::hold_dir_for_dispatch`] compares them by path; a `--dir` dispatch
+    /// also resolves these again, off the runtime.
     pub fn removal_holds(&self) -> Vec<PathBuf> {
         self.inner.lock().removal_holds.clone()
     }
@@ -23006,6 +23408,23 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// Hold `agent_id`'s reader before it decides how the agent ended, which it
+    /// waits [`TERMINATION_WAIT`] for: the first channel says it is there, the
+    /// second lets it go on.
+    #[cfg(test)]
+    pub(crate) fn hold_termination_for_test(
+        &self,
+        agent_id: &str,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached_tx, reached) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        self.termination_holds
+            .lock()
+            .unwrap()
+            .insert(agent_id.to_string(), (reached_tx, release_rx));
+        (reached, release)
+    }
+
     /// Issue #2028 test seam: the next close of `agent_id` reports (on the
     /// returned receiver) once it removed the record and released the
     /// registry lock, then waits for the returned sender to send or drop
@@ -23619,6 +24038,18 @@ mod tests {
     // PRD #42 M1: the `pid_to_pgid` boundary-check unit tests moved with the
     // function to `crate::platform::proc` (see `src/platform/proc/unix.rs`).
 
+    /// PRD #2905: an agent's support query is answered one at a time, and eight
+    /// times in all.
+    #[test]
+    fn support_queries_have_one_reply_in_flight_and_eight_in_all() {
+        let bus = Arc::new(AgentBus::new());
+        let held = QueryReplyTurn::take(&bus).expect("the first query");
+        assert!(QueryReplyTurn::take(&bus).is_none(), "one is in flight");
+        drop(held);
+        let more = std::iter::from_fn(|| QueryReplyTurn::take(&bus).map(drop)).count();
+        assert_eq!(more, 7);
+    }
+
     /// PRD #1589: the idle-member seam opens no PTY. `close_agents`' tests give
     /// one instance hundreds of members, and a PTY per member exhausted macOS's
     /// system-wide cap on CI (`openpty` failing with `ENXIO`).
@@ -23907,6 +24338,87 @@ mod tests {
         assert!(!busy(Some(BIN)));
         assert!(busy(Some("/usr/bin/sleep")));
         assert!(busy(None));
+    }
+
+    /// PRD #2905: a session whose processes have all ended is not a command,
+    /// through the seam the monitor calls and with real
+    /// processes: one already reaped, one exited and not reaped yet (its command
+    /// line still reads), and that one with a reaped child in its session. A
+    /// live one, and an ended leader with a live child, still count.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_whose_processes_ended_is_left_out_of_the_classification() {
+        use crate::platform::proc::{CommandLine, ProcessInfo};
+        use std::process::{Command, Stdio};
+        let mut live = Command::new("sleep").arg("600").spawn().unwrap();
+        let mut reaped = Command::new("true").spawn().unwrap();
+        reaped.wait().unwrap();
+        let mut zombie = Command::new("true").stdout(Stdio::null()).spawn().unwrap();
+        // SAFETY: this is our own child and `info` is writable. WNOWAIT waits
+        // for its exit and leaves it unreaped.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                zombie.id(),
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        let [live_pid, reaped_pid, zombie_pid] =
+            [&live, &reaped, &zombie].map(|child| child.id() as i32);
+        let root = std::process::id() as i32;
+        let row = |pid: i32, ppid: i32, session_id: i32, command_line: CommandLine| ProcessInfo {
+            pid,
+            ppid,
+            session_id,
+            has_controlling_tty: false,
+            session_leader: session_id == pid,
+            command_line,
+        };
+        let defunct = || CommandLine::Read("[true] <defunct>".into());
+        let candidate = ShellActivityCandidate {
+            pane_id: "p".into(),
+            agent_id: "a".into(),
+            shell_pid: root,
+            shapes: Vec::new(),
+            server: None,
+            wrapper: None,
+        };
+        let sessions = |commands: Vec<ProcessInfo>| {
+            let mut table = vec![row(root, 1, root, CommandLine::NotSampled)];
+            table.extend(commands);
+            let read = AgentPtyRegistry::classify_command_sessions(
+                std::slice::from_ref(&candidate),
+                &table,
+            );
+            let mut found: Vec<i32> = read[0].1.sessions.iter().copied().collect();
+            found.sort_unstable();
+            found
+        };
+        let beside_a_live_one = sessions(vec![
+            row(live_pid, root, live_pid, CommandLine::Unavailable),
+            row(reaped_pid, root, reaped_pid, CommandLine::Unavailable),
+        ]);
+        let unreaped = sessions(vec![row(zombie_pid, root, zombie_pid, defunct())]);
+        let reaped_since = sessions(vec![row(reaped_pid, root, reaped_pid, defunct())]);
+        let with_ended_child = sessions(vec![
+            row(zombie_pid, root, zombie_pid, defunct()),
+            row(reaped_pid, zombie_pid, zombie_pid, CommandLine::NotSampled),
+        ]);
+        let with_live_child = sessions(vec![
+            row(zombie_pid, root, zombie_pid, defunct()),
+            row(live_pid, zombie_pid, zombie_pid, CommandLine::NotSampled),
+        ]);
+        live.kill().unwrap();
+        live.wait().unwrap();
+        zombie.wait().unwrap();
+        assert_eq!(waited, 0, "wait for the child to exit without reaping it");
+        assert_eq!(beside_a_live_one, [live_pid]);
+        assert!(unreaped.is_empty(), "{unreaped:?}");
+        assert!(reaped_since.is_empty(), "{reaped_since:?}");
+        assert!(with_ended_child.is_empty(), "{with_ended_child:?}");
+        assert_eq!(with_live_child, [zombie_pid]);
     }
 
     #[test]
@@ -29613,6 +30125,7 @@ mod spawn_tests {
             live: live_type.map(|agent_type| crate::state::SessionSnapshot {
                 reporting_agent_type: None,
                 output_set_status: false,
+                startup_question: false,
                 subagent_wait: None,
                 status: crate::state::SessionStatus::Working,
                 agent_type,
@@ -31783,13 +32296,24 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
-    /// A raw `cat` pane, like [`ModelEditor`]'s, whose screen is a recorded
-    /// Claude Code capture replayed up to `point` and then left as it is:
-    /// the deck reads the real frame, and whatever it types lands in the
-    /// returned file. The capture's header latches its release.
+    /// [`recorded_pane`] for a Claude Code capture.
     fn recorded_claude_pane(
         registry: &Arc<AgentPtyRegistry>,
         pane: &str,
+        stem: &str,
+        point: &str,
+    ) -> (String, std::path::PathBuf, tempfile::TempDir) {
+        recorded_pane(registry, pane, AgentType::ClaudeCode, stem, point)
+    }
+
+    /// A raw `cat` pane, like [`ModelEditor`]'s, whose screen is a recorded
+    /// capture of `agent` replayed up to `point` and then left as it is:
+    /// the deck reads the real frame, and whatever it types lands in the
+    /// returned file. The capture's header latches its release.
+    fn recorded_pane(
+        registry: &Arc<AgentPtyRegistry>,
+        pane: &str,
+        agent: AgentType,
         stem: &str,
         point: &str,
     ) -> (String, std::path::PathBuf, tempfile::TempDir) {
@@ -31810,12 +32334,16 @@ mod spawn_tests {
             "stty raw -echo && exec cat > '{}'",
             typed.to_string_lossy().replace('\'', "'\\''")
         );
+        // A spawn typed Codex goes through the deck's wrapper, whose
+        // input-mode reports this pane has nothing to send, so its type is
+        // learned after the spawn, as a hook reveals an agent in a shell.
+        let learned = agent == AgentType::Codex;
         let id = registry
             .spawn_agent(SpawnOptions {
                 command: Some(&command),
                 rows,
                 cols,
-                agent_type: Some(AgentType::ClaudeCode),
+                agent_type: (!learned).then(|| agent.clone()),
                 env: crate::test_isolation::pin_unreachable_endpoints(vec![(
                     DOT_AGENT_DECK_PANE_ID.to_string(),
                     pane.to_string(),
@@ -31829,6 +32357,12 @@ mod spawn_tests {
         while doorbell.unwrapped_mode().is_err() {
             assert!(Instant::now() < deadline, "the pane never went raw");
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if learned {
+            // A profile learned late waits for the agent's own full redraw.
+            registry.set_agent_type(pane, &agent);
+            let profile = crate::doorbell_screen::profile_for_agent(Some(&agent)).unwrap();
+            bus.push(profile.redraw_marker.to_vec());
         }
         bus.push(bytes[..upto].to_vec());
         registry.request_reprojection(pane, &id);
@@ -31910,6 +32444,381 @@ mod spawn_tests {
             );
             registry.shutdown_all();
         }
+    }
+
+    /// What asks to type into a recorded Codex pane in
+    /// [`codex_composer_after_its_hooks_browser`].
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Asks {
+        /// A queued inbox message, through the doorbell's tick.
+        Doorbell,
+        /// A user's press, through the typed-delivery driver.
+        TypedPress,
+    }
+
+    /// Codex 0.178.0 idle by its own hooks with its hooks browser on screen
+    /// and `asks` waiting to type; then the browser closes and the empty
+    /// ready composer is drawn. Nothing is typed until that composer has
+    /// stood for [`crate::doorbell_generation::DIALOG_QUIET`], and then
+    /// something is. No first-ring settle window, so only the hold after a
+    /// dialog can delay it.
+    async fn codex_composer_after_its_hooks_browser(asks: Asks) {
+        const STEM: &str = "codex-inbox/r5wake/codex-0.178.0-hooks-list-50x200";
+        const PANE: &str = "pane-codex-after-dialog";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.set_doorbell_settle_for_test(Some(Duration::ZERO));
+        let (id, typed, _dir) =
+            recorded_pane(&registry, PANE, AgentType::Codex, STEM, "list-again");
+        let state: crate::state::SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        for event_type in [
+            crate::event::EventType::SessionStart,
+            crate::event::EventType::Idle,
+        ] {
+            state.write().await.apply_event(crate::event::AgentEvent {
+                session_id: format!("{PANE}-session"),
+                agent_type: crate::event::AgentType::Codex,
+                event_type,
+                tool_name: None,
+                tool_detail: None,
+                cwd: None,
+                timestamp: chrono::Utc::now(),
+                user_prompt: None,
+                metadata: Default::default(),
+                pane_id: Some(PANE.into()),
+                agent_id: Some(id.clone()),
+                agent_version: None,
+                schema_version: None,
+                live_target: None,
+                background: None,
+                background_revision: None,
+            });
+        }
+        let driver = match asks {
+            Asks::Doorbell => {
+                registry
+                    .inbox()
+                    .post_direct(
+                        crate::inbox::Recipient::bound(PANE, &id),
+                        crate::inbox::Content::from_deck("seed", "task", "do it"),
+                    )
+                    .unwrap();
+                crate::doorbell::spawn(
+                    registry.clone(),
+                    state.clone(),
+                    tick_config(Duration::from_millis(50)),
+                )
+            }
+            Asks::TypedPress => {
+                registry
+                    .typed_deliveries()
+                    .enqueue(PANE, &id, "Merge it.".into(), None)
+                    .unwrap();
+                crate::typed_delivery_daemon::spawn_driver(registry.clone(), state.clone())
+            }
+        };
+        let typed_bytes = || std::fs::read(&typed).unwrap();
+        let hold = || registry.inbox().wake_hold(PANE, &id);
+        match asks {
+            Asks::Doorbell => {
+                until("awaiting_prompt", || {
+                    hold() == Some(crate::inbox_display::WakeHold::AwaitingPrompt)
+                })
+                .await
+            }
+            Asks::TypedPress => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+        assert!(typed_bytes().is_empty(), "typed into the hooks browser");
+
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let bytes = std::fs::read(base.join(format!("{STEM}.bin"))).unwrap();
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(base.join(format!("{STEM}.json"))).unwrap())
+                .unwrap();
+        let at = |point: &str| index["points"][point].as_u64().unwrap() as usize;
+        let bus = Arc::clone(&registry.inner.lock().agents[&id].bus);
+        let drawn = Instant::now();
+        bus.push(bytes[at("list-again")..at("closed")].to_vec());
+        let deadline = drawn + Duration::from_secs(15);
+        let quiet = crate::doorbell_generation::DIALOG_QUIET;
+        // Admission holds it too; this is what each asker does before that:
+        // the tick waits as in the settle window, which takes the reason off
+        // the card, and the driver reads the agent as not ready.
+        let mut tick_waited = false;
+        loop {
+            match asks {
+                Asks::Doorbell => tick_waited |= hold().is_none() && typed_bytes().is_empty(),
+                Asks::TypedPress => {
+                    let status = crate::typed_delivery_daemon::status_class_for_test(
+                        &registry, &state, PANE, &id,
+                    )
+                    .await;
+                    assert!(
+                        drawn.elapsed() >= quiet
+                            || status == crate::typed_delivery::StatusClass::NotReady,
+                        "the driver reads {status:?} inside the hold"
+                    );
+                }
+            }
+            if !typed_bytes().is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "nothing was typed once the composer had stood"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let waited = drawn.elapsed();
+        assert!(
+            waited >= quiet,
+            "typed {waited:?} after Codex drew its composer"
+        );
+        assert!(
+            asks == Asks::TypedPress || tick_waited,
+            "the tick never waited: the card kept its reason until the ring"
+        );
+        driver.abort();
+        registry.shutdown_all();
+    }
+
+    /// Scenario: Replay real Codex 0.178.0 with its hooks browser open into a raw pane while a message waits and the doorbell runs, then close the browser so its empty composer is drawn. The doorbell types nothing into the browser, and nothing into the composer until it has stood for a second; then it rings.
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_the_tick_waits_out_the_hold_after_a_codex_dialog() {
+        codex_composer_after_its_hooks_browser(Asks::Doorbell).await;
+    }
+
+    /// Scenario: Replay real Codex 0.178.0 with its hooks browser open into a raw pane while a user's press waits to be typed, then close the browser so its empty composer is drawn. Nothing is typed into the browser, and nothing into the composer until it has stood for a second; then the press is typed.
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_a_typed_press_waits_out_the_hold_after_a_codex_dialog() {
+        codex_composer_after_its_hooks_browser(Asks::TypedPress).await;
+    }
+
+    /// A raw pane with Codex 0.178.0's hooks browser on screen, its first-ring
+    /// settle window off, and a closure for the admission seam: it closes the
+    /// browser, waits until the deck's frame shows the empty ready composer,
+    /// and dates that composer from the moment it returns, so a slow machine
+    /// doesn't use up the hold before admission reads the frame.
+    #[allow(clippy::type_complexity)]
+    fn codex_browser_that_closes(
+        registry: &Arc<AgentPtyRegistry>,
+        pane: &str,
+    ) -> (
+        String,
+        std::path::PathBuf,
+        tempfile::TempDir,
+        Box<dyn FnOnce() + Send>,
+    ) {
+        const STEM: &str = "codex-inbox/r5wake/codex-0.178.0-hooks-list-50x200";
+        registry.set_doorbell_settle_for_test(Some(Duration::ZERO));
+        let (id, typed, dir) = recorded_pane(registry, pane, AgentType::Codex, STEM, "list-again");
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let bytes = std::fs::read(base.join(format!("{STEM}.bin"))).unwrap();
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(base.join(format!("{STEM}.json"))).unwrap())
+                .unwrap();
+        let at = |point: &str| index["points"][point].as_u64().unwrap() as usize;
+        let closing = bytes[at("list-again")..at("closed")].to_vec();
+        let bus = Arc::clone(&registry.inner.lock().agents[&id].bus);
+        let profile = crate::doorbell_screen::profile_for_agent(Some(&AgentType::Codex)).unwrap();
+        let close = move || {
+            bus.push(closing);
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                let mut state = bus.state.lock().unwrap();
+                let shows_composer = state.evidence.clean_frame().is_some_and(|grid| {
+                    let epoch = state.evidence.layout_epoch();
+                    crate::doorbell_screen::frame(profile, &grid, epoch, true, None)
+                        .empty_and_ready()
+                });
+                if shows_composer {
+                    state.last_output_ns = crate::input_mode::monotonic_ns().unwrap();
+                    return;
+                }
+                drop(state);
+                assert!(Instant::now() < deadline, "the composer never turned Clean");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        (id, typed, dir, Box::new(close))
+    }
+
+    /// Scenario: Replay real Codex 0.178.0 with its hooks browser open into a raw pane and ring it; once the ring holds the writer, right before its admission reads the screen, the browser closes and the empty composer is drawn. The ring ends with nothing written (settling), and nothing reaches the pane.
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_a_ring_admitted_just_after_a_codex_dialog_types_nothing() {
+        use crate::doorbell_txn::{NotTyped, Outcome};
+        const PANE: &str = "pane-codex-ring-after-dialog";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, typed, _dir, close) = codex_browser_that_closes(&registry, PANE);
+        registry.set_admission_seam(close);
+        let report = registry
+            .ring_doorbell(
+                PANE,
+                &id,
+                crate::inbox::MessageId::parse("m-abcdefgh-0123456789abcdef").unwrap(),
+                true,
+                || async { true },
+            )
+            .await;
+        assert_eq!(
+            report.outcome,
+            RingOutcome::Txn(Outcome::NothingWritten(NotTyped::Settling)),
+            "{report:?}"
+        );
+        assert!(std::fs::read(&typed).unwrap().is_empty(), "typed");
+        registry.shutdown_all();
+    }
+
+    /// Scenario: Replay real Codex 0.178.0 with its hooks browser open into a raw pane and type a user's press; once the press holds the writer, right before its admission reads the screen, the browser closes and the empty composer is drawn. The press goes back to waiting (agent not ready), and nothing reaches the pane.
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_a_press_admitted_just_after_a_codex_dialog_types_nothing() {
+        const PANE: &str = "pane-codex-press-after-dialog";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, typed, _dir, close) = codex_browser_that_closes(&registry, PANE);
+        registry.set_admission_seam(close);
+        let outcome = registry
+            .type_press(
+                PANE,
+                &id,
+                "delivery-after-dialog",
+                "Merge it.",
+                true,
+                Arc::new(|| TypedAdmission::Holds),
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            TypeOutcome::NotTyped(crate::typed_delivery::WaitReason::AgentNotReady)
+        );
+        assert!(std::fs::read(&typed).unwrap().is_empty(), "typed");
+        registry.shutdown_all();
+    }
+
+    /// Give agent `id`, a recorded Codex pane, an observer whose box checks
+    /// are refused only for what the pane shows and holds.
+    #[cfg(target_os = "linux")]
+    fn checkable_codex(
+        registry: &Arc<AgentPtyRegistry>,
+        id: &str,
+    ) -> (
+        Arc<crate::composer_probe::observe::Observer>,
+        tempfile::TempDir,
+    ) {
+        use crate::composer_probe::install::{Originals, PaneClass, ProbeAgent, install};
+        use crate::composer_probe::instance::{DaemonId, Instance};
+        use crate::composer_probe::observe::{Observer, Spawned};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::Builder::new()
+            .prefix("composer-after-dialog")
+            .rand_bytes(8)
+            .tempdir_in(std::env::temp_dir())
+            .unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let instance = Instance::create(
+            &dir.path().join("state").join("editor"),
+            DaemonId {
+                pid: std::process::id(),
+                start: 1,
+                boot: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0".to_string(),
+                nonce: "00112233445566778899aabbccddeeff".to_string(),
+            },
+            &mut std::fs::File::open("/bin/sh").unwrap(),
+        )
+        .unwrap();
+        let mut installation = install(
+            &instance,
+            PaneClass::Direct(ProbeAgent::Codex),
+            id,
+            &Originals::default(),
+        )
+        .unwrap();
+        installation.set_launch(Vec::new());
+        let input = Arc::clone(registry.inner.lock().agents[id].bus.input());
+        let observer = Observer::start(
+            installation,
+            Spawned {
+                agent_id: id.to_string(),
+                agent: Some(AgentType::Codex),
+                env: vec![],
+                child: None,
+                input,
+                latch: Box::new(|_| crate::doorbell_activation::LatchedRelease::Unseen),
+                assumed: &[],
+            },
+            &Arc::new(std::sync::OnceLock::new()),
+        )
+        .expect("observer");
+        observer.arm_for_test();
+        registry.set_composer_observer_for_test(id, Arc::clone(&observer));
+        (observer, dir)
+    }
+
+    /// Scenario: Replay real Codex 0.178.0 with its hooks browser open into a raw pane and ask for a check of its input box, as the doorbell's tick does; once the check holds the writer, right before its admission reads the screen, the browser closes and the empty composer is drawn. The check is refused for the screen and no Ctrl+G reaches the pane; asked without the hold, as the control, the same check is not refused for the screen.
+    #[cfg(target_os = "linux")]
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_a_box_check_admitted_just_after_a_codex_dialog_types_nothing() {
+        use crate::agent_pty::segment_driver::{ProbeAsk, ProbeOutcome};
+        for held in [true, false] {
+            let pane = format!("pane-codex-check-after-dialog-{held}");
+            let registry = Arc::new(AgentPtyRegistry::new());
+            let (id, typed, _dir, close) = codex_browser_that_closes(&registry, &pane);
+            let (observer, _state) = checkable_codex(&registry, &id);
+            registry.set_admission_seam(close);
+            let outcome = registry
+                .composer_probe(&pane, &id, ProbeAsk::First, held)
+                .await;
+            if held {
+                assert_eq!(outcome, ProbeOutcome::Refused("Surface".into()));
+                assert!(std::fs::read(&typed).unwrap().is_empty(), "typed");
+            } else {
+                // The replay's own terminal queries may still hold it to the
+                // redraw estimate, which admission asks after the screen.
+                assert!(
+                    outcome == ProbeOutcome::Written
+                        || matches!(&outcome, ProbeOutcome::Refused(why) if why.starts_with("Estimate(")),
+                    "control: past the screen, {outcome:?}"
+                );
+            }
+            observer.stop();
+            registry.shutdown_all();
+        }
+    }
+
+    /// Scenario: A Codex pane's empty composer has been read standing for over a second, then its hooks browser is on screen when the deck asks for a check of its input box. The check is refused for the screen, and the browser it saw starts the wait again: a composer drawn right after it is held.
+    #[cfg(target_os = "linux")]
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_a_box_check_that_reads_a_codex_dialog_starts_the_hold_again() {
+        use crate::agent_pty::segment_driver::{ProbeAsk, ProbeOutcome};
+        use crate::doorbell_generation::{DIALOG_QUIET, Shown};
+        const PANE: &str = "pane-codex-check-on-dialog";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, typed, _dir, _close) = codex_browser_that_closes(&registry, PANE);
+        let (observer, _state) = checkable_codex(&registry, &id);
+        let doorbell = registry.generation_doorbell(&id).unwrap();
+        let now = || crate::input_mode::monotonic_ns().unwrap();
+        let stood = now() - 2 * u64::try_from(DIALOG_QUIET.as_nanos()).unwrap();
+        assert!(
+            !doorbell.after_dialog(Shown::Ready, stood, now()),
+            "a composer that has stood waits for nothing"
+        );
+        let outcome = registry
+            .composer_probe(PANE, &id, ProbeAsk::First, true)
+            .await;
+        assert_eq!(outcome, ProbeOutcome::Refused("Surface".into()));
+        assert!(std::fs::read(&typed).unwrap().is_empty(), "typed");
+        let drawn = now();
+        assert!(
+            doorbell.after_dialog(Shown::Ready, drawn, drawn),
+            "the check did not note the browser it read"
+        );
+        observer.stop();
+        registry.shutdown_all();
     }
 
     /// Scenario: Q19, the ledger as the doorbell's input: a human operation is admitted to the model editor's generation and held, then the deck rings; then, with nothing outstanding, the deck rings again while a human operation is admitted between admission and its first byte. Both rings end with nothing written (human input), the pane receives no deck byte, and once nothing is outstanding the next ring is admitted and submitted.
@@ -32015,7 +32924,7 @@ mod spawn_tests {
                 Arc::clone(&ledger),
             );
             let (pane, id) = (editor.pane.clone(), editor.id.clone());
-            registry.clone().set_ring_admission_seam(move || {
+            registry.clone().set_admission_seam(move || {
                 let before = ledger.marks().watermark;
                 // Spawned from outside the runtime's workers, so it is not queued
                 // behind the ring on the worker this seam blocks.
@@ -32876,7 +33785,7 @@ mod spawn_tests {
         typed_line(typed).is_some()
     }
 
-    /// Scenario: (a) While the deck's line is in the model editor's composer and its Enter not yet sent, a test thread holds the generation's output lock past the transaction's deadline and the ring's caller is dropped. The writer is free for a human write within the deadline plus 50 ms, no Enter or later byte is written, the attempt is suspended before the writer is released, and the human's bytes follow the line. (b) The same with the input-mode store's lock held.
+    /// Scenario: (a) Once the deck's line has reached the model editor, and before the editor draws it, a test thread holds the generation's output lock past the transaction's deadline and the ring's caller is dropped. The writer is free for a human write within the deadline plus 50 ms, no Enter or later byte is written, the attempt is suspended before the writer is released, and the human's bytes follow the line. (b) The same with the input-mode store's lock held.
     #[spec("inbox/doorbell/050")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn doorbell_050_a_lock_held_past_the_deadline_never_blocks_the_writer() {
@@ -32885,6 +33794,38 @@ mod spawn_tests {
             let registry = Arc::new(AgentPtyRegistry::new());
             let pane = format!("pane-ring-held-{which}");
             let editor = ModelEditor::spawn(&registry, &pane, OnEnter::Submit);
+            // Another thread holds the lock across the deadline, from before the
+            // editor draws the deck's line: the Enter waits for that, so it
+            // cannot go before the lock is held.
+            let (held_tx, held_rx) = std::sync::mpsc::channel();
+            let hold_lock = {
+                let bus = Arc::clone(&editor.bus);
+                let mode = Arc::clone(&registry.inner.lock().agents[&editor.id].input_mode);
+                let typed = editor.typed.clone();
+                move || {
+                    let deadline = Instant::now() + Duration::from_secs(8);
+                    while !line_in(&std::fs::read(&typed).unwrap_or_default()) {
+                        assert!(Instant::now() < deadline, "the line was never typed");
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+                    let holder = std::thread::spawn(move || {
+                        let hold = TXN_MAX + Duration::from_millis(500);
+                        if which == "bus" {
+                            let _guard = bus.state.lock().unwrap();
+                            let _ = locked_tx.send(());
+                            std::thread::sleep(hold);
+                        } else {
+                            let _guard = mode.lock().unwrap();
+                            let _ = locked_tx.send(());
+                            std::thread::sleep(hold);
+                        }
+                    });
+                    locked_rx.recv().unwrap();
+                    let _ = held_tx.send(holder);
+                }
+            };
+            editor.control.lock().unwrap().at_text = Some((1, Box::new(hold_lock)));
             let started = Instant::now();
             let ring = {
                 let registry = Arc::clone(&registry);
@@ -32901,27 +33842,7 @@ mod spawn_tests {
                         .await
                 })
             };
-            typed_until(&editor, line_in).await;
-            // Hold the lock from another thread across the deadline.
-            let (held_tx, held_rx) = std::sync::mpsc::channel();
-            let holder = {
-                let bus = Arc::clone(&editor.bus);
-                let mode = Arc::clone(&registry.inner.lock().agents[&editor.id].input_mode);
-                let which = which.to_string();
-                std::thread::spawn(move || {
-                    let hold = TXN_MAX + Duration::from_millis(500);
-                    if which == "bus" {
-                        let _guard = bus.state.lock().unwrap();
-                        let _ = held_tx.send(());
-                        std::thread::sleep(hold);
-                    } else {
-                        let _guard = mode.lock().unwrap();
-                        let _ = held_tx.send(());
-                        std::thread::sleep(hold);
-                    }
-                })
-            };
-            held_rx.recv().unwrap();
+            let holder = held_rx.recv_timeout(Duration::from_secs(8)).unwrap();
             ring.abort();
             registry
                 .write_user_bytes(&editor.pane, &editor.id, b"HUMAN")
@@ -40474,6 +41395,7 @@ while time.monotonic() < deadline:
                     1 => Some(0),
                     _ => None,
                 },
+                ended: |_| false,
             },
         )
     }

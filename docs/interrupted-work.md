@@ -61,7 +61,7 @@ The task is sent once, and offered until the agent exits or the daemon restarts 
 | The agent's command gives it a task, such as `claude "fix the login tests"`, `claude -p …`, `codex exec …` or `opencode run "…"`. For an agent whose options the deck does not know, such as Devin, any argument counts. | Restore it yourself if you want it to run again. |
 | The deck cannot tell whether the agent's old process is gone. | Start it over yourself once it has stopped. |
 | On Windows, another account on the computer can change the agent's folder or a folder above it: `… can be changed by …, so the deck did not bring this agent back on its own.` Folders made directly in `C:\` or `D:\` are open like that by default. | Restore it yourself, or close the folder to other accounts ([Getting agents back on native Windows](windows.md#getting-agents-back-on-native-windows)). |
-| On Windows, the folder is on a FAT or exFAT disk: `The disk of … keeps no file permissions …` | Restore it yourself, or move the project to an NTFS disk. |
+| On Windows, the folder is on a FAT or exFAT disk: `The disk of … keeps no file permissions …` | Restore it yourself, or move the project to an NTFS disk. An agent of a team needs the move. |
 | On Windows, the folder is on the network, also under a drive letter | Start the agent yourself, or move the project to a disk of the computer. |
 | On Windows, the deck runs as administrator and the agent did not: `The deck runs as administrator, and as far as it knows this agent did not, …` | Restore it from a deck started without administrator rights, or here only if it may run as administrator too. |
 | `config.toml` exists but cannot be read: `The deck could not read its config file, …` | Fix the file, or set `DOT_AGENT_DECK_AUTO_RESTORE`. |

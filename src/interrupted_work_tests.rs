@@ -2467,6 +2467,35 @@ fn an_agent_left_in_an_open_folder_is_told_with_the_folder() {
     );
 }
 
+/// PRD #2828: a person cannot restore a team's agent on a FAT disk either, so
+/// neither sentence tells them to. The daemon's own words, which name the
+/// folder, come first.
+#[test]
+fn an_agent_of_a_team_on_a_fat_disk_is_not_told_to_be_restored() {
+    let message = r"Refused: move the project to a disk formatted with NTFS: E:\proj";
+    let mut outcome = AutoRestoreOutcome {
+        attempt: "r/coder".into(),
+        name: Some("coder".into()),
+        outcome: AutoRestoreOutcomeKind::NotRestored,
+        reason: Some(RESTORE_REASON_TEAM_FOLDER.into()),
+        message: Some(message.into()),
+        successor_agent: None,
+        saved_task_held: false,
+    };
+    assert_eq!(auto_outcome_reason(&outcome).as_deref(), Some(message));
+    outcome.message = None;
+    let said = auto_outcome_reason(&outcome).unwrap();
+    assert_eq!(said, restore_reason_sentence(RestoreReason::TeamFolder));
+    assert_eq!(said, restore_refusal_sentence(RestoreRefusal::TeamFolder));
+    assert!(!said.contains("Restore it"), "{said}");
+    for code in [
+        serde_json::to_value(RestoreReason::TeamFolder).unwrap(),
+        serde_json::to_value(RestoreRefusal::TeamFolder).unwrap(),
+    ] {
+        assert_eq!(code, RESTORE_REASON_TEAM_FOLDER);
+    }
+}
+
 /// PRD #2828: a disk that keeps no permissions has no Security tab to close the
 /// folder with, so its sentence does not send the user there.
 #[test]
@@ -2480,4 +2509,19 @@ fn a_folder_on_a_disk_without_permissions_gets_its_own_advice() {
         said.contains("NTFS") && !said.contains("Security"),
         "{said}"
     );
+}
+
+/// Scenario: Interrupted work names a folder a Windows deck recorded in the
+/// form its paths take once resolved. The CLI and the TUI show the ordinary
+/// spelling, as the desktop's `displayValue` does, and leave other values
+/// alone.
+#[test]
+fn a_windows_folder_is_shown_in_its_ordinary_spelling() {
+    for (recorded, shown) in [
+        (r"\\?\C:\work\proj", r"C:\work\proj"),
+        (r"\\?\UNC\server\share\proj", r"\\server\share\proj"),
+        ("/srv/work", "/srv/work"),
+    ] {
+        assert_eq!(display_value(recorded), shown);
+    }
 }

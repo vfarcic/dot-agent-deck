@@ -72,6 +72,7 @@ impl Launch {
             && switch.eq_ignore_ascii_case("/c")
             && !rest.is_empty()
         {
+            not_on_the_network()?;
             let line = rest.join(" ");
             let line = cmd_exe_line(crate::platform::shell::one_cmd_exe_line(&line)?);
             return Ok(Self {
@@ -85,7 +86,8 @@ impl Launch {
         // directly, as the launch shim does: no `cmd.exe` reading, and none of
         // the refusals a batch file needs (PRD #2828).
         if is_batch_file(&found)
-            && let Some((target, script)) = crate::telemetry::shim::npm_starts(&found)
+            && let Some((target, script)) =
+                crate::telemetry::shim::npm_starts(&found, path.as_deref())
             && let Some(script) = match &script {
                 None => Some(None),
                 Some(script) => script.to_str().map(Some),
@@ -102,6 +104,7 @@ impl Launch {
             });
         }
         if is_batch_file(&found) {
+            not_on_the_network()?;
             let batch = found
                 .to_str()
                 .ok_or_else(|| format!("{} is not a Unicode path", found.display()))?;
@@ -112,6 +115,9 @@ impl Launch {
                 env: line.env,
             });
         }
+        if is_cmd_exe(&found) {
+            not_on_the_network()?;
+        }
         Ok(Self {
             program: found,
             args: args.to_vec(),
@@ -120,8 +126,14 @@ impl Launch {
     }
 }
 
+/// Refuse to start `cmd.exe` in a network folder, where it would run in
+/// another one (PRD #2828).
+fn not_on_the_network() -> Result<(), String> {
+    crate::platform::shell::cmd_exe_refusal_here().map_or(Ok(()), Err)
+}
+
 /// Whether `program` is `cmd.exe`, by its file name.
-fn is_cmd_exe(program: &std::path::Path) -> bool {
+pub(crate) fn is_cmd_exe(program: &std::path::Path) -> bool {
     program
         .file_stem()
         .is_some_and(|stem| stem.eq_ignore_ascii_case("cmd"))

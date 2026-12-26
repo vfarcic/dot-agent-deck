@@ -112,6 +112,19 @@ pub fn codex_facts_admit_installed_release() -> Result<(), String> {
     }
 }
 
+/// The folder Codex starts in: `project` in the fixture's working directory,
+/// created on first use. It is inside the fixture's git repository, whose
+/// trust the harness records, and it doesn't hold the deck's HOME, so the
+/// Codex home is outside the folder Codex's `workspace-write` sandbox may
+/// write, as a user's `~/.codex` is. With the home inside it the deck can't
+/// check Codex's input box, and holds every check (`Keymap(CodexHome)`): a
+/// box a person touched was then never checked, and never rung.
+pub fn project_dir(deck: &common::TuiDeck) -> PathBuf {
+    let dir = deck.workdir().join("project");
+    std::fs::create_dir_all(&dir).expect("the Codex project folder");
+    dir
+}
+
 pub struct Codex {
     pub pane: inbox::Pane,
     pub deck: common::TuiDeck,
@@ -188,14 +201,17 @@ impl Codex {
         let reply = inbox::attach(
             &deck,
             json!({"op":"start-agent", "command":command,
-            "agent_type":"codex", "cwd":deck.workdir(), "rows":40,"cols":140,
+            "agent_type":"codex", "cwd":project_dir(&deck), "rows":40,"cols":140,
             "display_name":"codex-inbox-live", "env":env}),
         );
         assert_eq!(reply["ok"], true, "wrapped Codex spawn: {reply}");
         let agent = reply["id"].as_str().unwrap().to_string();
         let token = tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(common::recorded_hook_capability(deck.workdir(), &agent))
+            .block_on(common::recorded_hook_capability(
+                &project_dir(&deck),
+                &agent,
+            ))
             .unwrap();
         let pane = inbox::Pane {
             id: "codex-inbox-live".into(),
@@ -228,6 +244,11 @@ impl Codex {
         result
     }
 
+    /// The folder Codex works in ([`project_dir`]), where it writes the
+    /// files it is asked to.
+    pub fn project(&self) -> PathBuf {
+        project_dir(&self.deck)
+    }
     pub fn screen(&self) -> String {
         let record = self.record();
         let rows = record["rows"].as_u64().unwrap() as u16;
@@ -268,17 +289,13 @@ impl Codex {
                 // and fails [`Self::done`]'s exact read.
                 "Run exactly this shell command: printf '%s\\n' 'codex-inbox-action' >> '{}'. Then reply DONE and end your turn.",
                 // PRD #1666: the absolute path, not "the current directory".
-                self.deck.workdir().join(name).display()
+                self.project().join(name).display()
             ),
         )
     }
     pub fn done(&self, id: &str, name: &str) {
-        common::wait_for_file_trimmed_eq(
-            &self.deck.workdir().join(name),
-            "codex-inbox-action",
-            BUDGET,
-        )
-        .unwrap_or_else(|why| panic!("Codex must act on {id}: {why}; {}", self.evidence()));
+        common::wait_for_file_trimmed_eq(&self.project().join(name), "codex-inbox-action", BUDGET)
+            .unwrap_or_else(|why| panic!("Codex must act on {id}: {why}; {}", self.evidence()));
         inbox::state(&self.deck, &self.pane, id, "acknowledged");
         // PRD #1666 part 3 (H4): settled by its receipt, whichever one-shot
         // handed it over, never by an id-only ack.

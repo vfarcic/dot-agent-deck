@@ -52,6 +52,8 @@ use chrono::Utc;
 /// PRD #164 item 6: the wrapper's runtime on Windows.
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::is_cmd_exe;
 
 /// How `cmd.exe` is started so that the batch file `program` hands the agent
 /// `args` as they are, or why it cannot be, in words for the pane (PRD #2828):
@@ -727,6 +729,46 @@ const CMD_EXE_ONLY_WORDS: &[&str] = &[
 /// its arguments: its operators, grouping, escape, variables and redirections,
 /// and a line break.
 const CMD_EXE_SYNTAX: [char; 11] = ['\r', '\n', '&', '|', '<', '>', '(', ')', '^', '%', '!'];
+
+/// The program and arguments of `command`, when `cmd.exe` would start that one
+/// program with them and do nothing else, so that the deck can start it without
+/// `cmd.exe` (PRD #2828: `cmd.exe` cannot work in a network folder). `None` for
+/// a line only `cmd.exe` can run, and for one whose quotes programs do not all
+/// read alike: a backslash or another quote right beside one.
+///
+/// [`CMD_EXE_SYNTAX`] counts outside quotes, and of it `%` and a line break
+/// inside them too. A parenthesis counts only in the first word: `cmd.exe`
+/// groups by one where a command begins, and hands on one in an argument, as in
+/// `claude --allowedTools Bash(node:*)`.
+pub fn words_without_cmd_exe(command: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                let word = word.get_or_insert_default();
+                if word.ends_with('\\') || (quoted && chars.peek() == Some(&'"')) {
+                    return None;
+                }
+                quoted = !quoted;
+            }
+            '%' | '\r' | '\n' => return None,
+            ' ' | '\t' if !quoted => words.extend(word.take()),
+            '(' | ')' if !words.is_empty() => word.get_or_insert_default().push(c),
+            c if !quoted && CMD_EXE_SYNTAX.contains(&c) => return None,
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    let first = words.first().filter(|first| !first.is_empty())?;
+    let only_cmd_exe = first.starts_with('@')
+        || CMD_EXE_ONLY_WORDS
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case(first));
+    (!quoted && !only_cmd_exe).then_some(words)
+}
 
 /// The words [`runs_as_plain_argv`] treats as shell-only: `cmd.exe`'s for a
 /// shell on a Windows host when `windows_host`, a POSIX shell's otherwise.
@@ -4529,6 +4571,73 @@ mod tests {
             "codex --prompt \"$(cat prompt)\"",
         ] {
             assert!(!runs_as_plain_argv(shell_syntax, false), "{shell_syntax:?}");
+        }
+    }
+
+    /// PRD #2828: a line that is one program and its arguments is split as
+    /// that program would read it, and every other line is left to `cmd.exe`.
+    #[test]
+    fn a_line_of_one_program_needs_no_cmd_exe() {
+        for (line, words) in [
+            ("claude", &["claude"][..]),
+            (" claude  --model\thaiku ", &["claude", "--model", "haiku"]),
+            (
+                r#""C:\Program Files\x\claude.exe" -p "a & b (c)! ^" """#,
+                &[r"C:\Program Files\x\claude.exe", "-p", "a & b (c)! ^", ""],
+            ),
+            (r#"codex -c model="a b""#, &["codex", "-c", "model=a b"]),
+            (r"codex C:\x\ go", &["codex", r"C:\x\", "go"]),
+            (
+                "claude --allowedTools Bash(node:*) (x) )",
+                &["claude", "--allowedTools", "Bash(node:*)", "(x)", ")"],
+            ),
+            (
+                r#"claude --allowedTools "Bash(npm run *)" Bash(node:*)"#,
+                &[
+                    "claude",
+                    "--allowedTools",
+                    "Bash(npm run *)",
+                    "Bash(node:*)",
+                ],
+            ),
+        ] {
+            assert_eq!(
+                words_without_cmd_exe(line).as_deref(),
+                Some(
+                    &words
+                        .iter()
+                        .map(|word| word.to_string())
+                        .collect::<Vec<_>>()[..]
+                ),
+                "{line}"
+            );
+        }
+        for line in [
+            "",
+            r#""" x"#,
+            "claude && calc",
+            "claude > log",
+            "claude ^& x",
+            "claude %HOME%",
+            r#"claude "%HOME%""#,
+            r#"claude "a"#,
+            r#"claude "a""b""#,
+            r#"claude \"a"#,
+            r#"claude "C:\dir\" x"#,
+            "@claude",
+            "Echo hi",
+            "claude\ncalc",
+            "(claude)",
+            "(claude go)",
+            ") claude",
+            "claude(x) go",
+            "claude Bash(node:*) & calc",
+            "claude Bash(a|b)",
+            "claude Bash(a>b)",
+            "claude Bash(^a)",
+            "claude Bash(%A%)",
+        ] {
+            assert_eq!(words_without_cmd_exe(line), None, "{line:?}");
         }
     }
 

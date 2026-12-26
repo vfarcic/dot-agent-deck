@@ -537,6 +537,7 @@ pub const ALLOWED_ENV: &[&str] = &[
     "DOT_AGENT_DECK_SCHEDULES",
     "DOT_AGENT_DECK_EXPERIMENTAL",
     "DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS",
+    "DOT_AGENT_DECK_STARTUP_NOTICE",
     "DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS",
     "DOT_AGENT_DECK_SOCKET",
     "DOT_AGENT_DECK_ATTACH_SOCKET",
@@ -638,6 +639,9 @@ pub fn run_env(
     // it, and the run is silently a same-version test. `0` is the documented
     // "always on" production value.
     set("DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS", "0".to_string());
+    // A build may carry a startup notice (PRD #2974), whose dialog would take
+    // the keys the run types at the dashboard.
+    set("DOT_AGENT_DECK_STARTUP_NOTICE", "0".to_string());
     // Backstop for a stand-in agent that escapes its process group. The PID
     // namespace is the first backstop; this is the second.
     set(

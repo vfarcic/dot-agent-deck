@@ -219,6 +219,291 @@ fn doorbell_067_a_busy_status_nothing_refreshes_is_rung_past() {
     ring(&daemon, &live, &live_id);
 }
 
+/// The status the agent's card reads, as the daemon's agent records show it.
+fn card_status(daemon: &impl Endpoint, pane: &inbox::Pane) -> String {
+    attach(daemon, json!({"op":"list-agents"}))["agent_records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == pane.agent)
+        .and_then(|record| record["live"]["status"].as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn append(path: &std::path::Path, record: serde_json::Value) {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    writeln!(file, "{record}").unwrap();
+}
+
+/// Scenario: A Claude Code pane and a Codex pane each start a turn, naming their session log, with a task queued for each. The person interrupts both turns: no hook reports it, only the agent's own interrupt record at the end of its log. Each card must go from busy to Idle, and nothing may be typed into the pane until the hold (shortened to 5 s) is over; then the doorbell rings for the task. A third pane, a Claude Code whose log gains an ordinary reply instead, keeps reading busy and is not typed into.
+#[spec("inbox/doorbell/070")]
+#[test]
+fn doorbell_070_an_interrupt_in_the_session_log_reads_idle_and_holds_the_mail() {
+    let hold = Duration::from_millis(5000);
+    let daemon = daemon_unbound(&[("DOT_AGENT_DECK_INBOX_INTERRUPT_HOLD_MS", "5000")]);
+    let logs = common::harness_tempdir().unwrap();
+    let claude_log = logs.path().join("claude.jsonl");
+    let running_log = logs.path().join("running.jsonl");
+    let codex_log = logs.path().join("rollout-2026-12-24T10-00-00-esc.jsonl");
+    let claude = pane(&daemon, "claude-esc");
+    let running = pane(&daemon, "claude-running");
+    let codex = pane(&daemon, "codex-esc");
+    let user = |text: &str| {
+        json!({"type":"user","isSidechain":false,"timestamp":chrono::Utc::now().to_rfc3339(),
+            "message":{"role":"user","content":[{"type":"text","text":text}]}})
+    };
+    append(&claude_log, user("a prompt"));
+    append(&running_log, user("a prompt"));
+    append(&codex_log, json!({"type":"session_meta"}));
+    for (pane, log) in [(&claude, &claude_log), (&running, &running_log)] {
+        report(
+            &daemon,
+            pane,
+            "thinking",
+            "claude_code",
+            json!({ "claude_transcript_path": log }),
+            Some("a prompt"),
+        );
+    }
+    report(
+        &daemon,
+        &codex,
+        "thinking",
+        "codex",
+        json!({ "codex_transcript_path": codex_log, "codex_turn_id": "turn-1" }),
+        Some("a prompt"),
+    );
+    for pane in [&claude, &running, &codex] {
+        assert_eq!(card_status(&daemon, pane), "thinking", "the turn runs");
+    }
+    let ids = [&claude, &running, &codex].map(|pane| enqueue(&daemon, pane, BODY));
+
+    // A person takes a moment; the monitors have read the running turns by now.
+    unchanged(&claude, Duration::from_millis(1500));
+    let interrupted = std::time::Instant::now();
+    append(
+        &claude_log,
+        user("[Request interrupted by user for tool use]"),
+    );
+    append(
+        &running_log,
+        json!({"type":"assistant","isSidechain":false,
+            "timestamp":chrono::Utc::now().to_rfc3339(),
+            "message":{"role":"assistant","content":[{"type":"text","text":"still going"}]}}),
+    );
+    append(
+        &codex_log,
+        json!({"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn-1",
+            "reason":"interrupted"}}),
+    );
+    for pane in [&claude, &codex] {
+        assert!(
+            common::wait_until(WAIT, || card_status(&daemon, pane) == "idle"),
+            "an interrupted turn must read Idle, but {} reads {}",
+            pane.id,
+            card_status(&daemon, pane)
+        );
+        assert!(
+            bytes(pane).is_empty(),
+            "nothing is typed right after an interrupt: {:?}",
+            bytes(pane)
+        );
+    }
+    // Each pane on its own: neither is typed into before the hold is over.
+    let typed = common::wait_until(
+        (hold - Duration::from_millis(200)).saturating_sub(interrupted.elapsed()),
+        || [&claude, &codex].iter().any(|pane| !bytes(pane).is_empty()),
+    );
+    assert!(
+        !typed,
+        "the mail must wait out the hold, but after {:?} claude received {:?} and codex {:?}",
+        interrupted.elapsed(),
+        bytes(&claude),
+        bytes(&codex)
+    );
+    for (pane, id) in [(&claude, &ids[0]), (&codex, &ids[2])] {
+        ring(&daemon, pane, id);
+    }
+    assert_eq!(card_status(&daemon, &running), "thinking");
+    assert!(
+        bytes(&running).is_empty(),
+        "a running turn is not typed into"
+    );
+}
+
+/// Scenario: Three OpenCode panes, each with a task waiting, end a turn: one by itself, two because the person interrupted it, as OpenCode reports. With the hold at its one-minute default, the first pane's task is typed at once and nothing is typed into the other two. The person then prompts one of those two; when that turn ends, its task is typed at once, while the pane they left alone is still not typed into.
+#[spec("inbox/doorbell/071")]
+#[test]
+fn doorbell_071_the_persons_own_prompt_ends_an_interrupts_hold() {
+    let daemon = daemon_unbound(&[]);
+    let [ended, prompted, left] = ["ended", "prompted", "left"].map(|name| pane(&daemon, name));
+    let interrupted = json!({"turn_interrupted":"1"});
+    for (pane, metadata) in [
+        (&ended, json!({})),
+        (&prompted, interrupted.clone()),
+        (&left, interrupted),
+    ] {
+        report(
+            &daemon,
+            pane,
+            "thinking",
+            "open_code",
+            json!({}),
+            Some("first"),
+        );
+        report(&daemon, pane, "idle", "open_code", metadata, None);
+    }
+    let ids = [&ended, &prompted, &left].map(|pane| enqueue(&daemon, pane, BODY));
+    ring(&daemon, &ended, &ids[0]);
+    unchanged(&prompted, Duration::from_millis(1000));
+    assert!(bytes(&prompted).is_empty(), "held after the interrupt");
+
+    report(
+        &daemon,
+        &prompted,
+        "thinking",
+        "open_code",
+        json!({}),
+        Some("do this instead"),
+    );
+    unchanged(&prompted, Duration::from_millis(500));
+    assert!(bytes(&prompted).is_empty(), "the person's turn goes first");
+    report(&daemon, &prompted, "idle", "open_code", json!({}), None);
+    ring(&daemon, &prompted, &ids[1]);
+    assert!(bytes(&left).is_empty(), "the pane left alone is still held");
+}
+
+/// A program that shows whatever frame the test writes beside it
+/// (`<pane>.frame`), whole, and records what is typed into it.
+const FRAMES: &str = r#"import os, sys, tty, termios, json, select
+tty.setraw(0, termios.TCSANOW)
+base = sys.argv[1]
+with open(base + '.env', 'w') as f: json.dump({}, f)
+with open(base + '.pid', 'w') as f: f.write(str(os.getpid()))
+capture = open(base + '.bytes', 'ab', buffering=0)
+shown = None
+while True:
+    try: frame = open(base + '.frame', 'rb').read()
+    except FileNotFoundError: frame = b'DOORBELL-STANDIN-READY'
+    if frame != shown:
+        shown = frame
+        os.write(1, b'\x1b[2J\x1b[H' + frame)
+    if select.select([0], [], [], 0.025)[0]:
+        chunk = os.read(0, 4096)
+        if not chunk: break
+        capture.write(chunk)
+"#;
+
+/// Claude Code 2.1.358's screen as recorded on 2026-12-25: the transcript's
+/// `above`, then the input box holding `typed`. The footer names Esc only
+/// while a turn runs (`running`) and the box is empty.
+fn claude_screen(daemon: &impl Endpoint, pane: &inbox::Pane, above: &str, typed: &str) {
+    let rule = "─".repeat(140);
+    let hint = if above.contains('…') && typed.is_empty() {
+        " · esc to interrupt"
+    } else {
+        ""
+    };
+    let frame = format!(
+        "DOORBELL-STANDIN-READY\r\n\r\n{above}\r\n\r\n{rule}\r\n❯\u{a0}{typed}\r\n{rule}\r\n  \
+         ⏸ manual mode on{hint}"
+    );
+    let path = pane.capture.with_extension("frame");
+    let staged = pane.capture.with_extension("frame.new");
+    std::fs::write(&staged, frame).unwrap();
+    std::fs::rename(&staged, &path).unwrap();
+    let last = above.lines().last().unwrap_or_default().trim_end();
+    assert!(
+        common::wait_until(WAIT, || {
+            let shown = screen(daemon, pane);
+            shown.contains(&format!("❯\u{a0}{typed}")) && shown.contains(last)
+        }),
+        "the pane shows the frame: {}",
+        screen(daemon, pane)
+    );
+}
+
+/// Scenario: Three Claude Code panes each run a turn that has shown no output yet. In the first the person presses Esc and Claude Code puts the prompt back in its input box, recording nothing in its log: the card must go from Thinking to Idle. In the second the person types ahead, first the same words as the prompt and then others, which hides the footer's `esc to interrupt` while the turn runs on, and Claude Code draws no running-turn line once it writes its reply: it must keep reading Thinking while the reply grows. The third shows the first's screen with nobody having pressed a key: it must keep reading Thinking too.
+#[spec("inbox/doorbell/072")]
+#[test]
+fn doorbell_072_an_esc_before_any_output_reads_idle() {
+    const PROMPT: &str = "Write a story about a lighthouse";
+    let daemon = daemon_unbound(&[]);
+    let logs = common::harness_tempdir().unwrap();
+    let running = format!("❯ {PROMPT}\r\n\r\n✢ Moonwalking… (1s · ↓ 64 tokens · thinking)");
+    let [stopped, typing, untouched] = ["esc-early", "typing-ahead", "untouched"].map(|name| {
+        let pane = pane_with(
+            &daemon,
+            name,
+            json!({"profile": false, "script": FRAMES, "agent_type": "claude_code"}),
+        );
+        let log = logs.path().join(format!("{name}.jsonl"));
+        append(
+            &log,
+            json!({"type":"user","isSidechain":false,"timestamp":chrono::Utc::now().to_rfc3339(),
+                "message":{"role":"user","content":PROMPT}}),
+        );
+        claude_screen(&daemon, &pane, &running, "");
+        report(
+            &daemon,
+            &pane,
+            "thinking",
+            "claude_code",
+            json!({ "claude_transcript_path": log }),
+            Some(PROMPT),
+        );
+        assert_eq!(card_status(&daemon, &pane), "thinking", "the turn runs");
+        pane
+    });
+
+    // The controls first, so that they are looked at for as long.
+    let _typing = input(&daemon, &typing, PROMPT);
+    claude_screen(&daemon, &typing, &running, PROMPT);
+    claude_screen(&daemon, &untouched, "a banner", PROMPT);
+    let _esc = input(&daemon, &stopped, "\x1b");
+    claude_screen(&daemon, &stopped, "a banner", PROMPT);
+    assert!(
+        common::wait_until(WAIT, || card_status(&daemon, &stopped) == "idle"),
+        "a turn stopped before any output must read Idle, but reads {}; {}",
+        card_status(&daemon, &stopped),
+        screen(&daemon, &stopped)
+    );
+    let stays_busy = |pane: &inbox::Pane, why: &str| {
+        assert!(
+            !common::wait_until(Duration::from_secs(3), || card_status(&daemon, pane)
+                != "thinking"),
+            "{why}, but the card reads {}",
+            card_status(&daemon, pane)
+        );
+    };
+    stays_busy(&typing, "a draft like the prompt under a running turn");
+    stays_busy(&untouched, "nobody pressed a key");
+    // While Claude Code writes its reply it draws no running-turn line at all,
+    // and the log has no answer until the reply's first block is complete.
+    let writing = std::time::Instant::now();
+    let mut line = 0;
+    while writing.elapsed() < Duration::from_secs(4) {
+        line += 1;
+        let reply = format!("● Once upon a time, line {line}");
+        claude_screen(&daemon, &typing, &reply, PROMPT);
+        assert!(
+            !common::wait_until(Duration::from_millis(200), || {
+                card_status(&daemon, &typing) != "thinking"
+            }),
+            "a draft like the prompt while the reply is written, but the card reads {}",
+            card_status(&daemon, &typing)
+        );
+    }
+    claude_screen(&daemon, &typing, "● Once upon a time", "and then a sequel");
+    stays_busy(&typing, "a draft while the reply is written");
+}
+
 /// The agent's `inbox` summary, as the daemon's agent records show it.
 fn agent_inbox(daemon: &impl Endpoint, pane: &inbox::Pane) -> serde_json::Value {
     attach(daemon, json!({"op":"list-agents"}))["agent_records"]
@@ -256,6 +541,20 @@ fn doorbell_004_native_announce_gets_arm_grace() {
     );
 
     let turn_end = inbox::pane(&daemon, "turn-end");
+    // The first composer the doorbell reads from a Codex waits until it has
+    // stood for `DIALOG_QUIET`, about as long as Native grace. Let it stand
+    // before the message is queued, so grace is all that could delay the ring.
+    assert!(
+        common::wait_until(inbox::wait_budget(), || {
+            inbox::screen(&daemon, &turn_end).contains("COMPOSER: ")
+        }),
+        "the stand-in must draw its composer: {}",
+        inbox::screen(&daemon, &turn_end)
+    );
+    unchanged(
+        &turn_end,
+        dot_agent_deck::doorbell_generation::DIALOG_QUIET + Duration::from_millis(100),
+    );
     status(&daemon, &turn_end, "idle", "codex");
     announce(&daemon, &turn_end, "turn_end");
     let id = enqueue(&daemon, &turn_end, BODY);

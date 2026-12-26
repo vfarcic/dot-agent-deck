@@ -29,7 +29,9 @@
 //!   whichever of the two reaches the deck first. A watch whose
 //!   `task_complete` does not come is retired, delivering nothing (re-audit
 //!   R3), by whichever comes first of:
-//!   - the watched turn's `turn_aborted` record (an interrupted turn);
+//!   - the watched turn's `turn_aborted` record: a turn the person interrupted
+//!     (`reason` `interrupted`) is reported as such (issue #2944,
+//!     [`CodexRolloutTailers::take_interrupted`]), any other is not;
 //!   - [`DRAIN_AFTER_STOP`] after a `Stop` naming the watched turn
 //!     ([`ArmCommand::Stopped`]): the turn is no longer running, so only its
 //!     `task_complete` is still awaited. A turn with no `Stop` yet is never
@@ -89,9 +91,10 @@
 //!   is aborted.
 //! * **Path safety**, checked every time a path is (re)opened
 //!   ([`open_rollout`]): absolute, no `..`, canonicalizes, the canonical file
-//!   name is `rollout-*.jsonl`, opened read-only (Unix: non-blocking and without
-//!   following a final symlink), and the opened file is a regular file (Unix:
-//!   owned by the daemon's uid). The file handle is then held and reused for
+//!   name is `rollout-*.jsonl`, opened read-only without following a final
+//!   symlink (Unix: and non-blocking), and the opened file is a regular file
+//!   owned by the daemon's user (Windows: or by the system or the
+//!   administrators, as an elevated Codex leaves it). The file handle is then held and reused for
 //!   the armed turn, so a swap of the path during it has nothing to race. A
 //!   refused path is logged at `debug` and never retried.
 
@@ -267,6 +270,17 @@ pub struct CodexTurnFailure {
     pub message: Option<String>,
 }
 
+/// Issue #2944: a turn a rollout records the person interrupting. Codex's
+/// `Interrupt` hook reports it too, when Codex runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexTurnInterrupted {
+    pub pane_id: String,
+    pub agent_id: String,
+    pub session_id: String,
+    /// As [`CodexTurnFailure::turn_id`].
+    pub turn_id: String,
+}
+
 /// The queue between the hook loop and the monitor task.
 #[derive(Debug, Default)]
 pub struct CodexRolloutArms {
@@ -432,6 +446,8 @@ pub struct CodexRolloutTailers {
     refused_bytes: usize,
     /// Each agent's recently ended turns (re-audit R3.2).
     ended: HashMap<String, EndedTurns>,
+    /// Issue #2944: see [`Self::take_interrupted`].
+    interrupted: Vec<CodexTurnInterrupted>,
 }
 
 /// Record that `agent_id`'s `turn_id` ended as `end`. A turn already `Over`
@@ -560,6 +576,12 @@ impl CodexRolloutTailers {
         }
     }
 
+    /// Issue #2944: the interrupted turns the ticks since the last call
+    /// found.
+    pub fn take_interrupted(&mut self) -> Vec<CodexTurnInterrupted> {
+        std::mem::take(&mut self.interrupted)
+    }
+
     /// Whether `agent_id` has a turn armed. For tests and diagnostics.
     pub fn is_armed(&self, agent_id: &str) -> bool {
         self.tailers
@@ -649,15 +671,22 @@ impl CodexRolloutTailers {
                 .as_ref()
                 .map_or_else(String::new, |w| w.turn_id().to_owned());
             let found = read_tailer(tailer);
-            if let Some((outcome, message)) = found {
-                failures.push(CodexTurnFailure {
+            match found {
+                Some(Found::Failed(outcome, message)) => failures.push(CodexTurnFailure {
                     pane_id: tailer.pane_id.clone(),
                     agent_id: agent_id.clone(),
                     session_id: tailer.session_id.clone(),
                     turn_id: turn_id.clone(),
                     outcome,
                     message,
-                });
+                }),
+                Some(Found::Interrupted) => self.interrupted.push(CodexTurnInterrupted {
+                    pane_id: tailer.pane_id.clone(),
+                    agent_id: agent_id.clone(),
+                    session_id: tailer.session_id.clone(),
+                    turn_id: turn_id.clone(),
+                }),
+                None => {}
             }
             if tailer.watch.is_none() {
                 // The read reached the turn's own task_complete or
@@ -726,7 +755,12 @@ impl CodexRolloutTailers {
     }
 }
 
-type FoundFailure = (FailureOutcome, Option<String>);
+/// What a read found the watched turn ended on, when the daemon has to be told.
+enum Found {
+    Failed(FailureOutcome, Option<String>),
+    /// Issue #2944: the person interrupted it.
+    Interrupted,
+}
 
 /// Whether a read starting at `start` begins part-way through a line, so its
 /// first segment is the tail of a record and must be dropped. False at the
@@ -746,8 +780,9 @@ fn opens_mid_record(file: &File, start: u64) -> bool {
 }
 
 /// Read what `tailer`'s rollout gained since its last read, feeding each
-/// complete line to its watch. Returns the failure the watch found, if any.
-fn read_tailer(tailer: &mut Tailer) -> Option<FoundFailure> {
+/// complete line to its watch. Returns the failure or the interrupt the watch
+/// found, if any.
+fn read_tailer(tailer: &mut Tailer) -> Option<Found> {
     let open = tailer.open.as_mut()?;
     let len = match open.file.metadata() {
         Ok(meta) => meta.len(),
@@ -835,9 +870,15 @@ fn read_tailer(tailer: &mut Tailer) -> Option<FoundFailure> {
         };
         match outcome {
             CodexLineOutcome::Nothing => {}
-            CodexLineOutcome::TurnEnded | CodexLineOutcome::TurnAborted => ended = true,
+            CodexLineOutcome::TurnEnded | CodexLineOutcome::TurnAborted { by_person: false } => {
+                ended = true;
+            }
+            CodexLineOutcome::TurnAborted { by_person: true } => {
+                found = Some(Found::Interrupted);
+                ended = true;
+            }
             CodexLineOutcome::Failed { outcome, message } => {
-                found = Some((outcome, message));
+                found = Some(Found::Failed(outcome, message));
                 ended = true;
             }
         }
@@ -901,6 +942,12 @@ pub fn open_rollout(path: &str) -> Result<File, &'static str> {
     if !(name.starts_with("rollout-") && name.ends_with(".jsonl")) {
         return Err("not a rollout-*.jsonl file");
     }
+    open_canonical(&canonical)
+}
+
+/// Open the file at `canonical`, a path that named no link when it was
+/// resolved: one put there since is refused, not followed.
+fn open_canonical(canonical: &Path) -> Result<File, &'static str> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -908,7 +955,14 @@ pub fn open_rollout(path: &str) -> Result<File, &'static str> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
-    let file = options.open(&canonical).map_err(|_| "cannot open")?;
+    // Opens a link itself, which is then no regular file.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(canonical).map_err(|_| "cannot open")?;
     let meta = file.metadata().map_err(|_| "cannot stat")?;
     if !meta.is_file() {
         return Err("not a regular file");
@@ -921,6 +975,12 @@ pub fn open_rollout(path: &str) -> Result<File, &'static str> {
             return Err("not owned by the daemon's user");
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+        crate::platform::fsperm::verify_owner_is_user_or_administrators(file.as_raw_handle())
+            .map_err(|_| "not owned by the daemon's user")?;
+    }
     Ok(file)
 }
 
@@ -932,6 +992,44 @@ mod tests {
     use std::io::Write as _;
 
     const TURN: &str = "turn-714";
+
+    /// With a real second account: a rollout another user owns is refused,
+    /// although this user can read it.
+    #[cfg(windows)]
+    #[test]
+    fn another_users_rollout_is_refused_second_account() {
+        let Some(other) = crate::platform::second_account::SecondAccount::create() else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(std::env::var_os("ProgramData").unwrap());
+        let name = |who: &str| dir.join(format!("dad-rollout-{who}-{}.jsonl", std::process::id()));
+        let (theirs, ours) = (name("theirs"), name("ours"));
+        other
+            .run(|| std::fs::write(&theirs, "{}\n"))
+            .expect("the other account writes its file");
+        std::fs::write(&ours, "{}\n").unwrap();
+        let readable = std::fs::read_to_string(&theirs);
+        let opened = [&theirs, &ours].map(|p| open_canonical(p).is_ok());
+        for file in [&theirs, &ours] {
+            let _ = std::fs::remove_file(file);
+        }
+        assert_eq!(readable.unwrap(), "{}\n", "this user can read it");
+        assert_eq!(opened, [false, true]);
+    }
+
+    /// A rollout swapped for a link after its path was resolved is refused,
+    /// though the link leads to a rollout that opens by its own name.
+    #[test]
+    fn a_link_put_in_a_resolved_rollouts_place_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let rollout = dir.path().join("rollout-real.jsonl");
+        std::fs::write(&rollout, "{}\n").unwrap();
+        assert!(open_canonical(&rollout).is_ok());
+        let link = dir.path().join("rollout-link.jsonl");
+        if crate::test_links::symlink_file(&rollout, &link) {
+            assert!(open_canonical(&link).is_err());
+        }
+    }
 
     fn arm(agent: &str, path: &Path, turn: Option<&str>) -> ArmCommand {
         ArmCommand::Arm(ArmRequest {
@@ -1445,9 +1543,16 @@ mod tests {
         append(&rollout, aborted("turn-other").as_bytes());
         assert!(tailers.tick(live).is_empty());
         assert!(tailers.is_armed("a"), "another turn's abort is not ours");
+        assert!(tailers.take_interrupted().is_empty());
 
         append(&rollout, aborted("turn-1").as_bytes());
         assert!(tailers.tick(live).is_empty(), "an abort is no failure");
+        // Issue #2944: the person's interrupt is reported, once.
+        let interrupted = tailers.take_interrupted();
+        assert_eq!(interrupted.len(), 1, "{interrupted:?}");
+        assert_eq!(interrupted[0].agent_id, "a");
+        assert_eq!(interrupted[0].turn_id, "turn-1");
+        assert!(tailers.take_interrupted().is_empty());
         assert!(!tailers.is_armed("a"));
         assert!(!tailers.holds_file("a"));
 
@@ -1459,6 +1564,19 @@ mod tests {
         assert!(tailers.tick(live).is_empty());
         assert!(!tailers.is_armed("a"));
         assert!(!tailers.holds_file("a"));
+        assert_eq!(tailers.take_interrupted().len(), 1);
+
+        // Issue #2944: a turn Codex itself ended is no interrupt.
+        tailers.apply(arm("a", &rollout, Some("turn-3")));
+        append(
+            &rollout,
+            aborted("turn-3")
+                .replace("interrupted", "replaced")
+                .as_bytes(),
+        );
+        assert!(tailers.tick(live).is_empty());
+        assert!(!tailers.is_armed("a"));
+        assert!(tailers.take_interrupted().is_empty());
     }
 
     /// Re-audit R3: a watched rollout that is unlinked, or whose path

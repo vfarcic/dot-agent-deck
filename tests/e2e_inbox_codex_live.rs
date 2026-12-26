@@ -70,7 +70,7 @@ fn codex_009_live_idle_installed_release_is_rung_and_delivers() {
     assert!(log.contains("DoorbellHook"), "{}", codex.evidence());
 }
 
-/// Scenario: Queue a task while real Codex displays its folder-trust selection. The dialog must stay on the same choice until the user accepts it; the deck then still types nothing into Codex, and once the test sends Codex a prompt, Codex must receive, act on and acknowledge the task.
+/// Scenario: Queue a task while real Codex displays its folder-trust selection. The dialog must stay on the same choice and nothing is typed into Codex until the user accepts it; once the user has answered Trust, the deck rings Codex with no prompt typed by the test, and Codex must receive, act on and acknowledge the task.
 #[spec("inbox/codex/010")]
 #[test]
 fn codex_010_live_folder_dialog_holds_until_answered() {
@@ -85,8 +85,15 @@ fn codex_010_live_folder_dialog_holds_until_answered() {
             .find(|line| line.trim_start().starts_with('›'))
             .map(|line| line.trim().to_owned())
     };
-    let before = selection(codex.screen());
-    assert_eq!(before.as_deref(), Some("› 1. Trust and continue"));
+    // Waited for, not read once: the deck's view resizes the pane as it opens,
+    // and Codex then draws nothing until its cursor query is answered or two
+    // seconds pass, so a single read can find a blank screen.
+    let before = Some("› 1. Trust and continue".to_owned());
+    assert!(
+        common::wait_until(BUDGET, || selection(codex.screen()) == before),
+        "the folder dialog must be on its first choice; {}",
+        codex.evidence()
+    );
     assert!(
         !common::wait_until(Duration::from_secs(3), || selection(codex.screen())
             .is_some_and(|choice| Some(choice) != before)),
@@ -101,17 +108,20 @@ fn codex_010_live_folder_dialog_holds_until_answered() {
         codex.evidence()
     );
     inbox::state(&codex.deck, &codex.pane, &id, "queued");
-    let mut input = codex.input("\r");
-    // The deck types nothing into Codex once the dialog is answered either:
-    // the task waits until Codex is sent a prompt.
+    let _input = codex.input("\r");
+    // Answering Trust makes Codex write the folder's trust into its
+    // `config.toml`, a record the deck's key-binding guard accepts in that
+    // shape (PRD #2905), so the deck checks the box the answer touched
+    // and rings: the task goes in with no prompt from the test.
     codex.wait_screen("Ask Codex to do anything");
-    assert!(!common::wait_until(Duration::from_secs(5), || codex
-        .log()
-        .contains("doorbell rang")));
-    inbox::state(&codex.deck, &codex.pane, &id, "queued");
-    input.write("Check for new deck messages and do what they say.");
-    codex.submit_once_shown(&mut input, "Check for new deck messages");
     codex.done(&id, name);
+    let log = codex.log();
+    assert!(
+        log.contains("doorbell rang"),
+        "the deck rang Codex after the answer; {}",
+        codex.evidence()
+    );
+    assert!(log.contains("DoorbellHook"), "{}", codex.evidence());
 }
 
 /// Scenario: Submit a slow shell directive to interactive Codex, then queue a task while its tool is running. The deck must avoid ringing mid-turn and hand the task over through the real Stop block, with visible work and acknowledgement.
@@ -130,31 +140,23 @@ fn codex_011_live_busy_stop_hands_over_and_acks() {
         recordings.join("composer-draft.txt"),
         codex
             .screen()
-            .replace(codex.deck.workdir().to_str().unwrap(), "/scratch/project"),
+            .replace(codex.project().to_str().unwrap(), "/scratch/project"),
     )
     .unwrap();
     assert!(!common::wait_until(Duration::from_secs(2), || codex
-        .deck
-        .workdir()
+        .project()
         .join("codex-busy-started.txt")
         .exists()));
     input.write("\r");
     assert!(
         common::wait_until(BUDGET, || codex
-            .deck
-            .workdir()
+            .project()
             .join("codex-busy-started.txt")
             .exists()),
         "slow directive must start; {}",
         codex.evidence()
     );
-    assert!(
-        !codex
-            .deck
-            .workdir()
-            .join("codex-busy-finished.txt")
-            .exists()
-    );
+    assert!(!codex.project().join("codex-busy-finished.txt").exists());
     let name = "codex-busy-f085cd.txt";
     let id = codex.post(name);
     codex.done(&id, name);
@@ -219,7 +221,7 @@ fn codex_022_live_untrusted_hooks_a_model_run_fetch_delivers_on_receipts() {
         codex.evidence()
     );
     assert_eq!(
-        std::fs::read_to_string(codex.deck.workdir().join(name))
+        std::fs::read_to_string(codex.project().join(name))
             .unwrap()
             .matches("codex-inbox-action")
             .count(),
@@ -268,7 +270,7 @@ fn interrupted_hand_over_is_handed_again(
     let mut input = codex.input("\x1b");
     codex.wait_screen("Conversation interrupted");
     std::fs::remove_file(hold).unwrap();
-    let sentinel = codex.deck.workdir().join(name);
+    let sentinel = codex.project().join(name);
     assert!(
         !common::wait_until(Duration::from_secs(30), || {
             sentinel.exists()
@@ -340,8 +342,7 @@ fn codex_032_live_interrupted_stop_hand_over_is_handed_again() {
     codex.submit_once_shown(&mut input, "codex-hold-started.txt");
     assert!(
         common::wait_until(BUDGET, || codex
-            .deck
-            .workdir()
+            .project()
             .join("codex-hold-started.txt")
             .exists()),
         "slow directive must start; {}",

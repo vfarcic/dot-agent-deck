@@ -16,6 +16,7 @@ import {
   useStarPrompt,
   type StarChoice,
 } from "./lib/starPrompt";
+import { clickArmed } from "./test/clickArmed";
 import { StarPromptDialog } from "./components/StarPromptDialog";
 import type { DeckDirectoryListing, DeckRuntimeState, NewAgentOptions } from "./types";
 
@@ -85,10 +86,10 @@ describe("the star reminder dialog", () => {
     expect(onChoose).toHaveBeenCalledExactlyOnceWith(choice);
   });
 
-  it.each<[string, StarChoice]>([[STAR, "star"], [LATER, "later"], [DONT_ASK_AGAIN, "dismiss"]])("makes the choice of its %s button", (label, choice) => {
+  it.each<[string, StarChoice]>([[STAR, "star"], [LATER, "later"], [DONT_ASK_AGAIN, "dismiss"]])("makes the choice of its %s button", async (label, choice) => {
     const onChoose = vi.fn();
     render(<StarPromptDialog onChoose={onChoose} />);
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(`${label}$`) }), { detail: 1 });
+    await clickArmed(screen.getByRole("button", { name: new RegExp(`${label}$`) }));
     expect(onChoose).toHaveBeenCalledExactlyOnceWith(choice);
   });
 
@@ -220,7 +221,7 @@ describe("the star reminder in the app", () => {
   /** Scenario: the user stars from the reminder on the dashboard. The app shows the sentence the runtime answers, as the TUI's status line does, until it is dismissed. */
   it("shows Star's sentence in the toast", async () => {
     render(<DeckShell runtime={runtimeOf({ starPromptLaunch: vi.fn(async () => true), starPromptChoose: vi.fn(async () => STAR_THANKS) })} initialView={{ kind: "overview" }} />);
-    fireEvent.click(within(await screen.findByTestId("star-prompt-dialog")).getByRole("button", { name: `s ${STAR}` }), { detail: 1 });
+    await clickArmed(within(await screen.findByTestId("star-prompt-dialog")).getByRole("button", { name: `s ${STAR}` }));
     const toast = await screen.findByTestId("star-toast");
     expect(toast).toHaveTextContent(STAR_THANKS);
     fireEvent.click(within(toast).getByRole("button", { name: "Dismiss star message" }));

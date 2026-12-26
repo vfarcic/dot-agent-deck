@@ -57,6 +57,7 @@ pub mod close_agents;
 pub mod console_mode;
 pub mod control_plane;
 // PRD #1589: the `close` command's request building and report rendering.
+pub mod claude_interrupt;
 pub mod close_cli;
 pub mod codex_hooks_manage;
 pub mod codex_rollout_tail;
@@ -276,6 +277,8 @@ pub mod submitted_prompt;
 pub mod system_browser;
 // PRD #2174: the star reminder's words, shared by the TUI and the desktop app.
 pub mod star_prompt;
+// PRD #2974: the notice both clients show at startup, from `startup-notice.md`.
+pub mod startup_notice;
 pub mod tab;
 pub mod tab_layout;
 pub mod task_completion;
@@ -295,6 +298,9 @@ pub mod terminal_widget;
 // space in the OS temp dir — the RAM-backed `/tmp` the issue is about.
 #[cfg(test)]
 mod test_temp;
+// Test-only, like `test_temp`.
+#[cfg(test)]
+mod test_links;
 // Issue #666 follow-up: test-only, for the same reason as `test_temp` above.
 // Unit tests do not link `tests/common/`, so `init_test_env`'s scrub of the deck
 // endpoint variables never ran for them and a fixture that spawned an emitter
@@ -339,6 +345,11 @@ pub mod version;
 pub mod vt_grid;
 pub mod vt_work;
 pub mod watch;
+// PRD #2905: What's new after an upgrade — the embedded entries, the range a
+// client shows and the seen-state the TUI and the desktop app share.
+pub mod whats_new;
+// PRD #2905: `dot-agent-deck whats-new`, the list as text or JSON.
+pub mod whats_new_cli;
 // PRD #385: the deck's ratatui backend, drawing a two-column glyph so its
 // second column is right whichever width the host terminal gives it.
 pub mod wide_glyph_backend;

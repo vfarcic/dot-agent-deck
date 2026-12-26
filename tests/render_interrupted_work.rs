@@ -2996,6 +2996,48 @@ fn journal_restore_043_a_partly_restored_item_offers_only_the_agent_still_interr
     );
 }
 
+/// Scenario: Open the interrupted list on a team whose one agent ran on a FAT disk or on the network, where nobody can bring it back, and press s in the list and in its details. The details say why and never that it can be restored, neither hint offers s, and s changes nothing and sends nothing. With a second agent that can come back, s is offered and asks about that one.
+#[spec("journal/restore/301")]
+#[test]
+fn journal_restore_301_an_agent_nobody_can_bring_back_is_not_offered_restore() {
+    for reason in [RestoreReason::TeamFolder, RestoreReason::FolderOnNetwork] {
+        let mut listed = restore_fixture(AGENT_ID, RESTORE_ATTEMPT_A, "lead", true);
+        listed.agents[0].restore = RestoreVerdict::NotRestorable { reason };
+        for details in [false, true] {
+            let mut steps = vec![InterruptedSeamStep::RestoreCapability(true), ch('I')];
+            if details {
+                steps.push(key(KeyCode::Enter));
+            }
+            let (before, _) = run(&only(listed.clone()), &steps);
+            let before = before.last().unwrap().clone();
+            assert!(!before.contains("s restore"), "{reason:?}:\n{before}");
+            assert!(!before.contains("Can be restored"), "{before}");
+            if details {
+                let said = squeezed(&popup_text(&before));
+                let why = squeezed(restore_reason_sentence(reason));
+                assert!(said.contains(&why), "{why}:\n{before}");
+            }
+            steps.push(ch('s'));
+            let (after, sent) = run(&only(listed.clone()), &steps);
+            assert_eq!(after.last().unwrap(), &before, "s does nothing");
+            assert!(restore_actions(&sent).is_empty(), "{sent:?}");
+        }
+
+        let worker = restore_fixture(AGENT_ID, RESTORE_ATTEMPT_B, "worker", true);
+        listed.agents.extend(worker.agents);
+        let steps = [
+            InterruptedSeamStep::RestoreCapability(true),
+            ch('I'),
+            ch('s'),
+        ];
+        let (frames, _) = run(&only(listed), &steps);
+        let shown = &frames[frames.len() - 2];
+        assert!(shown.contains("s restore"), "{shown}");
+        let asked = frames.last().unwrap();
+        assert!(asked.contains(&restore_question("worker")), "{asked}");
+    }
+}
+
 /// Scenario: Open the interrupted list on an item that lists no agent, from a daemon that restores agents and from one that does not, and press s in the list and in its details. Neither hint offers s, the frame after s is the frame before it, and nothing is sent, as the desktop app hides Restore for such an item.
 #[spec("journal/restore/044")]
 #[test]

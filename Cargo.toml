@@ -144,10 +144,14 @@ getrandom = "0.4"
 # anything. Already in this workspace's lockfile (the desktop crate's graph
 # carries 0.10.9), so the version resolves to code the workspace builds today.
 sha2 = "0.11"
+# PRD #2974: parses the startup notice's Markdown (`src/startup_notice.rs`).
+# Already in this workspace's lockfile through `xtask/site`, at this version;
+# no default features, which add only a command-line tool and an HTML writer.
+pulldown-cmark = { version = "0.13", default-features = false }
 # Issue #2936: the line and word comparison `src/trust_diff.rs` shows in Review
-# project commands. Already in this workspace's lockfile through `insta`; no
-# default features, since only its slice comparison is used.
-similar = { version = "2.7", default-features = false }
+# project commands. No default features, since only its slice comparison is
+# used, plus `std`: without it a deadline is `()` and is never enforced.
+similar = { version = "3.2", default-features = false, features = ["std"] }
 # PRD #1859: the collector's body reader takes a response's chunks as reqwest
 # hands them over, as `bytes::Bytes`, so it can refuse one past its cap before
 # copying any of it. Already in the graph as reqwest's own dependency, so

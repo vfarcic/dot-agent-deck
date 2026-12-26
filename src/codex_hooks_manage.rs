@@ -4194,10 +4194,13 @@ mod tests {
         )
         .expect("queue a line");
 
-        let mut sent = Vec::new();
-        read_hooks_list_reply(&rx, &mut sent, Instant::now() + Duration::from_millis(250))
-            .expect_err("no reply must fail the call");
+        // The server is gone once its lines are read, so the call ends there and
+        // a loaded machine cannot end it, at a short deadline, part-way through.
         drop(tx);
+
+        let mut sent = Vec::new();
+        read_hooks_list_reply(&rx, &mut sent, Instant::now() + Duration::from_secs(60))
+            .expect_err("no reply must fail the call");
 
         let sent = String::from_utf8(sent).expect("replies are utf-8");
         assert_eq!(

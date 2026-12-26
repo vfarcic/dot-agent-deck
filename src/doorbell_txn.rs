@@ -62,6 +62,10 @@ const UNREADABLE_WAIT: Duration = Duration::from_millis(2500);
 /// How long before the deadline the deck stops waiting for a late echo, to
 /// take back what it typed before a person's input goes in.
 const PART_WITHDRAW_ROOM: Duration = Duration::from_millis(500);
+/// How long an empty box has to stand after a [`Leftover`]'s deletes before it
+/// proves that the agent read them, when none of the line was seen since: a
+/// little over the longest stall recorded between two pieces of a late echo.
+const EMPTY_BOX_SETTLE: Duration = Duration::from_secs(5);
 /// How long the deck waits for evidence that its Enter submitted the line, at
 /// least: an agent that echoed the line later than this gets as long again
 /// ([`Txn::confirm`]).
@@ -76,8 +80,14 @@ pub const SEAM_RETRY: Duration = Duration::from_millis(1);
 pub const RING_SLOTS: usize = 64;
 
 /// The six token letters' alphabet (plan §1.2): letters classed inert in every
-/// measured dialog, no digits and none of `y n q j k h l e s u`.
-pub const TOKEN_ALPHABET: &[u8; 16] = b"abcdfgimoprtvwxz";
+/// measured dialog, no digits and none of `y n q j k h l e s u`. No `t`
+/// either (PRD #2905): in Codex 0.178.0's hooks browser, which Codex can open
+/// on its own after the deck's seam read its frame (at start-up after
+/// **Review hooks**, after `/cd` or a resume into a folder whose hooks need
+/// review), `t` trusts every hook on the browser's first page and the
+/// highlighted one on a hook's page. That leaves fifteen letters, and
+/// `j`/`k`, which move its highlight, were already out.
+pub const TOKEN_ALPHABET: &[u8; 15] = b"abcdfgimoprvwxz";
 
 // ------------------------------------------------------------------------
 // The ring token
@@ -101,10 +111,14 @@ impl RingToken {
         ))
     }
 
-    /// Six letters from [`TOKEN_ALPHABET`], each picked by `draw` (`0..16`).
+    /// Six letters from [`TOKEN_ALPHABET`], each picked by `draw` modulo the
+    /// alphabet's length. The deck draws a random byte, and 256 is 17 times
+    /// 15 plus one, so `a` is drawn with odds 18/256 and each
+    /// other with 17/256; the token is checked against the screen and the
+    /// ring, not relied on to be unguessable ([`pick_token`]).
     pub fn from_draws(mut draw: impl FnMut() -> u8) -> Self {
         let letters: String = (0..6)
-            .map(|_| char::from(TOKEN_ALPHABET[usize::from(draw() & 0x0f)]))
+            .map(|_| char::from(TOKEN_ALPHABET[usize::from(draw()) % TOKEN_ALPHABET.len()]))
             .collect();
         Self::parse(&letters).expect("alphabet letters are lowercase")
     }
@@ -1124,6 +1138,47 @@ enum End {
     Retired,
 }
 
+/// What an attempt that gave up may have left in the agent's box: the start of
+/// its line, or all of it, with no Enter after it. The attempt holds the writer
+/// for a bounded time, and an agent on a fully loaded machine can outlast it,
+/// so what is left is taken back later ([`Txn::remove_leftover`]), once the screen
+/// shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leftover {
+    attempt: u32,
+    token: RingToken,
+    line: String,
+    caps: Caps,
+    j0: u64,
+    accepted: usize,
+}
+
+impl Leftover {
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
+    /// The deck's line, which the screen is read against.
+    pub fn line(&self) -> &str {
+        &self.line
+    }
+
+    /// The writer's job mark at the attempt's admission. A person's bytes
+    /// written since move it, and the box is then theirs.
+    pub fn j0(&self) -> u64 {
+        self.j0
+    }
+
+    /// The deletes may go in on `frame`: the box shows the start of what the
+    /// deck typed and nothing else, or is empty, with the cursor after it.
+    pub fn removable(&self, frame: &Frame) -> bool {
+        let typed: String = self.line.chars().take(self.accepted).collect();
+        frame.clean
+            && frame.may_be_arriving(&typed)
+            && frame.composer.as_ref().is_some_and(|c| c.cursor_at_end)
+    }
+}
+
 /// One doorbell transaction (plan §1.1), from admission to release.
 #[derive(Debug)]
 pub struct Txn<'c> {
@@ -1206,6 +1261,9 @@ pub struct Txn<'c> {
     /// how many the job in flight carries.
     deleted: usize,
     delete_job: usize,
+    /// This transaction only takes back what an earlier attempt left
+    /// ([`Self::remove_leftover`]).
+    taking_back: bool,
 }
 
 /// PRD #211: `shown` is `typed` with only spaces inserted into it — every
@@ -1263,11 +1321,16 @@ pub fn admit<'c>(
     if !admission.ledger_idle {
         return Err(NotTyped::HumanInput);
     }
-    if !admission.frame.clean || admission.nudge_in_flight || admission.redraw_waiting {
+    if !admission.frame.clean || admission.nudge_in_flight {
         return Err(NotTyped::Layout);
     }
+    // Before the redraw wait, which can stand at the same time: a hold after a
+    // dialog is told as that.
     if admission.settling {
         return Err(NotTyped::Settling);
+    }
+    if admission.redraw_waiting {
+        return Err(NotTyped::Layout);
     }
     if !admission.still_admitted {
         return Err(NotTyped::NotAdmitted);
@@ -1323,10 +1386,98 @@ pub fn admit<'c>(
         presses: None,
         deleted: 0,
         delete_job: 0,
+        taking_back: false,
     })
 }
 
 impl<'c> Txn<'c> {
+    /// Take back what an attempt left in the box: a transaction with one
+    /// delete per character that attempt typed, and no line and no Enter. The
+    /// agent reads its input in order, so the deletes come after the whole of
+    /// the line even when it has not read that yet, and those over find an
+    /// empty box. Once the box shows empty the attempt is `Withdrawn`, and the
+    /// doorbell is free to ring again. `watermark` is the ledger's now: a
+    /// person who types ends the wait as they do in a ring.
+    ///
+    /// The caller holds the writer, and `cell` is suspended on that attempt.
+    pub fn remove_leftover(
+        cell: &'c LatchCell,
+        left: &Leftover,
+        frame: &Frame,
+        watermark: u64,
+        now: Instant,
+    ) -> Self {
+        let mut txn = Txn {
+            cell,
+            attempt: left.attempt,
+            token: left.token,
+            line: left.line.clone(),
+            caps: left.caps,
+            deadline: now + TXN_MAX,
+            w0: watermark,
+            j0: left.j0,
+            epoch: frame.epoch,
+            phase: Phase::Withdrawing,
+            waiting: None,
+            frame: frame.clone(),
+            job: Owned::Idle,
+            claim: None,
+            cr_ended_at: None,
+            wrote: true,
+            accepted: left.accepted,
+            line_done_at: None,
+            phase_since: now,
+            arriving_at: now,
+            late_until: now + LATE_WITHDRAW_MAX,
+            late_max: LATE_WITHDRAW_MAX,
+            confirm_wait: SUBMIT_CONFIRM_WAIT,
+            withdrawal: Some((left.accepted, Cause::EchoMismatch)),
+            after_cr: false,
+            admission_lost: false,
+            unresolved_at: None,
+            gap_allowed: false,
+            gap: false,
+            part: true,
+            part_unseen: false,
+            report_at: None,
+            delete_pace: None,
+            clear: None,
+            presses: None,
+            deleted: 0,
+            delete_job: 0,
+            taking_back: true,
+        };
+        txn.part_unseen = !txn.shows_text();
+        txn
+    }
+
+    /// What this attempt, ended unresolved, may have left in the box and a
+    /// later [`Self::remove_leftover`] can remove. `None` where the deck cannot
+    /// delete and confirm it (the profile, paced deletes), where an Enter
+    /// went in, where a write is still running or was cut short, and where a
+    /// dialog may have taken the keys.
+    pub fn leftover(&self) -> Option<Leftover> {
+        let Phase::Done(Outcome::Unresolved(cause)) = self.phase else {
+            return None;
+        };
+        (matches!(cause, Cause::EchoMismatch | Cause::Deadline | Cause::Layout)
+            && self.caps.delete_key
+            && self.caps.placeholder
+            && self.delete_pace.is_none()
+            && self.accepted > 0
+            && self.job == Owned::Idle
+            && !self.after_cr
+            && self.cr_ended_at.is_none())
+        .then(|| Leftover {
+            attempt: self.attempt,
+            token: self.token,
+            line: self.line.clone(),
+            caps: self.caps,
+            j0: self.j0,
+            accepted: self.accepted,
+        })
+    }
+
     pub fn attempt(&self) -> u32 {
         self.attempt
     }
@@ -2397,6 +2548,10 @@ impl<'c> Txn<'c> {
     /// which case it was submitted and nothing is shown; then pause until the
     /// deadline for late evidence or a strict withdrawal.
     fn suspend_and_pause(&mut self, cause: Cause, now: Instant) -> Vec<Action> {
+        if self.taking_back {
+            // The cell is suspended already, and a later one tries again.
+            return self.end(End::Expire, now);
+        }
         match self.cell.suspend(self.attempt, cause) {
             Ok(_) => {
                 self.enter(Phase::Pause(cause), now);
@@ -2577,7 +2732,9 @@ impl<'c> Txn<'c> {
     /// A line that never showed in full is confirmed by the placeholder only
     /// once some of it showed: before that an empty box can be one the agent
     /// has not read the line into yet. An agent late with the echo is given
-    /// longer for this too, on [`Self::hold_longer`]'s terms.
+    /// longer for this too, on [`Self::hold_longer`]'s terms. What an earlier
+    /// attempt left was typed long before ([`Self::remove_leftover`]), so there an
+    /// empty box that stands for [`EMPTY_BOX_SETTLE`] confirms it as well.
     fn confirm_withdrawn(&mut self, seam: &mut dyn Seam, now: Instant) -> Vec<Action> {
         if self.frame.clean {
             self.epoch = self.frame.epoch;
@@ -2588,12 +2745,16 @@ impl<'c> Txn<'c> {
                 && self.frame.composer.as_ref().is_some_and(|c| {
                     !c.hidden && !c.selection && c.text.is_empty() && c.cursor_at_end
                 });
-            if (self.frame.placeholder_empty() && !self.part_unseen) || blank {
+            let read = !self.part_unseen
+                || (self.taking_back && now >= self.phase_since + EMPTY_BOX_SETTLE);
+            if (self.frame.placeholder_empty() && read) || blank {
                 let _ = self.cell.resolve(self.attempt, Resolution::Withdrawn);
                 return self.release(Outcome::Withdrawn);
             }
         }
-        if !self.part_unseen && (self.part || self.confirm_wait > SUBMIT_CONFIRM_WAIT) {
+        if self.taking_back
+            || (!self.part_unseen && (self.part || self.confirm_wait > SUBMIT_CONFIRM_WAIT))
+        {
             self.hold_longer(seam, now);
         }
         vec![Action::WakeAt(self.next_wake(now))]

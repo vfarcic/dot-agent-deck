@@ -199,6 +199,9 @@ mod windows {
     pub const SOURCE: &str = "DAD_TEST_AGENT_SOURCE";
     /// Set when it starts with line editing on.
     pub const EDITS_LINES: &str = "DAD_TEST_AGENT_EDITS_LINES";
+    /// Set when it asks its terminal whether it reads OSC 7501, and then
+    /// whether to trust its folder, before its session starts.
+    pub const ASKS_TRUST: &str = "DAD_TEST_AGENT_ASKS_TRUST";
     /// What its input box has to end on for it to turn line editing on,
     /// before it draws the box again.
     pub const EDITS_LINES_AT: &str = "DAD_TEST_AGENT_EDITS_LINES_AT";
@@ -365,6 +368,61 @@ mod windows {
         serde_json::from_slice(&output.stdout).unwrap_or_default()
     }
 
+    /// Ask as Claude Code 2.1.358 does in a folder it has not started in: first
+    /// whether its terminal reads OSC 7501, then, only of one that says so,
+    /// whether to trust the folder, until the file `trusted` is there.
+    ///
+    /// Claude Code ends its queries with `CSI c` and takes the answer to that one
+    /// to mean that no other is coming. ConPTY gives it itself, about 0.1 ms
+    /// after the write on GitHub's Windows runner and 1.8 to 2.4 ms after it on a
+    /// Windows Server 2025 VM. So the deck answers what Claude Code writes before
+    /// its queries, and this waits for that answer before it asks, however long
+    /// the machine takes. Claude Code does not wait: whether the answer is in time
+    /// for it depends on the machine, and this does not show it.
+    ///
+    /// The answer is in `answer`, and whatever else came in, but for ConPTY's own
+    /// answer, in `at-the-question`.
+    fn ask_whether_to_trust(dir: &Path, console: &Console) {
+        let wait = |mut done: Box<dyn FnMut(&str) -> bool>, limit: u64| {
+            let started = Instant::now();
+            let mut taken = String::new();
+            while !done(&taken) && started.elapsed() < Duration::from_secs(limit) {
+                taken.push_str(&console.keys().0);
+            }
+            taken
+        };
+        console.write("\x1b[?25l\x1b[?2004h\x1b[?2031h\x1b[?1004h");
+        let ends = |taken: &str| taken.find("\x1b\\").map(|at| at + 2);
+        let taken = wait(Box::new(move |taken| ends(taken).is_some()), 20);
+        let (answer, early) = taken.split_at(ends(&taken).unwrap_or(taken.len()));
+        append(dir, "answer.partial", answer);
+        std::fs::rename(dir.join("answer.partial"), dir.join("answer")).expect("the answer");
+        if !answer.starts_with("\x1b]7501;?:") {
+            return;
+        }
+        console.write("\x1b[>0q\x1b[?u\x1b]7501;?\x07");
+        console.write("\x1b[c");
+        let conptys = |taken: &str| {
+            let at = taken.find("\x1b[?")?;
+            let answer = &taken[at + 3..];
+            let end = answer.find(|c: char| !c.is_ascii_digit() && c != ';')?;
+            answer[end..]
+                .starts_with('c')
+                .then_some(at..at + 3 + end + 1)
+        };
+        let mut rest = wait(Box::new(move |taken| conptys(taken).is_some()), 20);
+        if let Some(conptys) = conptys(&rest) {
+            rest.replace_range(conptys, "");
+        }
+        console.write(
+            "\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07",
+        );
+        let trusted = dir.join("trusted");
+        let typed = wait(Box::new(move |_| trusted.exists()), 200);
+        append(dir, "at-the-question", &format!("{early}{rest}{typed}"));
+        console.write("\x1b]7501;state=clear\x07");
+    }
+
     /// Run the deck with the arguments `run` in its folder lists, as an agent
     /// runs a command, and leave how it went in `ran`.
     fn run_an_order(dir: &Path) {
@@ -383,7 +441,8 @@ mod windows {
     }
 
     /// Submit `text` as the agent does: its prompt hook, what that adds shown
-    /// in the session's transcript, and its turn-end hook.
+    /// in the session's transcript, and its turn-end hook, unless the turn is
+    /// to go on.
     fn submit(dir: &Path, plays: Plays, text: &str) {
         let answer = hook(dir, plays, "UserPromptSubmit", json!({"prompt": text}));
         if let Some(context) = answer["hookSpecificOutput"]["additionalContext"].as_str() {
@@ -393,7 +452,19 @@ mod windows {
                 "hookName": "UserPromptSubmit", "hookEvent": "UserPromptSubmit"}});
             append(dir, "session.jsonl", &format!("{taken}\n"));
         }
-        hook(dir, plays, "Stop", json!({}));
+        if !dir.join("keep-working").exists() {
+            hook(dir, plays, "Stop", json!({}));
+        }
+    }
+
+    /// End the turn as Claude Code ends one its user interrupted: with a record
+    /// in the session's transcript, and no hook.
+    fn interrupt(dir: &Path) {
+        let record = json!({"type": "user", "isSidechain": false,
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "message": {"role": "user", "content": [
+                {"type": "text", "text": "[Request interrupted by user]"}]}});
+        append(dir, "session.jsonl", &format!("{record}\n"));
     }
 
     /// Be the agent until the pane closes, or for four minutes. Does nothing
@@ -405,8 +476,10 @@ mod windows {
     /// start.
     /// A file `raw` or `edits-lines` put there sets the input mode, and is
     /// gone once it is set; a file `run`, a JSON list, has it run the deck with
-    /// those arguments, and how that went is in `ran`; a file `end` ends it at
-    /// once, its box still drawn.
+    /// those arguments, and how that went is in `ran`; while a file
+    /// `keep-working` is there, a turn it starts does not end; a file
+    /// `interrupt` has it end that turn as an interrupted one, and both are gone
+    /// then; a file `end` ends it at once, its box still drawn.
     pub fn be_an_agent() {
         let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) else {
             return;
@@ -435,6 +508,9 @@ mod windows {
             let screen = plays.screen(&composer.text, transcript, usize::from(COLS));
             console.write(&format!("{cleared}{screen}"));
         };
+        if std::env::var_os(ASKS_TRUST).is_some() {
+            ask_whether_to_trust(&dir, &console);
+        }
         // Its own screen, and pastes marked as such, which a typed press needs.
         console.write("\x1b[?1049h\x1b[2J\x1b[?2004h");
         draw(&composer, &transcript, "");
@@ -458,6 +534,11 @@ mod windows {
                 std::process::exit(1);
             }
             run_an_order(&dir);
+            if dir.join("interrupt").exists() {
+                std::fs::remove_file(dir.join("keep-working")).expect("a turn that goes on");
+                interrupt(&dir);
+                std::fs::remove_file(dir.join("interrupt")).expect("take the order");
+            }
             let (keys, resized) = console.keys();
             if !keys.is_empty() {
                 append(&dir, "keys", &keys);

@@ -2208,8 +2208,24 @@ pub struct StatusOsc7501 {
     /// other app is not this agent's and is ignored.
     pub app: &'static str,
     /// The environment variable, and its value, that asks the agent to emit
-    /// the sequences. The deck sets it on every pane it starts for the agent.
-    pub enable_env: (&'static str, &'static str),
+    /// the sequences, for an agent that has one. The deck sets it on every
+    /// pane it starts.
+    pub enable_env: Option<(&'static str, &'static str)>,
+    /// The agent emits them once its terminal answers its support query, which
+    /// the daemon then does for a pane started as it
+    /// ([`crate::status_osc::QueryReply`]).
+    pub answers_query: bool,
+    /// What the agent writes just before that query, in one piece. On Windows
+    /// the daemon answers then, before it is asked: ConPTY answers the query
+    /// that ends the agent's list (`CSI c`) itself, after about 0.1 ms on
+    /// GitHub's Windows runner and 1.8 to 2.4 ms on a Windows Server 2025 VM,
+    /// and the agent takes no answer after that one (PRD #2828).
+    pub before_query: Option<&'static [u8]>,
+    /// PRD #2905: the agent's hooks report its session, so its sequences are
+    /// read only for a question it asks before the session starts
+    /// ([`crate::status_osc`]), and only in a pane started as it: in a shell,
+    /// no hook has named the agent by then.
+    pub startup_only: bool,
 }
 
 /// PRD #1666 part 3, Q28 ([`AgentSpec::first_hook`]): when an agent's own
@@ -2791,7 +2807,22 @@ pub static CLAUDE_CODE: AgentSpec = AgentSpec {
     doorbell_ready_screen: Some(claude_prompt_on_screen),
     first_hook: FirstHook::BeforePrompt,
     questions: Some(&CLAUDE_CODE_QUESTIONS),
-    status_osc7501: None,
+    // PRD #2905: no hook runs before its folder-trust question is answered,
+    // and it reports that question here (since 2.1.326, per its changelog;
+    // measured on 2.1.348 and 2.1.353), once its query is answered.
+    status_osc7501: Some(StatusOsc7501 {
+        app: "claude-code",
+        enable_env: None,
+        answers_query: true,
+        // Measured on 2.1.358 on Linux: written once its console reads single
+        // keys, 1.85 to 3.8 ms before the query (56 starts without its debug
+        // log). An answer sent 0 or 1 ms after it was taken in 16 of 16 starts
+        // without that log, one 3 ms after it in 3 of 8; one sent as it was
+        // seen, with the log on, in 12 of 12. One sent before it was lost or
+        // shown.
+        before_query: Some(b"\x1b[?2004h\x1b[?2031h"),
+        startup_only: true,
+    }),
     resume: Some(&CLAUDE_RESUME),
     session_args: Some(&CLAUDE_RESUME),
     fresh_start: Some(&CLAUDE_FRESH),
@@ -2977,7 +3008,16 @@ pub static CODEX: AgentSpec = AgentSpec {
     // PRD #1666 part 3, Q28: its SessionStart comes with its first prompt.
     first_hook: FirstHook::WithFirstPrompt,
     questions: Some(&CODEX_QUESTIONS),
-    status_osc7501: None,
+    // PRD #2905: its startup questions (update, folder trust, new hooks),
+    // reported here with no query and no variable (measured on 0.178.0),
+    // before any hook of its runs.
+    status_osc7501: Some(StatusOsc7501 {
+        app: "codex",
+        enable_env: None,
+        answers_query: false,
+        before_query: None,
+        startup_only: true,
+    }),
     // #2492: Codex sends its first hook only with its first prompt, resumed
     // or not, so its restore is confirmed by the record a resumed Codex
     // appends to the conversation's rollout file when it loads it
@@ -3277,7 +3317,10 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
     // terminated by BEL, every sequence carrying `app=antigravity`.
     status_osc7501: Some(StatusOsc7501 {
         app: "antigravity",
-        enable_env: ("AGY_CLI_OSC7501", "on"),
+        enable_env: Some(("AGY_CLI_OSC7501", "on")),
+        answers_query: false,
+        before_query: None,
+        startup_only: false,
     }),
     // PRD #1790 stage 3 (#2629). Measured on `agy` 1.5.21: resumed, it
     // reports nothing before its first prompt (no hook, and no conversation

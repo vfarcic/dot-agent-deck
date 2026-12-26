@@ -6611,7 +6611,8 @@ async fn e2e_composer_probe_control(
                 "probe-request:lapse" => ProbeAsk::Lapse,
                 _ => return AttachResponse::err("e2e-composer-control: unknown operation"),
             };
-            let (outcome, reason) = match registry.composer_probe(pane_id, &agent, ask).await {
+            let (outcome, reason) = match registry.composer_probe(pane_id, &agent, ask, false).await
+            {
                 ProbeOutcome::NotDue => ("not_due", None),
                 ProbeOutcome::Refused(why) => ("refused", Some(why)),
                 ProbeOutcome::Written => ("written", None),
@@ -7467,10 +7468,9 @@ pub(crate) async fn stop_agent_request(
     // owns the cleanup of it too. `close_agent(&id)` below is keyed by
     // registry id and is unaffected either way; it is only the
     // pane-scoped work that is gated. The dispatched-worktree cleanup
-    // keeps reading the record directly: it is guarded by its own
-    // `worktree_still_in_use` sweep over the live records, which is the
-    // same "is anyone else using this?" question asked of a worktree
-    // instead of a pane.
+    // keeps reading the record directly: it is guarded by its own hold on
+    // the worktree (`hold_for_removal`), which is the same "is anyone else
+    // using this?" question asked of a worktree instead of a pane.
     //
     // Round-3 review (blocker 1): that gate is now taken from the
     // registry as a HOLD rather than as a boolean read, for two reasons
@@ -7607,7 +7607,7 @@ pub(crate) async fn stop_agent_request(
                         kept_on_request
                     } else {
                         crate::worktree::cleanup_after_stop(
-                            &registry.agent_records_for_worktree_cleanup(),
+                            &registry,
                             &worktree_registry,
                             &worktree,
                         )
@@ -14895,6 +14895,7 @@ mod tests {
             let snap = SessionSnapshot {
                 reporting_agent_type: None,
                 output_set_status: false,
+                startup_question: false,
                 subagent_wait: None,
                 status: status.clone(),
                 agent_type: Some(AgentType::ClaudeCode),
@@ -14950,6 +14951,7 @@ mod tests {
             live: Some(SessionSnapshot {
                 reporting_agent_type: None,
                 output_set_status: false,
+                startup_question: false,
                 subagent_wait: None,
                 status: SessionStatus::Working,
                 agent_type: Some(AgentType::ClaudeCode),
@@ -15052,6 +15054,7 @@ mod tests {
             orchestration_orphaned: false,
             subagent_wait: None,
             output_set_status: false,
+            startup_question: None,
             pending_question: None,
             pull_request: None,
             pull_request_revision: 0,

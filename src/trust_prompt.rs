@@ -130,10 +130,18 @@ pub const REQUEST_INTRO: &str = "The deck refused to start this orchestration be
 /// Issue #2330: the label of what asked for the approval.
 pub const ASKED_BY_LABEL: &str = "Asked by";
 
-/// Issue #2330: how long a review the deck opened on its own ignores keys
-/// after it appears, so typing already under way cannot answer it. The star
-/// reminder's guard (`STAR_KEYS_ARM_MS` in `desktop/src/lib/starPrompt.ts`).
+/// Issue #2330: how long a review the deck opened on its own ignores keys and
+/// clicks after it appears, so typing or a double click already under way
+/// cannot answer it. The star reminder's guard (`STAR_KEYS_ARM_MS` in
+/// `desktop/src/lib/starPrompt.ts`).
 pub const REQUEST_KEYS_ARM: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// The longest silence between two arrivals of one key that still reads as the
+/// key being held. A terminal sends a held key's repeats as ordinary presses
+/// and no release, and the first repeat comes after the keyboard's own delay,
+/// commonly 500 to 660 ms, which outlasts [`REQUEST_KEYS_ARM`]. A keyboard set
+/// to a delay this long or longer is not recognised as holding the key.
+pub const HELD_KEY_GAP: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// Issue #2511: the footer badge saying how many requests wait while a dialog
 /// holds their review back, the desktop app's marker's words
@@ -885,7 +893,10 @@ pub fn render(
         .collect();
     frame.render_widget(Paragraph::new(window), body_area);
 
-    let footer = (inner.height >= footer_rows).then(|| {
+    // The footer, and with it the approve label, only above a row of the
+    // review: a label with none of the text it approves is not drawn, so `a`
+    // and a click are refused as for any choice a frame does not show.
+    let footer = (body_rows > 0).then(|| {
         let row = inner.y + inner.height - 1;
         let text = action.footer(toggle_label);
         let mut more = match (scroll > 0, scroll < max_scroll) {
@@ -1047,6 +1058,27 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn the_approve_label_is_drawn_only_above_a_row_of_the_review() {
+        let chosen = orchestration("cat");
+        let view = view_of(&chosen, "never_approved");
+        for (height, drawn) in [(6, false), (7, true)] {
+            let buffer = render_to_buffer(&view, PromptAction::Start, 0usize, 100, height);
+            let screen = grid(&buffer);
+            assert_eq!(
+                screen.contains(PromptAction::Start.approve_label()),
+                drawn,
+                "100x{height}:\n{screen}"
+            );
+            if drawn {
+                assert!(
+                    screen.contains("Project:"),
+                    "100x{height}: a row of the review:\n{screen}"
+                );
+            }
+        }
     }
 
     #[test]

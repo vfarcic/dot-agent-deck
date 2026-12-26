@@ -1015,10 +1015,29 @@ fn journal_restore_191_a_dispatched_team_keeps_its_return_route() {
     let terminal = RefCell::new(Value::Null);
     assert!(
         common::wait_until(common::child_boot_budget(), || {
+            // Both roles start in the unit's worktree, in either order, and
+            // only the start role's report completes the unit.
+            let start_roles: Vec<_> = common::agent_records_on(&decks.live.attach_socket)
+                .into_iter()
+                .filter(|r| {
+                    matches!(
+                        r.tab_membership,
+                        Some(dot_agent_deck::agent_pty::TabMembership::Orchestration {
+                            is_start_role: true,
+                            ..
+                        })
+                    )
+                })
+                .filter_map(|r| r.pane_id_env)
+                .collect();
             *terminal.borrow_mut() = decks
                 .starts()
                 .into_iter()
-                .find(|s| s["cwd"] != json!(decks.repo) && s["cwd"] != dispatcher["cwd"])
+                .find(|s| {
+                    s["cwd"] != json!(decks.repo)
+                        && s["cwd"] != dispatcher["cwd"]
+                        && start_roles.contains(&string(s, "pane"))
+                })
                 .unwrap_or(Value::Null);
             !terminal.borrow().is_null()
         }),
@@ -4789,26 +4808,40 @@ fn journal_restore_289_a_pre_kind_dispatcher_is_recovered_from_its_units() {
     // restores it the issue #2781 way, before the pane dispatches again.
     // Agent ids restart in each daemon, so the restored generation's record
     // is the newest one under the pane's name, not one found by agent id.
-    //
-    // The daemon writes the recovered kind to the record after it takes it
-    // in memory, so the record can lag the `list-agents` answer above; on a
-    // starved box it did (an `authoring_kind` still absent). Wait for it,
-    // bounded, rather than read it once.
+    // Waited for, not read once: the `dispatch` signal is acknowledged before
+    // it runs, and the daemon sets the kind on the agent's record (what
+    // `list-agents` and the Fleet view read) and only then rewrites the
+    // launch record, synced, in `recover_dispatcher_kind`; both happen before
+    // the unit's first prompt, but a loaded machine can let this test read
+    // the file between them. It also waits for the newest record to be the
+    // restored generation's (#2909 met that lag too).
+    // A record renamed away between the listing and the read is skipped:
+    // the next poll lists its replacement.
     let newest_record = || {
         launch_record_paths(&decks.state)
             .into_iter()
-            .filter_map(|path| serde_json::from_slice::<Value>(&std::fs::read(path).ok()?).ok())
+            .filter_map(|path| match std::fs::read(&path) {
+                Ok(bytes) => Some(serde_json::from_slice::<Value>(&bytes).unwrap()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => panic!("read launch record {}: {error}", path.display()),
+            })
             .filter(|record| record["name"] == "dispatcher-289")
             .max_by_key(|record| record["ts_ms"].as_u64())
+            .expect("the restored dispatcher's launch record")
     };
     let kept = RefCell::new(Value::Null);
-    common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
-        *kept.borrow_mut() = newest_record().unwrap_or(Value::Null);
-        let kept = kept.borrow();
-        kept["attempt"] != json!(attempt) && kept["authoring_kind"] == "dispatcher"
-    });
+    let deadline = common::load_scaled(Duration::from_secs(20));
+    assert!(
+        common::wait_until(deadline, || {
+            *kept.borrow_mut() = newest_record();
+            let kept = kept.borrow();
+            kept["attempt"] != json!(attempt) && kept["authoring_kind"] == "dispatcher"
+        }),
+        "issue #2835: within {deadline:?} the restored generation's launch record must hold \
+         the kind it was recovered as; last record seen: {}",
+        kept.borrow()
+    );
     let kept = kept.into_inner();
-    assert!(!kept.is_null(), "the restored dispatcher's launch record");
     assert_ne!(
         kept["attempt"],
         json!(attempt),
@@ -8034,6 +8067,10 @@ fn assert_launch_warning_surfaces(
     attached.wait_until_grid("the launched agent's named card", |grid| {
         common::label_in_box_top_border(grid, name)
     });
+    // The frame a cleared warning came back in, for the failure message: the
+    // attached card has been seen to show it again briefly and settle without
+    // it (journal/restore/138 under load), which the final frame cannot show.
+    let reappeared = RefCell::new(None::<String>);
     let card_ok = if warned {
         attached.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
             card_has_launch_warning(grid, name)
@@ -8044,7 +8081,11 @@ fn assert_launch_warning_surfaces(
         attached.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
             card_lacks_launch_warning(grid, name)
         }) && !attached.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
-            card_has_launch_warning(grid, name)
+            let back = card_has_launch_warning(grid, name);
+            if back {
+                *reappeared.borrow_mut() = Some(grid.to_string());
+            }
+            back
         })
     };
     // ListAgents is also what a new TUI/desktop attach reads. Check it even
@@ -8070,10 +8111,11 @@ fn assert_launch_warning_surfaces(
     };
     assert!(
         card_ok && fresh_ok && record.restore_warning.as_deref() == expected,
-        "this agent launch must decide its own warning (expected warned={warned}); attached_ok={card_ok}, fresh_ok={fresh_ok}, record warning={:?}; attached:\n{}\nfresh:\n{}",
+        "this agent launch must decide its own warning (expected warned={warned}); attached_ok={card_ok}, fresh_ok={fresh_ok}, record warning={:?}; attached:\n{}\nfresh:\n{}\nattached frame the cleared warning came back in: {}",
         record.restore_warning,
         attached.snapshot_grid(),
-        fresh.snapshot_grid()
+        fresh.snapshot_grid(),
+        reappeared.borrow().as_deref().unwrap_or("(none)")
     );
 }
 
@@ -8150,6 +8192,7 @@ fn successive_shell_launches(first_warned: bool) {
 /// Scenario: In one shell pane, run Claude by absolute path, exit back to the shell, and run it by name. The attached card, fresh-attach record and fresh TUI all lose the first launch's warning.
 #[spec("journal/restore/138")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2917"]
 fn journal_restore_138_a_by_name_relaunch_clears_the_previous_warning() {
     successive_shell_launches(true);
 }
@@ -8780,6 +8823,108 @@ fn journal_restore_014_start_over_replays_only_a_safely_saved_dispatch_task() {
         );
     }
     decks.assert_gone_from_list(&id);
+}
+
+/// Scenario: Dispatch a team, restart the deck and choose Start over for its lead: it starts fresh in its worktree with one message naming a file that holds its role, its team and exactly the unit's task, and its report reaches the restored dispatcher. A worker of that team is refused, since it has no saved task of its own, and so is the lead while the team's configuration is not approved.
+#[spec("journal/restore/014")]
+#[test]
+fn journal_restore_014_a_dispatched_teams_lead_starts_over_with_the_units_task() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-014-team");
+    let (lead, _) = decks.dispatch_team(&dispatcher, "team-014", false);
+    let (_, worker) = decks.delegate_task(&lead, "WORKER-TASK-014");
+    let attempt_of = |started: &Value| string(&decks.attempt(&string(started, "agent")), "attempt");
+    let (lead_attempt, worker_attempt) = (attempt_of(&lead), attempt_of(&worker));
+    let dispatcher_attempt = attempt_of(&dispatcher);
+    decks.restart();
+    let dispatcher = decks.restore_member(&dispatcher, &dispatcher_attempt);
+    let item = decks.item_for(&lead_attempt);
+    assert_eq!(
+        item["kind"], "unit",
+        "the team is a dispatched unit: {item}"
+    );
+    let id = string(&item, "id");
+    let before = decks.starts().len();
+    let refused = inbox::attach(&decks.live, start_over_request(&id, &worker_attempt));
+    assert_eq!(start_over_refusal(&refused), "no-saved-task", "{refused}");
+    let contexts = || {
+        let folder = PathBuf::from(string(&lead, "cwd")).join(".dot-agent-deck");
+        std::fs::read_dir(folder).unwrap().count()
+    };
+    let files = contexts();
+    let repo = decks.repo.to_string_lossy().into_owned();
+    exit(&decks.person(&["trust", "revoke", &repo]), 0);
+    let refused = inbox::attach(&decks.live, start_over_request(&id, &lead_attempt));
+    assert_eq!(start_over_refusal(&refused), "team-brief", "{refused}");
+    assert!(
+        refused.to_string().contains("trust approve"),
+        "it says how to approve the team: {refused}"
+    );
+    decks.live.approve_project_trust(&decks.repo);
+    assert_eq!(decks.starts().len(), before, "nothing was started");
+    assert_eq!(contexts(), files, "no file was left behind");
+
+    let known: Vec<String> = decks.starts().iter().map(|s| string(s, "pane")).collect();
+    exit(
+        &decks.person(&[
+            "interrupted",
+            "start-over",
+            &id,
+            "--agent",
+            &lead_attempt,
+            "--yes",
+        ]),
+        0,
+    );
+    let fresh = RefCell::new(None);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *fresh.borrow_mut() = decks
+                .starts()
+                .into_iter()
+                .find(|s| !known.contains(&string(s, "pane")));
+            fresh.borrow().is_some()
+        }),
+        "the lead must start"
+    );
+    let fresh = decks.wait_start(&string(&fresh.into_inner().unwrap(), "pane"));
+    assert_eq!(fresh["cwd"], lead["cwd"], "in the unit's worktree");
+    assert_ne!(fresh["session"], lead["session"], "a new conversation");
+    let messages: Vec<Value> = decks
+        .inbox(Some(&string(&fresh, "pane")))
+        .into_iter()
+        .filter(|m| m["bind_agent"] == fresh["agent"])
+        .collect();
+    assert_eq!(messages.len(), 1, "one first message: {messages:?}");
+    assert_eq!(messages[0]["from"]["reason"], "saved task", "{messages:?}");
+    let told = string(&messages[0], "text");
+    let named = told
+        .lines()
+        .find_map(|line| line.strip_prefix("Read "))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or_else(|| panic!("the message must name the file: {told}"));
+    let context =
+        std::fs::read_to_string(PathBuf::from(string(&fresh, "cwd")).join(named)).unwrap();
+    assert!(
+        context.contains("coder") && context.contains("dot-agent-deck delegate"),
+        "its role and team: {context}"
+    );
+    let (_, task) = context.split_once("\n## Your task\n\n").unwrap();
+    assert_eq!(task.trim_end(), "TEAM-UNIT-TASK", "exactly the unit's task");
+
+    exit(
+        &decks.actor(
+            &fresh,
+            &["work-done", "--done", "--task", "TEAM-UNIT-REPORT-014"],
+        ),
+        0,
+    );
+    let received = decks.actor(&dispatcher, &["inbox", "fetch"]);
+    assert!(
+        text(&received).contains("TEAM-UNIT-REPORT-014"),
+        "the lead's report must reach its dispatcher: {}",
+        text(&received)
+    );
 }
 
 fn start_over_request(id: &str, attempt: &str) -> Value {

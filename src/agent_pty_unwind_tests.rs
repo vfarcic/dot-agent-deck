@@ -301,8 +301,8 @@ fn work_done_057_removal_and_cleanup_holds_drop_survives_an_unwind() {
             drop(inner);
             (
                 DirRemovalHold {
-                    registry: Arc::as_ref(registry),
-                    dir: PathBuf::from("/unwind/dir"),
+                    registry: Arc::clone(registry),
+                    dirs: vec![PathBuf::from("/unwind/dir")],
                 },
                 PaneCleanupHold {
                     registry: Arc::clone(registry),

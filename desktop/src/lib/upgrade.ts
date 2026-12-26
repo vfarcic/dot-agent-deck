@@ -8,6 +8,7 @@ import { forecastLine, type ComesBackKind } from "./agentIdentity";
  * arrives as `connection.upgradeOffer`; what happens to running agents is the
  * daemon's policy, asked through the decision event. This module only renders.
  */
+import { plainPath } from "./displayText";
 import type { ConnectionView } from "../types";
 
 /** `daemon_upgrade::UpgradeOffer`, as each deck's connection carries it. */
@@ -175,7 +176,7 @@ export function stageLabel(stage: UpgradeStage, kind: UpgradeKind): string {
 /** One line per agent and role, for the decision dialog and the outcome. */
 export function stopSetLines(set: UpgradeStopSet): string[] {
   const agents = set.agents.map((agent) => {
-    const place = [agent.paneId ? `pane ${agent.paneId}` : undefined, agent.cwd ? `in ${agent.cwd}` : undefined].filter(Boolean);
+    const place = [agent.paneId ? `pane ${agent.paneId}` : undefined, agent.cwd ? `in ${plainPath(agent.cwd)}` : undefined].filter(Boolean);
     const line = place.length ? `Agent ${agent.label} (${place.join(", ")})` : `Agent ${agent.label}`;
     /* PRD #1790 — what the restart does to it, in the TUI's words. */
     return forecastLine(line, agent.comesBack);

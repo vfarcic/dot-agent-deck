@@ -1865,7 +1865,7 @@ describe("FixtureDeckBridge scenarios", () => {
     const bridge = createDeckBridge("fixture");
     await bridge.connect();
 
-    expect(await bridge.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ kind: "deck", defaultCommand: "claude" });
+    expect(await bridge.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ kind: "deck", defaultCommand: "claude --model opus" });
     expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).not.toHaveProperty("defaultCommand");
 
     await bridge.runAction({ type: "start_agent", deckId: FIXTURE_DAEMON_ID, command: "codex --model gpt-5.6-sol", cwd: "/home/dev/scratch" });
@@ -1874,6 +1874,40 @@ describe("FixtureDeckBridge scenarios", () => {
     expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).toMatchObject({ lastCommand: "codex --model gpt-5.6-sol" });
     expect(await bridge.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).not.toHaveProperty("lastCommand");
     await bridge.dispose();
+  });
+
+  /**
+   * Scenario: PRD #2905 — what the preview's Ask your agent offers, in the
+   * crate's order. The local deck, with no default command, offers Claude Code
+   * until an agent is started there, then that agent's command, and Claude Code
+   * again once a shell was the last thing started. The remote deck keeps
+   * offering its default command after codex was started there; played as an
+   * older deck, which reports no default, it offers codex.
+   */
+  it("offers Ask your agent the deck's default command, then its last agent, then Claude Code", async () => {
+    window.history.replaceState({}, "", "/?fixture=1&state=fleet");
+    const { createDeckBridge } = await import("./bridge");
+    const { FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } = await import("../data/fixture");
+    const bridge = createDeckBridge("fixture");
+    await bridge.connect();
+    const start = (deckId: string, command: string) => bridge.runAction({ type: "start_agent", deckId, command, cwd: "/home/dev/scratch" });
+
+    expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).toMatchObject({ askCommand: "claude" });
+    await start(FIXTURE_DAEMON_ID, " /usr/local/bin/codex --model gpt-5.6-sol ");
+    expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).toMatchObject({ askCommand: "/usr/local/bin/codex --model gpt-5.6-sol" });
+    await start(FIXTURE_DAEMON_ID, "zsh");
+    expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).toMatchObject({ lastCommand: "zsh", askCommand: "claude" });
+
+    await start(FIXTURE_REMOTE_DAEMON_ID, "codex");
+    expect(await bridge.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ lastCommand: "codex", askCommand: "claude --model opus" });
+    await bridge.dispose();
+
+    window.history.replaceState({}, "", `/?fixture=1&state=fleet&older=${encodeURIComponent(FIXTURE_REMOTE_DAEMON_ID)}`);
+    const older = createDeckBridge("fixture");
+    await older.connect();
+    await older.runAction({ type: "start_agent", deckId: FIXTURE_REMOTE_DAEMON_ID, command: "codex", cwd: "/home/build/scratch" });
+    expect(await older.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ kind: "unsupported", askCommand: "codex" });
+    await older.dispose();
   });
 
   /**

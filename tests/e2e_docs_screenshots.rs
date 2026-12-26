@@ -1809,8 +1809,186 @@ fn docs_screenshot_help() {
     // being drawn is not the one written.
     capture(&deck, "help", |grid| {
         grid.contains("Create new agent")
+            // PRD #2905: Help keeps the What's new list reachable.
+            && grid.contains("What's new: list / dismiss")
             && grid.contains("┌ Help")
             && grid.contains("Press ? or Esc to close")
+    });
+}
+
+/// The What's new scenes' entries: the release, the one it upgraded from, and
+/// the same new item and sample removal the desktop app's `whats-new` shot
+/// shows, so the two clients' images depict one state.
+const WHATS_NEW_RUNNING: &str = "0.53.0";
+const WHATS_NEW_PREVIOUS: &str = "0.52.4";
+const WHATS_NEW_ENTRIES: &str = r#"[[release]]
+version = "0.53.0"
+
+[[release.entry]]
+kind = "new"
+text = "What's new lists what changed after an upgrade, in the TUI and the desktop app."
+page = "upgrading"
+
+[[release.entry]]
+kind = "removed"
+text = "The dashboard's Compact layout is removed."
+instead = "Columns, to choose what the table shows"
+page = "desktop/dashboard"
+"#;
+
+/// PRD #2905 — a preview seam: shoot the What's new scenes with another
+/// entries file, such as a release's drafted entries, without changing the
+/// fixture above. `…_ENTRIES` names the file, and `…_RUNNING` and
+/// `…_PREVIOUS` the versions (default: the fixture's); `…_ROWS` scrolls
+/// the list down that many rows before capturing it. With `…_ENTRIES`
+/// set, the scenes wait for the hint and the list rather than for the
+/// fixture's own text. Unset, the scenes are the docs' images.
+const WHATS_NEW_PREVIEW_ENTRIES_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_ENTRIES";
+const WHATS_NEW_PREVIEW_RUNNING_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_RUNNING";
+const WHATS_NEW_PREVIEW_PREVIOUS_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_PREVIOUS";
+const WHATS_NEW_PREVIEW_ROWS_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_ROWS";
+
+/// The What's new scenes' inputs: the fixture, or the preview the
+/// `DAD_DOCS_SCREENSHOTS_WHATS_NEW_*` variables name.
+struct WhatsNewScene {
+    entries: String,
+    running: String,
+    previous: String,
+    preview: bool,
+    rows: usize,
+}
+
+impl WhatsNewScene {
+    fn from_env() -> Self {
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let preview = var(WHATS_NEW_PREVIEW_ENTRIES_ENV);
+        let entries = match &preview {
+            Some(path) => std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("read {WHATS_NEW_PREVIEW_ENTRIES_ENV} {path}: {e}")),
+            None => WHATS_NEW_ENTRIES.to_string(),
+        };
+        Self {
+            entries,
+            running: var(WHATS_NEW_PREVIEW_RUNNING_ENV)
+                .unwrap_or_else(|| WHATS_NEW_RUNNING.to_string()),
+            previous: var(WHATS_NEW_PREVIEW_PREVIOUS_ENV)
+                .unwrap_or_else(|| WHATS_NEW_PREVIOUS.to_string()),
+            preview: preview.is_some(),
+            rows: var(WHATS_NEW_PREVIEW_ROWS_ENV).map_or(0, |n| {
+                n.parse()
+                    .unwrap_or_else(|e| panic!("{WHATS_NEW_PREVIEW_ROWS_ENV}={n}: {e}"))
+            }),
+        }
+    }
+
+    /// The footer hint's sentence.
+    fn hint(&self) -> String {
+        format!(
+            "What's new in DOT Deck v{} since v{}.",
+            self.running, self.previous
+        )
+    }
+}
+
+/// Launch the deck as `scene.running` after `scene.previous` ran, with a
+/// What's new list due. `dir` holds the entries and the seen-state.
+fn launch_whats_new(dir: &Path, scene: &WhatsNewScene) -> TuiDeck {
+    let entries = dir.join("whats-new.toml");
+    std::fs::write(&entries, &scene.entries).expect("write the What's new entries");
+    let state = dir.join("whats-new-state.json");
+    std::fs::write(
+        &state,
+        format!(
+            r#"{{"last_run": "{0}", "seen_through": "{0}"}}"#,
+            scene.previous
+        ),
+    )
+    .expect("write the What's new state");
+    launch_with(|builder| {
+        builder
+            .with_env("DOT_AGENT_DECK_WHATS_NEW_STATE", state.to_string_lossy())
+            .with_env("DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION", &scene.running)
+            .with_env(
+                "DOT_AGENT_DECK_TEST_WHATS_NEW_ENTRIES",
+                entries.to_string_lossy(),
+            )
+    })
+}
+
+/// Scenario: Start the deck as 0.53.0 after 0.52.4 ran, with a What's new
+/// list due, and capture the empty dashboard with the footer's What's new
+/// hint and its `[What's new W]` and `[Dismiss H]` buttons as
+/// `whats-new-hint-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_whats_new_hint() {
+    html_dir();
+    let dir = common::harness_tempdir().expect("What's new dir");
+    let scene = WhatsNewScene::from_env();
+    let deck = launch_whats_new(dir.path(), &scene);
+    let hint = scene.hint();
+    capture(&deck, "whats-new-hint", |grid| {
+        grid.contains("No active agents")
+            && grid.contains(&hint)
+            && grid.contains("[What's new W]")
+            && grid.contains("[Dismiss H]")
+    });
+}
+
+/// Scenario: Start the deck as 0.53.0 after 0.52.4 ran, press `W` on the
+/// footer's What's new hint, and capture the list: 0.53.0's removal first,
+/// under Removed, naming what to use instead, and its new item under New and
+/// changed, each with its docs command, with `[Ask your agent a]` below, as `whats-new-list-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_whats_new_list() {
+    html_dir();
+    let dir = common::harness_tempdir().expect("What's new dir");
+    let scene = WhatsNewScene::from_env();
+    let deck = launch_whats_new(dir.path(), &scene);
+    deck.wait_for_string(&scene.hint());
+    deck.send_keys(b"W");
+    deck.wait_for_string("[Ask your agent a]");
+    for _ in 0..scene.rows {
+        deck.send_keys(b"j");
+    }
+    // The border counts the rows above, so the frame waits for the keys.
+    let scrolled = match scene.rows {
+        0 => String::new(),
+        rows => format!("\u{2191} {rows} more"),
+    };
+    let preview = scene.preview;
+    capture(&deck, "whats-new-list", |grid| {
+        let list = grid.contains("[Ask your agent a]") && grid.contains(&scrolled);
+        if preview {
+            return list && grid.contains("dot-agent-deck docs ");
+        }
+        list && grid.contains("What's new lists what changed after an upgrade")
+            && grid.contains("dot-agent-deck docs upgrading")
+            && grid.contains("Removed")
+            && grid.contains("Instead: Columns, to choose what the table shows")
+    });
+}
+
+/// Scenario: Start the deck as 0.53.0 after 0.52.4 ran, open the What's new
+/// list with `W`, press `a`, and capture the New Agent form it opens, showing
+/// only Command with Claude Code filled in, as `whats-new-ask-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_whats_new_ask() {
+    html_dir();
+    let dir = common::harness_tempdir().expect("What's new dir");
+    let scene = WhatsNewScene::from_env();
+    let deck = launch_whats_new(dir.path(), &scene);
+    deck.wait_for_string(&scene.hint());
+    deck.send_keys(b"W");
+    deck.wait_for_string("[Ask your agent a]");
+    deck.send_keys(b"a");
+    capture(&deck, "whats-new-ask", |grid| {
+        grid.contains("Ask your agent about what's new")
+            && grid.contains("Command: claude")
+            && grid.contains("[Submit]")
+            && !grid.contains("Dir:")
     });
 }
 
@@ -1836,6 +2014,38 @@ fn docs_screenshot_star_prompt() {
         grid.contains("Enjoying DOT Deck?")
             && grid.contains("s Star  l Later  d Don't ask again")
             && grid.contains("[Dismiss]")
+    });
+}
+
+/// Scenario: Start the deck with a startup notice — the desktop preview's
+/// sample text — and capture it over the empty dashboard as
+/// `startup-notice-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_startup_notice() {
+    html_dir();
+    let dir = common::harness_tempdir().expect("startup notice dir");
+    let notice = dir.path().join("notice.md");
+    std::fs::write(
+        &notice,
+        "# A sample notice\n\nThis is where a release says something **every user** should \
+         know before relying on it.\n\n- What does not work yet.\n- What to run: \
+         `dot-agent-deck --version`.\n\nSomething wrong? \
+         [Open an issue](https://github.com/vfarcic/dot-agent-deck/issues/new).\n",
+    )
+    .expect("write the startup notice");
+    let deck = launch_with(|builder| {
+        builder
+            .with_env("DOT_AGENT_DECK_STARTUP_NOTICE", "1")
+            .with_env(
+                "DOT_AGENT_DECK_TEST_STARTUP_NOTICE",
+                notice.to_string_lossy(),
+            )
+    });
+    capture(&deck, "startup-notice", |grid| {
+        grid.contains("Notice from DOT Deck")
+            && grid.contains("Something wrong? Open an issue.")
+            && grid.contains("[Dismiss Esc] [Don't show again d]")
     });
 }
 

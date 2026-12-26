@@ -279,7 +279,8 @@ fn command_for(program: &Path, args: &[OsString], line: &[u16]) -> io::Result<Co
         let mut command = Command::new(program);
         command.raw_arg(OsString::from_wide(line));
         command
-    } else if let Some((program, script)) = npm_starts(program) {
+    } else if let Some((program, script)) = npm_starts(program, std::env::var_os("PATH").as_deref())
+    {
         let mut command = Command::new(program);
         if let Some(script) = script {
             let script: Line = script.as_os_str().encode_wide().collect();
@@ -292,6 +293,15 @@ fn command_for(program: &Path, args: &[OsString], line: &[u16]) -> io::Result<Co
             let why = format!("not started through {}: {why}", program.display());
             io::Error::new(io::ErrorKind::InvalidInput, why)
         };
+        if let Some(why) = crate::platform::shell::cmd_exe_refusal_here() {
+            let path = std::env::var_os("PATH");
+            return Err(match npm_launcher(program, path.as_deref()) {
+                Some(NpmLauncher::NoNode) => {
+                    io::Error::new(io::ErrorKind::NotFound, no_node(program))
+                }
+                _ => refused(&why),
+            });
+        }
         let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
         let (Some(batch), Some(args)) = (program.to_str(), args) else {
             return Err(refused("its path or an argument is not Unicode text"));
@@ -306,11 +316,37 @@ fn command_for(program: &Path, args: &[OsString], line: &[u16]) -> io::Result<Co
     Ok(command)
 }
 
-/// What the launcher npm wrote at `batch` starts: a program, or Node with the
-/// script. `None` when it is no such launcher or its target is not there, for
-/// `cmd.exe` to say so. `wrap` asks the same, so npm's launcher is started
-/// the same way by both (PRD #2828).
-pub(crate) fn npm_starts(batch: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+/// What the launcher npm wrote at `batch` starts ([`npm_launcher`]), with the
+/// search path `path`. `None` also when Node is missing, for `cmd.exe` to say
+/// so. `wrap` asks the same, so npm's launcher is started the same way by both
+/// (PRD #2828).
+pub(crate) fn npm_starts(batch: &Path, path: Option<&OsStr>) -> Option<(PathBuf, Option<PathBuf>)> {
+    match npm_launcher(batch, path)? {
+        NpmLauncher::Starts(program, script) => Some((program, script)),
+        NpmLauncher::NoNode => None,
+    }
+}
+
+/// What a launcher npm wrote starts.
+pub(crate) enum NpmLauncher {
+    /// A program, or Node with the script.
+    Starts(PathBuf, Option<PathBuf>),
+    /// Node, which is neither beside the launcher nor on the search path.
+    NoNode,
+}
+
+/// Why npm's launcher at `batch` is not started ([`NpmLauncher::NoNode`]).
+pub(crate) fn no_node(batch: &Path) -> String {
+    format!(
+        "{} needs Node.js, and no `node` is on the agent's PATH",
+        crate::platform::shell::shown_folder(batch)
+    )
+}
+
+/// Read the launcher npm wrote at `batch`, looking for Node beside it and then
+/// on `path`, the search path of what is started. `None` when it is no such
+/// launcher or its target is not there.
+pub(crate) fn npm_launcher(batch: &Path, path: Option<&OsStr>) -> Option<NpmLauncher> {
     const MOST: u64 = 4 * 1024;
     let text = super::read_up_to(batch, MOST)?;
     let target = npms_target(std::str::from_utf8(&text).ok()?)?;
@@ -320,15 +356,19 @@ pub(crate) fn npm_starts(batch: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
         return None;
     }
     if !target.by_node {
-        return (!is_batch_file(&file)).then_some((file, None));
+        return (!is_batch_file(&file)).then_some(NpmLauncher::Starts(file, None));
     }
     let beside = dir.join("node.exe");
     let node = if beside.is_file() {
-        beside
+        Some(beside)
     } else {
-        find_program(&std::env::var_os("PATH")?, "node").filter(|node| !is_batch_file(node))?
+        path.and_then(|path| find_program(path, "node"))
+            .filter(|node| !is_batch_file(node))
     };
-    Some((node, Some(file)))
+    Some(match node {
+        Some(node) => NpmLauncher::Starts(node, Some(file)),
+        None => NpmLauncher::NoNode,
+    })
 }
 
 #[cfg(test)]
@@ -567,6 +607,47 @@ mod tests {
         let len = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
         assert!(len > 0 && (len as usize) < buf.len());
         String::from_utf16(&buf[..len as usize]).unwrap()
+    }
+
+    /// PRD #2828: Node is looked for beside the launcher and then on the search
+    /// path of what is started, not on this process's, and a missing one is told
+    /// from a file that is no launcher of npm's.
+    #[test]
+    fn npms_launcher_is_started_with_the_node_of_the_given_path() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let dir = |name: &str| {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let (tools, nodes, empty) = (dir("tools"), dir("nodes"), dir("empty"));
+        let script = dir(r"tools\node_modules\x").join("cli.js");
+        std::fs::write(&script, "").unwrap();
+        let batch = tools.join("x.cmd");
+        std::fs::write(
+            &batch,
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\
+             IF EXIST \"%dp0%\\node.exe\" (\r\nSET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\nSET \"_prog=node\"\r\n\
+             SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\
+             endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\x\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+        let node = nodes.join("node.exe");
+        std::fs::copy(system_program("ping.exe").unwrap(), &node).unwrap();
+        let starts = |path: Option<&Path>| match npm_launcher(&batch, path.map(Path::as_os_str)) {
+            Some(NpmLauncher::Starts(program, Some(js))) => {
+                assert_eq!(js.canonicalize().unwrap(), script.canonicalize().unwrap());
+                Some(program.canonicalize().unwrap())
+            }
+            Some(NpmLauncher::NoNode) => None,
+            _ => panic!("npm's launcher was not read"),
+        };
+        assert_eq!(starts(Some(&nodes)), Some(node.canonicalize().unwrap()));
+        assert_eq!(starts(Some(&empty)), None);
+        assert_eq!(starts(None), None);
+        assert!(npm_starts(&batch, Some(empty.as_os_str())).is_none());
+        std::fs::write(&batch, "@node x.js\r\n").unwrap();
+        assert!(npm_launcher(&batch, Some(nodes.as_os_str())).is_none());
     }
 
     #[test]

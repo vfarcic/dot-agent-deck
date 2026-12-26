@@ -59,8 +59,10 @@ import {
 	parseInboxFetch,
 	piEventReport,
 	piMessageText,
+	replyInterrupted,
 	resolveDeckBin,
 	sessionIdOf,
+	settledInterrupted,
 	spawnFailureMessage,
 	tagHandOver,
 	untagHandOver,
@@ -1687,6 +1689,9 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 	// deck's CLI refuses a flag as unknown — an older deck; see
 	// `createReporter`. A deck that predates the detail still gets the status.
 	const reporter = createReporter((argv, signal) => runDeck(pi, argv, signal));
+	// Issue #2944: whether the run's latest reply ended because the person
+	// interrupted it, for a Pi whose `agent_settled` does not say.
+	let interrupted = false;
 	// PRD #1666 §0.3: every instance in the process reports through one queue,
 	// each report with its retries run to completion before the next, so the
 	// deck receives them in the order the handlers queued them, across a
@@ -1696,6 +1701,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 		if (proc === undefined || !reporting(proc, instance, eventName)) {
 			return Promise.resolve();
 		}
+		const wasInterrupted = eventName === "agent_settled" && settledInterrupted(event, interrupted);
 		return proc.reportQueue(async () => {
 			const decided = piEventReport(eventName, event, ctx.cwd);
 			if (!decided) {
@@ -1705,6 +1711,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 			// conversation after a restart. Best-effort: a Pi whose context
 			// cannot say sends the report without it.
 			decided.session = sessionIdOf(ctx);
+			decided.interrupted = wasInterrupted;
 			await reporter.send(decided, ctx.signal);
 		});
 	};
@@ -1846,9 +1853,16 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 		}),
 	);
 	pi.on(
+		"message_end",
+		guarded((event) => {
+			interrupted = replyInterrupted(event) ?? interrupted;
+		}),
+	);
+	pi.on(
 		"agent_start",
 		guarded(async (event, ctx) => {
 			seen(ctx);
+			interrupted = false;
 			const proc = instance.proc;
 			if (proc !== undefined && proc.current?.token === instance.token) {
 				proc.runs += 1;

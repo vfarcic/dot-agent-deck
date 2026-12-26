@@ -1763,9 +1763,21 @@ pub(crate) fn unsuitable_for_team(dir: &std::path::Path) -> Option<ContextPublis
     .then(|| ContextPublishError::FolderUnsuitable(no_team_without_permissions(&shown(&real))))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test seam: what [`team_folder_refusal`] answers on this thread, on any
+    /// host, for a folder on a disk that suits no team.
+    pub(crate) static TEAM_FOLDER_REFUSAL: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Why no team can be started in the folder `dir`, as a client shows it
 /// before it asks for anything. Only Windows has such folders.
 pub(crate) fn team_folder_refusal(dir: &std::path::Path) -> Option<String> {
+    #[cfg(test)]
+    if let Some(why) = TEAM_FOLDER_REFUSAL.with(|why| why.borrow().clone()) {
+        return Some(why);
+    }
     #[cfg(windows)]
     {
         unsuitable_for_team(dir).map(|why| why.client_sentence(&context_dir_of(dir)))

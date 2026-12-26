@@ -1070,14 +1070,14 @@ fn not_a_judged_disk(root: &Path, opened: &std::fs::File) -> Option<String> {
 /// Whether `path`, an absolute one, is on another computer: a share, or a drive
 /// connected to one.
 pub(crate) fn is_on_network(path: &Path) -> bool {
-    use std::path::{Component, PathBuf, Prefix};
+    use std::path::{Component, PathBuf};
 
+    if crate::platform::shell::is_network_path(path) {
+        return true;
+    }
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return false;
     };
-    if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) {
-        return true;
-    }
     let root: PathBuf = [Component::Prefix(prefix), Component::RootDir]
         .into_iter()
         .collect();

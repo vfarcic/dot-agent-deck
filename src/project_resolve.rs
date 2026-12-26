@@ -1944,6 +1944,43 @@ impl VerifiedProjectDir {
         self.identity
     }
 
+    /// The identity of `name` in the `.dot-agent-deck` of the held folder
+    /// itself, whatever the path it was opened by names now; a link is not
+    /// followed, and `None` means that nothing is there. Blocking.
+    pub(crate) fn coordination_file(&self, name: &str) -> Option<crate::prep_token::InodeIdentity> {
+        let inside = Path::new(crate::orchestrator_context::CONTEXT_DIR_NAME).join(name);
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd as _;
+            use std::os::unix::ffi::OsStrExt as _;
+            let inside = std::ffi::CString::new(inside.as_os_str().as_bytes()).ok()?;
+            let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: a descriptor this value holds, a NUL-terminated name, and
+            // a buffer read only when the call says that it filled it.
+            let st = unsafe {
+                if libc::fstatat(
+                    self.fd.as_raw_fd(),
+                    inside.as_ptr(),
+                    st.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                ) != 0
+                {
+                    return None;
+                }
+                st.assume_init()
+            };
+            #[allow(clippy::unnecessary_cast)]
+            Some(crate::prep_token::InodeIdentity {
+                dev: st.st_dev as u64,
+                ino: st.st_ino as u64,
+            })
+        }
+        #[cfg(windows)]
+        {
+            crate::prep_token::inode_identity_at(&self.path().join(inside))
+        }
+    }
+
     /// The directory's identity as a launch record keeps it
     /// ([`crate::launch_records::FolderIdentity`]).
     pub fn folder_identity(&self) -> crate::launch_records::FolderIdentity {

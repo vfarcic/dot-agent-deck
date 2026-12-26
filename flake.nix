@@ -117,6 +117,10 @@
       #     `include_str!`s every page it lists, and fails the build when one is
       #     missing. Only the manifest and the Markdown outside `docs/develop/` are
       #     taken: the images are not embedded and maintainer docs never are.
+      #   * `whats-new.toml` (PRD #2905), the What's new entries: `build.rs`
+      #     parses it and the library `include_str!`s it, so the build fails
+      #     without it.
+      #   * `startup-notice.md` (PRD #2974), which the library `include_str!`s.
       #   * `vendor/`, because Cargo.toml's `[patch.crates-io]` replaces
       #     crossterm and portable-pty with the patched copies there, which the
       #     binary compiles.
@@ -137,6 +141,8 @@
           ./.cargo
           ./build.rs
           ./build_version_resolve.rs
+          ./whats-new.toml
+          ./startup-notice.md
           ./src
           ./assets
           ./pi-extension/src

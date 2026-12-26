@@ -414,7 +414,7 @@ pub fn decide_target_with_override(
                         "no orchestration with roles is defined in {}: add an \
                          `[[orchestrations]]` section with at least one role, or dispatch a \
                          single agent instead",
-                        dir.display()
+                        crate::platform::paths::shown(&dir.to_string_lossy())
                     )
                 })?;
             Ok(SpawnTarget::Orchestration {
@@ -427,7 +427,7 @@ pub fn decide_target_with_override(
             let cfg = config.ok_or_else(|| {
                 format!(
                     "no `.dot-agent-deck.toml` in {}, so no orchestration named '{want}' exists",
-                    dir.display()
+                    crate::platform::paths::shown(&dir.to_string_lossy())
                 )
             })?;
             // Roleless entries are skipped: two entries can resolve to the SAME
@@ -445,7 +445,7 @@ pub fn decide_target_with_override(
                         "{}: {count} orchestrations with roles are named '{want}' in {}; \
                          rename one to dispatch it",
                         crate::daemon_protocol::PROJECT_ERR_AMBIGUOUS_ORCHESTRATION,
-                        dir.display()
+                        crate::platform::paths::shown(&dir.to_string_lossy())
                     ));
                 }
                 Err(crate::project_resolve::OrchestrationLookup::Missing) => {
@@ -1631,7 +1631,8 @@ async fn abort_closed_orchestration(
 /// Best-effort by construction, and it never reports failure upwards: the caller
 /// is already returning the ORIGINAL spawn error, which is what the user needs to
 /// see. A role that somehow survives is caught downstream instead — the dispatch
-/// rollback re-asks `worktree_still_in_use` before it removes anything.
+/// rollback holds the worktree, which it cannot while a role runs there, before it
+/// removes anything.
 ///
 /// Uses the same close protocol as the `AttachRequest::StopAgent` handler
 /// (`begin_pane_close` → `close_agent` → `unregister_pane` → `finish_pane_close`)

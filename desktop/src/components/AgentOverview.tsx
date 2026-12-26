@@ -32,7 +32,7 @@ import { PullRequestBadge } from "./PullRequestBadge";
 import { OpenCardReference, OpenFleetReference, OpenPullRequest } from "../lib/prBrowser";
 import { orchestrationTitle } from "../lib/agentNames";
 import { restoreWarningText } from "../lib/restoreWarning";
-import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath, displayText, displayTitle, displayUptime, domIdentity, rendersBlank } from "../lib/displayText";
+import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath, displayText, displayTitle, displayUptime, domIdentity, plainPath, rendersBlank } from "../lib/displayText";
 import { HookBinaryNotices } from "./HookBinaryNotice";
 import { InterruptedWorkBanner, InterruptedWorkDialog } from "./InterruptedWork";
 import { listedCount, mayHaveInterrupted, NOTHING_INTERRUPTED } from "../lib/interruptedWork";
@@ -3512,8 +3512,8 @@ function OverviewGroupCard({ group, now, columns }: { group: OverviewGroup; now:
                 // Stated by the daemon rather than inferred, so the hover says
                 // so: this is the orchestration's own directory, and a role
                 // pane elsewhere is a genuine difference from it.
-                ? `This orchestration runs in ${group.orchestrationCwd} — a row prints its own directory only when it differs`
-                : `Most of this group works in ${hoistedCwd} — a row prints its own directory only when it differs`,
+                ? `This orchestration runs in ${plainPath(group.orchestrationCwd)} — a row prints its own directory only when it differs`
+                : `Most of this group works in ${plainPath(hoistedCwd)} — a row prints its own directory only when it differs`,
               DISPLAY_LIMITS.title,
             )}
           >
@@ -3845,7 +3845,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
           when the daemon reported none — an empty cell says "nothing to add
           here" in both cases, which is exactly what is true.
         */
-        return <td className="overview-cwd" role="cell" key={column} title={agent.cwd ? displayTitle(agent.cwd) : undefined}>{!agent.cwd || agent.cwd === hoistedCwd ? "" : displayPath(agent.cwd)}</td>;
+        return <td className="overview-cwd" role="cell" key={column} title={agent.cwd ? displayTitle(plainPath(agent.cwd)) : undefined}>{!agent.cwd || agent.cwd === hoistedCwd ? "" : displayPath(agent.cwd)}</td>;
       case "lastUserPrompt":
         /*
           The last prompt the operator sent this agent — the daemon's own answer

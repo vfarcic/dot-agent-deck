@@ -638,6 +638,8 @@ export type NewAgentOptions =
     agents: NewAgentOption[];
     authoringKinds: string[];
     lastCommand?: string;
+    /** PRD #2905: what What's new's Ask your agent offers on this deck, and starts when Command is blank: the crate's `ask_command`, which passes over a last command that starts no agent. */
+    askCommand?: string;
     /**
      * Issue #2663: the `agents` ids installed on the deck's host, which the
      * Dashboard's Add a deck picks its agent from. Empty or absent when the
@@ -645,7 +647,7 @@ export type NewAgentOptions =
      */
     installedAgents?: string[];
   }
-  | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string };
+  | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string; askCommand?: string };
 
 /**
  * Which of the app's experimental surfaces to show (issue #1198) — the Tauri
@@ -1844,7 +1846,13 @@ export type DeckAction =
    * default shell, which cannot act on a seed — and a deck that cannot compose
    * the seed refuses it and starts nothing.
    */
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind }
+  /*
+   * `whatsNew` (PRD #2905) is What's new's Ask your agent: the list the What's
+   * new dialog showed, which the crate checks against the build's own entries
+   * and turns into the agent's seed. Only on this machine's deck, and only for
+   * a plain agent with a command.
+   */
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; whatsNew?: readonly import("./lib/whatsNew").WhatsNewRelease[] }
   /**
    * Launch one of a project's orchestrations on the deck `deckId` names, the
    * TUI's way (PRD #1223 M6): no task prompt, `displayTitle` (the form's Name)
@@ -2296,6 +2304,23 @@ export interface DeckRuntimeState {
    */
   antigravityNoticeStart?: (command: string | undefined) => Promise<import("./lib/antigravityNotice").NoticeStart>;
   antigravityNoticeChoose?: (choice: import("./lib/antigravityNotice").NoticeChoice) => Promise<string | undefined>;
+  /**
+   * PRD #2905 — What's new: the startup launch (the list due now, and why the
+   * record could not be read or saved), the list Settings reopens, the
+   * dismissal, and what the form Ask your agent opens says and starts in.
+   * Optional for the same reason; a runtime without them never shows the list.
+   */
+  whatsNewLaunch?: () => Promise<import("./lib/whatsNew").WhatsNewLaunch>;
+  whatsNewNotes?: () => Promise<import("./lib/whatsNew").WhatsNewNotes | null>;
+  whatsNewDismiss?: () => Promise<void>;
+  whatsNewAsk?: () => Promise<import("./lib/whatsNew").WhatsNewAsk>;
+  /**
+   * PRD #2974 — the startup notice due at this start, and that the user closed
+   * it (`hide`: for good). Optional for the same reason; a runtime without
+   * them never shows one.
+   */
+  startupNoticeLaunch?: () => Promise<import("./lib/startupNotice").StartupNoticeLaunch>;
+  startupNoticeClose?: (hide: boolean) => Promise<void>;
   /**
    * Issue #2663 — open the installation docs in the user's browser, for Add a
    * deck's "no supported agent" note. Resolves the sentence to show when the

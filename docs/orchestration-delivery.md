@@ -22,10 +22,10 @@ When messages wait while the agent is idle, the desktop tile and the TUI card sa
 | `waiting: the deck can't check this agent's input box. Check its pane.` | Send the agent a prompt, and clear a prompt recalled with Up. For the causes that last until the agent restarts, see [Claude Code](#how-the-deck-checks-claude-codes-input-box) and [Codex](#how-the-deck-checks-codexs-input-box). |
 | `waiting: a paste into its input has not finished.` | Finish or cancel the paste. |
 | `not yet taken: the agent may be waiting at a prompt. Check its pane.` | Answer the permission prompt or dialog in its pane, or send it a prompt. |
-| `not taken: the agent shows as busy but has sent nothing for a while. …` | The deck rings the doorbell once the agent's box is empty and ready, such as after you stopped its turn with Esc. If the pane shows it idle and nothing arrives, ask it there to run `dot-agent-deck inbox fetch`. If it really is working, wait. |
+| `not taken: the agent shows as busy but has sent nothing for a while. …` | The deck rings the doorbell once the agent's box is empty and ready, such as after you stopped a Devin turn with Esc. If the pane shows it idle and nothing arrives, ask it there to run `dot-agent-deck inbox fetch`. If it really is working, wait. |
 | `waiting for the agent to fetch it. Send it a prompt.` | The deck does not type into this agent (you turned its doorbell off, the agent has none, or a box the deck can't check was typed into). Type a prompt in its pane ([troubleshooting](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)). |
 | `waiting: the agent did not take the deck's Enter. Send it a prompt.` | Send the agent a prompt. |
-| `waiting: the deck's notice may be in its input. Check it before Enter.` | Delete the deck's line, or send it. The deck types nothing more until you submit or clear the box. |
+| `waiting: the deck's notice may be in its input. Check it before Enter.` | Delete the deck's line, or send it. The deck types nothing more until the box is clear. |
 | `waiting: a dialog may have taken the deck's keys. Check its pane.` | Check what the dialog did, then submit or clear the input box. |
 
 The words go once the agent takes its messages or starts working; the last two go once you submit or clear the box.
@@ -51,6 +51,16 @@ When the deck refuses an agent's own requests for its messages, both clients say
 
 Messages waiting for an agent that restarts or exits are not handed to its replacement: they show as not delivered, the orchestrator is told about each task, and an offered job goes back to its pool. Send again what is still needed.
 
+### After you interrupt an agent
+
+When you interrupt an agent's turn with `Esc` or `Ctrl+C`, its card turns **Idle** and the deck holds its waiting messages for 60 seconds, so you can say what you want instead. A prompt you send in that minute goes first, and the messages follow that turn. It works the same in the desktop app and the TUI.
+
+- After the minute, Claude Code, OpenCode, Pi and, on Linux, **Codex** get their messages. On macOS and Windows, Codex gets them once you send it a prompt.
+- **Antigravity** reports an interrupted turn the same way as a finished one, and **Devin** documents no signal for one, so a message waiting for either can arrive sooner.
+- If you stop Claude Code before it has answered anything, it puts your prompt back in its input box. The deck does not type over it, so messages can wait past the 60 seconds, until you send that prompt or another one.
+- A message the agent already had in its own queue when you interrupted it is not taken back.
+- A button you press on a card is sent without this wait.
+
 ### Long turns
 
 - OpenCode, Pi and Claude Code keep a message queued behind a busy turn for as long as the turn lasts; after an hour without the agent starting on it, the card shows the reminder from [Retry or cancel a message](#retry-or-cancel-a-message).
@@ -70,7 +80,7 @@ Run `dot-agent-deck hooks install` after upgrading the deck or an agent, then re
 | Devin | Takes messages by running `dot-agent-deck inbox fetch`. | No wake and no doorbell: ask it in its pane to run `dot-agent-deck inbox fetch`. |
 | Antigravity | Hooks hand messages over at the end of a busy turn. When `agy` is idle with an empty input box, the deck types the doorbell, before its first prompt too. | The deck rings only an `agy` it knows the pane runs: the command starts with `agy`, or the role declares `agent = "agy"` ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)). Once you typed into its pane, messages wait until you send `agy` a prompt with Enter. |
 
-Where messages wait with no doorbell, the card says `waiting for the agent to fetch it. Send it a prompt.`, and a prompt you type hands them over. If an update makes the doorbell misbehave in Claude Code, Codex or Antigravity, [turn it off for that agent](#turn-the-doorbell-off-for-an-agent).
+If an update makes the doorbell misbehave in Claude Code, Codex or Antigravity, [turn it off for that agent](#turn-the-doorbell-off-for-an-agent).
 
 If OpenCode 1.x's installation says it left `tui.json` unchanged, add the path it prints to that file's `plugin` list, keeping your other entries, and restart OpenCode from the deck:
 

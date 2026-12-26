@@ -450,6 +450,10 @@ enum Commands {
         /// (issue #2495). Sent by the bundled Pi extension.
         #[arg(long = "agent-session", allow_hyphen_values = true)]
         agent_session: Option<String>,
+        /// The turn ended because the person interrupted it (with `--type
+        /// finished`). Sent by the bundled Pi extension (issue #2944).
+        #[arg(long)]
+        interrupted: bool,
     },
     /// Read panes' console input modes for the daemon (PRD #2828). Run by the
     /// daemon, not by hand.
@@ -484,6 +488,20 @@ enum Commands {
         /// Print every page in reading order.
         #[arg(long, conflicts_with = "topic")]
         all: bool,
+    },
+    /// List what is new, changed and removed in the releases up to this
+    /// version (no network, no daemon). With no flag, the releases since the
+    /// version that ran before this one; it never marks anything as seen.
+    WhatsNew {
+        /// List the releases after this version (e.g. `0.52.0` or `v0.52.0`).
+        #[arg(long, value_name = "VERSION", value_parser = parse_whats_new_since)]
+        since: Option<semver::Version>,
+        /// List every release up to this version.
+        #[arg(long, conflicts_with = "since")]
+        all: bool,
+        /// Print one JSON document instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Check for a newer release and upgrade this machine's dot-agent-deck
     /// and DOT Deck desktop app, each through the way it was installed.
@@ -2604,6 +2622,13 @@ enum BeforeCommand {
     Refused(String),
 }
 
+/// `--since` for `dot-agent-deck whats-new`: a version, with or without a
+/// leading `v`. An invalid value is a usage error naming it (exit 2).
+fn parse_whats_new_since(value: &str) -> Result<semver::Version, String> {
+    dot_agent_deck::whats_new::parse_version(value)
+        .ok_or_else(|| format!("'{value}' is not a version such as 0.52.0"))
+}
+
 /// What happens on Windows before `command` runs (PRD #164); nothing does
 /// elsewhere, where `hand_over` and `preflight` both answer at once.
 ///
@@ -2623,7 +2648,7 @@ fn before_command(
     preflight: impl FnOnce(&[(String, String)]) -> Result<(), String>,
 ) -> BeforeCommand {
     let carried = match command {
-        Some(Commands::Docs { .. }) => return BeforeCommand::Run,
+        Some(Commands::Docs { .. } | Commands::WhatsNew { .. }) => return BeforeCommand::Run,
         Some(
             Commands::Hook { .. }
             | Commands::Inbox {
@@ -3301,6 +3326,7 @@ fn main() -> ExitCode {
             turn_reply_stdin,
             _turn_reply_failed,
             agent_session,
+            interrupted,
         }) => {
             let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {
                 Ok(id) => id,
@@ -3350,6 +3376,7 @@ fn main() -> ExitCode {
                     tool_name,
                     tool_detail,
                     agent_session,
+                    interrupted,
                 },
             );
             // Issue #318: present this pane's hook capability token.
@@ -3399,6 +3426,30 @@ fn main() -> ExitCode {
                 keep_worktree,
             };
             run_close_cli(args)
+        }
+        Some(Commands::WhatsNew { since, all, json }) => {
+            use dot_agent_deck::whats_new_cli::{self, Range};
+            let range = match (since, all) {
+                (Some(version), _) => Range::Since(version),
+                (None, true) => Range::All,
+                (None, false) => Range::Default,
+            };
+            match whats_new_cli::run(range, json) {
+                Ok(text) => {
+                    let mut out = std::io::stdout().lock();
+                    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+                        Ok(()) => ExitCode::SUCCESS,
+                        Err(e) => {
+                            eprintln!("error: cannot write the What's new list to stdout: {e}");
+                            ExitCode::FAILURE
+                        }
+                    }
+                }
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Some(Commands::Docs { topic, all }) => {
             use dot_agent_deck::embedded_docs::{self, DocsOutput};

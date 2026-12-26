@@ -1217,12 +1217,18 @@ impl AgentPtyRegistry {
     /// A due attempt refused counts on the schedule ([`scheduling_refused`]). Answers
     /// once the job was refused, taken back or written, not after the
     /// helper's completion.
+    ///
+    /// `after_dialog_holds` (PRD #2905): refuse the screen while the hold
+    /// after a Codex dialog stands, for the tick's and the typed driver's
+    /// checks, which ask again while they wait. The `e2e` build's request
+    /// passes neither's decision and asks once, so it isn't held.
     #[cfg(target_os = "linux")]
     pub(crate) async fn composer_probe(
         &self,
         pane_id: &str,
         agent_id: &str,
         ask: ProbeAsk,
+        after_dialog_holds: bool,
     ) -> ProbeOutcome {
         use crate::composer_probe::admission::{Attempt, Outside};
         let Some(h) = self.probe_handles(pane_id, agent_id) else {
@@ -1235,6 +1241,10 @@ impl AgentPtyRegistry {
         if ask != ProbeAsk::Lapse && !input.probe_due(Instant::now()) {
             return ProbeOutcome::NotDue;
         }
+        // Looked up before the writer is held; read once it is.
+        let generation = after_dialog_holds
+            .then(|| self.doorbell_generation(pane_id, agent_id))
+            .flatten();
         // Settle a pending permission now rather than at the observer's next
         // sweep, and before the keymap read, which an unsettled generation
         // answers `Unmeasured` (U3-03). A settlement already in flight (the
@@ -1290,13 +1300,23 @@ impl AgentPtyRegistry {
             },
         )
         .await;
+        #[cfg(test)]
+        self.admission_seam_run();
         // The frame the screen is read from, with its layout epoch and place
         // in the output, in one hold: the writer refuses the screen unless it
         // still stands (U3-03, R-D-U2-01).
         let marked = h.bus.clean_frame_marked();
         let mark = marked.as_ref().map(|(_, mark)| *mark);
         let frame = marked.map(|(grid, _)| grid);
-        let surface = surface_shows_composer(h.agent.as_ref(), frame.as_ref());
+        // PRD #2905: Codex's composer just after a dialog is no screen to
+        // check on yet: its hooks browser may open over the check's bytes. The
+        // tick or driver that asked may have looked before it was drawn.
+        // Asked whatever the frame shows, so a dialog on it is noted and
+        // starts the wait again.
+        let after_dialog = generation
+            .as_ref()
+            .is_some_and(|generation| self.generation_after_dialog(generation, true));
+        let surface = surface_shows_composer(h.agent.as_ref(), frame.as_ref()) && !after_dialog;
         // Issue #2130: on the frame the check is admitted on, Codex's status
         // line must still show the directory the generation was bound in.
         // Asked only of a frame that shows the composer, so a box holding a
@@ -1437,6 +1457,7 @@ impl AgentPtyRegistry {
         _pane_id: &str,
         _agent_id: &str,
         _ask: ProbeAsk,
+        _after_dialog_holds: bool,
     ) -> ProbeOutcome {
         ProbeOutcome::Unavailable
     }
@@ -1785,7 +1806,7 @@ impl AgentPtyRegistry {
             let (pane, agent) = (pane_id.to_string(), agent_id.to_string());
             runtime.spawn(async move {
                 let _request = request;
-                let outcome = registry.composer_probe(&pane, &agent, ask).await;
+                let outcome = registry.composer_probe(&pane, &agent, ask, true).await;
                 if ask == ProbeAsk::Lapse && matches!(outcome, ProbeOutcome::Refused(_)) {
                     input.probe_failed(Instant::now());
                 }

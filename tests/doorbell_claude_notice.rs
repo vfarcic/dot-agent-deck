@@ -374,7 +374,7 @@ fn doorbell_067_the_interrupt_notice_leaves_the_composer_ready() {
     );
 }
 
-/// Scenario: Take both recorded Claude releases' 24×80 and 40×120 composers and draw Claude Code's running-turn line (`✻ Cogitating… (esc to interrupt)`) on the row right above the composer's frame: the screen reads as a turn still running, so a ring past the busy bound waits, and so it does with a task list between that line and the composer. The recorded screen without it, the words in an agent's reply without the parentheses, and the line drawn in the transcript above a blank row or near the top do not (issue #2385).
+/// Scenario: Take both recorded Claude releases' 24×80 and 40×120 composers and draw Claude Code's running-turn line (`✻ Cogitating… (esc to interrupt)`) on the row right above the composer's frame: the screen reads as a turn still running, so a ring past the busy bound waits, and so it does with a task list between that line and the composer. The recorded screen without it, the words in an agent's reply without the parentheses, and the line drawn in the transcript above a blank row or near the top do not (issue #2385). Claude Code 2.1.358's spinner line without the words and its footer with them read as running too, and the line a finished turn leaves does not (issue #2985).
 #[spec("inbox/doorbell/067")]
 #[test]
 fn doorbell_067_a_running_turns_hint_holds_the_ring_past_the_busy_bound() {
@@ -429,6 +429,19 @@ fn doorbell_067_a_running_turns_hint_holds_the_ring_past_the_busy_bound() {
                 !turn_running(&CLAUDE_PROFILE, &g),
                 "{stem}: the same words high in the transcript"
             );
+            // Issue #2985: Claude Code 2.1.358's spinner line names no key,
+            // and its footer does, under the composer.
+            for (row, text, runs) in [
+                (hint_row, "✢ Moonwalking…", true),
+                (hint_row, "* Running the tests… (1s · ↓ 64 tokens)", true),
+                (hint_row, "✻ Crunched for 3s · done 12:07 AM", false),
+                (hint_row, "● Let me see… (a moment)", false),
+                (real.rows - 1, "  ⏸ manual mode on · esc to interrupt", true),
+            ] {
+                let mut g = real.clone();
+                draw(&mut g, row, 0, text, &style);
+                assert_eq!(turn_running(&CLAUDE_PROFILE, &g), runs, "{stem}: {text}");
+            }
         }
     }
 }

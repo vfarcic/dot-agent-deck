@@ -802,3 +802,103 @@ clear = false
     assert_eq!(planner.file("taken").matches(REPORT).count(), 1);
     assert_eq!(planner.enters(), 1, "{}", planner.state());
 }
+
+/// Scenario: An agent works on a message when its turn is interrupted, which Claude Code says only in its session's transcript. The card turns Idle, and a message posted then is not typed until the hold after an interrupt is over; it arrives after that.
+#[spec("inbox/windows-doorbell/012")]
+#[test]
+fn windows_doorbell_012_an_interrupted_turn_reads_idle_and_holds_the_next_message() {
+    // Long enough that a notice nothing held back would come well inside it.
+    const HOLD: Duration = Duration::from_secs(20);
+    let hold = HOLD.as_millis().to_string();
+    let mut env = DOORBELL.to_vec();
+    env.push(("DOT_AGENT_DECK_INBOX_INTERRUPT_HOLD_MS", &hold));
+    let daemon = Daemon::start_with(Start::Detached, &env);
+    let agent = Agent::start(&daemon, "raw-agent", Plays::Claude, Input::Raw);
+
+    // The deck starts the turn, and no Esc is typed: once the user has typed
+    // into an agent's pane, the deck types no notice there on Windows, where
+    // it cannot check the input box, so the end of the hold would not show.
+    publish(&agent.dir, "keep-working", "");
+    let first_body = "WINDOWS-INTERRUPTED-TASK-3d18";
+    let first = agent.post(first_body);
+    assert!(
+        wait_until(WAIT, || agent.status() == "thinking"),
+        "the turn never started. {}",
+        agent.state()
+    );
+    let interrupted = Instant::now();
+    publish(&agent.dir, "interrupt", "");
+    assert!(
+        wait_until(WAIT, || agent.status() == "idle"),
+        "the interrupted turn does not read Idle. {}",
+        agent.state()
+    );
+    assert!(
+        !agent.file("hooks").contains("Stop: "),
+        "a hook ended the turn, not the transcript. {}",
+        agent.state()
+    );
+
+    let body = "WINDOWS-HELD-TASK-a94e";
+    let id = agent.post(body);
+    let typed = wait_until(WAIT, || agent.notices(&id) > 0);
+    let after = interrupted.elapsed();
+    assert!(typed, "the hold never ended. {}", agent.state());
+    assert!(
+        after >= HOLD,
+        "the notice was typed {after:?} after the interrupt, inside the hold. {}",
+        agent.state()
+    );
+    agent.assert_delivered(&id, body);
+    agent.assert_delivered(&first, first_body);
+    assert_eq!(agent.enters(), 2, "{}", agent.state());
+}
+
+/// Scenario: Claude Code starts in a folder it does not trust yet and is about to ask its terminal whether it reads status reports. The deck answers before it is asked, and the answer arrives byte for byte, once, so the agent reports the question it waits at, and its card reads Needs Input. Nothing is typed at the question; once it is answered the session starts, the card reads Idle, and a message arrives.
+#[spec("startup-trust/windows/001")]
+#[test]
+fn startup_trust_windows_001_the_decks_answer_reaches_claude_code() {
+    let daemon = Daemon::start_with(Start::Detached, DOORBELL);
+    let pane = "trust-agent";
+    let (dir, mut env) = Agent::folder(&daemon, pane, Plays::Claude);
+    env.push(("DOT_AGENT_DECK_PANE_ID".into(), pane.into()));
+    env.push((pane_stand_in::ASKS_TRUST.into(), "1".into()));
+    let id = daemon.start_agent_with(StartAgentOptions {
+        command: Some(stand_in("stand_in_agent")),
+        cwd: Some(dir.to_str().expect("UTF-8").into()),
+        display_name: Some(pane.into()),
+        rows: ROWS,
+        cols: COLS,
+        env,
+        agent_type: Some(AgentType::ClaudeCode),
+        ..StartAgentOptions::default()
+    });
+    assert_eq!(
+        written(&dir, "answer").as_bytes(),
+        dot_agent_deck::status_osc::AHEAD_REPLY,
+        "the deck's answer did not arrive, as it was sent, before it was asked"
+    );
+    let agent = Agent {
+        daemon: &daemon,
+        pane,
+        id: id.clone(),
+        dir: dir.clone(),
+    };
+    assert!(
+        wait_until(WAIT, || agent.status() == "waiting_for_input"),
+        "the card does not say that the agent waits. {}",
+        agent.state()
+    );
+    publish(&dir, "trusted", "");
+    assert_eq!(
+        written(&dir, "at-the-question"),
+        "",
+        "typed at the question"
+    );
+
+    let agent = Agent::started(&daemon, pane, Plays::Claude, id, dir);
+    assert_eq!(agent.file("keys"), "", "{}", agent.state());
+    let body = "WINDOWS-AFTER-TRUST-TASK-6e27";
+    let message = agent.post(body);
+    agent.assert_delivered(&message, body);
+}

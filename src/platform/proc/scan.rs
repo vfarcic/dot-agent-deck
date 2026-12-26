@@ -498,7 +498,54 @@ impl CommandSessions {
             .map(|session| self.command_of(*session))
             .collect()
     }
+
+    /// These sessions without the ones that had ended: every process the table
+    /// lists in the session has, by `probe` (asked now, after the sample). An
+    /// agent's own helper of a few milliseconds, caught by one sample, would
+    /// otherwise read as a command until the next.
+    ///
+    /// A process that has exited and is not reaped yet has ended, although `ps`
+    /// still prints a command line for it. A program whose main thread alone
+    /// exited has not, although `ps` prints the same `<defunct>` for it: the
+    /// probe tells them apart ([`super::probe_command`]). One whose pid is free has too,
+    /// unless the sample read its command line while it ran: that one outlived
+    /// both reads and counts. A session with any other process stays. A process
+    /// that joined the session after the table was read is not in it, so a
+    /// session that lives on only through one is left out until the next
+    /// sample.
+    pub fn without_ended(
+        mut self,
+        table: &[ProcessInfo],
+        probe: impl Fn(i32) -> super::ProcessProbe,
+    ) -> Self {
+        let ended = |row: &ProcessInfo| match probe(row.pid) {
+            super::ProcessProbe::Exited => true,
+            super::ProcessProbe::Absent => row
+                .command_line
+                .read()
+                .is_none_or(|argv| argv.ends_with(PS_DEFUNCT)),
+            super::ProcessProbe::Started(_) | super::ProcessProbe::Unknown => false,
+        };
+        self.sessions.retain(|session| {
+            let mut rows = table
+                .iter()
+                .filter(|row| row.session_id == *session)
+                .peekable();
+            rows.peek().is_none() || rows.any(|row| !ended(row))
+        });
+        let sessions = &self.sessions;
+        self.same_command
+            .retain(|inner, outer| sessions.contains(inner) && sessions.contains(outer));
+        self
+    }
 }
+
+/// What `ps` ends the command line of an exited, unreaped process with
+/// (procps-ng 4.0.4: `[true] <defunct>`), and that of a running program whose
+/// main thread exited. Believed only of a pid that is free
+/// by now ([`CommandSessions::without_ended`]), so a running process that
+/// writes it into its own command line still counts.
+const PS_DEFUNCT: &str = "<defunct>";
 
 impl From<HashSet<i32>> for CommandSessions {
     /// Sessions with no pairs: each is a command of its own.
@@ -1704,6 +1751,59 @@ mod tests {
         // a pane whose agent kind was never measured costs no argv read and is
         // still classified.
         assert_eq!(descendant_shell_activity(&table, 100, &[]), Some(true));
+    }
+
+    /// A command that has ended is not running, in a pane with no measured
+    /// shapes too: one exited and unreaped, one reaped that the sample read no
+    /// live command line of, and one whose child is gone as well. A session with
+    /// a process that still runs, cannot be probed, or ran at both reads counts.
+    #[test]
+    fn a_session_that_ended_during_the_sample_is_not_a_command() {
+        let mut table = vec![
+            row(100, 1, 100, "codex"),
+            row(200, 100, 200, "git status"),
+            row(300, 100, 300, "bash -c build"),
+            row(301, 300, 300, "cc"),
+        ];
+        table[1].command_line = CommandLine::Unavailable;
+        table[2].command_line = CommandLine::Read("[bash] <defunct>".into());
+        table[3].command_line = CommandLine::NotSampled;
+        // A detached command has no terminal; a session leader that has one is
+        // a nested terminal, which the walk does not count.
+        for command in &mut table[1..] {
+            command.has_controlling_tty = false;
+        }
+        let sessions = || {
+            let mut sessions =
+                command_sessions_in_pane(&table, 100, &[], None, None, &HashSet::new())
+                    .expect("the agent is in the table");
+            assert_eq!(sessions.sessions, HashSet::from([200, 300]));
+            sessions.same_command.insert(300, 200);
+            sessions
+        };
+        use crate::platform::proc::ProcessProbe::{self, Absent, Exited, Started, Unknown};
+        let left = |table: &[ProcessInfo], probes: [ProcessProbe; 3]| {
+            sessions().without_ended(table, |pid| match pid {
+                200 => probes[0],
+                300 => probes[1],
+                _ => probes[2],
+            })
+        };
+        let only = |session| CommandSessions::from(HashSet::from([session]));
+        assert_eq!(left(&table, [Started(1); 3]), sessions());
+        assert_eq!(left(&table, [Unknown; 3]), sessions());
+        assert_eq!(left(&table, [Absent, Started(1), Started(1)]), only(300));
+        assert_eq!(left(&table, [Absent, Exited, Started(1)]), only(300));
+        for leader in [Absent, Exited] {
+            for child in [Absent, Exited] {
+                let none = left(&table, [Exited, leader, child]);
+                assert_eq!(none, CommandSessions::default(), "{leader:?} {child:?}");
+            }
+        }
+        let mut read = table.clone();
+        read[1].command_line = CommandLine::Read("git status".into());
+        assert_eq!(left(&read, [Absent; 3]), only(200), "it ran at both reads");
+        assert_eq!(left(&read, [Exited; 3]), CommandSessions::default());
     }
 
     /// Issue #862 — `fill_command_lines` records the argv phase's answers on the

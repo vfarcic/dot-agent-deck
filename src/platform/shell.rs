@@ -287,6 +287,46 @@ pub fn one_cmd_exe_line(command: &str) -> Result<&str, &'static str> {
     Ok(line)
 }
 
+/// Why nothing that needs `cmd.exe` is started in `folder`, a network path
+/// (PRD #2828): `cmd.exe` cannot have one as its working folder and carries on
+/// in `C:\Windows`. What to do comes first, as in a team's refusal.
+pub fn no_cmd_exe_on_the_network(folder: &str) -> String {
+    format!(
+        "connect the share to a drive letter, for example Z:, and start the agent there: {folder} \
+         is a network path, and Windows' `cmd.exe`, which this command needs, cannot run in one"
+    )
+}
+
+/// [`no_cmd_exe_on_the_network`] for the folder this process works in, for a
+/// program that is about to start `cmd.exe` in it.
+#[cfg(windows)]
+pub fn cmd_exe_refusal_here() -> Option<String> {
+    let here = std::env::current_dir().ok()?;
+    is_network_path(&here).then(|| no_cmd_exe_on_the_network(&shown_folder(&here)))
+}
+
+/// Whether `path` names a share (`\\server\share`), in which `cmd.exe` cannot
+/// work. A drive letter for a share is not one: `cmd.exe` works there.
+#[cfg(windows)]
+pub fn is_network_path(path: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        // `\\.\UNC\server\share`, and `\\?\unc\…`, which Windows reads alike.
+        Prefix::DeviceNS(name) | Prefix::Verbatim(name) => name.eq_ignore_ascii_case("UNC"),
+        _ => false,
+    }
+}
+
+/// `folder` as a message names it.
+#[cfg(windows)]
+pub fn shown_folder(folder: &std::path::Path) -> String {
+    super::paths::shown(&folder.to_string_lossy())
+}
+
 /// `shell`, ready to run the command line `command`: `<shell> -c <command>` on
 /// Unix, and `cmd.exe` with [`cmd_exe_line`] on Windows, which refuses a command
 /// of more than one line ([`one_cmd_exe_line`]).
@@ -306,6 +346,32 @@ pub fn shell_command(shell: &str, command: &str) -> std::io::Result<std::process
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2828: a share is one however its path spells it.
+    #[cfg(windows)]
+    #[test]
+    fn every_spelling_of_a_share_is_a_network_path() {
+        for share in [
+            r"\\server\share\proj",
+            r"//server/share/proj",
+            r"\\?\UNC\server\share\proj",
+            r"\\?\unc\server\share\proj",
+            r"\\.\UNC\server\share\proj",
+            r"\\.\unc\server\share",
+        ] {
+            let share = std::path::Path::new(share);
+            assert!(is_network_path(share), "{}", share.display());
+            assert!(crate::platform::fsperm::is_on_network(share));
+        }
+        for local in [
+            r"C:\proj",
+            r"\\?\C:\proj",
+            r"\\.\C:\UNC",
+            r"UNC\server\share",
+        ] {
+            assert!(!is_network_path(std::path::Path::new(local)), "{local}");
+        }
+    }
 
     /// Audit N1: what `CommandLineToArgvW` would split after a quote, wherever
     /// the blank is, and a line break, are found; text without them is not.

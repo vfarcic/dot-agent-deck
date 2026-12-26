@@ -846,9 +846,21 @@ pub fn process_is_gone(pid: u32) -> bool {
 
 /// PRD #2828: whether process `pid` has ended: no process has the number, or
 /// the one that has it exited and somebody still holds it open. One this user
-/// may not query reads as running, and so does one that ended with the code
-/// `STILL_ACTIVE`.
+/// may not query reads as running.
 pub fn process_has_ended(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    match open_process(pid, PROCESS_SYNCHRONIZE) {
+        Ok(None) => return true,
+        // A process that ended with the code `STILL_ACTIVE` (259) has ended
+        // all the same, which its code alone does not say.
+        // SAFETY: `process` is open with the right to wait on it.
+        Ok(Some(process)) => {
+            return unsafe { WaitForSingleObject(process.0, 0) } == WAIT_OBJECT_0;
+        }
+        Err(_) => {}
+    }
+    // One this user may query and not wait for.
     match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
         Ok(None) => true,
         Ok(Some(process)) => {
@@ -1063,8 +1075,8 @@ fn started_by(pid: u32, listed: Vec<u32>) -> Option<Vec<(u32, u64)>> {
 ///
 /// Windows keeps a process's recorded parent pid after that parent exits, and
 /// reuses pids, so the recorded pid can name an unrelated process started
-/// later. A recorded parent that cannot be opened (it exited, or this user may
-/// not query it), or that started after `pid` did (its pid was reused), is
+/// later. A recorded parent that exited, held open by somebody or not, that
+/// cannot be opened (this user may not query it), or that started after `pid` did (its pid was reused), is
 /// answered as `Some(0)`: the walk in [`super::descends_from_with`] then ends
 /// as "not a descendant", as an orphan reparented to init does on Linux.
 /// [`placement_parent_of`] answers `None` there instead.
@@ -1074,16 +1086,38 @@ pub fn parent_pid_of(pid: u32) -> Option<u32> {
 
 /// R2-fix4 (U2): [`parent_pid_of`] for a walk that must not read "cannot
 /// follow" as "outside": `None` where that answers `Some(0)` for a recorded
-/// parent that cannot be opened or started after `pid` did, so the walk ends
+/// parent that exited, cannot be opened or started after `pid` did, so the walk ends
 /// [`super::Ancestry::Unreadable`]. A recorded parent of 0 stays `Some(0)`.
 pub fn placement_parent_of(pid: u32) -> Option<u32> {
     followable_parent(pid).flatten()
 }
 
+/// [`parent_pid_of`] for a walk that looks for one process above `pid`, such as
+/// a pane's: a recorded parent that exited and is still held open is answered
+/// too. The deck holds a pane's process that way, so what it left behind is
+/// still found below it. The snapshot does not list such a parent, so the walk
+/// ends there; whether [`ended_and_held`] says it ended or vanished.
+pub fn parent_even_ended_of(pid: u32) -> Option<u32> {
+    named_parent(pid).map(|parent| parent.unwrap_or(0))
+}
+
+/// Whether process `pid` exited and somebody still holds it open, as
+/// PowerShell does for what `Start-Process -PassThru` started. Its number is
+/// no other process's until they let go.
+pub fn ended_and_held(pid: u32) -> bool {
+    process_has_ended(pid) && !process_is_gone(pid)
+}
+
 /// `pid`'s recorded parent, `Some(None)` when the walk cannot follow it (it
-/// cannot be opened, or started after `pid` did), and `None` when the
+/// exited, cannot be opened, or started after `pid` did), and `None` when the
 /// snapshot does not list `pid`.
 fn followable_parent(pid: u32) -> Option<Option<u32>> {
+    named_parent(pid).map(|parent| parent.filter(|p| *p == 0 || !process_has_ended(*p)))
+}
+
+/// [`followable_parent`], a parent that exited and is still held open
+/// included.
+fn named_parent(pid: u32) -> Option<Option<u32>> {
     let recorded = recorded_parent(pid)?;
     if recorded == 0 {
         return Some(Some(0));
@@ -1363,6 +1397,21 @@ mod tests {
         drop(held);
     }
 
+    /// PRD #2828: 259 is an exit code like any other, though Windows also
+    /// answers it for a process that runs.
+    #[test]
+    fn a_process_that_ended_with_code_259_has_ended() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "259"])
+            .spawn()
+            .expect("spawn it");
+        assert_eq!(child.wait().expect("it ends").code(), Some(259));
+        // `child` holds it open.
+        assert!(!process_is_gone(child.id()));
+        assert!(process_has_ended(child.id()));
+        assert!(ended_and_held(child.id()));
+    }
+
     /// PRD #2828: a listed child can end and another program get its number
     /// before the number is looked up. That program is nobody's child here,
     /// though it started after the parent did.
@@ -1429,6 +1478,84 @@ mod tests {
         let _ = force_kill_pid(pid);
         let _ = child.wait();
         assert_eq!(read, (Some(me), Some(true), Some(false)));
+    }
+
+    /// PRD #2828: a program whose launcher exited while somebody still holds
+    /// the launcher open is a person's, as it is once the handle is let go. It
+    /// is an agent's when that launcher was a pane's process, which the deck
+    /// holds open after it ends, or when the launcher runs in a pane. A caller
+    /// that has itself exited is nobody's.
+    #[test]
+    fn what_a_launcher_that_exited_but_is_held_open_left_is_a_persons_unless_it_was_a_pane() {
+        use crate::request_origin::{Origin, PLATFORM, PaneProcesses, classify_with};
+        // `Child` holds the launcher open until it is dropped.
+        let mut launcher = std::process::Command::new("cmd")
+            .args(["/C", "start", "/B", "ping", "-n", "30", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the launcher");
+        launcher.wait().expect("the launcher exits");
+        let left = named_as_children_of(launcher.id())
+            .expect("a process list")
+            .into_iter()
+            .find(|pid| {
+                command_line_of(*pid)
+                    .is_some_and(|args| args.iter().any(|arg| arg.contains("127.0.0.1")))
+            })
+            .expect("what it started runs on");
+        let held = !process_is_gone(launcher.id());
+        let parent = parent_pid_of(left);
+        let placed = placement_parent_of(left);
+        let mut running = spawn_helper_tree();
+        let elsewhere = PaneProcesses::running([running.id()]);
+        let of_a_person = classify_with(Some(left), &elsewhere, &PLATFORM);
+        let of_a_pane = classify_with(
+            Some(left),
+            &PaneProcesses::running([launcher.id()]),
+            &PLATFORM,
+        );
+        let below_it =
+            [launcher.id(), running.id()].map(|root| super::super::descends_from(left, root));
+        let ended = classify_with(Some(launcher.id()), &elsewhere, &PLATFORM);
+        let _ = force_kill_pid(left);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let child = loop {
+            let found = named_as_children_of(running.id())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|pid| {
+                    command_line_of(*pid)
+                        .is_some_and(|args| args.iter().any(|arg| arg.contains("127.0.0.1")))
+                });
+            if found.is_some() || std::time::Instant::now() > deadline {
+                break found;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let below = child.map(|child| {
+            classify_with(
+                Some(child),
+                &PaneProcesses::running([running.id()]),
+                &PLATFORM,
+            )
+        });
+        if let Some(child) = child {
+            let _ = force_kill_pid(child);
+        }
+        let _ = running.kill();
+        let _ = running.wait();
+
+        assert!(held, "the exited launcher is still held open");
+        assert_eq!(parent, Some(0), "an exited parent is not one that runs");
+        assert_eq!(placed, None, "nor taken for a place outside");
+        assert_eq!(of_a_person, Origin::Person);
+        assert_eq!(of_a_pane, Origin::Pane, "the pane's own process ended");
+        assert_eq!(below_it, [Some(true), Some(false)]);
+        assert_eq!(ended, Origin::Unknown, "a caller that has exited");
+        assert_eq!(below, Some(Origin::Pane), "a live agent's child");
     }
 
     /// PRD #2828: the arguments read from outside are the ones a program was

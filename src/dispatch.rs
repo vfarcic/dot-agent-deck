@@ -700,19 +700,28 @@ async fn create_dispatch_worktree(
     .await
 }
 
+/// `path` as a reply shows it ([`crate::platform::paths::shown`]): a `--dir`
+/// target is kept as `\\?\C:\…` on Windows, which nobody types.
+fn shown(path: &Path) -> String {
+    crate::platform::paths::shown(&path.to_string_lossy())
+}
+
 /// PRD #468: a `dispatch --dir <path>` target as an absolute, symlink-free
 /// path, refused unless it names an existing directory. The CLI calls it
 /// against its own working directory before sending; the daemon calls it again
-/// on the path it receives, which the CLI made absolute.
+/// on the path it receives, which the CLI made absolute. A folder of a drive
+/// connected to a share keeps its drive letter
+/// ([`crate::platform::paths::under_its_drive_letter`]): the unit is started in
+/// it by this spelling.
 pub fn resolve_existing_dir(path: &Path) -> Result<PathBuf, String> {
     if path.as_os_str().is_empty() {
         return Err("--dir needs a path; use `--dir .` for the directory you are in".to_string());
     }
-    let dir = std::fs::canonicalize(path).map_err(|e| format!("--dir {}: {e}", path.display()))?;
+    let dir = std::fs::canonicalize(path).map_err(|e| format!("--dir {}: {e}", shown(path)))?;
     if !dir.is_dir() {
-        return Err(format!("--dir {}: not a directory", path.display()));
+        return Err(format!("--dir {}: not a directory", shown(path)));
     }
-    Ok(dir)
+    Ok(crate::platform::paths::under_its_drive_letter(path, &dir).unwrap_or(dir))
 }
 
 /// PRD #468: a checked `--dir` target.
@@ -722,12 +731,11 @@ struct ExistingDir {
     /// config read compare against and read from.
     canonical: PathBuf,
     /// Where the unit is rooted: the spelling of a worktree the deck records
-    /// for removal that names the same directory, else [`Self::canonical`].
-    /// The removal guards compare a recorded worktree with the agents rooted in
-    /// it by spelling, so a unit rooted at another spelling of the same
-    /// directory would not hold it against that worktree's cleanup, and the
-    /// last close of the earlier unit could remove the directory under it
-    /// (Qodo on PR #2424; a symlinked parent such as macOS `/var`).
+    /// for removal that names the same directory, else as
+    /// [`resolve_existing_dir`] spells it. The registry of worktrees is keyed
+    /// by spelling, so only a unit rooted at the recorded one finds the entry
+    /// when it closes (Qodo on PR #2424; a symlinked parent such as macOS
+    /// `/var`).
     spawn_at: PathBuf,
 }
 
@@ -737,12 +745,14 @@ fn place_in_existing_dir(dir: &str, recorded: &[PathBuf]) -> Result<ExistingDir,
     if !Path::new(dir).is_absolute() {
         return Err(format!("--dir {dir}: the daemon needs an absolute path"));
     }
-    let canonical = resolve_existing_dir(Path::new(dir))?;
+    let resolved = resolve_existing_dir(Path::new(dir))?;
+    let canonical = std::fs::canonicalize(&resolved)
+        .map_err(|e| format!("--dir {}: {e}", shown(Path::new(dir))))?;
     let spawn_at = recorded
         .iter()
         .find(|worktree| std::fs::canonicalize(worktree).is_ok_and(|c| c == canonical))
         .cloned()
-        .unwrap_or_else(|| canonical.clone());
+        .unwrap_or(resolved);
     Ok(ExistingDir {
         canonical,
         spawn_at,
@@ -820,7 +830,7 @@ fn occupied_dir_refusal(
          work there ({names}){files_clause}. Two units in one directory overwrite each other's \
          coordination files, so this dispatch was refused and nothing was started. Wait for \
          them to finish and close them, or dispatch without --dir to start in a new worktree.",
-        dir = dir.display(),
+        dir = shown(dir),
         count = occupants.len(),
         names = names.join(", "),
     ))
@@ -1128,7 +1138,7 @@ fn dispatch_prompt(
              delete it). If you need to leave behind something the report itself cannot \
              carry — a large artifact, a generated file someone will open later — write it \
              under the main checkout instead: {}",
-            main_worktree.display()
+            shown(main_worktree)
         ));
     }
     prompt
@@ -1273,34 +1283,34 @@ pub async fn handle_dispatch_at(
     // by which time the unit's agents are in the registry the next check
     // reads: so two `--dir` dispatches into one directory cannot both pass,
     // and a worktree cleanup counts the directory as in use meanwhile instead
-    // of removing it under the starting unit (Qodo on PR #2424). The hold is
-    // taken on the unit's own spelling, which is what removals compare.
+    // of removing it under the starting unit (Qodo on PR #2424). It is held in
+    // the unit's own spelling and in its canonical form, so a dispatch or a
+    // removal that names it another way finds it held.
     let _hold = match &existing_dir {
         None => None,
         Some(dir) => {
-            let hold = match ctx.registry.hold_dir_for_dispatch(&unit_dir) {
+            let hold = match ctx.registry.hold_dir_for_dispatch(&unit_dir, dir) {
                 Ok(hold) => hold,
                 Err(crate::agent_pty::DispatchDirRefusal::AlreadyHeld) => {
                     return refuse(format!(
                         "another dispatch is starting a unit in {} right now, so this one was \
                          refused and nothing was started for it. Wait for that dispatch's reply.",
-                        dir.display()
+                        shown(dir)
                     ));
                 }
                 Err(crate::agent_pty::DispatchDirRefusal::BeingRemoved(held)) => {
                     return refuse(format!(
                         "{} is being removed (the deck is cleaning up {}), so nothing was \
                          started there",
-                        dir.display(),
-                        held.display()
+                        shown(dir),
+                        shown(&held)
                     ));
                 }
             };
             let records = ctx.registry.agent_records_for_worktree_cleanup();
-            // Read after the hold: a removal holding another spelling of the
-            // target (its worktree entry already taken, so the spelling choice
-            // above could not find it) was taken before the hold, and is
-            // caught below by resolving it (Qodo on PR #2424).
+            // Read after the hold and resolved below: a removal whose
+            // directory had no canonical form when it was taken is held only as
+            // that removal spelled it (Qodo on PR #2424).
             let removing = ctx.registry.removal_holds();
             let caller = ctx.caller.as_ref().map(|c| c.agent_id.clone());
             let target = dir.clone();
@@ -1311,8 +1321,8 @@ pub async fn handle_dispatch_at(
                     return Some(format!(
                         "{} is being removed (the deck is cleaning up {}), so nothing was \
                          started there",
-                        target.display(),
-                        held.display()
+                        shown(&target),
+                        shown(held)
                     ));
                 }
                 // A removal that finished before the hold was taken has
@@ -1320,7 +1330,7 @@ pub async fn handle_dispatch_at(
                 if !target.is_dir() {
                     return Some(format!(
                         "--dir {}: the directory no longer exists, so nothing was started",
-                        target.display()
+                        shown(&target)
                     ));
                 }
                 occupied_dir_refusal(&records, &target, caller.as_deref(), |p| {
@@ -1331,7 +1341,7 @@ pub async fn handle_dispatch_at(
             .unwrap_or_else(|e| {
                 Some(format!(
                     "the check for live agents in {} could not run ({e}), so nothing was started",
-                    dir.display()
+                    shown(dir)
                 ))
             });
             if let Some(refusal) = refusal {
@@ -1500,7 +1510,7 @@ pub async fn handle_dispatch_at(
             if existing_dir.is_some() {
                 return refuse(format!(
                     "{why} (no worktree or branch was created, and {} was not removed)",
-                    unit_dir.display()
+                    shown(&unit_dir)
                 ));
             }
             let outcome = rollback_dispatched_worktree(
@@ -1689,7 +1699,7 @@ pub async fn handle_dispatch_at(
                     };
                     let mut opened = format!(
                         "{SPAWNED_OPENING} {what} for '{name}' in {}",
-                        unit_dir.display()
+                        shown(&unit_dir)
                     );
                     if let Some(branch) = &branch {
                         opened.push_str(&format!(" on branch {branch}"));
@@ -1725,7 +1735,7 @@ pub async fn handle_dispatch_at(
             message: format!(
                 "dispatch: {e}. Nothing was removed: {} is kept, and once the deck is running \
                  again the unit is listed by `dot-agent-deck interrupted list`.",
-                unit_dir.display()
+                shown(&unit_dir)
             ),
             worktree_dir: unit_dir,
             success: false,
@@ -1740,7 +1750,7 @@ pub async fn handle_dispatch_at(
             message: format!(
                 "dispatch: spawn failed: {e} (no worktree or branch was created, and {} was not \
                  removed)",
-                unit_dir.display()
+                shown(&unit_dir)
             ),
             worktree_dir: unit_dir,
             success: false,
@@ -1791,7 +1801,7 @@ async fn create_and_record_worktree(
                 message: format!(
                     "dispatch: worktree {} is already claimed by another dispatch. \
                      Wait for it to finish, or dispatch under a different name.",
-                    paths.worktree_dir.display()
+                    shown(&paths.worktree_dir)
                 ),
                 unit_id: None,
             });
@@ -1812,7 +1822,7 @@ async fn create_and_record_worktree(
                      `git -C {clone} branch -D {branch}` first if you are done with it.",
                     branch = paths.branch,
                     name = name,
-                    clone = clone_dir.display(),
+                    clone = shown(clone_dir),
                 ),
                 unit_id: None,
             });
@@ -1849,7 +1859,7 @@ fn rollback_note(outcome: &RollbackOutcome, worktree_dir: &Path, branch: &str) -
              in it, and removing it would delete their working directory underneath \
              them. Close them to release it. Branch {branch} is retained too, so this \
              dispatch name stays wedged until then.)",
-            wt = worktree_dir.display(),
+            wt = shown(worktree_dir),
         ),
         // Issue #1958: all the rollback knows is that another close took over
         // the worktree's cleanup. That close may have kept the tree, or may
@@ -1858,7 +1868,7 @@ fn rollback_note(outcome: &RollbackOutcome, worktree_dir: &Path, branch: &str) -
             " (another close took over the cleanup of the worktree {wt}, so this rollback \
              left the worktree and its branch {branch} untouched. If they remain, remove \
              them before reusing this dispatch name.)",
-            wt = worktree_dir.display(),
+            wt = shown(worktree_dir),
         ),
     }
 }
@@ -1899,14 +1909,12 @@ enum RollbackOutcome {
 /// somehow outlived its teardown must cost a retained directory, not a deleted
 /// working directory.
 ///
-/// The guard is
-/// [`agents_rooted_in_worktree`](crate::worktree::agents_rooted_in_worktree),
-/// the counting form of the
-/// [`worktree_still_in_use`](crate::worktree::worktree_still_in_use)
-/// predicate the tab-close path in `daemon_protocol` asks before its own removal
-/// — one is defined in terms of the other, so the two call sites cannot drift on
-/// what "rooted in" means, and the count is what lets the message name how many
-/// agents the user has to close. Note the hazard here differs in kind from #236's (the
+/// The guard is the removal hold
+/// ([`hold_for_removal`](crate::close_agents::hold_for_removal)) the tab-close
+/// path in `daemon_protocol` takes before its own removal, so the two call sites
+/// cannot drift on what "rooted in" means, and no agent starts in the tree while
+/// it is being removed. When it is refused,
+/// [`AgentPtyRegistry::agents_in_dir`] counts the agents the message tells the user to close. Note the hazard here differs in kind from #236's (the
 /// tab-close path's "never force-remove a dirty tree"): this is about live
 /// processes, not uncommitted content, which is why `Force` is still correct once
 /// the tree is genuinely empty of agents.
@@ -1935,11 +1943,20 @@ async fn rollback_dispatched_worktree(
     clone_dir: &Path,
     branch: &str,
 ) -> RollbackOutcome {
-    let live = crate::worktree::agents_rooted_in_worktree(
-        &registry.agent_records_for_worktree_cleanup(),
-        worktree_dir,
-    );
-    if live > 0 {
+    // Held until this returns, so nothing starts in the tree while it is
+    // removed. It and the count compare the folders the registry recorded, so
+    // neither waits for another agent's folder.
+    let Some(_removal_hold) = crate::close_agents::hold_for_removal(registry, worktree_dir).await
+    else {
+        // At least one: what refused the hold may be gone by now, or be a pane
+        // between two agents.
+        let live = {
+            let (registry, dir) = (Arc::clone(registry), worktree_dir.to_path_buf());
+            tokio::task::spawn_blocking(move || registry.agents_in_dir(&dir))
+                .await
+                .unwrap_or(1)
+                .max(1)
+        };
         tracing::warn!(
             worktree = %worktree_dir.display(),
             live,
@@ -1948,7 +1965,8 @@ async fn rollback_dispatched_worktree(
              (and its branch) in place rather than deleting their working directory"
         );
         return RollbackOutcome::Retained { live };
-    }
+    };
+    registry.pause_point("rollback-worktree-checked").await;
 
     // Issue #1958: take cleanup ownership through the registry entry BEFORE
     // deleting anything. A close that ended this dispatch while it was starting
@@ -2160,8 +2178,8 @@ fn unit_config_disagreement(
          the unit reads in {} ({detail}). The unit runs from its own worktree's config, \
          which is cut from a commit: commit the change to .dot-agent-deck.toml and \
          dispatch again",
-        config_dir.display(),
-        unit_dir.display()
+        shown(config_dir),
+        shown(unit_dir)
     )))
 }
 
@@ -3750,7 +3768,8 @@ mod tests {
                 result.message.starts_with(SPAWNED_OPENING)
                     && result.message.contains("orchestration 'continue-team'")
                     && result.message.contains(&format!(
-                        "in {target_arg} on branch feature/analysis (an existing directory"
+                        "in {} on branch feature/analysis (an existing directory",
+                        shown(Path::new(&target_arg))
                     )),
                 "the reply names the directory, its branch and that it is an existing one: {}",
                 result.message
@@ -4256,6 +4275,76 @@ mod tests {
         );
         assert!(!worktree_dir.exists());
         assert!(!branch_exists(tmp.path(), &repo, "agent/dispatch-survivor"));
+    }
+
+    /// Scenario: a dispatch's spawn failed, and an agent starts in its worktree
+    /// while the rollback is between its check and the removal. The start is
+    /// refused, or the worktree stays, and once the rollback is done nothing
+    /// holds the folder. Two agents on their way there before the check keep the
+    /// worktree, its branch and its record, and both are counted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_rollback_never_removes_the_tree_under_an_agent_started_meanwhile() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_repo_in(tmp.path(), &repo);
+        let worktree_dir = tmp.path().join("repo-dispatch-late");
+        let branch = "agent/dispatch-late";
+        create_worktree(&repo, &worktree_dir, branch, Creator::dispatch("late"))
+            .await
+            .unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let worktrees = new_worktree_registry();
+        record_worktree(&worktrees, &worktree_dir, &repo);
+
+        let (checked, go_on) = registry.pause_at_for_test("rollback-worktree-checked");
+        let rollback = {
+            let (registry, worktrees) = (registry.clone(), worktrees.clone());
+            let (worktree_dir, repo) = (worktree_dir.clone(), repo.clone());
+            tokio::spawn(async move {
+                rollback_dispatched_worktree(&registry, &worktrees, &worktree_dir, &repo, branch)
+                    .await
+            })
+        };
+        checked.await.expect("the rollback has checked the tree");
+        let started = registry.reserve_spawn_in_for_test(&worktree_dir);
+        let _ = go_on.send(());
+        let outcome = rollback.await.unwrap();
+        assert!(
+            started.is_err() || worktree_dir.exists(),
+            "the worktree was removed under an agent started in it"
+        );
+        assert!(
+            matches!(
+                started,
+                Err(crate::agent_pty::AgentPtyError::DirBeingRemoved(_))
+            ),
+            "{started:?}"
+        );
+        let branch_cleanup_failed = false;
+        assert_eq!(
+            outcome,
+            RollbackOutcome::Reclaimed {
+                branch_cleanup_failed
+            }
+        );
+        assert!(!worktree_dir.exists());
+
+        create_worktree(&repo, &worktree_dir, branch, Creator::dispatch("late"))
+            .await
+            .unwrap();
+        record_worktree(&worktrees, &worktree_dir, &repo);
+        let starting = registry
+            .reserve_spawn_in_for_test(&worktree_dir)
+            .expect("the hold ends with the rollback");
+        let second = registry.reserve_spawn_in_for_test(&worktree_dir).unwrap();
+        let outcome =
+            rollback_dispatched_worktree(&registry, &worktrees, &worktree_dir, &repo, branch).await;
+        assert_eq!(outcome, RollbackOutcome::Retained { live: 2 });
+        assert!(worktree_dir.exists() && branch_exists(tmp.path(), &repo, branch));
+        assert!(worktrees.lock().unwrap().contains_key(&worktree_dir));
+        registry.release_spawn_for_test(&starting);
+        registry.release_spawn_for_test(&second);
     }
 
     /// PR #2431 round 5: a single-agent dispatch `name`, with a caller and a
@@ -5844,7 +5933,7 @@ mod tests {
         ];
         let refusal = occupied_dir_refusal(&records, &dir, Some("7"), canonical)
             .expect("another live agent in the directory must be refused");
-        assert!(refusal.contains(&dir.display().to_string()), "{refusal}");
+        assert!(refusal.contains(&shown(&dir)), "{refusal}");
         assert!(refusal.contains("busy-worker"), "{refusal}");
         assert!(
             !refusal.contains("analyst"),
@@ -5859,6 +5948,31 @@ mod tests {
         );
         assert!(!refusal.contains("unrelated.md"), "{refusal}");
         assert!(refusal.contains("without --dir"), "{refusal}");
+    }
+
+    /// PRD #2828: a `--dir` target on Windows is kept in the form its paths take
+    /// once resolved. The replies name it as the user knows it: a drive or a
+    /// share.
+    #[test]
+    fn replies_name_a_windows_folder_in_its_ordinary_spelling() {
+        for (kept, named) in [
+            (r"\\?\C:\work\proj", r"C:\work\proj"),
+            (r"\\?\UNC\server\share\proj", r"\\server\share\proj"),
+        ] {
+            let kept = Path::new(kept);
+            let records = [dir_record("9", "busy", kept, None)];
+            let refusal = occupied_dir_refusal(&records, kept, None, Path::to_path_buf).unwrap();
+            assert!(
+                refusal.starts_with(&format!("{named} already")),
+                "{refusal}"
+            );
+            let left = RollbackOutcome::Retained { live: 1 };
+            let note = rollback_note(&left, kept, "b");
+            assert!(
+                note.contains(&format!("the worktree {named} was")),
+                "{note}"
+            );
+        }
     }
 
     /// Scenario: the caller is a role of an orchestration rooted in the target
@@ -5901,10 +6015,10 @@ mod tests {
         let tmp = crate::test_temp::tempdir().unwrap();
         let dir = canonical(tmp.path());
         let first = registry
-            .hold_dir_for_dispatch(&dir)
+            .hold_dir_for_dispatch(&dir, &dir)
             .expect("a free directory is held");
         assert_eq!(
-            registry.hold_dir_for_dispatch(&dir).err(),
+            registry.hold_dir_for_dispatch(&dir, &dir).err(),
             Some(crate::agent_pty::DispatchDirRefusal::AlreadyHeld),
             "a second dispatch is refused"
         );
@@ -5926,20 +6040,90 @@ mod tests {
             .hold_dir_for_removal(&dir)
             .expect("an unused directory can be held for removal");
         assert_eq!(
-            registry.hold_dir_for_dispatch(&dir.join("sub")).err(),
+            registry
+                .hold_dir_for_dispatch(&dir.join("sub"), &dir.join("sub"))
+                .err(),
             Some(crate::agent_pty::DispatchDirRefusal::BeingRemoved(
                 dir.clone()
             )),
             "a directory inside one being removed is refused"
         );
         drop(removal);
-        assert!(registry.hold_dir_for_dispatch(&dir).is_ok());
+        assert!(registry.hold_dir_for_dispatch(&dir, &dir).is_ok());
+    }
+
+    /// Scenario: one `--dir` dispatch is starting a unit in a directory when a
+    /// second names it by another spelling, here through a link, as a drive
+    /// letter names a share on Windows. The second is refused, whichever
+    /// spelling came first, and a removal finds the directory in use under
+    /// either (PRD #2828).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dir_being_started_is_held_under_its_other_spelling_too() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_repo_in(tmp.path(), &repo);
+        let real = canonical(tmp.path()).join("real");
+        std::fs::create_dir_all(real.join("wt")).unwrap();
+        let link = canonical(tmp.path()).join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (real, link) = (real.join("wt"), link.join("wt"));
+        let registry = Arc::new(AgentPtyRegistry::new());
+
+        for (first, second) in [(&link, &real), (&real, &link)] {
+            let held = registry.hold_dir_for_dispatch(first, &real).unwrap();
+            assert_eq!(
+                registry.hold_dir_for_dispatch(second, &real).err(),
+                Some(crate::agent_pty::DispatchDirRefusal::AlreadyHeld),
+                "{} while {} is held",
+                second.display(),
+                first.display()
+            );
+            for spelled in [first, second] {
+                assert!(registry.dir_in_use(spelled), "{}", spelled.display());
+                assert!(registry.hold_dir_for_removal(spelled).is_none());
+            }
+            drop(held);
+            assert!(!registry.dir_in_use(first) && !registry.dir_in_use(second));
+
+            let removal = registry.hold_dir_for_removal(first).unwrap();
+            assert!(registry.hold_dir_for_dispatch(second, &real).is_err());
+            drop(removal);
+        }
+
+        // The command itself, while a dispatch holds the link's spelling.
+        let (event_tx, _rx) = tokio::sync::broadcast::channel(64);
+        let ctx = DispatchContext {
+            caller_work: None,
+            working_dir: repo.clone(),
+            registry: registry.clone(),
+            event_tx,
+            worktrees: new_worktree_registry(),
+            default_command: None,
+            state: None,
+            caller: None,
+        };
+        let _held = registry.hold_dir_for_dispatch(&link, &real).unwrap();
+        let result = handle_dispatch_at(
+            &ctx,
+            "second",
+            "task",
+            Some(&crate::event::DispatchShape::SingleAgent),
+            LaunchChoice::default(),
+            Some(&real.to_string_lossy()),
+        )
+        .await;
+        assert!(
+            !result.success && result.message.contains("another dispatch is starting"),
+            "{}",
+            result.message
+        );
+        assert!(registry.agent_records().is_empty(), "nothing was started");
     }
 
     /// Scenario: a cleanup already holds a worktree for removal under a
     /// symlinked spelling, its registry entry taken, when a `--dir` dispatch
-    /// arrives with the resolved path. The lexical hold check cannot see it,
-    /// so the dispatch is refused by resolving the removal's spelling.
+    /// arrives with the resolved path. The dispatch is refused.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_dir_dispatch_is_refused_while_another_spelling_is_being_removed() {

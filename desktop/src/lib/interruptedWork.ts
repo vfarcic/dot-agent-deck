@@ -14,6 +14,8 @@
  * backend passes through as the daemon sent them, snake_case and all.
  */
 
+import { plainPath } from "./displayText";
+
 // ---------------------------------------------------------------------------
 // The daemon's answers.
 // ---------------------------------------------------------------------------
@@ -652,6 +654,8 @@ export const AUTO_RESTORE_COMMAND_PROMPT = "The agent's command gives it a task 
 export const AUTO_RESTORE_OLD_PROCESS_UNKNOWN = "The deck cannot tell whether this agent's old process is gone, so it did not start the agent over on its own. Start it over yourself once you know it has stopped.";
 /** PRD #2828: an agent whose folder another account can change. Its outcome's message names the folder. */
 export const AUTO_RESTORE_FOLDER_OPEN = "Another account on this computer can change the agent's folder, so the deck does not bring the agent back on its own. Restore it yourself, or close the folder to other accounts first.";
+/** PRD #2828: a team's agent whose folder is on a disk where no team starts. Its outcome's message names the folder. */
+export const RESTORE_TEAM_FOLDER = "The agent belongs to a team, and the deck starts no team on a disk that keeps no file permissions, such as FAT or exFAT. Move the project to a disk formatted with NTFS and start the team there.";
 /** PRD #2828: an agent that did not run as administrator, left by a deck that does. */
 export const AUTO_RESTORE_ELEVATED = "The deck runs as administrator, and as far as it knows this agent did not, so the deck does not bring it back on its own: it would run as administrator too. Restore it yourself if you want that.";
 /** Issue #2780: an agent whose item was no longer listed when the automatic restore came to it. */
@@ -698,6 +702,7 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   // PRD #1790 PR C: a forecast for an agent its card warns about.
   "outside-launcher": "It was not started through the deck's launcher.",
   "folder-open": AUTO_RESTORE_FOLDER_OPEN,
+  "team-folder": RESTORE_TEAM_FOLDER,
   "folder-on-network": "The agent's folder is on the network, and on Windows the deck does not bring an agent back there.",
   "auto-elevated": AUTO_RESTORE_ELEVATED,
   "idle-instance": "This on-demand worker was idle, and a restart brings back only the ones that were not.",
@@ -716,7 +721,7 @@ export function autoOutcomeReason(outcome: AutoOutcome): string | undefined {
   if (outcome.outcome === "restored") return undefined;
   const code = outcome.reason;
   // The daemon's own words name the folder.
-  if (code === "folder-open" && outcome.message !== undefined) return displayValue(outcome.message);
+  if ((code === "folder-open" || code === "team-folder") && outcome.message !== undefined) return displayValue(outcome.message);
   let known: string | undefined;
   if (code === "computer-restarted") known = AUTO_RESTORE_COMPUTER_RESTARTED;
   else if (code === "old-process-unknown") known = AUTO_RESTORE_OLD_PROCESS_UNKNOWN;
@@ -768,6 +773,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "folder-missing": "Refused: the agent's folder is not on disk.",
   "folder-unsafe": "Refused: another account could change the agent's folder, or the path to it.",
   "folder-open": AUTO_RESTORE_FOLDER_OPEN,
+  "team-folder": RESTORE_TEAM_FOLDER,
   "folder-on-network": "Refused: the agent's folder is on the network, and on Windows the deck does not bring an agent back there. Start the agent again yourself in that folder, or move the project to a disk of this computer.",
   "no-session-id": "Refused: the deck does not know which conversation the agent was in.",
   "session-id-invalid": "Refused: the conversation id the deck holds for the agent is not one it can resume.",
@@ -779,6 +785,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "not-resumed": "The agent started but did not come back into its conversation, so the deck stopped it before sending it anything. You can start it over in this worktree instead.",
   "task-unsafe": "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large).",
   "no-saved-task": "Refused: the unit's saved task is not there.",
+  "team-brief": "Refused: the deck could not write the instructions the team's lead starts with, so nothing was started.",
   "session-in-use": "Refused: another agent the deck runs is in this conversation now, or is being restored into it, or an agent the deck could not confirm it stopped may be in it, so two agents would write to one conversation.",
   "too-many-pending": "Refused: too many restores are waiting for their agents to start. Try again in a minute.",
   "bad-selection": "Refused: the request named an agent twice, named too many agents, or used an id that is too long.",
@@ -809,6 +816,20 @@ export function agentName(agent: ItemAgent, item: InterruptedItem): string {
 /** Whether a verdict offers a choice in the question: a resume, or a start-over. */
 export function offersChoice(verdict: RestoreVerdict): boolean {
   return verdict.kind === "resume" || verdict.kind === "start_over";
+}
+
+/** PRD #2828 — whether nobody can bring the agent back in its folder: a team's on a FAT disk, or any on the network. */
+const refusedForAll = (verdict: RestoreVerdict): boolean => verdict.kind === "none" && (verdict.reason === "team-folder" || verdict.reason === "folder-on-network");
+
+/**
+ * `offers_restore`: whether Restore is offered for `item`. It lists an agent,
+ * and not one nobody can bring back in its folder with no other agent to bring
+ * back or start over. For any other agent that cannot come back, the question
+ * says why.
+ */
+export function offersRestore(item: InterruptedItem | undefined): boolean {
+  const verdicts = item?.agents?.map((agent) => agent.restore) ?? [];
+  return verdicts.length > 0 && (verdicts.some(offersChoice) || !verdicts.some(refusedForAll));
 }
 
 /**
@@ -915,9 +936,9 @@ export function escapeControlAndBidi(value: string): string {
   return out;
 }
 
-/** `display_value`: escaped, and cut to {@link MAX_SHOWN_CHARS} characters, ending in `…` when it was. */
+/** `display_value`: a Windows path in its ordinary spelling, escaped, and cut to {@link MAX_SHOWN_CHARS} characters, ending in `…` when it was. */
 export function displayValue(value: string | null | undefined): string {
-  const chars = [...escapeControlAndBidi(value ?? "")];
+  const chars = [...escapeControlAndBidi(plainPath(value ?? ""))];
   return chars.length > MAX_SHOWN_CHARS ? `${chars.slice(0, MAX_SHOWN_CHARS).join("")}…` : chars.join("");
 }
 

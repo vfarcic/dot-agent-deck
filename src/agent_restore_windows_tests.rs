@@ -148,7 +148,7 @@ fn a_folder_others_can_change_keeps_the_decks_own_restore_out() {
     let project = root.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let cwd = project.to_str().unwrap();
-    assert_eq!(folder_refusal(cwd, None), None, "under the profile");
+    assert_eq!(folder_refusal(cwd, None, false), None, "under the profile");
 
     let grant = |rights: &str| {
         let icacls = crate::platform::exe_lookup::system_program("icacls.exe").unwrap();
@@ -160,9 +160,12 @@ fn a_folder_others_can_change_keeps_the_decks_own_restore_out() {
         assert!(set.status.success(), "{set:?}");
     };
     grant("RX");
-    assert_eq!(folder_refusal(cwd, None), None, "others may read it");
+    assert_eq!(folder_refusal(cwd, None, false), None, "others may read it");
     grant("M");
-    assert_eq!(folder_refusal(cwd, None), Some(RestoreReason::FolderOpen));
+    assert_eq!(
+        folder_refusal(cwd, None, false),
+        Some(RestoreReason::FolderOpen)
+    );
     let dir = verified_folder(cwd, None).expect("a person may start an agent there");
     let who = folder_open_to_others(&dir).unwrap();
     assert!(who.contains(r"\project` can be changed by"), "{who}");
@@ -184,7 +187,13 @@ fn a_folder_on_the_network_is_refused_as_one() {
         Some(RestoreRefusal::FolderOnNetwork)
     );
     assert_eq!(
-        folder_refusal(&share, None),
+        folder_refusal(&share, None, false),
         Some(RestoreReason::FolderOnNetwork)
     );
+    for of_a_team in [true, false] {
+        assert_eq!(
+            folder_nobody_restores_in(&share, of_a_team),
+            Some(RestoreReason::FolderOnNetwork)
+        );
+    }
 }

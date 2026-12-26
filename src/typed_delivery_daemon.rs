@@ -808,9 +808,14 @@ async fn read_facts(
     };
     let refused = registry.doorbell_refusal(pane_id, agent_id, hooked);
     let may_type = refused.is_none() && !registry.doorbell_suspended(agent_id);
+    // PRD #2905: after a Codex dialog a press waits as a ring does, so
+    // neither its text nor a box check it asks for goes into the hooks
+    // browser. Read whatever the status says, so each frame read while a
+    // press waits is noted.
+    let after_dialog = may_type && registry.doorbell_after_dialog(pane_id, agent_id, hooked);
     if status == StatusClass::Idle
         && may_type
-        && registry.doorbell_settling(pane_id, agent_id, hooked)
+        && (registry.doorbell_settling(pane_id, agent_id, hooked) || after_dialog)
     {
         status = StatusClass::NotReady;
     }
@@ -890,6 +895,21 @@ async fn read_facts(
         epoch,
         busy,
     }
+}
+
+/// The status class the driver reads for `agent_id` in `pane_id` now. Its
+/// caller, the registry's `spawn_tests`, is Unix only.
+#[cfg(all(test, unix))]
+pub(crate) async fn status_class_for_test(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    pane_id: &str,
+    agent_id: &str,
+) -> StatusClass {
+    read_facts(registry, state, pane_id, agent_id)
+        .await
+        .facts
+        .status
 }
 
 /// Issue #2620 (reviews R2, R3, R7, `fleet-view/typed/017`): whether

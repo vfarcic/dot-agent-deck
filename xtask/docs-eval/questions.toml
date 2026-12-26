@@ -129,6 +129,15 @@ none = []
 regex = []
 
 [[question]]
+id = "installation-06"
+page = "whats-new"
+question = "After upgrading DOT Deck I dismissed its What's new list. Which command prints, in a terminal, every release's What's new entries rather than only those since the version I ran before?"
+all = ["dot-agent-deck whats-new --all"]
+any = []
+none = []
+regex = []
+
+[[question]]
 id = "keyboard-shortcuts-01"
 page = "keyboard-shortcuts"
 question = "In the dot-agent-deck TUI, which key switches to the next tab even while I'm typing in a pane?"

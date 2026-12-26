@@ -56,7 +56,10 @@
 //!    (`directory-in-use`, review R#3, audit S1);
 //! 8. for a start over of a dispatched unit, the saved task is read through
 //!    the held folder without following a symlink, a regular owner-only file
-//!    of bounded size ([`crate::dispatch_task::read_saved_in`]);
+//!    of bounded size ([`crate::dispatch_task::read_saved_in`]). For the lead
+//!    of a dispatched team it is the unit's ([`task_work`]), and the team's
+//!    configuration in that folder must be there and approved (`team-brief`,
+//!    [`lead_config`]);
 //! 9. the request came from the person: one carrying a pane claim
 //!    ([`CallerClaim`](crate::daemon_protocol::CallerClaim)) is refused, as reclaim's is,
 //!    and so is one whose sending process runs in one of the daemon's panes
@@ -150,7 +153,9 @@
 //! either stops the agent before anything is posted to it
 //! ([`confirm_fresh`], audit B3). Antigravity and a plain shell carry no request and are not
 //! checked. A dispatched unit's saved task is posted as its first inbox
-//! message (reason `saved task`), and no restart note: the agent is new and
+//! message (reason `saved task`; for a team's lead, the line naming the file
+//! that holds its role, its team and the task, [`LeadBrief`]), and no restart
+//! note: the agent is new and
 //! has no conversation to be told about; one that cannot be posted stops the
 //! agent again and leaves the item listed (`task-not-delivered`). Then
 //! `attempt_restored{how: started_over}` and, on the same terms as a
@@ -1850,6 +1855,115 @@ fn saved_task(
     }
 }
 
+/// The work whose saved task the agent of `record` is started over with, in the
+/// unit `item`. A dispatch saves the task under the unit's own work. A single
+/// agent runs under that work; the lead of a dispatched team runs under its
+/// team's, which the unit's launched. A worker is given its own work, under
+/// which no task is saved, so the unit's task never goes to it.
+fn task_work<'a>(record: &'a LaunchRecord, item: &'a WorkId) -> &'a WorkId {
+    if leads_a_team(record) {
+        item
+    } else {
+        &record.work
+    }
+}
+
+fn leads_a_team(record: &LaunchRecord) -> bool {
+    matches!(
+        record.tab_membership(),
+        Some(crate::agent_pty::TabMembership::Orchestration {
+            is_start_role: true,
+            ..
+        })
+    )
+}
+
+/// The configuration of the team `record`'s agent leads, as its folder `dir`
+/// has it now, for [`LeadBrief`]; or why it cannot be used. It has to be
+/// approved, as for every team the deck starts (PRD #1885): its text is what
+/// the lead is told. Blocking.
+fn lead_config(
+    record: &LaunchRecord,
+    dir: &Path,
+) -> Result<crate::project_config::OrchestrationConfig, String> {
+    let name = record.orchestration.as_deref().unwrap_or_default();
+    let config = crate::project_config::load_project_config(dir)
+        .map_err(|error| error.to_string())?
+        .and_then(|mut config| {
+            let at = config.orchestration_index_named(name, dir)?;
+            Some(config.orchestrations.swap_remove(at))
+        })
+        .ok_or_else(|| {
+            format!(
+                "no orchestration '{name}' is in the .dot-agent-deck.toml of {}",
+                crate::project_trust::plain(dir)
+            )
+        })?;
+    let store = crate::project_trust::TrustStore::default_location();
+    match crate::project_trust::check_blocking(&store, dir, &config).refusal() {
+        Some(refusal) => Err(refusal),
+        None => Ok(config),
+    }
+}
+
+/// The refusal [`RestoreRefusal::TeamBrief`], with its reason.
+fn brief_refused(attempt: &AttemptId, why: &str) -> RestoreRefused {
+    let mut refused = RestoreRefused::new(Some(attempt.clone()), RestoreRefusal::TeamBrief);
+    refused.message = crate::untrusted_text::escape_control_and_bidi(&format!(
+        "{} The reason: {why}",
+        refused.message
+    ));
+    refused
+}
+
+/// The file a started-over lead reads its role, its team and its task from,
+/// written as a dispatch writes it: the task alone would leave it working by
+/// itself, with no word of the team it leads (issue #1065). Withdrawn when it
+/// is dropped, unless the start succeeded ([`Self::keep`]).
+struct LeadBrief(Option<crate::orchestrator_context::PublishedContext>);
+
+impl LeadBrief {
+    /// Write it into the folder `dir`, answering with the message that names it.
+    /// The lead is started in `held`, so the file has to be in that folder: a
+    /// link on the way to `dir` can lead elsewhere since it was opened (Qodo on
+    /// PR #2945). Blocking.
+    fn write(
+        config: &crate::project_config::OrchestrationConfig,
+        dir: &Path,
+        held: &crate::project_resolve::VerifiedProjectDir,
+        task: &str,
+    ) -> Result<(Self, String), String> {
+        let prepared = crate::orchestrator_context::prepare_orchestrator_context(
+            config,
+            dir,
+            Some(task),
+            crate::orchestrator_context::Attendance::Unattended,
+        )
+        .map_err(|error| error.detail())?;
+        let published = prepared.published();
+        let name = published.path.file_name().and_then(|name| name.to_str());
+        let there = published.identity.is_some()
+            && name.and_then(|name| held.coordination_file(name)) == published.identity;
+        let brief = Self(Some(published));
+        if !there {
+            return Err("the agent's folder was replaced while it was being started".to_string());
+        }
+        Ok((brief, prepared.prompt))
+    }
+
+    fn keep(mut self) -> Option<std::path::PathBuf> {
+        self.0.take().map(|published| published.path)
+    }
+}
+
+impl Drop for LeadBrief {
+    fn drop(&mut self) {
+        if let Some(published) = &self.0 {
+            crate::orchestrator_context::withdraw_published_context(published);
+        }
+    }
+}
+
 /// PR #2646 review G1: of the running agents a forecast says come back
 /// (`back`, each with its place in the forecast), the ones a restore after a
 /// restart would refuse for what can be seen now, and why: a fence marker that
@@ -1903,9 +2017,10 @@ pub(crate) fn forecast_refusals(
             refused.push((*at, RestoreReason::IncompleteRead));
         } else if in_use {
             refused.push((*at, RestoreReason::SessionInUse));
-        } else if let Some(reason) = record_of(attempt)
-            .and_then(|record| folder_refusal(record.cwd.as_deref()?, record.cwd_identity))
-        {
+        } else if let Some(reason) = record_of(attempt).and_then(|record| {
+            let of_a_team = record.orchestration.is_some();
+            folder_refusal(record.cwd.as_deref()?, record.cwd_identity, of_a_team)
+        }) {
             refused.push((*at, reason));
         }
     }
@@ -1924,14 +2039,57 @@ fn marker_names(marker: &claim::Marker, attempt: &AttemptId) -> bool {
     marker.to.as_ref() == Some(attempt)
 }
 
+/// The folder `cwd` an agent is started in, held open, or why it is not, with
+/// the sentence that names the folder where there is one: [`verified_folder`],
+/// for an agent `of_a_team` also what every start of a team asks (PRD #2828),
+/// and for the deck's own restore (`auto`) [`folder_open_to_others`]. Blocking.
+fn folder_to_start_in(
+    cwd: &str,
+    expected: Option<crate::launch_records::FolderIdentity>,
+    of_a_team: bool,
+    auto: bool,
+) -> Result<crate::project_resolve::VerifiedProjectDir, (RestoreRefusal, Option<String>)> {
+    let dir = verified_folder(cwd, expected).map_err(|reason| (reason, None))?;
+    if let Some(why) = of_a_team
+        .then(|| crate::orchestrator_context::team_folder_refusal(Path::new(cwd)))
+        .flatten()
+    {
+        return Err((RestoreRefusal::TeamFolder, Some(format!("Refused: {why}"))));
+    }
+    if let Some(why) = auto.then(|| folder_open_to_others(&dir)).flatten() {
+        return Err((RestoreRefusal::FolderOpen, Some(why)));
+    }
+    Ok(dir)
+}
+
+/// PRD #2828: why nobody brings an agent back in the folder `cwd`, neither with
+/// its conversation nor started over, where the folder's disk is the reason:
+/// what a person's restore ([`folder_to_start_in`]) refuses it for. `None` for a
+/// folder refused for another reason, which may be gone when it is asked.
+/// Blocking, though a path that names the network is told without asking it.
+pub(crate) fn folder_nobody_restores_in(cwd: &str, of_a_team: bool) -> Option<RestoreReason> {
+    #[cfg(windows)]
+    if crate::platform::fsperm::is_on_network(Path::new(cwd)) {
+        return Some(RestoreReason::FolderOnNetwork);
+    }
+    match folder_to_start_in(cwd, None, of_a_team, false) {
+        Err((RestoreRefusal::TeamFolder, _)) => Some(RestoreReason::TeamFolder),
+        Err((RestoreRefusal::FolderOnNetwork, _)) => Some(RestoreReason::FolderOnNetwork),
+        _ => None,
+    }
+}
+
 /// Why the deck's own restore would refuse the folder `cwd`
-/// ([`verified_folder`], [`folder_open_to_others`]), as the forecast says it.
+/// ([`folder_to_start_in`]), as the forecast says it.
 fn folder_refusal(
     cwd: &str,
     expected: Option<crate::launch_records::FolderIdentity>,
+    of_a_team: bool,
 ) -> Option<RestoreReason> {
-    match verified_folder(cwd, expected) {
-        Ok(dir) => folder_open_to_others(&dir).map(|_| RestoreReason::FolderOpen),
+    match folder_to_start_in(cwd, expected, of_a_team, true).map_err(|(reason, _)| reason) {
+        Ok(_) => None,
+        Err(RestoreRefusal::FolderOpen) => Some(RestoreReason::FolderOpen),
+        Err(RestoreRefusal::TeamFolder) => Some(RestoreReason::TeamFolder),
         Err(RestoreRefusal::FolderMoved) => Some(RestoreReason::FolderMoved),
         Err(RestoreRefusal::FolderMissing) => Some(RestoreReason::FolderMissing),
         Err(RestoreRefusal::FolderUnknown) => Some(RestoreReason::FolderUnknown),
@@ -2650,12 +2808,15 @@ async fn start(
     }
     let cwd = target.record.cwd.clone().unwrap_or_default();
     let expected = target.record.cwd_identity;
-    let work = target.record.work.clone();
+    let work = task_work(&target.record, &fresh_item.id).clone();
+    let of_a_team = target.record.orchestration.is_some();
+    let lead = (wants_task && leads_a_team(&target.record)).then(|| target.record.clone());
     let folder = tokio::task::spawn_blocking(move || {
-        let dir = verified_folder(&cwd, expected)?;
-        if let Some(why) = auto.then(|| folder_open_to_others(&dir)).flatten() {
-            return Ok(Err(why));
-        }
+        let dir = match folder_to_start_in(&cwd, expected, of_a_team, auto) {
+            Ok(dir) => dir,
+            Err((reason, Some(why))) => return Ok(Err((reason, why))),
+            Err((reason, None)) => return Err(reason),
+        };
         let task = if wants_task {
             match saved_task(&dir, &work) {
                 Ok(task) => Some(task),
@@ -2669,21 +2830,27 @@ async fn start(
         } else {
             None
         };
-        Ok(Ok((dir, task)))
+        let lead = lead.map(|record| lead_config(&record, Path::new(&cwd)));
+        Ok(Ok((dir, task, lead)))
     })
     .await;
-    let (dir, task) = match folder {
+    let (mut dir, task, lead) = match folder {
         Ok(Ok(Ok(found))) => found,
-        Ok(Ok(Err(why))) => {
+        Ok(Ok(Err((reason, message)))) => {
             return Started::Refused(RestoreRefused {
-                message: why,
-                ..RestoreRefused::new(Some(attempt), RestoreRefusal::FolderOpen)
+                message,
+                ..RestoreRefused::new(Some(attempt), reason)
             });
         }
         Ok(Err(reason)) => return refuse(reason),
         Err(_) => return refuse(RestoreRefusal::FolderUnsafe),
     };
+    let lead = match lead.transpose() {
+        Ok(lead) => lead,
+        Err(why) => return Started::Refused(brief_refused(&attempt, &why)),
+    };
     if let Some(task) = task.as_deref()
+        && lead.is_none()
         && crate::spawn::admit_seed(daemon.registry, SAVED_TASK_REASON, task).is_err()
     {
         return refuse(RestoreRefusal::TaskUnsafe);
@@ -2764,6 +2931,32 @@ async fn start(
     }
 
     let record = &target.record;
+    let mut brief = None;
+    let task = match (task, lead) {
+        (Some(task), Some(config)) => {
+            let cwd = record.cwd.clone().unwrap_or_default();
+            let written = tokio::task::spawn_blocking(move || {
+                let written = LeadBrief::write(&config, Path::new(&cwd), &dir, &task);
+                (written, dir)
+            })
+            .await;
+            let (written, held) = match written {
+                Ok(done) => done,
+                Err(why) => return Started::Refused(brief_refused(&attempt, &why.to_string())),
+            };
+            dir = held;
+            let (written, told) = match written {
+                Ok(written) => written,
+                Err(why) => return Started::Refused(brief_refused(&attempt, &why)),
+            };
+            brief = Some(written);
+            if crate::spawn::admit_seed(daemon.registry, SAVED_TASK_REASON, &told).is_err() {
+                return refuse(RestoreRefusal::TaskUnsafe);
+            }
+            Some(told)
+        }
+        (task, _) => task,
+    };
     let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id.clone())];
     // Round 7: the launch this start makes, named before it exists, in the
     // fence below and in the agent's launch record (the daemon takes it out
@@ -3354,6 +3547,9 @@ async fn start(
                 identity.clone(),
                 record.cwd.as_deref(),
             );
+            if let Some(path) = brief.take().and_then(LeadBrief::keep) {
+                state.record_orchestration_context(&identity, path);
+            }
             if let Some(names) = instance_names {
                 state.adopt_restored_instances(&identity, &names);
             }
@@ -4364,6 +4560,49 @@ mod tests {
     use super::*;
     use crate::project_resolve::folder_links::{link_folder, unlink_folder};
 
+    /// Scenario: a team lead's folder was opened through a link, and the link
+    /// leads to another folder by the time the lead's instructions are written.
+    /// They are refused and left in neither folder; with the link back, they are
+    /// written where the lead starts, and removed again unless they are kept.
+    #[test]
+    fn a_leads_instructions_are_only_written_where_it_starts() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (own, other) = (tmp.path().join("own"), tmp.path().join("other"));
+        for folder in [&own, &other] {
+            std::fs::create_dir_all(folder.join(".dot-agent-deck")).unwrap();
+        }
+        std::fs::write(
+            own.join(".dot-agent-deck.toml"),
+            "[[orchestrations]]\nname = \"t\"\n[[orchestrations.roles]]\nname = \"lead\"\n\
+             command = \"cat\"\nstart = true\n",
+        )
+        .unwrap();
+        let config = crate::project_config::load_project_config(&own)
+            .unwrap()
+            .unwrap()
+            .orchestrations
+            .remove(0);
+        let held =
+            crate::project_resolve::VerifiedProjectDir::open(&own.canonicalize().unwrap()).unwrap();
+        let written = |folder: &Path| {
+            std::fs::read_dir(folder.join(".dot-agent-deck"))
+                .unwrap()
+                .count()
+        };
+        let link = tmp.path().join("link");
+        link_folder(&other, &link);
+        assert!(LeadBrief::write(&config, &link, &held, "task").is_err());
+        assert_eq!((written(&own), written(&other)), (0, 0));
+
+        unlink_folder(&link);
+        link_folder(&own, &link);
+        let (brief, told) = LeadBrief::write(&config, &link, &held, "task").unwrap();
+        assert!(told.starts_with("Read .dot-agent-deck/"), "{told}");
+        assert_eq!((written(&own), written(&other)), (1, 0));
+        drop(brief);
+        assert_eq!(written(&own), 0);
+    }
+
     /// R6: a kindless record of a scheduled fire's pane (a plain agent item
     /// with a launcher) comes back as an agent's pane, even when its command
     /// is a shell; a client's own plain shell stays the person's; a record
@@ -4646,6 +4885,49 @@ mod tests {
                 forecast(root.path(), &launch),
                 vec![(0, RestoreReason::FolderMissing)]
             );
+        }
+
+        /// Scenario: an agent of a team and an agent on its own ran in a folder on a disk that suits no team. The forecast says of the team's agent that it does not come back there, and a restore of it is refused with the disk's own reason, for the deck and for a person. The other agent comes back.
+        #[test]
+        fn a_teams_agent_on_a_disk_that_suits_no_team_is_refused() {
+            use crate::orchestrator_context::TEAM_FOLDER_REFUSAL;
+            let (root, path) = project();
+            let single = record(&path);
+            let mut of_a_team = single.clone();
+            of_a_team.orchestration = Some("team".into());
+            let start = |record: &LaunchRecord, auto: bool| {
+                folder_to_start_in(
+                    record.cwd.as_deref().unwrap(),
+                    record.cwd_identity,
+                    record.orchestration.is_some(),
+                    auto,
+                )
+                .map(|_| ())
+            };
+            assert_eq!(forecast(root.path(), &of_a_team), vec![]);
+            assert_eq!(start(&of_a_team, true), Ok(()));
+
+            let why = "move the project to an NTFS disk: it is on a FAT one";
+            TEAM_FOLDER_REFUSAL.with(|refusal| *refusal.borrow_mut() = Some(why.into()));
+            assert_eq!(
+                forecast(root.path(), &of_a_team),
+                vec![(0, RestoreReason::TeamFolder)]
+            );
+            for auto in [true, false] {
+                assert_eq!(
+                    start(&of_a_team, auto),
+                    Err((RestoreRefusal::TeamFolder, Some(format!("Refused: {why}"))))
+                );
+                assert_eq!(start(&single, auto), Ok(()));
+            }
+            assert_eq!(forecast(root.path(), &single), vec![]);
+            let cwd = single.cwd.as_deref().unwrap();
+            assert_eq!(
+                folder_nobody_restores_in(cwd, true),
+                Some(RestoreReason::TeamFolder)
+            );
+            assert_eq!(folder_nobody_restores_in(cwd, false), None);
+            TEAM_FOLDER_REFUSAL.with(|refusal| *refusal.borrow_mut() = None);
         }
 
         /// Scenario: Give an agent's launch record a different device number and a different birth time while its project keeps its inode, as another directory with the same inode number on another device would look after a reboot. The stop forecast must refuse it as folder-moved, and the record must not share a folder with one taken now.
@@ -5222,6 +5504,37 @@ mod tests {
         let reaping = FakeView::new(&[(50, 100, 50), (60, 120, 50)]).zombie(50);
         assert!(sweep_session(&reaping, leader(50, 100), LONG, TICK));
         assert_eq!(*reaping.killed.borrow(), vec![(60, 120)]);
+    }
+
+    /// Issue #2977: the sweep kills a program whose main thread exited while
+    /// another thread runs, and answers stopped, well inside its bound, only
+    /// once that thread has ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_whose_main_thread_exited_is_killed_before_its_stop_is_proven() {
+        let program = crate::platform::proc::test_program::MainThreadExited::start();
+        let pid = program.pid();
+        let start = crate::platform::proc::process_start_of(pid).expect("a start time");
+        assert!(sweep_session(
+            &OsView,
+            leader(pid, start),
+            STOP_PROOF_BOUND,
+            CONFIRM_POLL
+        ));
+        assert!(program.has_ended(), "proven stopped while a thread runs");
+    }
+
+    /// Issue #2977: the old-process check refuses a program whose main thread
+    /// exited while another thread runs, and passes it once it has ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_whose_main_thread_exited_is_an_old_process_still_running() {
+        let program = crate::platform::proc::test_program::MainThreadExited::start();
+        let pid = program.pid();
+        let start = crate::platform::proc::process_start_of(pid).expect("a start time");
+        assert_eq!(leader_gone(pid, start), Err(ProcessNotGone::StillRunning));
+        program.kill_and_leave_unreaped();
+        assert_eq!(leader_gone(pid, start), Ok(()));
     }
 
     /// PRD #1790 stage 3 (audit F4a, S2, round-4 F5): the sweep signals the
