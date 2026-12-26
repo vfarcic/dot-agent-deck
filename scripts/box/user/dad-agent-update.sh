@@ -22,7 +22,8 @@
 #   - an agent with any process running, or a prefix another install is
 #     changing (bootstrap.sh, install-pinned-opencode.sh, an `npm --prefix`
 #     naming it), is skipped and tried again next run: replacing an install
-#     under a running agent can break it mid-session;
+#     under a running agent can break it mid-session (Codex's own app-server
+#     daemon does not count: it is a separate install);
 #   - an agent already on its newest release is left alone, once its binary
 #     answers `--version` with that release; OpenCode follows the newest release
 #     in the major it has (the deck's support for a new major comes first);
@@ -123,7 +124,8 @@ installer_arg() {
 # package dir $1 under prefix $2, named $3:
 #   - a process of the agent: its executable resolves into the package (a
 #     native binary), an absolute argument resolves into it (a node script,
-#     started through its bin link), or its name is the agent's;
+#     started through its bin link), or its name is the agent's, unless it is
+#     Codex's own background daemon (codex_daemon);
 #   - another install into the same prefix: an argument that is the prefix
 #     itself (`npm install --prefix <prefix>`, `--prefix=<prefix>`);
 #   - bootstrap.sh or scripts/install-pinned-opencode.sh, which install agents
@@ -198,6 +200,22 @@ npm_writes() {
   npm_writer_at "$i" "${rest[@]}"
 }
 
+# Whether executable $1 with the argv after it is Codex's own app-server
+# daemon: its supervisor (`codex app-server daemon pid-update-loop`) or the
+# server that runs (`codex app-server ... --managed-daemon`). Codex installs
+# and updates it under CODEX_HOME (~/.codex/packages/app-server-daemon), apart
+# from the npm package, so replacing that package cannot break it. Both the
+# executable's path and the arguments must say so: anything else named codex
+# stays busy.
+codex_daemon() {
+  local exe=$1 a; shift
+  case "$exe" in */packages/app-server-daemon/releases/*) ;; *) return 1 ;; esac
+  [ "${2:-}" = app-server ] || return 1
+  [ "${3:-}" = daemon ] && [ "${4:-}" = pid-update-loop ] && return 0
+  for a in "${@:3}"; do [ "$a" = --managed-daemon ] && return 0; done
+  return 1
+}
+
 # The process table busy_pids reads; a test points it at a fixture.
 PROC="${DAD_AGENT_UPDATE_PROC:-/proc}"
 
@@ -221,7 +239,11 @@ busy_pids() {
     [ "$pid" = "$$" ] && continue
     case "${exes[$pid]:-}" in "$pkg"/*) echo "$pid"; continue ;; esac
     comm=; read -r comm 2>/dev/null < "$p/comm"
-    [ "$comm" = "$name" ] && { echo "$pid"; continue; }
+    if [ "$comm" = "$name" ]; then
+      argv=()
+      while IFS= read -r -d '' arg; do argv+=("$arg"); done 2>/dev/null < "$p/cmdline"
+      codex_daemon "${exes[$pid]:-}" "${argv[@]}" || { echo "$pid"; continue; }
+    fi
     [ -r "$p/cmdline" ] || continue
     argv=() hit=
     while IFS= read -r -d '' arg; do
