@@ -266,9 +266,8 @@ pub fn send_output_for(
     }
     match kind {
         FleetViewSendKind::View | FleetViewSendKind::Sections | FleetViewSendKind::Reply => {
-            // Still the Fleet view's words: the e2e suites read this line.
             ok(format!(
-                "Fleet view accepted (revision {}).\n",
+                "Brief accepted (revision {}).\n",
                 reply.revision.unwrap_or_default()
             ))
         }
@@ -553,7 +552,7 @@ mod tests {
             r#"{"accepted":true,"revision":4}"#.to_string(),
         ));
         assert_eq!(out.code, EXIT_OK);
-        assert_eq!(out.stdout, "Fleet view accepted (revision 4).\n");
+        assert_eq!(out.stdout, "Brief accepted (revision 4).\n");
     }
 
     #[test]
