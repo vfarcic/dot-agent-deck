@@ -35,6 +35,7 @@ fn commit(deck: &DeckProcess, text: &str) -> String {
     };
     git(&["checkout", "-q", "feature"]);
     std::fs::write(repo.join(".dot-agent-deck.toml"), text).unwrap();
+    std::fs::write(repo.join(ROLE), ROLE_SCRIPT).unwrap();
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "the team"]);
     git(&["rev-parse", "HEAD"])

@@ -8,13 +8,17 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
 
-/// What each role runs: it says at which commit its clone is, then runs each
-/// line typed into it.
-const SHELL: &str = r#"env sh -c 'stty -echo; printf "AT:%s\n" "$(git rev-parse HEAD)"; while IFS= read -r line; do eval "$line"; done'"#;
+/// The repository's file that each role runs: it says at which commit its
+/// clone is, then runs each line typed into it. In a file, so that the roles'
+/// command is a plain one and not every commit asks again.
+pub const ROLE: &str = "role.sh";
+pub const ROLE_SCRIPT: &str = r#"stty -echo
+printf "AT:%s\n" "$(git rev-parse HEAD)"
+while IFS= read -r line; do eval "$line"; done
+"#;
 
 /// The project file of a team of a lead, a coder told `prompt`, and `more`.
 pub fn project_file(prompt: &str, more: &str) -> String {
-    let shell = toml::Value::String(SHELL.into());
     format!(
         r#"[[orchestrations]]
 name = "feature"
@@ -22,12 +26,12 @@ name = "feature"
 name = "lead"
 start = true
 agent = "pi"
-command = {shell}
+command = "sh {ROLE}"
 [[orchestrations.roles]]
 name = "coder"
 clear = false
 agent = "pi"
-command = {shell}
+command = "sh {ROLE}"
 prompt_template = "{prompt}"
 {more}"#
     )

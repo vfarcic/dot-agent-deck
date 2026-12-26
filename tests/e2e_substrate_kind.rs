@@ -224,6 +224,7 @@ fn kind_038_a_team_from_a_branch_keeps_its_commit_its_trust_and_its_tasks() {
     const PROJECT: &str = ".dot-agent-deck.toml";
     const SETTINGS: &str = ".pi/settings.json";
     branch.commit(SETTINGS, r#"{"packages":["npm:one","npm:two"]}"#);
+    branch.commit(repository_team::ROLE, repository_team::ROLE_SCRIPT);
     let first = branch.commit(PROJECT, &repository_team::project_file("Write it.", ""));
     let shown = repository_team::found(&socket, &from);
     assert_eq!(shown["commit"], first.as_str());
