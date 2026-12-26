@@ -1688,7 +1688,7 @@ mod tests {
                 flush_fails: false,
             };
             let mut err = Vec::new();
-            fetch_one_shot(
+            let _ = fetch_one_shot(
                 true,
                 Identity {
                     pane_id: "p".to_string(),

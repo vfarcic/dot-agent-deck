@@ -1183,28 +1183,45 @@ fn repair_advice(installed: &Path, purpose: PinPurpose) -> String {
     )
 }
 
-/// Whether `dir` is a directory named `deps`, where cargo puts test harness
-/// binaries (`target/<profile>/deps/`).
-pub(crate) fn in_deps_dir(dir: &Path) -> bool {
-    dir.file_name() == Some(std::ffi::OsStr::new("deps"))
+/// The cargo profile directory (`target/<profile>`) whose test harness
+/// binaries `dir` holds, going by the path alone, or `None` when `dir` is not
+/// shaped like such a directory. Cargo 1.100 moved them from
+/// `<profile>/deps/` to `<profile>/build/<package>/<16 hex digits>/out/`, one
+/// directory per build; both are read. Cargo does not promise either.
+pub(crate) fn cargo_harness_profile_dir(dir: &Path) -> Option<&Path> {
+    let named = |dir: &Path, name: &str| dir.file_name() == Some(std::ffi::OsStr::new(name));
+    if named(dir, "deps") {
+        return dir.parent();
+    }
+    let unit = dir.parent().filter(|_| named(dir, "out"))?;
+    let hashed = unit
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_cargo_unit_hash);
+    let build = unit.parent().filter(|_| hashed)?.parent()?;
+    build.parent().filter(|_| named(build, "build"))
 }
 
-/// Whether `exe` is a cargo test harness rather than the deck: it lives in a
-/// `deps` directory AND its file stem ends in cargo's `-<16 hex digits>`
-/// metadata hash (`dot_agent_deck-3f…`). Both are required, so a real deck
-/// that merely sits in a directory called `deps` is not mistaken for one.
+/// Whether `text` is shaped like cargo's metadata hash: 16 hex digits.
+fn is_cargo_unit_hash(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether `exe` is a cargo test harness rather than the deck: it lives where
+/// cargo puts one ([`cargo_harness_profile_dir`]) AND its file stem ends in
+/// cargo's `-<16 hex digits>` metadata hash (`dot_agent_deck-3f…`). Both are
+/// required, so a real deck that merely sits in a directory called `deps` is
+/// not mistaken for one.
 /// Shared by [`crate::wrap`]'s wrapper rewrite and
 /// [`crate::enter_verified`]'s trampoline, which both need the deck cargo
 /// built beside a harness instead (issue #533, issue #1396).
 pub(crate) fn is_cargo_test_harness(exe: &Path) -> bool {
-    exe.parent().is_some_and(in_deps_dir)
+    exe.parent().and_then(cargo_harness_profile_dir).is_some()
         && exe
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(|stem| stem.rsplit_once('-'))
-            .is_some_and(|(_, hash)| {
-                hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            })
+            .is_some_and(|(_, hash)| is_cargo_unit_hash(hash))
 }
 
 /// The file name step 2a and 2b look for: the crate's own package name plus the
@@ -1251,11 +1268,12 @@ fn durable_path_string(path: &Path) -> Option<String> {
 /// `<dir>/debug/…`, whose `debug` has no `target` parent, and the component
 /// test alone treated such a build as durable — on a `$PATH` entry it even
 /// outranked a real install, and its path went into the operator's real Codex
-/// hooks. Every cargo profile directory, whatever the target dir is called and
-/// whatever the profile or `--target` triple, holds cargo's own `.fingerprint/`
-/// and `deps/` directories beside the binaries ([`is_cargo_output_dir`]); an
-/// install directory (`~/.local/bin`, `/usr/local/bin`, a Homebrew keg,
-/// `~/.cargo/bin`, which `cargo install` copies into) holds neither. A
+/// hooks. A cargo profile directory, whatever the target dir is called and
+/// whatever the profile or `--target` triple, holds cargo's own `.cargo-lock`
+/// beside the binaries, and before cargo 1.100 also `.fingerprint/` and `deps/`
+/// directories ([`is_cargo_output_dir`]); an install directory
+/// (`~/.local/bin`, `/usr/local/bin`, a Homebrew keg, `~/.cargo/bin`, which
+/// `cargo install` copies into) holds none of them. A
 /// compile-time provenance stamp was the alternative and cannot answer this:
 /// every deck binary is cargo output, and the question is whether this copy is
 /// still sitting in the build tree, which only its location can say.
@@ -1266,16 +1284,18 @@ pub(crate) fn is_build_artifact_path(path: &Path) -> bool {
     is_default_target_layout(path) || path.parent().is_some_and(is_cargo_output_dir)
 }
 
-/// Whether `dir` is a cargo profile output directory (`<target-dir>/<profile>`
-/// or its `deps/`, where test binaries live): it, or for `deps/` its parent,
-/// holds both cargo's `.fingerprint/` and `deps/` directories. A filesystem
-/// probe, so a directory that does not exist is not one.
+/// Whether `dir` is a cargo profile output directory (`<target-dir>/<profile>`,
+/// or the directory in it where test binaries live,
+/// [`cargo_harness_profile_dir`]): the profile directory holds cargo's
+/// `.cargo-lock` file, or both the `.fingerprint/` and `deps/` directories
+/// cargo made there before 1.100. A filesystem probe, so a directory that does
+/// not exist is not one.
 pub(crate) fn is_cargo_output_dir(dir: &Path) -> bool {
-    let holds_cargo_layout =
-        |profile: &Path| profile.join(".fingerprint").is_dir() && profile.join("deps").is_dir();
-    holds_cargo_layout(dir)
-        || (dir.file_name() == Some(std::ffi::OsStr::new("deps"))
-            && dir.parent().is_some_and(holds_cargo_layout))
+    let holds_cargo_layout = |profile: &Path| {
+        profile.join(".cargo-lock").is_file()
+            || (profile.join(".fingerprint").is_dir() && profile.join("deps").is_dir())
+    };
+    holds_cargo_layout(dir) || cargo_harness_profile_dir(dir).is_some_and(holds_cargo_layout)
 }
 
 /// The component half of [`is_build_artifact_path`]: `target/debug` or
@@ -5631,6 +5651,52 @@ mod tests {
             !is_live_durable_install(&to_deps),
             "a symlink into a cargo deps/ dir is cargo build output once resolved"
         );
+    }
+
+    /// Cargo 1.100 makes neither `.fingerprint/` nor `deps/` in a profile
+    /// directory. A build in a custom target dir is still recognised, by the
+    /// `.cargo-lock` cargo keeps there, and so is a harness under `build/`.
+    #[test]
+    fn is_build_artifact_path_reads_the_cargo_1_100_layout_in_a_custom_target_dir() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let profile = dir.path().join("custom-target/dev-profile");
+        let out = profile.join("build/dot-agent-deck/0123456789abcdef/out");
+        std::fs::create_dir_all(&out).expect("create build unit");
+        let deck = profile.join("dot-agent-deck");
+        let harness = out.join("dot_agent_deck-0123456789abcdef");
+        assert!(!is_build_artifact_path(&deck), "nothing of cargo's yet");
+        std::fs::write(profile.join(".cargo-lock"), b"").expect("seed .cargo-lock");
+        assert!(is_build_artifact_path(&deck));
+        assert!(is_build_artifact_path(&harness));
+    }
+
+    /// A harness is recognised in the layout cargo used before 1.100 and in the
+    /// one it uses since, and nothing is that only resembles either.
+    #[test]
+    fn is_cargo_test_harness_reads_both_cargo_layouts() {
+        let profile = Path::new("/t/debug");
+        for harness in [
+            "deps/dot_agent_deck-0123456789abcdef",
+            "build/dot-agent-deck/0123456789abcdef/out/dot_agent_deck-0123456789abcdef",
+        ] {
+            let exe = profile.join(harness);
+            assert!(is_cargo_test_harness(&exe), "{harness}");
+            assert_eq!(
+                exe.parent().and_then(cargo_harness_profile_dir),
+                Some(profile)
+            );
+        }
+        for other in [
+            "dot-agent-deck",
+            "deps/dot-agent-deck-linux-amd64",
+            // The deck itself, as cargo leaves it in its own build unit.
+            "build/dot-agent-deck/0123456789abcdef/out/dot_agent_deck",
+            "build/dot-agent-deck/release/out/dot_agent_deck-0123456789abcdef",
+            "pkg/dot-agent-deck/0123456789abcdef/out/dot_agent_deck-0123456789abcdef",
+            "out/dot_agent_deck-0123456789abcdef",
+        ] {
+            assert!(!is_cargo_test_harness(&profile.join(other)), "{other}");
+        }
     }
 
     /// Scenario: when a pin's target cannot be resolved, the resolved half of

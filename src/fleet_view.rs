@@ -698,7 +698,7 @@ pub const CATALOG_GUIDANCE: &str = "## Composing a useful view\n\n\
 - With nothing running, the view is still useful: show what your conversation with the user is about, such as the work you discussed and what is ready to start.\n\
 - Name pull requests, issues, CI and agents with the deck-checked components rather than describing them yourself.\n\
 - When something can only be shown by the app (a terminal, a diff, a live log), say so in a sentence rather than imitating it with `Text`.\n\
-- After acting on a press of one of your controls, or on a message from the user in Fleet, send an updated fleet view, so the user sees the outcome and the pressed control is released.\n\
+- After acting on a press of one of your controls, or on a message from the user in Fleet, send an updated fleet view, so the user sees the outcome and the pressed control is released. Update everything in the view that the outcome changed, not only the part with the pressed control: other parts may show the same thing, and would now be wrong.\n\
 - A message the user types under your view reaches you as their own turn, exactly as they typed it. Where the deck cannot type into you, it arrives instead as a deck message that starts with `Message from the user in Fleet:`. Either way it is the user's own message: treat it as an instruction or as feedback about the view according to what it says.\n\
 - A button's text reaches you as the user's own turn when they press it, so it must not start with `/`, `!` or `#` (after any spaces, with its placeholders filled, including an option a placeholder can pick and a text box's starting text): in your input box those run a command. The deck refuses a view with such a button.\n\
 - When it is feedback about the view, act on it by sending a new view; there is nothing to save. If what they ask for is something only the app can change, say so and offer to file an issue for it, rather than faking it with `Text`.\n\n";
@@ -729,11 +729,11 @@ pub const PAGE_GUIDANCE: &str = "This is catalog version 3: version 2 plus `Html
 Give each part of the page a stable `id` (`<section id=\"release-train\">`). The app updates the page in place: a section whose `id` and content are unchanged keeps what the user opened or scrolled in it, while a section you change is drawn anew. When you send a page again, keep the `HtmlPage` component's `id` and each button's `id`: by them the app knows which button was pressed and shows its press there.\n\n\
 - Update by section, not by rebuilding: run `dot-agent-deck fleet get` to read the page the deck holds, then send only what changed with `dot-agent-deck fleet send --sections <path>`, a file of the HTML of one or more elements, each replacing the page's element with the same `id`. The deck keeps the rest and refuses an `id` the page does not have. Send a whole page with `fleet send --file` only when the deck asks for one or the layout itself changes.\n\
 - Send only in answer to the deck: its request, a press or a message. Never send unprompted, not even for something urgent: nobody may be looking, and the deck asks when the user opens the view. Say what is urgent in your conversation.\n\
-- A press: before you do what it asks, send the section holding the pressed button again (`fleet send --sections`) with a short line beside the button, never in it (\"Working on it: merging #41\"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label, `data-fleet-prompt` and `data-fleet-decision`: the deck draws the press's state on it. Then do the work, updating that line if it takes long, and send the section again with the result; only then may you change or remove the button. When the line under the press asks for the whole view instead (a `PromptButton` beside the page, or a page with no `id` the deck can replace), send the whole view again (`fleet send --file`).\n\
-- A message from the user: answer it with `dot-agent-deck fleet send --reply <text>` (the app shows it beside the message box), and update the sections it changes.\n\n\
+- A press: before you do what it asks, send the section holding the pressed button again (`fleet send --sections`) with a short line beside the button, never in it (\"Working on it: merging #41\"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label, `data-fleet-prompt` and `data-fleet-decision`: the deck draws the press's state on it. Then do the work, updating that line if it takes long. When it is done, read the page again (`fleet get`) and send every section whose content the outcome changed: the one with the button, now with the result, and any other that shows what changed. Where one of them holds another, send only the outer one, with both changes: the deck refuses two that overlap. Only then may you change or remove the button. When the line under the press asks for the whole view instead (a `PromptButton` beside the page, or a page with no `id` the deck can replace), send the whole view again (`fleet send --file`).\n\
+- A message from the user: answer it with `dot-agent-deck fleet send --reply <text>` (the app shows it beside the message box). If you act on it, read the page again afterwards and update every section whose content the outcome changed.\n\n\
 ## Page buttons\n\n\
 Each button has a stable `id` of its own, of at most 256 characters, and one of two attributes:\n\n\
-- `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the dispatcher that composed the view, as the user's own turn; the user sees the text on hover and the press's state on the button. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"merge-pr-41\">Merge #41</button>`.\n\
+- `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the dispatcher that composed the view, as the user's own turn; the user sees the text on hover and the press's state on the button. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`, and the deck refuses a page with a button that does. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"merge-pr-41\">Merge #41</button>`.\n\
   - Add `data-fleet-review` to a button whose action is hard to undo (a merge, a delete, a release): the app shows its exact text and asks the user to confirm before sending it.\n\
   - Give every button that answers a question `data-fleet-decision=\"<name>\"`, the same name on all buttons of that question, even if there is only one: once one is pressed, the others are held until the next view or section you send, whatever it changes. Name the question, not its subject (`merge-pr-41`, not `pr-41`), in at most 256 characters. Keep the name while the question stays the same and never reuse it for another one: a press that lands while your page changes is sent only if the new page has a button with the same text and name. Say in the text what it is about (`Merge PR #41 …`, not `Yes`). Buttons without a name are independent.\n\
 - `data-fleet-open=\"<target>\"`: pressing it opens the target. An `http` or `https` address opens in the user's browser; a deck target opens in the app: `pr:<number>` or `issue:<number>` of your repository, or `agent:<agent id>`, which shows that agent's pane. Example: `<button id=\"open-41\" data-fleet-open=\"pr:41\">Open #41</button>`.\n\n\
@@ -1222,7 +1222,7 @@ impl ValidatedView {
         if self.html_pages.iter().any(|id| id == component_id) {
             let leader = crate::typed_delivery::leading_command(text)?;
             return Some(format!(
-                "a button of page `{component_id}` sends a prompt starting with `{leader}`, which the dispatcher's input box runs as a command instead of sending a message; ask the dispatcher to start that prompt with a word"
+                "this button's prompt starts with `{leader}`, which the dispatcher's input box runs as a command; ask the dispatcher to start that prompt with a word"
             ));
         }
         let button = self.prompt_button(component_id)?;
@@ -2156,6 +2156,22 @@ fn check_messages(
                         );
                     }
                 }
+                // Issue #3007: refused here, so the dispatcher fixes it before
+                // the user presses it.
+                for prompt in html.map_or_else(Vec::new, crate::fleet_page_html::command_prompts) {
+                    let leader = prompt.leader;
+                    let button = match &prompt.id {
+                        Some(name) => format!("button `{}`", shown_value(name)),
+                        None => "a button with no `id`".to_string(),
+                    };
+                    problems.component(
+                        id,
+                        format!(
+                            "{button} sends a prompt that starts with `{leader}` (`{}`), which would run a command in your input box instead of reaching you as a message; start its `data-fleet-prompt` with a word",
+                            shown_value(&prompt.start)
+                        ),
+                    );
+                }
             }
             "AgentRef" => {
                 if let Some(agent) = text("agent") {
@@ -2728,6 +2744,47 @@ mod tests {
             }
         }
 
+        // Issue #3007: a button whose prompt starts with a command character is
+        // refused when the page is sent, named by its id, or by its prompt
+        // when it has none. The same rule as the press's.
+        let prompting = |attributes: &str, prompt: &str| {
+            page(&format!(
+                "<button {attributes} data-fleet-prompt=\"{prompt}\">Go</button>"
+            ))
+        };
+        for (prompt, leader) in [
+            ("/clear", "/"),
+            ("!ls", "!"),
+            ("#2997: option A", "#"),
+            ("  /clear", "/"),
+            (" \n\t!ls", "!"),
+            ("\u{a0}#2997: option A", "#"),
+            ("&#35;2997: option A", "#"),
+            ("&#32;&sol;clear", "/"),
+            ("&nbsp;&excl;ls", "!"),
+            ("&num;2997: option A", "#"),
+            ("&ensp;/clear", "/"),
+            ("&NonBreakingSpace;&ThickSpace;!ls", "!"),
+            ("&nbsp/clear", "/"),
+        ] {
+            for words in ["`option-a`", &format!("starts with `{leader}`"), "a word"] {
+                assert_refused_naming(&prompting("id=\"option-a\"", prompt), "page", words);
+            }
+        }
+        assert_refused_naming(&prompting("", "#2997: option A"), "page", "2997: option A");
+        for prompt in ["Take option A of #2997", "Run /cost", "Ship it!", ""] {
+            assert!(
+                validate_view(prompting("id=\"option-a\"", prompt).as_bytes()).is_ok(),
+                "{prompt:?}"
+            );
+        }
+
+        // A button a page never shows is not one a user can press.
+        let unused = page(
+            r#"<template><button id="t" data-fleet-prompt="/clear">T</button></template><button id="b" data-fleet-prompt="Go">B</button><plaintext><button id="p" data-fleet-prompt="!ls">P</button>"#,
+        );
+        assert!(validate_view(unused.as_bytes()).is_ok());
+
         let none = BTreeMap::new();
         assert!(
             accepted
@@ -2748,7 +2805,7 @@ mod tests {
         assert!(
             accepted
                 .typed_control_refusal("page", "/clear")
-                .is_some_and(|why| why.contains("page"))
+                .is_some_and(|why| why.contains("starts with `/`"))
         );
     }
 
@@ -2778,8 +2835,18 @@ mod tests {
             "must not start with `/`, `!` or `#`",
             "instruction",
             "send an updated fleet view",
+            "Update everything in the view that the outcome changed, not only the part with the pressed control",
         ] {
             assert!(CATALOG_GUIDANCE.contains(words), "{words}");
+        }
+        // Issue #3010: an action's outcome may show in more than the section
+        // that holds its button, after a press and after a message alike.
+        for words in [
+            "read the page again (`fleet get`) and send every section whose content the outcome changed",
+            "read the page again afterwards and update every section whose content the outcome changed",
+            "the deck refuses a page with a button that does",
+        ] {
+            assert!(PAGE_GUIDANCE.contains(words), "{words}");
         }
     }
 
