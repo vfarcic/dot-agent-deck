@@ -23,6 +23,8 @@
 #      /tmp tmpfs, older than SCRATCH_MIN minutes, not executed or held open.
 set -u
 CODE_ROOT="${CODE_ROOT:-$HOME/code}"
+# Resolved, so that the paths below compare with the ones /proc gives.
+CODE_ROOT=$(readlink -f -- "$CODE_ROOT") || exit 1
 STALE_MIN="${STALE_MIN:-360}"
 IDLE_MIN="${IDLE_MIN:-60}"
 SCRATCH_MIN="${SCRATCH_MIN:-60}"
@@ -58,6 +60,11 @@ build_running_in() {
   return 1
 }
 
+# Whether no part of $1 below CODE_ROOT is a symlink. What a symlinked worktree,
+# target/ or profile directory leads to is another tree's, which this worktree's
+# build_running_in does not cover.
+is_own_dir() { [ "$(readlink -f -- "$1")" = "$1" ]; }
+
 # Whether the build unit holding $1 (<unit>/out/<file>) compiled a binary, a test
 # or an example, by the name of cargo's record in <unit>/fingerprint.
 is_built_binary() {
@@ -69,8 +76,7 @@ is_built_binary() {
 bins=0
 for dir in "$CODE_ROOT"/dot-agent-deck*/target/*/{deps,build}; do
   [ -d "$dir" ] || continue
-  # A symlinked target/ is another tree's, which this worktree's checks do not cover.
-  [ -L "${dir%/target/*}/target" ] && continue
+  is_own_dir "$dir" || continue
   build_running_in "${dir%/target/*}" && continue
   case "$dir" in
     */build) where=(-mindepth 4 -maxdepth 4 -path '*/out/*') ;;
@@ -88,7 +94,7 @@ for wt in "$CODE_ROOT"/dot-agent-deck*/; do
   wt=${wt%/}
   inc="$wt/target/debug/incremental"
   [ -d "$inc" ] || continue
-  [ -L "$wt/target" ] && continue
+  is_own_dir "$inc" || continue
   build_running_in "$wt" && continue
   # Idle means no write near the top of target/ and none anywhere in the cache,
   # whose session files sit deeper than the first check reaches.
