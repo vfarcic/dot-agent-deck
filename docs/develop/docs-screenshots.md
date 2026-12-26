@@ -112,7 +112,7 @@ The command passes the selection to the rasterizer as `DAD_DOCS_SCREENSHOTS_THEM
 | `fleet-view-page-pressed-working-update` | desktop | The dispatcher's section update writes "Working on it: …" next to Start a fix; it still works, so the gear stays beside that line. |
 | `fleet-view-page-pressed-asking` | desktop | Start a fix delivered, then the dispatcher is at a question in its pane: the alert icon and "The dispatcher is asking you something in its pane". |
 | `fleet-view-page-pressed-finished` | desktop | The dispatcher went idle without updating its page: check-refresh icon, a grey edge and ring, and "Finished without an update: press Refresh". |
-| `fleet-view-page-pressed-not-sent` | desktop | Start a fix not sent (text left in the input box): the red cross and Not sent on the button. |
+| `fleet-view-page-pressed-not-sent` | desktop | Start a fix not sent (text left in the input box): the red cross, Not sent and why on the button. |
 | `fleet-view-page-pressed-not-confirmed` | desktop | Start a fix typed but not confirmed: the question mark, an amber edge and Not confirmed on the button, and the press's dock line, "Typed, not confirmed", with **I checked, clear this**, which frees the button (issue #2876). |
 | `fleet-view-page-open-agent` | desktop | The agent pane of `Desktop implementation` open over Fleet, after the page's Open its pane (`data-fleet-open="agent:2"`) was pressed. |
 | `fleet-view-replies` | desktop | The same page with two replies the dispatcher posted (`replies` on the dispatcher's row, `FLEET_PAGE_REPLIES`) beside the message box, newest last. |

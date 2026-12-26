@@ -995,7 +995,10 @@ function fleetPageOpenTitle(target: string): string {
  * motion they only pulse their opacity, slowly.
  */
 const FLEET_PAGE_MARKS_CSS = [
-  "[data-deck=stage] { display: inline-block !important; visibility: visible !important; opacity: 1 !important; margin-left: .5em; padding: 0 .4em; border-radius: 999px; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-muted); white-space: normal; }",
+  /* Issue #3010 — the page's controls show the hand the app's own buttons do, and the ones that cannot be used say so, without the page asking for it. A page's class can still set another on an ordinary control. */
+  "button, summary, select, input:is([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio]), [data-fleet-prompt], [data-fleet-open] { cursor: pointer; }",
+  "button:disabled, select:disabled, input:disabled, [data-fleet-prompt]:disabled, [data-fleet-open]:disabled, [aria-disabled=true] { cursor: not-allowed; }",
+  "[data-deck=stage] { display: inline-block !important; visibility: visible !important; opacity: 1 !important; margin-left: .5em; padding: 0 .4em; border-radius: .8em; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-muted); white-space: normal; }",
   /* The pressed button itself takes its stage's colour, so the state reads at a glance beside its icon. */
   "[data-fleet-stage] { border-width: max(1px, .1em) !important; color: var(--deck-text) !important; }",
   /* Its background and edge colours and edge style are set on the button itself by the bridge's `mark` (`FILL`, `PAINT`): waiting's edge is dashed, so it reads lighter than needs-you's solid edge and ring. Finished's ring sets it apart from a button never pressed. */
