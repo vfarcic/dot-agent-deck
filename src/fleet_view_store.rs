@@ -88,7 +88,7 @@ pub use crate::fleet_view::MESSAGE_SOURCE_ID;
 /// first; and it says that a sent section replaces the whole one, because an
 /// agent that rebuilt the section left the button out. One literal on one
 /// line: the desktop's `typedDelivery.test.ts` reads it from this file.
-pub const PRESS_VIEW_LINE: &str = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>, where the file holds that section's HTML. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button.";
+pub const PRESS_VIEW_LINE: &str = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>, where the file holds that section's HTML. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work, read the page again with dot-agent-deck fleet get, and send this section with the result together with every other section the outcome changed (where one of them holds another, only the outer one, with both changes); only then may you change or remove the button.";
 
 /// [`PRESS_VIEW_LINE`] for a press of a button that is not part of a page, or
 /// of a page with no element a section update could replace: a section

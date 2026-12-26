@@ -128,17 +128,20 @@ fn is_default_debug_log(log: &Path) -> bool {
 /// resolved is compared as spelled.
 fn same_log(log: &Path, other: &Path) -> bool {
     let resolved_other = resolve_for_containment(other).unwrap_or_else(|_| other.to_path_buf());
-    if resolve_for_containment(log).is_ok_and(|log| log == resolved_other) {
-        return true;
-    }
+    let same_path = resolve_for_containment(log).is_ok_and(|log| log == resolved_other);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(log), std::fs::metadata(other)) {
-            return (a.dev(), a.ino()) == (b.dev(), b.ino());
-        }
+        same_path
+            || matches!(
+                (std::fs::metadata(log), std::fs::metadata(other)),
+                (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino())
+            )
     }
-    false
+    #[cfg(not(unix))]
+    {
+        same_path
+    }
 }
 
 /// [`ensure_config_write_allowed`] without the log line.
