@@ -134,11 +134,11 @@ trap 'rm -rf "$tmp"' EXIT
 not_owned() {
   case "$1" in
     code)
-      grep -vE '^(src|desktop/src-tauri/src|desktop/src|xtask/[^/]+/src)/|^(Cargo\.(toml|lock)|xtask/[^/]+/Cargo\.toml|desktop/src-tauri/Cargo\.toml|desktop/package\.json|desktop/pnpm-lock\.yaml|desktop/knip\.jsonc)$' "$2"
+      grep -vE '^(src|desktop/(agent-page|src-tauri)/src|desktop/src|xtask/[^/]+/src)/|^(Cargo\.(toml|lock)|xtask/[^/]+/Cargo\.toml|desktop/(agent-page|src-tauri)/Cargo\.toml|desktop/package\.json|desktop/pnpm-lock\.yaml|desktop/knip\.jsonc)$' "$2"
       grep -E '\.test\.tsx?$|\.snap$' "$2"
       ;;
     tests)
-      grep -vE '^(tests|xtask/[^/]+/tests|desktop/src-tauri/tests|desktop/driver|desktop/e2e)/|^desktop/src/.*\.test\.tsx?$|^\.config/nextest\.toml$' "$2"
+      grep -vE '^(tests|xtask/[^/]+/tests|desktop/(agent-page|src-tauri)/tests|desktop/driver|desktop/e2e)/|^desktop/src/.*\.test\.tsx?$|^\.config/nextest\.toml$' "$2"
       ;;
     instructions)
       grep -vE '^CLAUDE\.md$|^docs/develop/|^\.claude/skills/[^/]+/[^/]+\.md$' "$2"
@@ -193,13 +193,13 @@ fi
 # 1. The owned set, as tracked files.
 case "$mode" in
   code)
-    git ls-files -- src desktop/src-tauri/src desktop/src 'xtask/*/src' \
+    git ls-files -- src desktop/agent-page/src desktop/src-tauri/src desktop/src 'xtask/*/src' \
       | grep -E '\.(rs|ts|tsx|css)$' \
       | grep -vE '\.test\.tsx?$' >"$tmp/owned"
     ;;
   tests)
-    git ls-files -- tests 'xtask/*/tests' desktop/src-tauri/tests desktop/driver desktop/e2e desktop/src \
-      | grep -E '(^(tests|xtask/[^/]+/tests|desktop/src-tauri/tests)/.*\.rs$)|(^desktop/(driver|e2e)/.*\.tsx?$)|(^desktop/src/.*\.test\.tsx?$)' \
+    git ls-files -- tests 'xtask/*/tests' desktop/agent-page/tests desktop/src-tauri/tests desktop/driver desktop/e2e desktop/src \
+      | grep -E '(^(tests|xtask/[^/]+/tests|desktop/(agent-page|src-tauri)/tests)/.*\.rs$)|(^desktop/(driver|e2e)/.*\.tsx?$)|(^desktop/src/.*\.test\.tsx?$)' \
       >"$tmp/owned"
     ;;
   instructions)

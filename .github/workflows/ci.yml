@@ -969,7 +969,7 @@ jobs:
       - uses: ./.github/actions/apt-install
         with:
           cache-name: desktop-build
-          packages: ${{ env.DESKTOP_BUILD_DEBS }}
+          packages: ${{ env.DESKTOP_BUILD_DEBS }} xvfb
       # Issue #324: `release_channel_vars_005` runs the Homebrew/Scoop tasks
       # through go-task itself, since go-task's built-in shell — not bash — is
       # what executes them in release-publish.yml's `publish`. It skips where
@@ -1023,6 +1023,19 @@ jobs:
           # Line tables keep file:line in panics and backtraces and drop the rest of
           # the debug info, which is most of a test build's `target/`: it links
           # faster and leaves a smaller cache entry for the 10 GB repository limit.
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # PRD #3038: the view that holds a page with scripts, on the real web engine
+      # (docs/develop/agent-page.md). In this job because `build` aggregates it, so
+      # a hole blocks the merge, and because the step above has compiled it: same
+      # `--workspace` selection, same profile. Not through nextest, whose JUnit file
+      # the upload below would then hold this step's results in place of the tier's.
+      # `-noreset`: the X server otherwise starts over whenever its last window
+      # closes, which is between any two of these.
+      - name: The page view keeps a page in (WebKitGTK)
+        timeout-minutes: 15
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace --test engine
+        env:
+          DAD_PAGE_ENGINE_TESTS: "1"
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # The patched crossterm's own test (vendor/crossterm/VENDORED.md), which
       # the step above does not run: the crate is outside the workspace.
@@ -1755,6 +1768,16 @@ jobs:
       # clippy lint in a test can't fail Windows-only and be unreproducible on
       # the Linux pre-push gate (PRD #42 review S1).
       - run: cargo clippy -- -D warnings
+      # PRD #3038: as the Linux `test` job's step of this name. Not blocking while
+      # no release publishes a Windows build: its result is a record. The crate
+      # still has to compile, for the test step below.
+      - name: The page view keeps a page in (WebView2, not blocking)
+        continue-on-error: true
+        timeout-minutes: 30
+        run: cargo test --workspace --test engine
+        env:
+          DAD_PAGE_ENGINE_TESTS: "1"
+          CARGO_BUILD_WARNINGS: deny  # as below, so nothing is compiled twice
       # test-fast tier only (CLAUDE.md #5): protocol/state + L1 render tests.
       # No `e2e` feature (needs real agents + LLM APIs) and no linkage-check /
       # `cargo xtask docs` steps — those stay on the Linux job.
@@ -1940,6 +1963,15 @@ jobs:
       # package selection, and the nextest step links both of its binaries.
       - id: clippy
         run: cargo clippy -- -D warnings
+      # PRD #3038: as the Linux `test` job's step of this name, and the only run of
+      # WKWebView anywhere in CI. Ahead of the tests, which take most of this job's
+      # time, so a hole shows first; what it compiles they then need too.
+      - name: The page view keeps a page in (WKWebView)
+        if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}
+        timeout-minutes: 30
+        run: cargo test --workspace --test engine
+        env:
+          DAD_PAGE_ENGINE_TESTS: "1"
       # `--workspace` (issue #489), for the reason spelled out on the
       # build-windows step: the `test-fast` alias carries the flag on every
       # platform, so this job must run the xtask tests to keep "green locally"

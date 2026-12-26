@@ -1,0 +1,76 @@
+[package]
+name = "agent-page"
+version = "0.0.0"
+edition = "2024"
+publish = false
+rust-version.workspace = true
+
+# A page an agent wrote, with scripts, in a native webview that can reach
+# nothing: `docs/develop/agent-page.md`. Its own crate so that it cannot come to
+# depend on Tauri, whose webviews carry a route to the app's commands, and so
+# that `tests/engine` drives the same code the app does without building the app.
+#
+# Every native crate below is one `wry` already builds on, at the version Tauri
+# resolves; renovate.json holds them, so they move by hand with Tauri.
+
+[lib]
+name = "agent_page"
+
+[features]
+# Lets a test open one protection, to show that its check then fails. Turned on
+# by this package's own dev-dependency below and by nothing else, so a build of
+# the app has no function that takes one (`src/protections.rs`).
+test-openings = []
+
+[dependencies]
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_40"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSError",
+    "NSKeyValueCoding",
+    "NSObject",
+    "NSString",
+] }
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "WKPreferences",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKWebsiteDataStore",
+] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+agent-page = { path = ".", features = ["test-openings"] }
+
+# Makes the test's window. On Linux it is plain GTK.
+[target.'cfg(not(target_os = "linux"))'.dev-dependencies]
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+# Real webviews need the process's main thread, which the standard harness does
+# not give a test.
+[[test]]
+name = "engine"
+path = "tests/engine/main.rs"
+harness = false
