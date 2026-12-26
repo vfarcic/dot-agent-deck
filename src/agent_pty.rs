@@ -14443,6 +14443,7 @@ impl AgentPtyRegistry {
     /// agent asks before its session starts
     /// ([`crate::status_osc::Osc7501Scanner::startup_over`]). `None` for one
     /// whose startup questions the deck does not read.
+    #[cfg(unix)]
     pub(crate) fn startup_questions_over(&self, agent_id: &str) -> Option<bool> {
         let bus = self.generation_bus(agent_id)?;
         let state = bus.state.lock().unwrap();
