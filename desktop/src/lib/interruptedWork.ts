@@ -449,6 +449,8 @@ export const NOTHING_RESTORED = "Nothing was restored.";
 export const RESTORE_UNSUPPORTED = "The running deck daemon does not support restoring agents. Stop it with `dot-agent-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
 export const NO_AGENT_TO_RESTORE = "This item lists no agent to restore.";
 export const MAX_SHOWN_CHARS = 300;
+/** `MAX_MESSAGE_CHARS`: the most characters of a whole message shown. */
+const MAX_MESSAGE_CHARS = 1000;
 /** `MAX_SHOWN_REPORTS`: the most reports one page shows; Previous reports falls back on it with no page to go back to. */
 export const MAX_SHOWN_REPORTS = 16;
 
@@ -785,7 +787,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "not-resumed": "The agent started but did not come back into its conversation, so the deck stopped it before sending it anything. You can start it over in this worktree instead.",
   "task-unsafe": "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large).",
   "no-saved-task": "Refused: the unit's saved task is not there.",
-  "team-brief": "Refused: the deck could not write the instructions the team's lead starts with, so nothing was started.",
+  "team-brief": "Refused: the team's lead was not started.",
   "session-in-use": "Refused: another agent the deck runs is in this conversation now, or is being restored into it, or an agent the deck could not confirm it stopped may be in it, so two agents would write to one conversation.",
   "too-many-pending": "Refused: too many restores are waiting for their agents to start. Try again in a minute.",
   "bad-selection": "Refused: the request named an agent twice, named too many agents, or used an id that is too long.",
@@ -841,8 +843,9 @@ export function restoreAgent(item: InterruptedItem): ItemAgent | undefined {
   return item.agents?.find((agent) => offersChoice(agent.restore)) ?? item.agents?.[0];
 }
 
-/** `restore_refusal_text`: the shared sentence for the refusal's code, or for a code this app does not know, the daemon's own words, escaped. */
+/** `restore_refusal_text`: the shared sentence for the refusal's code, or the daemon's own words, escaped, for a code this app does not know and for a team's lead, whose message ends with the reason and what to do about it (PRD #2828). */
 function restoreRefusalText(refused: RestoreRefused): string {
+  if (refused.reason === "team-brief") return displayCut(refused.message, MAX_MESSAGE_CHARS);
   return Object.hasOwn(RESTORE_REFUSAL_SENTENCES, refused.reason) ? RESTORE_REFUSAL_SENTENCES[refused.reason] : displayValue(refused.message);
 }
 
@@ -938,8 +941,12 @@ export function escapeControlAndBidi(value: string): string {
 
 /** `display_value`: a Windows path in its ordinary spelling, escaped, and cut to {@link MAX_SHOWN_CHARS} characters, ending in `…` when it was. */
 export function displayValue(value: string | null | undefined): string {
+  return displayCut(value, MAX_SHOWN_CHARS);
+}
+
+function displayCut(value: string | null | undefined, max: number): string {
   const chars = [...escapeControlAndBidi(plainPath(value ?? ""))];
-  return chars.length > MAX_SHOWN_CHARS ? `${chars.slice(0, MAX_SHOWN_CHARS).join("")}…` : chars.join("");
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : chars.join("");
 }
 
 /**

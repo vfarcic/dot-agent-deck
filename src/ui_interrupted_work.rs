@@ -2493,9 +2493,12 @@ pub(super) fn render_overlay(
             (body, None, question)
         }
     };
-    // Every message is drawn escaped, whichever path it took here.
+    // Every message is drawn escaped, whichever path it took here, and whole
+    // up to a message's limit: a refusal can end with the command to run.
     let message: Vec<Line<'static>> = match (&iw.view, &iw.message) {
-        (View::List, Some(message)) => wrapped(&clean(message), width, "  ", notice()),
+        (View::List, Some(message)) => {
+            wrapped(&words::display_message(message), width, "  ", notice())
+        }
         (
             View::Details {
                 failed: Some(why), ..

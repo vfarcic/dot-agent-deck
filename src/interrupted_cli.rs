@@ -765,12 +765,13 @@ fn restore_unsupported() -> CliOutput {
 }
 
 /// The refusal's sentence, from the shared wording, or the daemon's own for a
-/// code this build does not know.
+/// code this build does not know and for a team's lead, whose message ends
+/// with the reason and what to do about it (PRD #2828).
 fn restore_refusal_text(refused: &words::RestoreRefused) -> String {
-    if refused.reason == words::RestoreRefusal::Unknown {
-        shown(&refused.message)
-    } else {
-        words::restore_refusal_sentence(refused.reason).to_string()
+    match refused.reason {
+        words::RestoreRefusal::Unknown => shown(&refused.message),
+        words::RestoreRefusal::TeamBrief => words::display_message(&refused.message),
+        reason => words::restore_refusal_sentence(reason).to_string(),
     }
 }
 
