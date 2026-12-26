@@ -2751,12 +2751,14 @@ const FIXTURE_SUBSTRATE_PROBLEMS: Readonly<Record<string, string[]>> = {
 function clusterSetupFixtureOptions(search: string): Parameters<typeof fixtureClusterSetupApi>[0] {
   const params = new URLSearchParams(search);
   const removal = params.get("cluster-removal");
+  const nameInHelm = params.get("cluster-name");
   return {
     helm: params.get("cluster-helm") === "missing" ? "missing" : "found",
     ...(params.get("cluster-substrate") === "unread" ? { substrate: "unread" as const } : {}),
     deckReady: params.get("cluster-readiness") !== "owner",
     addedReady: params.get("cluster-added") === "ready",
     installHeld: params.get("cluster-install") === "held",
+    ...(nameInHelm === "taken" || nameInHelm === "unfinished" ? { nameInHelm } : {}),
     ...(removal === "incomplete" || removal === "agent" ? { removal } : {}),
   };
 }

@@ -236,6 +236,21 @@ impl Write for Scripted {
     }
 }
 
+/// A daemon that answered and closed, over a real socket: the whole answer is
+/// read, and one cut off before its newline is no answer. macOS refuses to
+/// bound such a socket, which must not lose the answer.
+#[cfg(unix)]
+#[test]
+fn an_answer_is_read_after_the_daemon_closed() {
+    for (sent, read) in [("answer\n", Some("answer")), ("answ", None)] {
+        let (mut conn, mut daemon) = std::os::unix::net::UnixStream::pair().unwrap();
+        daemon.write_all(sent.as_bytes()).unwrap();
+        drop(daemon);
+        let got = read_line(&mut conn, Instant::now() + Duration::from_secs(5));
+        assert_eq!(got.unwrap().as_deref(), read, "{sent:?}");
+    }
+}
+
 const PROBE: &str = r#"{"message_type":"hook_capabilities","pane_id":"p"}"#;
 const REPORT: &str = r#"{"message_type":"input_mode","pane_id":"p"}"#;
 const SUPPORTED: &str = r#"{"input_mode_report":1}"#;

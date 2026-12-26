@@ -607,6 +607,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "add-deck-name-taken",
+        description: "Set it up by hand after Install when another Helm release has the deck's name: refused before anything is written, asking for another name.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-unfinished",
+        description: "Set it up by hand after Install when this deck's own earlier install is unfinished: refused, saying to wait, with the helm uninstall command that clears it.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "add-deck-ready",
         description: "Set it up by hand once the install is done: team-deck is on this computer and ready, with Open it now.",
         clients: &[Client::Tui, Client::Desktop],

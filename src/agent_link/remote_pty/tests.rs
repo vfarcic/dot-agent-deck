@@ -274,7 +274,12 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
             !left.is_zero(),
             "the hook's answer did not end within {STEP:?}: {answer:?}"
         );
-        hook.set_read_timeout(Some(left)).unwrap();
+        // macOS refuses the option once the other end has closed, when the
+        // read answers at once with what is left; any other refusal fails.
+        crate::hook::timeouts_set(hook.set_read_timeout(Some(left)), || {
+            crate::hook::peer_hung_up(&hook)
+        })
+        .expect("bound the read");
         match hook.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => answer.extend_from_slice(&buf[..n]),

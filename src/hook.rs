@@ -3324,7 +3324,7 @@ fn arm_gated(
     }
 }
 
-/// What a failed attempt to set a gated connection's timeouts means.
+/// What a failed attempt to set a connection's timeouts means.
 ///
 /// XNU's `sosetopt` answers `EINVAL` to a socket option on a socket whose
 /// receive and send sides are both shut, which is where a daemon that
@@ -3335,7 +3335,7 @@ fn arm_gated(
 /// holds. `EINVAL` on a connection that has not hung up, any other error,
 /// and every error on another platform stand.
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-fn timeouts_set(
+pub(crate) fn timeouts_set(
     result: std::io::Result<()>,
     hung_up: impl FnOnce() -> bool,
 ) -> std::io::Result<()> {
@@ -3349,8 +3349,7 @@ fn timeouts_set(
 /// Whether the far end of `client` has hung up: `poll(2)` reports `POLLHUP`
 /// on it now.
 #[cfg(unix)]
-fn peer_hung_up(client: &crate::platform::ipc::IpcClient) -> bool {
-    use std::os::fd::AsRawFd;
+pub(crate) fn peer_hung_up(client: &impl std::os::fd::AsRawFd) -> bool {
     let mut fds = libc::pollfd {
         fd: client.as_raw_fd(),
         events: libc::POLLIN,

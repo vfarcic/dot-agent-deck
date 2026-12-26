@@ -1486,6 +1486,27 @@ desktopScenario("add-deck-installing", async (page) => {
   await expect(dialog.getByTestId("cluster-setup-back")).toBeDisabled();
 });
 
+// PRD #2662 M9d — Install refused because another Helm release has the name,
+// the TUI's `add-deck-name-taken`.
+desktopScenario("add-deck-name-taken", async (page) => {
+  const dialog = await setUpByHand(page, "&cluster-name=taken");
+  await dialog.getByTestId("cluster-setup-install").click();
+  const steps = dialog.getByTestId("cluster-setup-progress");
+  await expect(steps).toContainText("choose another name for this deck");
+  await steps.scrollIntoViewIfNeeded();
+});
+
+// PRD #2662 M9d — Install refused because this deck's own earlier install is
+// unfinished, with the command that clears it: the TUI's
+// `add-deck-unfinished`.
+desktopScenario("add-deck-unfinished", async (page) => {
+  const dialog = await setUpByHand(page, "&cluster-name=unfinished");
+  await dialog.getByTestId("cluster-setup-install").click();
+  const steps = dialog.getByTestId("cluster-setup-progress");
+  await expect(steps).toContainText("clear it with helm uninstall team-deck --kube-context kind-dot --namespace dot-agent-deck --wait");
+  await steps.scrollIntoViewIfNeeded();
+});
+
 // PRD #2662 M9d — the installed deck ready, with Open it now: the TUI's
 // `add-deck-ready`.
 desktopScenario("add-deck-ready", async (page) => {

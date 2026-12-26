@@ -359,9 +359,11 @@ function fixtureCheckLines(form: SetupForm): CheckLine[] {
  * `substrate: "unread"` makes the check's Substrate line a warning, so the
  * button says anyway; `deckReady` makes every cluster deck's section ready
  * (the default), and `false` waits for the Substrate owner's step;
- * `installHeld` leaves an install at its last step, adding the deck.
+ * `installHeld` leaves an install at its last step, adding the deck;
+ * `nameInHelm` refuses it for another release of the name (`"taken"`) or this
+ * deck's own interrupted install (`"unfinished"`).
  */
-export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; substrate?: "unread"; deckReady?: boolean; addedReady?: boolean; installHeld?: boolean; removal?: "incomplete" | "agent" } = {}): ClusterSetupApi {
+export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; substrate?: "unread"; deckReady?: boolean; addedReady?: boolean; installHeld?: boolean; nameInHelm?: "taken" | "unfinished"; removal?: "incomplete" | "agent" } = {}): ClusterSetupApi {
   const helmFound = options.helm !== "missing";
   const label = (button: InstallButtonKind) => WORDS.buttons.find((entry) => entry.button === button)?.label ?? button;
   const buttonFor = (checked: boolean): InstallButtonView => {
@@ -489,6 +491,14 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
       const refusals = review(form).install;
       if (refusals.length) {
         const why = refusals.map((r) => `${fieldWords(r.field).label}: ${r.message}`).join("; ");
+        onProgress({ step: "check", update: { update: "failed", text: why } });
+        throw new Error(why);
+      }
+      if (options.nameInHelm) {
+        const where = `--kube-context ${form.context} --namespace ${form.namespace}`;
+        const why = `the check found a problem: Name: ${options.nameInHelm === "taken"
+          ? `namespace ${form.namespace} already has a Helm release named ${form.name} that is not this deck's, and installing would replace it: choose another name for this deck`
+          : `another install or removal of ${form.name} may still be running: its Helm release is pending-install. Wait for it, then try again. If nothing is running, clear it with helm uninstall ${form.name} ${where} --wait, then install again`}`;
         onProgress({ step: "check", update: { update: "failed", text: why } });
         throw new Error(why);
       }

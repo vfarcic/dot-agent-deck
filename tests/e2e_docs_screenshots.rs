@@ -5618,6 +5618,18 @@ impl InstallScene {
         self.reads.set("installed", "");
     }
 
+    /// Make Helm hold the name `team-deck`: for another release, or for the
+    /// deck prepared as `unfinished`, whose install was interrupted.
+    fn hold_name(&self, unfinished: Option<&str>) {
+        self.reads.set("releases", r#"{"items": [{}]}"#);
+        let Some(id) = unfinished else { return };
+        self.reads.set("ids", &format!("{id}\n"));
+        let helm = format!(
+            "#!/bin/bash\ncase \"$1 $2\" in\n  'get metadata') echo '{{\"chart\":\"dot-agent-deck\",\"status\":\"pending-install\"}}' ;;\n  'get manifest') printf 'kind: StatefulSet\\nmetadata:\\n  name: dot-agent-deck-{id}\\n  labels:\\n    deck.devopstoolkit.ai/id: \"{id}\"\\n' ;;\n  *) exit 2 ;;\nesac\n"
+        );
+        std::fs::write(self.reads.root.join("bin/helm"), helm).expect("write the stand-in helm");
+    }
+
     /// Let the client reach the installed deck, and wait until it is added
     /// and ready.
     fn open_link(&self) {
@@ -5655,6 +5667,39 @@ fn docs_screenshot_add_deck_installing() {
     capture(&scene.tui, "add-deck-installing", |grid| {
         grid.contains("✓ Wait for the deck to start")
             && grid.contains("Add the deck on this computer")
+    });
+}
+
+/// Scenario: From the same screen, with another app's Helm release already
+/// named `team-deck`, press `i`. Capture the install refused before anything
+/// is written, asking for another name.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_name_taken() {
+    html_dir();
+    let scene = InstallScene::typed();
+    scene.hold_name(None);
+    scene.tui.send_keys(b"i");
+    capture(&scene.tui, "add-deck-name-taken", |grid| {
+        in_box(grid).contains("choose another name for this deck")
+    });
+}
+
+/// Scenario: From the same screen, with this deck's own earlier install
+/// interrupted, press `i`. Capture the install refused, saying to wait and
+/// showing the `helm uninstall` command that clears it.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_unfinished() {
+    html_dir();
+    let scene = InstallScene::typed();
+    scene.hold_name(Some(cluster_reads::ID));
+    scene.tui.send_keys(b"i");
+    capture(&scene.tui, "add-deck-unfinished", |grid| {
+        let said = in_box(grid);
+        said.contains("may still be running") && said.contains("helm uninstall team-deck")
     });
 }
 
