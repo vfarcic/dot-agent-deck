@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID, restartedFixtureSnapshot } from "../data/fixture";
 import { boundAgentKey } from "../lib/agentKey";
 import { deckName } from "../lib/displayText";
-import { FLEET_VIEWS_UNSUPPORTED, FleetControlUnanswered, type DeckBridge } from "../lib/bridge";
+import { FleetControlUnanswered, type DeckBridge } from "../lib/bridge";
 import { FleetDeckBody } from "../components/FleetView";
 import { useFleetView } from "./useFleetView";
 import { ASKED_AT, CONTROL_TEXT, PANE, fleetViews } from "../test/fleetView";
@@ -413,150 +413,135 @@ describe("useDeckRuntime", () => {
   });
 });
 
-describe("useDeckRuntime — consuming fleet views", () => {
-  const stub = bridge as unknown as { consumeFleetViews?: () => Promise<void> };
-  afterEach(() => { delete stub.consumeFleetViews; });
-
-  /// Scenario: the runtime mounts and nothing asks for fleet views, so the backend is not asked. The view switch then asks, more than once: the backend hears it once. When the backend refuses, the next ask is sent again.
-  it("asks the backend only when a surface consumes them, once, and again after a refusal", async () => {
-    bridge.connect.mockResolvedValue([createFixtureSnapshot("docs-restart")]);
-    const consume = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error("not now")).mockResolvedValue(undefined);
-    stub.consumeFleetViews = consume;
-    const { result } = renderHook(() => useDeckRuntime());
-    await waitFor(() => expect(result.current.snapshot.connection.incarnation).toBe("docs-before"));
-    expect(consume).not.toHaveBeenCalled();
-    await act(async () => { result.current.consumeFleetViews!(); });
-    expect(consume).toHaveBeenCalledTimes(1);
-    await act(async () => { result.current.consumeFleetViews!(); result.current.consumeFleetViews!(); });
-    expect(consume).toHaveBeenCalledTimes(2);
-  });
+/** A connected deck that runs `agents` and offers Brief. */
+function briefDeck(deckId = FIXTURE_DAEMON_ID, agents = ["agent-a", "agent-b"], allDecks = false) {
+  const snapshot = createFixtureSnapshot("connected");
+  snapshot.connection = { ...snapshot.connection, deckId, brief: true };
+  snapshot.agents = agents.map((id) => ({ ...snapshot.agents[0], id, deckId, paneId: `pane-of-${id}` }));
+  return { ...snapshot, allDecks };
+}
+/** One agent's Brief as a deck answers it, told apart by `name`. */
+const briefRow = (agentId: string, name: string, incarnation?: string) => ({
+  dispatcherPaneId: `pane-of-${agentId}`, agentId, name, status: "working", ...(incarnation !== undefined ? { incarnation } : {}),
+  view: { revision: 3, viewId: `view-${agentId}`, composedAt: "2026-11-28T13:17:00Z", messages: [] },
+  checkedRefs: {}, askedAt: null, notAnswering: false, refused: null,
+  deliveries: [{ requestId: `r-${agentId}`, sourceComponentId: "go", text: "Merge it.", sentAt: "2026-11-28T13:20:00Z", state: "delivered" }],
 });
 
-describe("useDeckRuntime — fleet listings apply in the order they were asked for (round 10 of the 2026-11-28 review)", () => {
-  const views = (unowned: string) => ({ dispatchers: [], unownedAgents: [unowned] });
+describe("useDeckRuntime — one agent's Brief", () => {
   const stub = bridge as unknown as Record<string, unknown>;
+  type Ring = (bell: { deckId: string; panes?: string[] }) => void;
+  let ring: Ring | undefined;
+  let onFleet: ((fleet: unknown) => void) | undefined;
   afterEach(() => {
-    delete stub.listFleetViews;
-    delete stub.subscribeFleetViews;
+    delete stub.getBrief;
+    delete stub.requestBrief;
+    delete stub.subscribeBriefs;
+    bridge.subscribe.mockImplementation(async () => () => {});
   });
   beforeEach(() => {
     vi.clearAllMocks();
-    const snapshot = createFixtureSnapshot("connected");
-    snapshot.connection = { ...snapshot.connection, fleetView: true };
-    bridge.connect.mockResolvedValue([snapshot]);
-    bridge.subscribe.mockResolvedValue(() => {});
+    ring = undefined;
+    onFleet = undefined;
+    stub.requestBrief = vi.fn();
+    stub.subscribeBriefs = vi.fn(async (listener: Ring) => { ring = listener; return () => {}; });
+    bridge.connect.mockResolvedValue([briefDeck()]);
+    bridge.subscribe.mockImplementation(async (listener: (fleet: unknown) => void) => { onFleet = listener; return () => {}; });
     bridge.onTerminalGeometry.mockReturnValue(() => {});
   });
 
-  /** Scenario: two fleet listings of one deck are asked for, and the later one answers first. The later answer stays; the earlier one, arriving after it, is dropped rather than putting older views back. */
-  it("drops a listing answered after a later one", async () => {
-    const answers: Array<(value: unknown) => void> = [];
-    stub.listFleetViews = vi.fn(() => new Promise((resolve) => { answers.push(resolve); }));
+  async function mounted() {
     const { result } = renderHook(() => useDeckRuntime());
-    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
-    let older: Promise<void> | undefined;
-    let newer: Promise<void> | undefined;
-    act(() => { older = result.current.listFleetViews!(); });
-    act(() => { newer = result.current.listFleetViews!(); });
+    await waitFor(() => expect(result.current.snapshot.agents.map(({ id }) => id)).toEqual(["agent-a", "agent-b"]));
+    await waitFor(() => expect(ring).toBeDefined());
+    const held = () => Object.values(result.current.briefViews ?? {}).map(({ agentId, name, stale }) => [agentId, name, stale]);
+    const read = (agentId: string) => result.current.getBrief!(`pane-of-${agentId}`, agentId, FIXTURE_DAEMON_ID);
+    return { result, held, read };
+  }
+
+  /** Each read waits until the test answers it, in the order they were made. */
+  function heldReads() {
+    const answers: Array<(row: unknown) => void> = [];
+    stub.getBrief = vi.fn(() => new Promise((resolve) => { answers.push(resolve); }));
+    return answers;
+  }
+
+  /** Scenario: one agent's Brief is read twice, and the later read answers first. The later answer stays; the earlier one, arriving after it, is dropped rather than putting an older page back. */
+  it("drops a reading answered after a later one", async () => {
+    const answers = heldReads();
+    const { held, read } = await mounted();
+    act(() => { void read("agent-a"); });
+    act(() => { void read("agent-a"); });
     await waitFor(() => expect(answers).toHaveLength(2));
-    await act(async () => { answers[1](views("newer")); await newer; });
-    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["newer"]);
-    await act(async () => { answers[0](views("older")); await older; });
-    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["newer"]);
+    await act(async () => { answers[1](briefRow("agent-a", "newer")); });
+    expect(held()).toEqual([["agent-a", "newer", undefined]]);
+    await act(async () => { answers[0](briefRow("agent-a", "older")); });
+    expect(held()).toEqual([["agent-a", "newer", undefined]]);
   });
 
-  /** Scenario: a listing is asked for, then the deck pushes a fresher one before the listing answers. The push stays; the listing that started before it is dropped. A listing asked after the push applies as usual. */
-  it("drops a listing answered after a push that arrived while it was in flight", async () => {
-    const answers: Array<(value: unknown) => void> = [];
-    let push: ((views: unknown) => void) | undefined;
-    stub.listFleetViews = vi.fn(() => new Promise((resolve) => { answers.push(resolve); }));
-    stub.subscribeFleetViews = vi.fn(async (listener: (views: unknown) => void) => { push = listener; return () => {}; });
-    const { result } = renderHook(() => useDeckRuntime());
-    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
-    await waitFor(() => expect(push).toBeDefined());
-    let listing: Promise<void> | undefined;
-    act(() => { listing = result.current.listFleetViews!(); });
+  /** Scenario: a Brief is being read when the deck says that agent's Brief changed, so it is read again. The second answer stays, and the first, arriving later, is dropped. */
+  it("a change the deck announces while a reading is in flight wins over that reading", async () => {
+    const answers = heldReads();
+    const { held, read } = await mounted();
+    act(() => { void read("agent-a"); });
     await waitFor(() => expect(answers).toHaveLength(1));
-    act(() => push!({ ...views("pushed"), deckId: FIXTURE_DAEMON_ID }));
-    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["pushed"]);
-    await act(async () => { answers[0](views("stale")); await listing; });
-    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["pushed"]);
-    act(() => { listing = result.current.listFleetViews!(); });
+    act(() => ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-a"] }));
     await waitFor(() => expect(answers).toHaveLength(2));
-    await act(async () => { answers[1](views("later")); await listing; });
-    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["later"]);
+    await act(async () => { answers[1](briefRow("agent-a", "changed")); });
+    await act(async () => { answers[0](briefRow("agent-a", "stale")); });
+    expect(held()).toEqual([["agent-a", "changed", undefined]]);
+  });
+
+  /** Scenario: nothing is read when the app starts, nor when a deck says a Brief changed that was never opened. Once one agent's Brief was read, only that agent's changes, or a deck's "any of them", read it again; another deck's and another agent's do not, and no agent is asked for anything. */
+  it("reads again only the Briefs already opened, and asks no agent", async () => {
+    const getBrief = vi.fn(async (_pane: string, agentId: string) => briefRow(agentId, "page"));
+    stub.getBrief = getBrief;
+    const { read } = await mounted();
+    await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID }); });
+    expect(getBrief).not.toHaveBeenCalled();
+    await act(async () => { await read("agent-a"); });
+    await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-b"] }); ring!({ deckId: FIXTURE_REMOTE_DAEMON_ID }); });
+    expect(getBrief).toHaveBeenCalledTimes(1);
+    await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-a"] }); });
+    await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID }); });
+    expect(getBrief.mock.calls).toEqual([1, 2, 3].map(() => ["pane-of-agent-a", "agent-a", FIXTURE_DAEMON_ID]));
+    expect(stub.requestBrief).not.toHaveBeenCalled();
+  });
+
+  /** Scenario: two agents' Briefs are held, then the deck refuses one agent's next reading because it is busy. Both pages and their deliveries stay, the refused one marked stale with the deck's reason; the next reading the deck answers clears the mark. */
+  it("a refused reading keeps the page and its deliveries, marked with why", async () => {
+    const busy = "get-brief: deck_busy: the deck was too busy to take this within 5s; nothing was changed or sent, try again";
+    const getBrief = vi.fn(async (_pane: string, agentId: string): Promise<unknown> => briefRow(agentId, "page"));
+    stub.getBrief = getBrief;
+    const { result, held, read } = await mounted();
+    await act(async () => { await read("agent-a"); await read("agent-b"); });
+    getBrief.mockRejectedValueOnce(busy);
+    await act(async () => { await expect(read("agent-a")).rejects.toBe(busy); });
+    expect(held()).toEqual([["agent-a", "page", busy], ["agent-b", "page", undefined]]);
+    expect(Object.values(result.current.briefViews!)[0].deliveries.map(({ text }) => text)).toEqual(["Merge it."]);
+    await act(async () => { await read("agent-a"); });
+    expect(held().find(([agentId]) => agentId === "agent-a")).toEqual(["agent-a", "page", undefined]);
+  });
+
+  /** Scenario: a held Brief's agent leaves its deck's list. Its page goes, the other agent's stays; and when the deck stops answering, listing nobody, the page still held stays for when it answers again. */
+  it("a Brief goes with its agent and stays while its deck is silent", async () => {
+    stub.getBrief = vi.fn(async (_pane: string, agentId: string) => briefRow(agentId, "page"));
+    const { held, read } = await mounted();
+    await act(async () => { await read("agent-a"); await read("agent-b"); });
+    act(() => onFleet!([briefDeck(FIXTURE_DAEMON_ID, ["agent-b"])]));
+    await waitFor(() => expect(held()).toEqual([["agent-b", "page", undefined]]));
+    const silent = briefDeck(FIXTURE_DAEMON_ID, []);
+    silent.connection = { ...silent.connection, status: "error", message: "the daemon stopped answering" };
+    act(() => onFleet!([silent]));
+    expect(held()).toEqual([["agent-b", "page", undefined]]);
   });
 });
 
-describe("useDeckRuntime — a listing the deck refuses keeps the one shown (round 12 of the 2026-11-28 review)", () => {
-  const dispatcher = (pane: string, text: string) => ({
-    dispatcherPaneId: pane, agentId: `agent-${pane}`, name: pane, status: "working",
-    view: { revision: 3, viewId: `view-${pane}`, composedAt: "2026-11-28T13:17:00Z", messages: [] },
-    checkedRefs: {}, askedAt: null, notAnswering: false, refused: null,
-    deliveries: [{ requestId: `r-${pane}`, sourceComponentId: "go", text, sentAt: "2026-11-28T13:20:00Z", state: "delivered" }],
-  });
-  const listed = { dispatchers: [dispatcher("pane-a", "Merge it."), dispatcher("pane-b", "Hold it.")], unownedAgents: ["pane-free"] };
-  const busy = "list-fleet-views: deck_busy: the deck was too busy to take this within 5s; nothing was changed or sent, try again";
-  const stub = bridge as unknown as Record<string, unknown>;
-  afterEach(() => { delete stub.listFleetViews; });
-  beforeEach(() => {
-    vi.clearAllMocks();
-    const snapshot = createFixtureSnapshot("connected");
-    snapshot.connection = { ...snapshot.connection, fleetView: true };
-    bridge.connect.mockResolvedValue([snapshot]);
-    bridge.subscribe.mockResolvedValue(() => {});
-    bridge.onTerminalGeometry.mockReturnValue(() => {});
-  });
-
-  /** Scenario: Fleet lists a deck with two dispatchers, each with its view and a delivered press, then the next listing is refused because the deck is busy. Both dispatchers, their views and their deliveries stay, marked stale with the deck's reason; the next listing the deck answers clears the mark. */
-  it("a busy refusal after a good listing keeps every dispatcher's view and deliveries", async () => {
-    const list = vi.fn(async (): Promise<unknown> => structuredClone(listed));
-    stub.listFleetViews = list;
-    const { result } = renderHook(() => useDeckRuntime());
-    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
-    await act(async () => { await result.current.listFleetViews!(); });
-    const shown = () => result.current.fleetViews?.[FIXTURE_DAEMON_ID];
-    expect(shown()?.dispatchers).toHaveLength(2);
-    expect(shown()?.stale).toBeUndefined();
-
-    list.mockRejectedValueOnce(busy);
-    await act(async () => { await result.current.listFleetViews!(); });
-    expect(shown()?.dispatchers.map((row) => [row.dispatcherPaneId, row.view?.viewId, row.deliveries.map((d) => d.text)])).toEqual([
-      ["pane-a", "view-pane-a", ["Merge it."]],
-      ["pane-b", "view-pane-b", ["Hold it."]],
-    ]);
-    expect(shown()?.unownedAgents).toEqual(["pane-free"]);
-    expect(shown()?.stale).toBe(busy);
-
-    list.mockRejectedValueOnce(new Error("ListFleetViews did not answer within 15s"));
-    await act(async () => { await result.current.listFleetViews!(); });
-    expect(shown()?.dispatchers).toHaveLength(2);
-    expect(shown()?.stale).toBe("ListFleetViews did not answer within 15s");
-
-    await act(async () => { await result.current.listFleetViews!(); });
-    expect(shown()?.dispatchers).toHaveLength(2);
-    expect(shown()?.stale).toBeUndefined();
-  });
-
-  /** Scenario: Fleet lists a deck, then the deck's daemon answers that it no longer offers fleet views. That deck's listing is cleared, since there is nothing for it to show any more. */
-  it("a deck that no longer offers fleet views loses its listing", async () => {
-    const list = vi.fn(async (): Promise<unknown> => structuredClone(listed));
-    stub.listFleetViews = list;
-    const { result } = renderHook(() => useDeckRuntime());
-    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
-    await act(async () => { await result.current.listFleetViews!(); });
-    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]).toBeDefined();
-    list.mockRejectedValueOnce(new Error(FLEET_VIEWS_UNSUPPORTED));
-    await act(async () => { await result.current.listFleetViews!(); });
-    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]).toBeUndefined();
-  });
-});
-
-describe("useDeckRuntime — a removed deck's Fleet presses go, a disconnected deck's stay (round 16 of the 2026-11-28 review)", () => {
+describe("useDeckRuntime — a removed deck's Brief presses go, a disconnected deck's stay (round 16 of the 2026-11-28 review)", () => {
   const control = (deckId: string, sourceComponentId: string) => ({ deckId, pane: "pane-d", agentId: "agent-d", viewId: "view-d", revision: 1, sourceComponentId });
   const deck = (deckId: string) => {
     const snapshot = createFixtureSnapshot("connected");
-    snapshot.connection = { ...snapshot.connection, deckId, fleetView: true };
+    snapshot.connection = { ...snapshot.connection, deckId, brief: true };
     /* All daemons is selected, so the fleet is the user's daemons (round 17). */
     return { ...snapshot, allDecks: true };
   };
@@ -572,7 +557,7 @@ describe("useDeckRuntime — a removed deck's Fleet presses go, a disconnected d
     bridge.onTerminalGeometry.mockReturnValue(() => {});
   });
 
-  /** Scenario: two decks each hold an unconfirmed Fleet press and a Not sent line, and neither has a listing. The user removes one deck while the other only disconnects: the removed deck's press and line go, the disconnected deck's stay. */
+  /** Scenario: two decks each hold an unconfirmed press and a Not sent line, and neither has a Brief read. The user removes one deck while the other only disconnects: the removed deck's press and line go, the disconnected deck's stay. */
   it("a removed deck's presses and lines are dropped while a disconnected deck's are kept", async () => {
     let onFleet: ((fleet: unknown) => void) | undefined;
     bridge.subscribe.mockImplementation(async (listener: (fleet: unknown) => void) => { onFleet = listener; return () => {}; });
@@ -589,7 +574,7 @@ describe("useDeckRuntime — a removed deck's Fleet presses go, a disconnected d
     expect(store.all().map((press) => press.deckId)).toEqual(["deck-kept", "deck-removed"]);
 
     const disconnected = deck("deck-kept");
-    disconnected.connection = { ...disconnected.connection, status: "error", message: "the daemon stopped answering", fleetView: false };
+    disconnected.connection = { ...disconnected.connection, status: "error", message: "the daemon stopped answering", brief: false };
     act(() => onFleet!([disconnected]));
     await waitFor(() => expect(store.all().map((press) => press.deckId)).toEqual(["deck-kept"]));
     expect(store.lineOf(control("deck-kept", "hold"))).toBe("Not sent: deck_busy");
@@ -597,25 +582,22 @@ describe("useDeckRuntime — a removed deck's Fleet presses go, a disconnected d
   });
 });
 
-describe("useDeckRuntime — a deck only deselected keeps its Fleet presses (round 17 of the 2026-11-28 review)", () => {
+describe("useDeckRuntime — a deck only deselected keeps its Brief presses (round 17 of the 2026-11-28 review)", () => {
   const stub = bridge as unknown as Record<string, unknown>;
-  const remoteViews = () => ({ ...fleetViews(), deckId: FIXTURE_REMOTE_DAEMON_ID });
-  const deck = (deckId: string, allDecks: boolean) => {
-    const snapshot = createFixtureSnapshot("connected");
-    snapshot.connection = { ...snapshot.connection, deckId, fleetView: true };
-    return { ...snapshot, allDecks };
-  };
+  const [remoteRow] = fleetViews().dispatchers;
+  const deck = (deckId: string, allDecks: boolean) => briefDeck(deckId, [remoteRow.agentId], allDecks);
+  const readRemote = () => shown.runtime!.getBrief!(PANE, remoteRow.agentId, FIXTURE_REMOTE_DAEMON_ID);
   const allDaemons = () => [deck(FIXTURE_DAEMON_ID, true), deck(FIXTURE_REMOTE_DAEMON_ID, true)];
   let onFleet: ((fleet: unknown) => void) | undefined;
   const shown: { runtime?: ReturnType<typeof useDeckRuntime> } = {};
-  /* The real runtime, the real Fleet controls and the real renderer, drawing the remote deck's views. */
+  /* The real runtime, the real Fleet controls and the real renderer, drawing the remote deck's Brief. */
   function RemoteFleet() {
     const runtime = useDeckRuntime();
     shown.runtime = runtime;
-    const fleet = useFleetView({ runtime, shown: true, open: true });
+    const fleet = useFleetView({ runtime });
     const views = fleet.viewsOf(FIXTURE_REMOTE_DAEMON_ID);
     if (!views) return null;
-    return createElement(FleetDeckBody, { views, unowned: null, controls: fleet.controlsFor(FIXTURE_REMOTE_DAEMON_ID), values: fleet.valuesFor(FIXTURE_REMOTE_DAEMON_ID), setValue: fleet.setValueFor(FIXTURE_REMOTE_DAEMON_ID) });
+    return createElement(FleetDeckBody, { views, controls: fleet.controlsFor(FIXTURE_REMOTE_DAEMON_ID), values: fleet.valuesFor(FIXTURE_REMOTE_DAEMON_ID), setValue: fleet.setValueFor(FIXTURE_REMOTE_DAEMON_ID) });
   }
   const button = () => within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).getByRole<HTMLButtonElement>("button", { name: CONTROL_TEXT });
   const uncertainLine = () => screen.queryByTestId("fleet-view-uncertain-send-control");
@@ -623,14 +605,14 @@ describe("useDeckRuntime — a deck only deselected keeps its Fleet presses (rou
 
   afterEach(() => {
     cleanup();
-    for (const name of ["listFleetViews", "requestFleetView", "sendFleetControl"]) delete stub[name];
+    for (const name of ["getBrief", "requestBrief", "sendFleetControl"]) delete stub[name];
     bridge.subscribe.mockImplementation(async () => () => {});
   });
   beforeEach(() => {
     vi.clearAllMocks();
     onFleet = undefined;
-    stub.listFleetViews = vi.fn(async (deckId: string) => (deckId === FIXTURE_REMOTE_DAEMON_ID ? remoteViews() : { dispatchers: [], unownedAgents: [], deckId }));
-    stub.requestFleetView = vi.fn(async () => ({ asked: false, askedAt: ASKED_AT }));
+    stub.getBrief = vi.fn(async () => structuredClone(remoteRow));
+    stub.requestBrief = vi.fn(async () => ({ asked: false, askedAt: ASKED_AT }));
     stub.sendFleetControl = vi.fn(async () => { throw new FleetControlUnanswered("the deck took the press but its answer was not read (connection reset)"); });
     bridge.connect.mockResolvedValue(allDaemons());
     bridge.subscribe.mockImplementation(async (listener: (fleet: unknown) => void) => { onFleet = listener; return () => {}; });
@@ -641,7 +623,7 @@ describe("useDeckRuntime — a deck only deselected keeps its Fleet presses (rou
   const pressUnanswered = async () => {
     render(createElement(RemoteFleet));
     await waitFor(() => expect(shown.runtime?.fleet.map((item) => item.connection.deckId)).toEqual([FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID]));
-    await act(async () => { await shown.runtime!.listFleetViews!(); });
+    await act(async () => { await readRemote(); });
     await waitFor(() => expect(button()).toBeTruthy());
     await act(async () => { fireEvent.click(button()); });
     await waitFor(() => expect(uncertainLine()).not.toBeNull());
@@ -658,7 +640,7 @@ describe("useDeckRuntime — a deck only deselected keeps its Fleet presses (rou
     expect(remotePresses(), "selecting the local daemon removes no configured daemon").toHaveLength(1);
 
     act(() => onFleet!(allDaemons()));
-    await act(async () => { await shown.runtime!.listFleetViews!(); });
+    await act(async () => { await readRemote(); });
     await waitFor(() => expect(button()).toBeTruthy());
     expect(remotePresses()).toHaveLength(1);
     expect(uncertainLine()).not.toBeNull();

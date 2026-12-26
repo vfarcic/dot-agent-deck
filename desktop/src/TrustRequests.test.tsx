@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vitest";
 
 import { createFixtureSnapshot } from "./data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
 import { OVERLAY_LAYER, useInertBackground } from "./hooks/useInertBackground";
 import {
   APPROVE,
@@ -429,7 +429,6 @@ describe("an in-deck approval request in the app", () => {
     const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
     return {
       mode: "live",
-      desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
       terminalData: {},
       clearError: vi.fn(),
       runAction: vi.fn(async () => ({ ok: true })),
@@ -479,7 +478,6 @@ describe("an in-deck approval request while the user is in something", () => {
     const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
     return {
       mode: "live",
-      desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
       terminalData: {},
       clearError: vi.fn(),
       runAction: vi.fn(async () => ({ ok: true })),

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DeckShell } from "../App";
 import { createFixtureFleet, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "../data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 import type { DeckRuntimeState, DeckSnapshot, HostMetricsReport } from "../types";
 import { HostMetricsButton } from "./HostMetricsPanel";
 
@@ -198,7 +198,7 @@ describe("HostMetricsButton", () => {
 describe("the dashboard's Host popovers", () => {
   function runtime(fleet: DeckSnapshot[]) {
     return {
-      mode: "fixture", desktopFeatures: fixtureDesktopFeatures(), snapshot: fleet[0], fleet,
+      mode: "fixture", snapshot: fleet[0], fleet,
       terminalData: {}, clearError: vi.fn(), runAction: vi.fn(async () => ({ ok: true })),
       sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined),
       setShownTerminals: vi.fn(async () => undefined), reconnect: vi.fn(async () => undefined),

@@ -361,7 +361,7 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
 
     await act(async () => { fireEvent.click(within(await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control")).getByRole("button", { name: /Check again/ })); });
     const warning = () => within(dispatcher()).getByTestId("fleet-view-uncertain-send-control");
-    await waitFor(() => expect(warning()).toHaveTextContent(fleetForgottenWords("unknown", "press")));
+    await waitFor(() => expect(warning()).toHaveTextContent(fleetForgottenWords("unknown")));
     expect(runtime.sendFleetControl, "the lookup sent nothing").toHaveBeenCalledTimes(1);
     expect(within(warning()).queryByRole("button", { name: /Check again/ })).toBeNull();
     expect(within(warning()).getByRole("button", { name: "I checked, clear this" })).toBeTruthy();
@@ -419,7 +419,7 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
     const warnings = await entries();
     expect(warnings).toHaveLength(1);
     const [press] = warnings;
-    expect(press).toHaveTextContent(fleetRestartLostWords(false));
+    expect(press).toHaveTextContent(fleetRestartLostWords());
     expect(press).toHaveTextContent(CONTROL_TEXT);
     expect(dispatcher()).not.toHaveTextContent("Message waiting at the restart");
     for (const entry of [press]) {

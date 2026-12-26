@@ -85,7 +85,7 @@ describe("desktop/fleet-view — exact prompts (review of 2026-11-28, blocker 1)
 function Deck({ views, onPress }: { views: FleetViews; onPress: () => void }) {
   const [values, setValues] = useState<Map<string, unknown>>(new Map());
   const controls: FleetDeckControls = { refresh: () => undefined, press: async () => { onPress(); return undefined; } };
-  return <FleetDeckBody views={views} unowned={null} controls={controls} values={() => values} setValue={(_pane, path, value) => setValues((current) => new Map(current).set(path, value))} />;
+  return <FleetDeckBody views={views} controls={controls} values={() => values} setValue={(_pane, path, value) => setValues((current) => new Map(current).set(path, value))} />;
 }
 
 describe("desktop/fleet-view — radio groups per drawn view (review of 2026-11-28, finding 3)", () => {

@@ -35,8 +35,12 @@ export function briefRuntime(views = fleetViews(), capable = true) {
   };
 }
 
+/** The deck-wide listing and request the page tests still describe their agents with, which the app's own runtime no longer has. */
+type PageRuntime = DeckRuntimeState & { fleetViews?: Record<string, FleetViews>; requestFleetView?: (paneId: string, force: boolean, deckId?: string) => Promise<FleetViewRequestAnswer> };
+const capability = (connection: DeckRuntimeState["snapshot"]["connection"]) => (connection as { fleetView?: boolean }).fleetView;
+
 /** Adapt old page fixtures into per-agent backend data, without rendering a replacement UI. */
-function pageRuntime(runtime: DeckRuntimeState): DeckRuntimeState {
+function pageRuntime(runtime: PageRuntime): DeckRuntimeState {
   if (!window.matchMedia) window.matchMedia = vi.fn((media: string) => ({ matches: false, media, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() }));
   if ("briefViews" in runtime) return runtime;
   const listings = runtime.fleetViews as unknown as Record<string, FleetViews> | undefined;
@@ -52,16 +56,16 @@ function pageRuntime(runtime: DeckRuntimeState): DeckRuntimeState {
     BACKENDS.set(identity, backend);
   }
   backend.rows = Object.fromEntries(rows);
-  return { ...runtime, getBrief: backend.getBrief, requestBrief: backend.requestBrief, briefViews: backend.rows, snapshot: { ...runtime.snapshot, connection: { ...runtime.snapshot.connection, brief: runtime.snapshot.connection.fleetView } }, fleet: runtime.fleet.map((deck) => ({ ...deck, connection: { ...deck.connection, brief: deck.connection.fleetView } })) } as DeckRuntimeState;
+  return { ...runtime, getBrief: backend.getBrief, requestBrief: backend.requestBrief, briefViews: backend.rows, snapshot: { ...runtime.snapshot, connection: { ...runtime.snapshot.connection, brief: capability(runtime.snapshot.connection) } }, fleet: runtime.fleet.map((deck) => ({ ...deck, connection: { ...deck.connection, brief: capability(deck.connection) } })) } as DeckRuntimeState;
 }
 
-type ShellProps = ComponentProps<typeof DeckShell>;
+type ShellProps = Omit<ComponentProps<typeof DeckShell>, "runtime"> & { runtime: PageRuntime };
 /** Existing page assertions now run in the actual agent pane. */
 export function BriefShell({ runtime, initialView, ...props }: ShellProps) {
   return <DeckShell {...props} runtime={pageRuntime(runtime)} initialView={initialView?.kind === "overview" || !initialView ? { kind: "agent", deckId: DECK, agentId: "fleet-dispatcher", from: "overview" } : initialView} />;
 }
 
-export function BriefOverview({ runtime }: { runtime: DeckRuntimeState; onNavigate?: unknown }) {
+export function BriefOverview({ runtime }: { runtime: PageRuntime; onNavigate?: unknown }) {
   return <BriefShell runtime={runtime} />;
 }
 

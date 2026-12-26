@@ -21,7 +21,7 @@ const draw = (runtime = briefRuntime()) => render(<BriefShell runtime={runtime} 
 /// Scenario: open an ordinary agent with experimental disabled. Terminal is selected, Brief is available without a mode switch, and nothing reads or requests a page until Brief is selected.
 it.each([false, true])("desktop/fleet-view/001: every agent has Terminal and Brief independent of the retired flag (%s)", (oldFlag) => {
   const runtime = briefRuntime();
-  runtime.desktopFeatures = { ...runtime.desktopFeatures, showFleetView: oldFlag };
+  Object.assign(runtime, { desktopFeatures: { showFleetView: oldFlag } });
   draw(runtime);
   expect(terminal()).toHaveAttribute("aria-selected", "true");
   expect(screen.getByRole("tab", { name: "Brief" })).toHaveAttribute("aria-selected", "false");

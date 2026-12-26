@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "../data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DeckBridge, type DesktopSettingsDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, LOCAL_ENDPOINT_SELECTION, type DeckBridge, type DesktopSettingsDto } from "../lib/bridge";
 import { AGENTS_STOPPED_BY_RESTART } from "../lib/agentIdentity";
 import {
   DISMISSED,
@@ -106,7 +106,6 @@ function baseRuntime(deck: DeckSnapshot): DeckRuntimeState {
   const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
   return {
     mode: "live",
-    desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
     terminalData: {},
     clearError: vi.fn(),
     runAction: vi.fn(async () => ({ ok: true })),
@@ -1160,7 +1159,7 @@ function desktopRestoreBridge(kind: DesktopRestoreKind = "resume") {
 function RestoreOverview({ bridge }: { bridge: DeckBridge }) {
   const deck = deckOf("restore-process");
   const interruptedWork = useInterruptedWork(bridge, [deck]);
-  return <AgentOverview runtime={{ ...baseRuntime(deck), desktopFeatures: fixtureDesktopFeatures(""), ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} />;
+  return <AgentOverview runtime={{ ...baseRuntime(deck), ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} />;
 }
 
 async function restoreKey(dialog: HTMLElement, key: string) {

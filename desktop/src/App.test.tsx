@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { approvedProjectTrust } from "./test/projectTrust";
 import { createFixtureSnapshot } from "./data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto } from "./lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto } from "./lib/bridge";
 import type { UpgradeEvent, UpgradeOutcome } from "./lib/upgrade";
 import type { AgentSession, DeckRuntimeState, SendResult } from "./types";
 
@@ -55,7 +55,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
   const settings = settingsStore();
   return {
     mode: "fixture",
-    desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
     snapshot: base,
     terminalData: {},
     clearError: vi.fn(),
@@ -169,7 +168,7 @@ describe("DeckShell", () => {
       window.history.replaceState({}, "", "/");
       const target = disconnectedDeck(deckKind);
       const selected = createFixtureSnapshot("connected");
-      const live = runtime({ mode: "live", snapshot: selected, fleet: [selected, target], desktopFeatures: fixtureDesktopFeatures("") });
+      const live = runtime({ mode: "live", snapshot: selected, fleet: [selected, target] });
       render(<DeckShell runtime={live} />);
       const card = screen.getAllByTestId("daemon-group").find((group) => group.getAttribute("data-daemon-id") === target.connection.deckId)!;
       const start = within(card).getByTestId("start-daemon");
@@ -192,7 +191,7 @@ describe("DeckShell", () => {
       window.history.replaceState({}, "", "/");
       const snapshot = disconnectedDeck(deckKind);
       const sentence = `The daemon was started on ${snapshot.connection.disconnectedReason!.host} but did not answer at /tmp/deck.sock within 25s. Check that this deck's daemon socket setting is where the daemon listens.`;
-      const live = runtime({ mode: "live", snapshot, desktopFeatures: fixtureDesktopFeatures(""), runAction: vi.fn(async () => { throw new Error(sentence); }) });
+      const live = runtime({ mode: "live", snapshot, runAction: vi.fn(async () => { throw new Error(sentence); }) });
       render(<DeckShell runtime={live} />);
       fireEvent.click(screen.getByTestId("start-daemon"));
       fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Start daemon" }));
@@ -205,7 +204,7 @@ describe("DeckShell", () => {
       window.history.replaceState({}, "", "/");
       const { StartDaemonError } = await import("./lib/actionError");
       const snapshot = disconnectedDeck("local");
-      const live = runtime({ mode: "live", snapshot, desktopFeatures: fixtureDesktopFeatures(""), runAction: vi.fn(async () => { throw new StartDaemonError("Could not start the daemon on this machine.", "start-failed", "spawn: No such file or directory"); }) });
+      const live = runtime({ mode: "live", snapshot, runAction: vi.fn(async () => { throw new StartDaemonError("Could not start the daemon on this machine.", "start-failed", "spawn: No such file or directory"); }) });
       render(<DeckShell runtime={live} />);
       fireEvent.click(screen.getByTestId("start-daemon"));
       fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Start daemon" }));
@@ -922,7 +921,7 @@ describe("upgrading an older local daemon at launch (issue #1636)", () => {
   /** Scenario: Launch against an older local daemon with nothing running; the app restarts it onto its own version without being asked and says so. */
   it("restarts an idle older local daemon without asking, and says so", async () => {
     const snapshot = olderLocal();
-    const live = runtime({ mode: "live", snapshot, desktopFeatures: fixtureDesktopFeatures("") });
+    const live = runtime({ mode: "live", snapshot });
     const view = render(<DeckShell runtime={live} />);
 
     await waitFor(() => expect(live.upgradeDaemon).toHaveBeenCalledExactlyOnceWith("deck-local", expect.any(Function)));
@@ -951,7 +950,7 @@ describe("upgrading an older local daemon at launch (issue #1636)", () => {
       await new Promise<void>((resolve) => { release = resolve; });
       return { outcome: "installed-not-restarted", fromVersion: "0.44.0", installedVersion: "0.45.0", reason: { kind: "kept-by-user", atStake } } as UpgradeOutcome;
     });
-    const live = runtime({ mode: "live", snapshot, upgradeDaemon, desktopFeatures: fixtureDesktopFeatures("") });
+    const live = runtime({ mode: "live", snapshot, upgradeDaemon });
     const view = render(<DeckShell runtime={live} />);
 
     const question = await screen.findByTestId("upgrade-decision");
@@ -981,7 +980,7 @@ describe("upgrading an older local daemon at launch (issue #1636)", () => {
 
   /** Scenario: With another modal open (an agent pane, New agent), the app waits and opens its Upgrade dialog only once that modal has closed, so its buttons are never inert behind it. */
   it("waits for another modal to close before upgrading on its own", async () => {
-    const live = runtime({ mode: "live", snapshot: olderLocal(), desktopFeatures: fixtureDesktopFeatures("") });
+    const live = runtime({ mode: "live", snapshot: olderLocal() });
     const other = document.createElement("div");
     other.setAttribute("aria-modal", "true");
     document.body.appendChild(other);
@@ -1013,7 +1012,7 @@ describe("upgrading an older local daemon at launch (issue #1636)", () => {
     cases.push(["fixture", { mode: "fixture", snapshot: olderLocal() }]);
 
     for (const [name, overrides] of cases) {
-      const live = runtime({ ...overrides, desktopFeatures: fixtureDesktopFeatures("") });
+      const live = runtime({ ...overrides });
       const view = render(<DeckShell runtime={live} />);
       expect(live.upgradeDaemon, name).not.toHaveBeenCalled();
       expect(screen.queryByTestId("upgrade-dialog"), name).not.toBeInTheDocument();

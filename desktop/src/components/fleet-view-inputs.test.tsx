@@ -22,7 +22,7 @@ describe("desktop/fleet-view — prototype-named ids (review of 2026-11-28, find
       { id: "constructor", component: "DeckRef", kind: "pull_request", number: 2523 },
       { id: "toString", component: "AgentRef", agent: "coder" },
     ])) as unknown as FleetViews;
-    expect(() => render(<FleetDeckBody views={views} unowned={null} controls={controls()} values={() => new Map()} setValue={() => undefined} />)).not.toThrow();
+    expect(() => render(<FleetDeckBody views={views} controls={controls()} values={() => new Map()} setValue={() => undefined} />)).not.toThrow();
     const view = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     const button = within(view).getByRole<HTMLButtonElement>("button", { name: "Hold #2523" }); // theme-invariant: a PR number in prompt text, not a colour.
     expect(button.disabled).toBe(false);
@@ -93,7 +93,7 @@ describe("desktop/fleet-view — a button's tooltip names its real recipient (re
   /// Scenario: a PromptButton's informational `agent` says `unit-coder`. Its tooltip says the text goes to the dispatcher that composed the view, by that dispatcher's name, and does not name `unit-coder`.
   it("says the text goes to the composing dispatcher, not the informational agent", () => {
     const views = fleetViews(messagesWith([{ id: "go", component: "PromptButton", agent: "unit-coder", text: "Merge it" }])) as unknown as FleetViews;
-    render(<FleetDeckBody views={views} unowned={null} controls={controls()} values={() => new Map()} setValue={() => undefined} />);
+    render(<FleetDeckBody views={views} controls={controls()} values={() => new Map()} setValue={() => undefined} />);
     const title = screen.getByRole("button", { name: "Merge it" }).getAttribute("title") ?? "";
     expect(title).toBe("Sends exactly this text to Fleet dispatcher, the dispatcher that composed this view");
     expect(title).not.toContain("unit-coder");

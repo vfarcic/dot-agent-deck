@@ -1258,7 +1258,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
 
   /// Scenario: the words of a press's and of a message's restart warning, which every such warning draws.
   it("desktop/fleet-view/049: a restart warning says only what is true of a restart and of a closed dispatcher", () => {
-    expect(fleetRestartLostWords(false)).toBe(RESTART_WORDS);
+    expect(fleetRestartLostWords()).toBe(RESTART_WORDS);
   });
 
   /// Scenario: press a page button that is not settled (its answer lost, still being sent, taken but not listed, or listed as waiting, being typed or not confirmed) when the dispatcher is closed, so the same deck's next listing no longer has it, with the user on Fleet, on Table or with the Dashboard closed. Fleet shows one warning naming the press above the deck's views, with no Press again, also after another listing.
