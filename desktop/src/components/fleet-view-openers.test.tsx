@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
-import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
 import { COMPOSED_AT, fleetRuntime, fleetViews, messagesWith, type FleetViews } from "../test/fleetView";
 
 vi.mock("./TerminalViewport", () => ({
@@ -13,15 +12,16 @@ import { DeckShell } from "../App";
 
 /*
  * Issue #2616, PR #2622 review — what a Fleet view's checked reference opens
- * in the app's browser:
+ * in the user's browser:
  *
  * - GitHub answers an issue number that is really a pull request with the
  *   pull request's page, so the deck's check of an issue reference can carry
  *   a `/pull/<n>` address. That address opens, by click, when
  *   its repository and number are the checked reference's own; any other
  *   pull request address on an issue reference stays refused (Qodo, App.tsx).
- * - The default branch's CI is titled by the branch the deck checked, not as
- *   `main` (Qodo, PullRequestBrowser.tsx).
+ * - The default branch's CI opens whichever branch the deck checked, and with
+ *   none named.
+ * - A page that does not open says why under its dispatcher (issue #3015).
  */
 
 const REPO = "o/r";
@@ -48,15 +48,6 @@ function mainCiViews(branch: string | undefined): { views: FleetViews; url: stri
   return { views, url };
 }
 
-function browserHost() {
-  return {
-    available: true, open: vi.fn(async () => undefined), setBounds: vi.fn(async () => undefined),
-    setVisible: vi.fn(async () => undefined), back: vi.fn(async () => undefined),
-    openExternal: vi.fn(async () => undefined), close: vi.fn(async () => undefined), signOut: vi.fn(async () => undefined),
-    onClosed: vi.fn(() => () => undefined),
-  } satisfies PrBrowserHost;
-}
-
 function settingsStore() {
   let document: DesktopSettingsDto = { ...DEFAULT_DESKTOP_SETTINGS };
   return {
@@ -65,13 +56,13 @@ function settingsStore() {
   };
 }
 
-/** The real shell on Fleet, with a fake in-app browser host. */
+/** The real shell on Fleet. */
 function drawShell(views: FleetViews) {
-  const runtime = { ...fleetRuntime(views), ...settingsStore() };
-  const host = browserHost();
-  render(<PrBrowserHostContext.Provider value={host}><DeckShell runtime={runtime} initialView={{ kind: "overview" }} /></PrBrowserHostContext.Provider>);
+  const openGithubPage = vi.fn(async (_url: string): Promise<string | undefined> => undefined);
+  const runtime = { ...fleetRuntime(views), ...settingsStore(), openGithubPage };
+  render(<DeckShell runtime={runtime} initialView={{ kind: "overview" }} />);
   fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
-  return { host };
+  return { openGithubPage };
 }
 
 function opener(reference: HTMLElement): HTMLElement {
@@ -93,22 +84,21 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.localStorage.clear(); });
 
-  /// Scenario: click an issue reference checked at its own repository's pull request page. The in-app browser opens that checked page without a stale-reference warning.
+  /// Scenario: click an issue reference checked at its own repository's pull request page. The user's browser opens that checked page without a stale-reference warning.
   it("desktop/fleet-view/026: an issue reference the deck checked at its own repository's pull request page opens on click", async () => {
     const url = `https://github.com/${REPO}/pull/7`;
-    const { host } = drawShell(referenceViews(issueFact(url)));
+    const { openGithubPage } = drawShell(referenceViews(issueFact(url)));
     await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-reference"))); });
-    expect(screen.getByTestId("pr-browser")).toBeInTheDocument();
-    await waitFor(() => expect(host.open).toHaveBeenCalledWith(url, expect.any(Object)));
+    await waitFor(() => expect(openGithubPage).toHaveBeenCalledWith(url));
     expect(screen.queryByText(/no longer names this page/)).toBeNull();
   });
 
-  /// Scenario: click a checked issue reference whose pull request URL uses another case for the repository name. The in-app browser opens the checked URL.
+  /// Scenario: click a checked issue reference whose pull request URL uses another case for the repository name. The user's browser opens the checked URL.
   it("desktop/fleet-view/026: a GitHub repository name in another case is the same repository", async () => {
     const url = "https://github.com/O/R/pull/7";
-    const { host } = drawShell(referenceViews(issueFact(url)));
+    const { openGithubPage } = drawShell(referenceViews(issueFact(url)));
     await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-reference"))); });
-    await waitFor(() => expect(host.open).toHaveBeenCalledWith(url, expect.any(Object)));
+    await waitFor(() => expect(openGithubPage).toHaveBeenCalledWith(url));
   });
 
   /// Scenario: attempt to open an issue reference checked at a mismatched or nested pull request page. The app offers no successful browser navigation.
@@ -118,33 +108,29 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
     ["a repository the check does not name", `https://github.com/${REPO}/pull/7`, { repo: "" }],
     ["a page below the pull request", `https://github.com/${REPO}/pull/7/files`, {}],
   ] as const)("desktop/fleet-view/026: an issue reference checked at a pull request page with %s is refused", async (_case, url, overrides) => {
-    const { host } = drawShell(referenceViews(issueFact(url, overrides)));
+    const { openGithubPage } = drawShell(referenceViews(issueFact(url, overrides)));
     const reference = screen.getByTestId("fleet-view-ref-reference");
     const button = reference.matches("button, a[href], [role=button], [role=link]") ? reference : within(reference).queryByRole("button") ?? within(reference).queryByRole("link");
     if (button) await act(async () => { fireEvent.click(button); });
-    expect(screen.queryByTestId("pr-browser")).toBeNull();
-    expect(host.open).not.toHaveBeenCalled();
+    expect(openGithubPage).not.toHaveBeenCalled();
   });
 
-  /// Scenario: click the checked CI reference for a repository whose default branch is trunk. The in-app browser names trunk and opens the checked commit page.
-  it("desktop/fleet-view/019: the default branch's CI is titled by the branch the deck checked", async () => {
-    const { views, url } = mainCiViews("trunk");
-    const { host } = drawShell(views);
+  /// Scenario: click the checked CI reference of a repository whose default branch is trunk, and of one whose check names no branch. Each opens the checked commit page in the user's browser.
+  it.each(["trunk", undefined])("desktop/fleet-view/019: the default branch's CI opens for branch %s", async (branch) => {
+    const { views, url } = mainCiViews(branch);
+    const { openGithubPage } = drawShell(views);
     await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-main"))); });
-    const frame = screen.getByTestId("pr-browser");
-    expect(frame).toHaveAccessibleName(/^CI for trunk for /);
-    expect(within(frame).getByText("CI for trunk")).toBeInTheDocument();
-    expect(frame).not.toHaveTextContent(/main branch/i);
-    await waitFor(() => expect(host.open).toHaveBeenCalledWith(url, expect.any(Object)));
+    expect(openGithubPage).toHaveBeenCalledExactlyOnceWith(url);
   });
 
-  /// Scenario: click a checked CI reference that has no branch name. The browser title says default branch without guessing main.
-  it("desktop/fleet-view/019: with no branch in the check, the title names the default branch without guessing it", async () => {
-    const { views } = mainCiViews(undefined);
-    drawShell(views);
-    await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-main"))); });
-    const frame = screen.getByTestId("pr-browser");
-    expect(frame).toHaveAccessibleName(/^Default branch CI for /);
-    expect(frame).not.toHaveTextContent(/main branch/i);
+  /// Scenario: click a checked reference while the user's browser does not start. The reason shows under the dispatcher, and goes once a click works.
+  it("desktop/fleet-view/026: a page that does not open says why under its dispatcher", async () => {
+    const { openGithubPage } = drawShell(referenceViews(issueFact(`https://github.com/${REPO}/issues/7`)));
+    openGithubPage.mockResolvedValueOnce("Your browser did not open.");
+    const click = () => act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-reference"))); });
+    await click();
+    expect(screen.getByText("Your browser did not open.")).toBeVisible();
+    await click();
+    expect(screen.queryByText("Your browser did not open.")).toBeNull();
   });
 });

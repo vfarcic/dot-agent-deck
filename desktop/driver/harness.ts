@@ -345,6 +345,8 @@ export type DeckOptions = {
   daemonFirst: boolean;
   /** `default_command` in the deck's `config.toml`, which seeds New agent's Command field. */
   defaultCommand?: string;
+  /** Files to write under the app's data directory before the window opens, by relative path: what an older version left there. */
+  appData?: Record<string, string>;
   /** Explicit process overrides for a native-driver scenario (e.g. a system-browser recorder). */
   env?: NodeJS.ProcessEnv;
   /**
@@ -418,6 +420,16 @@ export class Deck {
       DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS: "900",
       ...options.env,
     };
+    for (const [file, content] of Object.entries(options.appData ?? {})) {
+      const path = join(this.appDataDir, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    }
+  }
+
+  /** The app's own data directory: its bundle identifier under `XDG_DATA_HOME`. */
+  get appDataDir(): string {
+    return join(this.env.XDG_DATA_HOME as string, "ai.devopstoolkit.agentdeck.desktop");
   }
 
   /** Build the sandbox, start what `options` asks for, and open the real window on it. */

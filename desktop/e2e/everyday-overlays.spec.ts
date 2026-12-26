@@ -3,9 +3,8 @@ import { test } from "./support/load-budget";
 import { openOverview, ROW_EDGE } from "./support/overview";
 
 /**
- * PR #1680 review — the everyday overlays, none of which involves the pull
- * request browser, each opened on its own the way a user opens it: the New
- * agent dialog, Settings from its rail button, and the agent's pane. The
+ * PR #1680 review — the everyday overlays, each opened on its own the way a
+ * user opens it: the New agent dialog, Settings from its rail button, and the agent's pane. The
  * overlay stack in `useInertBackground` was reordered (by paint order) and a sheet's raise is now read from the stack,
  * so this asks the real stylesheet that each one still comes up in front,
  * takes input, closes, and gives the screen behind it back — what each does on

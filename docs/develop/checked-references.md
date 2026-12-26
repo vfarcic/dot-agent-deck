@@ -52,7 +52,7 @@ A `gh` answer's URL is what a client later opens, so it is validated, not truste
 
 **A renamed or transferred repository is not followed.** GitHub redirects the lookup and answers with the new repository's URL, which fails the same-repository check, so the reference reads `unavailable` with reason `error` and the log says "gh answered a page of another repository". Following the rename would need a further lookup to prove the new name is the same repository rather than an answer pointing somewhere else, so the agent has to name the repository as it is called now.
 
-The desktop repeats a narrower check before it opens anything: `openableReference` and `isIssueUrl`/`isPullRequestUrl` in TypeScript, `pr_browser::is_issue_url` in Rust (one rule in both: exactly `https://github.com/<owner>/<repo>/issues/<n>`, optional trailing `/`, no query or fragment), and the shell opens a reference only while the connected deck still lists that checked reference.
+The desktop repeats a narrower check before it opens anything: `openableReference` and `isIssueUrl`/`isPullRequestUrl` in TypeScript, `github_page::is_issue_url` in Rust (one rule in both: exactly `https://github.com/<owner>/<repo>/issues/<n>`, optional trailing `/`, no query or fragment), and the shell opens a reference only while the connected deck still lists that checked reference.
 
 ## What a client is told, and what only the log is told
 

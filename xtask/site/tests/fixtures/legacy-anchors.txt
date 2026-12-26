@@ -7,7 +7,8 @@
 # Normal tests read this fixture and the checkout; they never run git.
 # PRD #2875 removed the desktop/voice page and the two by-voice sections with the
 # feature they described; their anchors were dropped from this baseline on purpose.
-# Issue #3013 did the same for the desktop/agent-cards page.
+# Issue #3013 did the same for the desktop/agent-cards page, and issue #3015 for the
+# sections on the pull request page the desktop app had and its GitHub sign-in.
 getting-started#getting-started
 getting-started#how-it-runs
 getting-started#how-the-pieces-fit
@@ -431,10 +432,8 @@ desktop/dashboard#in-the-tui
 desktop/dashboard#message-delivery-and-handoffs
 desktop/dashboard#one-section-per-daemon
 desktop/dashboard#pull-requests
-desktop/dashboard#read-a-pull-request-in-the-app
 desktop/dashboard#rows-and-columns
 desktop/dashboard#show-only-the-agents-that-need-you
-desktop/dashboard#signing-in-to-github-in-the-app
 desktop/dashboard#statuses
 desktop/dashboard#the-agent-pane
 desktop/dashboard#when-a-daemon-is-not-there
@@ -463,7 +462,6 @@ desktop/daemons#what-a-remote-daemon-must-already-have
 desktop/daemons#when-start-daemon-fails
 desktop/settings#appearance
 desktop/settings#editing-and-pasting-in-an-agents-prompt
-desktop/settings#github
 desktop/settings#keyboard-shortcuts
 desktop/settings#keys-typed-into-an-agents-terminal
 desktop/settings#settings

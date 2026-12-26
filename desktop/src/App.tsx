@@ -7,6 +7,7 @@ import {
   Megaphone,
   Star as StarIcon,
   X,
+  ExternalLink,
   } from "lucide-react";
 import { AgentOverview, CONFIRMATION_ALREADY_OPEN, GENERATE_CONFIG_NO_PANE, GENERATE_CONFIRMATION_ALREADY_OPEN, GENERATE_TARGET_GONE, GENERATE_TARGET_RESTARTED, generateConfigConfirmation, orchestrationOf, STOP_TARGET_GONE, STOP_TARGET_RESTARTED, stopAgentConfirmation, toOverviewAgent } from "./components/AgentOverview";
 import { type WorktreeKeptEntry } from "./lib/worktreeClose";
@@ -18,8 +19,7 @@ import { ConfirmDialog, type ConfirmAction, type ConfirmChoice, type ConfirmStat
 import { UpgradeDialog, type UpgradeTarget } from "./components/UpgradeDialog";
 import { AddDeckDialog, AddDeckOpener, type AddDeckStarted } from "./components/AddDeck";
 import { SettingsSheet } from "./components/SettingsSheet";
-import { PullRequestBrowser, type PullRequestBrowserSession } from "./components/PullRequestBrowser";
-import { OpenFleetReference, OpenPullRequest, PrBrowserHostContext, type FleetReferenceTarget } from "./lib/prBrowser";
+import { OpenFleetReference, OpenPullRequest, type FleetReferenceTarget, type LinkAnswer } from "./lib/githubLinks";
 import { isCommitUrl, isIssueUrl } from "./lib/checkedReferences";
 import { isPullRequestUrl } from "./lib/pullRequest";
 import { LocalUpgradeFlow } from "./components/LocalUpgradeFlow";
@@ -40,7 +40,7 @@ import { useZoom } from "./hooks/useZoom";
 import { useLocalUpgradeAtStart } from "./hooks/useLocalUpgradeAtStart";
 import { useShellOverlays, type RailScreen } from "./hooks/useShellOverlays";
 import { boundAgentKey, sameIncarnation } from "./lib/agentKey";
-import { reportRefusal, openAgentView, type AgentViewTarget, type AppControls, type PullRequestContext } from "./lib/appControls";
+import { reportRefusal, openAgentView, type AgentViewTarget, type AppControls } from "./lib/appControls";
 import { unreachableDeckTerminalState } from "./lib/terminalInput";
 import { useRestartNotice, type RestartOf } from "./hooks/useRestartNotice";
 import { autoRestoreNotice } from "./lib/agentIdentity";
@@ -67,8 +67,8 @@ export const AGENT_OPENED_ATTEMPTS = 3;
 /** Issue #2454: the wait before a failed report of an open is sent again. */
 export const AGENT_OPENED_RETRY_MS = 2000;
 
-/** PRD #1401 — what opening a pull request answers when its agent is no longer listed. */
-const PULL_REQUEST_AGENT_GONE = "That agent is no longer on its daemon.";
+/** What opening a pull request says when its agent, or its address, is no longer listed. */
+const PULL_REQUEST_GONE = "Nothing was opened: the daemon no longer lists that pull request.";
 /** Issue #2616 — what opening a Fleet view's checked reference answers when its daemon is not answering, its dispatcher is gone, or its check changed. */
 const FLEET_REFERENCE_DECK_SILENT = "That dispatcher's daemon is not answering, so the page was not opened.";
 const FLEET_REFERENCE_GONE = "That dispatcher is no longer on the Fleet view, so the page was not opened.";
@@ -86,32 +86,6 @@ function issueReferencePage(url: string, repo: unknown, number: unknown): boolea
   if (!isPullRequestUrl(url) || typeof repo !== "string" || repo === "" || typeof number !== "number") return false;
   const [owner, name, , page, ...rest] = new URL(url).pathname.split("/").slice(1);
   return rest.length === 0 && `${owner}/${name}`.toLowerCase() === repo.toLowerCase() && page === String(number);
-}
-/** PRD #1401 — "open it in the browser" with no pull request open. */
-const PULL_REQUEST_NONE_OPEN = "No pull request is open.";
-/**
- * PRD #1401 — a pull request in the in-app browser: the view it opened over,
- * and which frame it is in.
- */
-type OpenPrBrowser = PullRequestBrowserSession & { over: DeckView; opened: number };
-
-/**
- * An accepted open, from the pull request badge or a Fleet view's reference, given
- * the page on screen (`open`) and any switch still waiting (`pending`). With
- * no page open it opens one, numbered from `opened`. With the page on
- * another address, or a switch waiting, it is a switch, which the page makes
- * and only then the toolbar shows (`switchPrBrowser`). With the page already
- * on that address and nothing waiting, the page is not reloaded, but the
- * session takes the new request's subject (its name, deck and agent), so the browser closes with what asked for it last rather
- * than with whatever first opened the address (issue #2418 review).
- */
-function admitPrBrowser(open: OpenPrBrowser | undefined, pending: OpenPrBrowser | undefined, wanted: Omit<OpenPrBrowser, "opened">, opened: { current: number }): { show: OpenPrBrowser; switchTo?: undefined } | { show?: undefined; switchTo: OpenPrBrowser } {
-  if (!open) {
-    opened.current += 1;
-    return { show: { ...wanted, opened: opened.current } };
-  }
-  if (pending || open.url !== wanted.url) return { switchTo: { ...wanted, opened: open.opened } };
-  return { show: { ...wanted, opened: open.opened } };
 }
 
 export default function App() {
@@ -255,9 +229,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
      `[questions] notify` minutes, for every deck in the fleet, on every
      screen: which is why it is mounted here beside the settings it reads. */
   useQuestionNotifications(runtime.fleet, settings.settings, settings.loaded);
-  /* PRD #1401 reads the level: a zoom change moves the pull request browser's
-     frame, which it then reports again. */
-  const zoom = useZoom(runtime, settings);
+  useZoom(runtime, settings);
   const agentView = view.kind === "agent" ? view : undefined;
   /**
    * The moves between agents, which the overview publishes for the agent pane
@@ -296,14 +268,10 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * — focus is usually inside xterm's helper textarea, which swallows keys
    * before React sees them.
    */
-  /* PRD #1401 — not while the pull request browser is open over the pane: the
-     browser takes `Escape` first, and while one of the app's dialogs covers the
-     browser the key is that dialog's, never the pane's under both. */
-  const prBrowserOpen = useRef(false);
   useEffect(() => {
     if (!agentView) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (prBrowserOpen.current || overlayAbove(document.querySelector(".agent-pane-overlay"))) return;
+      if (overlayAbove(document.querySelector(".agent-pane-overlay"))) return;
       if (event.key === "Escape") {
         closeAgent();
         return;
@@ -351,7 +319,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   }, [railContext, setOverlay]);
   /**
    * `Escape` closes Settings over the overview — but only while Settings is
-   * the topmost layer. An agent's pane, the pull request browser or a dialog
+   * the topmost layer. An agent's pane or a dialog
    * opened over Settings takes that Escape itself, and one press closes one
    * layer (issue #2894).
    *
@@ -799,145 +767,46 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     else closeAgent();
   }, [paneAgentRetired, agentView, closeAgent]);
   /**
-   * PRD #1401 — the in-app pull request browser: whose pull request is open,
-   * and the view it was opened over.
-   *
-   * Held HERE because it opens over the overview and its pane alike, and this
-   * is the one component mounted for both. It does not outlive what
-   * it was opened over: leaving that view, or the agent leaving a deck that is
-   * answering, closes it (the effect below), the way the agent's pane closes
-   * when its own subject goes.
+   * Issue #3015 — a GitHub page opens in the user's browser. Answers why it
+   * did not, or `undefined`.
    */
-  const prBrowserHost = useContext(PrBrowserHostContext);
-  /* `prBrowser` is the pull request the page SHOWS: a switch to another one
-     is held in `prBrowserRequest` until the host has put the page on it, so a
-     switch that failed leaves the toolbar naming the page still on screen.
-     `opened` numbers the frame — one per first open, kept across switches —
-     so a host call that settles late never ends a frame opened after it. */
-  const [prBrowser, setPrBrowser] = useState<OpenPrBrowser | undefined>(undefined);
-  const [prBrowserRequest, setPrBrowserRequest] = useState<OpenPrBrowser | undefined>(undefined);
-  const prBrowserOpened = useRef(0);
-  const prBrowserNow = useRef(prBrowser);
-  prBrowserNow.current = prBrowser;
-  prBrowserOpen.current = prBrowser !== undefined;
-  /* What the open page last failed to do, held against the frame it failed
-     in (`opened`) so a new frame never inherits an old failure. Only the LAST
-     call asked of the page (`prBrowserCalls`, numbered as they are asked) may
-     say why it failed: the next one cleared the problem, so an earlier one
-     failing after it is not what the page is doing now (PR #1680 review,
-     finding 13). Not keyed to the toolbar's session object: a queued switch
-     that lands first replaces it, and the failure of what was asked after it
-     is about the page still on screen. The caller still gets its own
-     failure's sentence. */
-  const [prBrowserProblem, setPrBrowserProblem] = useState<{ opened: number; text: string }>();
-  const prBrowserCalls = useRef(0);
-  /** Run one thing on the frame numbered `opened`, and show why if it did not happen. Settles to that sentence, or `undefined`. */
-  const onPrBrowserPage = useCallback((opened: number, work: Promise<void>): Promise<string | undefined> => {
-    prBrowserCalls.current += 1;
-    const call = prBrowserCalls.current;
-    setPrBrowserProblem(undefined);
-    return work.then(() => undefined, (cause: unknown) => {
-      const text = cause instanceof Error ? cause.message : String(cause);
-      if (call === prBrowserCalls.current) setPrBrowserProblem({ opened, text });
-      return text;
-    });
-  }, []);
-  /** The frame numbered `opened` is gone: forget it, and any switch it was waiting on. */
-  const forgetPrBrowser = useCallback((opened: number) => {
-    setPrBrowser((open) => (open?.opened === opened ? undefined : open));
-    setPrBrowserRequest((pending) => (pending?.opened === opened ? undefined : pending));
-  }, []);
-  /**
-   * The toolbar's Close, `Escape`, and the browser's subject
-   * going away. The frame goes only once the host has closed the page: a close
-   * the platform refused leaves the page on screen, so the frame stays with
-   * its Close and the reason under the toolbar, and the next close tries
-   * again. Settles to that reason, or `undefined`.
-   */
-  const closePrBrowser = useCallback((): Promise<string | undefined> => {
-    const open = prBrowserNow.current;
-    if (!open) return Promise.resolve(undefined);
-    return onPrBrowserPage(open.opened, prBrowserHost.close()).then((failed) => {
-      if (failed === undefined) forgetPrBrowser(open.opened);
-      return failed;
-    });
-  }, [forgetPrBrowser, onPrBrowserPage, prBrowserHost]);
-  const pullRequestContext = useMemo<PullRequestContext>(() => ({
-    openPullRequest: (target) => {
-      const deck = runtime.fleet.find((entry) => entry.connection.deckId === target.deckId);
-      const agent = deck?.agents.find((candidate) => candidate.id === target.agentId);
-      if (!agent) return PULL_REQUEST_AGENT_GONE;
-      const name = displayText(agent.displayName, DISPLAY_LIMITS.name);
-      const pullRequest = agent.pullRequest;
-      if (!pullRequest) return `${name} has no pull request.`;
-      if (!pullRequest.url) return `${name}'s pull request #${pullRequest.number} has no github.com address the app can open.`;
-      const admitted = admitPrBrowser(prBrowser, prBrowserRequest, { deckId: target.deckId, agentId: target.agentId, agentLabel: agent.displayName, number: pullRequest.number, url: pullRequest.url, over: view }, prBrowserOpened);
-      if (admitted.switchTo) setPrBrowserRequest(admitted.switchTo);
-      else setPrBrowser(admitted.show);
-      return undefined;
-    },
-    /* Issue #2616 — an issue, pull request or default branch CI a Fleet view
-       names, at the address the deck checked. Opened only while the
-       dispatcher's listing still holds that very fact: the address the view
-       itself gives is never read, and one the deck did not build is refused
-       here as well as by the host. */
-    openCheckedFleetReference: (target) => {
-      const deck = runtime.fleet.find((entry) => entry.connection.deckId === target.deckId);
-      if (deck?.connection.status !== "connected") return FLEET_REFERENCE_DECK_SILENT;
-      const row = runtime.fleetViews?.[target.deckId]?.dispatchers.find((candidate) => candidate.dispatcherPaneId === target.dispatcherPaneId && candidate.agentId === target.agentId);
-      if (!row) return FLEET_REFERENCE_GONE;
-      const fact = Object.prototype.hasOwnProperty.call(row.checkedRefs, target.componentId) ? row.checkedRefs[target.componentId] as Record<string, unknown> | undefined : undefined;
-      const result = (typeof fact?.result === "object" && fact.result !== null ? fact.result : {}) as Record<string, unknown>;
-      const checked = result.status === "checked";
-      const holds = target.kind === "main_ci"
-        ? checked && result.url === target.url && isCommitUrl(target.url)
-        : checked && fact?.url === target.url && fact?.number === target.number && fact?.kind === target.kind && (target.kind === "issue" ? issueReferencePage(target.url, fact?.repo, fact?.number) : isPullRequestUrl(target.url));
-      if (!holds) return FLEET_REFERENCE_CHANGED;
-      const branch = target.kind === "main_ci" && typeof result.branch === "string" && result.branch !== "" ? result.branch : undefined;
-      const admitted = admitPrBrowser(prBrowser, prBrowserRequest, { deckId: target.deckId, agentId: row.agentId, agentLabel: row.name, number: target.number ?? 0, url: target.url, kind: target.kind, ...(branch === undefined ? {} : { branch }), over: view }, prBrowserOpened);
-      if (admitted.switchTo) setPrBrowserRequest(admitted.switchTo);
-      else setPrBrowser(admitted.show);
-      return undefined;
-    },
-    /* Closed only once the system browser has the page: a hand-off that
-       failed leaves it here, with the reason under the toolbar, so the user
-       still has it and can try again. */
-    openPullRequestInBrowser: () => {
-      if (!prBrowser) return PULL_REQUEST_NONE_OPEN;
-      const session = prBrowser;
-      return onPrBrowserPage(session.opened, prBrowserHost.openExternal()).then((failed) => {
-        if (failed === undefined) forgetPrBrowser(session.opened);
-        return failed;
-      });
-    },
-    closePullRequest: closePrBrowser,
-    pullRequestBack: () => { if (prBrowser) void onPrBrowserPage(prBrowser.opened, prBrowserHost.back()); },
-  }), [closePrBrowser, forgetPrBrowser, onPrBrowserPage, prBrowser, prBrowserHost, prBrowserRequest, runtime.fleet, runtime.fleetViews, view]);
-  /* The page has moved to `request`, or failed to: the toolbar names it only
-     once the host has it there, and a failure is said under the toolbar of
-     the pull request still on screen. The host runs its calls in order, so a
-     switch that settles has put the page where it says, whatever else was
-     asked meanwhile; one about a frame that has since closed is ignored. */
-  const switchPrBrowser = useCallback((request: OpenPrBrowser, work: Promise<void>) => {
-    const failure = prBrowserNow.current?.opened === request.opened ? onPrBrowserPage(request.opened, work) : work.then(() => undefined, () => undefined);
-    void failure.then((failed) => {
-      setPrBrowserRequest((pending) => (pending === request ? undefined : pending));
-      if (failed === undefined) setPrBrowser((open) => (open?.opened === request.opened ? request : open));
-    });
-  }, [onPrBrowserPage]);
-  const openPullRequest = useCallback((target: { deckId: string; agentId: string }) => { pullRequestContext.openPullRequest({ deckId: target.deckId, agentId: target.agentId }); }, [pullRequestContext]);
-  const prBrowserDeck = prBrowser ? runtime.fleet.find((entry) => entry.connection.deckId === prBrowser.deckId) : undefined;
-  /* Gone from a deck that is ANSWERING — a deck that is not reports no agents
-     at all, which is not evidence the agent ended (see `paneAgentRetired`). */
-  const prBrowserAgentGone = prBrowser !== undefined && prBrowserDeck?.connection.status === "connected"
-    && !prBrowserDeck.agents.some((agent) => agent.id === prBrowser.agentId);
-  const prBrowserViewLeft = prBrowser !== undefined && JSON.stringify(prBrowser.over) !== JSON.stringify(view);
-  useEffect(() => {
-    /* The browser's subject went away (its agent ended, or the view it was
-       opened over was left): closed like any close, so a page the platform
-       will not close keeps its frame. */
-    if (prBrowserAgentGone || prBrowserViewLeft) void closePrBrowser();
-  }, [closePrBrowser, prBrowserAgentGone, prBrowserViewLeft]);
+  const { openGithubPage } = runtime;
+  const openLink = useCallback(async (url: string): Promise<string | undefined> => {
+    if (!openGithubPage) return "This window cannot open a web page in your browser.";
+    try {
+      return await openGithubPage(url);
+    } catch (cause) {
+      return `Not opened: ${cause instanceof Error ? cause.message : String(cause)}`;
+    }
+  }, [openGithubPage]);
+  /** Why a pull request badge opened nothing, in a toast slot of its own. */
+  const [linkToast, setLinkToast] = useState<string>();
+  const dismissLinkToast = useCallback(() => setLinkToast(undefined), []);
+  const openPullRequest = useCallback((target: { deckId: string; agentId: string }) => {
+    const agent = runtime.fleet.find((entry) => entry.connection.deckId === target.deckId)?.agents.find((candidate) => candidate.id === target.agentId);
+    /* The badge is a button only while its agent has an address to open. */
+    const url = agent?.pullRequest?.url;
+    if (url === undefined) return setLinkToast(PULL_REQUEST_GONE);
+    void openLink(url).then(setLinkToast);
+  }, [openLink, runtime.fleet]);
+  /* Issue #2616 — an issue, pull request or default branch CI a Fleet view
+     names, at the address the deck checked. Opened only while the
+     dispatcher's listing still holds that very fact: the address the view
+     itself gives is never read, and one the deck did not build is refused
+     here as well as by the crate. */
+  const openCheckedFleetReference = useCallback((target: FleetReferenceTarget): LinkAnswer => {
+    const deck = runtime.fleet.find((entry) => entry.connection.deckId === target.deckId);
+    if (deck?.connection.status !== "connected") return FLEET_REFERENCE_DECK_SILENT;
+    const row = runtime.fleetViews?.[target.deckId]?.dispatchers.find((candidate) => candidate.dispatcherPaneId === target.dispatcherPaneId && candidate.agentId === target.agentId);
+    if (!row) return FLEET_REFERENCE_GONE;
+    const fact = Object.prototype.hasOwnProperty.call(row.checkedRefs, target.componentId) ? row.checkedRefs[target.componentId] as Record<string, unknown> | undefined : undefined;
+    const result = (typeof fact?.result === "object" && fact.result !== null ? fact.result : {}) as Record<string, unknown>;
+    const checked = result.status === "checked";
+    const holds = target.kind === "main_ci"
+      ? checked && result.url === target.url && isCommitUrl(target.url)
+      : checked && fact?.url === target.url && fact?.number === target.number && fact?.kind === target.kind && (target.kind === "issue" ? issueReferencePage(target.url, fact?.repo, fact?.number) : isPullRequestUrl(target.url));
+    return holds ? openLink(target.url) : FLEET_REFERENCE_CHANGED;
+  }, [openLink, runtime.fleet, runtime.fleetViews]);
   /** Whether the mounted screen has a stop or generate confirmation open; the overview reports its own here, and reports `false` as it unmounts. */
   const [screenConfirmationOpen, setConfirmationOpen] = useState(false);
   /**
@@ -1020,7 +889,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
           mounted together, so there is at most one toast. The cleanup
           warnings ride with it but outlive it (issue #1234).
         */}
-        <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotices} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} whatsNew={whatsNewToast} onDismissWhatsNew={dismissWhatsNewToast} startupNotice={startupNoticeToast} onDismissStartupNotice={dismissStartupNoticeToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} />
+        <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotices} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} whatsNew={whatsNewToast} onDismissWhatsNew={dismissWhatsNewToast} startupNotice={startupNoticeToast} onDismissStartupNotice={dismissStartupNoticeToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} link={linkToast} onDismissLink={dismissLinkToast} />
       </>
   );
   /*
@@ -1031,7 +900,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   /* PRD #2174 — the star reminder waits while something more important is
      open over the app at startup (a confirmation such as the upgrade the app
      offers when it starts, or is waiting to offer, the newer-release dialog,
-     the New agent dialog, Settings, the pull request browser), and comes up
+     the New agent dialog, Settings), and comes up
      once it closes. */
   /* Qodo, PR #2321: and while ANY overlay is open — an agent's pane, a
      project-trust review — read from the overlay stack rather than listed
@@ -1042,12 +911,12 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const reopenWhatsNew = whatsNew.reopen;
   const whatsNewContext = useMemo(() => ({ show: () => { setOverlay("settings", false); reopenWhatsNew(); } }), [reopenWhatsNew, setOverlay]);
   /* PRD #2905 review — what every startup dialog waits behind, a list reopened from Settings (on its way or open) included; the star reminder also waits for the connection banner, What's new does not (`WhatsNewGate`). That only one of them opens at a time is each gate's `useStartupTurn`, not a condition here. */
-  const startupDialogsClear = startupNotice.launched && !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !whatsNew.reopened && !overlaysOpen.settings && !prBrowser;
+  const startupDialogsClear = startupNotice.launched && !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !whatsNew.reopened && !overlaysOpen.settings;
   const starReady = !connectionBanner && startupDialogsClear;
   return (
     <WhatsNewContext.Provider value={whatsNewContext}>
     <OpenPullRequest.Provider value={openPullRequest}>
-    <OpenFleetReference.Provider value={pullRequestContext.openCheckedFleetReference}>
+    <OpenFleetReference.Provider value={openCheckedFleetReference}>
       <AddDeckOpener.Provider value={openAddDaemon}>
         <NavigationRail screen={screen} overlays={overlaysOpen} context={railContext} connection={runtime.snapshot.connection} update={<SelfUpgradeRailButton check={selfUpgrade} onOpen={openSelfUpgrade} />} />
         {screenNode}
@@ -1080,21 +949,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         <TrustRequestGate runtime={runtime} fleet={runtime.fleet} ready={starReady} onNotice={setTrustNotice} />
         {/* PRD #1886 part B: an agent is waiting on the answer, so the question opens over whatever is open. */}
         <AgentPermissionGate runtime={runtime} fleet={runtime.fleet} onNotice={setTrustNotice} />
-        {/* PRD #1401 — LAST, so opening it moves no sibling's position (see above). */}
-        {prBrowser && (
-          <PullRequestBrowser
-            session={prBrowser}
-            request={prBrowserRequest}
-            onSwitch={switchPrBrowser}
-            host={prBrowserHost}
-            zoom={zoom.level}
-            problem={prBrowserProblem?.opened === prBrowser.opened ? prBrowserProblem.text : undefined}
-            onClose={() => pullRequestContext.closePullRequest()}
-            onBack={() => pullRequestContext.pullRequestBack()}
-            onOpenExternal={() => void pullRequestContext.openPullRequestInBrowser()}
-            onClosedByPage={() => forgetPrBrowser(prBrowser.opened)}
-          />
-        )}
       </AddDeckOpener.Provider>
     </OpenFleetReference.Provider>
     </OpenPullRequest.Provider>
@@ -1295,7 +1149,7 @@ interface RestartNoticeEntry { key: string; text: string; dismiss: () => void }
 /** PRD #1790 stage 2 — the restart notices' interrupted work line: its words, and what its Show opens. */
 interface RestartInterrupted { text: string; context: Pick<AppControls, "showInterruptedWork"> }
 
-function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart, restartInterrupted, worktrees, onDismissWorktree, star, onDismissStar, antigravity, onDismissAntigravity, whatsNew, onDismissWhatsNew, startupNotice, onDismissStartupNotice, trust, onDismissTrust }: { message?: string; detail?: string; onDismiss: () => void; warnings?: readonly CleanupWarningEntry[]; onDismissWarning?: (id: number) => void; restart?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; worktrees?: readonly WorktreeKeptEntry[]; onDismissWorktree?: (id: number) => void; star?: string; onDismissStar?: () => void; antigravity?: string; onDismissAntigravity?: () => void; whatsNew?: string; onDismissWhatsNew?: () => void; startupNotice?: string; onDismissStartupNotice?: () => void; trust?: TrustRequestNotice; onDismissTrust?: () => void }) {
+function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart, restartInterrupted, worktrees, onDismissWorktree, star, onDismissStar, antigravity, onDismissAntigravity, whatsNew, onDismissWhatsNew, startupNotice, onDismissStartupNotice, trust, onDismissTrust, link, onDismissLink }: { message?: string; detail?: string; onDismiss: () => void; warnings?: readonly CleanupWarningEntry[]; onDismissWarning?: (id: number) => void; restart?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; worktrees?: readonly WorktreeKeptEntry[]; onDismissWorktree?: (id: number) => void; star?: string; onDismissStar?: () => void; antigravity?: string; onDismissAntigravity?: () => void; whatsNew?: string; onDismissWhatsNew?: () => void; startupNotice?: string; onDismissStartupNotice?: () => void; trust?: TrustRequestNotice; onDismissTrust?: () => void; link?: string; onDismissLink?: () => void }) {
   /* The newest entries are at the bottom, so an overflowing stack is kept
      scrolled there whenever something is added or the message changes. */
   const stack = useRef<HTMLDivElement>(null);
@@ -1304,12 +1158,12 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
   const restartText = restart?.map((notice) => notice.text).join("\n");
   useEffect(() => {
     if (stack.current) stack.current.scrollTop = stack.current.scrollHeight;
-  }, [newestWarning, newestWorktree, message, restartText, star, antigravity, whatsNew, startupNotice, trust]);
+  }, [newestWarning, newestWorktree, message, restartText, star, antigravity, whatsNew, startupNotice, trust, link]);
   /* Issue #2555: the stack is a modal peer, reachable over the agent's pane.
      Show navigates to the dashboard and opens a dialog there, which is the way
      out of a pane but not of a dialog drawn above one, so it waits for those. */
   const showReachable = useNoOverlayAbove(OVERLAY_LAYER.pane);
-  if (!message && !warnings?.length && !restart?.length && !worktrees?.length && !star && !antigravity && !whatsNew && !startupNotice && !trust) return null;
+  if (!message && !warnings?.length && !restart?.length && !worktrees?.length && !star && !antigravity && !whatsNew && !startupNotice && !trust && !link) return null;
   return (
     <div className="toast-stack" ref={stack} {...NOTICE_PEER_PROPS}>
       {worktrees?.map((kept) => (
@@ -1388,6 +1242,14 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
             <span>{displayText(trust.message, DISPLAY_LIMITS.message)}{trust.detail ? ` (${displayText(trust.detail, DISPLAY_LIMITS.detail)})` : null}</span>
           </div>
           <button aria-label="Dismiss approval request message" onClick={onDismissTrust}><X size={14} /></button>
+        </div>
+      )}
+      {/* Issue #3015: a pull request badge that opened nothing. */}
+      {link && (
+        <div className="toast" data-testid="link-toast" role="status">
+          <ExternalLink size={15} />
+          <div className="toast-body"><span>{displayText(link, DISPLAY_LIMITS.message)}</span></div>
+          <button aria-label="Dismiss link message" onClick={onDismissLink}><X size={14} /></button>
         </div>
       )}
       {message && (

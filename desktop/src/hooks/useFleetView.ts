@@ -8,7 +8,7 @@ import { createFleetPressStore, fleetPageKey, type FleetControlIdentity, type Fl
 import { FLEET_PAGE_COMPONENT, fleetPageTargetKey, fleetWebAddress } from "../lib/fleetPage";
 import { fleetPressTaken, fleetTypedNotSent, type FleetPressAnswered } from "../lib/fleetPageListing";
 import { quotedText } from "../lib/displayText";
-import type { FleetReferenceTarget } from "../lib/prBrowser";
+import type { FleetReferenceTarget, LinkAnswer } from "../lib/githubLinks";
 import type { DeckRuntimeState, FleetDelivery, FleetDispatcher, FleetViews, TypedPressStatus } from "../types";
 
 const NO_SENDING = "This window cannot send text to a dispatcher.";
@@ -84,8 +84,8 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   open: boolean;
   /** Issue #2616 — open the pane of agent `agentId` on deck `deckId`, as the dashboard opens an agent. Answers why not, or `undefined`. */
   openAgent?: (deckId: string, agentId: string) => string | undefined;
-  /** Issue #2616 — the shell's: open a checked issue, pull request or CI page in the app's browser. Answers why not, or `undefined`. */
-  openReference?: (target: FleetReferenceTarget) => string | undefined;
+  /** Issue #2616 — the shell's: open a checked issue, pull request or CI page in the user's browser. Answers why not, or `undefined`. */
+  openReference?: (target: FleetReferenceTarget) => LinkAnswer;
 }): FleetViewState {
   /* Why a Refresh did not ask its dispatcher, one notice per deck and
      dispatcher, shown on that dispatcher: a Refresh that asks clears only its
@@ -619,8 +619,8 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     return undefined;
   }, [messageStore, store, updateMessage]);
 
-  /* Issue #2616 — open what a checked reference names: the shell's browser for a page, the dashboard's pane for an agent. Only the deck's fact decides what opens. */
-  const openReferenceOf = useCallback((deckId: string, dispatcher: FleetDispatcher, componentId: string): string | undefined => {
+  /* Issue #2616 — open what a checked reference names: the user's browser for a page, the dashboard's pane for an agent. Only the deck's fact decides what opens. */
+  const openReferenceOf = useCallback((deckId: string, dispatcher: FleetDispatcher, componentId: string): LinkAnswer => {
     const target = fleetReferenceOf(dispatcher, parsedFleetView(dispatcher.view?.messages), componentId);
     if (!target) return REFERENCE_GONE;
     if (target.kind === "agent") {
@@ -632,8 +632,8 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     return opener({ deckId, dispatcherPaneId: dispatcher.dispatcherPaneId, agentId: dispatcher.agentId, componentId, kind: target.kind, url: target.url, ...(target.number !== undefined ? { number: target.number } : {}) });
   }, []);
 
-  /* PRD #2737 — open a deck target a dispatcher's page names, from the deck's own fact checked for exactly that target: the agent's pane, or the issue or pull request in the shell's browser. */
-  const openTargetOf = useCallback((deckId: string, dispatcher: FleetDispatcher, target: string): string | undefined => {
+  /* PRD #2737 — open a deck target a dispatcher's page names, from the deck's own fact checked for exactly that target: the agent's pane, or the issue or pull request in the user's browser. */
+  const openTargetOf = useCallback((deckId: string, dispatcher: FleetDispatcher, target: string): LinkAnswer => {
     const fact = fleetPageTargetOf(dispatcher, target);
     if (fact === undefined) return "Nothing was opened: the page names no agent, pull request or issue.";
     if (typeof fact === "string") return fact;
@@ -709,7 +709,10 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       const last = control ? store.takenOf(control).at(-1) : undefined;
       return control && last !== undefined ? store.failureOf(control, last) : undefined;
     },
-    openReference: (dispatcher, componentId) => openReferenceOf(deckId, dispatcher, componentId),
+    /* Why it did not open is said under the dispatcher's header; a reference that opens clears an earlier answer. */
+    openReference: (dispatcher, componentId) => {
+      void Promise.resolve(openReferenceOf(deckId, dispatcher, componentId)).then((why) => noticeAt(`${deckId}\u0000${dispatcher.dispatcherPaneId}`, why));
+    },
     openWebPage: (url) => openWebPage(url),
     itemExpanded: (dispatcher, itemId) => expanded.has(itemKey(deckId, dispatcher, itemId)),
     toggleItem: (dispatcher, itemId) => toggleItem(deckId, dispatcher, itemId),

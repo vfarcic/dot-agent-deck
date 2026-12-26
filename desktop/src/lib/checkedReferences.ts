@@ -45,7 +45,7 @@ function referenceName(ref: CheckedRef): string {
  * with no leading zero, and at most a trailing `/` after it. No other segment,
  * no query and no fragment; no login and no port other than the default (an
  * explicit `:443` is the same address, and URL parsing drops it). The same
- * rule as `pr_browser::is_issue_url`.
+ * rule as `github_page::is_issue_url`.
  */
 export function isIssueUrl(value: string): boolean {
   let url: URL;
@@ -70,7 +70,7 @@ export function isIssueUrl(value: string): boolean {
  * the host's case and an explicit `:443`: an encoded slash, a non-ASCII
  * name, a dot segment or a backslash is refused rather than normalised into
  * a different page (audit of issue #2616, finding S4). The same rule as
- * `pr_browser::is_commit_url`; `commitUrlCases.json` is the matrix both are
+ * `github_page::is_commit_url`; `commitUrlCases.json` is the matrix both are
  * tested against.
  */
 export function isCommitUrl(value: string): boolean {
