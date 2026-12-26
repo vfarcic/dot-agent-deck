@@ -72,7 +72,8 @@ fn run_py(body: &str) -> Output {
         \x20    independent_review_at, independent_review_evidence,\n\
         \x20    describe_independent_review, insufficient_retry_due,\n\
         \x20    INSUFFICIENT_RETRIES_PER_HEAD, INTEGRITY_FILTERED_AUTHORS,\n\
-        \x20    stale_own_rejections, SUMMARY_SETTLE_SECONDS)\n\
+        \x20    stale_own_rejections, SUMMARY_SETTLE_SECONDS,\n\
+        \x20    REVIEW_AND_SUMMARY_TITLES, diffs_match, diff_comparer, GhError)\n\
          REQ = ('build', 'build-macos', 'build-windows', 'security', 'e2e-deterministic')\n\
          def crun(name, conclusion='success', status='completed', started_at=None, run_id=None):\n\
         \x20   return {{'name': name, 'status': status, 'conclusion': conclusion,\n\
@@ -84,8 +85,9 @@ fn run_py(body: &str) -> Output {
          MARKER = '\\n<!-- gh-aw-agentic-workflow: Review one pull request, workflow_id: pr-review -->'\n\
          def comment(login, body):\n    return {{'user': {{'login': login}}, 'body': body}}\n\
          OLD = '2026-01-01T00:00:00Z'\n\
-         def qodo_summary(body, created=OLD, updated=OLD):\n\
-        \x20   return {{'user': {{'login': 'qodo-code-review[bot]'}}, 'body': body,\n\
+         def qodo_summary(body, created=OLD, updated=OLD, title='Code Review by Qodo'):\n\
+        \x20   return {{'user': {{'login': 'qodo-code-review[bot]'}},\n\
+        \x20           'body': '\\n<h3>' + title + '</h3>\\n' + body,\n\
         \x20           'created_at': created, 'updated_at': updated}}\n\
          def review(login, commit_id, state='APPROVED'):\n\
         \x20   return {{'user': {{'login': login}}, 'commit_id': commit_id, 'state': state}}\n\
@@ -1219,12 +1221,260 @@ assert independent_review_at(SHA, [], [finding(SHA)], [], now=T) == QODO
 #[test]
 fn an_unreadable_qodo_summary_does_not_count_and_greptiles_is_unchanged() {
     assert_settle_ok(
-        r#"bare = comment(QODO, 'reviewed ' + SHA)
+        r#"bare = comment(QODO, '<h3>Code Review by Qodo</h3> reviewed ' + SHA)
 assert independent_review_at(SHA, [bare], [], [], now=T) is None
 odd = qodo_summary('reviewed ' + SHA, created='yesterday', updated='yesterday')
 assert independent_review_at(SHA, [odd], [], [], now=T) is None
 g = comment('greptile-apps[bot]', 'reviewed ' + SHA)
 assert independent_review_at(SHA, [g], [], [], now=T) == 'greptile-apps[bot]'
+"#,
+    );
+}
+
+// Issue #3008: Qodo posts two comments that can name a head, and only "Code
+// Review by Qodo" is a review of it. "PR Summary by Qodo" stands in for one only
+// after a push that left the diff unchanged, the rule `wait-reviews.sh` applies
+// (issue #3000).
+
+/// Scenario: Qodo's two comments on PR #2938 as recorded on 2026-12-25, trimmed
+/// to the lines that matter: its code review failed and names no commit, while
+/// its settled summary names the head. No review of that head happened, so
+/// nothing covers it, even if the diff were called unchanged. The control is the
+/// same pull request with a code review that did name the head.
+#[test]
+fn a_summary_does_not_cover_a_head_whose_code_review_failed() {
+    assert_settle_ok(
+        r#"HEAD = '98b16901f4144b77be9c7afb4465fcf73c494198'
+failed = {'user': {'login': QODO}, 'created_at': '2026-12-20T20:39:49Z',
+          'updated_at': '2026-12-20T20:39:49Z',
+          'body': '\n<h3>Code Review by Qodo</h3>\n\n<h3>Sorry, something went wrong</h3>\n'
+                  "We weren't able to complete the code review on our side. Please try again "
+                  'manually by commenting <code>/agentic_review</code> on this PR.\n'}
+summary = {'user': {'login': QODO}, 'created_at': '2026-12-20T20:40:15Z',
+           'updated_at': '2026-12-20T20:41:54Z',
+           'body': '<h3>PR Summary by Qodo</h3>\n\nchore(deps): update dependency '
+                   '@primer/octicons-react to v19.44.0\n\n'
+                   '<sub>Assessed commit <a href="https://github.com/vfarcic/dot-agent-deck/commit/'
+                   + HEAD + '">98b1690</a></sub>\n\n'
+                   '<!-- https://github.com/vfarcic/dot-agent-deck/commit/' + HEAD + ' -->\n'}
+for same_diff in (None, lambda a, b: True):
+    ev = independent_review_evidence(HEAD, [failed, summary], [], [], now=T, same_diff=same_diff)
+    assert ev is None, ev
+reviewed = dict(failed, body='\n<h3>Code Review by Qodo</h3>\n<h3>Great, no issues found!</h3>\n'
+                '<!-- https://github.com/vfarcic/dot-agent-deck/commit/' + HEAD + ' -->\n')
+assert independent_review_at(HEAD, [reviewed, summary], [], [], now=T) == QODO
+"#,
+    );
+}
+
+// The rest of the rule. `pair` is Qodo's two comments after a push: the review
+// left on `OLDER`, the summary naming the head and last edited `age` seconds ago.
+// `asked` records what the diff comparison was asked.
+const STAND_IN_PRELUDE: &str = r#"OLDER = '3' * 40
+def marker(sha):
+    return '<!-- https://github.com/o/r/commit/' + sha + ' -->'
+def pair(age, reviewed=OLDER):
+    return [qodo_summary(marker(SHA), created=iso(T - 9000), updated=iso(T - age),
+                         title='PR Summary by Qodo'),
+            qodo_summary(marker(reviewed), created=iso(T - 9000), updated=iso(T - 8000))]
+asked = []
+def same(answer):
+    def same_diff(a, b):
+        asked.append((a, b))
+        return answer
+    return same_diff
+def covers(comments, answer=True, inline=()):
+    return independent_review_evidence(SHA, comments, list(inline), [], now=T,
+                                       same_diff=same(answer))
+"#;
+
+fn assert_stand_in_ok(body: &str) {
+    assert_settle_ok(&format!("{STAND_IN_PRELUDE}{body}"));
+}
+
+/// Scenario: a rebase left the diff unchanged, so Qodo named the new head in its
+/// summary alone. Its review of the older commit still stands, and the line the
+/// agent is handed says which commit that was, since the code review comment it
+/// will read names that one and not the head.
+#[test]
+fn a_settled_summary_stands_in_when_the_reviewed_diff_is_unchanged() {
+    assert_stand_in_ok(
+        r#"ev = covers(pair(SETTLE))
+assert ev and ev['login'] == QODO, ev
+assert asked == [(OLDER, SHA)], asked
+line = describe_independent_review(ev)
+assert 'summary comment' in line and OLDER[:8] in line and 'http' not in line, line
+"#,
+    );
+}
+
+/// Scenario: the issue's second case. On three heads of #2732 and #2919 the
+/// summary had settled on a changed diff that Qodo had not reviewed yet, so a
+/// changed diff is not covered, nor is one nobody compared.
+#[test]
+fn a_summary_does_not_stand_in_for_a_changed_diff() {
+    assert_stand_in_ok(
+        r#"assert covers(pair(3600), answer=False) is None
+assert asked == [(OLDER, SHA)], asked
+assert independent_review_at(SHA, pair(3600), [], [], now=T) is None
+"#,
+    );
+}
+
+/// Scenario: each condition that rules the summary out before the diff is
+/// compared: it is still within the settle period, a code review in progress
+/// names the head, the older code review was itself edited too recently to be
+/// finished, there is no code review, or the summary names another commit.
+/// None of them costs the compare reads.
+#[test]
+fn a_summary_that_cannot_stand_in_costs_no_compare() {
+    assert_stand_in_ok(
+        r#"summary, review = pair(3600)
+assert covers(pair(SETTLE - 1)) is None
+fresh = dict(summary, created_at=iso(T - 120), updated_at=iso(T - 120))
+assert covers([fresh, review]) is None, 'the first-review grace is not the summary\'s'
+early = qodo_summary(marker(SHA), created=iso(T - 9000), updated=iso(T - 30))
+assert covers([summary, early]) is None
+assert covers([early, summary, review]) is None, 'an older review outranked one of the head'
+assert covers([summary, dict(review, updated_at=iso(T - SETTLE + 1))]) is None
+assert covers([summary]) is None
+assert covers([dict(summary, body=summary['body'].replace(SHA, OLDER)), review]) is None
+assert covers([dict(summary, updated_at=None), review]) is None
+assert asked == [], asked
+"#,
+    );
+}
+
+/// Scenario: a comment that only mentions the other one's title is not that
+/// comment. Qodo replies quoting a finding (#2982), and its summary of a change
+/// to this gate can name the code review comment.
+#[test]
+fn a_qodo_comment_counts_by_its_heading_not_by_a_mention() {
+    assert_stand_in_ok(
+        r#"mention = qodo_summary('Tightens how "Code Review by Qodo" counts ' + marker(SHA),
+                       title='PR Summary by Qodo')
+assert covers([mention]) is None
+reply = dict(mention, body='> <h3>Code Review by Qodo</h3> fixed in ' + SHA)
+assert covers([reply]) is None
+assert covers([reply, pair(3600)[1]]) is None, 'a reply stood in as the summary'
+"#,
+    );
+}
+
+/// Scenario: the "unchanged diff" test, case for case the one `wait-reviews.sh`
+/// makes (issue #3000's `review_wait_019`, `021` and `024`): line numbers and
+/// blob ids may move; changed lines, context, a binary's content and the result
+/// for an unmoved base may not; and an empty diff proves nothing.
+#[test]
+fn an_unchanged_diff_is_judged_as_the_wait_script_judges_it() {
+    assert_stand_in_ok(
+        r#"def text(index, line, context='# before', version='6.58.0', eol='\n'):
+    return ('diff --git a/f.sh b/f.sh\nindex ' + index + ' 100755\n--- a/f.sh\n+++ b/f.sh\n'
+            f'@@ -{line},2 +{line},2 @@ fn\n {context}\n-V=6.57.0\n+V={version}{eol}').encode()
+def binary(index):
+    return ('diff --git a/i.png b/i.png\nindex ' + index + ' 100644\n'
+            'Binary files a/i.png and b/i.png differ\n').encode()
+old = text('aaaaaaa..bbbbbbb', 55)
+assert diffs_match(old, text('ccccccc..ddddddd', 71))
+assert not diffs_match(old, text('ccccccc..ddddddd', 55, version='6.59.0'))
+assert not diffs_match(old, text('ccccccc..ddddddd', 71, context='# elsewhere'))
+assert not diffs_match(old, text('ccccccc..ddddddd', 55, eol='\r\n'))
+assert not diffs_match(old, text('aaaaaaa00..ddddddd00', 71)), 'moved between repeated text'
+assert not diffs_match(old, old + binary('aaaaaaa..bbbbbbb'))
+assert diffs_match(old + binary('aaaaaaa11..bbbbbbb22'), old + binary('aaaaaaa110..bbbbbbb220'))
+assert not diffs_match(binary('aaaaaaa..bbbbbbb'), binary('aaaaaaa..ddddddd'))
+assert not diffs_match(binary('aaaaaaa..bbbbbbb'), binary('ccccccc..bbbbbbb'))
+assert not diffs_match(b'', b'') and not diffs_match(old, b'')
+assert diffs_match(b'\xff' + old, b'\xff' + old), 'a diff need not be UTF-8'
+"#,
+    );
+}
+
+/// Scenario: the compare read itself, with `gh` stubbed. It asks for the pull
+/// request's own base, treats a compare GitHub refuses for good as a changed
+/// diff, and raises on any other failure so no answer is recorded for it.
+#[test]
+fn the_compare_read_uses_the_base_and_only_a_refusal_reads_as_changed() {
+    assert_stand_in_ok(
+        r#"import types, pr_review_common as common
+calls = []
+def stub(code, out=b'', err=b''):
+    def run(args, **kw):
+        calls.append(args)
+        return types.SimpleNamespace(returncode=code, stdout=out, stderr=err)
+    common.subprocess = types.SimpleNamespace(run=run)
+same_diff = diff_comparer('o/r', 'release/1.x')
+stub(0, b'diff --git a/f b/f\n+x\n')
+assert same_diff(OLDER, SHA)
+assert [c[2] for c in calls] == ['repos/o/r/compare/release%2F1.x...' + s for s in (OLDER, SHA)], calls
+for status in (404, 406, 422):
+    stub(1, err=f'gh: refused (HTTP {status})'.encode())
+    assert same_diff(OLDER, SHA) is False
+for status in (403, 502):
+    stub(1, err=f'gh: failed (HTTP {status})'.encode())
+    try:
+        same_diff(OLDER, SHA)
+    except GhError as exc:
+        assert str(status) in str(exc), exc
+    else:
+        raise AssertionError(f'HTTP {status} read as an answer')
+"#,
+    );
+}
+
+/// Wiring: both jobs hand the gate a comparison against the pull request's own
+/// base. With the summary the one thing naming the head, the selector's coverage
+/// line follows the diff, and the vote job votes on an unchanged diff and
+/// withholds on a changed one. `gh` is stubbed.
+#[test]
+fn the_selector_and_the_vote_job_both_compare_the_diff() {
+    assert_stand_in_ok(
+        r#"import os, tempfile, json
+import pr_review_select as sel, pr_review_vote as vote
+row = {'number': 7, 'author': {'login': 'vfarcic'}, 'isDraft': False, 'headRefOid': SHA,
+       'baseRefName': 'trunk', 'headRepositoryOwner': {'login': 'o'}, 'reviewDecision': ''}
+comments = pair(0)
+for c in comments:
+    c['created_at'] = c['updated_at'] = OLD
+bases = []
+def comparer(answer):
+    def make(repo, base):
+        bases.append((repo, base))
+        return same(answer)
+    return make
+def fields(got):
+    def gh_json(*a):
+        assert 'baseRefName' in a[a.index('--json') + 1].split(','), a
+        return got
+    return gh_json
+for m in (sel, vote):
+    m.pr_comments = lambda repo, n: comments
+    m.pr_review_comments = m.pr_reviews = lambda repo, n: []
+sel.gh_json, vote.gh_json = fields([row]), fields(row)
+sel.check_status = lambda repo, sha: (True, 'green', [])
+sel.unresolved_threads = lambda repo, n: 0
+sel.latest_verdict = lambda repo, n: None
+sel.touches_denied = lambda repo, n: []
+vote.checks_green = lambda repo, sha: (True, 'green')
+vote.latest_verdict = lambda repo, n: {'verdict': 'APPROVE', 'head_sha': SHA, 'pr': 7}
+os.environ.update({'REPO': 'o/r', 'SELECT_MODE': 'review', 'REVIEW_AUTHORS': 'vfarcic',
+                   'VOTE_AUTHORS': 'vfarcic', 'PR_NUMBER': '7', 'EXPECTED_SHA': SHA,
+                   'APP_LOGIN': APP, 'VOTE_ALLOWED': 'true', 'DENIED_PATHS': '[]'})
+for unchanged in (True, False):
+    sel.diff_comparer = vote.diff_comparer = comparer(unchanged)
+    out = tempfile.NamedTemporaryFile('r', delete=False)
+    os.environ['GITHUB_OUTPUT'] = out.name
+    sel.main()
+    line = [l for l in open(out.name) if l.startswith('items=')][0]
+    coverage = json.loads(line[len('items='):])[0]['independent_review']
+    assert coverage.startswith('none') != unchanged, coverage
+    sent = []
+    vote.gh = lambda *a, **kw: sent.append(a) or ''
+    vote.gh_ok = lambda *a: sent.append(a) or True
+    vote.main()
+    approved = any('--approve' in c for c in sent)
+    assert approved == unchanged, sent
+assert bases == [('o/r', 'trunk')] * 4, bases
 "#,
     );
 }
@@ -1243,13 +1493,15 @@ fn the_settle_rule_matches_the_wait_scripts_registry() {
         r#"import json
 from pr_review_common import INDEPENDENT_REVIEWERS
 reg = json.load(open({registry:?}))
-want = {{}}
+want, titles = {{}}, {{}}
 for r in reg['reviewers']:
     s = r['signal']
     if s.get('settle_minutes') is not None and r['login'] in INDEPENDENT_REVIEWERS:
         want[r['login']] = (s['settle_minutes'] * 60, s['first_review_settle_minutes'] * 60)
+        titles[r['login']] = (s['contains'], s['summary_contains'])
 assert want, 'reviewers.json has no settle rule for an independent reviewer'
 assert SUMMARY_SETTLE_SECONDS == want, (SUMMARY_SETTLE_SECONDS, want)
+assert REVIEW_AND_SUMMARY_TITLES == titles, (REVIEW_AND_SUMMARY_TITLES, titles)
 "#,
         registry = registry.to_string_lossy(),
     ));
@@ -1570,7 +1822,7 @@ ins = {'verdict': 'INSUFFICIENT', 'head_sha': SHA, 'pr': 7}
 summary = qodo_summary('reviewed ' + SHA)
 summary['html_url'] = 'https://github.com/o/r/pull/7#issuecomment-1'
 sel.gh_json = lambda *a: [{'number': 7, 'author': {'login': 'vfarcic'}, 'isDraft': False,
-    'headRefOid': SHA, 'headRepositoryOwner': {'login': 'o'}, 'reviewDecision': ''}]
+    'headRefOid': SHA, 'baseRefName': 'main', 'headRepositoryOwner': {'login': 'o'}, 'reviewDecision': ''}]
 sel.check_status = lambda repo, sha: (True, 'green', [])
 sel.unresolved_threads = lambda repo, n: 0
 sel.latest_verdict = lambda repo, n: ins
@@ -1606,7 +1858,7 @@ fn the_selector_does_not_retry_a_filtered_authors_abstention() {
 import pr_review_select as sel
 ins = {'verdict': 'INSUFFICIENT', 'head_sha': SHA, 'pr': 7}
 sel.gh_json = lambda *a: [{'number': 7, 'author': {'login': 'app/renovate'}, 'isDraft': False,
-    'headRefOid': SHA, 'headRepositoryOwner': {'login': 'o'}, 'reviewDecision': ''}]
+    'headRefOid': SHA, 'baseRefName': 'main', 'headRepositoryOwner': {'login': 'o'}, 'reviewDecision': ''}]
 sel.check_status = lambda repo, sha: (True, 'green', [])
 sel.unresolved_threads = lambda repo, n: 0
 sel.latest_verdict = lambda repo, n: ins
@@ -1642,7 +1894,7 @@ import pr_review_select as sel
 from pr_review_common import GhError
 def pr(n):
     return {'number': n, 'author': {'login': 'vfarcic'}, 'isDraft': False,
-            'headRefOid': SHA, 'headRepositoryOwner': {'login': 'o'}, 'reviewDecision': ''}
+            'headRefOid': SHA, 'baseRefName': 'main', 'headRepositoryOwner': {'login': 'o'}, 'reviewDecision': ''}
 sel.gh_json = lambda *a: [pr(7), pr(8), pr(9)]
 sel.check_status = lambda repo, sha: (True, 'green', [])
 sel.unresolved_threads = lambda repo, n: 0
@@ -1703,7 +1955,7 @@ import pr_review_vote as vote
 old = '8' * 40
 mine = review(APP, old, 'CHANGES_REQUESTED'); mine['id'] = 42
 calls = []
-vote.gh_json = lambda *a: {'headRefOid': SHA, 'isDraft': False, 'reviewDecision': 'CHANGES_REQUESTED'}
+vote.gh_json = lambda *a: {'headRefOid': SHA, 'baseRefName': 'main', 'isDraft': False, 'reviewDecision': 'CHANGES_REQUESTED'}
 vote.pr_reviews = lambda repo, n: [mine]
 vote.checks_green = lambda repo, sha: (True, 'green')
 vote.latest_verdict = lambda repo, n: {'verdict': 'INSUFFICIENT', 'head_sha': SHA, 'pr': 7}
@@ -1732,7 +1984,7 @@ import pr_review_vote as vote
 old = '8' * 40
 mine = review(APP, old, 'CHANGES_REQUESTED'); mine['id'] = 42
 calls, cast = [], []
-vote.gh_json = lambda *a: {'headRefOid': SHA, 'isDraft': False, 'reviewDecision': 'CHANGES_REQUESTED'}
+vote.gh_json = lambda *a: {'headRefOid': SHA, 'baseRefName': 'main', 'isDraft': False, 'reviewDecision': 'CHANGES_REQUESTED'}
 vote.pr_reviews = lambda repo, n: [mine]
 vote.checks_green = lambda repo, sha: (True, 'green')
 vote.latest_verdict = lambda repo, n: {'verdict': 'REQUEST_CHANGES', 'head_sha': SHA, 'pr': 7,
@@ -1762,7 +2014,7 @@ old = '8' * 40
 mine = review(APP, old, 'CHANGES_REQUESTED'); mine['id'] = 42
 calls = []
 approve = {'verdict': 'APPROVE', 'head_sha': SHA, 'pr': 7, 'covered_paths': ['a.rs']}
-vote.gh_json = lambda *a: {'headRefOid': SHA, 'isDraft': False, 'reviewDecision': 'CHANGES_REQUESTED'}
+vote.gh_json = lambda *a: {'headRefOid': SHA, 'baseRefName': 'main', 'isDraft': False, 'reviewDecision': 'CHANGES_REQUESTED'}
 vote.pr_reviews = lambda repo, n: [mine]
 vote.checks_green = lambda repo, sha: (True, 'green')
 vote.latest_verdict = lambda repo, n: approve
@@ -1794,7 +2046,7 @@ import pr_review_vote as vote
 old = '8' * 40
 mine = review(APP, old, 'CHANGES_REQUESTED'); mine['id'] = 42
 calls = []
-vote.gh_json = lambda *a: {'headRefOid': SHA, 'isDraft': False, 'reviewDecision': 'CHANGES_REQUESTED'}
+vote.gh_json = lambda *a: {'headRefOid': SHA, 'baseRefName': 'main', 'isDraft': False, 'reviewDecision': 'CHANGES_REQUESTED'}
 vote.pr_reviews = lambda repo, n: [mine]
 vote.checks_green = lambda repo, sha: (True, 'green')
 vote.latest_verdict = lambda repo, n: {'verdict': 'APPROVE', 'head_sha': SHA, 'pr': 7}
@@ -1826,7 +2078,7 @@ fn a_head_with_no_retry_left_skips_the_evidence_reads() {
 import pr_review_select as sel
 vs = {verdicts}
 sel.gh_json = lambda *a: [{{'number': 7, 'author': {{'login': 'vfarcic'}}, 'isDraft': False,
-    'headRefOid': SHA, 'headRepositoryOwner': {{'login': 'o'}}, 'reviewDecision': ''}}]
+    'headRefOid': SHA, 'baseRefName': 'main', 'headRepositoryOwner': {{'login': 'o'}}, 'reviewDecision': ''}}]
 sel.check_status = lambda repo, sha: (True, 'green', [])
 sel.unresolved_threads = lambda repo, n: 0
 sel.latest_verdict = lambda repo, n: vs[-1]
@@ -1864,7 +2116,7 @@ fn a_deny_listed_pull_request_is_not_logged_as_verdict_only() {
             r#"import os, io, tempfile, contextlib
 import pr_review_select as sel
 sel.gh_json = lambda *a: [{{'number': 7, 'author': {{'login': {author:?}}}, 'isDraft': False,
-    'headRefOid': SHA, 'headRepositoryOwner': {{'login': 'o'}}, 'reviewDecision': ''}}]
+    'headRefOid': SHA, 'baseRefName': 'main', 'headRepositoryOwner': {{'login': 'o'}}, 'reviewDecision': ''}}]
 sel.check_status = lambda repo, sha: (True, 'green', [])
 sel.unresolved_threads = lambda repo, n: 0
 sel.latest_verdict = lambda repo, n: None
