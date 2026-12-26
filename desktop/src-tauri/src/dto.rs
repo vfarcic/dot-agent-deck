@@ -2772,29 +2772,17 @@ pub struct FleetDispatcherDto {
     pub replies: Vec<FleetReplyDto>,
 }
 
+/// The longest line a daemon from before PRD #3014 adds after what it typed
+/// (its `PRESS_VIEW_LINE`), with room to spare. This build's daemon adds none.
+const FLEET_OLDER_DECK_LINE_BYTES: usize = 1024;
+
 /// Issue #2620: the longest typed text passed on: the longest text a press
-/// or a message sends, the message marker before it and the line the deck
-/// adds after it, the longest of the four (PRD #2737).
+/// or a message sends, the message marker before it, and the line an older
+/// daemon adds after it.
 const FLEET_MAX_TYPED_TEXT_CHARS: usize = dot_agent_deck::fleet_view::MAX_SENT_TEXT_CHARS
     + dot_agent_deck::fleet_view_store::MESSAGE_MARKER.len()
     + 1
-    + {
-        use dot_agent_deck::fleet_view_store as store;
-        let lines = [
-            store::PRESS_VIEW_LINE,
-            store::PRESS_WHOLE_VIEW_LINE,
-            store::MESSAGE_VIEW_LINE,
-            store::MESSAGE_WHOLE_VIEW_LINE,
-        ];
-        let (mut longest, mut at) = (0, 0);
-        while at < lines.len() {
-            if lines[at].len() > longest {
-                longest = lines[at].len();
-            }
-            at += 1;
-        }
-        longest
-    };
+    + FLEET_OLDER_DECK_LINE_BYTES;
 
 /// PRD #2737: one reply a dispatcher posted beside its view.
 #[derive(Debug, Clone, PartialEq, Serialize)]

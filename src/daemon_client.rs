@@ -4876,6 +4876,87 @@ impl DaemonClient {
             .ok_or_else(|| ClientError::Malformed("request-fleet-view answered no result".into()))
     }
 
+    /// PRD #3014: ask agent `agent_id` in `pane_id` for a fresh page —
+    /// `force` for the user's Refresh; without it the daemon asks only when
+    /// there is no page or it is older than the max age. The daemon dedupes
+    /// while a request is unanswered, and refuses
+    /// ([`ClientError::Server`], nobody asked) when another agent runs in the
+    /// pane now. `catalog_version` is the one the caller draws. **Withheld
+    /// unless the daemon's `Hello` on the same connection advertised
+    /// [`crate::daemon_protocol::CAP_BRIEF`]**, answering
+    /// [`GatedQuery::Unsupported`] without sending anything.
+    pub async fn request_brief(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        force: bool,
+        catalog_version: Option<u32>,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewRequestResult>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_BRIEF)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::RequestBrief {
+                pane_id: pane_id.to_string(),
+                agent_id: agent_id.to_string(),
+                force,
+                catalog_version,
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error.unwrap_or_else(|| "request-brief failed".into()),
+            ));
+        }
+        resp.brief_request
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Malformed("request-brief answered no result".into()))
+    }
+
+    /// PRD #3014: the page of agent `agent_id` in `pane_id`, as its row, with
+    /// the daemon process that answered (as
+    /// [`Self::list_fleet_views_identified`] gives it, so a press can be
+    /// bound to it). `view` is `None` while the agent has sent none; an agent
+    /// that no longer runs in the pane is [`ClientError::Server`]. Read-only:
+    /// the daemon sends nothing to any agent for it. Withheld like
+    /// [`Self::request_brief`].
+    pub async fn get_brief(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+    ) -> Result<GatedQuery<(crate::fleet_view_store::FleetDispatcher, Incarnation)>, ClientError>
+    {
+        let Some((mut rd, mut wr, _, incarnation)) = self
+            .follow_on_connection_learning(crate::daemon_protocol::CAP_BRIEF)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::GetBrief {
+                pane_id: pane_id.to_string(),
+                agent_id: agent_id.to_string(),
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error.unwrap_or_else(|| "get-brief failed".into()),
+            ));
+        }
+        resp.brief
+            .map(|row| GatedQuery::Answered((*row, incarnation)))
+            .ok_or_else(|| ClientError::Malformed("get-brief answered no row".into()))
+    }
+
     /// PRD #2557: send exactly `request.text` to the dispatcher in
     /// `request.dispatcher_pane_id`, as the user's press of control
     /// `source_component_id` in the view `view_id` (revision `revision`),
@@ -7898,6 +7979,44 @@ mod tests {
         });
     }
 
+    /// PRD #3014: the Brief verbs are sent only on a connection whose `Hello`
+    /// advertised `brief` and `hello-follow-on`; to any other daemon, one
+    /// with the Fleet view included, nothing follows the `Hello`.
+    #[cfg(unix)]
+    #[test]
+    fn brief_requests_are_withheld_unless_advertised() {
+        use crate::daemon_protocol::{
+            CAP_BRIEF, CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON, DAEMON_CAPABILITIES,
+        };
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_BRIEF));
+        assert_eq!(CAP_BRIEF, "brief");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for method in [26, 27] {
+                for advertised in [
+                    None,
+                    Some(&[CAP_BRIEF][..]),
+                    Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]),
+                ] {
+                    assert_eq!(
+                        gated_request_inner(advertised, method).await,
+                        (false, 0),
+                        "{advertised:?} method {method}: Unsupported, nothing after the Hello"
+                    );
+                }
+                assert_eq!(
+                    gated_request_inner(Some(&[CAP_BRIEF, CAP_HELLO_FOLLOW_ON][..]), method).await,
+                    (true, 1),
+                    "method {method}: answered on the Hello's connection"
+                );
+            }
+        });
+    }
+
     /// Issue #2620 (review D1): the typed-press status lookup is sent only on
     /// a connection whose `Hello` advertised `typed-presses` and
     /// `hello-follow-on`; otherwise it answers `Unsupported` and nothing
@@ -8058,6 +8177,31 @@ mod tests {
                                 ),
                                 ..AttachResponse::ok()
                             },
+                            // PRD #3014: each answers only the agent named.
+                            "request-brief" => AttachResponse {
+                                brief_request: Some(
+                                    crate::fleet_view_store::FleetViewRequestResult {
+                                        asked: request["pane_id"] == "p"
+                                            && request["agent_id"] == "1"
+                                            && request["force"] == true
+                                            && request["catalog_version"] == 3,
+                                        asked_at: None,
+                                    },
+                                ),
+                                ..AttachResponse::ok()
+                            },
+                            "get-brief" => AttachResponse {
+                                brief: serde_json::from_value(serde_json::json!({
+                                    "dispatcher_pane_id": request["pane_id"],
+                                    "agent_id": request["agent_id"],
+                                    "name": "worker",
+                                    "status": "idle",
+                                    "view": null,
+                                    "asked_at": null,
+                                }))
+                                .ok(),
+                                ..AttachResponse::ok()
+                            },
                             "send-fleet-view-message" => AttachResponse {
                                 fleet_view_message: Some(
                                     crate::fleet_view_store::FleetControlResult {
@@ -8116,6 +8260,16 @@ mod tests {
                     })
                     .await,
                 Ok(GatedQuery::Answered(r)) if r.message_id == "m-2"
+            ),
+            // PRD #3014: the Brief tab's request and read.
+            26 => matches!(
+                client.request_brief("p", "1", true, Some(3)).await,
+                Ok(GatedQuery::Answered(r)) if r.asked
+            ),
+            27 => matches!(
+                client.get_brief("p", "1").await,
+                Ok(GatedQuery::Answered((row, _)))
+                    if row.dispatcher_pane_id == "p" && row.agent_id == "1" && row.view.is_none()
             ),
             // Issue #2620 (review D1): the lookup, answered for its own id.
             25 => matches!(

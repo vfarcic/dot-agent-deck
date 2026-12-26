@@ -406,17 +406,20 @@ enum Commands {
         #[command(subcommand)]
         action: CardAction,
     },
-    /// The fleet view: a dispatcher's picture of the work it runs and of what
-    /// needs the user. `catalog` prints the components a view may use;
-    /// `send` sends this dispatcher's view to the deck.
+    /// Your Brief: the page you, the agent in this pane, compose for the user
+    /// about your work and what needs them, shown in the desktop app's Brief
+    /// tab. `catalog` prints how to compose it and the components it may use;
+    /// `send` sends it to the deck; `get` prints what the deck holds.
     ///
     /// Exit status: 0 done; 1 refused, invalid input or failed (the message
-    /// names a stable [code], and a refused view lists every reason); 2 the
-    /// running daemon does not support fleet views; 3 no deck daemon is
-    /// running.
-    Fleet {
+    /// names a stable [code], and a refused Brief lists every reason); 2 the
+    /// running daemon does not support it; 3 no deck daemon is running.
+    // `fleet` is the group's name from before PRD #3014, which agents and
+    // prompts still use; clap keeps an `alias` out of the help.
+    #[command(alias = "fleet")]
+    Brief {
         #[command(subcommand)]
-        action: FleetAction,
+        action: BriefAction,
     },
     /// Report an agent lifecycle state, a submitted prompt or a tool call so
     /// the pane's card updates (PRD #201 M1.2, issue #622). Used by an agent's
@@ -1170,11 +1173,12 @@ enum InterruptedCmd {
     },
 }
 
-/// PRD #2557: `dot-agent-deck fleet …`. See [`dot_agent_deck::fleet_view_cli`].
+/// PRD #3014: `dot-agent-deck brief …`, also reached as `fleet …`. See
+/// [`dot_agent_deck::fleet_view_cli`].
 #[derive(Subcommand)]
-enum FleetAction {
-    /// Print the components a fleet view may use, with what each draws and
-    /// an example view. Needs no daemon.
+enum BriefAction {
+    /// Print how to compose a Brief and the components it may use, with what
+    /// each draws and an example. Needs no daemon.
     Catalog {
         /// Print the catalog as JSON.
         #[arg(long)]
@@ -1184,17 +1188,18 @@ enum FleetAction {
         #[arg(long, value_name = "N")]
         catalog_version: Option<u32>,
     },
-    /// Send this dispatcher's fleet view to the deck, replacing its last one;
-    /// or only some sections of its page; or a reply to the user. Runs inside
-    /// a dispatcher's pane. The deck checks what it is sent and prints every
-    /// reason it refuses it.
+    /// Send your Brief to the deck, replacing your last one, or only some
+    /// sections of its page. Runs inside an agent's pane. The deck checks what
+    /// it is sent and prints every reason it refuses it.
     #[command(group(
         clap::ArgGroup::new("what")
             .required(true)
             .args(["file", "sections", "reply"])
     ))]
+    // Written out because clap's own usage line names the hidden `--reply`.
+    #[command(override_usage = "dot-agent-deck brief send <--file <PATH>|--sections <PATH>>")]
     Send {
-        /// The whole view: a JSON array of A2UI v1.0 messages (`-` for stdin).
+        /// The whole Brief: a JSON array of A2UI v1.0 messages (`-` for stdin).
         #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
         file: Option<String>,
         /// Sections of the page the deck holds (`-` for stdin): HTML
@@ -1202,25 +1207,25 @@ enum FleetAction {
         /// The rest of the page is kept as it is.
         #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
         sections: Option<String>,
-        /// A reply to the user, shown beside the view (to a press or a
-        /// message from the Fleet view). It may start with `-`.
-        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+        // Retired by PRD #3014 with `--answers`: both still parse, so an
+        // agent whose instructions name them is told where to answer instead
+        // of meeting a usage error.
+        #[arg(long, value_name = "TEXT", allow_hyphen_values = true, hide = true)]
         reply: Option<String>,
-        /// With --reply: the request id of the press or message it answers.
-        /// A request id may start with `-`.
         #[arg(
             long,
             value_name = "REQUEST_ID",
             requires = "reply",
-            allow_hyphen_values = true
+            allow_hyphen_values = true,
+            hide = true
         )]
         answers: Option<String>,
     },
-    /// Print the fleet view the deck holds for this dispatcher, with its
-    /// revision: each HTML page as it is, then the view's messages. Read it
-    /// before sending section updates. Runs inside a dispatcher's pane.
+    /// Print the Brief the deck holds for you, with its revision: each HTML
+    /// page as it is, then its messages. Read it before sending section
+    /// updates. Runs inside an agent's pane.
     Get {
-        /// Print the held view as JSON.
+        /// Print the held Brief as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -3151,7 +3156,7 @@ fn main() -> ExitCode {
                 dot_agent_deck::waiting_cli::run_card_publish(status.as_deref(), summary.as_deref())
             }
         }),
-        Some(Commands::Fleet { action }) => run_fleet_cli(action),
+        Some(Commands::Brief { action }) => run_brief_cli(action),
         Some(Commands::Instance { action }) => {
             use dot_agent_deck::instance_cli as cli;
             print_cli_output(match action {
@@ -5556,27 +5561,27 @@ async fn run_interrupted_cli(cmd: InterruptedCmd) -> ExitCode {
     print_cli_output(output)
 }
 
-/// `dot-agent-deck fleet …` — PRD #2557. See [`dot_agent_deck::fleet_view_cli`].
-fn run_fleet_cli(action: FleetAction) -> ExitCode {
+/// `dot-agent-deck brief …` — PRD #3014. See [`dot_agent_deck::fleet_view_cli`].
+fn run_brief_cli(action: BriefAction) -> ExitCode {
     use dot_agent_deck::fleet_view_cli as cli;
     let output = match action {
-        FleetAction::Catalog {
+        BriefAction::Catalog {
             json,
             catalog_version,
         } => cli::run_catalog(json, catalog_version),
-        FleetAction::Send {
+        BriefAction::Send {
             file,
             sections,
             reply,
-            answers,
+            answers: _,
         } => match (file, sections, reply) {
             (Some(file), _, _) => cli::run_send(&file, std::io::stdin()),
             (_, Some(sections), _) => cli::run_send_sections(&sections, std::io::stdin()),
-            (_, _, Some(reply)) => cli::run_reply(&reply, answers.as_deref()),
+            (_, _, Some(_)) => cli::run_reply_removed(),
             // clap requires one of the three.
             (None, None, None) => unreachable!("clap requires --file, --sections or --reply"),
         },
-        FleetAction::Get { json } => cli::run_get(json),
+        BriefAction::Get { json } => cli::run_get(json),
     };
     print_cli_output(output)
 }
@@ -6392,53 +6397,57 @@ mod tests {
         }
     }
 
-    /// Review of PR #2918 (Qodo 2): `fleet send` takes a reply, a request id
-    /// or a path that starts with `-` as the flag's value, not as a flag.
+    /// Review of PR #2918 (Qodo 2): `brief send` takes a retired reply, a
+    /// request id or a path that starts with `-` as the flag's value, not as
+    /// a flag; and `fleet send` is the same command (PRD #3014).
     #[test]
-    fn fleet_send_takes_values_that_start_with_a_hyphen() {
-        let send = |argv: &[&str]| {
-            let mut full = vec!["dot-agent-deck", "fleet", "send"];
-            full.extend_from_slice(argv);
-            match Cli::try_parse_from(full).map(|cli| cli.command) {
-                Ok(Some(Commands::Fleet {
-                    action:
-                        FleetAction::Send {
-                            file,
-                            sections,
-                            reply,
-                            answers,
-                        },
-                })) => (file, sections, reply, answers),
-                Ok(_) => panic!("not a fleet send: {argv:?}"),
-                Err(error) => panic!("{argv:?} refused: {error}"),
-            }
-        };
-        let some = |s: &str| Some(s.to_string());
-        assert_eq!(
-            send(&["--reply", "- merged", "--answers", "-r1"]),
-            (None, None, some("- merged"), some("-r1"))
-        );
-        assert_eq!(
-            send(&["--reply", "-1 PR left"]),
-            (None, None, some("-1 PR left"), None)
-        );
-        assert_eq!(
-            send(&["--reply=--force is off"]),
-            (None, None, some("--force is off"), None)
-        );
-        assert_eq!(send(&["--sections", "-"]), (None, some("-"), None, None));
-        assert_eq!(
-            send(&["--sections", "-page.html"]),
-            (None, some("-page.html"), None, None)
-        );
-        assert_eq!(
-            send(&["--file", "-view.json"]),
-            (some("-view.json"), None, None, None)
-        );
-        // `--answers` still needs a reply.
-        assert!(
-            Cli::try_parse_from(["dot-agent-deck", "fleet", "send", "--answers", "-r1"]).is_err()
-        );
+    fn brief_send_takes_values_that_start_with_a_hyphen() {
+        for spelling in ["brief", "fleet"] {
+            let send = |argv: &[&str]| {
+                let mut full = vec!["dot-agent-deck", spelling, "send"];
+                full.extend_from_slice(argv);
+                match Cli::try_parse_from(full).map(|cli| cli.command) {
+                    Ok(Some(Commands::Brief {
+                        action:
+                            BriefAction::Send {
+                                file,
+                                sections,
+                                reply,
+                                answers,
+                            },
+                    })) => (file, sections, reply, answers),
+                    Ok(_) => panic!("not a brief send: {argv:?}"),
+                    Err(error) => panic!("{argv:?} refused: {error}"),
+                }
+            };
+            let some = |s: &str| Some(s.to_string());
+            assert_eq!(
+                send(&["--reply", "- merged", "--answers", "-r1"]),
+                (None, None, some("- merged"), some("-r1"))
+            );
+            assert_eq!(
+                send(&["--reply", "-1 PR left"]),
+                (None, None, some("-1 PR left"), None)
+            );
+            assert_eq!(
+                send(&["--reply=--force is off"]),
+                (None, None, some("--force is off"), None)
+            );
+            assert_eq!(send(&["--sections", "-"]), (None, some("-"), None, None));
+            assert_eq!(
+                send(&["--sections", "-page.html"]),
+                (None, some("-page.html"), None, None)
+            );
+            assert_eq!(
+                send(&["--file", "-view.json"]),
+                (some("-view.json"), None, None, None)
+            );
+            // `--answers` still needs a reply.
+            assert!(
+                Cli::try_parse_from(["dot-agent-deck", spelling, "send", "--answers", "-r1"])
+                    .is_err()
+            );
+        }
     }
 
     #[test]

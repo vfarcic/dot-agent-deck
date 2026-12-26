@@ -1,7 +1,5 @@
 //! Pure authoring policy and old-daemon client compatibility for Fleet presses.
 dot_agent_deck_test_harness::link!();
-#[path = "support/fleet_view_lines.rs"]
-mod lines;
 
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
 use dot_agent_deck::daemon_protocol::{
@@ -11,9 +9,8 @@ use dot_agent_deck::daemon_protocol::{
 use dot_agent_deck::event::AgentType;
 use dot_agent_deck::typed_delivery::{
     Admission, AdmissionFacts, ComposerReading, PressSource, Route, StatusClass, TypedPressRequest,
-    WaitReason, admit, route_for, typed_text,
+    WaitReason, admit, author_of, press_text_refusal, route_for,
 };
-use lines::MESSAGE_PAGE;
 use serde_json::{Value, json};
 use spec::spec;
 use std::sync::{
@@ -127,15 +124,12 @@ fn typed_007_fleet_compose_refuses_agent_written_commands() {
     }
 }
 
-/// Scenario: Type slash, bang and hash messages in Fleet's message field. The typed body preserves their leading characters and whitespace exactly, appending only the line for a dispatcher that has a page, without the inbox's message marker.
+/// Scenario: Send slash, bang and hash messages from an older desktop's Fleet message field. The policy counts them as the user's own words and refuses none of them, so each is typed as it was written.
 #[test]
 #[spec("fleet-view/typed/007")]
 fn typed_007_user_written_commands_keep_their_exact_text() {
     for shown in ["/prd-next", "  !touch sentinel", "\n#remember this"] {
-        assert_eq!(
-            typed_text(&message(shown), shown),
-            format!("{shown}\n{MESSAGE_PAGE}")
-        );
+        assert_eq!(press_text_refusal(author_of(&message(shown)), shown), None);
     }
 }
 

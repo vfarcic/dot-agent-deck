@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { FleetControlUnanswered, isTypedUnanswered } from "./bridge";
-import { FLEET_MESSAGE_VIEW_LINE, FLEET_MESSAGE_WHOLE_VIEW_LINE, FLEET_PRESS_VIEW_LINE, FLEET_PRESS_WHOLE_VIEW_LINE, inboxHandoffUncertainWords, typedFailWords, typedRouteWords, typedStatus, typedWaitWords } from "./typedDelivery";
+import { inboxHandoffUncertainWords, typedFailWords, typedRouteWords, typedStatus, typedWaitWords } from "./typedDelivery";
 
 /*
  * Issue #2620 — what a press says once the deck types it into the agent's
@@ -88,16 +88,6 @@ describe("typed delivery words (issue #2620)", () => {
     expect(typedRouteWords("inbox", "screen_not_recognised")).toMatch(/doesn't recognise this agent's screen/);
     expect(typedRouteWords("inbox", "cannot_check_input")).toMatch(/^sent to its inbox: the deck couldn't check that this agent's input box was empty for two minutes/);
     expect(typedRouteWords("inbox", "a_reason_from_a_newer_deck")).toBe("sent to its inbox: the deck can't type into this agent");
-  });
-
-  /// Scenario: the four lines the desktop shows under the view are the very lines the daemon types under a press and under a message, for a page and for a view without one.
-  it("shows the daemon's own lines for a press and for a message", () => {
-    const daemon = readFileSync(resolve("../src/fleet_view_store.rs"), "utf8");
-    const line = (name: string) => new RegExp(`pub const ${name}: &str =\\s*"([^"]+)";`).exec(daemon)?.[1];
-    expect(line("PRESS_VIEW_LINE")).toBe(FLEET_PRESS_VIEW_LINE);
-    expect(line("PRESS_WHOLE_VIEW_LINE")).toBe(FLEET_PRESS_WHOLE_VIEW_LINE);
-    expect(line("MESSAGE_VIEW_LINE")).toBe(FLEET_MESSAGE_VIEW_LINE);
-    expect(line("MESSAGE_WHOLE_VIEW_LINE")).toBe(FLEET_MESSAGE_WHOLE_VIEW_LINE);
   });
 
   /// Scenario: the backend marks an unanswered press that went the typed way; the bridge's error says so, so the press offers Check again and no "I checked, clear this".

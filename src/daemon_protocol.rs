@@ -1314,9 +1314,19 @@ pub const CAP_ON_DEMAND_ORCHESTRATION: &str = "on-demand-orchestration";
 /// same connection named this, so no [`PROTOCOL_VERSION`] bump: an older
 /// daemon is sent nothing, and a client shows no Fleet mode for it.
 /// Advertised on every platform: none of the three arms is `#[cfg]`-gated.
-/// The daemon's side is not behind the experimental flag; only the desktop's
-/// Fleet segment is (CLAUDE.md rule 9).
+/// The first two serve desktops from before the Brief tab (PRD #3014,
+/// [`CAP_BRIEF`]), so they keep meaning dispatchers only.
 pub const CAP_FLEET_VIEW: &str = "fleet-view";
+
+/// Capability string for PRD #3014's Brief tab:
+/// [`AttachRequest::RequestBrief`] and [`AttachRequest::GetBrief`], which
+/// ask for and read the page of one agent, of any role, named by its pane
+/// and its id. Each is withheld by its
+/// [`crate::daemon_client::DaemonClient`] method unless the `Hello` on the
+/// same connection named this, so no [`PROTOCOL_VERSION`] bump: an older
+/// daemon is sent nothing. It also says that an agent that is no dispatcher
+/// may send a page and be pressed on it. Advertised on every platform.
+pub const CAP_BRIEF: &str = "brief";
 
 /// Capability string for issue #2616's catalog versions: the daemon reads
 /// [`AttachRequest::RequestFleetView`]'s `catalog_version`, names it in the
@@ -1574,6 +1584,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW,
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
+    CAP_BRIEF,
     CAP_TYPED_PRESSES,
     CAP_ON_DEMAND_ORCHESTRATION,
 ];
@@ -1612,6 +1623,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW,
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
+    CAP_BRIEF,
     CAP_TYPED_PRESSES,
     CAP_ON_DEMAND_ORCHESTRATION,
 ];
@@ -3790,6 +3802,32 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_version: Option<u32>,
     },
+    /// PRD #3014: ask agent `agent_id` in `pane_id`, whatever its role, for a
+    /// fresh page, under the rules of [`Self::RequestFleetView`]
+    /// ([`crate::fleet_view_store::request_brief`]). Refused, and nobody
+    /// asked, unless that agent is the one in the pane now. The reply rides
+    /// back on [`AttachResponse::brief_request`]. **Withheld unless the
+    /// daemon advertises [`CAP_BRIEF`]** on the connection that carries it,
+    /// so no [`PROTOCOL_VERSION`] bump.
+    RequestBrief {
+        pane_id: String,
+        agent_id: String,
+        #[serde(default)]
+        force: bool,
+        /// The catalog version the asking app draws; omitted, version 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        catalog_version: Option<u32>,
+    },
+    /// PRD #3014: the page of agent `agent_id` in `pane_id`, with the deck's
+    /// facts for what it names, its request state and the controls pressed.
+    /// **Read-only: sends nothing to any agent.** An agent that has sent no
+    /// page is answered with an empty row; one that no longer runs in the
+    /// pane is refused. The reply rides back on [`AttachResponse::brief`].
+    /// Withheld like [`Self::RequestBrief`].
+    GetBrief {
+        pane_id: String,
+        agent_id: String,
+    },
     /// Issue #2616: the client says the user wrote `text` in the "Message
     /// the dispatcher" field under the fleet view of the dispatcher in
     /// `dispatcher_pane_id`: send it to that dispatcher only, marked as the
@@ -4944,6 +4982,16 @@ pub struct AttachResponse {
     /// and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_view_request: Option<crate::fleet_view_store::FleetViewRequestResult>,
+    /// PRD #3014: the answer to [`AttachRequest::RequestBrief`]; a refusal is
+    /// `ok: false` with the reason. Additive and optional; the request is
+    /// capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief_request: Option<crate::fleet_view_store::FleetViewRequestResult>,
+    /// PRD #3014: the answer to [`AttachRequest::GetBrief`]; a refusal is
+    /// `ok: false` with the reason. Additive and optional; the request is
+    /// capability-gated. Boxed: every other answer carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<Box<crate::fleet_view_store::FleetDispatcher>>,
     /// PRD #2557: the answer to [`AttachRequest::FleetControl`]; a refusal is
     /// `ok: false` with the reason. Additive and optional; the request is
     /// capability-gated.
@@ -9614,6 +9662,42 @@ async fn handle_connection(
                     ..AttachResponse::ok()
                 },
                 Err(reason) => AttachResponse::err(format!("request-fleet-view: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::RequestBrief {
+            pane_id,
+            agent_id,
+            force,
+            catalog_version,
+        } => {
+            let resp = match crate::fleet_view_store::request_brief(
+                &registry,
+                &state,
+                &pane_id,
+                &agent_id,
+                force,
+                catalog_version,
+            )
+            .await
+            {
+                Ok(result) => AttachResponse {
+                    brief_request: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("request-brief: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::GetBrief { pane_id, agent_id } => {
+            let resp = match crate::fleet_view_store::brief(&registry, &state, &pane_id, &agent_id)
+                .await
+            {
+                Ok(row) => AttachResponse {
+                    brief: Some(Box::new(row)),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("get-brief: {reason}")),
             };
             write_resp(&mut stream, &resp).await?
         }

@@ -1,10 +1,11 @@
-//! PRD #2557: the fleet view's component catalog, and the check every view
+//! PRD #2557: the component catalog of the Brief (PRD #3014; the fleet view
+//! before it, whose name the wire and this module keep), and the check every view
 //! passes before the daemon keeps it.
 //!
-//! A dispatcher composes its fleet view as a JSON array of A2UI v1.0
+//! An agent composes its Brief as a JSON array of A2UI v1.0
 //! messages (`createSurface`, `updateComponents`, `updateDataModel`) over the
 //! deck's own catalog, the round-3 catalog of the PRD's mock-ups. This module
-//! is that catalog's one source: the text `dot-agent-deck fleet catalog`
+//! is that catalog's one source: the text `dot-agent-deck brief catalog`
 //! prints ([`catalog_text`]), its machine-readable form ([`catalog_json`]) and
 //! the validator ([`validate_view`]) all read the same definitions
 //! ([`COMPONENTS`]). Pure data: no I/O, no daemon state.
@@ -32,7 +33,7 @@ use serde_json::Value;
 pub const CATALOG_ID: &str = "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json";
 
 /// Issue #2616: the catalog version a request that names none asks for, and
-/// the one `dot-agent-deck fleet catalog` prints without
+/// the one `dot-agent-deck brief catalog` prints without
 /// `--catalog-version`: the round-3 catalog.
 pub const CATALOG_VERSION_FIRST: u32 = 1;
 
@@ -161,7 +162,7 @@ impl Section {
                 "Put pull request, issue, CI and agent state here rather than in your own words: the deck checks it itself and the user trusts the deck's check."
             }
             Section::AskingTheUser => {
-                "Every control ends in text sent back to you, the dispatcher that composed the view, whatever its `agent` says. The user sees exactly that text before it goes."
+                "Every control ends in text sent back to you, the agent that composed this page, whatever its `agent` says. The user sees exactly that text before it goes."
             }
         }
     }
@@ -360,7 +361,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
             PropType::Html(MAX_HTML_BYTES),
             "a whole document you design in HTML and CSS; no script of yours runs in it",
         )],
-        draws: "A page you design in HTML and CSS, drawn in a sandboxed frame inside the Fleet view with the deck's header above it and the user's message box below it. Buttons act through the attributes described under \"Page buttons\".",
+        draws: "A page you design in HTML and CSS, drawn in a sandboxed frame in your Brief tab, with the deck's header above it. Buttons act through the attributes described under \"Page buttons\".",
     },
     ComponentDef {
         name: "Text",
@@ -613,12 +614,12 @@ pub const COMPONENTS: &[ComponentDef] = &[
             required(
                 "agent",
                 PropType::Text(MAX_SHORT_CHARS),
-                "informational only: the button always sends to you, the dispatcher that composed the view; to reach a unit, word the text as an instruction to yourself",
+                "informational only: the button always sends to you, the agent that composed this page; to reach another agent, word the text as an instruction to yourself",
             ),
             required("text", PropType::Text(MAX_TEXT_CHARS), ""),
             prop("primary", PropType::Bool, ""),
         ],
-        draws: "A button that sends `text` back to you, the dispatcher that composed the view; `text` is both its label and what it sends. `text` may contain `{/path}` placeholders, filled with what the user chose or typed at that path (a list is joined as \"a, b and c\"). The button always shows the text it will send, placeholders filled in, and stays disabled while a placeholder it needs is empty.",
+        draws: "A button that sends `text` back to you, the agent that composed this page; `text` is both its label and what it sends. `text` may contain `{/path}` placeholders, filled with what the user chose or typed at that path (a list is joined as \"a, b and c\"). The button always shows the text it will send, placeholders filled in, and stays disabled while a placeholder it needs is empty.",
     },
 ];
 
@@ -691,19 +692,19 @@ fn describe_prop(p: &PropDef) -> String {
 }
 
 /// Issue #2616: how to compose a view the user can act on, printed near the
-/// top of the catalog. Prose for the dispatcher, not rules the deck checks.
-pub const CATALOG_GUIDANCE: &str = "## Composing a useful view\n\n\
+/// top of the catalog. Prose for the agent, not rules the deck checks.
+pub const CATALOG_GUIDANCE: &str = "## Composing a useful Brief\n\n\
+- A question for the user, or anything that needs their approval, belongs in your conversation, because your terminal is where they answer it: they cannot answer you, or a permission prompt of yours, on this page. The page may say that something waits for them there.\n\
 - Every thing you show says what it is, why it is in the view, and what you recommend, and ends in the next action the user can take.\n\
 - Put that action on the thing it concerns: a button beside each pull request or issue, not one picker of everything and one button below it.\n\
-- With nothing running, the view is still useful: show what your conversation with the user is about, such as the work you discussed and what is ready to start.\n\
+- With nothing running, your Brief is still useful: show what your conversation with the user is about, such as the work you discussed and what is ready to start.\n\
 - Name pull requests, issues, CI and agents with the deck-checked components rather than describing them yourself.\n\
 - When something can only be shown by the app (a terminal, a diff, a live log), say so in a sentence rather than imitating it with `Text`.\n\
-- After acting on a press of one of your controls, or on a message from the user in Fleet, send an updated fleet view, so the user sees the outcome and the pressed control is released. Update everything in the view that the outcome changed, not only the part with the pressed control: other parts may show the same thing, and would now be wrong.\n\
-- A message the user types under your view reaches you as their own turn, exactly as they typed it. Where the deck cannot type into you, it arrives instead as a deck message that starts with `Message from the user in Fleet:`. Either way it is the user's own message: treat it as an instruction or as feedback about the view according to what it says.\n\
-- A button's text reaches you as the user's own turn when they press it, so it must not start with `/`, `!` or `#` (after any spaces, with its placeholders filled, including an option a placeholder can pick and a text box's starting text): in your input box those run a command. The deck refuses a view with such a button.\n\
-- When it is feedback about the view, act on it by sending a new view; there is nothing to save. If what they ask for is something only the app can change, say so and offer to file an issue for it, rather than faking it with `Text`.\n\n";
+- After the user presses one of your controls, before you do what it asks, acknowledge it: send your Brief again with a short line beside the control, such as \"Working on it\", and the control itself unchanged, because the deck shows the press's state on it. Then do the work, read what the deck holds again (`dot-agent-deck brief get`), and send it with the outcome. Update everything that the outcome changed, not only the part with the pressed control: other parts may show the same thing, and would now be wrong. Only then may you change or remove the control.\n\
+- A button's text reaches you as the user's own turn when they press it, exactly as the button showed it (where the deck cannot type into you, as a deck message instead), so it must not start with `/`, `!` or `#` (after any spaces, with its placeholders filled, including an option a placeholder can pick and a text box's starting text): in your input box those run a command. The deck refuses a Brief with such a button.\n\
+- When the user gives you feedback about your Brief, act on it by sending a new one; there is nothing to save. If what they ask for is something only the app can change, say so and offer to file an issue for it, rather than faking it with `Text`.\n\n";
 
-/// The catalog as `dot-agent-deck fleet catalog` prints it without
+/// The catalog as `dot-agent-deck brief catalog` prints it without
 /// `--catalog-version`: [`catalog_text_at`] version [`CATALOG_VERSION_FIRST`].
 pub fn catalog_text() -> String {
     catalog_text_at(CATALOG_VERSION_FIRST)
@@ -713,7 +714,7 @@ pub fn catalog_text() -> String {
 /// refusal name it.
 pub fn catalog_command(version: u32) -> String {
     format!(
-        "{} fleet catalog --catalog-version {version}",
+        "{} brief catalog --catalog-version {version}",
         crate::platform::paths::binary_name()
     )
 }
@@ -722,26 +723,26 @@ pub fn catalog_command(version: u32) -> String {
 const ITEM_GUIDANCE: &str = "This is catalog version 2: version 1 plus `Item`. Prefer one `Item` for each thing that needs the user: it holds the reference, why it is here, your recommendation, its buttons and its details together.\n\nEach `Item`'s `actions` are one decision: once the user presses one of them, the others are held until your next view. A `PromptButton` placed directly in `details` is a decision of its own, and the buttons of a `Card` or `Item` inside `details` belong to that one. Put independent choices in their own `Item` or `Card`, not side by side in one `Item`'s `actions`.\n\n";
 
 /// PRD #2737: what version 3 adds, said once under the composing guidance:
-/// the page the dispatcher designs, how it keeps it current, its buttons and
+/// the page the agent designs, how it keeps it current, its buttons and
 /// the theme it can use. Spent as tokens on every compose, so kept tight.
 pub const PAGE_GUIDANCE: &str = "This is catalog version 3: version 2 plus `HtmlPage`. Design the page freely in HTML by default: one `HtmlPage` under `root`, laid out for what is happening now and what the user needs from it. The deck decides no layout. A release day, three bugs in flight and a long PRD each deserve a different page: lead with what matters most, set apart the decisions that wait on the user, and put each action next to the thing it acts on. Do not fall back to a table of everything. The structured components below stay valid, beside the page or instead of it, when they fit better.\n\n\
 ## Keeping the page current\n\n\
 Give each part of the page a stable `id` (`<section id=\"release-train\">`). The app updates the page in place: a section whose `id` and content are unchanged keeps what the user opened or scrolled in it, while a section you change is drawn anew. When you send a page again, keep the `HtmlPage` component's `id` and each button's `id`: by them the app knows which button was pressed and shows its press there.\n\n\
-- Update by section, not by rebuilding: run `dot-agent-deck fleet get` to read the page the deck holds, then send only what changed with `dot-agent-deck fleet send --sections <path>`, a file of the HTML of one or more elements, each replacing the page's element with the same `id`. The deck keeps the rest and refuses an `id` the page does not have. Send a whole page with `fleet send --file` only when the deck asks for one or the layout itself changes.\n\
-- Send only in answer to the deck: its request, a press or a message. Never send unprompted, not even for something urgent: nobody may be looking, and the deck asks when the user opens the view. Say what is urgent in your conversation.\n\
-- A press: before you do what it asks, send the section holding the pressed button again (`fleet send --sections`) with a short line beside the button, never in it (\"Working on it: merging #41\"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label, `data-fleet-prompt` and `data-fleet-decision`: the deck draws the press's state on it. Then do the work, updating that line if it takes long. When it is done, read the page again (`fleet get`) and send every section whose content the outcome changed: the one with the button, now with the result, and any other that shows what changed. Where one of them holds another, send only the outer one, with both changes: the deck refuses two that overlap. Only then may you change or remove the button. When the line under the press asks for the whole view instead (a `PromptButton` beside the page, or a page with no `id` the deck can replace), send the whole view again (`fleet send --file`).\n\
-- A message from the user: answer it with `dot-agent-deck fleet send --reply <text>` (the app shows it beside the message box). If you act on it, read the page again afterwards and update every section whose content the outcome changed.\n\n\
+- Update by section, not by rebuilding: run `dot-agent-deck brief get` to read the page the deck holds, then send only what changed with `dot-agent-deck brief send --sections <path>`, a file of the HTML of one or more elements, each replacing the page's element with the same `id`. The deck keeps the rest and refuses an `id` the page does not have. Send a whole page with `brief send --file` only when the deck asks for one or the layout itself changes.\n\
+- Send only in answer to the deck, its request or a press, or when the user asks you to. Never send unprompted, not even for something urgent: nobody may be looking, and the deck asks when the user opens the page. Say what is urgent in your conversation.\n\
+- A press: before you do what it asks, send the section holding the pressed button again (`brief send --sections`) with a short line beside the button, never in it (\"Working on it: merging #41\"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label, `data-fleet-prompt` and `data-fleet-decision`: the deck draws the press's state on it. Then do the work, updating that line if it takes long. When it is done, read the page again (`brief get`) and send every section whose content the outcome changed: the one with the button, now with the result, and any other that shows what changed. Where one of them holds another, send only the outer one, with both changes: the deck refuses two that overlap. Only then may you change or remove the button. For a press of a `PromptButton` beside the page, or on a page with no `id` the deck can replace, send the whole view again each time instead (`brief send --file`).\n\
+\n\
 ## Page buttons\n\n\
 Each button has a stable `id` of its own, of at most 256 characters, and one of two attributes:\n\n\
-- `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the dispatcher that composed the view, as the user's own turn; the user sees the text on hover and the press's state on the button. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`, and the deck refuses a page with a button that does. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"merge-pr-41\">Merge #41</button>`.\n\
+- `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the agent that composed this page, as the user's own turn; the user sees the text on hover and the press's state on the button. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`, and the deck refuses a page with a button that does. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"merge-pr-41\">Merge #41</button>`.\n\
   - Add `data-fleet-review` to a button whose action is hard to undo (a merge, a delete, a release): the app shows its exact text and asks the user to confirm before sending it.\n\
   - Give every button that answers a question `data-fleet-decision=\"<name>\"`, the same name on all buttons of that question, even if there is only one: once one is pressed, the others are held until the next view or section you send, whatever it changes. Name the question, not its subject (`merge-pr-41`, not `pr-41`), in at most 256 characters. Keep the name while the question stays the same and never reuse it for another one: a press that lands while your page changes is sent only if the new page has a button with the same text and name. Say in the text what it is about (`Merge PR #41 …`, not `Yes`). Buttons without a name are independent.\n\
 - `data-fleet-open=\"<target>\"`: pressing it opens the target. An `http` or `https` address opens in the user's browser; a deck target opens in the app: `pr:<number>` or `issue:<number>` of your repository, or `agent:<agent id>`, which shows that agent's pane. Example: `<button id=\"open-41\" data-fleet-open=\"pr:41\">Open #41</button>`.\n\n\
 `data-fleet-ref=\"<deck target>\"` on an empty element (`<span data-fleet-ref=\"pr:41\"></span>`) makes the app fill it with a badge the deck checks and keeps current: a PR's or issue's state and CI, an agent's status. Do not write those facts yourself.\n\n\
-An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page; the page does nothing else. Form fields cannot fill in a `data-fleet-prompt`, because scripts do not run: offer one button per choice, and leave free text to the message box the deck draws under the page.\n\n\
+An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page; the page does nothing else. Form fields cannot fill in a `data-fleet-prompt`, because scripts do not run: offer one button per choice, and leave free text to your terminal, where the user writes to you.\n\n\
 ## What the page can use\n\n\
 Your own CSS in `<style>`, inline SVG and `data:` images. Scripts of your own do not run in the app, and nothing loads from the network: no external stylesheets, fonts, images or requests. `<details>`/`<summary>` give collapsible sections without a script.\n\n\
-The deck sets `class=\"deck-light\"` or `class=\"deck-dark\"` on `<html>` and defines these CSS variables, so the page can follow the app's theme: `--deck-bg`, `--deck-surface`, `--deck-sunken`, `--deck-text`, `--deck-muted`, `--deck-line`, `--deck-accent`, `--deck-accent-soft`, `--deck-ok`, `--deck-ok-soft`, `--deck-attention`, `--deck-attention-soft`, `--deck-danger`, `--deck-danger-soft`, `--deck-font`, `--deck-mono` and `--deck-radius`. Use them rather than fixed colours (`color: var(--deck-text)`). The page fills the view's width and grows to its own height; do not add a header with your name or a message box: the deck draws both. Do not size `html` or `body` to the frame with `100vh`, `min-height: 100vh` or `height: 100%`: the frame takes the page's height, so a page sized to the frame makes it grow.\n\n";
+The deck sets `class=\"deck-light\"` or `class=\"deck-dark\"` on `<html>` and defines these CSS variables, so the page can follow the app's theme: `--deck-bg`, `--deck-surface`, `--deck-sunken`, `--deck-text`, `--deck-muted`, `--deck-line`, `--deck-accent`, `--deck-accent-soft`, `--deck-ok`, `--deck-ok-soft`, `--deck-attention`, `--deck-attention-soft`, `--deck-danger`, `--deck-danger-soft`, `--deck-font`, `--deck-mono` and `--deck-radius`. Use them rather than fixed colours (`color: var(--deck-text)`). The page fills the view's width and grows to its own height; do not add a header with your name, which the deck draws, or a message box. Do not size `html` or `body` to the frame with `100vh`, `min-height: 100vh` or `height: 100%`: the frame takes the page's height, so a page sized to the frame makes it grow.\n\n";
 
 /// PRD #2737: a small version-3 view, printed as that version's example.
 pub const EXAMPLE_PAGE_VIEW: &str = r#"[
@@ -753,18 +754,18 @@ pub const EXAMPLE_PAGE_VIEW: &str = r#"[
   {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
 ]"#;
 
-/// Catalog version `version` as `dot-agent-deck fleet catalog
+/// Catalog version `version` as `dot-agent-deck brief catalog
 /// --catalog-version <version>` prints it: what a view is, each component
 /// of that version with its properties, the limits and an example, all from
 /// [`COMPONENTS`]. An unknown version prints the latest.
 pub fn catalog_text_at(version: u32) -> String {
     let version = version.clamp(CATALOG_VERSION_FIRST, CATALOG_VERSION_LATEST);
     let mut out = String::new();
-    out.push_str("# The fleet view catalog\n\n");
+    out.push_str("# The Brief catalog\n\n");
     out.push_str(
-        "Your fleet view is your picture of the work you run and what needs the user. You choose the components and arrange them; nothing inside the view is predefined. Above it the deck keeps one line you do not control: who composed the view, when, and whether you have stopped answering.\n\n",
+        "Your Brief is the page you, the agent that composes it, show the user about your work and what needs them. You choose the components and arrange them; nothing inside the view is predefined. Above it the deck keeps one line you do not control: who composed it, when, and whether you have stopped answering.\n\n",
     );
-    out.push_str("Send it with `dot-agent-deck fleet send --file <path>` (or `--file -` for stdin). The deck refuses a view outside this catalog and says why.\n\n");
+    out.push_str("Send it with `dot-agent-deck brief send --file <path>` (or `--file -` for stdin). The deck refuses a view outside this catalog and says why.\n\n");
     out.push_str(CATALOG_GUIDANCE);
     if version >= 2 {
         out.push_str(ITEM_GUIDANCE);
@@ -812,7 +813,7 @@ pub fn catalog_text_at(version: u32) -> String {
         out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
     }
     out.push_str(&format!(
-        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `{MESSAGE_SOURCE_ID}`, which the deck keeps for the user's messages{}; a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled{}.\n\n",
+        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `{MESSAGE_SOURCE_ID}`, which the deck keeps for itself{}; a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled{}.\n\n",
         MAX_VIEW_BYTES / 1024,
         if version >= CATALOG_VERSION_HTML {
             ", and not a deck target (`pr:<number>`, `issue:<number>`, `agent:<id>`), the form a page's buttons and badges use"
@@ -835,13 +836,13 @@ pub fn catalog_text_at(version: u32) -> String {
     out
 }
 
-/// The catalog as JSON, for `dot-agent-deck fleet catalog --json`: version
+/// The catalog as JSON, for `dot-agent-deck brief catalog --json`: version
 /// [`CATALOG_VERSION_FIRST`].
 pub fn catalog_json() -> Value {
     catalog_json_at(CATALOG_VERSION_FIRST)
 }
 
-/// Catalog version `version` as JSON (`fleet catalog --json
+/// Catalog version `version` as JSON (`brief catalog --json
 /// --catalog-version <version>`). An unknown version gives the latest.
 pub fn catalog_json_at(version: u32) -> Value {
     let version = version.clamp(CATALOG_VERSION_FIRST, CATALOG_VERSION_LATEST);
@@ -1222,7 +1223,7 @@ impl ValidatedView {
         if self.html_pages.iter().any(|id| id == component_id) {
             let leader = crate::typed_delivery::leading_command(text)?;
             return Some(format!(
-                "this button's prompt starts with `{leader}`, which the dispatcher's input box runs as a command; ask the dispatcher to start that prompt with a word"
+                "this button's prompt starts with `{leader}`, which the agent's input box runs as a command; ask the agent to start that prompt with a word"
             ));
         }
         let button = self.prompt_button(component_id)?;
@@ -1240,7 +1241,7 @@ impl ValidatedView {
             return None;
         }
         Some(format!(
-            "the text typed in `{}` starts with `{leader}`, and it begins what control `{component_id}` types into the dispatcher's input box, where a leading `/`, `!` or `#` runs a command instead of sending a message; start the text in `{}` with a word",
+            "the text typed in `{}` starts with `{leader}`, and it begins what control `{component_id}` types into the agent's input box, where a leading `/`, `!` or `#` runs a command instead of sending a message; start the text in `{}` with a word",
             shown_value(&input.component_id),
             shown_value(&input.component_id)
         ))
@@ -2828,22 +2829,24 @@ mod tests {
             "on the thing it concerns",
             "With nothing running",
             "only be shown by the app",
-            "feedback about the view",
+            "gives you feedback about your Brief",
             "file an issue",
-            "Message from the user in Fleet:",
-            "as their own turn",
+            "as the user's own turn",
             "must not start with `/`, `!` or `#`",
-            "instruction",
-            "send an updated fleet view",
-            "Update everything in the view that the outcome changed, not only the part with the pressed control",
+            "belongs in your conversation, because your terminal is where they answer it",
+            // PRD #3014: nothing under a press says this any more, so the
+            // catalog carries all of it, at every version.
+            "before you do what it asks, acknowledge it",
+            "the control itself unchanged",
+            "read what the deck holds again (`dot-agent-deck brief get`)",
+            "Update everything that the outcome changed, not only the part with the pressed control",
         ] {
             assert!(CATALOG_GUIDANCE.contains(words), "{words}");
         }
         // Issue #3010: an action's outcome may show in more than the section
         // that holds its button, after a press and after a message alike.
         for words in [
-            "read the page again (`fleet get`) and send every section whose content the outcome changed",
-            "read the page again afterwards and update every section whose content the outcome changed",
+            "read the page again (`brief get`) and send every section whose content the outcome changed",
             "the deck refuses a page with a button that does",
         ] {
             assert!(PAGE_GUIDANCE.contains(words), "{words}");
@@ -2989,6 +2992,25 @@ mod tests {
         assert!(catalog_json_at(2)["limits"].get("max_html_bytes").is_none());
     }
 
+    /// PRD #3014: no version tells an agent about what was retired, or speaks
+    /// to a dispatcher only. The example's `agent` value is data, not address.
+    #[test]
+    fn the_catalog_speaks_to_any_agent_and_names_nothing_retired() {
+        for version in CATALOG_VERSION_FIRST..=CATALOG_VERSION_LATEST {
+            let text = catalog_text_at(version);
+            for gone in [
+                "--reply",
+                "essage from the user",
+                "line under the press",
+                "the dispatcher",
+                "fleet view",
+                "Fleet view",
+            ] {
+                assert!(!text.contains(gone), "version {version}: {gone:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_catalog_text_lists_every_component_and_property() {
         let text = catalog_text_at(CATALOG_VERSION_LATEST);
@@ -3005,7 +3027,7 @@ mod tests {
         }
         assert!(text.contains(CATALOG_ID));
         assert!(text.contains("main-ci"));
-        assert!(text.contains("fleet send"));
+        assert!(text.contains("brief send"));
         let json = catalog_json_at(CATALOG_VERSION_LATEST);
         assert_eq!(
             json["components"].as_array().unwrap().len(),
