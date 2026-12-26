@@ -3280,8 +3280,8 @@ fn work_done_footer(role: &str, task_id: Option<&str>) -> String {
          If your summary cannot go in a file and cannot be reduced to that one plain line, still \
          signal: send a short plain-text `--task` saying what you did and stating that the detail \
          could not be delivered. Do not improvise a way around the allowlist.\n\n\
-         If you stop to ask the user something in your pane, first publish your agent card with \
-         `{bin} card publish --status waiting --summary '<your question>'`, so the deck can show \
+         If you stop to ask the user something in your pane, first run \
+         `{bin} waiting '<your question>'`, so the deck can show \
          that you are waiting for the user and, when your orchestration was dispatched, tell the \
          agent that dispatched it."
     )
@@ -5614,7 +5614,7 @@ impl AppState {
                     && let Some(agent_id) = live_agent_id.as_deref()
                 {
                     registry
-                        .agent_cards()
+                        .agent_waits()
                         .note_turn_started(&pane_id, agent_id, began_at);
                 }
             }
@@ -19922,18 +19922,20 @@ mod tests {
             background_revision: None,
         };
         let dealt_with = || {
-            registry
-                .agent_cards()
-                .report_dealt_with_for_test("pane", &agent)
+            Some(
+                registry
+                    .agent_waits()
+                    .outstanding_waiting("pane", &agent)
+                    .is_none(),
+            )
         };
-        let failed =
-            || crate::agent_cards::AgentReport::parse_json(r#"{"status": "failed"}"#).unwrap();
+        let waiting = || crate::agent_waiting::AgentReport::waiting("Which branch?");
         let mut state = AppState::default();
         state.managed_pane_ids.insert("pane".into());
         state.apply_event_watching_waiting(event(EventType::SessionStart, 1), &registry);
         state.apply_event_watching_waiting(event(EventType::Thinking, 2), &registry);
-        // The agent publishes `failed` from inside its turn.
-        registry.agent_cards().publish("pane", &agent, failed());
+        // The agent reports a wait from inside its turn.
+        registry.agent_waits().publish("pane", &agent, &waiting());
         state.apply_event_watching_waiting(event(EventType::ToolStart, 3), &registry);
         assert_eq!(state.pane_status("pane"), Some(SessionStatus::Working));
         assert_eq!(dealt_with(), Some(false), "a move inside the turn");
@@ -19955,7 +19957,7 @@ mod tests {
         // A permission prompt raised and answered inside one turn resumes it.
         state.apply_event_watching_waiting(event(EventType::Thinking, 7), &registry);
         assert_eq!(dealt_with(), Some(true), "the next turn");
-        registry.agent_cards().publish("pane", &agent, failed());
+        registry.agent_waits().publish("pane", &agent, &waiting());
         state.apply_event_watching_waiting(event(EventType::PermissionRequest, 8), &registry);
         assert_eq!(
             state.pane_status("pane"),
@@ -19979,7 +19981,7 @@ mod tests {
         // A next turn that opens on a permission prompt is a next turn: the
         // prompt began after the turn ended, so the work it lets through is the
         // agent moving on.
-        registry.agent_cards().publish("pane", &agent, failed());
+        registry.agent_waits().publish("pane", &agent, &waiting());
         state.apply_event_watching_waiting(event(EventType::Idle, 13), &registry);
         state.apply_event_watching_waiting(event(EventType::PermissionRequest, 14), &registry);
         assert_eq!(
@@ -19998,7 +20000,7 @@ mod tests {
         // prompt asked to run the publish itself — belongs to the new turn.
         state.apply_event_watching_waiting(event(EventType::Idle, 16), &registry);
         state.apply_event_watching_waiting(event(EventType::PermissionRequest, 17), &registry);
-        registry.agent_cards().publish("pane", &agent, failed());
+        registry.agent_waits().publish("pane", &agent, &waiting());
         state.apply_event_watching_waiting(event(EventType::ToolEnd, 18), &registry);
         assert_eq!(
             dealt_with(),
@@ -20006,7 +20008,7 @@ mod tests {
             "a report published inside the turn its permission prompt opened"
         );
         // A newer report is not dealt with by the turn it was published in.
-        registry.agent_cards().publish("pane", &agent, failed());
+        registry.agent_waits().publish("pane", &agent, &waiting());
         state.apply_event_watching_waiting(event(EventType::ToolStart, 19), &registry);
         assert_eq!(dealt_with(), Some(false));
         // Issue #2505: a turn Claude Code opens itself to report a finished
@@ -20047,15 +20049,18 @@ mod tests {
         let prompt =
             |text: &str| serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": text});
         let dealt_with = || {
-            registry
-                .agent_cards()
-                .report_dealt_with_for_test(CLI_PANE, &agent)
+            Some(
+                registry
+                    .agent_waits()
+                    .outstanding_waiting(CLI_PANE, &agent)
+                    .is_none(),
+            )
         };
         hook(&mut state, prompt("run the gate"));
-        registry.agent_cards().publish(
+        registry.agent_waits().publish(
             CLI_PANE,
             &agent,
-            crate::agent_cards::AgentReport::parse_json(r#"{"status": "failed"}"#).unwrap(),
+            &crate::agent_waiting::AgentReport::waiting("Which branch?"),
         );
         hook(
             &mut state,

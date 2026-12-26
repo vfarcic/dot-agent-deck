@@ -1494,27 +1494,55 @@ pub fn dispatch_waiting(case: u8) {
     inbox::status(&deck, &child, "waiting_for_input", "codex");
     no_new_notice(&deck, &caller, 2, "the same wait reported again");
 
-    // The user answers; the agent then asks in plain text and says so on its
-    // card: one notice, quoting the card.
+    // The user answers. A question from outside a pane, without the pane's
+    // token, or under another pane's or another agent's token, is refused and
+    // reported to nobody.
+    inbox::status(&deck, &child, "thinking", "codex");
+    let forged = ["waiting", "FORGED-QUESTION-c3d8"];
+    for (name, value, code) in [
+        ("DOT_AGENT_DECK_PANE_ID", None, "not_in_pane"),
+        ("DOT_AGENT_DECK_PANE_CAPABILITY", None, "missing_token"),
+        (
+            "DOT_AGENT_DECK_PANE_CAPABILITY",
+            Some(&caller.token),
+            "token_names_another_pane",
+        ),
+        (
+            "DOT_AGENT_DECK_AGENT_ID",
+            Some(&caller.agent),
+            "token_names_another_agent",
+        ),
+    ] {
+        let mut command = cli_command(&deck, &child, &worktree, &forged);
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+        let out = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{name}: {stderr}");
+        assert!(stderr.contains(&format!("[{code}]")), "{name}: {stderr}");
+    }
+    no_new_notice(&deck, &caller, 2, "a refused question");
+
+    // The user answers; the agent then asks in plain text and says so
+    // with `waiting`: one notice, quoting the question.
     inbox::status(&deck, &child, "thinking", "codex");
     cli(
         &deck,
         &child,
         &worktree,
-        &[
-            "card",
-            "publish",
-            "--status",
-            "waiting",
-            "--summary",
-            "CARD-QUESTION-7e1c: which base branch?",
-        ],
+        &["waiting", "UNIT-QUESTION-7e1c: which base branch?"],
     );
     inbox::status(&deck, &child, "idle", "codex");
-    let block = waiting_notice(&deck, &caller, &unit, 3, "CARD-QUESTION-7e1c");
-    assert!(block.contains("published its card as waiting"), "{block}");
-    // Republishing the same wait, and a prompt the hook reports while the
-    // card still waits, are that wait.
+    let block = waiting_notice(&deck, &caller, &unit, 3, "UNIT-QUESTION-7e1c");
+    assert!(
+        block.contains("told the deck that it is waiting"),
+        "{block}"
+    );
+    // The same wait reported again, here in the spelling a daemon from a
+    // release with agent cards tells its agents to run, and a prompt the hook
+    // reports while it lasts, are that wait.
     cli(
         &deck,
         &child,
@@ -1525,15 +1553,15 @@ pub fn dispatch_waiting(case: u8) {
             "--status",
             "waiting",
             "--summary",
-            "CARD-QUESTION-7e1c: still waiting",
+            "UNIT-QUESTION-7e1c: still waiting",
         ],
     );
     inbox::status(&deck, &child, "waiting_for_input", "codex");
-    no_new_notice(&deck, &caller, 3, "the card's wait reported again");
+    no_new_notice(&deck, &caller, 3, "the reported wait, reported again");
 
-    // The user answers (a new turn deals with the card); a prompt is reported
-    // again; a card published while at that prompt is the same wait; when the
-    // prompt ends with the card still waiting, the card's wait goes on and is
+    // The user answers (a new turn deals with the wait); a prompt is reported
+    // again; a question reported while at that prompt is the same wait; when
+    // the prompt ends with the question still open, its wait goes on and is
     // reported (Qodo on PR #2910).
     inbox::status(&deck, &child, "thinking", "codex");
     inbox::status(&deck, &child, "waiting_for_input", "codex");
@@ -1542,18 +1570,14 @@ pub fn dispatch_waiting(case: u8) {
         &deck,
         &child,
         &worktree,
-        &[
-            "card",
-            "publish",
-            "--status",
-            "waiting",
-            "--summary",
-            "CARD-AFTER-PROMPT-91b2: and the tag?",
-        ],
+        &["waiting", "QUESTION-AFTER-PROMPT-91b2: and the tag?"],
     );
     inbox::status(&deck, &child, "idle", "codex");
-    let block = waiting_notice(&deck, &caller, &unit, 5, "CARD-AFTER-PROMPT-91b2");
-    assert!(block.contains("published its card as waiting"), "{block}");
+    let block = waiting_notice(&deck, &caller, &unit, 5, "QUESTION-AFTER-PROMPT-91b2");
+    assert!(
+        block.contains("told the deck that it is waiting"),
+        "{block}"
+    );
 
     // Once the unit has reported, a wait is the user's own business with it.
     inbox::status(&deck, &child, "thinking", "codex");

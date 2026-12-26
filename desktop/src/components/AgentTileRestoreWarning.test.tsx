@@ -9,7 +9,6 @@ vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic te
 it("journal/restore/136: shows the same launcher warning as the TUI and removes it when absent", () => {
   const original = createFixtureStartedAgent({ id: "7", daemonId: "deck-1790", displayName: "Bypassed launcher", command: "/opt/claude", cwd: "/project" });
   const card = (restoreWarning: string | undefined) => <AgentTile agent={{ ...original, ...{ restoreWarning } }} mode="live"
-    tab="terminal" onTabChange={vi.fn()}
     onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />;
   const { rerender } = render(card(undefined));
   expect(screen.queryByText(/Won't come back after a restart:/)).toBeNull();

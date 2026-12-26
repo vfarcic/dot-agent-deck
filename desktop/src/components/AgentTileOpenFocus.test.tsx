@@ -25,15 +25,12 @@ vi.mock("./TerminalViewport", () => ({
 const agent = createFixtureStartedAgent({ id: "7", daemonId: "deck-2685", displayName: "Typist", command: "claude", cwd: "/project" });
 const unreachable: NoTerminalState = { reason: "unreachable-deck", notice: "The daemon is not answering." };
 
-function tile(props: { agent?: AgentSession; tab?: "terminal" | "card"; noTerminal?: NoTerminalState } = {}) {
+function tile(props: { agent?: AgentSession; noTerminal?: NoTerminalState } = {}) {
   return (
     <AgentTile
       agent={props.agent ?? agent}
       mode="live"
-      tab={props.tab ?? "terminal"}
-      cardTab={props.tab === "card" ? { needsYou: false, panel: <p>card</p> } : undefined}
       noTerminal={props.noTerminal}
-      onTabChange={vi.fn()}
       onTerminalInput={vi.fn(async () => {})}
       onTerminalResize={vi.fn(async () => {})}
     />
@@ -63,11 +60,8 @@ it("does not replay the opening when the pane's terminal comes back", () => {
   expect(focused.count).toBe(1);
 });
 
-/// Scenario: The pane opens on its Card tab, or for an agent whose terminal is read-only. Neither asks the covered or disabled terminal to take focus.
-it("does not focus on the Card tab or for a read-only terminal", () => {
-  const { unmount } = render(tile({ tab: "card" }));
-  expect(focused.count).toBe(0);
-  unmount();
+/// Scenario: The pane opens for an agent whose terminal is read-only. The disabled terminal is not asked to take focus.
+it("does not focus a read-only terminal", () => {
   render(tile({ agent: { ...agent, status: "passed" } }));
   expect(focused.count).toBe(0);
 });
@@ -117,12 +111,8 @@ it("Ctrl+D in the open pane switches between its terminal and the pane", () => {
   expect(focused.count).toBe(2);
 });
 
-/// Scenario: A pane on its Card tab, or one whose terminal is read-only, has no terminal to go back to: Ctrl+D from the pane asks nothing.
-it("Ctrl+D asks no focus on the Card tab or for a read-only terminal", () => {
-  const { unmount, getByRole } = render(<div role="dialog" aria-modal="true" tabIndex={-1}>{tile({ tab: "card" })}</div>);
-  getByRole("dialog").focus();
-  expect(ctrlD(getByRole("dialog"))).toBe(true);
-  unmount();
+/// Scenario: A pane whose terminal is read-only has no terminal to go back to: Ctrl+D from the pane asks nothing.
+it("Ctrl+D asks no focus for a read-only terminal", () => {
   const readOnly = render(<div role="dialog" aria-modal="true" tabIndex={-1}>{tile({ agent: { ...agent, status: "passed" } })}</div>);
   readOnly.getByRole("dialog").focus();
   expect(ctrlD(readOnly.getByRole("dialog"))).toBe(true);

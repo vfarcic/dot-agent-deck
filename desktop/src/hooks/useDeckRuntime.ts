@@ -15,9 +15,8 @@ import type { WorktreeKeptEntry } from "../lib/worktreeClose";
 import type { UpgradeChoice, UpgradeEvent } from "../lib/upgrade";
 import type { UpgradeAllEvent } from "../lib/upgradeAll";
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
-import { acceptCardsSnapshot, reconcileCards, type CardsConnection } from "../lib/agentCards";
 import { useInterruptedWork } from "./useInterruptedWork";
-import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
+import { type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
 
 /**
  * The snapshot a runtime starts with, before any deck has answered. Lifted out
@@ -524,113 +523,17 @@ export function useDeckRuntime(): DeckRuntimeState {
   }, [bridge]);
 
   /*
-    PRD #2374 — each deck's agent cards, by deck id, exactly as its daemon sent
-    them (`desktop://agent-cards`). Pushed by the deck watcher on a new
-    subscription, on a card's doorbell and on its reconciliation tick; read
-    once more here whenever a deck becomes connected, because the first push
-    of a subscription can land before this listener exists. A deck whose
-    daemon has no cards answers `null` and keeps no key.
-
-    Cards are consumed only once a surface that renders them asks, through
-    `consumeAgentCards` below. The Table | Cards switch calls it when it
-    mounts. The first call tells the bridge this webview consumes cards
-    (`bridge.consumeAgentCards`), which is what makes the deck watchers
-    subscribe to the cards' doorbells and push them; only once that request has
-    succeeded does this hook listen for pushes and read. Until something calls
-    it, no daemon is subscribed to or read for cards at all.
+    PRD #2557 — tells the bridge this webview consumes fleet views, once the
+    Table | Fleet switch asks: the deck watchers then subscribe to their
+    doorbells and push them. Until then no daemon is subscribed to for them.
   */
-  const [cardsConsumed, setCardsConsumed] = useState(false);
-  const cardsRequested = useRef(false);
-  const consumeAgentCards = useCallback(() => {
-    if (cardsRequested.current) return;
-    cardsRequested.current = true;
-    const ask = typeof bridge.consumeAgentCards === "function" ? bridge.consumeAgentCards() : Promise.resolve();
-    // A refused request is asked again by the next surface that mounts.
-    void ask.then(() => setCardsConsumed(true), () => { cardsRequested.current = false; });
+  const fleetRequested = useRef(false);
+  const consumeFleetViews = useCallback(() => {
+    if (fleetRequested.current || typeof bridge.consumeFleetViews !== "function") return;
+    fleetRequested.current = true;
+    // A refused request is asked again by the next switch that mounts.
+    void bridge.consumeFleetViews().catch(() => { fleetRequested.current = false; });
   }, [bridge]);
-  const [agentCards, setAgentCards] = useState<Readonly<Record<string, AgentCardsSnapshot>>>({});
-  const cardsOffered = typeof bridge.agentCards === "function" || typeof bridge.subscribeAgentCards === "function";
-  /*
-    Review B6: every snapshot, pushed or read, is accepted only through
-    `acceptCardsSnapshot` against the deck's CURRENT connection — connected,
-    from the daemon process that connection names, and no older than the
-    revision held from that process. `cardsConnections` is that connection
-    per deck as of the last fleet seen; `cardsPushed` the last push per deck,
-    so a push that arrived before the fleet named its process is taken once
-    the fleet catches up.
-  */
-  const cardsConnections = useRef(new Map<string, CardsConnection>());
-  const cardsPushed = useRef(new Map<string, AgentCardsSnapshot>());
-  const offerCards = useCallback((next: AgentCardsSnapshot) => {
-    setAgentCards((current) => (acceptCardsSnapshot(current[next.deckId], next, cardsConnections.current.get(next.deckId)) ? { ...current, [next.deckId]: next } : current));
-  }, []);
-  useEffect(() => {
-    if (!cardsConsumed || typeof bridge.subscribeAgentCards !== "function") return;
-    let active = true;
-    let unsubscribe: (() => void) | undefined;
-    void bridge.subscribeAgentCards((next) => {
-      if (!active) return;
-      cardsPushed.current.set(next.deckId, next);
-      offerCards(next);
-    }).then((stop) => {
-      if (active) unsubscribe = stop;
-      else stop();
-    }, () => undefined);
-    return () => {
-      active = false;
-      unsubscribe?.();
-    };
-  }, [bridge, cardsConsumed, offerCards]);
-  /* Whether the fleet effect below has read cards since they were consumed:
-     the first pass after consuming reads every connected deck, since the
-     pushes of the subscriptions that request started can beat the listener. */
-  const cardsReadSinceConsumed = useRef(false);
-  useEffect(() => {
-    const previous = cardsConnections.current;
-    const connections = new Map<string, CardsConnection>();
-    for (const deck of fleet) {
-      if (deck.connection.deckId === undefined) continue;
-      connections.set(deck.connection.deckId, { connected: deck.connection.status === "connected", ...(deck.connection.incarnation !== undefined ? { incarnation: deck.connection.incarnation } : {}) });
-    }
-    cardsConnections.current = connections;
-    // A deck that newly connected, or whose connection now names another
-    // daemon process although it stayed connected, is read again.
-    const arrived = [...connections].filter(([deckId, connection]) => {
-      if (!connection.connected) return false;
-      const before = previous.get(deckId);
-      return !before?.connected || before.incarnation !== connection.incarnation;
-    }).map(([deckId]) => deckId);
-    for (const deckId of [...cardsPushed.current.keys()]) if (!connections.get(deckId)?.connected) cardsPushed.current.delete(deckId);
-    // A deck that left the fleet, stopped answering or was replaced shows no
-    // stale cards; a push held back for want of the fleet is taken now.
-    setAgentCards((current) => {
-      let next = reconcileCards(current, connections);
-      for (const [deckId, pushed] of cardsPushed.current) {
-        if (acceptCardsSnapshot(next[deckId], pushed, connections.get(deckId))) next = { ...next, [deckId]: pushed };
-      }
-      return next;
-    });
-    if (!cardsConsumed || typeof bridge.agentCards !== "function") {
-      cardsReadSinceConsumed.current = false;
-      return;
-    }
-    const toRead = cardsReadSinceConsumed.current ? arrived : [...connections].filter(([, connection]) => connection.connected).map(([deckId]) => deckId);
-    cardsReadSinceConsumed.current = true;
-    for (const deckId of toRead) {
-      // The read is bound to the connection it was asked under: an answer
-      // that lands after the deck reconnected to another process is dropped.
-      const askedOf = connections.get(deckId)?.incarnation;
-      void bridge.agentCards(deckId).then((snapshot) => {
-        const now = cardsConnections.current.get(deckId);
-        if (!now?.connected || now.incarnation !== askedOf) return;
-        if (snapshot) {
-          offerCards(snapshot);
-          return;
-        }
-        setAgentCards((current) => (deckId in current ? Object.fromEntries(Object.entries(current).filter(([id]) => id !== deckId)) : current));
-      }, () => undefined);
-    }
-  }, [bridge, cardsConsumed, fleet, offerCards]);
   /*
     PRD #2557 — each deck's fleet views, by deck id, as its daemon listed them.
     Read when Fleet opens (`listFleetViews`, which reads every connected deck
@@ -739,7 +642,7 @@ export function useDeckRuntime(): DeckRuntimeState {
   const sendFleetViewMessage = useMemo(() => (typeof bridge.sendFleetViewMessage === "function"
     ? async (request: FleetViewMessageRequest, deckId?: string) => bridge.sendFleetViewMessage!(request, fleetDeckOf(request.dispatcherPaneId, deckId))
     : undefined), [bridge, fleetDeckOf]);
-  /* Issue #2620 — Cancel on a press the deck has not typed yet, for Fleet and the cards alike. */
+  /* Issue #2620 — Cancel on a press the deck has not typed yet, for Fleet. */
   const cancelTypedPress = useMemo(() => (typeof bridge.cancelTypedPress === "function"
     ? async (deliveryId: string, deckId: string) => bridge.cancelTypedPress!(deliveryId, deckId)
     : undefined), [bridge]);
@@ -778,7 +681,7 @@ export function useDeckRuntime(): DeckRuntimeState {
   /* PRD #1790 decision D4 — Send saved task, on the deck and daemon process
      the pressed row names (review R5/R6: agent ids are per daemon process, so
      the deck is never looked up from an id), then that deck's list asked
-     again so its cards stop offering it. */
+     again so its rows stop offering it. */
   const sendSavedTask = useMemo(() => (typeof bridge.sendSavedTask === "function"
     ? async (target: SavedTaskTarget): Promise<string | undefined> => {
       if (target.incarnation === undefined) return AGENT_IDENTITY_UNKNOWN;
@@ -787,24 +690,6 @@ export function useDeckRuntime(): DeckRuntimeState {
       return refused;
     }
     : undefined), [bridge, interruptedWork]);
-  const invokeCardAction = useMemo(() => (typeof bridge.invokeCardAction === "function"
-    ? (target: AgentCardTarget, actionId: string, options: CardActionOptions) => bridge.invokeCardAction!(target, actionId, options)
-    : undefined), [bridge]);
-  const invokeCardActionBatch = useMemo(() => (typeof bridge.invokeCardActionBatch === "function"
-    ? (deckId: string, actionId: string, options: CardBatchOptions) => bridge.invokeCardActionBatch!(deckId, actionId, options)
-    : undefined), [bridge]);
-  /* PR #2491 audit (A2) — the Card actions editor names the daemon process
-     each read and edit is bound to: the one whose list the user saw, which
-     the editor holds with that list. It is passed on as given, never looked
-     up from whichever process is current when Save is pressed; a daemon that
-     replaced it, or no process named, is sent nothing (the bridge, A1). */
-  const readCardCatalog = useMemo(() => (typeof bridge.readCardCatalog === "function"
-    ? (deckId: string, instanceId: string | undefined) => bridge.readCardCatalog!(deckId, instanceId)
-    : undefined), [bridge]);
-  const editCardCatalog = useMemo(() => (typeof bridge.editCardCatalog === "function"
-    ? (deckId: string, edit: CardCatalogEdit, instanceId: string | undefined) => bridge.editCardCatalog!(deckId, edit, instanceId)
-    : undefined), [bridge]);
-
   return {
     appliedGeometry,
     desktopFeatures,
@@ -823,7 +708,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(upgradeAll ? { upgradeAll } : {}),
     ...(generateConfig ? { generateConfig } : {}),
     ...(agentOpened ? { agentOpened } : {}),
-    ...(cardsOffered ? { agentCards, consumeAgentCards } : {}),
+    ...(typeof bridge.consumeFleetViews === "function" ? { consumeFleetViews } : {}),
     ...(fleetViewsOffered ? { fleetViews, listFleetViews } : {}),
     ...(fleetViewOpen ? { fleetViewOpen } : {}),
     ...(requestFleetView ? { requestFleetView } : {}),
@@ -833,10 +718,6 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(typedPressStatus ? { typedPressStatus } : {}),
     /* The presses' and the message fields' store (PR #2622 review), wherever either can send. */
     ...(sendFleetControl || sendFleetViewMessage ? { fleetPresses } : {}),
-    ...(invokeCardAction ? { invokeCardAction } : {}),
-    ...(invokeCardActionBatch ? { invokeCardActionBatch } : {}),
-    ...(readCardCatalog ? { readCardCatalog } : {}),
-    ...(editCardCatalog ? { editCardCatalog } : {}),
     ...(interruptedWork ? { interruptedWork } : {}),
     ...(sendSavedTask ? { sendSavedTask } : {}),
     sendTerminalInput,

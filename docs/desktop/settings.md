@@ -74,7 +74,7 @@ The desktop app's shortcuts cannot be customised, and the TUI's command-mode key
 
 ### Keys typed into an agent's terminal
 
-Opening an agent's pane puts the keyboard in its terminal, unless the terminal is read-only or the pane opens on its **Card** tab. While you type in an agent's terminal, keys go to the agent as in the TUI: `Escape`, `Tab`, `Shift+Tab`, the arrows and `Ctrl` with a letter all reach it. Press `Ctrl+D`, as in the TUI, to move the keyboard out of the terminal so the app's keys work, and `Ctrl+D` again to type; the agent does not receive it. **Back to dashboard** also leaves the pane. The zoom keys and `⌘K` stay with the app.
+Opening an agent's pane puts the keyboard in its terminal, unless the terminal is read-only. While you type in an agent's terminal, keys go to the agent as in the TUI: `Escape`, `Tab`, `Shift+Tab`, the arrows and `Ctrl` with a letter all reach it. Press `Ctrl+D`, as in the TUI, to move the keyboard out of the terminal so the app's keys work, and `Ctrl+D` again to type; the agent does not receive it. **Back to dashboard** also leaves the pane. The zoom keys and `⌘K` stay with the app.
 
 For a new line without sending, press `Shift+Enter` or `Ctrl+J` (in Claude Code, OpenCode, Codex, Pi and Devin). `Ctrl+Enter` reaches the agent as is ([Shift+Enter or Ctrl+Enter sends the message](../troubleshooting-messages.md#shiftenter-or-ctrlenter-sends-the-message)).
 

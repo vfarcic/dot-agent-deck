@@ -320,8 +320,8 @@ pub struct DashboardConfig {
 }
 
 /// Every top-level key [`DashboardConfig`] reads and writes. A save replaces
-/// these and nothing else, so a table this struct does not own — the agent
-/// cards' `[catalog]` (PRD #2374, `src/card_catalog.rs`), or one a newer build
+/// these and nothing else, so a table this struct does not own — the
+/// `[catalog]` an older build read for its agent cards, or one a newer build
 /// added — survives `config set`, comments and all.
 /// `dashboard_keys_name_every_field` fails to compile when a field is added
 /// without being listed here.
@@ -654,7 +654,7 @@ impl DashboardConfig {
             Err(ConfigLockProblem::Busy(why) | ConfigLockProblem::Unsafe(why)) => {
                 return Err(format!("Not saving config at {}: {why}", path.display()));
             }
-            Err(ConfigLockProblem::Unavailable(_)) => None,
+            Err(ConfigLockProblem::Unavailable) => None,
         };
         let ours =
             toml::to_string_pretty(self).map_err(|e| format!("Failed to serialize config: {e}"))?;
@@ -1341,24 +1341,21 @@ fn has_extended_acl(_file: &std::fs::File) -> std::io::Result<bool> {
     Ok(false)
 }
 
-/// Why a strict save refuses a config that is no longer what was read: the
-/// card-action editor's words, shared by [`write_config_strictly`]'s probe and
-/// the editor's last check.
+/// Why a strict save refuses a config that is no longer what was read:
+/// shared by [`write_config_strictly`]'s probe and its caller's last check.
 pub(crate) const CONFIG_CHANGED_SINCE_READ: &str = "it changed since the editor read it (another program saved it); nothing was saved: \
-     read the catalog again and redo the change";
+     read it again and redo the change";
 
-/// Issue #2399 re-audit 2: the sidecar both cooperating writers of the user
-/// config lock — the card-action editor ([`crate::card_catalog`]) and
-/// `config set`'s [`DashboardConfig::save_to`] — for their whole read, merge
-/// and save, so neither saves between the other's read and save. A fixed name,
+/// Issue #2399 re-audit 2: the sidecar each writer of the user config —
+/// `config set`'s [`DashboardConfig::save_to`], and the card-action editor of
+/// a daemon from before issue #3013 — locks for its whole read, merge and
+/// save, so none saves between another's read and save. A fixed name,
 /// like the temp file's, so a config whose own name is near the 255-byte limit
 /// still has one.
 pub(crate) const CONFIG_LOCK_NAME: &str = ".dot-agent-deck-config.lock";
 
-/// How long a writer waits for the other to finish before giving up. The
-/// card-action editor counts it from the start of its request, for its
-/// in-process turn and the file lock together ([`lock_config_edit_by`]);
-/// `config set` counts it from when it asks for the lock. Reading and writing
+/// How long a writer waits for the other to finish before giving up,
+/// counted from when it asks for the lock. Reading and writing
 /// the files has no deadline of its own.
 pub(crate) const CONFIG_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// How often a waiting writer tries again.
@@ -1371,13 +1368,13 @@ pub(crate) enum ConfigLockProblem {
     Busy(String),
     /// Issue #2399 final review F2 / audit A3: there is a lock file, but not
     /// one this user's writers made for themselves ([`lock_file_unsafe`]):
-    /// another user could replace it under a writer, or hold it. Both writers
-    /// refuse; it is never `chmod`ed, `chown`ed or replaced.
+    /// another user could replace it under a writer, or hold it. The save is
+    /// refused; the file is never `chmod`ed, `chown`ed or replaced.
     Unsafe(String),
     /// There is no lock to take here: no lock file and none can be made, or
     /// the file system cannot lock. `config set` then saves unlocked, as it
-    /// did before the lock; the catalog editor refuses.
-    Unavailable(String),
+    /// did before the lock.
+    Unavailable,
 }
 
 /// What [`lock_file_unsafe`] judges an open lock file by.
@@ -1459,12 +1456,6 @@ pub(crate) fn lock_config_edit_by(
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let unavailable = |why: String| {
-        ConfigLockProblem::Unavailable(format!(
-            "its lock file {} cannot be used ({why})",
-            lock_path.display()
-        ))
-    };
     let unsafe_lock = |why: String| {
         ConfigLockProblem::Unsafe(format!(
             "its lock file {} is not safe to use ({why})",
@@ -1479,7 +1470,7 @@ pub(crate) fn lock_config_edit_by(
             return Err(match std::fs::symlink_metadata(&lock_path) {
                 Ok(meta) if meta.file_type().is_symlink() => unsafe_lock("it is a link".into()),
                 Ok(_) => unsafe_lock(e.to_string()),
-                Err(_) => unavailable(e.to_string()),
+                Err(_) => ConfigLockProblem::Unavailable,
             });
         }
     };
@@ -1496,7 +1487,7 @@ pub(crate) fn lock_config_edit_by(
         Ok(meta) if meta.is_file() => {}
         #[cfg(not(unix))]
         Ok(_) => return Err(unsafe_lock("it is not a regular file".into())),
-        Err(e) => return Err(unavailable(e.to_string())),
+        Err(_) => return Err(ConfigLockProblem::Unavailable),
     }
     loop {
         match file.try_lock() {
@@ -1511,7 +1502,7 @@ pub(crate) fn lock_config_edit_by(
                     lock_path.display()
                 )));
             }
-            Err(std::fs::TryLockError::Error(e)) => return Err(unavailable(e.to_string())),
+            Err(std::fs::TryLockError::Error(_)) => return Err(ConfigLockProblem::Unavailable),
         }
     }
 }
@@ -2155,12 +2146,6 @@ pub(crate) fn resolve_symlink_chain(path: &Path) -> PathBuf {
         };
     }
     current
-}
-
-/// PRD #2374: the user config file the agent-card catalog is read from — the
-/// same file [`DashboardConfig::load`] reads.
-pub(crate) fn user_config_path() -> PathBuf {
-    config_path()
 }
 
 fn config_path() -> PathBuf {
@@ -5433,9 +5418,9 @@ mod tests {
         );
     }
 
-    /// PRD #2374 (review finding): `config set` of an unrelated key keeps the
-    /// agent cards' `[catalog]` table, any other table this build does not
-    /// know, and the user's comments; a key the struct owns is rewritten, and
+    /// Issue #3013: a config that still declares the removed agent cards'
+    /// `[catalog]` loads, and `config set` of an unrelated key keeps that
+    /// table, any other table this build does not know, and the user's comments; a key the struct owns is rewritten, and
     /// one it now leaves out (back at its default) is removed.
     #[test]
     fn a_config_save_keeps_the_catalog_and_other_tables_it_does_not_own() {
@@ -5500,18 +5485,10 @@ answer = 42
         let reread: DashboardConfig = toml::from_str(&saved).unwrap();
         assert!(!reread.bell.enabled && reread.doorbell.claude);
         assert_eq!(reread.default_command, "claude");
-
-        // The catalog the daemon reads from that file is the user's, not the
-        // defaults.
-        let catalog = crate::card_catalog::resolve(Some(&saved));
-        assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
-        assert!(catalog.fields.iter().any(|f| f.name == "risk"));
-        assert!(catalog.actions.iter().any(|a| a.name == "ship"));
-        assert!(!catalog.actions.iter().any(|a| a.name == "merge"));
     }
 
     /// PRD #2374: a config that is not valid TOML is refused rather than
-    /// replaced, so a typo never costs the user their catalog or any other
+    /// replaced, so a typo never costs the user a
     /// setting the deck could not read.
     #[test]
     fn a_config_save_refuses_to_replace_a_file_that_is_not_toml() {

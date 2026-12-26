@@ -1629,7 +1629,7 @@ mod tests {
         );
     }
 
-    /// Scenario: Decode the agent card's hooks-too-old notice, as this build
+    /// Scenario: Decode the hooks-too-old integration notice, as this build
     /// writes it, with the integration-notice enum as 0.47.0 shipped it
     /// (protocol 11): the older reader cannot. This build speaks a newer
     /// protocol, and its startup handshake refuses a daemon that speaks 11

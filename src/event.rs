@@ -51,12 +51,13 @@ pub enum EventType {
     /// session's current `last_activity`, so even that reader's activity clock
     /// does not move.
     PullRequest,
-    /// PRD #2374: the DAEMON's doorbell that an agent card changed — created,
-    /// updated or removed. Synthesized only by [`crate::agent_cards`] and
-    /// broadcast straight onto the fan-out; the hook socket drops a producer's
-    /// copy. A **doorbell, not a payload**: its metadata names the card
-    /// ([`crate::agent_cards::AGENT_CARD_KEY_METADATA_KEY`]), its new revision
-    /// and whether it was removed, and a client re-reads `list-agent-cards`.
+    /// PRD #2557: the DAEMON's doorbell that a dispatcher's Fleet view row
+    /// changed. Synthesized only by [`crate::fleet_view_store`] and broadcast
+    /// straight onto the fan-out; the hook socket drops a producer's copy. A
+    /// **doorbell, not a payload**: its metadata names the dispatcher's pane
+    /// ([`crate::fleet_view_store::DOORBELL_DISPATCHER_METADATA_KEY`]), and a
+    /// client re-reads `list-fleet-views`. Named for the agent cards that
+    /// first rang it (removed in issue #3013); the name is on the wire.
     ///
     /// Status-neutral: [`crate::state::AppState::apply_event`] ignores it. An
     /// older reader decodes it as [`EventType::Unknown`], the `PullRequest`
@@ -2192,7 +2193,7 @@ pub enum DaemonMessage {
     /// and answers nothing.
     #[serde(rename = "composer_invocation")]
     ComposerInvocation(ComposerInvocationRequest),
-    /// PRD #2374: an agent publishes its card's report. **Withheld unless
+    /// An agent tells the deck whether it waits for the user. **Withheld unless
     /// the daemon answered the same connection's [`HookCapabilitiesRequest`]
     /// with [`AGENT_CARD`]** ([`crate::hook::confirms_agent_card`]). Answered
     /// with one [`CardPublishReply`]. Additive on the unversioned hook socket,
@@ -2328,7 +2329,7 @@ impl DaemonMessage {
             // (`hook_provenance::classify_event`), so a refusal carries the
             // provenance gate's own codes.
             DaemonMessage::CardPublish(_) => false,
-            // PRD #2557: checked in its own arm, as a card publish is.
+            // PRD #2557: checked in its own arm, as `CardPublish` is.
             DaemonMessage::FleetViewSend(_) => false,
             DaemonMessage::Delegate(_)
             | DaemonMessage::WorkDone(_)
@@ -5110,7 +5111,7 @@ pub struct HookCapabilitiesReply {
     /// named it, so a daemon that would ignore them gets no dispatch at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_launch: Option<u32>,
-    /// PRD #2374: this daemon stores agent cards
+    /// This daemon takes an agent's word that it waits for the user
     /// ([`DaemonMessage::CardPublish`]) at this version ([`AGENT_CARD`]). The
     /// CLI sends a publish only on the connection whose answer named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5359,8 +5360,9 @@ impl FleetViewSendReply {
     }
 }
 
-/// PRD #2374: an agent publishes (or replaces) its card's report —
-/// `dot-agent-deck card publish`. Sent only on a connection whose
+/// An agent says whether it waits for the user — `dot-agent-deck waiting`
+/// ([`crate::agent_waiting`]). Named for the agent cards that first carried
+/// it (removed in issue #3013); the name is on the wire. Sent only on a connection whose
 /// [`HookCapabilitiesReply`] named [`AGENT_CARD`]; answered with one
 /// [`CardPublishReply`]. Touches neither the inbox nor the work-done update
 /// budget.
@@ -5373,7 +5375,7 @@ pub struct CardPublishRequest {
     pub agent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    pub report: crate::agent_cards::AgentReport,
+    pub report: crate::agent_waiting::AgentReport,
     pub timestamp: DateTime<Utc>,
 }
 
@@ -5381,10 +5383,10 @@ pub struct CardPublishRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardPublishReply {
     pub accepted: bool,
-    /// The card's key, `<pane>/<agent>`.
+    /// The agent that reported, `<pane>/<agent>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// The card's revision after the publish.
+    /// The report's number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

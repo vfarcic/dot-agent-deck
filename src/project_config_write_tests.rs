@@ -632,10 +632,12 @@ fn a_read_only_folder_reports_config_write_failed_and_the_file_stays_as_it_was()
 
 /// The role-command editor saves into a project folder that the user's
 /// private group can write, which is how the folders a Debian/Ubuntu
-/// `umask 002` creates is left, and still refuses one every user can write.
+/// `umask 002` creates is left, and still refuses one every user, or a group
+/// that is not private, can write.
 /// Scenario: approve a project whose folder is `0775` with the user's private
 /// group, change a role's command, and expect it written; then make the folder
-/// `0777` and expect the next change refused with the file left as it was.
+/// `0777`, and then `0770` with another of the user's groups, and expect the
+/// next change refused with the file left as it was.
 #[cfg(unix)]
 #[test]
 fn a_project_folder_writable_only_by_the_private_group_is_saved_to() {
@@ -670,6 +672,29 @@ fn a_project_folder_writable_only_by_the_private_group_is_saved_to() {
     assert!(matches!(err, WriteError::WriteFailed(_)), "{err:?}");
     assert!(err.refusal().contains("other users"), "{}", err.refusal());
     assert_eq!(project.bytes(), before);
+
+    std::fs::set_permissions(&project.dir, std::fs::Permissions::from_mode(0o770)).unwrap();
+    match crate::config::give_folder_a_shared_group(&project.dir) {
+        Some(gid) => {
+            crate::config::give_file_the_group_new_files_get(&project.path());
+            let err = project
+                .write("mixed", &[edit("coder", "claude")])
+                .expect_err("a folder a group that is not private can write is refused");
+            assert!(err.refusal().contains("other users"), "{}", err.refusal());
+            assert!(
+                err.refusal()
+                    .contains(&crate::platform::paths::group_label(gid)),
+                "the refusal names the group: {}",
+                err.refusal()
+            );
+            assert_eq!(project.bytes(), before);
+        }
+        None => eprintln!(
+            "NOTE: this user has no group but their private one that chown accepts; the \
+             shared-group case is covered by \
+             config::tests::a_group_writable_folder_is_refused_unless_its_group_is_private"
+        ),
+    }
 }
 
 #[cfg(unix)]

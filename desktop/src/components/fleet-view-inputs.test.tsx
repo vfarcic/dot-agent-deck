@@ -104,7 +104,7 @@ describe("desktop/fleet-view — a button's tooltip names its real recipient (re
 });
 
 describe("desktop/fleet-view — the backend is told whether Fleet is open (round-2 report, item 7)", () => {
-  /// Scenario: mount the overview's Fleet state with Table on screen, switch to Fleet, back to Cards, then unmount while Fleet is open. The backend is told closed, open, closed, and closed again on unmount; with the flag off (not shown) it is only ever told closed.
+  /// Scenario: mount the overview's Fleet state with Table on screen, switch to Fleet, back to Table, then unmount while Fleet is open. The backend is told closed, open, closed, and closed again on unmount; with the flag off (not shown) it is only ever told closed.
   it("says open only while Fleet is on screen", () => {
     const fleetViewOpen = vi.fn();
     const runtime = { ...fleetRuntime(), fleetViewOpen };

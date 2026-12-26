@@ -39,8 +39,7 @@ function snapshot(queued = 0, fetched = 0, wakeStalled = false): DesktopSnapshot
 
 function card(agent: AgentSession, evidence = mapDesktopSnapshot(snapshot()).evidence) {
   return <AgentTile agent={agent} mode="live"
-    tab="terminal"
-    onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
+    onTerminalInput={vi.fn(async () => {})}
     onTerminalResize={vi.fn(async () => {})} />;
 }
 

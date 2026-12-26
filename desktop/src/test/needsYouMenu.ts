@@ -3,8 +3,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 /*
  * PR #2491 decision 2026-11-25 — Needs you only lives in the Dashboard's ⋯
  * ("More") menu as a checkable item, and while it is on a chip beside Filter
- * says so. The tests that pressed the Cards toolbar's old Needs you only
- * button press it here instead.
+ * says so. Tests press it here.
  */
 
 /** The top bar's ⋯ button. */
@@ -24,6 +23,3 @@ export function needsYouOnlyChecked(): boolean {
   act(() => { fireEvent.click(dashboardMore()); });
   return checked;
 }
-
-/** Whether the Cards view is on screen: a daemon's cards are drawn (the Cards toolbar row that used to say so is gone). */
-export const cardsViewShown = () => document.querySelector("[data-testid^='agent-cards-deck-']") !== null;

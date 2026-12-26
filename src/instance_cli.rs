@@ -16,12 +16,12 @@
 //! a stable `[code]`); 2 the running daemon does not support instances; 3 no
 //! deck daemon is running.
 
-use crate::agent_cards_cli::{
-    CODE_NO_DAEMON, CODE_NOT_IN_PANE, CODE_UNCONFIRMED, CODE_UNSUPPORTED, pane_identity,
-};
 use crate::close_cli::{EXIT_DAEMON_TOO_OLD, EXIT_OK, EXIT_REFUSED, EXIT_UNREACHABLE};
 use crate::event::{InstanceAction, InstanceEntry, InstanceReply, InstanceRequest};
 use crate::hook::Gated;
+use crate::pane_cli::{
+    CODE_NO_DAEMON, CODE_NOT_IN_PANE, CODE_UNCONFIRMED, CODE_UNSUPPORTED, pane_identity,
+};
 use crate::roles_cli::CliOutput;
 
 fn error(sentence: impl std::fmt::Display, code: &str, exit: u8) -> CliOutput {

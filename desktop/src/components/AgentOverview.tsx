@@ -2,12 +2,11 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, GripVertical, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
 import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
-import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
-import { STATUS_WORD_ORDER, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
+import { type AgentSession, type AgentStatus, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
+import { STATUS_WORD_ORDER, statusNeedsYou, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
 import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
 import { buildDashboardFilterHeader, clearDashboardFilter, clearDashboardFilterAndShowOverview, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
 import { reportRefusal, openAgentView, type AppControls, type AgentViewTarget } from "../lib/appControls";
-import { openCardActionsEditorFor } from "../hooks/useCardActionsEditor";
 import { DECK_STATE_FALLBACK, deckUnavailableReason, isNewAgentShortcut } from "../lib/newAgent";
 import { ConfirmDialog, type ConfirmState } from "./ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./UpgradeDialog";
@@ -29,7 +28,7 @@ import { DeckSelector } from "./DeckSelector";
 import { AddDeckOpener } from "./AddDeck";
 import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
 import { PullRequestBadge } from "./PullRequestBadge";
-import { OpenCardReference, OpenFleetReference, OpenPullRequest } from "../lib/prBrowser";
+import { OpenFleetReference, OpenPullRequest } from "../lib/prBrowser";
 import { orchestrationTitle } from "../lib/agentNames";
 import { restoreWarningText } from "../lib/restoreWarning";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath, displayText, displayTitle, displayUptime, domIdentity, rendersBlank } from "../lib/displayText";
@@ -40,20 +39,12 @@ import { agentKey as deckAgentKey, boundAgentKey } from "../lib/agentKey";
 import { arrangeDecks, currentDeckOrder, moveDeckInOrder, setDeckOrder, useDeckOrder, withNewDecks, type DeckMove } from "../lib/deckOrder";
 import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SAVED_TASK_SEVERAL, SEND_SAVED_TASK } from "../lib/agentIdentity";
 import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
-import { ENDED_ROLE_WORDS, compareRoleSlots, endedRoleOfCard, endedRolesOf, roleSlotKey } from "../lib/endedRoles";
+import { ENDED_ROLE_WORDS, compareRoleSlots, endedRolesOf, roleSlotKey } from "../lib/endedRoles";
 import { DeckAttention } from "./DeckAttention";
-import { useAgentCardsView, type AgentCardsView } from "../hooks/useAgentCardsView";
-import { needsYouSentence, placedCardKey, type PlacedCard } from "../lib/agentCards";
+import { useOverviewView, type SteppedAgent } from "../hooks/useOverviewView";
 import { OverviewModeSwitch } from "./OverviewModeSwitch";
-import { AgentCardsDeckBody, AgentCardsNotes, AgentCardsSelectionBar, NO_UNCOUNTED, needsYouCountDescription, type SelectionBarEditor, type UncountedDaemons } from "./AgentCardsGrid";
-import { needsYouRowKeys } from "../lib/agentCardsTree";
 import { MoreMenu, type MoreMenuItem } from "./MoreMenu";
-import { AgentCardReviewDialog } from "./AgentCardReviewDialog";
-import type { PaneCardsChannel, PaneCardsView } from "../lib/paneCards";
-import { AgentCardBatchDialog } from "./AgentCardBatchDialog";
-import { AgentCardActionsEditor } from "./AgentCardActionsEditor";
-import { useCardActionsEditor, type CardActionsDaemon } from "../hooks/useCardActionsEditor";
-import { OverviewRowCard } from "./OverviewRowMenu";
+import type { PaneSteps, PaneStepsChannel } from "../lib/paneSteps";
 import { FleetDeckBody } from "./FleetView";
 import { useFleetView } from "../hooks/useFleetView";
 
@@ -815,9 +806,6 @@ interface SavedTaskControls {
 type SavedTaskRow = Pick<OverviewAgent, "id" | "daemonId" | "savedTaskHeld" | "incarnation">;
 const SavedTaskContext = createContext<SavedTaskControls | undefined>(undefined);
 
-/** PRD #2374 — the cards view, while the runtime offers cards: each row's needs-you marker and ⋯ menu read it. */
-const RowCardsContext = createContext<AgentCardsView | undefined>(undefined);
-
 /** Overlap kept between two screens of a scroll, so the row at the edge stays in sight (issue #1492). */
 const DASHBOARD_SCROLL_OVERLAP = 48;
 
@@ -1213,7 +1201,7 @@ function interruptedSeveral(names: string[], definite: boolean, then: string): s
  * passes it to whichever view is mounted; a caller that renders this screen
  * standalone gets everything except the control that needs a document.
  */
-export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = false, agentPane, paneCards, onConfirmationChange, onNewAgentChange, notice, selfUpgrade }: {
+export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = false, agentPane, paneSteps, onConfirmationChange, onNewAgentChange, notice, selfUpgrade }: {
   runtime: DeckRuntimeState;
   settings?: DesktopSettingsState;
   onNavigate: (view: DeckView) => void;
@@ -1236,10 +1224,10 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
    */
   agentPane?: { deckId: string; agentId: string; incarnation?: string };
   /**
-   * PR #2491 decision 2026-11-25 — where this screen publishes the cards the
-   * agent pane's Card tab draws; absent where no pane is drawn beside it.
+   * Where this screen publishes the agent pane's moves between agents; absent
+   * where no pane is drawn beside it.
    */
-  paneCards?: PaneCardsChannel;
+  paneSteps?: PaneStepsChannel;
   /** Issue #1635 — the app's newer-release banner, shown at the top of the dashboard. */
   notice?: ReactNode;
   /**
@@ -1758,40 +1746,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const openAgent = useCallback((agent: OverviewAgent) => {
     openAgentView(overviewControls, { deckId: agent.daemonId, agentId: agent.id, from: "overview", incarnation: agent.incarnation });
   }, [overviewControls]);
-  /*
-    PRD #2374 — the agent cards: the Table |
-    Cards switch, the cards grid, the single-action review and the table's needs-you
-    marker and row menu. A card's `open` action opens the agent exactly as a
-    row does.
-  */
-  const cardDeckList = useMemo(() => decks.map((deck) => ({ deckId: deck.snapshot.connection.deckId, connected: deck.connected })), [decks]);
-  /* A card opens its agent's pane through the target the agent's table row
-     opens (issue #2418, D12), so the two cannot open different things. The
-     listed agent is the card's only when the daemon process that listed it is
-     the card's too (PR #2491 review, Qodo 5): agent ids are per-process, so
-     after a restart an older card keeps its own identity instead of opening
-     the newer agent that took its id. */
-  const cardOpenTarget = useCallback((card: PlacedCard): AgentViewTarget => {
-    const agent = decks.find((deck) => deck.snapshot.connection.deckId === card.deckId)?.agents.find((candidate) => cardIsAgent(card.entry, candidate));
-    return agent
-      ? { deckId: agent.daemonId, agentId: agent.id, from: "overview", incarnation: agent.incarnation }
-      : { deckId: card.deckId, agentId: card.entry.agent_id, from: "overview", ...(card.entry.instance_id ? { incarnation: card.entry.instance_id } : {}) };
-  }, [decks]);
-  const openCardAgent = useCallback((card: PlacedCard, options?: { cardTab?: boolean; cardSection?: CardTabSection }) => {
-    openAgentView(overviewControls, { ...cardOpenTarget(card), ...(options?.cardTab ? { cardTab: true } : {}), ...(options?.cardSection ? { cardSection: options.cardSection } : {}) });
-  }, [cardOpenTarget, overviewControls]);
-  /* PRD #2374 — in the Cards view, the cards of a deck whose daemon has them,
-     after the dashboard filter; `undefined` for a deck that keeps its usual
-     body (the Table view, or a daemon with no cards or not answering). */
-  const cardsOnScreen = (deck: (typeof decks)[number]): PlacedCard[] | undefined => (cards.mode === "cards" ? cardsOfDeck(deck) : undefined);
-  /* The cards of a deck whose daemon has them, after the dashboard filter,
-     whichever view is on screen: what Needs you only and the top bar's
-     needs-you count read in the Table view too (PR #2491 decision 2026-11-25). */
-  function cardsOfDeck(deck: (typeof decks)[number]): PlacedCard[] | undefined {
-    const deckId = deck.snapshot.connection.deckId;
-    if (!deck.connected || deckId === undefined || !cards.decksWithCards.has(deckId)) return undefined;
-    return cards.placed.filter((card) => card.deckId === deckId && (!filtering || cardMatchesFilter(card, deck.matchingAgents)));
-  }
   /* PRD #1790 stage 2 — a deck's banner, while its daemon lists interrupted work and it was not hidden for this process. */
   const interruptedBannerFor = (deck: (typeof decks)[number]): ReactNode | undefined => {
     const deckId = deck.snapshot.connection.deckId;
@@ -1807,13 +1761,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const interruptedDialogView = interrupted && interruptedOpen && interruptedDeck && interruptedDeck.instance === interruptedOpen.instance
     ? <InterruptedWorkDialog key={`${interruptedOpen.deckId}:${interruptedOpen.instance}`} deckLabel={interruptedDeckName ? deckName(interruptedDeckName.snapshot.connection) : ""} deck={interruptedDeck} target={interruptedOpen} runtime={interrupted} />
     : undefined;
-  const cardsBodyFor = (deck: (typeof decks)[number]): ReactNode | undefined => {
-    if (cards.mode === "fleet") return fleetBodyFor(deck);
-    const shown = cardsOnScreen(deck);
-    const deckId = deck.snapshot.connection.deckId;
-    if (shown === undefined || deckId === undefined) return undefined;
-    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
-  };
   /* PRD #2557 — in the Fleet view, a deck whose daemon has fleet views shows
      each dispatcher's view and, below them, its agents that belong to no
      dispatcher, with the Table view's rows (after the dashboard filter). A
@@ -1829,21 +1776,19 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       : null;
     return <FleetDeckBody views={views} unowned={rows} controls={fleetView.controlsFor(deckId)} values={fleetView.valuesFor(deckId)} setValue={fleetView.setValueFor(deckId)} />;
   };
-  const openCardReference = useContext(OpenCardReference);
-  /* Issue #2418 — whether the dashboard filter keeps a card off the Cards
-     view, so opening its tree can say so. */
-  const cardHiddenByFilter = useMemo(() => {
-    if (!filtering) return undefined;
-    return (card: PlacedCard) => {
-      const deck = decks.find((candidate) => candidate.snapshot.connection.deckId === card.deckId);
-      return deck !== undefined && !cardMatchesFilter(card, deck.matchingAgents);
-    };
-  }, [decks, filtering]);
   /* PRD #2557 — the Fleet segment's one gate (CLAUDE.md rule 9): the
      experimental flag, read here at the seam, and a daemon on screen that has
      fleet views. Off, a remembered Fleet shows the table. */
   const fleetShown = desktopFeaturesOf(runtime).showFleetView && runtime.fleetViews !== undefined && decks.some((deck) => deck.connected && deck.snapshot.connection.fleetView === true);
-  const cards = useAgentCardsView({ runtime, decks: cardDeckList, openAgent: openCardAgent, pane: agentPane, openReference: openCardReference, hiddenByFilter: cardHiddenByFilter, fleetShown });
+  /* Every agent of the daemons that answer, in the Table's order, with
+     whether the filter keeps it: what the open pane moves among. */
+  const stepOrder = useMemo<SteppedAgent[]>(() => decks.flatMap((deck) => (deck.connected
+    ? deck.groups.flatMap((group) => group.agents.map((agent) => ({ deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation !== undefined ? { incarnation: agent.incarnation } : {}), needsYou: statusNeedsYou(agent.status), shown: deck.matchingAgents.includes(agent) })))
+    : [])), [decks]);
+  const openStepped = useCallback((agent: SteppedAgent) => {
+    openAgentView(overviewControls, { deckId: agent.deckId, agentId: agent.agentId, from: "overview", incarnation: agent.incarnation });
+  }, [overviewControls]);
+  const view = useOverviewView({ order: stepOrder, openAgent: openStepped, pane: agentPane, fleetShown });
   /* Issue #2616 — what a Fleet view's checked references open: the shell's browser for an issue, pull request or CI, and an agent's pane as the dashboard opens it. */
   const openFleetReference = useContext(OpenFleetReference);
   const openFleetAgent = useCallback((deckId: string, agentId: string): string | undefined => {
@@ -1852,44 +1797,20 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     openAgentView(overviewControls, { deckId: agent.daemonId, agentId: agent.id, from: "overview", incarnation: agent.incarnation });
     return undefined;
   }, [decks, overviewControls]);
-  const fleetView = useFleetView({ runtime, shown: fleetShown, open: cards.mode === "fleet", openAgent: openFleetAgent, openReference: openFleetReference });
-  /* The cards on screen across the daemons, whichever view shows: the top
-     bar's needs-you count and the "nothing needs you" note read them. */
-  /* `cardsOfDeck` reads the cards, the decks and the filter, which are the memo's inputs. */
-  const cardsShown = useMemo(() => decks.flatMap((deck) => cardsOfDeck(deck) ?? []), [cards.decksWithCards, cards.placed, decks, filtering]);
-  const needYouCount = cardsShown.filter((card) => card.entry.needs_you).length;
-  /* PR #2491 review S1 — the daemons on screen the cards do not speak for: a
-     connected one that reports no cards (and has an agent on screen), and one
-     that is not answering. While any is listed, neither the note above the
-     daemons nor the ⋯ says that nothing needs the user. */
-  const uncountedDecks = useMemo<UncountedDaemons>(() => {
-    const notReporting = new Set<string>();
-    const notAnswering = new Set<string>();
-    for (const deck of decks) {
-      if (cardsOfDeck(deck) !== undefined) continue;
-      if (!deck.connected) notAnswering.add(deckName(deck.snapshot.connection));
-      else if (deck.matchingAgents.length > 0) notReporting.add(deckName(deck.snapshot.connection));
-    }
-    return notReporting.size === 0 && notAnswering.size === 0 ? NO_UNCOUNTED : { notReporting: [...notReporting], notAnswering: [...notAnswering] };
-  }, [cards.decksWithCards, cards.placed, decks, filtering]);
-  const needYouDescription = needsYouCountDescription(needYouCount, uncountedDecks);
+  const fleetView = useFleetView({ runtime, shown: fleetShown, open: view.mode === "fleet", openAgent: openFleetAgent, openReference: openFleetReference });
+  /* How many agents on screen need the user, by their status, after the
+     dashboard filter; a daemon that is not answering is said to be uncounted. */
+  const needYouCount = decks.reduce((total, deck) => total + (deck.connected ? deck.matchingAgents.filter((agent) => statusNeedsYou(agent.status)).length : 0), 0);
+  const needYouDescription = needsYouCountDescription(needYouCount, decks.filter((deck) => !deck.connected).map((deck) => deckName(deck.snapshot.connection)));
   /*
-    PR #2491 decision 2026-11-25 — Needs you only in the Table view: each
-    daemon that has cards shows only the rows whose card needs the user and
-    the rows of the agents above them in its card tree, the path the Cards
-    view keeps bright; the rest are hidden rather than faded, since a table
-    row has no tree to keep it in place. A group with none of those rows is
-    left out, and a daemon with none says so in one line. A daemon without
-    cards keeps its rows: it marks nothing as needing the user.
+    PR #2491 decision 2026-11-25 — Needs you only, in the Table view: each
+    daemon shows only the rows of the agents whose status asks for the user. A
+    group with none is left out, and a daemon with none says so in one line.
   */
-  const needsYouRows = useMemo(() => (cards.mode === "table" && cards.needsYouOnly ? needsYouRowKeys(cardsShown, cards.treeFor) : undefined), [cards.mode, cards.needsYouOnly, cards.treeFor, cardsShown]);
-  const shownDecks = useMemo(() => (needsYouRows === undefined ? decks : decks.map((deck): FleetDeck => {
-    const deckId = deck.snapshot.connection.deckId;
-    if (deckId === undefined || !deck.connected || !cards.decksWithCards.has(deckId)) return deck;
-    const kept = deck.matchingAgents.filter((agent) => {
-      const card = cards.cardFor(deckId, agent.id, agent.incarnation);
-      return card !== undefined && needsYouRows.has(placedCardKey(card));
-    });
+  const needsYouRowsOnly = view.mode === "table" && view.needsYouOnly;
+  const shownDecks = useMemo(() => (!needsYouRowsOnly ? decks : decks.map((deck): FleetDeck => {
+    if (!deck.connected) return deck;
+    const kept = deck.matchingAgents.filter((agent) => statusNeedsYou(agent.status));
     const shown = groupAgents(kept);
     return {
       ...deck,
@@ -1900,37 +1821,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       shownCount: kept.length,
       needsYouOnly: true,
     };
-  })), [cards.cardFor, cards.decksWithCards, decks, needsYouRows]);
-  /* PRD #2374 decision 2026-11-24 — the Card actions editor, over the daemons
-     whose cards the dashboard shows, in the dashboard's order. Each daemon's
-     ⋯ menu opens it bound to that daemon (PR #2491 decision 2026-11-25). */
-  const cardActionDaemons = useMemo<CardActionsDaemon[]>(() => decks.flatMap((deck) => {
-    const deckId = deck.snapshot.connection.deckId;
-    const snapshot = deckId !== undefined ? runtime.agentCards?.[deckId] : undefined;
-    return deckId !== undefined && snapshot ? [{ deckId, name: deckName(deck.snapshot.connection), editable: snapshot.catalogEdit === true, instanceId: snapshot.instanceId }] : [];
-  }), [decks, runtime.agentCards]);
-  /* PR #2491 (the maintainer, 2026-11-25) — the daemons the selected cards
-     are on, in the dashboard's order: the selection bar's Edit card actions
-     opens one of their editors. */
-  const selectionDaemons = useMemo(() => {
-    const deckIds = cards.mode === "cards" && cards.selection && cards.selection.selected.size > 0 ? cards.selection.deckIds : [];
-    return cardActionDaemons.filter((daemon) => deckIds.includes(daemon.deckId));
-  }, [cardActionDaemons, cards.mode, cards.selection]);
-  const cardActionsEditor = useCardActionsEditor({ runtime, daemons: cardActionDaemons });
-  /* The editor's opening, stable across renders, for the surfaces outside the
-     overview's own controls (the selection bar, the agent pane's Card tab):
-     it always reaches the editor as it stands now. */
-  const latestEditor = useRef(cardActionsEditor);
-  latestEditor.current = cardActionsEditor;
-  const openCardActionsEditor = useCallback((deckId: string) => latestEditor.current.controls.openCardActionsEditor(deckId), []);
-  const { shown: editorShown, offeredFor: editorOfferedFor } = cardActionsEditor;
-  const selectionEditor = useMemo<SelectionBarEditor | undefined>(() => (editorShown
-    ? { daemons: selectionDaemons.filter((daemon) => editorOfferedFor(daemon.deckId)), controls: { openCardActionsEditor, reportRefused: cards.clickControls.reportRefused } }
-    : undefined), [cards.clickControls.reportRefused, editorOfferedFor, editorShown, openCardActionsEditor, selectionDaemons]);
-  /* PR #2491 decision 2026-11-25 — the items of a daemon's ⋯ menu: Card
-     actions, opening the editor bound to that daemon, while it shows cards
-     (read-only, with the reason, on a daemon whose release cannot edit them).
-     Later items join this list. */
+  })), [decks, needsYouRowsOnly]);
   /* Issue #2801 — the decks shown, by id, in the dashboard's order: what Move up and Move down move among. */
   const movableDeckIds = useMemo(() => decks.flatMap((deck) => (deck.snapshot.connection.deckId === undefined ? [] : [deck.snapshot.connection.deckId])), [decks]);
   const deckMoveContext = useMemo(() => ({ moveDeck }), [moveDeck]);
@@ -1938,16 +1829,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const deckId = deck.snapshot.connection.deckId;
     if (deckId === undefined) return undefined;
     const items: MoreMenuItem[] = [];
-    if (cards.shown && cardActionsEditor.offeredFor(deckId)) {
-      const editor = { ...cardActionsEditor.controls, reportRefused: cards.clickControls.reportRefused };
-      items.push({
-        key: "card-actions",
-        label: "Card actions",
-        testId: "daemon-card-actions",
-        title: "Add, change, hide or remove the actions this daemon's agents offer on their cards",
-        onSelect: () => openCardActionsEditorFor(editor, deckId),
-      });
-    }
     /* Issue #2801 — this daemon's place on the dashboard, with more than one daemon shown. */
     const at = movableDeckIds.indexOf(deckId);
     if (at >= 0 && movableDeckIds.length > 1) {
@@ -1985,46 +1866,11 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     };
   };
   const needYouCountId = useId();
-  /* Issue #1965 — the exited role a card is for, from its own deck's reply: the Card tab says why in full. */
-  const endedForCard = useCallback((card: PlacedCard) => endedRoleOfCard(decks.find((deck) => deck.snapshot.connection.deckId === card.deckId)?.snapshot.endedRoles, card.entry), [decks]);
-  /* Issue #2418 (D12) — a card's name opens its agent through `openAgent`
-     with the same members a table row's click uses, so the two cannot open
-     different things. */
-  const cardControls = useMemo(() => ({ ...cards.clickControls, navigate: overviewControls.navigate, revealAgent: overviewControls.revealAgent }), [cards.clickControls, overviewControls]);
-  /* Issue #2620 — Cancel on a card's press the deck has not typed yet. */
-  const cancelTyped = runtime.cancelTypedPress;
-  const cancelCardPress = useMemo(() => (cancelTyped === undefined ? undefined : async (deckId: string, deliveryId: string): Promise<string | undefined> => {
-    try {
-      await cancelTyped(deliveryId, deckId);
-      return undefined;
-    } catch (error) {
-      return `Not cancelled: ${error instanceof Error ? error.message : String(error)}`;
-    }
-  }), [cancelTyped]);
-  /* PR #2491 decision 2026-11-25 — what the agent pane's Card tab draws,
-     published for the pane beside this screen; withdrawn on unmount. */
-  const paneCardsView = useMemo<PaneCardsView | undefined>(() => (cards.shown
-    ? {
-      shownFor: (deckId) => cards.decksWithCards.has(deckId),
-      cardFor: cards.cardFor,
-      resultsFor: cards.resultsFor,
-      treeFor: cards.treeFor,
-      endedFor: endedForCard,
-      notice: cards.notice,
-      /* PR #2491 (the maintainer, 2026-11-25) — the panel's Edit, beside its
-         Actions heading, opens the editor of the agent's daemon. */
-      cardActionsFor: editorOfferedFor,
-      controls: { ...cards.clickControls, openCardActionsEditor, ...(cancelCardPress !== undefined ? { cancelPress: cancelCardPress } : {}) },
-    }
-    : undefined), [cancelCardPress, editorOfferedFor, openCardActionsEditor, cards.cardFor, cards.clickControls, cards.decksWithCards, cards.notice, cards.resultsFor, cards.shown, cards.treeFor, endedForCard]);
-  useLayoutEffect(() => { paneCards?.set(paneCardsView); }, [paneCards, paneCardsView]);
-  useEffect(() => () => { paneCards?.set(undefined); }, [paneCards]);
-  /* Issue #2399 review — the batch dialog names each agent's daemon the way
-     the dashboard's section header does, when a batch reaches more than one. */
-  const batchDaemonName = useCallback((deckId: string) => {
-    const deck = decks.find((candidate) => candidate.snapshot.connection.deckId === deckId);
-    return deck ? deckName(deck.snapshot.connection) : deckId;
-  }, [decks]);
+  /* The agent pane's moves between agents, published for the pane beside this
+     screen; withdrawn on unmount. */
+  const paneStepsView = useMemo<PaneSteps>(() => ({ controls: view.controls, notice: view.notice }), [view.controls, view.notice]);
+  useLayoutEffect(() => { paneSteps?.set(paneStepsView); }, [paneSteps, paneStepsView]);
+  useEffect(() => () => { paneSteps?.set(undefined); }, [paneSteps]);
   const [confirm, setConfirm] = useState<ConfirmState>();
   /** PRD #1487 M5 — the Upgrade dialog, for the deck whose card it was pressed on. */
   const [upgrade, setUpgrade] = useState<UpgradeTarget>();
@@ -2368,51 +2214,45 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
             {newAgentAvailable && <button className="button primary compact" data-testid="overview-new-agent" aria-label="New agent" title="New agent (Ctrl+N / ⌘N)" onClick={() => overviewControls.openNewAgent(undefined)}><Plus size={14} /><span>New agent</span></button>}
             {/* Issue #1600: shown while a remote deck runs an older daemon than this app, as each deck's own Upgrade is. */}
             {runtime.upgradeAll && runtime.decideUpgrade && upgradeAllOffered(decks.map((deck) => deck.snapshot.connection)) && <button type="button" className="button secondary compact" data-testid="overview-upgrade-all" aria-label="Upgrade all daemons" title="Upgrade every remote daemon older than this app" onClick={() => setUpgradeAllOpen(true)}><CircleArrowUp size={14} /><span>Upgrade all</span></button>}
-            {cards.shown && <OverviewModeSwitch mode={cards.mode} controls={cards.controls} consumeCards={runtime.consumeAgentCards} fleet={fleetView.shown} />}
+            {fleetView.shown && <OverviewModeSwitch mode={view.mode} controls={view.controls} consume={runtime.consumeFleetViews} />}
             <DashboardFilterControls filter={filter} daemons={filterDaemons} />
             {/* PR #2491 decision 2026-11-25 — while Needs you only is on, a chip beside Filter says so, and one press anywhere on it turns it off. */}
-            {cards.shown && cards.needsYouOnly && (
+            {view.needsYouOnly && (
               <button
                 type="button"
                 className="button secondary compact needs-you-chip"
                 data-testid="needs-you-chip"
                 aria-label="Needs you only: show every agent"
                 title="Needs you only is on. Press to show every agent again."
-                onClick={() => reportRefusal(cards.clickControls.setNeedsYouFilter(false), cards.clickControls.reportRefused)}
+                onClick={() => reportRefusal(view.controls.setNeedsYouFilter(false), view.controls.reportRefused)}
               ><span>Needs you only</span><X size={12} aria-hidden="true" /></button>
             )}
-            {cards.mode === "table" && <OverviewColumnPicker columns={columns} onChange={setColumns} />}
+            {view.mode === "table" && <OverviewColumnPicker columns={columns} onChange={setColumns} />}
             <button className="button secondary compact" data-testid="overview-refresh" onClick={() => void runtime.reconnect()}><RefreshCw size={14} /><span>Refresh</span></button>
             {/*
               PR #2491 decision 2026-11-25 — the Dashboard's ⋯ menu, right of
-              Refresh: Needs you only, checkable, for both views. The count on
-              it is how many agents on screen need the user, which the line
-              above the cards used to say.
+              Refresh: Needs you only, checkable. The count on it is how many
+              agents on screen need the user.
             */}
-            {cards.shown && (
-              <>
-                <MoreMenu
-                  label="More"
-                  menuLabel="More"
-                  testId="overview-more"
-                  className="more-menu"
-                  menuTestId="overview-more-menu"
-                  buttonClassName="button secondary compact more-menu-button"
-                  icon={<Ellipsis size={14} aria-hidden="true" />}
-                  describedBy={needYouDescription !== undefined ? needYouCountId : undefined}
-                  badge={needYouCount > 0 ? <span className="more-menu-count" data-testid="overview-needs-you-count" aria-hidden="true">{needYouCount}</span> : undefined}
-                  items={[{
-                    key: "needs-you-only",
-                    label: "Needs you only",
-                    testId: "overview-needs-you-only",
-                    checked: cards.needsYouOnly,
-                    title: cards.needsYouOnly ? "Show every agent again" : "Show only the agents that need you, with the agents they sit under",
-                    onSelect: () => reportRefusal(cards.clickControls.setNeedsYouFilter(!cards.needsYouOnly), cards.clickControls.reportRefused),
-                  }]}
-                />
-                {needYouDescription !== undefined && <span id={needYouCountId} hidden>{needYouDescription}</span>}
-              </>
-            )}
+            <MoreMenu
+              label="More"
+              menuLabel="More"
+              testId="overview-more"
+              menuTestId="overview-more-menu"
+              buttonClassName="button secondary compact more-menu-button"
+              icon={<Ellipsis size={14} aria-hidden="true" />}
+              describedBy={needYouDescription !== undefined ? needYouCountId : undefined}
+              badge={needYouCount > 0 ? <span className="more-menu-count" data-testid="overview-needs-you-count" aria-hidden="true">{needYouCount}</span> : undefined}
+              items={[{
+                key: "needs-you-only",
+                label: "Needs you only",
+                testId: "overview-needs-you-only",
+                checked: view.needsYouOnly,
+                title: view.needsYouOnly ? "Show every agent again" : "Show only the agents that need you",
+                onSelect: () => reportRefusal(view.controls.setNeedsYouFilter(!view.needsYouOnly), view.controls.reportRefused),
+              }]}
+            />
+            {needYouDescription !== undefined && <span id={needYouCountId} hidden>{needYouDescription}</span>}
           </div>
         </header>
 
@@ -2452,10 +2292,10 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               <button type="button" aria-label="Dismiss" onClick={() => setNewAgentNotice(undefined)}><X size={13} /></button>
             </div>
           )}
-          {cards.notice && (
-            <div className="overview-banner" role="status" data-testid="overview-card-notice">
-              <span>{displayText(cards.notice, DISPLAY_LIMITS.message)}</span>
-              <button type="button" aria-label="Dismiss" onClick={cards.dismissNotice}><X size={13} /></button>
+          {view.notice && (
+            <div className="overview-banner" role="status" data-testid="overview-view-notice">
+              <span>{displayText(view.notice, DISPLAY_LIMITS.message)}</span>
+              <button type="button" aria-label="Dismiss" onClick={view.dismissNotice}><X size={13} /></button>
             </div>
           )}
           {daemonNotice && (
@@ -2472,11 +2312,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
             `.map`, and `DaemonBody` below took a `fleetSize` for its note
             density and nothing else.
           */}
-          {cards.shown && <AgentCardsNotes cards={cardsShown} needsYouOnly={cards.needsYouOnly} cardsView={cards.mode === "cards"} uncounted={uncountedDecks} />}
-          {/* PRD #2374 — in the Cards view every deck keeps its own section and
-              header, with the daemon's own controls; a deck whose daemon has
-              cards shows them as the section's body, and one with no cards (or
-              that is not answering) keeps its usual body. */}
           {shownDecks.map((deck) => (
             <DeckGroup
               /*
@@ -2488,7 +2323,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               */
               key={deck.key}
               deck={deck}
-              cardsBody={cardsBodyFor(deck)}
+              fleetBody={view.mode === "fleet" ? fleetBodyFor(deck) : undefined}
               now={now}
               columns={columns}
               filtering={filtering}
@@ -2527,13 +2362,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               <button type="button" className="button accent compact" data-testid="overview-add-deck" onClick={() => openAddDeck()}><Server size={14} aria-hidden="true" /> Add a deck</button>
             </div>
           )}
-          {/* PR #2491 review — last in the scroll region, so it sticks to the region's foot while cards are selected and, scrolled to the end, sits below the last card rather than over it. */}
-          {cards.mode === "cards" && cards.selection && <AgentCardsSelectionBar selection={cards.selection} controls={cards.clickControls} editor={selectionEditor} />}
         </section>
       </main>
-      {cards.review && <AgentCardReviewDialog review={cards.review} controls={cards.clickControls} />}
-      {cards.batch && <AgentCardBatchDialog view={cards.batch} controls={cards.clickControls} daemonName={batchDaemonName} />}
-      {cardActionsEditor.view && <AgentCardActionsEditor view={cardActionsEditor.view} editor={cardActionsEditor} />}
       {interruptedDialogView}
       {confirm && <ConfirmDialog state={confirm} onClose={() => setConfirm(undefined)} />}
       {upgrade && <UpgradeDialog target={upgrade} runtime={runtime} onClose={() => setUpgrade(undefined)} />}
@@ -2566,7 +2396,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       )}
     </div>
   );
-  return <SavedTaskContext.Provider value={savedTaskControls}><OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}</RowCardsContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider></SavedTaskContext.Provider>;
+  return <SavedTaskContext.Provider value={savedTaskControls}><OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}>{overviewScreen}</StopControlsContext.Provider></OpenAgentContext.Provider></SavedTaskContext.Provider>;
 }
 
 /** One deck of the fleet, as {@link AgentOverview} prepares it for rendering. */
@@ -2580,7 +2410,7 @@ interface FleetDeck {
   sections: OverviewSection[];
   /** How many of {@link agents} the filter shows. */
   shownCount: number;
-  /** The agents the filter shows (all of {@link agents} while none is set): the Cards view shows their cards. */
+  /** The agents the filter shows (all of {@link agents} while none is set). */
   matchingAgents: OverviewAgent[];
   /** PR #2491 decision 2026-11-25 — `sections` hold only the rows Needs you only keeps (the Table view). */
   needsYouOnly?: boolean;
@@ -2588,24 +2418,11 @@ interface FleetDeck {
   connected: boolean;
 }
 
-/**
- * Whether the dashboard filter (issue #1496) shows `card`: its agent is one of
- * the deck's `matching` agents. The filter is applied to the cards as it is to
- * the table rows, on the same facts; it changes which cards are shown, never
- * their order or what they say (PRD #2374 review).
- */
-function cardMatchesFilter(card: PlacedCard, matching: readonly OverviewAgent[]): boolean {
-  return matching.some((agent) => cardIsAgent(card.entry, agent));
-}
-
-/**
- * Whether `entry` is the card of `agent`: the same id, listed by the same
- * daemon process when both name one. Agent ids are per-process, so a card from
- * before a restart is not the card of the newer agent that took its id.
- */
-function cardIsAgent(entry: Pick<AgentCardEntry, "agent_id" | "instance_id">, agent: Pick<OverviewAgent, "id" | "incarnation">): boolean {
-  return agent.id === entry.agent_id
-    && (agent.incarnation === undefined || entry.instance_id === "" || entry.instance_id === agent.incarnation);
+/** What the ⋯ menu's count says: how many agents need the user, and which daemons are not answering and so not counted. */
+function needsYouCountDescription(count: number, silent: readonly string[]): string | undefined {
+  const counted = count > 0 ? `${count} ${count === 1 ? "agent needs" : "agents need"} you` : undefined;
+  if (silent.length === 0) return counted;
+  return `${counted ?? "No agent needs you"}. ${silent.join(", ")} ${silent.length === 1 ? "is" : "are"} not answering, so ${silent.length === 1 ? "its" : "their"} agents are not counted.`;
 }
 
 /** One group as the filter leaves it: its matching agents, or a line saying none match. */
@@ -2688,7 +2505,7 @@ function dropHalf(element: HTMLElement, clientY: number): "before" | "after" {
 /** The `dataTransfer` type a dragged daemon handle carries, so a drop of anything else is not taken for one. */
 const DECK_DRAG_TYPE = "application/x-dot-agent-deck-deck";
 
-function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overrideError, startError, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems, move }: {
+function DeckGroup({ deck, fleetBody, now, columns, filtering, fleetSize, overrideError, startError, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems, move }: {
   /** Issue #2801 — moving this daemon's section; absent while it is the only one. */
   move?: DeckMoveControls;
   /** PRD #1790 stage 2 — this deck's interrupted work banner, while its daemon lists any. */
@@ -2696,8 +2513,8 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
   /** PR #2491 decision 2026-11-25 — the items of this daemon's ⋯ menu; no menu while it has none. */
   moreItems?: readonly MoreMenuItem[];
   deck: FleetDeck;
-  /** PRD #2374 — in the Cards view, this deck's cards, shown in place of its agent table. */
-  cardsBody?: ReactNode;
+  /** PRD #2557 — in the Fleet view, this deck's fleet views, shown in place of its agent table. */
+  fleetBody?: ReactNode;
   now: number;
   columns: OverviewColumnId[];
   /** Whether the dashboard filter is set (issue #1496). */
@@ -2898,7 +2715,7 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
             menuLabel={`More for ${deckName(connection)}`}
             testId="daemon-more"
             menuTestId="daemon-more-menu"
-            className="more-menu daemon-more"
+            className="daemon-more"
             buttonClassName="button secondary compact more-menu-button"
             icon={<Ellipsis size={13} aria-hidden="true" />}
             items={moreItems}
@@ -2926,7 +2743,7 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
       {deck.connected && interruptedBanner}
 
       <div className="daemon-group-body">
-        {cardsBody ?? <DaemonBody
+        {fleetBody ?? <DaemonBody
           agents={deck.agents}
           sections={deck.sections}
           filtering={filtering}
@@ -3715,15 +3532,6 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               />
             )}
             {/*
-              Issue #2454 — the daemon's Needs you, beside the name rather than
-              among the controls at the end of the cell: the name column is the
-              table's permanent column, so the badge shows whichever columns are
-              hidden, and the controls no longer move when it comes and goes. It
-              is a label, not a control: a click on it opens the agent like the
-              rest of the row.
-            */}
-            {rowCard?.entry.needs_you && <span className="overview-needs-you" data-testid="overview-needs-you" title={needsYouSentence(rowCard.entry)}>Needs you</span>}
-            {/*
               PRD #1790 PR C — the TUI card's restore-warning row, in its words:
               the deck saw this agent start outside its launcher. Display only,
               so it opens the agent like the rest of the row.
@@ -3745,7 +3553,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
                 {savedTaskState.message && <span role="status">{savedTaskState.message}</span>}
               </span>
             )}
-            {(stopControls || (rowCard && rowCards)) && (
+            {stopControls && (
               <span className="overview-row-actions">
                 {/*
                   PRD #1223 U4 — stop this one agent, on the deck it is on. On the
@@ -3763,7 +3571,6 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
                     onClick={() => stopControls.stopAgent(agent)}
                   ><CircleStop size={12} /></button>
                 )}
-                {rowCard && rowCards && <OverviewRowCard card={rowCard} name={name} rowKey={agentDomKey(agent)} open={rowCards.rowMenu === agentDomKey(agent)} controls={rowCards.controls} />}
               </span>
             )}
           </td>
@@ -3882,12 +3689,9 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
     longer be selected, and each cell's `title` (the full path, the full prompt,
     the exact instants) would never show on hover. The row is ONE Tab stop per
     agent, named "Open <name> agent", as the icon was; a key pressed on one of
-    the row's own controls (Close, the ⋯ menu, the PR badge) is that control's,
+    the row's own controls (Close, the PR badge) is that control's,
     and never also opens the row.
   */
-  /* PRD #2374 — this row's card, while the cards are shown. */
-  const rowCards = useContext(RowCardsContext);
-  const rowCard = rowCards?.cardFor(agent.daemonId, agent.id, agent.incarnation);
   const openFromRow = openAgent && ((event: MouseEvent<HTMLTableRowElement>) => {
     if (clickLandedOnRowControl(event) || clickFinishedSelection(event.currentTarget)) return;
     openAgent(agent);

@@ -3,7 +3,7 @@ import { createDeckBridge, type DeckBridge } from "./bridge";
 import type { FleetControlRequest, FleetViewBridge, FleetViews } from "../test/fleetView";
 import dispatcherMessages from "../data/fleet-view.dispatcher.json";
 
-/** Browser fixture inspection seam, analogous to __dadFixtureCards. */
+/** Browser fixture inspection seam. */
 interface FixtureFleetViewHook {
   snapshot(): FleetViews;
   push(next: FleetViews): void;

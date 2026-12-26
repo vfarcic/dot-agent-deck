@@ -3409,7 +3409,7 @@ impl FleetDispatcherDto {
             dispatcher_pane_id: row.dispatcher_pane_id,
             agent_id: row.agent_id,
             name: fleet_clamp(&row.name, FLEET_MAX_NAME_CHARS),
-            status: if dot_agent_deck::agent_cards::status_severity(&row.status) < 10 {
+            status: if dot_agent_deck::fleet_view_store::is_status_name(&row.status) {
                 row.status
             } else {
                 "unknown".to_string()
@@ -3489,8 +3489,7 @@ impl From<dot_agent_deck::fleet_view_store::FleetViewRequestResult> for FleetVie
 pub(crate) fn fleet_checked_ref(
     fact: dot_agent_deck::fleet_view_store::FleetCheckedRef,
 ) -> serde_json::Value {
-    use dot_agent_deck::agent_cards::CheckResult;
-    use dot_agent_deck::fleet_view_store::FleetCheckedRef;
+    use dot_agent_deck::fleet_view_store::{CheckResult, FleetCheckedRef};
     use dot_agent_deck::pull_request_info::MainCiResult;
     use serde_json::json;
     let unavailable = |reason: String, detail: Option<String>| json!({ "status": "unavailable", "reason": reason, "detail": detail });

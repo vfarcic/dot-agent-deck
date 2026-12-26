@@ -6,7 +6,7 @@
 //! inside a dispatcher's pane and sends its view over the hook socket,
 //! authenticated by the pane's hook capability token, and only after the
 //! daemon confirms on the same connection that it stores fleet views
-//! ([`crate::event::FLEET_VIEW`]), as `card publish` does.
+//! ([`crate::event::FLEET_VIEW`]).
 //!
 //! PRD #2737: `send --sections` (sections of the stored page, by id),
 //! `send --reply` (a reply kept beside the view) and `get` (the view the
@@ -14,17 +14,17 @@
 //! that also confirmed [`crate::event::FLEET_VIEW_UPDATES`]: an older one
 //! is sent nothing and the command exits 2.
 //!
-//! Exit codes, as `card publish`'s: 0 done; 1 refused, invalid input or
+//! Exit codes: 0 done; 1 refused, invalid input or
 //! failed (the message names a stable `[code]`, and a refused view lists
 //! every reason); 2 the running daemon does not support fleet views; 3 no
 //! deck daemon is running.
 
 use std::io::Read;
 
-use crate::agent_cards_cli::{
+use crate::close_cli::{EXIT_DAEMON_TOO_OLD, EXIT_OK, EXIT_REFUSED, EXIT_UNREACHABLE};
+use crate::pane_cli::{
     CODE_NO_DAEMON, CODE_NOT_IN_PANE, CODE_UNCONFIRMED, CODE_UNSUPPORTED, pane_identity,
 };
-use crate::close_cli::{EXIT_DAEMON_TOO_OLD, EXIT_OK, EXIT_REFUSED, EXIT_UNREACHABLE};
 use crate::roles_cli::CliOutput;
 
 /// The code `fleet send` names when the view could not be read.
