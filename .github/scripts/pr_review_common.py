@@ -522,6 +522,34 @@ def pr_changed_paths(repo, number):
     )
 
 
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
+_ARTIFACT_ACTION = re.compile(r"^[+-].*actions/(?:download|upload)-artifact\b", re.MULTILINE)
+
+
+def changes_signing_job_actions(files):
+    """Does this diff change an artifact action in release.yml? (issue #3031)
+
+    Those two actions run in the job that holds the Apple signing key, so
+    `renovate.json` holds their updates for a person to read. A toolchain bump
+    edits release.yml too and is not this. `files` are `{filename, patch}` rows;
+    GitHub omits `patch` when it is too large, and an unreadable patch of that
+    file counts as a change, since the check cannot rule one out.
+    """
+    for row in files:
+        if row.get("filename") == RELEASE_WORKFLOW:
+            patch = row.get("patch")
+            return not patch or bool(_ARTIFACT_ACTION.search(patch))
+    return False
+
+
+def pr_file_patches(repo, number):
+    """`{filename, patch}` for every file the pull request touches."""
+    return gh_json_paginated(
+        "api", f"repos/{repo}/pulls/{number}/files", "--paginate",
+        "--jq", "[.[] | {filename, patch}]",
+    )
+
+
 # Issue #1270: who counts as an INDEPENDENT review of a pull request.
 #
 # Not this workflow (it is the actor being gated), not the pull request's own
@@ -860,12 +888,25 @@ def independent_review_evidence(
     return None
 
 
-def describe_independent_review(evidence):
+# Issue #3031. The rubric's section title is quoted in it, and
+# `the_renovate_path_is_wired_from_the_selector_to_the_rubric` pins the two.
+RENOVATE_PATH_NOTE = (
+    " (Renovate opened this pull request, so review it under the rubric's section "
+    '"A pull request Renovate opened")'
+)
+
+
+def describe_independent_review(evidence, author=None):
     """The one line the agent is handed about independent coverage (issue #1754).
 
     Written for the agent's prompt, so it states the finding and where it came
     from, and says outright when there is none -- an empty string would read as
     "nobody computed this", which is a different statement.
+
+    For an `author` the integrity filter applies to, the line also says which
+    rubric section governs the review (issue #3031), so the agent does not work
+    that out from the pull request's own content. A head with no coverage gets
+    no such note: the answer there is INSUFFICIENT whoever opened it.
     """
     if not evidence:
         return (
@@ -876,7 +917,10 @@ def describe_independent_review(evidence):
             "commit it reviewed, issue #3008)"
         )
     # No URL, and no id (issue #1847): see `independent_review_evidence`.
-    return f"{evidence['login']}, through its {evidence['artefact']}"
+    line = f"{evidence['login']}, through its {evidence['artefact']}"
+    if author in INTEGRITY_FILTERED_AUTHORS:
+        line += RENOVATE_PATH_NOTE
+    return line
 
 
 # Issue #1629: how many automatic re-reviews one head may get after an
@@ -891,19 +935,24 @@ def describe_independent_review(evidence):
 # sweep, and it is bounded the same way: by the two scheduled sweeps a day.
 INSUFFICIENT_RETRIES_PER_HEAD = 1
 
-# Issue #1847: the pull request authors, among REVIEW_AUTHORS in
+# Issues #1847 and #3031: the pull request authors, among REVIEW_AUTHORS in
 # pr-review-batch.yml, that gh-aw's integrity filter applies to: accounts
 # without write access to this repository. On a pull request one of them
-# opened, the filter withholds the independent review from the agent's reads,
-# and the rubric's priority 1 then fixes the verdict at INSUFFICIENT; a retry
-# would be one more agent run that can only repeat it. Keep this the one place
-# that names them. `vfarcic` owns the repository and `prageethw` read back
-# `write` on 2026-11-04, so Renovate is the only such author today; an account
-# added to REVIEW_AUTHORS without write access belongs here too.
+# opened, the filter empties the agent's issue-comments read, so the agent
+# cannot judge Qodo's summary comment. Such a pull request is reviewed under the
+# rubric's "A pull request Renovate opened" section instead: the agent reads the
+# whole diff itself, and the vote job refuses an APPROVE whose `covered_paths`
+# do not reach every changed file. The independent review is still required;
+# the vote job reads it from the unfiltered API.
+#
+# Keep this the one place that names them. `vfarcic` owns the repository and
+# `prageethw` read back `write` on 2026-11-04, so Renovate is the only such
+# author today. Before adding another, note that the rubric's section is written
+# for dependency updates.
 INTEGRITY_FILTERED_AUTHORS = frozenset({"app/renovate"})
 
 
-def insufficient_retry_due(verdicts_at_head, evidence, author):
+def insufficient_retry_due(verdicts_at_head, evidence):
     """Should the sweep review a head again although it already has a verdict?
 
     The selector's idempotence skips any head with a verdict, which is right
@@ -920,27 +969,12 @@ def insufficient_retry_due(verdicts_at_head, evidence, author):
         state of its own -- the verdict comments are the state;
       * an independent review covers the head now (`evidence`), because the
         abstention the rubric REQUIRES is "nothing independent has read this
-        head", and re-running into that answer would spend a call to repeat it;
-      * the pull request's `author` is not one the integrity filter applies to
-        (`retry_can_change_the_verdict`), for the same reason: there the rubric
-        requires the abstention whatever the coverage (#1847).
+        head", and re-running into that answer would spend a call to repeat it.
 
     `verdicts_at_head` must already be filtered to trusted verdicts at this
     head, which is what `trusted_verdicts_at` returns.
     """
-    return (
-        bool(evidence)
-        and retry_can_change_the_verdict(author)
-        and retry_budget_left(verdicts_at_head)
-    )
-
-
-def retry_can_change_the_verdict(author):
-    """False for an author whose abstention the rubric fixes (#1847).
-
-    Needs no read at all, so the selector checks it before the evidence reads.
-    """
-    return author not in INTEGRITY_FILTERED_AUTHORS
+    return bool(evidence) and retry_budget_left(verdicts_at_head)
 
 
 def retry_budget_left(verdicts_at_head):
@@ -986,6 +1020,48 @@ def coverage_gap(verdicts, changed_paths):
             continue
         covered.update(p for p in paths if isinstance(p, str))
     return sorted(set(changed_paths) - covered)
+
+
+# Issue #3031: how much of the earlier verdicts the coverage line may carry.
+EARLIER_PATHS_SHOWN = 200
+EARLIER_REASONS_CHARS = 4000
+_PLAIN_PATH = re.compile(r"[A-Za-z0-9._/@+-]+")
+
+
+def describe_earlier_verdicts(verdicts, changed_paths):
+    """What this workflow's earlier verdicts at this head left open (#3031).
+
+    The agent normally reads its own earlier verdicts from the issue comments,
+    and the integrity filter empties that list on a filtered author's pull
+    request. So a second pass there is told which files are still uncovered and
+    why each earlier pass did not approve. The reasons matter as much as the
+    files: a pass that covered everything but could not settle a behaviour must
+    not be followed by an approval that never heard of it.
+
+    `verdicts` must already be trusted ones at this head (`trusted_verdicts_at`).
+    A changed path with unusual characters is counted, not printed, because a
+    file name is the pull request's own text and this line goes into a prompt.
+    """
+    gap = coverage_gap(verdicts, changed_paths)
+    plain = [p for p in gap if _PLAIN_PATH.fullmatch(p)]
+    shown = plain[:EARLIER_PATHS_SHOWN]
+    if gap:
+        files = "do not cover these changed files: " + ", ".join(shown)
+        if len(gap) > len(shown):
+            files += f" (and {len(gap) - len(shown)} more, not listed)"
+    else:
+        files = "cover every changed file"
+    reasons = " | ".join(
+        " ".join(str(r).split())
+        for v in verdicts
+        for r in (v.get("reasons") if isinstance(v.get("reasons"), list) else [])
+    )
+    if len(reasons) > EARLIER_REASONS_CHARS:
+        reasons = reasons[:EARLIER_REASONS_CHARS] + " [cut short]"
+    return (
+        f"; {len(verdicts)} earlier verdict(s) by this workflow at this head {files}; "
+        f"their reasons: {reasons or '(none given)'}"
+    )
 
 
 def focus_pass_requested(flag, only_pr):
@@ -1048,6 +1124,7 @@ NO_VOTE_MARKER = "**No vote cast**"
 NO_INDEPENDENT_REVIEW_MARKER = "No independent review covers this head"
 INSUFFICIENT_MARKER = "my verdict was `INSUFFICIENT`"
 AUTO_MERGE_ARMED_MARKER = "**Auto-merge is armed on this pull request.**"
+SIGNING_ACTIONS_MARKER = "An action that runs beside the Apple signing key changes here"
 
 
 def already_reviewed_at(reviews, sha, app_login):
