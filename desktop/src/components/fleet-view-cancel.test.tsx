@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentOverview } from "./AgentOverview";
-import { FLEET_MESSAGE_LABEL, FLEET_MESSAGE_SOURCE_ID } from "./FleetView";
+import { BriefOverview as AgentOverview } from "../test/briefView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { DECK, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, livePage, messagesWith, type FleetViews } from "../test/fleetView";
@@ -53,12 +52,11 @@ const WAITING = { state: "queued", typedState: "waiting", waitReason: "agent_bus
 function draw(views: FleetViews) {
   const runtime = Object.assign(fleetRuntime(views), {
     cancelTypedPress: vi.fn(async (_id: string, _deck: string): Promise<void> => undefined),
-    sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })),
   });
   const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
   let drawn: ReturnType<typeof render> | undefined = render(tree(views));
   let shown = views;
-  const show = () => fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  const show = () => fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
   show();
   const update = async (current: FleetViews) => {
     shown = current;
@@ -246,24 +244,18 @@ describe("desktop/fleet-view — a cancelled press is settled at once (PRD #2737
   });
 
   /** Press the button, or send a message, and lose the deck's answer; then ask Check again, whose answer comes when `answer` is called. `pressedAt` is when it was sent; the clock stands five minutes later once it was asked. */
-  async function askedAgain(what: Shape | "a message") {
-    const shape = what === "a message" ? "a structured button" : what;
-    const source = what === "a message" ? FLEET_MESSAGE_SOURCE_ID : SHAPES[shape].source;
+  async function askedAgain(what: Shape) {
+    const shape = what;
+    const source = SHAPES[shape].source;
     const pressedAt = Date.parse(SENT_AT);
     const clock = vi.spyOn(Date, "now").mockReturnValue(pressedAt);
     const fleet = draw(listing(shape));
     const lost = new FleetControlUnanswered("the answer was not read", true);
     let answer!: (status: unknown) => void;
     fleet.runtime.typedPressStatus.mockImplementationOnce((() => new Promise((resolve) => { answer = resolve; })) as never);
-    if (what === "a message") {
-      fleet.runtime.sendFleetViewMessage.mockRejectedValueOnce(lost);
-      fireEvent.change(screen.getByLabelText(FLEET_MESSAGE_LABEL), { target: { value: TEXT } });
-      await click(within(dispatcher()).getByRole("button", { name: "Send" }));
-    } else {
-      fleet.runtime.sendFleetControl.mockRejectedValueOnce(lost);
-      await press(shape);
-    }
-    const { requestId } = what === "a message" ? fleet.runtime.sendFleetViewMessage.mock.calls[0][0] : fleet.sent()[0];
+    fleet.runtime.sendFleetControl.mockRejectedValueOnce(lost);
+    await press(shape);
+    const { requestId } = fleet.sent()[0];
     await click(within(dispatcher()).getByRole("button", { name: /^Check again/ }));
     clock.mockReturnValue(pressedAt + 5 * 60_000);
     return {
@@ -281,10 +273,10 @@ describe("desktop/fleet-view — a cancelled press is settled at once (PRD #2737
   const LEFT_WORDS = "the text was left in its input box. Check its pane.";
   const clockOf = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
-  /// Scenario: a structured button's press, or a message, loses its answer. While Check again is being answered, a listing shows it waiting and the next one lacks it; five minutes after the press the answer is that it was cancelled or failed. Its line says when it was sent, not when Check again was answered.
-  it.each((["a structured button", "a message"] as const).flatMap((what) => (["cancelled", "failed"] as const).map((state) => [what, state] as const)))("desktop/fleet-view/050: the line of %s Check again says %s has the time it was sent", async (what, state) => {
+  /// Scenario: a structured button's press, loses its answer. While Check again is being answered, a listing shows it waiting and the next one lacks it; five minutes after the press the answer is that it was cancelled or failed. Its line says when it was sent, not when Check again was answered.
+  it.each((["a structured button"] as const).flatMap((what) => (["cancelled", "failed"] as const).map((state) => [what, state] as const)))("desktop/fleet-view/050: the line of %s Check again says %s has the time it was sent", async (what, state) => {
     const asked = await askedAgain(what);
-    if (what !== "a message") await asked.list(WAITING);
+    await asked.list(WAITING);
     await asked.list();
     await asked.answer(state);
     expect(asked.said()).toContain(`Sent ${clockOf(Date.parse(SENT_AT))}`);
@@ -299,27 +291,12 @@ describe("desktop/fleet-view — a cancelled press is settled at once (PRD #2737
     "before the answer": async (asked: Asked) => { await asked.list(LEFT); await asked.answer("failed"); },
     "before the answer, and is dropped before it": async (asked: Asked) => { await asked.list(LEFT); await asked.list(); await asked.answer("failed"); },
   } as const;
-  /// Scenario: Check again hears that a press or message failed, which gives no reason, and a listing says the text was left in the input box: after the answer, also with an older listing behind it, or before it. Once the deck drops it from its list, the line still says the text was left there and to check the pane; a page's button, which keeps the answer's own words, says to check the pane too.
-  it.each(([...BOTH, "a message"] as const).flatMap((what) => (Object.keys(REASON) as (keyof typeof REASON)[]).map((when) => [what, when] as const)))("desktop/fleet-view/050: %s that failed keeps the reason a listing gave %s", async (what, when) => {
+  /// Scenario: Check again hears that a press failed, which gives no reason, and a listing says the text was left in the input box: after the answer, also with an older listing behind it, or before it. Once the deck drops it from its list, the line still says the text was left there and to check the pane; a page's button, which keeps the answer's own words, says to check the pane too.
+  it.each((BOTH).flatMap((what) => (Object.keys(REASON) as (keyof typeof REASON)[]).map((when) => [what, when] as const)))("desktop/fleet-view/050: %s that failed keeps the reason a listing gave %s", async (what, when) => {
     const asked = await askedAgain(what);
     await REASON[when](asked);
     await asked.list();
     expect(asked.said()).toContain(what === "a page's button" ? "Check the dispatcher's pane before you send it again." : LEFT_WORDS);
   });
 
-  /// Scenario: a message to the dispatcher waits and is cancelled, then the listings fail, lack it or are older. Its text is back in the field, as for any message that was not sent, and no Cancel is left.
-  it.each(["the next listing fails", "the next listing lacks the press", "an older listing still shows it waiting", "a listing lacks it, then an older one shows it waiting"] as const)("desktop/fleet-view/050: a cancelled message is back in its field when %s", async (after) => {
-    const fleet = draw(listing("a structured button"));
-    const field = () => screen.getByLabelText<HTMLTextAreaElement>(FLEET_MESSAGE_LABEL);
-    fireEvent.change(field(), { target: { value: "Hold the release" } });
-    await click(within(dispatcher()).getByRole("button", { name: "Send" }));
-    const { requestId } = fleet.runtime.sendFleetViewMessage.mock.calls[0][0];
-    const waiting = [delivery(requestId, FLEET_MESSAGE_SOURCE_ID, WAITING, "Hold the release")];
-    await fleet.update(listing("a structured button", waiting));
-    expect(field()).toHaveValue("");
-    await click(cancels()[0]);
-    await AFTER[after]({ ...fleet, requestId, waiting }, "a structured button");
-    expect(field()).toHaveValue("Hold the release");
-    expect(cancels()).toHaveLength(0);
-  });
 });

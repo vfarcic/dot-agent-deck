@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AgentOverview } from "./AgentOverview";
+import { BriefOverview as AgentOverview } from "../test/briefView";
 import { FLEET_CONTROL_UNCERTAIN } from "./FleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
@@ -56,7 +56,7 @@ function draw(views = decisionViews()) {
   const runtime = fleetRuntime(views);
   const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
   const drawn = render(tree(views));
-  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
   return { runtime, update: (current: FleetViews) => drawn.rerender(tree(current)) };
 }
 

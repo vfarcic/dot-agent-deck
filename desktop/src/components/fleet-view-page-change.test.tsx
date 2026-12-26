@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { AgentOverview } from "./AgentOverview";
+import { BriefOverview as AgentOverview } from "../test/briefView";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_DECISION } from "../lib/fleetPage";
 import { DECK, PANE, VIEW_ID, fleetRuntime, fleetViews, livePage, messagesWith, type FleetViews } from "../test/fleetView";
@@ -52,7 +52,7 @@ function draw(views: FleetViews) {
   const runtime = fleetRuntime(views);
   const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
   const drawn = render(tree(views));
-  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
   return {
     runtime, tree,
     sent: () => runtime.sendFleetControl.mock.calls.map(([request]) => request.text),
@@ -446,7 +446,7 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     expect(document.activeElement, "after a new theme").toBe(dismiss);
   });
 
-  /// Scenario: open Fleet on a page. Its buttons send at once: the user came to this page.
+  /// Scenario: open Brief in the agent pane on a page. Its buttons send at once: the user came to this page.
   it("desktop/fleet-view/056: the page shown when the user opens Fleet sends at once", async () => {
     const fleet = draw(listing(page(one("a", "Merge"))));
     await press(held(), "#a");
@@ -594,7 +594,7 @@ describe("desktop/fleet-view — words set as the new page is drawn (PRD #2737)"
     const settled = new Promise<void>((resolve) => { done = resolve; });
     const tree = (current: FleetViews, at: number) => <><AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} /><AfterCommit at={at} then={click} done={done} /></>;
     root.render(tree(views, 7));
-    fireEvent.click(await screen.findByRole("radio", { name: "Fleet" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Brief" }));
     await waitFor(() => expect(iframe()).not.toBeNull());
     livePage(iframe());
     win = iframe().contentWindow;

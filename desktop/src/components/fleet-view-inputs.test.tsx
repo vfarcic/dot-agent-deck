@@ -1,8 +1,7 @@
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentOverview } from "./AgentOverview";
+import { BriefOverview as AgentOverview } from "../test/briefView";
 import { FleetDeckBody, type FleetDeckControls } from "./FleetView";
-import { useFleetView } from "../hooks/useFleetView";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { DECK, PANE, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
 import type { FleetViews } from "../types";
@@ -37,7 +36,7 @@ describe("desktop/fleet-view — prototype-named ids (review of 2026-11-28, find
     const runtime = fleetRuntime(fleetViews(messagesWith([{ id: "__proto__", component: "PromptButton", agent: "dispatcher", text: "Hold it" }])));
     runtime.sendFleetControl.mockRejectedValueOnce(new Error("the deck refused it")).mockResolvedValueOnce({ messageId: "m-held" });
     render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const view = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     await act(async () => { fireEvent.click(within(view).getByRole("button", { name: "Hold it" })); });
     expect(within(view).getByRole("alert").textContent).toBe("Not sent: the deck refused it");
@@ -61,26 +60,24 @@ function inputViews(viewId: string, revision = 1): FleetViews {
 }
 
 describe("desktop/fleet-view — input belongs to the view it was made in (review of 2026-11-28)", () => {
-  /// Scenario: in dispatcher A's view (revision 1) pick `merge` and type an answer; A is replaced in the same pane by dispatcher B, whose view is also revision 1 with the same paths but a new identity. B's values start from its own view, not A's.
-  it("a replacing view at the same revision starts from its own values", async () => {
+  /// Scenario: choose merge and type an answer in one publication, then replace it at the same revision. The actual controls return to the new publication's starting values.
+  it("a replacing view at the same revision starts from its own values", () => {
     const runtime = fleetRuntime(inputViews("view-a") as never);
-    let listing = inputViews("view-a");
-    const { result, rerender } = renderHook(() => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: listing } } as never, shown: true, open: true }));
-    act(() => {
-      result.current.setValueFor(DECK)(PANE, "/how", "merge");
-      result.current.setValueFor(DECK)(PANE, "/note", "private to A");
-    });
-    expect(result.current.valuesFor(DECK)(PANE).get("/note")).toBe("private to A");
-    listing = inputViews("view-b");
-    rerender();
-    expect([...result.current.valuesFor(DECK)(PANE)]).toEqual([]);
+    const { rerender } = render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
+    fireEvent.click(screen.getByRole("button", { name: "merge" }));
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "private to A" } });
+    expect(screen.getByRole("button", { name: "Do merge: private to A" })).toBeVisible();
+    rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: inputViews("view-b") } } as never} />);
+    expect(screen.getByLabelText("Note")).toHaveValue("as planned");
+    expect(screen.getByRole("button", { name: "Do hold: as planned" })).toBeVisible();
   });
 
   /// Scenario: draw dispatcher A's view, pick `merge` with the mouse and type an answer, then replace A with B at the same revision. The chips and the field show B's starting values, and B's button shows its own text.
   it("the drawn controls show the replacing view's own values", () => {
     const runtime = fleetRuntime(inputViews("view-a") as never);
     const { rerender } = render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const view = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     fireEvent.click(within(view()).getByRole("button", { name: "merge" }));
     fireEvent.change(within(view()).getByLabelText("Note"), { target: { value: "private to A" } });
@@ -103,27 +100,6 @@ describe("desktop/fleet-view — a button's tooltip names its real recipient (re
   });
 });
 
-describe("desktop/fleet-view — the backend is told whether Fleet is open (round-2 report, item 7)", () => {
-  /// Scenario: mount the overview's Fleet state with Table on screen, switch to Fleet, back to Table, then unmount while Fleet is open. The backend is told closed, open, closed, and closed again on unmount; with the flag off (not shown) it is only ever told closed.
-  it("says open only while Fleet is on screen", () => {
-    const fleetViewOpen = vi.fn();
-    const runtime = { ...fleetRuntime(), fleetViewOpen };
-    const { rerender, unmount } = renderHook(({ open, shown }) => useFleetView({ runtime: runtime as never, shown, open }), { initialProps: { open: false, shown: true } });
-    expect(fleetViewOpen.mock.calls).toEqual([[false]]);
-    rerender({ open: true, shown: true });
-    expect(fleetViewOpen.mock.calls).toEqual([[false], [true]]);
-    rerender({ open: false, shown: true });
-    expect(fleetViewOpen.mock.calls).toEqual([[false], [true], [false], [false]]);
-    rerender({ open: true, shown: true });
-    unmount();
-    expect(fleetViewOpen.mock.calls).toEqual([[false], [true], [false], [false], [true], [false]]);
-    fleetViewOpen.mockClear();
-    const hidden = renderHook(() => useFleetView({ runtime: runtime as never, shown: false, open: true }));
-    hidden.unmount();
-    expect(fleetViewOpen.mock.calls.every(([open]) => open === false)).toBe(true);
-  });
-});
-
 describe("desktop/fleet-view — options and literal braces are drawn and sent whole (round 10 of the 2026-11-28 review)", () => {
   /// Scenario: a ChoicePicker offers two options at the catalog's longest (200 characters) that differ only in their last character, shown as chips, beside a button "Ship {/pick}". Both chips show their whole text; picking the second makes the button show and send exactly it.
   it("an option at the catalog's maximum length is drawn whole, picks and sends exactly", async () => {
@@ -135,7 +111,7 @@ describe("desktop/fleet-view — options and literal braces are drawn and sent w
       { id: "ship", component: "PromptButton", agent: "dispatcher", text: "Ship {/pick}" },
     ])) as never);
     render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const view = within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`));
     expect(view.getByRole("button", { name: first }).textContent).toBe(first);
     fireEvent.click(view.getByRole("button", { name: second }));
@@ -150,7 +126,7 @@ describe("desktop/fleet-view — options and literal braces are drawn and sent w
     const text = "Tail {/tmp/a.log} and {/x y}";
     const runtime = fleetRuntime(fleetViews(messagesWith([{ id: "tail", component: "PromptButton", agent: "dispatcher", text }])) as never);
     render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const button = within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).getByRole<HTMLButtonElement>("button", { name: text });
     expect(button.disabled).toBe(false);
     await act(async () => { fireEvent.click(button); });

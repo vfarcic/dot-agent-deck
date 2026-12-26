@@ -2,11 +2,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentOverview } from "./AgentOverview";
-import { FLEET_CONTROL_UNCERTAIN, FLEET_CONTROL_UNCERTAIN_TYPED, FLEET_MESSAGE_SOURCE_ID, FLEET_MESSAGE_UNCONFIRMED_TYPED, fleetForgottenWords, fleetRestartLostWords } from "./FleetView";
+import { BriefOverview as AgentOverview } from "../test/briefView";
+import { FLEET_CONTROL_UNCERTAIN, FLEET_CONTROL_UNCERTAIN_TYPED, fleetForgottenWords, fleetRestartLostWords } from "./FleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
-import { FLEET_MESSAGE_WHOLE_VIEW_LINE, FLEET_PRESS_WHOLE_VIEW_LINE } from "../lib/typedDelivery";
 import { domIdentity } from "../lib/displayText";
 import { CONTROL_TEXT, DECK, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, livePage, messagesWith, type FleetViews } from "../test/fleetView";
 
@@ -35,11 +34,10 @@ const pressed = (typed: Record<string, unknown>, state: Delivery["state"] = "que
 function draw(views: FleetViews) {
   const runtime = Object.assign(fleetRuntime(views), {
     cancelTypedPress: vi.fn(async (_id: string, _deck: string) => undefined),
-    sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })),
   });
   const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
   const drawn = render(tree(views));
-  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
   return { runtime, update: (current: FleetViews) => drawn.rerender(tree(current)) };
 }
 
@@ -99,11 +97,10 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     const views = twoButtonPage(textA, "Button B is refused");
     const runtime = Object.assign(fleetRuntime(views), {
       cancelTypedPress: vi.fn(async (_id: string, _deck: string) => undefined),
-      sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })),
     });
     const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
     let drawn = render(tree(views));
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const pressPage = async (text: string, actionId: string) => {
       const iframe = dispatcher().querySelector("iframe")!;
       await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", kind: "prompt", actionId, text } })); });
@@ -120,7 +117,6 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(dock(), "Dismiss hides A's outcome").not.toHaveTextContent(textA);
     expect(runtime.sendFleetControl, "Dismiss sends nothing").toHaveBeenCalledTimes(1);
     expect(runtime.cancelTypedPress).not.toHaveBeenCalled();
-    expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
     runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
     await pressPage("Button B is refused", "b");
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
@@ -128,7 +124,7 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(dock(), "a later refused press must not bring A's dismissed outcome back").not.toHaveTextContent(textA);
     drawn.unmount();
     drawn = render(tree(structuredClone(failed)));
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     expect(dock(), "leaving the Dashboard and coming back keeps A dismissed").not.toHaveTextContent(textA);
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
   });
@@ -270,6 +266,7 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     const requestId = runtime.sendFleetControl.mock.calls[0][0].requestId;
     if (outcome === "no-answer") {
       await act(async () => { reject(new FleetControlUnanswered("the deck did not answer", true)); });
+
       const warning = within(dispatcher()).getByRole("status");
       expect(warning).toHaveTextContent(/not confirmed|no answer/i);
       expect(warning).toHaveTextContent(HTML_PROMPT.replace(/\s+/g, " "));
@@ -337,23 +334,12 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(receipt).toHaveTextContent("dot-agent-deck hooks install --agent opencode");
   });
 
-  /// Scenario: a message from "Message the dispatcher" waits while there is text in the dispatcher's input box: its receipt says so with a Cancel, and nothing quotes the line the deck adds to a message (issue #3010).
-  it("a waiting message says why and can be cancelled, and the line the deck adds is not shown", async () => {
-    const { runtime } = draw(withDeliveries([{ requestId: "fleet-m", sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text: "Start the next issue", sentAt: SENT_AT, state: "queued", messageId: "t-m", revision: 7, route: "typed", typedState: "waiting", waitReason: "input_not_empty" }]));
-    const receipts = within(dispatcher()).getByTestId(`fleet-view-message-receipt-${PANE}`);
-    expect(receipts).toHaveTextContent("Waiting: you have text in its input box.");
-    await act(async () => { fireEvent.click(within(receipts).getByRole("button", { name: "Cancel" })); });
-    expect(runtime.cancelTypedPress).toHaveBeenCalledWith("t-m", DECK);
-    expect(dispatcher()).not.toHaveTextContent(/ends with this/);
-    expect(dispatcher()).not.toHaveTextContent(FLEET_MESSAGE_WHOLE_VIEW_LINE);
-    expect(dispatcher()).not.toHaveTextContent(FLEET_PRESS_WHOLE_VIEW_LINE);
-  });
-
   /// Scenario: a typed press's answer is lost. Its warning offers Check again and no "I checked, clear this"; Check again asks the deck about the same request id and sends nothing (review D1); the deck answers that it took the press, and the warning goes.
   it("a typed press whose answer was lost offers only Check again, which asks the deck and sends nothing", async () => {
     const { runtime } = draw(fleetViews());
     runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the deck's answer was lost", true));
     await act(async () => { fireEvent.click(within(dispatcher()).getByRole("button", { name: CONTROL_TEXT })); });
+
     const warning = await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
     expect(warning).toHaveTextContent(FLEET_CONTROL_UNCERTAIN_TYPED);
     expect(warning.textContent).not.toContain(FLEET_CONTROL_UNCERTAIN);
@@ -372,8 +358,9 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
     runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "unknown" });
     await act(async () => { fireEvent.click(within(dispatcher()).getByRole("button", { name: CONTROL_TEXT })); });
-    const warning = () => within(dispatcher()).getByTestId("fleet-view-uncertain-send-control");
+
     await act(async () => { fireEvent.click(within(await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control")).getByRole("button", { name: /Check again/ })); });
+    const warning = () => within(dispatcher()).getByTestId("fleet-view-uncertain-send-control");
     await waitFor(() => expect(warning()).toHaveTextContent(fleetForgottenWords("unknown", "press")));
     expect(runtime.sendFleetControl, "the lookup sent nothing").toHaveBeenCalledTimes(1);
     expect(within(warning()).queryByRole("button", { name: /Check again/ })).toBeNull();
@@ -394,6 +381,7 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     await act(async () => { fireEvent.click(within(dispatcher()).getByRole("button", { name: CONTROL_TEXT })); });
     await act(async () => { fireEvent.click(within(await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control")).getByRole("button", { name: /Check again/ })); });
     await waitFor(() => expect(within(dispatcher()).getByTestId("fleet-view-not-sent-send-control")).toHaveTextContent(/^Not checked: the deck did not answer within 5s/));
+
     const warning = within(dispatcher()).getByTestId("fleet-view-uncertain-send-control");
     expect(warning).toHaveTextContent(FLEET_CONTROL_UNCERTAIN_TYPED);
     expect(within(warning).queryByRole("button", { name: "I checked, clear this" })).toBeNull();
@@ -403,99 +391,12 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
 
 });
 
-describe("desktop/fleet-view — messages after review (issue #2620, D1–D3)", () => {
-  const field = () => within(dispatcher()).getByRole("textbox", { name: "Message the dispatcher" });
-  const sendMessage = async (text: string) => {
-    fireEvent.change(field(), { target: { value: text } });
-    await act(async () => { fireEvent.click(within(dispatcher()).getByRole("button", { name: "Send" })); });
-  };
-  const warning = () => within(dispatcher()).queryByTestId(`fleet-view-message-unconfirmed-${PANE}`);
-  const message = (requestId: string, text: string, revision: number, typed: Record<string, unknown>): Delivery => ({ requestId, sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text, sentAt: SENT_AT, state: "queued", messageId: `t-${requestId}`, revision, route: "typed", ...typed });
-
-  /// Scenario: a typed message's answer is lost and Check again cannot reach the deck (review D2). The message keeps its Not confirmed warning, its typed mark and its Check again, and the field says it was not checked; nothing is sent.
-  it("a failed message check keeps the message unconfirmed and typed", async () => {
-    const { runtime } = draw(fleetViews());
-    runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
-    runtime.typedPressStatus.mockRejectedValueOnce(new Error("unreachable"));
-    await sendMessage("Start the next issue");
-    await waitFor(() => expect(warning()).toHaveTextContent(FLEET_MESSAGE_UNCONFIRMED_TYPED));
-    await act(async () => { fireEvent.click(within(warning()!).getByRole("button", { name: "Check again" })); });
-    await waitFor(() => expect(within(dispatcher()).getByTestId(`fleet-view-message-not-sent-${PANE}`)).toHaveTextContent(/^Not checked: unreachable/));
-    expect(warning()).toHaveTextContent(FLEET_MESSAGE_UNCONFIRMED_TYPED);
-    expect(within(warning()!).getByRole("button", { name: "Check again" })).toBeTruthy();
-    const [entry] = [...runtime.fleetPresses!.messages.snapshot().values()];
-    expect(entry.sent).toEqual([expect.objectContaining({ unconfirmed: true, typed: true, text: "Start the next issue" })]);
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
-  });
-
-  /// Scenario: a typed message's answer is lost; Check again asks the deck (review D1). When the deck took it the warning goes; when it has no record, the warning says so and offers Send again, which sends the same text as a new message with a new request id. Check again itself never sends.
-  it("Check again on a message asks and sends nothing; Send again is a new message", async () => {
-    const { runtime } = draw(fleetViews());
-    runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("lost", true)).mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
-    runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "accepted" }).mockResolvedValueOnce({ outcome: "unknown" });
-    await sendMessage("First message");
-    await act(async () => { fireEvent.click(within(await waitFor(() => warning()!)).getByRole("button", { name: "Check again" })); });
-    await waitFor(() => expect(warning()).toBeNull());
-    const [[first]] = runtime.sendFleetViewMessage.mock.calls;
-    expect(runtime.typedPressStatus).toHaveBeenLastCalledWith(first.requestId, DECK, undefined);
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
-
-    await sendMessage("Second message");
-    await act(async () => { fireEvent.click(within(await waitFor(() => warning()!)).getByRole("button", { name: "Check again" })); });
-    await waitFor(() => expect(warning()).toHaveTextContent(fleetForgottenWords("unknown", "message")));
-    expect(warning()).toHaveTextContent("Second message");
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
-    await act(async () => { fireEvent.click(within(warning()!).getByRole("button", { name: "Send again" })); });
-    await waitFor(() => expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(3));
-    const [, [second], [again]] = runtime.sendFleetViewMessage.mock.calls;
-    expect(again.text).toBe("Second message");
-    expect(again.requestId, "Send again is a new message").not.toBe(second.requestId);
-    await waitFor(() => expect(warning()).toBeNull());
-  });
-
-  /// Scenario: two typed messages lose their answers (review D7). Check again asks about the newer one and the deck has no record of it; the field still offers Check again for the older one, and pressing it asks the deck about the older message, not the newer one again. Nothing is sent.
-  it("Check again moves on to the older unanswered message once the newer one is unaccounted for", async () => {
-    const { runtime } = draw(fleetViews());
-    runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("lost", true)).mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
-    runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "unknown" }).mockResolvedValueOnce({ outcome: "accepted" });
-    await sendMessage("Earlier message");
-    await sendMessage("Later message");
-    const [[earlier], [later]] = runtime.sendFleetViewMessage.mock.calls;
-    await act(async () => { fireEvent.click(within(await waitFor(() => warning()!)).getByRole("button", { name: "Check again" })); });
-    expect(runtime.typedPressStatus).toHaveBeenLastCalledWith(later.requestId, DECK, undefined);
-    await waitFor(() => expect(warning()).toHaveTextContent("Later message"));
-    await act(async () => { fireEvent.click(within(warning()!).getByRole("button", { name: "Check again" })); });
-    expect(runtime.typedPressStatus).toHaveBeenCalledTimes(2);
-    expect(runtime.typedPressStatus, "the next check asks about the older message").toHaveBeenLastCalledWith(earlier.requestId, DECK, undefined);
-    await waitFor(() => expect(within(warning()!).queryByRole("button", { name: "Check again" })).toBeNull());
-    const [entry] = [...runtime.fleetPresses!.messages.snapshot().values()];
-    expect(entry.sent?.find((sent) => sent.requestId === earlier.requestId)).not.toHaveProperty("unconfirmed");
-    expect(entry.sent?.find((sent) => sent.requestId === later.requestId)).toEqual(expect.objectContaining({ unconfirmed: true, forgotten: "unknown" }));
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
-  });
-
-  /// Scenario: two messages wait while the dispatcher is busy, and a third waits from a view the dispatcher has since replaced (review D3). Each keeps its own receipt, showing its own text, with its own Cancel; Cancel on the older one cancels that one.
-  it("every waiting message keeps its receipt, text and Cancel across later sends and newer views", async () => {
-    const views = withDeliveries([
-      message("m-old", "From the older view", 6, { typedState: "waiting", waitReason: "agent_busy" }),
-      message("m-1", "First waiting message", 7, { typedState: "waiting", waitReason: "agent_busy" }),
-      message("m-2", "Second waiting message", 7, { typedState: "waiting", waitReason: "behind_earlier" }),
-    ]);
-    const { runtime } = draw(views);
-    const receipts = within(dispatcher()).getByTestId(`fleet-view-message-receipt-${PANE}`);
-    for (const text of ["From the older view", "First waiting message", "Second waiting message"]) expect(receipts).toHaveTextContent(text);
-    const cancels = within(receipts).getAllByRole("button", { name: "Cancel" });
-    expect(cancels).toHaveLength(3);
-    await act(async () => { fireEvent.click(cancels[0]); });
-    expect(runtime.cancelTypedPress).toHaveBeenCalledWith("t-m-old", DECK);
-  });
-});
-
 describe("desktop/fleet-view — a restart after a press was last seen waiting (issue #2620, review D6)", () => {
   const waitingBefore = () => {
     const before = withDeliveries([
       pressed({ route: "typed", typedState: "waiting", waitReason: "agent_busy" }),
-      { requestId: "fleet-m", sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text: "Message waiting at the restart", sentAt: SENT_AT, state: "queued", messageId: "t-m", revision: 7, route: "typed", typedState: "waiting", waitReason: "behind_earlier" },
+      // Historical conversation data must not recreate its retired field or warning.
+      { requestId: "fleet-m", sourceComponentId: "fleet-view-message", text: "Message waiting at the restart", sentAt: SENT_AT, state: "queued", messageId: "t-m", revision: 7, route: "typed", typedState: "waiting", waitReason: "behind_earlier" },
     ]);
     Object.assign(before, { incarnation: "daemon-1" });
     return before;
@@ -507,7 +408,7 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
   };
   const entries = async () => within(await within(dispatcher()).findByTestId(`fleet-view-restart-lost-${PANE}`)).getAllByTestId("fleet-view-restart-lost-entry");
 
-  /// Scenario: the listing shows a button's press and a message waiting to be typed, and the deck's next listing comes from a restarted daemon that lists neither. Whether the restart dropped them or the old daemon typed them after that listing, unseen, the app gets the same two listings, so each reads Not confirmed: the dispatcher stopped first, it may or may not have got it, check what it did; never Not sent. Dismiss removes one, and nothing is sent.
+  /// Scenario: a page press and a historical conversation entry wait before a restart. Only the press gets a Not confirmed warning, never Not sent; Dismiss removes it and sends nothing, and another listing does not resurrect it or the retired message UI.
   it.each([
     ["the restart dropped them"],
     ["the old daemon typed them after the last listing the app saw, before it restarted"],
@@ -515,27 +416,27 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
     const { runtime, update } = draw(waitingBefore());
     const after = restarted();
     update(after);
-    const [press, message] = await entries();
+    const warnings = await entries();
+    expect(warnings).toHaveLength(1);
+    const [press] = warnings;
     expect(press).toHaveTextContent(fleetRestartLostWords(false));
     expect(press).toHaveTextContent(CONTROL_TEXT);
-    expect(message).toHaveTextContent(fleetRestartLostWords(true));
-    expect(message).toHaveTextContent("Message waiting at the restart");
-    for (const entry of [press, message]) {
+    expect(dispatcher()).not.toHaveTextContent("Message waiting at the restart");
+    for (const entry of [press]) {
       expect(entry).toHaveTextContent("may or may not have got it");
       expect(entry).toHaveTextContent("Check what it did before you");
       expect(entry).not.toHaveTextContent(/Not sent/);
       expect(entry).toHaveClass("is-uncertain");
     }
     fireEvent.click(within(press).getByRole("button", { name: "Dismiss" }));
-    expect(within(dispatcher()).getAllByTestId("fleet-view-restart-lost-entry")).toHaveLength(1);
+    expect(within(dispatcher()).queryAllByTestId("fleet-view-restart-lost-entry")).toHaveLength(0);
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
-    expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
     update(structuredClone(after));
-    expect(within(dispatcher()).getAllByTestId("fleet-view-restart-lost-entry"), "a later listing of the same process keeps it").toHaveLength(1);
+    expect(within(dispatcher()).queryAllByTestId("fleet-view-restart-lost-entry"), "a later listing keeps the dismissal").toHaveLength(0);
   });
 
-  /// Scenario: after the restart, the press's warning offers Press again, which presses the button of the view now shown that has exactly its text, as a new press with a new request id; the message's offers Send again, which sends its text as a new message with a new request id. Each warning goes once its send leaves; nothing is sent before the user presses either.
-  it.each(["structured", "HTML page"])("desktop/fleet-view/045: Press again and Send again resend after restart (%s)", async (kind) => {
+  /// Scenario: after the restart, the press's warning offers Press again, which presses the button of the view now shown that has exactly its text, as a new press with a new request id; the warning goes once its send leaves and nothing is sent before the user presses it. Legacy message entries do not create message UI.
+  it.each(["structured", "HTML page"])("desktop/fleet-view/045: Press again resends after restart (%s)", async (kind) => {
     const before = waitingBefore();
     const after = restarted();
     if (kind === "HTML page") {
@@ -553,14 +454,6 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
     expect(sent.text).toBe(CONTROL_TEXT);
     expect(sent.sourceComponentId).toBe(kind === "HTML page" ? "page" : "send-control");
     expect(sent.requestId, "Press again is a new press").not.toBe("fleet-1");
-    await waitFor(() => expect(within(dispatcher()).getAllByTestId("fleet-view-restart-lost-entry")).toHaveLength(1));
-    const [message] = await entries();
-    expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
-    await act(async () => { fireEvent.click(within(message).getByRole("button", { name: "Send again" })); });
-    await waitFor(() => expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1));
-    const [[again]] = runtime.sendFleetViewMessage.mock.calls;
-    expect(again.text).toBe("Message waiting at the restart");
-    expect(again.requestId, "Send again is a new message").not.toBe("fleet-m");
     await waitFor(() => expect(within(dispatcher()).queryByTestId(`fleet-view-restart-lost-${PANE}`)).toBeNull());
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
@@ -581,8 +474,8 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
   });
 
-  /// Scenario: several presses of a dispatcher's page are last seen waiting before a restart, so several warnings ask which of the page's buttons each pressed. The page is parsed for its buttons once, not again for each warning, each keystroke in the message field or each later listing of the same page.
-  it("desktop/fleet-view/045: the page's buttons are read once for every warning and keystroke", async () => {
+  /// Scenario: several presses of a dispatcher's page are last seen waiting before a restart, so several warnings ask which of the page's buttons each pressed. The page is parsed for its buttons once, not again for each warning, each later listing of the same page.
+  it("desktop/fleet-view/045: the page's buttons are read once for every warning and listing", async () => {
     const unique = "Only the cache test's page sends this";
     const before = waitingBefore();
     before.dispatchers[0].view = twoButtonPage(unique, "Another instruction").dispatchers[0].view;
@@ -596,8 +489,6 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
     const warnings = await entries();
     expect(warnings).toHaveLength(3);
     for (const warning of warnings) expect(within(warning).getByRole("button", { name: `Press again: ${unique}` })).toBeTruthy();
-    const field = within(dispatcher()).getByRole("textbox", { name: "Message the dispatcher" });
-    for (const draft of ["a", "ab", "abc", "abcd"]) fireEvent.change(field, { target: { value: draft } });
     update(structuredClone(after));
     expect(within(dispatcher()).getAllByTestId("fleet-view-restart-lost-entry")).toHaveLength(3);
     expect(parse.mock.calls.filter(([source]) => source === html), "the page's buttons must be read at most once, not per warning, keystroke or listing").toSatisfy((calls: unknown[]) => calls.length <= 1);
@@ -618,8 +509,8 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
 });
 
 describe("desktop/fleet-view — the dock stays compact (PRD #2737, PR #2759 review)", () => {
-  /// Scenario: a dispatcher's page has many earlier presses the deck reports not sent or not confirmed, each with a long multiline prompt, and a long message is waiting. Every kept outcome sits in the dock's own bounded, scrolling receipts area, the message box sits outside it, and each long text is clamped to a few lines while its exact full text stays in the DOM and in its title.
-  it("desktop/fleet-view/046: many kept page outcomes scroll in a bounded area, clamped, and never take the message box", () => {
+  /// Scenario: a dispatcher's page has many earlier presses the deck reports not sent or not confirmed, each with a long multiline prompt, and no conversation field remains. Every kept outcome sits in the dock's own bounded, scrolling receipts area, each long text is clamped to a few lines while its exact full text stays in the DOM and in its title.
+  it("desktop/fleet-view/046: many kept page outcomes scroll in a bounded area, clamped, and leave the page usable", () => {
     const long = (n: number) => `Outcome ${n}: hold the release — keep café, $HOME and \`main\`.\n${Array.from({ length: 8 }, (_, line) => `Line ${line + 1} of the instruction that went out.`).join("\n")}`;
     const views = htmlPageViews();
     const revision = views.dispatchers[0].view!.revision;
@@ -627,17 +518,14 @@ describe("desktop/fleet-view — the dock stays compact (PRD #2737, PR #2759 rev
       requestId: `fleet-page-${n}`, sourceComponentId: "page", text: long(n), sentAt: SENT_AT, route: "typed", messageId: `t-page-${n}`, revision,
       ...(n % 2 === 0 ? { state: "not_delivered", typedState: "failed", failReason: "left_in_input" } : { state: "uncertain", typedState: "unconfirmed" }),
     } as Delivery));
-    const message = { requestId: "fleet-message-1", sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text: long(99), sentAt: SENT_AT, state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", messageId: "t-message-1", revision } as Delivery;
-    views.dispatchers[0].deliveries = [...outcomes, message];
+    views.dispatchers[0].deliveries = outcomes;
     draw(views);
     const dock = dispatcher().querySelector(".fleet-dock") as HTMLElement;
     const receipts = within(dock).getByTestId(`fleet-view-dock-receipts-${domIdentity(PANE)}`);
     expect(receipts).toHaveClass("fleet-dock-receipts");
     const lines = within(receipts).getAllByTestId("fleet-view-delivery-page");
     expect(lines, "every kept outcome is drawn, inside the bounded area").toHaveLength(outcomes.length);
-    const box = within(dock).getByTestId(`fleet-view-message-${domIdentity(PANE)}`);
-    expect(receipts.contains(box), "the message box is outside the receipts' scroll area").toBe(false);
-    expect(receipts.contains(within(dock).getByRole("textbox", { name: "Message the dispatcher" }))).toBe(false);
+    expect(within(dock).queryByRole("textbox", { name: "Message the dispatcher" })).toBeNull();
     lines.forEach((line, n) => {
       const text = line.querySelector(".fleet-delivery-text") as HTMLElement;
       expect(text, `outcome ${n}'s long prompt is clamped`).toHaveClass("is-clamped");
@@ -645,14 +533,10 @@ describe("desktop/fleet-view — the dock stays compact (PRD #2737, PR #2759 rev
       expect(text.title, `outcome ${n}'s exact text is its title`).toBe(long(n));
       expect(text.tabIndex, "a clamped text takes the keyboard's focus, which draws it whole").toBe(0);
     });
-    const messageText = within(box).getByTestId(`fleet-view-message-receipt-${domIdentity(PANE)}`).querySelector(".fleet-delivery-text") as HTMLElement;
-    expect(messageText).toHaveClass("is-clamped");
-    expect(messageText.textContent).toBe(long(99));
     const css = readFileSync(resolve("src/styles.css"), "utf8");
     const rule = (selector: string) => new RegExp(`(^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[2] ?? "";
     expect(rule(".fleet-dock-receipts"), "the receipts area is bounded by a share of the window").toMatch(/max-height: \d+vh/);
     expect(rule(".fleet-dock-receipts")).toMatch(/overflow-y: auto/);
-    expect(rule(".fleet-dock.has-page .fleet-message-receipts"), "the message box's own receipts are bounded too").toMatch(/max-height: \d+vh;[^}]*overflow-y: auto/);
     expect(rule(".fleet-delivery-text.is-clamped")).toMatch(/-webkit-line-clamp: 3/);
   });
 
@@ -667,3 +551,5 @@ describe("desktop/fleet-view — the dock stays compact (PRD #2737, PR #2759 rev
     expect(text.hasAttribute("tabindex")).toBe(false);
   });
 });
+
+vi.mock("./TerminalViewport", () => ({ TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>Retained terminal contents</pre> }));

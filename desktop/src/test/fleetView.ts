@@ -3,6 +3,7 @@ import { createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID } f
 import dispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { createFleetPressStore } from "../lib/fleetPresses";
 import { DEFAULT_DESKTOP_FEATURES, type DeckRuntimeState, type TypedPressStatus } from "../types";
+import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 
 /** Test-local contract until the desktop implements the fleet DTOs. No renderer/bridge behaviour lives here. */
 export interface FleetControlRequest {
@@ -29,18 +30,13 @@ export interface FleetViews {
   }[];
   unownedAgents: string[];
 }
-export interface FleetViewBridge {
-  listFleetViews(): Promise<FleetViews>;
-  requestFleetView(dispatcherPaneId: string, force: boolean): Promise<{ asked: boolean; askedAt: string }>;
-  sendFleetControl(request: FleetControlRequest): Promise<{ messageId: string }>;
-}
 
 export const COMPOSED_AT = "2026-11-28T13:17:00Z";
 export const ASKED_AT = "2026-11-28T13:19:00Z";
 export const SENT_AT = "2026-11-28T13:20:00Z";
 export const CONTROL_TEXT = "Merge #2557 only after the checks pass — do not merge anything else."; // theme-invariant: the prompt's PR number is text, not a colour.
 export const PANE = "pane-fleet-dispatcher";
-export const UNOWNED = "pane-fleet-unowned";
+const UNOWNED = "pane-fleet-unowned";
 export const DECK = FIXTURE_DAEMON_ID;
 export const VIEW_ID = "fleet-dispatcher-7-0011223344556677";
 
@@ -100,7 +96,7 @@ export function fleetRuntime(views = fleetViews(), enabled = true, capable = tru
     mode: "fixture", snapshot, fleet, terminalData: {},
     desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES, showFleetView: enabled },
     clearError: vi.fn(), runAction: vi.fn(), sendTerminalInput: vi.fn(), resizeTerminal: vi.fn(), setShownTerminals: vi.fn(), reconnect: vi.fn(),
-    getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(), setZoom: vi.fn(),
+    getSettings: vi.fn(async () => ({ settings: DEFAULT_DESKTOP_SETTINGS, path: undefined })), saveSettings: vi.fn(), testEndpoint: vi.fn(), setZoom: vi.fn(),
     fleetViews: { [DECK]: views },
     /* The deck runtime's store of unconfirmed presses, which outlives the overview (round 15). */
     fleetPresses: createFleetPressStore(),
