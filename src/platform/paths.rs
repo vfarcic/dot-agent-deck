@@ -2613,9 +2613,12 @@ pub(crate) fn native_shell_command_word(path: &str, windows_host: bool) -> Strin
 ///
 /// - one with a `%`: `cmd.exe` replaces `%NAME%` inside double quotes too. It
 ///   is quoted all the same, as [`cmd_quote_if_needed`] does.
-/// - one PowerShell would expand inside double quotes ([`powershell_expands`]):
-///   a `$(…)` in a name from a project's config would run. It is written for
-///   PowerShell alone, in single quotes, which `cmd.exe` does not understand.
+/// - one PowerShell would expand inside double quotes ([`powershell_expands`]).
+///   It is written for PowerShell alone, in single quotes, which `cmd.exe` does
+///   not understand.
+///
+/// So it is for the user's own text, such as a key's path. Text a project
+/// brings goes through [`pasted_untrusted_word`].
 ///
 /// Not for a command an agent runs in Bash, nor for one another machine's
 /// shell reads.
@@ -2637,6 +2640,29 @@ pub(crate) fn pasted_command_word(word: &str, windows_host: bool) -> String {
     // A `\` before the closing quote would escape it for the program.
     let trailing = word.len() - word.trim_end_matches('\\').len();
     format!("\"{word}{}\"", "\\".repeat(trailing))
+}
+
+/// [`pasted_command_word`] for text the user did not write, such as a name from
+/// a project's config: `None` on Windows when `cmd.exe` or PowerShell could
+/// take part of it for something else, so that no command holding it is shown.
+///
+/// Inside double quotes that is `%` (`%CMDCMDLINE:~0,1%` can be a `"`), and `!`
+/// where delayed expansion is on, for `cmd.exe`; `$`, the backtick and the
+/// typographic double quotes for PowerShell; and `"` for both, since Windows
+/// PowerShell 5.1 hands it to a program unescaped. A line break ends the line,
+/// and another control or invisible direction character is shown escaped, which
+/// names something else. A single quote, a typographic one included, is only
+/// itself there.
+pub(crate) fn pasted_untrusted_word(word: &str, windows_host: bool) -> Option<String> {
+    let unsafe_in_windows = |c: char| {
+        matches!(c, '%' | '!' | '\u{2028}' | '\u{2029}')
+            || c.is_control()
+            || crate::untrusted_text::is_bidi_format_char(c)
+    };
+    if windows_host && (powershell_expands(word) || word.contains(unsafe_in_windows)) {
+        return None;
+    }
+    Some(pasted_command_word(word, windows_host))
 }
 
 /// `path` as the program of a command a person pastes into `cmd.exe` or
@@ -5773,7 +5799,8 @@ mod tests {
                 std::path::Path::new(r"\\?\C:\a b"),
                 "team",
                 true
-            ),
+            )
+            .unwrap(),
             r#"dot-agent-deck trust approve "C:\a b" --orchestration team"#
         );
     }
@@ -5798,18 +5825,64 @@ mod tests {
             ("~team", r#""~team""#),
             ("100%", r#""100%""#),
             ("", r#""""#),
-            ("$(calc)", "'$(calc)'"),
-            ("a`b", "'a`b'"),
-            (r#"a"; calc; ""#, r#"'a"; calc; "'"#),
-            ("a\u{201D}; calc", "'a\u{201D}; calc'"),
-            ("'; calc; '$", concat!("'", "''; calc; ''$'")),
-            ("\u{2019}; calc; $", "'\u{2019}\u{2019}; calc; $'"),
+            // The user's own path, for PowerShell alone.
+            (r"C:\$keys\id", r"'C:\$keys\id'"),
+            (r"C:\o'brien\`x", r"'C:\o''brien\`x'"),
+            ("C:\\a\u{2019}b\\$x", "'C:\\a\u{2019}\u{2019}b\\$x'"),
         ] {
             assert_eq!(pasted_command_word(word, true), expected, "{word}");
             assert_eq!(
                 pasted_command_word(word, false),
                 shell_quote_if_needed(word),
                 "{word}"
+            );
+        }
+    }
+
+    /// PRD #2828: text from a project is in a pasted Windows command only when
+    /// neither shell can take part of it for something else; off Windows it is
+    /// quoted as before.
+    #[test]
+    fn a_pasted_untrusted_word_is_one_both_shells_take_whole() {
+        for word in [
+            "$ & calc & ",
+            "%CMDCMDLINE:~0,1% & calc & ",
+            "my team\" --yes",
+            "$(calc)",
+            "a`b",
+            "a\u{201C}; calc",
+            "a\u{201D}; calc",
+            "a\u{201E}; calc",
+            "x!CMDCMDLINE:~0,1! --yes",
+            "a\ncalc",
+            "a\rcalc",
+            "a\u{2028}calc",
+            "a\u{85}calc",
+            "a\tb",
+            "a\u{1b}[31m",
+            "a\u{202e}b",
+        ] {
+            assert_eq!(pasted_untrusted_word(word, true), None, "{word:?}");
+            assert_eq!(
+                pasted_untrusted_word(word, false),
+                Some(shell_quote_if_needed(word)),
+                "{word:?}"
+            );
+        }
+        for word in [
+            "team",
+            "a & calc",
+            "a | b > c ^ (d)",
+            "it's",
+            "it\u{2019}s \u{2018}so\u{2019}",
+            "'; calc; '",
+            "@team; #x",
+            "C:\\caf\u{e9} et th\u{e9}",
+        ] {
+            assert_eq!(
+                pasted_untrusted_word(word, true),
+                Some(pasted_command_word(word, true)),
+                "{word:?}"
             );
         }
     }

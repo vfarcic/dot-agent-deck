@@ -1372,7 +1372,7 @@ fn a_refused_start_over_of_a_teams_lead_says_why() {
         "team",
         &crate::project_trust::TrustVerdict::NeverApproved,
     );
-    let command = crate::project_trust::approve_command(folder, "team");
+    let command = crate::project_trust::approve_command(folder, "team").unwrap();
     let shown = said(&unapproved);
     assert!(
         shown.trim_end().ends_with(&format!(" with: {command}")),

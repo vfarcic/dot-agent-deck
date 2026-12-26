@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use dot_agent_deck::hook_binary::shell_program;
-use dot_agent_deck::project_trust::approve_command;
+use dot_agent_deck::project_trust::{approve_command, approve_from_terminal};
 use dot_agent_deck::trust_cli::PANE_IDENTITY_ENV;
 
 const DECK: &str = env!("CARGO_BIN_EXE_dot-agent-deck");
@@ -42,6 +42,11 @@ fn shells() -> Vec<(PathBuf, &'static [&'static str])> {
 /// What `line`, pasted into `shell`, prints, with the built deck on `PATH` and
 /// its state in `state`.
 fn paste(shell: &(PathBuf, &[&str]), line: &str, state: &Path) -> String {
+    paste_in(shell, line, state, state)
+}
+
+/// [`paste`] in a terminal whose folder is `cwd`.
+fn paste_in(shell: &(PathBuf, &[&str]), line: &str, state: &Path, cwd: &Path) -> String {
     let deck_dir = Path::new(DECK).parent().expect("the deck's folder");
     let mut path = deck_dir.as_os_str().to_owned();
     path.push(";");
@@ -49,7 +54,7 @@ fn paste(shell: &(PathBuf, &[&str]), line: &str, state: &Path) -> String {
     let mut command = Command::new(&shell.0);
     command
         .args(shell.1)
-        .current_dir(state)
+        .current_dir(cwd)
         .env("PATH", path)
         .env("DOT_AGENT_DECK_STATE_DIR", state)
         .stdin(Stdio::piped())
@@ -70,6 +75,25 @@ fn paste(shell: &(PathBuf, &[&str]), line: &str, state: &Path) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     )
+}
+
+/// The approve command the deck prints for `orchestration` of `dir`.
+fn approve(dir: &Path, orchestration: &str) -> String {
+    approve_command(dir, orchestration).expect("a command for this folder")
+}
+
+/// A config with an orchestration called each of `names`.
+fn write_config(dir: &Path, names: &[&str]) {
+    let blocks: Vec<String> = names
+        .iter()
+        .map(|name| {
+            format!(
+                "[[orchestrations]]\nname = '{name}'\n\n[[orchestrations.roles]]\n\
+                 name = \"lead\"\ncommand = \"claude\"\nstart = true\n"
+            )
+        })
+        .collect();
+    std::fs::write(dir.join(".dot-agent-deck.toml"), blocks.join("\n")).unwrap();
 }
 
 /// Scenario: for a plain folder and for folders with characters the shells
@@ -96,16 +120,8 @@ fn an_approval_is_given_and_taken_back_by_pasted_commands() {
             let beside = projects.join(format!("{folder}2"));
             for dir in [&project, &beside] {
                 std::fs::create_dir_all(dir).unwrap();
-                std::fs::write(
-                    dir.join(".dot-agent-deck.toml"),
-                    format!(
-                        "[[orchestrations]]\nname = \"{orchestration}\"\n\n\
-                         [[orchestrations.roles]]\nname = \"lead\"\ncommand = \"claude\"\n\
-                         start = true\n"
-                    ),
-                )
-                .unwrap();
-                let line = format!("{} --yes", approve_command(dir, orchestration));
+                write_config(dir, &[orchestration]);
+                let line = format!("{} --yes", approve(dir, orchestration));
                 let said = paste(shell, &line, &state);
                 assert!(
                     said.contains(&format!("Approved orchestration '{orchestration}'")),
@@ -113,18 +129,20 @@ fn an_approval_is_given_and_taken_back_by_pasted_commands() {
                     shell.0.display()
                 );
             }
-            // The path as the deck itself lists it, up to the name after it.
+            // The path as the deck itself lists it, up to the name after it and
+            // without the prompt `cmd.exe` prints before it, which ends in `>`.
             let listed = paste(shell, "dot-agent-deck trust list", &state);
             let path = listed
                 .lines()
                 .filter_map(|l| l.split_once(&format!("  {orchestration}  approved ")))
-                .map(|(path, _)| path.to_string())
+                .filter_map(|(path, _)| path.rsplit('>').next())
+                .map(str::to_string)
                 .find(|path| path.ends_with(&format!(r"\{folder}")))
                 .unwrap_or_else(|| panic!("{folder} is not listed: {listed}"));
             assert!(!path.contains(r"\\?\"), "{path}");
 
             std::fs::remove_dir_all(&project).unwrap();
-            let line = approve_command(Path::new(&path), orchestration).replacen(
+            let line = approve(Path::new(&path), orchestration).replacen(
                 "trust approve",
                 "trust revoke",
                 1,
@@ -152,12 +170,7 @@ fn a_folder_in_single_quotes_is_not_approved_in_cmd() {
         "dot-agent-deck trust approve '{}' --orchestration team --yes",
         scratch.path().display()
     );
-    std::fs::write(
-        scratch.path().join(".dot-agent-deck.toml"),
-        "[[orchestrations]]\nname = \"team\"\n\n[[orchestrations.roles]]\n\
-         name = \"lead\"\ncommand = \"claude\"\nstart = true\n",
-    )
-    .unwrap();
+    write_config(scratch.path(), &["team"]);
     let [cmd, powershell, ..] = &shells()[..] else {
         panic!("cmd.exe and Windows PowerShell")
     };
@@ -187,5 +200,103 @@ fn a_program_named_by_its_path_runs_in_every_shell() {
                 shell.0.display()
             );
         }
+    }
+}
+
+/// Orchestration names a project's config could bring to have a pasted line do
+/// something else: the first three write the file `pwned` in the terminal's
+/// folder, the last approves `my team` without asking.
+const HOSTILE: [&str; 4] = [
+    "$ & echo x>pwned & ",
+    "%CMDCMDLINE:~0,1% & echo x>pwned & ",
+    "$(echo x>pwned)",
+    "my team\" --yes",
+];
+
+/// Scenario: a project's config has a hostile orchestration name beside an
+/// ordinary one, and the line the deck prints to approve it is pasted into each
+/// shell. It writes no file, approves nothing because there is no terminal to
+/// answer on, and shows both orchestrations.
+#[test]
+fn a_hostile_orchestration_name_does_nothing_in_a_pasted_command() {
+    let scratch = test_temp::tempdir().expect("a scratch folder");
+    for (n, shell) in shells().iter().enumerate() {
+        for (m, name) in HOSTILE.into_iter().enumerate() {
+            let dir = scratch.path().join(format!("my project {n}-{m}"));
+            std::fs::create_dir(&dir).unwrap();
+            write_config(&dir, &["my team", name]);
+            let line = approve(&dir, name);
+            let said = paste(shell, &line, &dir);
+            let given = format!("{} given {line}: {said}", shell.0.display());
+            assert!(!dir.join("pwned").exists(), "{given}");
+            assert!(said.contains("there is no terminal to ask on"), "{given}");
+            assert!(said.contains("Orchestration: my team"), "{given}");
+            assert!(said.contains(&format!("Orchestration: {name}")), "{given}");
+            let listed = paste(shell, "dot-agent-deck trust list", &dir);
+            assert!(listed.contains("No approved orchestrations."), "{listed}");
+        }
+    }
+}
+
+/// Scenario: paste the same names as the deck would have quoted them before:
+/// each does what it was written to do in the shell it was written for, so the
+/// test above can tell the spellings apart.
+#[test]
+fn the_hostile_names_do_harm_when_they_are_in_the_command() {
+    let scratch = test_temp::tempdir().expect("a scratch folder");
+    let shells = shells();
+    let [cmd, powershell, ..] = &shells[..] else {
+        panic!("cmd.exe and Windows PowerShell")
+    };
+    let [dollar, percent, substitution, yes] = HOSTILE;
+    for (m, (shell, word)) in [
+        (cmd, format!("'{dollar}'")),
+        (cmd, format!("\"{percent}\"")),
+        (powershell, format!("\"{substitution}\"")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = scratch.path().join(format!("p{m}"));
+        std::fs::create_dir(&dir).unwrap();
+        let line = format!("dot-agent-deck trust approve . --orchestration {word}");
+        let said = paste(shell, &line, &dir);
+        assert!(
+            dir.join("pwned").exists(),
+            "{} given {line}: {said}",
+            shell.0.display()
+        );
+    }
+    let dir = scratch.path().join("yes");
+    std::fs::create_dir(&dir).unwrap();
+    write_config(&dir, &["my team"]);
+    let line = format!("dot-agent-deck trust approve . --orchestration '{yes}'");
+    let said = paste(powershell, &line, &dir);
+    assert!(said.contains("Approved orchestration 'my team'"), "{said}");
+}
+
+/// Scenario: a project's folder has a name a shell could take for something
+/// else, so the deck prints no command that holds it. Do what it says instead:
+/// open each shell in that folder and paste the command it ends in, which
+/// approves that folder's project.
+#[test]
+fn a_hostile_folder_is_approved_from_a_terminal_opened_in_it() {
+    let scratch = test_temp::tempdir().expect("a scratch folder");
+    for (n, shell) in shells().iter().enumerate() {
+        let state = scratch.path().join(format!("state-{n}"));
+        let dir = scratch.path().join(format!("$(echo x) & 100% {n}"));
+        std::fs::create_dir(&state).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        write_config(&dir, &["team"]);
+        assert_eq!(approve_command(&dir, "team"), None);
+        let told = approve_from_terminal(&dir, "team");
+        let (_, line) = told.split_once("then run: ").expect("a command to run");
+        assert!(!line.contains('$'), "{line}");
+        let said = paste_in(shell, &format!("{line} --yes"), &state, &dir);
+        assert!(
+            said.contains("Approved orchestration 'team'"),
+            "{} given {line}: {said}",
+            shell.0.display()
+        );
     }
 }

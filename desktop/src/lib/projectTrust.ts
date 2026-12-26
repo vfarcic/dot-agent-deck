@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { plainPath } from "./displayText";
 import { startRefusalWords } from "./startRefusal";
 import { isWindowsPath, windowsCommandWord } from "./windowsCommand";
 
@@ -342,9 +343,15 @@ export function reviewDeckChangedNotice(review: Pick<ShownReview, "busy" | "deck
   const deck = review.deckName === undefined ? "the daemon it was sent to" : `daemon ${review.deckName}`;
   const { project, orchestration } = review.view;
   const word = isWindowsPath(project) ? windowsCommandWord : (text: string) => text;
+  const folder = word(plainPath(project));
+  const name = word(orchestration);
   return {
     message: `The project commands review was closed because the selected daemon changed. Nothing was started, but the approval already sent may still be recorded on ${deck}`,
-    detail: `to undo it, run dot-agent-deck trust revoke ${word(project)} --orchestration ${word(orchestration)} on that daemon's host`,
+    // Without the name the command would revoke the project's other approvals
+    // too, so there is none; a changed text voids this approval alone.
+    detail: folder === undefined || name === undefined
+      ? "to undo it, change a command or prompt of that orchestration in the project's .dot-agent-deck.toml on that daemon's host, and the daemon asks again before it starts it. No command is shown, because the project's folder or the orchestration's name is not safe to paste into a Windows terminal"
+      : `to undo it, run dot-agent-deck trust revoke ${folder} --orchestration ${name} on that daemon's host`,
   };
 }
 

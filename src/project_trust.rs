@@ -674,9 +674,9 @@ pub fn refusal_text(
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{orchestration}' of project {} {state}, so nothing from it was \
-         started. Review and approve it from a terminal outside the deck with: {}",
+         started. Review and approve it {}",
         plain(project),
-        approve_command(config_dir, orchestration)
+        approve_from_terminal(config_dir, orchestration)
     ))
 }
 
@@ -697,7 +697,7 @@ pub fn requested_refusal_text(check: &TrustCheck, told: bool) -> String {
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{}' of project {} {state}, so nothing from it was started. {} {} \
-         Or approve it from a terminal outside the deck with: {}",
+         Or approve it {}",
         check.orchestration,
         plain(&check.project),
         REQUESTED_IN_DECK,
@@ -706,7 +706,7 @@ pub fn requested_refusal_text(check: &TrustCheck, told: bool) -> String {
         } else {
             REQUESTED_RETRY
         },
-        approve_command(&check.config_dir, &check.orchestration)
+        approve_from_terminal(&check.config_dir, &check.orchestration)
     ))
 }
 
@@ -787,11 +787,10 @@ pub fn declined_refusal_text(check: &TrustCheck) -> String {
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{}' of project {} {state} and {DECLINED_IN_DECK}, so nothing from it \
-         was started. To start it, approve it from the deck's New Agent form or from a \
-         terminal outside the deck with: {}",
+         was started. To start it, approve it from the deck's New Agent form or {}",
         check.orchestration,
         plain(&check.project),
-        approve_command(&check.config_dir, &check.orchestration)
+        approve_from_terminal(&check.config_dir, &check.orchestration)
     ))
 }
 
@@ -826,25 +825,48 @@ pub(crate) fn plain(path: &Path) -> String {
 }
 
 /// `dot-agent-deck trust approve <dir> --orchestration <name>`, each argument
-/// quoted for the terminal a person pastes it into when it needs it
-/// ([`crate::platform::paths::pasted_command_word`]).
-pub fn approve_command(config_dir: &Path, orchestration: &str) -> String {
+/// quoted for the terminal a person pastes it into when it needs it.
+///
+/// Both come from the project, which is not trusted when this is shown. So on
+/// Windows ([`crate::platform::paths::pasted_untrusted_word`]) a name a shell
+/// could take for something else is left out, and the command then shows every
+/// orchestration of the folder before it asks; and for such a folder there is
+/// no command (`None`). [`approve_from_terminal`] says what to do then.
+pub fn approve_command(config_dir: &Path, orchestration: &str) -> Option<String> {
     approve_command_for(config_dir, orchestration, cfg!(windows))
 }
 
 /// [`approve_command`] with the host as a parameter, so both spellings are
 /// tested on every host.
-pub(crate) fn approve_command_for(
+pub fn approve_command_for(
     config_dir: &Path,
     orchestration: &str,
     windows_host: bool,
-) -> String {
-    let word = |text: &str| crate::platform::paths::pasted_command_word(text, windows_host);
-    format!(
-        "{APPROVE_VERB} {} --orchestration {}",
-        word(&plain(config_dir)),
-        word(orchestration)
-    )
+) -> Option<String> {
+    let word = |text: &str| crate::platform::paths::pasted_untrusted_word(text, windows_host);
+    let folder = word(&plain(config_dir))?;
+    Some(match word(orchestration) {
+        Some(name) => format!("{APPROVE_VERB} {folder} --orchestration {name}"),
+        None => format!("{APPROVE_VERB} {folder}"),
+    })
+}
+
+/// How a person approves `orchestration` of the config in `config_dir` from a
+/// terminal: what follows "approve it" in a message, ending in the command.
+pub fn approve_from_terminal(config_dir: &Path, orchestration: &str) -> String {
+    approve_from_terminal_for(config_dir, orchestration, cfg!(windows))
+}
+
+/// [`approve_from_terminal`] with the host as a parameter.
+fn approve_from_terminal_for(config_dir: &Path, orchestration: &str, windows_host: bool) -> String {
+    match approve_command_for(config_dir, orchestration, windows_host) {
+        Some(command) => format!("from a terminal outside the deck with: {command}"),
+        None => format!(
+            "from a terminal outside the deck: open the terminal in the folder {}, then run: \
+             {APPROVE_VERB}",
+            plain(config_dir)
+        ),
+    }
 }
 
 /// The one check every daemon-resolved unattended spawn makes: re-read the
@@ -1791,12 +1813,44 @@ prompt_template = "Be brief."
     #[test]
     fn the_approve_command_quotes_what_a_shell_would_split() {
         assert_eq!(
-            approve_command_for(Path::new("/a b"), "my team", false),
+            approve_command_for(Path::new("/a b"), "my team", false).unwrap(),
             "dot-agent-deck trust approve '/a b' --orchestration 'my team'"
         );
         assert_eq!(
-            approve_command_for(Path::new(r"C:\a b"), "my team", true),
+            approve_command_for(Path::new(r"C:\a b"), "my team", true).unwrap(),
             r#"dot-agent-deck trust approve "C:\a b" --orchestration "my team""#
+        );
+    }
+
+    /// PRD #2828: on Windows a name a shell could take for something else is
+    /// left out of the command, and a folder like that is in no command. The
+    /// other platforms quote both, as before.
+    #[test]
+    fn a_hostile_name_or_folder_is_in_no_windows_command() {
+        let folder = Path::new(r"\\?\C:\a b");
+        for name in [
+            "$ & calc & ",
+            "%CMDCMDLINE:~0,1% & calc & ",
+            "my team\" --yes",
+        ] {
+            assert_eq!(
+                approve_from_terminal_for(folder, name, true),
+                r#"from a terminal outside the deck with: dot-agent-deck trust approve "C:\a b""#,
+                "{name}"
+            );
+            assert_eq!(
+                approve_from_terminal_for(Path::new("/a"), name, false),
+                format!(
+                    "from a terminal outside the deck with: dot-agent-deck trust approve /a \
+                     --orchestration '{name}'"
+                )
+            );
+        }
+        let folder = Path::new(r"\\?\C:\$x & calc");
+        assert_eq!(approve_command_for(folder, "team", true), None);
+        assert_eq!(
+            approve_from_terminal_for(folder, "team", true),
+            r"from a terminal outside the deck: open the terminal in the folder C:\$x & calc, then run: dot-agent-deck trust approve"
         );
     }
 }

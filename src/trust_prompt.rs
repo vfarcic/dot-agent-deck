@@ -395,9 +395,8 @@ pub fn decide_rearm(
                 "was never approved"
             };
             refuse_rearm(format!(
-                "{lead}, because its config {state}. Review and approve it from a terminal \
-                 outside the deck with: {}",
-                crate::project_trust::approve_command(
+                "{lead}, because its config {state}. Review and approve it {}",
+                crate::project_trust::approve_from_terminal(
                     Path::new(&view.config_dir),
                     &view.orchestration
                 )

@@ -15796,14 +15796,21 @@ fn dispatch_action(
                 Ok(crate::daemon_client::GatedQuery::Unsupported) => {
                     // The command names the config's path and orchestration:
                     // shown, never obeyed.
+                    let dir = std::path::Path::new(&view.config_dir);
+                    let name = &view.orchestration;
+                    let how = match crate::project_trust::approve_command(dir, name) {
+                        Some(command) => {
+                            format!("run `{command}` from a terminal outside the deck.")
+                        }
+                        None => format!(
+                            "approve it {}",
+                            crate::project_trust::approve_from_terminal(dir, name)
+                        ),
+                    };
                     ui.status_message = Some((
                         crate::untrusted_text::escape_control_and_bidi(&format!(
-                            "{} Not approved: run `{}` from a terminal outside the deck.",
+                            "{} Not approved: {how}",
                             crate::trust_prompt::OLDER_DAEMON_NOTE,
-                            crate::project_trust::approve_command(
-                                std::path::Path::new(&view.config_dir),
-                                &view.orchestration
-                            )
                         )),
                         std::time::Instant::now(),
                     ));

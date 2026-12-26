@@ -215,10 +215,35 @@ pub fn revoke(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
-    let mut project = project_trust::project_key_for_revoke(dir);
+    let resolved = project_trust::project_key_for_revoke(dir);
+    revoke_resolved(store, dir, resolved, orchestration, out, err)
+}
+
+/// [`revoke`], where `resolved` is what `dir` resolves to
+/// ([`project_trust::project_key_for_revoke`]).
+fn revoke_resolved(
+    store: &TrustStore,
+    dir: &Path,
+    resolved: PathBuf,
+    orchestration: Option<&str>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> bool {
+    let mut project = resolved.clone();
+    // The entry listed as `dir` can be an old one, of a folder that is now a
+    // worktree of another project. That project's approval still covers it.
+    let mut still_covered = false;
     let removed = store.update(|approvals| {
-        project = approvals.key_to_revoke(dir, project.clone());
+        project = approvals.key_to_revoke(dir, resolved.clone());
         let removed = approvals.revoke(&project, orchestration);
+        still_covered = project != resolved
+            && approvals.approvals.iter().any(|a| {
+                a.project == resolved
+                    && orchestration.is_none_or(|name| {
+                        a.orchestration == name
+                            || a.orchestration == project_trust::approval_name(&resolved, dir, name)
+                    })
+            });
         (removed, removed > 0)
     });
     let shown = shown(&project.to_string_lossy());
@@ -240,6 +265,14 @@ pub fn revoke(
                 "Revoked {n} approval{} of project {shown}.",
                 if n == 1 { "" } else { "s" }
             );
+            if still_covered {
+                let _ = writeln!(
+                    out,
+                    "This folder is still approved as part of project {}. Revoke that project \
+                     too to take its approval back.",
+                    self::shown(&resolved.to_string_lossy())
+                );
+            }
             true
         }
         Err(e) => {
@@ -701,6 +734,56 @@ prompt_template = "Line one.\nLine 2."
         let left = f.store.load().unwrap().approvals;
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].project, Path::new(stored[1]));
+    }
+
+    /// PRD #2828: an old approval of a folder that is now a worktree of another
+    /// approved project is revoked, and the answer names the project that still
+    /// covers the folder, only while it does.
+    #[test]
+    fn revoke_names_the_project_that_still_covers_the_folder() {
+        let f = fixture();
+        let main = Path::new(r"\\?\Q:\main");
+        for (orchestration, main_has, told) in [
+            (None, "team", true),
+            (Some("team"), "team", true),
+            (Some("team"), "other", false),
+            // A block with no name is kept under each project's own folder name,
+            // which only Windows can tell in these paths.
+            (Some("wt"), "main", cfg!(windows)),
+        ] {
+            let stale = orchestration.unwrap_or("team");
+            f.store
+                .update(|approvals| {
+                    approvals.approvals.clear();
+                    for (project, name) in [(Path::new(r"\\?\Q:\wt"), stale), (main, main_has)] {
+                        approvals.approve(project, name, Vec::new(), chrono::Utc::now());
+                    }
+                    ((), true)
+                })
+                .unwrap();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            assert!(revoke_resolved(
+                &f.store,
+                Path::new(r"Q:\wt"),
+                main.into(),
+                orchestration,
+                &mut out,
+                &mut err
+            ));
+            let said = String::from_utf8(out).unwrap();
+            assert!(
+                said.contains(r"Revoked 1 approval of project Q:\wt."),
+                "{said}"
+            );
+            assert_eq!(
+                said.contains(r"still approved as part of project Q:\main."),
+                told,
+                "{orchestration:?} {main_has}: {said}"
+            );
+            let left = f.store.load().unwrap().approvals;
+            assert_eq!(left.len(), 1);
+            assert_eq!(left[0].project, main);
+        }
     }
 
     #[test]
