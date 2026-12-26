@@ -4,11 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MENU_MARGIN, MoreMenu, placeMenu } from "./MoreMenu";
 
 /*
- * PR #2491 decision 2026-11-25 — the ⋯ ("More") menu every daemon header, the
- * top bar and a Table row share (`desktop/agent-cards/110`).
+ * PR #2491 decision 2026-11-25 — the ⋯ ("More") menu every daemon header and
+ * the top bar share (`desktop/more-menu/001`).
  */
 
-function Harness({ onCard, onTick }: { onCard: () => void; onTick: () => void }) {
+function Harness({ onMove, onTick }: { onMove: () => void; onTick: () => void }) {
   const [ticked, setTicked] = useState(false);
   return (
     <div>
@@ -18,7 +18,7 @@ function Harness({ onCard, onTick }: { onCard: () => void; onTick: () => void })
         menuLabel="More for build box"
         testId="more"
         items={[
-          { key: "card-actions", label: "Card actions", onSelect: onCard },
+          { key: "move-up", label: "Move up", onSelect: onMove },
           { key: "needs-you", label: "Needs you only", checked: ticked, onSelect: () => { setTicked(!ticked); onTick(); } },
           { key: "later", label: "Later item", onSelect: vi.fn() },
         ]}
@@ -38,10 +38,10 @@ afterEach(cleanup);
 
 describe("the ⋯ menu (PR #2491 decision 2026-11-25)", () => {
   /// Scenario: Focus a ⋯ button and use only the keyboard. Enter, Space and ArrowDown each open its menu with the first item focused and ArrowUp opens it on the last; the button says it has a menu and whether it is open; the menu is a menu of menu items, the checkable one carrying its state; ArrowDown and ArrowUp move through the items and wrap, Home and End go to the ends; Escape closes it and puts focus back on ⋯; Tab closes it; a press outside closes it; and choosing an item closes the menu, returns focus to ⋯ and does what the item does.
-  it("desktop/agent-cards/110: the ⋯ menu opens, moves and closes from the keyboard, with menu roles", () => {
-    const onCard = vi.fn();
+  it("desktop/more-menu/001: the ⋯ menu opens, moves and closes from the keyboard, with menu roles", () => {
+    const onMove = vi.fn();
     const onTick = vi.fn();
-    render(<Harness onCard={onCard} onTick={onTick} />);
+    render(<Harness onMove={onMove} onTick={onTick} />);
     expect(button()).toHaveAccessibleName("More for build box");
     expect(button()).toHaveAttribute("title", "More for build box");
     expect(button()).toHaveAttribute("aria-haspopup", "menu");
@@ -54,7 +54,7 @@ describe("the ⋯ menu (PR #2491 decision 2026-11-25)", () => {
       expect(button(), opener).toHaveAttribute("aria-expanded", "true");
       expect(menu(), opener).not.toBeNull();
       expect(button().getAttribute("aria-controls")).toBe(menu()!.id);
-      expect(focused(), opener).toBe("Card actions");
+      expect(focused(), opener).toBe("Move up");
       key(document.activeElement!, "Escape");
       expect(menu(), opener).toBeNull();
       expect(document.activeElement, `${opener}: focus back on ⋯`).toBe(button());
@@ -71,11 +71,11 @@ describe("the ⋯ menu (PR #2491 decision 2026-11-25)", () => {
     key(document.activeElement!, "ArrowDown");
     expect(focused()).toBe("Later item");
     key(document.activeElement!, "ArrowDown");
-    expect(focused(), "wraps to the first").toBe("Card actions");
+    expect(focused(), "wraps to the first").toBe("Move up");
     key(document.activeElement!, "ArrowUp");
     expect(focused(), "wraps to the last").toBe("Later item");
     key(document.activeElement!, "Home");
-    expect(focused()).toBe("Card actions");
+    expect(focused()).toBe("Move up");
     key(document.activeElement!, "End");
     expect(focused()).toBe("Later item");
     key(document.activeElement!, "Tab");
@@ -95,7 +95,7 @@ describe("the ⋯ menu (PR #2491 decision 2026-11-25)", () => {
     key(button(), "Enter");
     expect(items()[1]).toHaveAttribute("aria-checked", "true");
     act(() => { fireEvent.click(items()[0]); });
-    expect(onCard).toHaveBeenCalledOnce();
+    expect(onMove).toHaveBeenCalledOnce();
     expect(menu()).toBeNull();
   });
 });
@@ -105,21 +105,21 @@ describe("where a ⋯ menu goes (PR #2491, the 375 px reds)", () => {
   const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height });
 
   /// Scenario: A daemon's ⋯ sits near the left edge of a 375 px window, and its menu, right-aligned to the button by the stylesheet, would start 105 px left of the window. It flips to start at the button's left edge instead and stays where it was down the page.
-  it("desktop/agent-cards/110: a menu past the left edge flips to the button's left edge", () => {
+  it("desktop/more-menu/001: a menu past the left edge flips to the button's left edge", () => {
     const button = box(40, 100, 30, 24);
     const spot = placeMenu(button, box(-105, 128, 175, 40), phone);
     expect(spot).toEqual({ left: 40, top: 128, width: 175, height: 40 });
   });
 
-  /// Scenario: The selection bar's Edit card actions sits near the right edge of a 375 px window, and its menu, left-aligned and opening upward, would end 6 px past the window. It flips to end at the button's right edge and still opens upward.
-  it("desktop/agent-cards/117: a menu past the right edge flips to the button's right edge, keeping its side", () => {
+  /// Scenario: A ⋯ button sits near the right edge of a 375 px window, and its menu, left-aligned and opening upward, would end 6 px past the window. It flips to end at the button's right edge and still opens upward.
+  it("desktop/more-menu/001: a menu past the right edge flips to the button's right edge, keeping its side", () => {
     const button = box(330, 820, 28, 26);
     const spot = placeMenu(button, box(330, 734, 51, 80), phone, 6);
     expect(spot).toEqual({ left: 307, top: 734, width: 51, height: 80 });
   });
 
   /// Scenario: A menu that fits neither edge of its button is clamped to the window with the margin, a menu wider than the window is capped to it, and one that fits is left where the stylesheet put it.
-  it("desktop/agent-cards/110: a menu that fits neither edge is clamped, a wide one is capped, and one that fits stays", () => {
+  it("desktop/more-menu/001: a menu that fits neither edge is clamped, a wide one is capped, and one that fits stays", () => {
     expect(placeMenu(box(180, 100, 20, 24), box(180, 128, 300, 40), phone).left).toBe(375 - MENU_MARGIN - 300);
     const wide = placeMenu(box(180, 100, 20, 24), box(0, 128, 600, 40), phone);
     expect(wide.width).toBe(375 - 2 * MENU_MARGIN);
@@ -128,7 +128,7 @@ describe("where a ⋯ menu goes (PR #2491, the 375 px reds)", () => {
   });
 
   /// Scenario: A menu that would run off the foot of the window opens above its button when there is room there, an upward menu with no room above opens below, and a menu too tall for either side takes the larger side and is capped to it.
-  it("desktop/agent-cards/110: a menu flips up or down to stay in the window, and is capped when neither side fits", () => {
+  it("desktop/more-menu/001: a menu flips up or down to stay in the window, and is capped when neither side fits", () => {
     expect(placeMenu(box(100, 850, 30, 24), box(100, 878, 150, 120), phone).top).toBe(850 - 4 - 120);
     expect(placeMenu(box(100, 20, 30, 24), box(100, -90, 150, 106), phone).top).toBe(48);
     const tall = placeMenu(box(100, 300, 30, 24), box(100, 328, 150, 2000), phone);
@@ -162,7 +162,7 @@ describe("a ⋯ menu inside a box that clips (issue #2379)", () => {
   }
 
   /// Scenario: A Table row's ⋯ sits in a deck section whose overflow clips what runs past its foot. Opening it places the menu fixed at the window coordinates the button and the menu measure, rather than offset from the button inside the clipping section, so its last item is not cut off; it follows the button when the page scrolls, and a scroll inside the menu itself leaves it where it is.
-  it("desktop/agent-cards/146: the open menu is placed fixed at window coordinates, and moves when the page scrolls", () => {
+  it("desktop/more-menu/002: the open menu is placed fixed at window coordinates, and moves when the page scrolls", () => {
     const where = { buttonTop: 200, clip: rect(0, 150, 1024, 80) };
     const spy = measured(where);
     try {
@@ -185,7 +185,7 @@ describe("a ⋯ menu inside a box that clips (issue #2379)", () => {
   });
 
   /// Scenario: The same open row menu, then the Dashboard scrolls the row out of its section's visible area. The menu closes instead of floating over other rows with no visible ⋯ to say which agent its actions belong to.
-  it("desktop/agent-cards/146: a scroll that takes the button out of its clipping box closes the menu", () => {
+  it("desktop/more-menu/002: a scroll that takes the button out of its clipping box closes the menu", () => {
     const where = { buttonTop: 200, clip: rect(0, 150, 1024, 80) };
     const spy = measured(where);
     try {

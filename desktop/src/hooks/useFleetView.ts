@@ -71,8 +71,8 @@ interface Held {
  * PRD #2557 — the dashboard's Fleet. Opening it lists every deck's fleet
  * views and asks each listed dispatcher once for a fresh view
  * (`requestFleetView(pane, false)`; the daemon asks only when the view is
- * missing or old); Refresh asks one dispatcher with `force`. Table and Cards
- * ask nothing. A pressed control's exact text goes to the dispatcher that
+ * missing or old); Refresh asks one dispatcher with `force`. Table
+ * asks nothing. A pressed control's exact text goes to the dispatcher that
  * composed it. Nothing here decides anything about a view: it is drawn as
  * the dispatcher sent it, with the deck's own facts.
  */

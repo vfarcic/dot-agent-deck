@@ -1154,10 +1154,10 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
     // reason the selection is — a start that lands before the task is first
     // polled must still be an edge the loop observes.
     let mut refetch = state.refetch_signal(&key);
-    // PRD #2374: whether the webview consumes cards, subscribed here for the
-    // selection's reason — a request that lands before the task is first
+    // PRD #2557: whether the webview consumes fleet views, subscribed here for
+    // the selection's reason — a request that lands before the task is first
     // polled is still an edge the loop observes.
-    let mut cards = state.agent_cards_signal();
+    let mut fleet = state.fleet_views_signal();
     let handle = tauri::async_runtime::spawn(async move {
         // PRD #741 M4(b): the incremental agent list. It belongs to this task
         // and to nothing else — it is only ever correct while this task's
@@ -1180,16 +1180,16 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // `ListAgents` after it. Only the RESP that CONFIRMS the
             // subscription is bounded — the event frames that follow are
             // long-lived by design and are read by `spawn_event_reader`.
-            // PRD #2374 (review B1): opted into the agent-card doorbells, which
+            // PRD #2374 (review B1): opted into the fleet-view doorbells, which
             // a daemon forwards only to a subscriber that asked — and only
-            // once the webview asked for cards (`agent_cards_consume`), so a
-            // daemon serving a webview that shows none runs no card watcher
+            // once the webview asked for fleet views (`fleet_views_consume`),
+            // so a daemon serving a webview that shows none runs no watcher
             // for it. Marked seen here: a request that lands from now on is an
             // edge `watch_one_subscription` re-subscribes on.
-            let with_cards = *cards.borrow_and_update();
+            let with_fleet = *fleet.borrow_and_update();
             let subscribe = async {
-                if with_cards {
-                    daemon.client.subscribe_events_with_agent_cards().await
+                if with_fleet {
+                    daemon.client.subscribe_events_with_fleet_views().await
                 } else {
                     daemon.client.subscribe_events().await
                 }
@@ -1233,8 +1233,8 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
                 events,
                 &mut selection,
                 &mut refetch,
-                &mut cards,
-                with_cards,
+                &mut fleet,
+                with_fleet,
             )
             .await;
             // The subscription is left whatever ended it: its reader goes now,
@@ -1242,10 +1242,10 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // the next event on a deck that may send none (PR #2378 review).
             drop(reader);
             drop(permission_watch);
-            // PRD #2374: the webview asked for cards while this subscription
+            // PRD #2557: the webview asked for fleet views while this subscription
             // ran without their doorbells. The link is healthy, so it is kept
             // and the watcher re-subscribes at once, with them.
-            if ended == SubscriptionEnd::CardsRequested {
+            if ended == SubscriptionEnd::FleetViewsRequested {
                 continue;
             }
             // PRD #741 M4(a): the event stream ended. That is this watcher's
@@ -1375,9 +1375,9 @@ enum SubscriptionEnd {
     /// The user chose a different deck, so this subscription is against the
     /// wrong one.
     SelectionChanged,
-    /// PRD #2374: the webview asked for agent cards and this subscription
-    /// has no card doorbells. Nothing is wrong with the link.
-    CardsRequested,
+    /// PRD #2557: the webview asked for fleet views and this subscription
+    /// has no doorbells for them. Nothing is wrong with the link.
+    FleetViewsRequested,
 }
 
 /// The refresh loop for one subscription: fold what arrives, re-emit at the
@@ -1390,8 +1390,8 @@ enum SubscriptionEnd {
 /// the only deck this call ever names — the fold it fills, the events it stamps
 /// and the snapshot it emits are all that deck's.
 ///
-/// PRD #2374: `cards` and `with_cards` are the webview's card request and
-/// whether this subscription was made with the card doorbells; kept as two
+/// PRD #2557: `fleet` and `with_fleet` are the webview's request for fleet
+/// views and whether this subscription was made with their doorbells; kept as two
 /// plain arguments beside the other signals rather than a struct of one use.
 #[allow(clippy::too_many_arguments)]
 async fn watch_one_subscription(
@@ -1402,8 +1402,8 @@ async fn watch_one_subscription(
     mut events: tokio::sync::mpsc::Receiver<BroadcastMsg>,
     selection: &mut tokio::sync::watch::Receiver<u64>,
     refetch: &mut tokio::sync::watch::Receiver<u64>,
-    cards: &mut tokio::sync::watch::Receiver<bool>,
-    with_cards: bool,
+    fleet: &mut tokio::sync::watch::Receiver<bool>,
+    with_fleet: bool,
 ) -> SubscriptionEnd {
     let mut reconcile = tokio::time::interval(RECONCILE_INTERVAL);
     reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1420,10 +1420,10 @@ async fn watch_one_subscription(
     // is aborting this task — so a closed channel cannot complete the arm on
     // every pass and spin the loop.
     let mut refetch_open = true;
-    // PRD #2374: watched only while this subscription has no card doorbells;
+    // PRD #2557: watched only while this subscription has no fleet doorbells;
     // cleared, like `refetch_open`, once the sender is gone so a closed
     // channel cannot spin the loop.
-    let mut cards_open = !with_cards;
+    let mut fleet_signal_open = !with_fleet;
 
     let mut last_refresh: Option<tokio::time::Instant> = None;
     loop {
@@ -1446,12 +1446,12 @@ async fn watch_one_subscription(
                 Ok(()) => view.mark_reconcile_due(),
                 Err(_) => refetch_open = false,
             },
-            // PRD #2374: the webview asked for cards; this subscription has
+            // PRD #2557: the webview asked for fleet views; this subscription has
             // no doorbells for them, so it is replaced by one that does.
-            changed = cards.changed(), if cards_open => match changed {
-                Ok(()) if *cards.borrow_and_update() => return SubscriptionEnd::CardsRequested,
+            changed = fleet.changed(), if fleet_signal_open => match changed {
+                Ok(()) if *fleet.borrow_and_update() => return SubscriptionEnd::FleetViewsRequested,
                 Ok(()) => {}
-                Err(_) => cards_open = false,
+                Err(_) => fleet_signal_open = false,
             },
             // PRD #741 M9: returns BEFORE the refresh below, deliberately, and
             // the shape is kept — but PRD #742 M3 changed what it buys, so the
@@ -1525,141 +1525,31 @@ async fn watch_one_subscription(
         }
         let snapshot = snapshot_with(endpoint, links, Some(view)).await;
         emit_snapshot(app, &snapshot);
-        // PRD #2374: the cards ride the same coalesced refresh — re-read on a
-        // new subscription, on a card's doorbell and on the reconciliation
-        // tick. A deck whose daemon has no cards emits nothing, and nothing is
-        // read until the webview asked for cards.
-        if view.take_cards_due() && with_cards {
-            emit_agent_cards(app, endpoint, links).await;
-        }
         // PRD #2557: a fleet-view doorbell (a view stored, a request sent or
         // gone unanswered, a delivery that changed) re-reads the deck's fleet
-        // views, as a card's doorbell re-reads its cards. The doorbells ride
-        // the card subscription, so nothing is read before the webview asked
-        // for cards; a daemon without fleet views emits nothing. A membership
+        // views. Nothing is read before the webview asked for them; a daemon
+        // without fleet views emits nothing. A membership
         // change or the reconciliation tick re-reads them only while Fleet is
         // on screen (`fleet_view_open`).
         let fleet_open = app.state::<DesktopState>().fleet_open();
-        if view.take_fleet_views_due(fleet_open) && with_cards {
+        if view.take_fleet_views_due(fleet_open) && with_fleet {
             emit_fleet_views(app, endpoint, links).await;
         }
         last_refresh = Some(tokio::time::Instant::now());
     }
 }
 
-/// PRD #2374: the `desktop://agent-cards` payload — one deck's cards as its
-/// daemon computed them. `entries` are passed through as the daemon sent
-/// them: the desktop computes nothing about status, needs-you, actions or
-/// order (CLAUDE.md rule 18).
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DesktopAgentCards {
-    deck_id: String,
-    instance_id: String,
-    revision: u64,
-    entries: Vec<dot_agent_deck::agent_cards::AgentCardEntry>,
-    catalog_errors: Vec<String>,
-    /// Issue #2418: the daemon advertised the card tree, so each entry's
-    /// `parent`, `rollup` and `checked_refs` are its own (the shared client
-    /// drops them otherwise). `false` for an older daemon, whose cards the
-    /// webview draws as roots with no roll-up.
-    tree: bool,
-    /// Issue #2399: the daemon advertised batch card actions, so the webview
-    /// may offer them (`agent_card_invoke_batch`). `false` for an older
-    /// daemon, which the shared client never sends a batch.
-    batch: bool,
-    /// Issue #2399 (PR #2491 scope extension): the daemon advertised the
-    /// card-action editor's request, so the webview may edit its card
-    /// actions (`agent_card_catalog_edit`). `false` for an older daemon,
-    /// whose actions the editor shows read-only.
-    catalog_edit: bool,
-}
-
-impl DesktopAgentCards {
-    fn new(endpoint: &Endpoint, answer: dot_agent_deck::daemon_client::AgentCardsAnswer) -> Self {
-        let list = answer.list;
-        Self {
-            deck_id: crate::dto::deck_wire_id(endpoint),
-            instance_id: list.instance_id,
-            revision: list.revision,
-            entries: list.entries,
-            catalog_errors: list.catalog_errors,
-            tree: answer.tree,
-            batch: answer.batch,
-            catalog_edit: answer.catalog_edit,
-        }
-    }
-}
-
-/// PRD #2374: read `endpoint`'s cards and emit them; nothing for a deck whose
-/// daemon does not advertise cards, or that did not answer.
-async fn emit_agent_cards(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLinks) {
-    let Ok(daemon) = links.trusted(endpoint).await else {
-        return;
-    };
-    if daemon.require_compatible().is_err() {
-        return;
-    }
-    if let Ok(GatedQuery::Answered(answer)) =
-        crate::daemon_bridge::bounded_reply("ListAgentCards", daemon.client.list_agent_cards_tree())
-            .await
-    {
-        let _ = app.emit(
-            "desktop://agent-cards",
-            DesktopAgentCards::new(endpoint, answer),
-        );
-    }
-}
-
-/// PRD #2374: the webview consumes agent cards. It calls this once, when the
-/// surface that renders them mounts (the dashboard's Table | Cards switch);
-/// from then on every deck watcher subscribes with the card doorbells and
-/// pushes `desktop://agent-cards`, and [`agent_cards_list`] reads. Before it,
-/// the bridge asks no daemon for cards.
+/// PRD #2557: the webview consumes fleet views. It calls this once, when the
+/// dashboard mounts; from then on every deck watcher subscribes with the
+/// fleet-view doorbells and pushes `desktop://fleet-views`.
 #[tauri::command]
-async fn agent_cards_consume(
+async fn fleet_views_consume(
     webview: Webview,
     state: State<'_, DesktopState>,
 ) -> Result<(), String> {
     ensure_main_webview(&webview)?;
-    state.consume_agent_cards();
+    state.consume_fleet_views();
     Ok(())
-}
-
-/// PRD #2374: the cards of deck `deck_id`, or `None` when its daemon does not
-/// advertise them, or the webview has not asked for cards — the webview then
-/// shows that deck's table only.
-#[tauri::command]
-async fn agent_cards_list(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-) -> Result<Option<DesktopAgentCards>, String> {
-    ensure_main_webview(&webview)?;
-    agent_cards_list_on(&state, &deck_id).await
-}
-
-/// [`agent_cards_list`] minus the webview. `None`, asking no daemon, until
-/// the webview asked for cards ([`agent_cards_consume`]).
-async fn agent_cards_list_on(
-    state: &DesktopState,
-    deck_id: &str,
-) -> Result<Option<DesktopAgentCards>, String> {
-    if !state.agent_cards_consumed() {
-        return Ok(None);
-    }
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    match crate::daemon_bridge::bounded_reply(
-        "ListAgentCards",
-        daemon.client.list_agent_cards_tree(),
-    )
-    .await?
-    {
-        GatedQuery::Answered(answer) => Ok(Some(DesktopAgentCards::new(scope.endpoint(), answer))),
-        GatedQuery::Unsupported => Ok(None),
-    }
 }
 
 /// PRD #2557: the dashboard opened (`open`) or closed Fleet. While it is
@@ -2378,663 +2268,6 @@ async fn dismiss_restart_notice(
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     crate::interrupted_work::dismiss_restart_notice(&daemon.client, &instance_id).await
-}
-
-/// PRD #2374: invoke action `action_id` of the card of agent `agent_id` in
-/// `pane_id` on deck `deck_id`. `instance_id` is the daemon process that
-/// listed the card and `action_token` the version of the action the user was
-/// shown; the shared client binds the call to that process, so a successor
-/// that numbered an unrelated agent the same is sent nothing, and the daemon
-/// refuses an action that changed since (`stale_action`). The answer is the
-/// daemon's result as is — a refusal is `outcome: "refused"` with its code —
-/// or `daemon_replaced` / `unsupported`. `request_id` names the press, so a
-/// repeat sends nothing again. The wait is bounded (issue #2490,
-/// [`agent_card_invoke_on`]).
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn agent_card_invoke(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    pane_id: String,
-    agent_id: String,
-    action_id: String,
-    action_token: String,
-    confirm: bool,
-    text: Option<String>,
-    request_id: String,
-    instance_id: String,
-) -> Result<dot_agent_deck::agent_cards::CardActionResult, String> {
-    ensure_main_webview(&webview)?;
-    let target = dot_agent_deck::agent_cards::CardActionTarget {
-        instance_id,
-        pane_id,
-        agent_id,
-        action_id,
-        action_token,
-    };
-    agent_card_invoke_on(
-        &state,
-        &deck_id,
-        &target,
-        &request_id,
-        confirm,
-        text.as_deref(),
-    )
-    .await
-}
-
-/// How long the desktop waits for a daemon's answer to one card press (issue
-/// #2490): what a one-entry executed batch is allowed
-/// ([`card_batch_reply_timeout`]), since the daemon does the same work for a
-/// press as for one batch entry — a prompt is an in-memory post, a close waits
-/// for its agent to stop.
-pub(crate) fn card_action_reply_timeout() -> Duration {
-    card_batch_reply_timeout(dot_agent_deck::agent_cards::CardBatchMode::Execute, 1)
-}
-
-/// A single press's answer whose fate the bridge cannot confirm (issue
-/// #2490): outcome [`CARD_BATCH_UNKNOWN`] with `code`, as an executed batch
-/// entry's would be. Neither `refused` ("not sent") nor `sent`.
-fn card_action_unknown(
-    request_id: &str,
-    code: &str,
-    message: &str,
-) -> dot_agent_deck::agent_cards::CardActionResult {
-    dot_agent_deck::agent_cards::CardActionResult {
-        request_id: request_id.to_string(),
-        outcome: CARD_BATCH_UNKNOWN.to_string(),
-        message_id: None,
-        kept_worktree: None,
-        code: Some(code.to_string()),
-        message: Some(safe_message(message)),
-        entry_revision: None,
-    }
-}
-
-/// [`agent_card_invoke`] minus the webview (issue #2490).
-///
-/// The whole command — acquiring the trusted link, then the exchange — runs
-/// against one deadline, [`card_action_reply_timeout`] from when it starts,
-/// as a batch does ([`agent_card_invoke_batch_on`]):
-///
-/// - a failure known to come before the request was written (the deck could
-///   not be reached or trusted in time, its `Hello` failed or was declined)
-///   is an error, which the webview shows as not sent; a daemon that replaced
-///   the one that listed the card is `refused` with `daemon_replaced`, nothing
-///   sent.
-/// - a failure after it was written (the connection broke, the reply was cut
-///   off or unreadable) is outcome [`CARD_BATCH_UNKNOWN`] with
-///   [`CODE_CARD_BATCH_CONNECTION_LOST`]: the daemon may have acted on it.
-/// - the bound running out once the link is held is outcome
-///   [`CARD_BATCH_UNKNOWN`] with [`CODE_CARD_BATCH_NO_ANSWER`]: the bound does
-///   not say whether the request was written, and the deck may still deliver
-///   it, so it claims neither.
-///
-/// Nothing is sent again: the user decides, from the card, whether to.
-pub(crate) async fn agent_card_invoke_on(
-    state: &DesktopState,
-    deck_id: &str,
-    target: &dot_agent_deck::agent_cards::CardActionTarget,
-    request_id: &str,
-    confirm: bool,
-    text: Option<&str>,
-) -> Result<dot_agent_deck::agent_cards::CardActionResult, String> {
-    let deadline = card_action_reply_timeout();
-    let until = tokio::time::Instant::now() + deadline;
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-    let daemon = match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await
-    {
-        Ok(Ok(daemon)) => daemon,
-        Ok(Err(error)) => return Err(safe_message(error)),
-        Err(_) => {
-            return Err(format!(
-                "the deck could not be reached within {}s; nothing was sent",
-                deadline.as_secs()
-            ));
-        }
-    };
-    daemon.require_compatible()?;
-    let client = &daemon.client;
-    // Issue #2620: an action that sends text is typed into the agent's input
-    // box (or handed to its integration) when the daemon offers it; an older
-    // daemon, and an action that sends no text (a close, an open), take the
-    // card verb as before.
-    let reply = async {
-        let typed = dot_agent_deck::typed_delivery::TypedPressRequest {
-            request_id: request_id.to_string(),
-            press: dot_agent_deck::typed_delivery::PressSource::CardAction {
-                pane_id: target.pane_id.clone(),
-                agent_id: target.agent_id.clone(),
-                action_id: target.action_id.clone(),
-                action_token: target.action_token.clone(),
-                instance_id: target.instance_id.clone(),
-                confirm,
-                text: text.map(str::to_string),
-            },
-        };
-        match client.typed_press(&typed).await? {
-            GatedQuery::Answered(result)
-                if !dot_agent_deck::typed_delivery::sends_no_text(&result) =>
-            {
-                Ok(GatedQuery::Answered(
-                    dot_agent_deck::typed_delivery::typed_card_result(&result),
-                ))
-            }
-            _ => {
-                client
-                    .invoke_card_action(target, request_id, confirm, text)
-                    .await
-            }
-        }
-    };
-    let answer = match tokio::time::timeout_at(until, reply).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
-            return Ok(dot_agent_deck::agent_cards::CardActionResult::refused(
-                request_id,
-                dot_agent_deck::agent_cards::CODE_DAEMON_REPLACED,
-                "the deck's daemon was restarted after this card was read; nothing was sent",
-            ));
-        }
-        Ok(Err(ClientError::Unanswered(detail))) => {
-            return Ok(card_action_unknown(
-                request_id,
-                CODE_CARD_BATCH_CONNECTION_LOST,
-                &card_batch_connection_lost_message(&detail),
-            ));
-        }
-        Ok(Err(error)) => return Err(safe_message(error.to_string())),
-        Err(_) => {
-            return Ok(card_action_unknown(
-                request_id,
-                CODE_CARD_BATCH_NO_ANSWER,
-                &card_batch_no_answer_message(deadline),
-            ));
-        }
-    };
-    Ok(match answer {
-        GatedQuery::Answered(result) => result,
-        GatedQuery::Unsupported => dot_agent_deck::agent_cards::CardActionResult::refused(
-            request_id,
-            "unsupported",
-            "this deck's daemon does not support agent cards; upgrade it to act on cards",
-        ),
-    })
-}
-
-/// Issue #2399: preview or execute action `action_id` on many cards of deck
-/// `deck_id` in one request (`mode` `preview` or `execute`). `instance_id` is
-/// the daemon process that listed the cards; the shared client binds the call
-/// to it and withholds it from a daemon that does not advertise batches. An
-/// execution's `entries` carry the token and instance their preview
-/// answered, and the daemon checks each as a single press. The answer is the
-/// daemon's, one outcome per entry; a replaced or older daemon answers every
-/// entry `failed` with `daemon_replaced` / `unsupported`, nothing sent. The
-/// wait is bounded ([`card_batch_reply_timeout`]).
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn agent_card_invoke_batch(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    instance_id: String,
-    action_id: String,
-    mode: dot_agent_deck::agent_cards::CardBatchMode,
-    request_id: String,
-    entries: Vec<dot_agent_deck::agent_cards::CardBatchEntry>,
-) -> Result<dot_agent_deck::agent_cards::CardBatchResult, String> {
-    ensure_main_webview(&webview)?;
-    agent_card_invoke_batch_on(
-        &state,
-        &deck_id,
-        &instance_id,
-        &action_id,
-        mode,
-        &request_id,
-        entries,
-    )
-    .await
-}
-
-/// Issue #2399 (PR #2491 scope extension): the card-action editor. With no
-/// `edit`, read deck `deck_id`'s editable card actions; with one, ask its
-/// daemon to apply it to the daemon's own user config and answer the actions
-/// afterwards. The webview names no file: the daemon writes only its own user
-/// config. `instance_id` is the daemon process whose card actions the user was
-/// shown; a daemon that replaced it is sent nothing, and a request naming none
-/// is refused unsent (an `Option` so that refusal is said in words rather than
-/// as a missing argument). A refused edit is the
-/// daemon's reason; a daemon without the editor's capability is sent nothing.
-/// The wait is bounded
-/// ([`crate::daemon_bridge::DECK_REPLY_TIMEOUT`]).
-#[tauri::command]
-async fn agent_card_catalog_edit(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    instance_id: Option<String>,
-    edit: Option<dot_agent_deck::card_catalog::CatalogActionEdit>,
-) -> Result<dot_agent_deck::card_catalog::EditableCardCatalog, String> {
-    ensure_main_webview(&webview)?;
-    agent_card_catalog_edit_on(&state, &deck_id, instance_id.as_deref(), edit).await
-}
-
-/// What the editor says for a deck whose daemon cannot edit card actions.
-pub(crate) const CARD_CATALOG_EDIT_UNSUPPORTED: &str = "this deck's daemon is from a release whose card actions cannot be edited from the app; upgrade it, or edit its user config file";
-
-/// PR #2491 review (Qodo 4): why a read or an edit bound to the daemon process
-/// whose card actions the user was shown reached no daemon: another process
-/// answers at the deck now. An edit adds that nothing was saved.
-pub(crate) const CARD_CATALOG_DAEMON_REPLACED: &str =
-    "the deck's daemon was restarted since its cards were read";
-
-/// PR #2491 audit (A1): why a read or an edit that names no daemon process
-/// reached no daemon. Without the process whose card actions the user was
-/// shown, a replacement could not be told from it, so nothing is sent. An
-/// edit adds that nothing was saved.
-pub(crate) const CARD_CATALOG_DAEMON_UNNAMED: &str =
-    "the app did not say which of the deck's daemon processes its card actions were read from";
-
-/// The words in an edit's failure that say it may have been saved: its answer
-/// was lost after it was sent. The webview's bridge looks for them
-/// (`CARD_CATALOG_EDIT_MAY_HAVE_SAVED` in `desktop/src/lib/bridge.ts`) to tell
-/// such a failure from a refusal (issue #2399 review 8).
-pub(crate) const CARD_CATALOG_EDIT_MAY_HAVE_SAVED: &str = "it may have been saved";
-
-/// [`agent_card_catalog_edit`] minus the webview. Reaching and trusting the
-/// deck and the exchange run against one deadline,
-/// [`crate::daemon_bridge::DECK_REPLY_TIMEOUT`] from when it starts, so a deck
-/// that never answers holds the editor no longer than any round trip. A
-/// refusal is the daemon's reason as it gave it, and nothing was written. An
-/// edit that failed, or ran out of time, once it was being written says it
-/// may have been saved ([`CARD_CATALOG_EDIT_MAY_HAVE_SAVED`]); the editor then
-/// reads the catalog once more instead of repeating the edit. One that failed
-/// or ran out of time before that, connecting or on the `Hello`, says nothing
-/// was saved. The request is bound to the daemon process `instance_id` names
-/// (PR #2491 review, Qodo 4), as a batch is: a daemon that replaced it is sent
-/// nothing, and the answer is [`CARD_CATALOG_DAEMON_REPLACED`]. A request that
-/// names no process (`None`, or an empty id) is refused before the deck is
-/// reached (PR #2491 audit, A1), answering [`CARD_CATALOG_DAEMON_UNNAMED`]:
-/// without an identity there is nothing to tell a replacement by, so missing
-/// identity never selects an unbound request.
-pub(crate) async fn agent_card_catalog_edit_on(
-    state: &DesktopState,
-    deck_id: &str,
-    instance_id: Option<&str>,
-    edit: Option<dot_agent_deck::card_catalog::CatalogActionEdit>,
-) -> Result<dot_agent_deck::card_catalog::EditableCardCatalog, String> {
-    let deadline = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
-    let until = tokio::time::Instant::now() + deadline;
-    let edits = edit.is_some();
-    let Some(instance) = instance_id.filter(|id| !id.is_empty()) else {
-        let unsent = if edits { "; nothing was saved" } else { "" };
-        return Err(format!("{CARD_CATALOG_DAEMON_UNNAMED}{unsent}"));
-    };
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-    let daemon = match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await
-    {
-        Ok(Ok(daemon)) => daemon,
-        Ok(Err(error)) => return Err(safe_message(error)),
-        Err(_) => {
-            return Err(format!(
-                "the deck could not be reached within {}s; nothing was saved",
-                deadline.as_secs()
-            ));
-        }
-    };
-    daemon.require_compatible()?;
-    let (unsent, unknown) = if edits {
-        (
-            "; nothing was saved".to_string(),
-            format!("; {CARD_CATALOG_EDIT_MAY_HAVE_SAVED}, so check the list before saving again"),
-        )
-    } else {
-        (String::new(), String::new())
-    };
-    // PR #2491 review (Qodo 4): bound, like a batch, to the daemon process
-    // whose card actions the user was shown, so the `Hello` that would carry
-    // the request refuses a daemon that replaced it and nothing is sent.
-    let client = daemon
-        .client
-        .bound_to(Incarnation::from(Some(instance.to_string())));
-    // PR #2491 review (Qodo 10): the connection and its `Hello` first, with
-    // nothing of the edit written, so a failure or the bound running out here
-    // says plainly that nothing was saved; only once the edit is being
-    // written may it have been saved whatever became of the answer.
-    let connection =
-        match tokio::time::timeout_at(until, client.card_catalog_edit_connection()).await {
-            Ok(Ok(Some(connection))) => connection,
-            Ok(Ok(None)) => return Err(CARD_CATALOG_EDIT_UNSUPPORTED.to_string()),
-            Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
-                return Err(format!("{CARD_CATALOG_DAEMON_REPLACED}{unsent}"));
-            }
-            Ok(Err(ClientError::Server(reason))) => return Err(safe_message(reason)),
-            Ok(Err(error)) => return Err(safe_message(format!("{error}{unsent}"))),
-            Err(_) => {
-                return Err(format!(
-                    "the deck did not answer within {}s{unsent}",
-                    deadline.as_secs()
-                ));
-            }
-        };
-    match tokio::time::timeout_at(until, connection.send(edit)).await {
-        Ok(Ok(catalog)) => Ok(catalog),
-        Ok(Err(ClientError::Server(reason))) => Err(safe_message(reason)),
-        Ok(Err(ClientError::Unanswered(detail))) => Err(safe_message(format!(
-            "the deck's answer was lost or could not be read ({detail}){unknown}"
-        ))),
-        Ok(Err(error)) => Err(safe_message(format!("{error}{unknown}"))),
-        Err(_) => Err(format!(
-            "the deck did not answer within {}s{unknown}",
-            deadline.as_secs()
-        )),
-    }
-}
-
-/// Issue #2399 re-review: the outcome of an executed entry — and, since issue
-/// #2490, of a single press ([`agent_card_invoke_on`]) — whose fate the
-/// bridge cannot confirm — the same word as the daemon's
-/// [`dot_agent_deck::agent_cards::BATCH_UNKNOWN`], which a daemon answers for
-/// an entry of a batch it started and cannot account for (codes `interrupted`
-/// and `answer_not_kept`). From this bridge it carries
-/// [`CODE_CARD_BATCH_NO_ANSWER`] when [`card_batch_reply_timeout`] ran out, and
-/// [`CODE_CARD_BATCH_CONNECTION_LOST`] when the connection broke after the
-/// request was written. The entry may have been delivered, may still be, or
-/// may not be: a timeout can be spent before the request was written, so it is
-/// not proof the request was sent either. It is neither `failed` ("not sent")
-/// nor `delivered`.
-pub(crate) const CARD_BATCH_UNKNOWN: &str = dot_agent_deck::agent_cards::BATCH_UNKNOWN;
-/// The code an entry carries beside [`CARD_BATCH_UNKNOWN`] when the bound ran
-/// out with no answer, whether or not the request had been written by then.
-pub(crate) const CODE_CARD_BATCH_NO_ANSWER: &str = "no_answer";
-
-/// The extra time an executed batch is allowed for each entry it names.
-///
-/// A daemon runs an execution's entries one after another and answers once,
-/// after the last, so the wait grows with the batch. A prompt entry is an
-/// in-memory post; a close waits for its agent to stop, which the daemon gives
-/// a termination grace of seconds before it removes the agent's pane. Ten
-/// seconds an entry is headroom over that, not a tuned value: the bound is
-/// there so a daemon that took the request and went quiet does not hold the
-/// dialog forever, not to hurry a daemon that is working.
-pub(crate) const CARD_BATCH_ENTRY_ALLOWANCE: Duration = Duration::from_secs(10);
-
-/// The longest one executed batch command takes, however many entries it
-/// names (PR #2491 review): reaching and trusting the deck, then sending the
-/// request and waiting for its answer, all within one deadline taken when the
-/// command starts.
-///
-/// While it waits, the batch dialog holds the app (`useInertBackground`) and
-/// refuses Cancel and `Escape`, so the wait is a freeze of
-/// the whole window; at [`CARD_BATCH_ENTRY_ALLOWANCE`] an entry alone, a
-/// 256-entry batch would hold it for over 40 minutes. Three minutes is the
-/// most of that freeze we accept. A working daemon's prompt entries are
-/// in-memory posts that take milliseconds each. A close entry's own wait for
-/// its agent to stop is bounded by the deck's termination grace (3 s,
-/// `AGENT_TERMINATE_GRACE`), but the rest of a close (releasing the pane, a
-/// kept worktree) is not bounded by it, so a batch of many closes on a loaded
-/// host can run past the ceiling. Past it, every entry reads No answer, as
-/// any unanswered batch does: the daemon keeps going, and each card's own
-/// delivery history shows what it did.
-pub(crate) const CARD_BATCH_EXECUTE_CEILING: Duration = Duration::from_secs(180);
-
-/// How long the desktop waits for a daemon's answer to one batch request.
-///
-/// A preview reads the cards and sends nothing, so it is any round trip
-/// ([`crate::daemon_bridge::DECK_REPLY_TIMEOUT`]). An execution is that plus
-/// [`CARD_BATCH_ENTRY_ALLOWANCE`] for each entry it names (a repeated entry
-/// counts, which only lengthens the wait), capped at
-/// [`CARD_BATCH_EXECUTE_CEILING`].
-pub(crate) fn card_batch_reply_timeout(
-    mode: dot_agent_deck::agent_cards::CardBatchMode,
-    entries: usize,
-) -> Duration {
-    match mode {
-        dot_agent_deck::agent_cards::CardBatchMode::Preview => {
-            crate::daemon_bridge::DECK_REPLY_TIMEOUT
-        }
-        dot_agent_deck::agent_cards::CardBatchMode::Execute => {
-            let entries = u32::try_from(entries).unwrap_or(u32::MAX);
-            crate::daemon_bridge::DECK_REPLY_TIMEOUT
-                .saturating_add(CARD_BATCH_ENTRY_ALLOWANCE.saturating_mul(entries))
-                .min(CARD_BATCH_EXECUTE_CEILING)
-        }
-    }
-}
-
-/// What an executed entry the daemon did not answer in `waited` says.
-pub(crate) fn card_batch_no_answer_message(waited: Duration) -> String {
-    format!(
-        "the deck did not answer within {}s, so it is not known whether this agent got it; the deck may still deliver it. Check the agent before sending again",
-        waited.as_secs()
-    )
-}
-
-/// The code an executed entry carries beside [`CARD_BATCH_UNKNOWN`] when no
-/// readable answer came back after the request was sent: the daemon closed
-/// the connection, the reply was cut off, or it arrived and could not be read.
-pub(crate) const CODE_CARD_BATCH_CONNECTION_LOST: &str = "connection_lost";
-/// The code an executed entry carries beside `failed` when the request never
-/// left the desktop: the deck could not be reached, its `Hello` failed, or the
-/// desktop refused it before sending.
-pub(crate) const CODE_CARD_BATCH_NOT_SENT: &str = "not_sent";
-/// The code an entry carries when the daemon refused: the `Hello` the request
-/// would have followed, or the whole request. The daemon refuses a whole
-/// request only before it runs any entry; once an execution starts it answers
-/// per entry. An executed entry carries it beside `failed`, a previewed one
-/// beside `skipped`.
-pub(crate) const CODE_CARD_BATCH_DECK_REFUSED: &str = "deck_refused";
-
-/// What an executed entry says when the deck's answer was lost or could not be
-/// read after the request was sent: the connection broke, the reply was cut
-/// off, or it arrived and could not be decoded (`detail` is the client's own
-/// words).
-pub(crate) fn card_batch_connection_lost_message(detail: &str) -> String {
-    format!(
-        "the deck's answer was lost or could not be read after the request was sent ({detail}), so it is not known whether this agent got it. Check the agent before sending again"
-    )
-}
-
-/// [`agent_card_invoke_batch`] minus the webview.
-///
-/// The whole command — acquiring the trusted link (waiting for the deck's
-/// establishment gate, and a handshake when the held link is stale), then the
-/// batch exchange — runs against one deadline, [`card_batch_reply_timeout`]
-/// from when it starts (PR #2491 review). A preview sends nothing, so a deck
-/// that cannot be reached, cannot be trusted or does not answer is an error,
-/// and a deck that answered and declined the preview answers every entry
-/// `skipped` with the reason, so the user reads why rather than that nobody
-/// answered: a handshake classified incompatible, a `Hello` on another
-/// attach protocol or one the desktop does not admit, a replaced daemon, an
-/// older daemon without batches, or the request refused whole. An execution
-/// answers every entry, and which outcome depends on what the bridge can
-/// place:
-///
-/// - a failure known to come before the request was written (the deck could
-///   not be reached or trusted, its `Hello` failed or was declined, it is a
-///   successor of the daemon that listed the cards), and the daemon refusing
-///   the whole request, make every entry `failed`: no entry ran. The daemon
-///   refuses a whole request only before it runs any entry; an execution it
-///   started answers per entry, an entry it cannot account for being
-///   `unknown` with its own code, and that answer is passed on as it is. The
-///   deadline running out while the link is still being acquired is one of
-///   these: the request is written only after the link is held.
-/// - a failure after it was written (the connection broke, the reply was cut
-///   off or unreadable) makes every entry [`CARD_BATCH_UNKNOWN`] with
-///   [`CODE_CARD_BATCH_CONNECTION_LOST`]: the daemon may have delivered it, or
-///   be delivering it still, so "not sent" would be a claim nobody can make.
-///   The client says which by answering [`ClientError::Unanswered`] for every
-///   failure after the first byte of the request.
-/// - the bound running out makes every entry [`CARD_BATCH_UNKNOWN`] with
-///   [`CODE_CARD_BATCH_NO_ANSWER`] once the link is held. The bound does not
-///   say whether the request was written before it ran out (a hung connect or
-///   `Hello` of the exchange spends it too), so the outcome is unconfirmed
-///   rather than sent.
-///
-/// Nothing is sent again: the user decides, from the cards, whether to.
-async fn agent_card_invoke_batch_on(
-    state: &DesktopState,
-    deck_id: &str,
-    instance_id: &str,
-    action_id: &str,
-    mode: dot_agent_deck::agent_cards::CardBatchMode,
-    request_id: &str,
-    entries: Vec<dot_agent_deck::agent_cards::CardBatchEntry>,
-) -> Result<dot_agent_deck::agent_cards::CardBatchResult, String> {
-    use dot_agent_deck::agent_cards::CardBatchMode;
-    let every =
-        |outcome: &str, code: &str, message: &str| dot_agent_deck::agent_cards::CardBatchResult {
-            request_id: request_id.to_string(),
-            entries: entries
-                .iter()
-                .map(|entry| dot_agent_deck::agent_cards::CardBatchOutcome {
-                    pane_id: entry.pane_id.clone(),
-                    agent_id: entry.agent_id.clone(),
-                    outcome: outcome.into(),
-                    code: Some(code.into()),
-                    message: Some(safe_message(message)),
-                    ..Default::default()
-                })
-                .collect(),
-        };
-    // One deadline for the whole command, the link's acquisition included.
-    let deadline = card_batch_reply_timeout(mode, entries.len());
-    let until = tokio::time::Instant::now() + deadline;
-    let failed = dot_agent_deck::agent_cards::BATCH_FAILED;
-    // The request was not written: a preview fails, an execution's entries
-    // are each `failed` with `code`.
-    let not_sent = |code: &str, error: &str| match mode {
-        CardBatchMode::Preview => Err(safe_message(error)),
-        CardBatchMode::Execute => Ok(every(failed, code, &format!("{error}; nothing was sent"))),
-    };
-    // The deck refused, and ran no entry: an execution's entries are each
-    // `failed` (`unsent` says what was not done), a preview's each `skipped`,
-    // with the deck's reason.
-    let refused = |code: &str, reason: &str, unsent: &str| match mode {
-        CardBatchMode::Preview => Ok(every(
-            dot_agent_deck::agent_cards::BATCH_SKIPPED,
-            code,
-            &format!("{reason}; nothing is sent to this agent"),
-        )),
-        CardBatchMode::Execute => Ok(every(failed, code, &format!("{reason}; {unsent}"))),
-    };
-    // The deck answered and declined to take the request on this link: a
-    // preview's entries are each `skipped` with the reason, an execution's
-    // each `failed`, not sent.
-    let declined = |error: &str| match mode {
-        CardBatchMode::Preview => Ok(every(
-            dot_agent_deck::agent_cards::BATCH_SKIPPED,
-            CODE_CARD_BATCH_DECK_REFUSED,
-            &format!("{error}; nothing is sent to this agent"),
-        )),
-        CardBatchMode::Execute => not_sent(CODE_CARD_BATCH_NOT_SENT, error),
-    };
-    let daemon = match crate::dto::DeckScope::resolve(Some(deck_id)) {
-        Ok(scope) => {
-            match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await {
-                Ok(Ok(daemon)) => daemon,
-                Ok(Err(error)) => return not_sent(CODE_CARD_BATCH_NOT_SENT, &error),
-                Err(_) => {
-                    return not_sent(
-                        CODE_CARD_BATCH_NOT_SENT,
-                        &format!(
-                            "the deck could not be reached within {}s",
-                            deadline.as_secs()
-                        ),
-                    );
-                }
-            }
-        }
-        Err(error) => return not_sent(CODE_CARD_BATCH_NOT_SENT, &error),
-    };
-    // The handshake was answered and classified incompatible.
-    if let Err(error) = daemon.require_compatible() {
-        return declined(&error);
-    }
-    let client = &daemon.client;
-    // Issue #2620: an executed batch of an action that sends text is typed
-    // into each agent's input box (or handed to its integration) when the
-    // daemon offers it; a preview, an older daemon, and an action that sends
-    // no text (a close) take the card verb as before.
-    let reply = async {
-        if mode == CardBatchMode::Execute {
-            let typed = client
-                .typed_card_action_batch(instance_id, mode, action_id, request_id, entries.clone())
-                .await?;
-            if let GatedQuery::Answered(result) = typed
-                && !dot_agent_deck::typed_delivery::typed_batch_sends_no_text(&result)
-            {
-                return Ok(GatedQuery::Answered(result));
-            }
-        }
-        client
-            .invoke_card_action_batch(instance_id, mode, action_id, request_id, entries.clone())
-            .await
-    };
-    let answer = match tokio::time::timeout_at(until, reply).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
-            return refused(
-                dot_agent_deck::agent_cards::CODE_DAEMON_REPLACED,
-                "the deck's daemon was restarted after these cards were read",
-                "nothing was sent",
-            );
-        }
-        Ok(Err(ClientError::Unanswered(detail))) => {
-            return match mode {
-                CardBatchMode::Preview => Err(safe_message(format!(
-                    "the deck's answer to the preview was lost or could not be read ({detail})"
-                ))),
-                CardBatchMode::Execute => Ok(every(
-                    CARD_BATCH_UNKNOWN,
-                    CODE_CARD_BATCH_CONNECTION_LOST,
-                    &card_batch_connection_lost_message(&detail),
-                )),
-            };
-        }
-        // The `Hello` on the request's own connection was answered on another
-        // attach protocol, or one this desktop does not admit: nothing was
-        // sent.
-        Ok(Err(error @ (ClientError::ProtocolMismatch { .. } | ClientError::NotAdmitted(_)))) => {
-            return declined(&error.to_string());
-        }
-        // The daemon refused the `Hello` or the request: either way it ran no
-        // entry, though the request itself may have reached it. The daemon
-        // refuses a batch whole only before it runs any entry; once it runs
-        // one, its answer is per entry and arrives as `Answered` below.
-        Ok(Err(error @ ClientError::Server(_))) => {
-            return refused(
-                CODE_CARD_BATCH_DECK_REFUSED,
-                &format!("the deck refused the request: {error}"),
-                "nothing was delivered",
-            );
-        }
-        // Every failure after the request's first byte is `Unanswered`, so
-        // what is left failed before it: connecting, or the `Hello`.
-        Ok(Err(error)) => return not_sent(CODE_CARD_BATCH_NOT_SENT, &error.to_string()),
-        Err(_) => {
-            return match mode {
-                CardBatchMode::Preview => Err(safe_message(format!(
-                    "the daemon took the connection but did not answer the preview within {}s",
-                    deadline.as_secs()
-                ))),
-                CardBatchMode::Execute => Ok(every(
-                    CARD_BATCH_UNKNOWN,
-                    CODE_CARD_BATCH_NO_ANSWER,
-                    &card_batch_no_answer_message(deadline),
-                )),
-            };
-        }
-    };
-    match answer {
-        GatedQuery::Answered(result) => Ok(result),
-        GatedQuery::Unsupported => refused(
-            "unsupported",
-            "this deck's daemon does not support batch card actions; upgrade it to act on several cards at once",
-            "nothing was sent",
-        ),
-    }
 }
 
 /// Has the selection moved since this receiver last observed it?
@@ -6392,11 +5625,7 @@ pub fn run() {
             desktop_list_directories,
             desktop_generate_config,
             desktop_agent_opened,
-            agent_cards_consume,
-            agent_cards_list,
-            agent_card_invoke,
-            agent_card_invoke_batch,
-            agent_card_catalog_edit,
+            fleet_views_consume,
             fleet_views_list,
             fleet_view_open,
             fleet_view_request,
@@ -6535,50 +5764,20 @@ mod tests {
         }
     }
 
-    /// PRD #2374 (PR #2378 review): the bridge serves cards on the webview's
-    /// request and never on the experimental flag. Before `agent_cards_consume`
-    /// `agent_cards_list` answers `None` without resolving the deck or asking
-    /// a daemon — with the flag ON — and the watchers' card signal reads
-    /// false, so none subscribes with card doorbells or pushes cards. After it
-    /// the signal moves (the edge a doorbell-less subscription re-subscribes
-    /// on), a second request moves nothing, and the same call goes on to the
-    /// deck — with the flag OFF (an unknown deck here, so it fails there).
-    ///
-    /// A plain `#[test]` driving its own runtime, so the features lock (a std
-    /// mutex) is held for the whole test without being held across an await.
+    /// PRD #2557: no deck watcher subscribes to the fleet-view doorbells until
+    /// the webview asks for fleet views. The request moves the signal once,
+    /// the edge a doorbell-less subscription re-subscribes on; a second
+    /// request moves nothing.
     #[test]
-    fn card_reads_follow_the_webview_request_not_the_flag() {
-        use dot_agent_deck::features::{self, Features};
-        let _lock = crate::features_lock::lock_features();
-        let _restore = crate::features_lock::RestoreFeatures::current();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+    fn fleet_views_are_subscribed_on_the_webviews_first_request_only() {
         let state = DesktopState::default();
-        let mut signal = state.agent_cards_signal();
-
-        features::set_for_test(Features::test_with(true));
+        let mut signal = state.fleet_views_signal();
         assert!(!*signal.borrow_and_update());
-        assert!(!state.agent_cards_consumed());
-        assert!(matches!(
-            runtime.block_on(agent_cards_list_on(&state, "no-such-deck")),
-            Ok(None)
-        ));
-
-        state.consume_agent_cards();
+        state.consume_fleet_views();
         assert!(signal.has_changed().unwrap());
         assert!(*signal.borrow_and_update());
-        state.consume_agent_cards();
+        state.consume_fleet_views();
         assert!(!signal.has_changed().unwrap());
-
-        features::set_for_test(Features::test_with(false));
-        assert!(state.agent_cards_consumed());
-        assert!(
-            runtime
-                .block_on(agent_cards_list_on(&state, "no-such-deck"))
-                .is_err()
-        );
     }
 
     /// PRD #2557 (round-3 verification, 2026-11-28): the reset the

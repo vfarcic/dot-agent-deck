@@ -40,7 +40,7 @@ The rail on the left has **Dashboard** and **Settings**.
 - Saving and restoring the workspace, and the quit dialog's **Detach** / **Stop**.
 - Installing the deck on a remote machine (`dot-agent-deck remote add`); the app can then [start](daemons.md#start-a-daemon-from-the-app) and [upgrade](daemons.md#upgrade-a-remote-daemon) its daemon.
 
-Desktop-only: one Dashboard over several [daemons](daemons.md), [agent cards](agent-cards.md) with batches and the **Card actions** editor, and, with the `experimental` flag, [Fleet View](../fleet-view.md).
+Desktop-only: one Dashboard over several [daemons](daemons.md) and, with the `experimental` flag, [Fleet View](../fleet-view.md).
 
 ## Upgrade the app
 

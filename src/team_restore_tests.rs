@@ -234,6 +234,7 @@ fn kept_reports_follow_at_most_max_lineage_works() {
                 how: crate::work_journal::RestoredHow::Resumed,
                 session: None,
                 auto: false,
+                task_held: false,
             },
         );
         let report = format!("r-{n}");
@@ -703,6 +704,7 @@ fn worker_after_unrelinked_restarts() -> (Journal, LaunchRecord) {
                 how: crate::work_journal::RestoredHow::Resumed,
                 session: None,
                 auto: false,
+                task_held: false,
             },
         );
     }

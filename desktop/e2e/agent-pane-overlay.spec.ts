@@ -230,7 +230,7 @@ test.describe("opening an agent puts the keyboard in its terminal (issue #2685)"
    * then press Ctrl+D: it reaches nothing. Ctrl+D again puts the keyboard
    * back in the terminal, where typing reaches the agent; one more Ctrl+D and
    * Escape, now the pane's, closes it. This is the TUI's Ctrl+D. (`[` `]` `n`
-   * after Ctrl+D: desktop/agent-cards/098.)
+   * after Ctrl+D: desktop/dashboard-view/005.)
    */
   test("Ctrl+D leaves the pane's terminal for the pane's keys, and again goes back", async ({ page }) => {
     await captureTerminals(page);

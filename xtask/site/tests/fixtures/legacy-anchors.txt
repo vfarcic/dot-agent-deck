@@ -7,6 +7,7 @@
 # Normal tests read this fixture and the checkout; they never run git.
 # PRD #2875 removed the desktop/voice page and the two by-voice sections with the
 # feature they described; their anchors were dropped from this baseline on purpose.
+# Issue #3013 did the same for the desktop/agent-cards page.
 getting-started#getting-started
 getting-started#how-it-runs
 getting-started#how-the-pieces-fit
@@ -437,23 +438,6 @@ desktop/dashboard#signing-in-to-github-in-the-app
 desktop/dashboard#statuses
 desktop/dashboard#the-agent-pane
 desktop/dashboard#when-a-daemon-is-not-there
-desktop/agent-cards#a-daemon-from-an-older-release
-desktop/agent-cards#agent-cards
-desktop/agent-cards#choose-the-fields-and-actions-agents-use
-desktop/agent-cards#in-the-file
-desktop/agent-cards#in-the-tui
-desktop/agent-cards#needs-you-only
-desktop/agent-cards#pull-requests-and-issues-on-a-card
-desktop/agent-cards#review-before-sending
-desktop/agent-cards#send-one-action-to-many-agents
-desktop/agent-cards#switch-between-the-table-and-the-cards
-desktop/agent-cards#the-card-actions-editor
-desktop/agent-cards#the-card-tab
-desktop/agent-cards#the-dashboards-filter
-desktop/agent-cards#the-tree-of-cards
-desktop/agent-cards#what-a-card-shows
-desktop/agent-cards#what-is-on-a-card
-desktop/agent-cards#which-agents-publish-a-card
 desktop/new-agent#closing-and-discarding
 desktop/new-agent#daemon
 desktop/new-agent#directory

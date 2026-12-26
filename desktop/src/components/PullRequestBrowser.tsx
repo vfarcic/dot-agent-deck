@@ -12,7 +12,7 @@ export type PullRequestBrowserSession = {
   agentLabel: string;
   number: number;
   url: string;
-  /** Issue #2418 — an issue a card's agent reported opens here too; absent for a pull request. Issue #2616 — `main_ci`: the checks of a default branch's latest commit a Fleet view names. */
+  /** Issue #2418 — an issue opens here too; absent for a pull request. Issue #2616 — `main_ci`: the checks of a default branch's latest commit a Fleet view names. */
   kind?: "pull_request" | "issue" | "main_ci";
   /** Issue #2616 (PR #2622 review) — for `main_ci`, the default branch the deck checked, which titles the page. Daemon text, so bounded at render. */
   branch?: string;

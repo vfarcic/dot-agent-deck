@@ -1022,6 +1022,53 @@ fn compaction_keeps_a_closed_work_whose_attempt_never_ended() {
     assert_eq!(report.kept_lines, 3);
 }
 
+/// Issue #3025: the works a kept agent was brought back from lead to the
+/// dispatch its saved task is filed under, so they are kept with it.
+#[test]
+fn compaction_keeps_the_works_a_kept_agent_was_brought_back_from() {
+    let state = state();
+    let old = NOW_MS - 40 * DAY_MS;
+    let recent = NOW_MS - DAY_MS;
+    let back = |from: u64| Event::AttemptRestored {
+        work: work(from),
+        from: attempt("dead", from),
+        to: attempt("dead", from + 1),
+        how: crate::work_journal::RestoredHow::Resumed,
+        session: None,
+        auto: true,
+        task_held: false,
+    };
+    let mut lines = Vec::new();
+    // 1 is a dispatch, brought back as 2, then 3; 8 a plain pane, as 9.
+    for (n, ts) in [(1, old), (2, old), (3, recent), (8, old), (9, recent)] {
+        let mut open = opened(work(n), None);
+        if let Event::Opened { launch, .. } = &mut open
+            && n == 1
+        {
+            *launch = Launch::Dispatch;
+        }
+        for event in [open, started(work(n), "dead", n), ended(work(n), "dead", n)] {
+            lines.push((ts, event));
+        }
+        if [1, 2, 8].contains(&n) {
+            lines.push((ts, back(n)));
+        }
+    }
+    let encoded: Vec<_> = lines
+        .into_iter()
+        .zip(1..)
+        .map(|((ts, event), seq)| encoded(&line("dead", seq, ts, event)))
+        .collect();
+    plant(state.path(), "run-dead.jsonl", &encoded, "");
+    let journal = open(state.path(), "me");
+    let report = journal.compact_with(NOW_MS, Retention::default()).unwrap();
+    assert_eq!(report.dropped_works, 1, "only the plain pane's old work");
+    let kept = read_journal(state.path()).unwrap();
+    for n in [1, 2, 3, 9] {
+        assert!(kept.lines.iter().any(|l| *l.event.work() == work(n)));
+    }
+}
+
 #[test]
 fn compaction_drops_an_old_unclosed_work_whose_attempts_all_ended() {
     // The amended rule: "finished" does not need `closed`. A pane work whose

@@ -2,8 +2,9 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { BellRing, Check, CircleHelp, Clock, Eye, FlaskConical, GitMerge, Package, Pause, Pin, Play, RefreshCw, Send, SquareTerminal, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon } from "@primer/octicons-react";
 
-import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentCards";
-import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
+import { exactTextString } from "../lib/exactText";
+import { cardStatusClass, cardStatusLabel } from "../lib/statusWords";
+import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/checkedReferences";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity, displayText, displayTitle, domIdentity, quotedText, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
 import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageButtons, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
@@ -13,11 +14,10 @@ import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fl
 import { fleetListedDeliveries } from "../lib/fleetNotSent";
 import { fleetPressButton, fleetPressHolding, fleetPressOnButton, fleetStructuredKey, type FleetKeptPress, type FleetPressedButton } from "../lib/fleetPressHold";
 import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, fleetPressTaken, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
-import { fleetViewLines } from "../lib/fleetViewLines";
 import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
-import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
-import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
+import type { CheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
+import { ExactText, ExactTextNote, IssueLabelChip } from "./ExactText";
 import { Prose } from "./Prose";
 import { PullRequestBadge } from "./PullRequestBadge";
 
@@ -852,8 +852,8 @@ function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], values: 
   });
 }
 
-/** A checked fact as the deck's cards read it, so a fact draws with the cards' own badges. */
-function asCardRef(id: string, fact: Record<string, unknown>): AgentCardCheckedRef {
+/** A checked fact as the dashboard draws one, with the same badges. */
+function asCardRef(id: string, fact: Record<string, unknown>): CheckedRef {
   const result = (typeof fact.result === "object" && fact.result !== null ? fact.result : {}) as Record<string, unknown>;
   return {
     field: id,
@@ -863,7 +863,7 @@ function asCardRef(id: string, fact: Record<string, unknown>): AgentCardCheckedR
     ...(typeof fact.number === "number" ? { number: fact.number } : {}),
     ...(typeof fact.url === "string" ? { url: fact.url } : {}),
     result: { ...result, ...(typeof result.checkedAt === "string" ? { checked_at: result.checkedAt } : {}) },
-  } as unknown as AgentCardCheckedRef;
+  } as unknown as CheckedRef;
 }
 
 /** Issue #2616 — what a checked DeckRef or AgentRef opens, and the words that name it. Only ever the deck's own fact, never what the view says. */
@@ -1174,7 +1174,7 @@ function DeliveryLine({ delivery, controls, onDismiss, clamp = false }: { delive
 
 /**
  * A PromptButton: its finished text, exactly as it is sent. The text is drawn
- * with {@link ExactText}, as Cards draws a prompt, so a character that shows
+ * with {@link ExactText}, so a character that shows
  * nothing or reorders the text (a Unicode tag, a zero-width character, a bidi
  * override) is a visible marker rather than nothing, and the accessible name
  * reads the same markers (review of 2026-11-28, blocker 1). A text holding
@@ -2306,10 +2306,11 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   if (stage === null && refusal === undefined && early === undefined && lines.length === 0) return null;
   return (
     <div className="fleet-page-progress" data-testid={`fleet-view-page-progress-${domIdentity(node.id)}`}>
-      {early !== undefined && early !== refusal && <PageRefused id={node.id} why={early} />}
-      {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
       {lines.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismissOf(entry)} clamp />)}
       {stage}
+      {/* Last: the receipts open at their foot, so why the press just made was not sent is in view however many earlier outcomes are kept (issue #3007). */}
+      {early !== undefined && early !== refusal && <PageRefused id={node.id} why={early} />}
+      {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
     </div>
   );
 }
@@ -2874,7 +2875,6 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
  * the text and says why.
  */
 function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; controls: FleetDeckControls }) {
-  const lines = fleetViewLines(dispatcher.view?.messages, dispatcher.view?.pageSections);
   const keysId = useId();
   const message = controls.message;
   const draft = message?.draftFor(dispatcher) ?? "";
@@ -3011,13 +3011,6 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
           })}
         </div>
       )}
-      {/* Issue #2620, PRD #2737 — what the deck adds under a message and under a press for the view on screen, shown so nothing it types is hidden. */}
-      <p className="fleet-updated-view-line" data-testid={`fleet-view-updated-line-${domIdentity(dispatcher.dispatcherPaneId)}`}>
-        Every message to {name} ends with this line: “{lines.message}”
-        {lines.pagePress !== undefined && <> {lines.otherPress !== undefined ? "Every press on the page" : "Every press"} ends with this one: “{lines.pagePress}”</>}
-        {lines.otherPress !== undefined && <> {lines.pagePress !== undefined ? "A press of any other button" : "Every press"} ends with this one: “{lines.otherPress}”</>}
-        {" "}These are this app version's lines; an older deck may add other ones.
-      </p>
     </div>
   );
 }

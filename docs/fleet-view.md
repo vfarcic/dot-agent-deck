@@ -1,6 +1,6 @@
 # Fleet View
 
-Fleet is a view of the Dashboard in the desktop app of DOT Deck (`dot-agent-deck`) in which your [dispatcher](dispatcher-mode.md) shows its picture of the work it runs and of what needs you, and you act on it in place: press its buttons, pick its choices, or send it a message. Start the app with `DOT_AGENT_DECK_EXPERIMENTAL=1`, then choose **Fleet** in the Dashboard's **Table | Cards | Fleet** switch.
+Fleet is a view of the Dashboard in the desktop app of DOT Deck (`dot-agent-deck`) in which your [dispatcher](dispatcher-mode.md) shows its picture of the work it runs and of what needs you, and you act on it in place: press its buttons, pick its choices, or send it a message. Start the app with `DOT_AGENT_DECK_EXPERIMENTAL=1`, then choose **Fleet** in the Dashboard's **Table | Fleet** switch.
 
 Instead of opening each agent to read what it did or answer its question, you get one page the dispatcher designs for what is happening now (a release train, bugs in flight, a long plan), with a button wherever something waits on you and a box to talk to it. Fleet is in the desktop app only and is **experimental**; see [In the TUI](#in-the-tui) for the TUI.
 
@@ -13,7 +13,7 @@ Start the desktop app with `DOT_AGENT_DECK_EXPERIMENTAL=1` in its environment, o
 experimental = true
 ```
 
-The app reads the flag when it starts, so restart it after a change ([Configuration → Turn on experimental features](configuration.md#turn-on-experimental-features)). The Dashboard's top bar then has a **Table | Cards | Fleet** switch. A daemon without Fleet offers no Fleet view.
+The app reads the flag when it starts, so restart it after a change ([Configuration → Turn on experimental features](configuration.md#turn-on-experimental-features)). The Dashboard's top bar then has a **Table | Fleet** switch. A daemon without Fleet offers no Fleet view.
 
 ## What you see
 
@@ -56,7 +56,7 @@ A page too large for Fleet to draw (over 128 KiB) shows a note asking the dispat
 | A turning gear, teal, and the dispatcher's own line beside the button, such as **Working on …** | Delivered, and the dispatcher is working on it. The gear stays while it works, also after it updates its page | Nothing |
 | A check, green | Delivered, and the deck has not seen the dispatcher work on it | Nothing |
 | A check in circling arrows and **Finished without an update: press Refresh**, with a grey edge | The dispatcher stopped working without updating its page | Press **Refresh** |
-| A cross and **Not sent**, red | Not sent. Point at the button or tab to it to see why | Press again if you still want it |
+| A cross and **Not sent** with a short reason, red | Not sent. The full reason is under the page | Do what the reason says, or press again if you still want it |
 | A question mark and **Not confirmed**, with an amber edge | The deck's answer was lost, or the deck couldn't confirm that the dispatcher took it, so it may have reached the dispatcher | See [When a press is not confirmed](#when-a-press-is-not-confirmed) |
 
 The gear and the warning last until the dispatcher next stops. Then the press is done: if the dispatcher updated its page, the mark goes and its own line beside the button says how it went, and later work by the dispatcher does not mark that button again. A not-sent button's mark goes with the next page, whether or not you have Fleet open. When a new page is the reason the press was not sent, that page shows the mark, and the page after it clears it; with an older daemon, the new page may clear the mark at once. If your system asks for reduced motion, the icons pulse slowly instead of turning.
@@ -88,7 +88,7 @@ A pull request, issue or agent named in a view is drawn from the deck's own chec
 - **The default branch's CI** shows whether the newest commit's checks pass, fail or run, labelled such as `main CI`.
 - **An agent** shows its live status.
 
-**Click one to open it**: a pull request, an issue or the CI page opens in the app's own browser, as from [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card), and an agent opens its pane. These references open only what the deck checked, never an address the dispatcher wrote. On a [page](#a-page-designed-for-the-situation), the same checks fill its badges and decide what its in-app buttons open; an ordinary link on the page opens in your browser instead. The deck keeps these current until the dispatcher sends a new view or stops. If a deck is too busy to answer, Fleet keeps its last list with a note that it may be out of date.
+**Click one to open it**: a pull request, an issue or the CI page opens in the app's own browser ([Read a pull request in the app](desktop/dashboard.md#read-a-pull-request-in-the-app)), and an agent opens its pane. These references open only what the deck checked, never an address the dispatcher wrote. On a [page](#a-page-designed-for-the-situation), the same checks fill its badges and decide what its in-app buttons open; an ordinary link on the page opens in your browser instead. The deck keeps these current until the dispatcher sends a new view or stops. If a deck is too busy to answer, Fleet keeps its last list with a note that it may be out of date.
 
 ## Items: one thing that needs you, in one place
 
@@ -98,7 +98,7 @@ A dispatcher usually shows each thing that needs you as an **item**: one pull re
 
 Every control sends text to the dispatcher that composed the view, and nothing else: no control runs a command or reaches another agent. A dispatcher offers buttons for answers it can predict (merge it, hold it), choices or checkboxes for picking several things, and a text box for anything else.
 
-- **A button shows exactly the text it sends.** When it includes your picks or typed text, the app shows the finished text first. The deck adds one line of its own. Under a press, it asks the dispatcher to say beside the button what it is working on before it starts, to keep the button until it is done, and then to show the result. Under a message, it asks for a reply and an updated view. The lines for the view on screen are shown in full under the **Message the dispatcher** box, as this version of the app knows them; an older deck may add other ones.
+- **A button shows exactly the text it sends.** When it includes your picks or typed text, the app shows the finished text first. The deck adds one line of its own. Under a press, it asks the dispatcher to say beside the button what it is working on before it starts, to keep the button until it is done, and then to show the result. Under a message, it asks for a reply and an updated view.
 - **A pressed button stays pressed** (a check and a **Pressed** tag) until the dispatcher answers with an updated view, and the other buttons of the same decision (one item, or one card) are disabled, so you cannot send two answers to one decision. If no updated view comes, press **Refresh**.
 - **A press acts only on the view you made it in.** If a newer view arrived or the dispatcher restarted, nothing is sent; press again in the view now shown.
 - **Not sent** and why: nothing was sent, and the button works again.
