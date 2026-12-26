@@ -69,8 +69,8 @@ pub(crate) struct HandshakeInfo {
     /// Whether the deck honours the directory browser's listing options
     /// (issue #1240) — see [`listing_options`].
     pub(crate) listing_options: bool,
-    /// PRD #2557: whether the deck advertised `fleet-view`.
-    pub(crate) fleet_view: bool,
+    /// PRD #3014: whether the deck advertised `brief`.
+    pub(crate) brief: bool,
     /// Whether the deck advertised the wire stop (issue #1049), which is the
     /// only way to stop a remote deck — see [`stop_daemon_reason`].
     pub(crate) wire_stop: bool,
@@ -1360,9 +1360,9 @@ fn classify_handshake(
             .flatten(),
         new_agent_reason: response.ok.then(|| new_agent_reason(response)).flatten(),
         listing_options: response.ok && listing_options(response),
-        fleet_view: response.ok
+        brief: response.ok
             && dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response)
-                .supports(dot_agent_deck::daemon_protocol::CAP_FLEET_VIEW),
+                .supports(dot_agent_deck::daemon_protocol::CAP_BRIEF),
         wire_stop: response.ok
             && dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response)
                 .supports(dot_agent_deck::daemon_protocol::CAP_STOP_DAEMON),
@@ -1488,7 +1488,7 @@ fn connection_from_handshake(endpoint: &Endpoint, handshake: HandshakeInfo) -> D
         project_actions_reason: handshake.project_actions_reason,
         new_agent_reason: handshake.new_agent_reason,
         listing_options: handshake.listing_options,
-        fleet_view: handshake.fleet_view,
+        brief: handshake.brief,
         // PRD #1487 D8: computed here, from the version the daemon reported,
         // so no client compares versions on its own.
         upgrade_offer: dot_agent_deck::daemon_upgrade::upgrade_offer(
@@ -3135,12 +3135,13 @@ mod tests {
         );
     }
 
-    /// PRD #2557: the connection says whether the deck has fleet views, from
-    /// what its `Hello` advertised, so the dashboard offers Fleet only against
-    /// a daemon that serves it.
+    /// PRD #3014: the connection says whether the deck keeps a Brief for each
+    /// agent, from what its `Hello` advertised, so the Brief tab says a deck
+    /// needs updating rather than asking it. A deck with only `fleet-view`
+    /// keeps pages for dispatchers and takes neither Brief request.
     #[test]
-    fn the_connection_says_whether_the_deck_has_fleet_views() {
-        use dot_agent_deck::daemon_protocol::CAP_FLEET_VIEW;
+    fn the_connection_says_whether_the_deck_has_briefs() {
+        use dot_agent_deck::daemon_protocol::{CAP_BRIEF, CAP_FLEET_VIEW};
         let _guard = AllowanceGuard::acquire();
         let classify = |capabilities: &[&str]| {
             let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
@@ -3150,9 +3151,10 @@ mod tests {
                 hello.build_version.as_deref().unwrap(),
                 BuildMismatchAllowance::Refuse,
             )
-            .fleet_view
+            .brief
         };
-        assert!(classify(&[CAP_FLEET_VIEW]));
+        assert!(classify(&[CAP_BRIEF, CAP_FLEET_VIEW]));
+        assert!(!classify(&[CAP_FLEET_VIEW]));
         assert!(!classify(&[]));
     }
 
@@ -4417,7 +4419,7 @@ mod tests {
                     project_actions_reason: None,
                     new_agent_reason: None,
                     listing_options: false,
-                    fleet_view: false,
+                    brief: false,
                     wire_stop: false,
                     hook_binary_notices: Vec::new(),
                     trust_requests: Vec::new(),
@@ -4612,7 +4614,7 @@ mod tests {
                     project_actions_reason: None,
                     new_agent_reason: None,
                     listing_options: false,
-                    fleet_view: false,
+                    brief: false,
                     wire_stop: false,
                     hook_binary_notices: Vec::new(),
                     trust_requests: Vec::new(),

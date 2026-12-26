@@ -87,18 +87,6 @@ pub fn show_experimental_footer() -> bool {
     experimental_enabled()
 }
 
-/// Production wrapper for the desktop overview's **Fleet** mode (PRD #2557),
-/// gated at the maintainer's explicit request (the PRD's header and its
-/// 2026-11-28 decision). One wrapper per surface (CLAUDE.md #9) so `grep
-/// show_desktop_fleet_view` finds every gate at graduation — see the
-/// `graduate-fleet-view` issue. A presentation
-/// switch read in the desktop process and carried to the webview by the
-/// desktop crate's `desktop_features` command: the daemon's fleet-view
-/// requests and data are not gated.
-pub fn show_desktop_fleet_view() -> bool {
-    experimental_enabled()
-}
-
 /// Guards [`init_and_watch`] so the periodic watcher thread is spawned at
 /// most once per process (reviewer #4 / audit INFO-3): a second call is a
 /// no-op rather than leaking a duplicate poll thread.

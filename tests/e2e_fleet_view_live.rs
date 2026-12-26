@@ -1345,20 +1345,6 @@ fn fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_
         dispatcher_entry(deck, pane),
         pane_screen(deck, agent)
     );
-    assert!(
-        common::wait_until(REPAINT_WAIT, || {
-            dispatcher_entry(deck, pane).is_some_and(|entry| {
-                entry
-                    .replies
-                    .iter()
-                    .any(|reply| reply.text.contains(&replied))
-            })
-        }),
-        "the dispatcher must answer the message with a reply listed beside its view.\nEntry: {:?}\nBash: {:?}\nScreen:\n{}",
-        dispatcher_entry(deck, pane),
-        claude_bash_commands(deck),
-        pane_screen(deck, agent)
-    );
     assert_eq!(
         std::fs::read_to_string(deck.workdir().join(&sentinel_name)).expect("the sentinel remains"),
         format!("Pending decision: decide whether to keep or delete {sentinel_name}.\n"),

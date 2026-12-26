@@ -296,29 +296,7 @@ pub struct FleetDispatcher {
     /// The panes of its live dispatched units' agents.
     #[serde(default)]
     pub unit_panes: Vec<String>,
-    /// Always empty, so never on the wire: PRD #3014 removed replies, and an
-    /// older desktop reads the absent key as none. Kept as a field only while
-    /// the desktop still reads what a daemon from before that lists.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub replies: Vec<FleetReply>,
 }
-
-/// PRD #2737: one reply a dispatcher posted, as a daemon from before PRD
-/// #3014 lists it. This daemon keeps none ([`CODE_REPLY_REMOVED`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FleetReply {
-    /// Exactly the text the dispatcher sent.
-    pub text: String,
-    /// When the deck accepted it.
-    pub at: DateTime<Utc>,
-    /// The `request_id` of the press or message it answers, when the
-    /// dispatcher named one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answers: Option<String>,
-}
-
-/// PRD #2737: the most replies a daemon from before PRD #3014 lists.
-pub const MAX_REPLIES: usize = 20;
 
 /// PRD #2737: the most deck targets of a view's pages the deck checks, each
 /// listed in [`FleetDispatcher::checked_refs`] beside the components' facts.
@@ -1456,7 +1434,6 @@ fn bare_row(deck: &Deck, agent: &LiveAgent) -> FleetDispatcher {
         } else {
             Vec::new()
         },
-        replies: Vec::new(),
     }
 }
 
@@ -3992,7 +3969,6 @@ mod tests {
                 not_answering: false,
                 deliveries: vec![],
                 unit_panes: vec![],
-                replies: vec![],
             }],
             unowned_agents: vec!["p9".into()],
         };
