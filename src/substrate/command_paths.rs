@@ -20,6 +20,17 @@ const FOLDER_OPTIONS: &[&str] = &["--add-dir", "--cd", "-C", "--dir"];
 
 const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh"];
 
+/// Programs that start no other one, so what they are given reaches no agent.
+const STARTS_NOTHING: &[&str] = &[
+    "[", "cat", "curl", "echo", "exit", "grep", "head", "mkdir", "printf", "read", "rm", "sleep",
+    "stty", "tail", "test", "tr", "wc",
+];
+
+/// Words a command can follow.
+const BEFORE_A_COMMAND: &[&str] = &[
+    "!", "{", "do", "elif", "else", "if", "then", "until", "while",
+];
+
 /// How many commands inside one another are read.
 const MAX_DEPTH: usize = 4;
 
@@ -78,6 +89,26 @@ impl Scan {
             }
             if std::mem::take(&mut now.script) {
                 self.inner(&text, sure, depth)?;
+                continue;
+            }
+            if !now.program {
+                if BEFORE_A_COMMAND.contains(&text.as_str()) {
+                    continue;
+                }
+                if live && is_assignment(&text) {
+                    now.unknown = true;
+                    continue;
+                }
+                now.program = !is_assignment(&text);
+                let name = text.rsplit('/').next().unwrap_or_default();
+                now.starts_nothing = STARTS_NOTHING.contains(&name);
+                // A variable set for no command stays in the shell.
+                known(
+                    !(now.program && now.unknown) || now.starts_nothing,
+                    ONLY_THE_SHELL_KNOWS,
+                )?;
+            }
+            if now.starts_nothing {
                 continue;
             }
             if now.cd {
@@ -152,9 +183,22 @@ impl Scan {
     }
 }
 
+/// Whether `word`, before a program's name, sets a variable.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
 /// Where in a simple command the scan is.
 #[derive(Default)]
 struct State {
+    /// The program was named; before it come the variables set for it.
+    program: bool,
+    /// It is one of [`STARTS_NOTHING`].
+    starts_nothing: bool,
+    /// One of those variables has a value only a shell knows.
+    unknown: bool,
     /// After an option, whose values the words that follow can be.
     options: bool,
     /// The option was one of [`FOLDER_OPTIONS`].
@@ -388,6 +432,12 @@ mod tests {
             ("claude --settings /etc/s.json", None, &[]),
             ("claude # --settings s.json", None, &[]),
             (r#"printf %s "$(git log "a b")"; eval "$line""#, None, &[]),
+            // Nothing of these reaches an agent.
+            (
+                r#"n=$(wc -l x); f="$HOME/f"; if test ! -f "$f"; then curl -H "k: $K" u; fi; pi"#,
+                None,
+                &[],
+            ),
         ] {
             assert_eq!(named(command, folder), paths, "{command}");
         }
@@ -408,6 +458,13 @@ mod tests {
             ("claude --settings ci/[st].json", ONLY_THE_SHELL_KNOWS),
             ("claude --mcp-config {a,b}.json", ONLY_THE_SHELL_KNOWS),
             ("OPENCODE_CONFIG=$X opencode", ONLY_THE_SHELL_KNOWS),
+            ("A=$X B=y opencode", ONLY_THE_SHELL_KNOWS),
+            ("export OPENCODE_CONFIG=$X; opencode", ONLY_THE_SHELL_KNOWS),
+            ("X=$Y; claude --settings $X", ONLY_THE_SHELL_KNOWS),
+            (
+                "while true; do claude --settings $X; done",
+                ONLY_THE_SHELL_KNOWS,
+            ),
             ("cd $X && claude", ONLY_THE_SHELL_KNOWS),
             ("sh -c 'claude --settings $0' s.json", ONLY_THE_SHELL_KNOWS),
             ("eval 'claude --settings $X'", ONLY_THE_SHELL_KNOWS),

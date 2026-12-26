@@ -1212,7 +1212,12 @@ while IFS= read -r line; do sh -c "$line"; done
     let client = DaemonClient::new(daemon.attach_socket.clone());
     let started = rt
         .block_on(client.start_form_agent(StartAgentOptions {
-            command: Some(format!("sh -c {}", shlex::try_quote(&script).unwrap())),
+            // Its probes give options values only a shell knows, which a
+            // command from a repository may not: it runs them as a script.
+            command: Some(format!(
+                "SCRIPT={} sh -c 'eval \"$SCRIPT\"'",
+                shlex::try_quote(&script).unwrap()
+            )),
             repository: Some(RepositorySource {
                 url: format!("https://github.com/{nonce}/fixture"),
                 ..Default::default()

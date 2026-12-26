@@ -160,6 +160,13 @@ fn too_many_links(path: &str) -> String {
     )
 }
 
+fn leads_out(path: &str, to: &str) -> String {
+    format!(
+        "{path} passes through a link to {to}, which leads out of the repository, so what is \
+         there cannot be compared: make it a plain file, or a link that stays in the repository"
+    )
+}
+
 /// What every path in the folder `path` starts with.
 fn inside(path: &str) -> String {
     if path.is_empty() {
@@ -198,8 +205,10 @@ impl Tree {
     /// The files of `wanted`, by the path an agent finds each at, with the
     /// SHA-256 of its bytes. A link inside the repository is followed, since
     /// the agent follows it: what it leads to is listed under the link's own
-    /// path. One that leads out of the repository, or to nothing in it, is
-    /// listed as itself. What cannot be listed exactly is an error.
+    /// path. One that leads to nothing in the repository is listed as itself.
+    /// What cannot be listed exactly is an error, a link that leads out of the
+    /// repository among it: it can come back in, to a file that then changes
+    /// unseen.
     fn wanted(
         &self,
         wanted: &WantedFiles,
@@ -275,8 +284,8 @@ impl Tree {
             Kind::Module => format!("submodule {}", entry.id),
             Kind::Link => {
                 let to = self.target(real, blobs)?;
-                let target = path_inside(parent(real), &to);
-                match target.map(|t| self.real(&t, blobs)).transpose()?.flatten() {
+                let target = path_inside(parent(real), &to).ok_or_else(|| leads_out(seen, &to))?;
+                match self.real(&target, blobs)? {
                     Some(target) => return self.add(seen, &target, links + 1, blobs, found),
                     None => format!("link {to}"),
                 }
@@ -307,9 +316,8 @@ impl Tree {
                 return Ok(there.then_some(at));
             };
             let to = self.target(&at[..end], blobs)?;
-            let Some(target) = path_inside(parent(&at[..end]), &to) else {
-                return Ok(None);
-            };
+            let target =
+                path_inside(parent(&at[..end]), &to).ok_or_else(|| leads_out(path, &to))?;
             at = path_inside(&target, &at[end + 1..]).unwrap_or_default();
         }
         Err(too_many_links(path))
@@ -526,7 +534,7 @@ mod tests {
         assert!(!f.work.join(FOLDER).join(".dot-agent-deck.toml").exists());
     }
 
-    /// Scenario: A repository keeps agent settings at its top, in a package, behind a linked skill folder and in a plugin. The host lists each under the path an agent finds it at, with its content's hash; a link out of the repository is listed as itself, and files nobody asked for are not listed.
+    /// Scenario: A repository keeps agent settings at its top, in a package, behind a linked skill folder and in a plugin. The host lists each under the path an agent finds it at, with its content's hash; a link to nothing in the repository is listed as itself, and files nobody asked for are not listed.
     #[spec("substrate/trust/002")]
     #[test]
     fn trust_002_wanted_files_are_found_in_any_folder_and_through_links() {
@@ -535,7 +543,7 @@ mod tests {
         f.write("packages/app/.claude/settings.json", "app");
         f.write("tools/review/SKILL.md", "review");
         f.link(".claude/skills/review", "../../tools/review");
-        f.link(".claude/skills/away", "/etc");
+        f.link(".claude/skills/away", "../../gone");
         f.write("plug/.claude-plugin/plugin.json", "{}");
         f.write("plug/hooks/hooks.json", "hooks");
         f.write("plug/src/main.rs", "code");
@@ -552,7 +560,7 @@ mod tests {
         let files = read(&f.work, &f.ask(None, wanted)).unwrap().files;
         let expected = [
             (".claude/settings.json", sha("top")),
-            (".claude/skills/away", "link /etc".to_string()),
+            (".claude/skills/away", "link ../../gone".to_string()),
             (".claude/skills/review/SKILL.md", sha("review")),
             ("ci/settings.json", sha("ci")),
             ("packages/app/.claude/settings.json", sha("app")),
@@ -581,6 +589,46 @@ mod tests {
         assert!(why.contains("not a plain file"), "{why}");
         let why = read(&f.work, &f.ask(Some("gone"), Default::default())).unwrap_err();
         assert!(why.contains("gone"), "{why}");
+    }
+
+    /// Scenario: A settings file is a link that leaves the repository: to a path from the root, to a folder beside the repository, back into the repository by its folder's name, and through a linked folder that leaves it. A file the command names passes through such a folder too. Each is refused with the path and what to do. The same links where nothing compared leads are no reason to refuse.
+    #[spec("substrate/trust/002")]
+    #[test]
+    fn trust_002_a_link_out_of_the_repository_is_refused() {
+        for (links, paths) in [
+            (&[(".claude/settings.json", "/etc/s.json")][..], &[][..]),
+            (&[(".claude/settings.json", "../../other/s.json")], &[]),
+            (&[(".claude/settings.json", "../../widgets/ci/s.json")], &[]),
+            (
+                &[
+                    (".claude/settings.json", "../away/s.json"),
+                    ("away", "../widgets/ci"),
+                ],
+                &[],
+            ),
+            (&[("away", "/deck/work/widgets/ci")], &["away/s.json"]),
+        ] {
+            let f = Fixture::new();
+            f.write("ci/s.json", "allow a");
+            for (path, target) in links {
+                f.link(path, target);
+            }
+            f.commit();
+            let wanted = WantedFiles {
+                paths: paths.iter().map(|path| path.to_string()).collect(),
+                ..named(&[".claude"])
+            };
+            let why = read(&f.work, &f.ask(None, wanted)).unwrap_err();
+            assert!(why.contains("leads out of the repository"), "{why}");
+            assert!(why.contains("make it"), "{why}");
+        }
+
+        let f = Fixture::new();
+        f.write(".claude/settings.json", "top");
+        f.link("docs/away", "/etc");
+        f.commit();
+        let read = read(&f.work, &f.ask(None, named(&[".claude"]))).unwrap();
+        assert_eq!(read.files.len(), 1);
     }
 
     /// Scenario: A settings file is reached through more linked folders than the host follows. The host cannot follow them all and says so, instead of listing the link as one that leads nowhere; a link to a file that is not there is still listed as itself.

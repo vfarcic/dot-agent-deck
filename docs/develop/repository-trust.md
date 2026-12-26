@@ -22,7 +22,7 @@ A single agent goes through the same steps as a team of one role. The New agent 
 
 `src/substrate/bootstrap.rs` makes a sandbox of its own for each reading. The agent host in it (`src/agent_host/repo_read.rs`) fetches the commit and reads files out of git's objects. Nothing is checked out. Hooks, filters, submodules, redirects and every protocol but HTTPS are off. The sandbox reaches the repository's own host and no other, with the deck's git credential for that host when it has one (`src/substrate/actors.rs::reaching_only`). A host the deck's own network settings do not allow is refused before that.
 
-What cannot be compared exactly is refused, with the path and what to do: a path or a link's target that is not UTF-8 among the files that count, and a path that passes through more than 20 links. A link that leads out of the repository, or to nothing in it, is compared as its own text.
+What cannot be compared exactly is refused, with the path and what to do: a path or a link's target that is not UTF-8 among the files that count, a path that passes through more than 20 links, and a path through a link that leads out of the repository, with an absolute target or with `..` past its top. Such a link could come back in, to a file whose changes nobody would be asked about. A link that leads to nothing in the repository is compared as its own text.
 
 What a reading takes from a repository is cleaned before the deck shows it or puts it in an error (`src/substrate/repository_trust.rs::shown`): control characters are written out, and text that looks like a credential is hidden. The deck keeps the command as it stands, to run it and to compare it. A team or a role whose name would be changed by that is refused, because clients send the name back. A project file that is not valid is reported by its line, without the parser's words.
 
@@ -42,7 +42,7 @@ When a role declares one agent and its command starts another, the files of both
 
 What a role is only told (its prompt, its description, `clear`) does not ask, and neither do the team's `on_demand` and `worker_response_timeout_minutes`. The next start carries a notice of a change, once.
 
-`src/substrate/command_paths.rs` finds the files a command names. It splits the command as the shell does, so quotes, `cd`, `VAR=value` and `sh -c '…'` are read. Where a value cannot be known without running the shell, as with `$X`, `$(…)` or `ci/*.json`, or where it leads out of the repository's folder with `..`, the start is refused and the reason says to write the path out. A path elsewhere in the sandbox, such as `/etc/x.json`, is not the repository's and is not compared.
+`src/substrate/command_paths.rs` finds the files a command names. It splits the command as the shell does, so quotes, `cd`, `VAR=value` and `sh -c '…'` are read. Where a value cannot be known without running the shell, as with `$X`, `$(…)` or `ci/*.json`, or where it leads out of the repository's folder with `..`, the start is refused and the reason says to write the path out. The options of a few tools that start no other program, such as `test` and `curl`, are not read, and neither is a variable that is set for no command. What stands inside `$(…)` is not read. A path elsewhere in the sandbox, such as `/etc/x.json`, is not the repository's and is not compared.
 
 Two limits. A script the command runs is not followed, so a change inside it does not ask. A change of a file's mode alone is not compared.
 

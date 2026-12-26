@@ -23482,7 +23482,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/002 — An agent host reads a repository without checking it out.
 - **Layer:** fast unit (`src/agent_host/repo_read.rs`), against local git repositories.
 - **Agent:** none.
-- **Asserts:** a branch, or the default one, is resolved to its commit, and that commit is read again after the branch moved; the project file and the wanted files come out of git's objects with no file of the repository written; files are found in any folder, in plugin folders, by path and through links inside the repository; a link that leads out is listed as one; a project file that is no plain file, a missing branch, too long a chain of links and, among the files that count, a path or a link's target that is not UTF-8 are refused with a reason; git speaks HTTPS alone.
+- **Asserts:** a branch, or the default one, is resolved to its commit, and that commit is read again after the branch moved; the project file and the wanted files come out of git's objects with no file of the repository written; files are found in any folder, in plugin folders, by path and through links inside the repository; a link to nothing in the repository is listed as itself; a project file that is no plain file, a missing branch, too long a chain of links and, among the files that count, a link that leads out of the repository, a path or a link's target that is not UTF-8 are refused with a reason; git speaks HTTPS alone.
 - **Does not assert:** a real git host or Substrate's gateway.
 - **Platform coverage:** mac+linux.
 
