@@ -2774,6 +2774,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a real Codex (`journal/restore/017`), a lock held under `flock`, or the automatic restore (the confirmation is the same `confirm`).
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/310 — A dispatched unit interrupted again keeps its task.
+
+- **Layer:** L2 headless `daemon serve` and CLI, restarted several times, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude single unit; no credentials.
+- **Asserts:** after a restore or a start over and another restart, the unit is still listed as a `unit`; each person's Start over posts the dispatch's saved task as the first message, twice in a row (issue #3025). After one more restart the item still names the unit's branch, and Reclaim removes its worktree. An automatic start over of a unit already started over once holds the task and Send saved task delivers it once.
+- **Does not assert:** a unit with an open pull request (`journal/restore/029`), or a real agent.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/311 — A dispatched team's lead is started over with its role and task.
+
+- **Layer:** L2 headless `daemon serve` and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude orchestrator and worker; no credentials.
+- **Asserts:** a person's Start over of the lead, on its first interruption and after it had already come back once, sends one `saved task` message naming a context file that holds the unit's task, the team and the delegation protocol (issue #3025).
+- **Does not assert:** a lead whose orchestration is no longer approved, or a real agent.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/312 — A lead started over on its own keeps its held task.
+
+- **Layer:** L2 headless `daemon serve` and CLI, automatic restore on, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude orchestrator that cannot be resumed and a worker that can; no credentials.
+- **Asserts:** the lead's outcome offers Send saved task, which gives it its role, team and task once; a second send is refused, and the next restart does not offer the first lead again. Unsent and interrupted again, the lead is offered in one place, and Start over there gives it its task (issue #3025).
+- **Does not assert:** the clients' buttons, which read the same `saved_task_held` as for a single unit.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).

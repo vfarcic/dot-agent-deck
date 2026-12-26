@@ -755,6 +755,15 @@ pub enum Event {
         /// written before it existed.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         auto: bool,
+        /// Issue #3025: `to` was started over with its unit's saved task held
+        /// for a person to send, not sent. Written again, on the same `from`
+        /// and `to`, without it when the task is sent while a teammate is
+        /// still interrupted: the last line about `from` is what counts.
+        /// Additive under `v:1`; absent from every line written before it
+        /// existed, where an automatic start over of a dispatch's own agent
+        /// means the same.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        task_held: bool,
     },
     /// PRD #1790 stage 3: a resume of `attempt` was tried and did not take,
     /// so the agent it started was stopped before anything was sent to it.

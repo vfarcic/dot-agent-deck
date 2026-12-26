@@ -2068,6 +2068,7 @@ fn a_failed_resume_offers_start_over_and_a_restore_or_start_over_leaves_the_list
                 how: restored,
                 session: None,
                 auto: false,
+                task_held: false,
             },
         );
         let list = derive_in(&j, vec![restore_record(&w, &a, AgentType::ClaudeCode)], &[]);
@@ -2115,6 +2116,7 @@ fn an_attempt_brought_back_reads_restored_and_the_item_closes_once_all_are_back(
                 how: RestoredHow::Resumed,
                 session: None,
                 auto: false,
+                task_held: false,
             },
         );
     };
@@ -2350,6 +2352,7 @@ fn journal_restore_104_an_unsent_unit_is_listed_again_once_no_live_agent_holds_i
                 how: RestoredHow::StartedOver,
                 session: None,
                 auto: true,
+                task_held: false,
             },
         );
         if let Some(how) = end {
@@ -2389,4 +2392,90 @@ fn journal_restore_104_an_unsent_unit_is_listed_again_once_no_live_agent_holds_i
     // The task was sent (the unit closed): the agent is ordinary work.
     let list = build(LIVE, Some(EndHow::Interrupted), false, true);
     assert_eq!(ids(&list), vec![successor_work.clone()]);
+}
+
+/// Issue #3025: a dispatched team whose lead was started over on its own, its
+/// task not sent, stays listed for the worker still to bring back and no
+/// longer, closes once the task is sent, and is found from the lead's own work
+/// however many restarts it has been through.
+#[test]
+fn a_held_lead_keeps_its_unit_open_and_is_traced_back_to_its_dispatch() {
+    use crate::work_journal::RestoredHow;
+    let mut j = Journal::default();
+    let (unit, team, next, later) = (work(1), work(2), work(3), work(4));
+    let (lead, worker) = (attempt(OLD, 1), attempt(OLD, 2));
+    let folder = abs("/home/someone/code/p-unit");
+    j.opened(
+        &unit,
+        Launch::Dispatch,
+        None,
+        Refs::default(),
+        Some(&folder),
+    );
+    j.opened(
+        &team,
+        Launch::Orchestration,
+        Some(&unit),
+        Refs::default(),
+        Some(&folder),
+    );
+    for a in [&lead, &worker] {
+        j.started(&team, a);
+        j.ended(&team, a, EndHow::Interrupted);
+    }
+    j.opened(&next, Launch::Orchestration, None, Refs::default(), None);
+    j.started(&next, &attempt(LIVE, 1));
+    let back = |j: &mut Journal, from: &AttemptId, n: u64, held: bool| {
+        j.push(
+            LIVE,
+            Event::AttemptRestored {
+                work: team.clone(),
+                from: from.clone(),
+                to: attempt(LIVE, n),
+                how: RestoredHow::StartedOver,
+                session: None,
+                auto: held,
+                task_held: held,
+            },
+        );
+    };
+    back(&mut j, &lead, 1, true);
+    assert_eq!(ids(&derive_in(&j, vec![], &[])), vec![unit.clone()]);
+    assert!(!nobody_left_but_the_task(&j.read(), &unit, live_only));
+
+    j.started(&next, &attempt(LIVE, 2));
+    back(&mut j, &worker, 2, false);
+    assert!(derive_in(&j, vec![], &[]).items.is_empty());
+    assert!(nobody_left_but_the_task(&j.read(), &unit, live_only));
+    assert!(
+        !every_interrupted_attempt_restored(&j.read(), &unit, live_only),
+        "the task is still to be sent"
+    );
+
+    back(&mut j, &lead, 1, false);
+    assert!(every_interrupted_attempt_restored(
+        &j.read(),
+        &unit,
+        live_only
+    ));
+
+    j.opened(&later, Launch::Orchestration, None, Refs::default(), None);
+    j.started(&later, &attempt(LIVE, 3));
+    j.push(
+        LIVE,
+        Event::AttemptRestored {
+            work: next.clone(),
+            from: attempt(LIVE, 1),
+            to: attempt(LIVE, 3),
+            how: RestoredHow::Resumed,
+            session: None,
+            auto: true,
+            task_held: false,
+        },
+    );
+    for from in [&unit, &team, &next, &later] {
+        assert_eq!(dispatch_of(&j.read(), from), Some(unit.clone()));
+    }
+    let (plain, _) = pane(&mut j, 9);
+    assert_eq!(dispatch_of(&j.read(), &plain), None);
 }

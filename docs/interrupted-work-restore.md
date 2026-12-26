@@ -8,7 +8,7 @@ Restore is offered for an item with an agent: one you started, a unit, or an orc
 
 - **Restore and continue**: the agent comes back and picks up where it stopped, first checking what already happened if its last turn was cut off.
 - **Restore only**: the agent comes back and waits until you tell it to continue.
-- **Start over in this worktree**: offered when the agent cannot be restored with its conversation. The deck starts its command again in the same folder as a new agent with no memory of the conversation. A dispatched unit gets its saved task again as its first message; your own agent gets no task. Read the branch before you let it repeat anything.
+- **Start over in this worktree**: offered when the agent cannot be restored with its conversation. The deck starts its command again in the same folder as a new agent with no memory of the conversation. A dispatched unit gets its saved task again as its first message, and a dispatched team's lead gets its role and team with it; a team's worker and your own agent get no task. Read the branch before you let it repeat anything.
 
 The agent appears under the same name, as a row on the desktop dashboard and a card in the TUI, and the item leaves the list once all its agents are back.
 
@@ -106,6 +106,7 @@ When a check fails the deck starts nothing, and when the agent it started did no
 | The deck could not confirm that the agent started a new conversation | Start the agent yourself, or dismiss the item. |
 | The deck could not confirm that all of it stopped | Find and stop that agent's processes, then try again. |
 | The unit's saved task is not there, or cannot be read safely | Check the worktree's `.dot-agent-deck` folder, or start the agent yourself and give it the task. |
+| A dispatched team's lead cannot be started over, and its orchestration changed or is no longer approved in `.dot-agent-deck.toml` | [Approve the orchestration](project-trust.md), then start the lead over. |
 | The worktree is no longer there | Dismiss the item. |
 | The restart did not stop this agent | Read the report, then dismiss the item. |
 | An older version of the deck started this team member without recording its role, so it cannot come back in its team. | Reclaim or dismiss it, and start the orchestration again. |

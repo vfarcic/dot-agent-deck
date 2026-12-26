@@ -1301,7 +1301,7 @@ pub fn still_interrupted(
         return false;
     };
     !index.closed_by_person(root)
-        && works.iter().any(|w| index.interrupted(w))
+        && index.item_interrupted(works)
         && !works.iter().any(|w| index.has_live_attempt(w))
 }
 
@@ -1309,10 +1309,31 @@ pub fn still_interrupted(
 /// of the item rooted at `root` was brought back (an `attempt_restored`
 /// names it as `from`), so a restore or start over may close the item. An
 /// item with no interrupted attempt, or one `read` does not hold, is not.
+/// Issue #3025: nor is one whose saved task is held for a person to send:
+/// sending it closes the item.
 pub fn every_interrupted_attempt_restored(
     read: &JournalRead,
     root: &WorkId,
     is_live: impl Fn(&str) -> bool,
+) -> bool {
+    all_restored(read, root, is_live, false)
+}
+
+/// Issue #3025: [`every_interrupted_attempt_restored`] but for the held saved
+/// task: whether sending it leaves no agent of the item to bring back.
+pub(crate) fn nobody_left_but_the_task(
+    read: &JournalRead,
+    root: &WorkId,
+    is_live: impl Fn(&str) -> bool,
+) -> bool {
+    all_restored(read, root, is_live, true)
+}
+
+fn all_restored(
+    read: &JournalRead,
+    root: &WorkId,
+    is_live: impl Fn(&str) -> bool,
+    but_the_task: bool,
 ) -> bool {
     let no_records = LaunchRead::default();
     let index = Index::build(read, &no_records, is_live);
@@ -1320,9 +1341,17 @@ pub fn every_interrupted_attempt_restored(
     let Some(works) = roots.under.get(root) else {
         return false;
     };
+    let held = works
+        .iter()
+        .flat_map(|work| index.attempts(work))
+        .any(|attempt| index.task_held.contains_key(attempt));
+    if held && !but_the_task {
+        return false;
+    }
     let mut interrupted = works
         .iter()
         .flat_map(|work| index.attempts(work))
+        .filter(|attempt| !index.stand_ins.contains(attempt))
         .filter(|attempt| {
             matches!(
                 index.attempt_state.get(attempt),
@@ -2544,8 +2573,8 @@ pub fn derive_with_home(
         if index.closed_by_person(root) && (reports.is_empty() || index.dismissed(root)) {
             continue;
         }
-        let interrupted = works.iter().any(|w| index.interrupted(w))
-            && !works.iter().any(|w| index.has_live_attempt(w));
+        let interrupted =
+            index.item_interrupted(works) && !works.iter().any(|w| index.has_live_attempt(w));
         if !interrupted && reports.is_empty() {
             continue;
         }
@@ -2643,6 +2672,16 @@ impl CloseSets {
         }
         out
     }
+}
+
+/// Issue #3025: the dispatch the agents of `work` work for, `work` itself
+/// included, followed through every restore and start over; `None` when they
+/// are not a dispatched unit's. The unit's saved task is filed under it.
+pub fn dispatch_of(read: &JournalRead, work: &WorkId) -> Option<WorkId> {
+    let no_records = LaunchRead::default();
+    let index = Index::build(read, &no_records, |_| true);
+    let work = index.works.iter().copied().find(|w| *w == work)?;
+    index.dispatch_of(work).cloned()
 }
 
 /// [`CloseSets::works_under`] for one root, indexing `read` for it alone.
@@ -2928,11 +2967,19 @@ struct Index<'a> {
     /// person sent that agent its saved task, so until then this is what
     /// says the unit carries on.
     auto_started_over: HashMap<&'a AttemptId, &'a AttemptId>,
+    /// Issue #3025: of those, the ones a dispatched unit's saved task is held
+    /// for: its one agent, or its team's lead (`attempt_restored`'s
+    /// `task_held`), and the agent each became.
+    task_held: HashMap<&'a AttemptId, &'a AttemptId>,
+    /// Issue #3025: for each work, the works the agents it was started for
+    /// were brought back from.
+    came_from: HashMap<&'a WorkId, Vec<&'a WorkId>>,
     /// Attempts whose agent exited by itself.
     exited: HashSet<&'a AttemptId>,
     /// PR #2646 audit A5: the agents a dispatched unit was started over as
     /// on its own, while that unit is not closed: each stands in for its
-    /// unit, and is not listed on its own.
+    /// unit, and is not listed on its own. Issue #3025: nor is one whose unit
+    /// was brought back again since, as another agent.
     stand_ins: HashSet<&'a AttemptId>,
     /// Each attempt's latest session, as
     /// [`crate::work_journal::latest_session_of`] answers it, indexed in the
@@ -2972,12 +3019,17 @@ impl<'a> Index<'a> {
             first_work: HashMap::new(),
             first_started: HashMap::new(),
             auto_started_over: HashMap::new(),
+            task_held: HashMap::new(),
+            came_from: HashMap::new(),
             exited: HashSet::new(),
             stand_ins: HashSet::new(),
             sessions: HashMap::new(),
         };
         let mut seen: HashSet<&WorkId> = HashSet::new();
         let mut ends: HashMap<&AttemptId, bool> = HashMap::new();
+        let mut superseded: HashSet<&AttemptId> = HashSet::new();
+        // Each restored agent, with the work of the one it came from.
+        let mut links: Vec<(&AttemptId, &WorkId)> = Vec::new();
         // Which works the journal holds each attempt under.
         let mut works_of: HashMap<&AttemptId, BTreeSet<&WorkId>> = HashMap::new();
         for (at, line) in read.lines.iter().enumerate() {
@@ -3075,10 +3127,25 @@ impl<'a> Index<'a> {
                     to,
                     how,
                     auto,
+                    task_held,
                     ..
                 } => {
                     index.restored.insert(from);
                     index.successors.insert(to);
+                    links.push((to, work));
+                    let of_dispatch = index
+                        .opened
+                        .get(work)
+                        .is_some_and(|opened| opened.launch == Launch::Dispatch);
+                    let before = if *auto
+                        && *how == crate::work_journal::RestoredHow::StartedOver
+                        && (*task_held || of_dispatch)
+                    {
+                        index.task_held.insert(from, to)
+                    } else {
+                        index.task_held.remove(from)
+                    };
+                    superseded.extend(before.filter(|before| *before != to));
                     if *auto && *how == crate::work_journal::RestoredHow::StartedOver {
                         index.auto_started_over.insert(from, to);
                     } else {
@@ -3106,23 +3173,29 @@ impl<'a> Index<'a> {
             }
         }
         index.join_records(launches, &works_of);
-        let stand_ins: HashSet<&AttemptId> = index
-            .auto_started_over
-            .iter()
-            .filter(|(from, _)| {
-                works_of.get(*from).is_some_and(|works| {
-                    works.iter().any(|work| {
-                        index
-                            .opened
-                            .get(work)
-                            .is_some_and(|opened| opened.launch == Launch::Dispatch)
-                            && !index.closes.contains_key(work)
-                    })
+        for (to, before) in links {
+            if let Some(now) = index.first_work.get(to).copied()
+                && now != before
+            {
+                let list = index.came_from.entry(now).or_default();
+                if !list.contains(&before) {
+                    list.push(before);
+                }
+            }
+        }
+        superseded.extend(
+            index
+                .task_held
+                .iter()
+                .filter(|(from, _)| {
+                    index
+                        .first_work
+                        .get(*from)
+                        .is_some_and(|work| !index.closes.contains_key(work))
                 })
-            })
-            .map(|(_, to)| *to)
-            .collect();
-        index.stand_ins = stand_ins;
+                .map(|(_, to)| *to),
+        );
+        index.stand_ins = superseded;
         index
     }
 
@@ -3228,7 +3301,48 @@ impl<'a> Index<'a> {
         })
     }
 
-    fn interrupted(&self, work: &WorkId) -> bool {
+    /// The dispatch the agents of `work` work for: `work` itself, the one
+    /// that opened its orchestration, or, issue #3025, that of the works its
+    /// agents were brought back from, however many restarts ago.
+    fn dispatch_of(&self, work: &'a WorkId) -> Option<&'a WorkId> {
+        let mut seen: HashSet<&WorkId> = HashSet::from([work]);
+        let mut queue: Vec<&'a WorkId> = vec![work];
+        while let Some(at) = queue.pop() {
+            if let Some(opened) = self.opened.get(at) {
+                if opened.launch == Launch::Dispatch {
+                    return Some(at);
+                }
+                if opened.launch == Launch::Orchestration
+                    && let Some(parent) = opened.parent
+                    && self
+                        .opened
+                        .get(parent)
+                        .is_some_and(|o| o.launch == Launch::Dispatch)
+                {
+                    return Some(parent);
+                }
+            }
+            for before in self.came_from.get(at).into_iter().flatten().copied() {
+                if seen.len() < MAX_WALK && seen.insert(before) {
+                    queue.push(before);
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether the item made of `works` is interrupted ([`Self::interrupted`]).
+    /// Issue #3025: while a team's lead carries on without its saved task
+    /// ([`Self::carried_on`]), its unit stays open, so the teammates already
+    /// brought back do not list it.
+    fn item_interrupted(&self, works: &[&'a WorkId]) -> bool {
+        let waiting = works
+            .iter()
+            .any(|work| self.attempts(work).any(|attempt| self.carried_on(attempt)));
+        works.iter().any(|work| self.interrupted(work, waiting))
+    }
+
+    fn interrupted(&self, work: &WorkId, waiting: bool) -> bool {
         !self.closes.contains_key(work)
             && self.attempts(work).any(|attempt| {
                 matches!(
@@ -3237,26 +3351,23 @@ impl<'a> Index<'a> {
                         AttemptState::Ended { interrupted: true }
                             | AttemptState::Open { live: false }
                     )
-                ) && !self.carried_on(work, attempt)
+                ) && !self.carried_on(attempt)
                     && !self.stand_ins.contains(attempt)
+                    && !(waiting && self.brought_back(attempt))
             })
     }
 
-    /// PR #2646 review Q7: whether `attempt`, of the dispatched unit `work`,
-    /// carries on as the agent the daemon started it over as, whose saved
+    /// PR #2646 review Q7: whether `attempt`, of a dispatched unit, carries
+    /// on as the agent the daemon started it over as, whose saved
     /// task was not sent yet. Not once that agent exited by itself, nor once
     /// a restart interrupted it or its run went away (audit A5): no live
     /// agent holds the saved task then, so it is for a person to start the
     /// unit over with, and the agent's own item is not listed beside it
     /// ([`Self::stand_ins`]). An agent a person closed keeps the unit closed.
-    fn carried_on(&self, work: &WorkId, attempt: &AttemptId) -> bool {
-        self.opened
-            .get(work)
-            .is_some_and(|opened| opened.launch == Launch::Dispatch)
-            && self
-                .auto_started_over
-                .get(attempt)
-                .is_some_and(|to| !self.let_go(to))
+    fn carried_on(&self, attempt: &AttemptId) -> bool {
+        self.task_held
+            .get(attempt)
+            .is_some_and(|to| !self.let_go(to))
     }
 
     /// PR #2646 review Q7, audit A5: `attempt` was started over on its own,
@@ -3404,7 +3515,11 @@ impl<'a> Index<'a> {
         incomplete: bool,
     ) -> InterruptedItem {
         let opened = self.opened.get(root);
+        // Issue #3025: a unit's agent brought back works under a work of its
+        // own, and is the unit's agent still.
+        let unit = self.dispatch_of(root);
         let kind = match opened.map(|o| o.launch) {
+            _ if unit.is_some() => ItemKind::Unit,
             Some(Launch::Dispatch) => ItemKind::Unit,
             Some(Launch::Orchestration | Launch::Delegation) => ItemKind::Orchestration,
             Some(Launch::Pane | Launch::ScheduleFire) | None => ItemKind::Agent,
@@ -3417,7 +3532,8 @@ impl<'a> Index<'a> {
         let first_ref = |pick: &dyn Fn(&Refs) -> Option<String>| {
             ordered.iter().find_map(|w| refs_of(w).and_then(pick))
         };
-        let branch = first_ref(&|r| r.branch.clone());
+        let branch = first_ref(&|r| r.branch.clone())
+            .or_else(|| unit.and_then(refs_of).and_then(|r| r.branch.clone()));
         let orchestration = first_ref(&|r| r.orchestration.clone());
         let root_record_name = self
             .records_of(root)
@@ -3425,6 +3541,9 @@ impl<'a> Index<'a> {
             .find_map(|record| record.name.clone());
         let root_refs = refs_of(root);
         let name = match kind {
+            ItemKind::Unit if opened.is_some_and(|o| o.launch == Launch::Orchestration) => {
+                orchestration.or(root_record_name)
+            }
             ItemKind::Unit => root_record_name
                 .or(orchestration)
                 .or_else(|| root_refs.and_then(|r| r.unit_id.clone())),
@@ -3449,7 +3568,10 @@ impl<'a> Index<'a> {
                 home,
             )
         });
-        let launcher = launcher.map(|work| self.label(work));
+        let launcher = launcher
+            .copied()
+            .or_else(|| self.opened.get(unit?)?.parent)
+            .map(|work| self.label(work));
         let last = works
             .iter()
             .filter_map(|w| self.last_line.get(*w))
@@ -3497,7 +3619,7 @@ impl<'a> Index<'a> {
         let mut seen: HashSet<&'a AttemptId> = HashSet::new();
         for work in ordered {
             for attempt in self.attempts(work) {
-                if self.carried_into(work, attempt) {
+                if self.carried_into(work, attempt) || self.stand_ins.contains(attempt) {
                     continue;
                 }
                 if seen.insert(attempt) {
