@@ -571,7 +571,8 @@ impl Machine {
     }
 
     /// `argv` running in `dir` with `home` as its `CODEX_HOME`, once a
-    /// process of it runs `until`.
+    /// process of it runs `until` with its environment there to read, which
+    /// it is a moment after the arguments are.
     fn run(&self, argv: &[&str], dir: &str, home: &str, until: &str) -> Running {
         let mut child = std::process::Command::new(self.fill(argv[0]));
         child
@@ -580,11 +581,25 @@ impl Machine {
             .env("CODEX_HOME", self.path(home))
             .env("HOME", self.path("home"))
             .stdin(std::process::Stdio::piped());
+        self.started(child, until, |pid| {
+            crate::composer_probe::observe::proc_environ(pid)
+                .is_some_and(|environ| !environ.is_empty())
+        })
+    }
+
+    /// `child` started, once a process of it runs `until` and is `ready`.
+    fn started(
+        &self,
+        mut child: std::process::Command,
+        until: &str,
+        ready: impl Fn(u32) -> bool,
+    ) -> Running {
         let child = Running(child.spawn().unwrap());
         let until = self.fill(until);
         let runs = |pid: u32| {
             crate::composer_probe::observe::proc_argv(pid)
                 .is_some_and(|argv| argv.iter().take(2).any(|word| *word == *until))
+                && ready(pid)
         };
         let end = Instant::now() + Duration::from_secs(30);
         let pid = child.0.id();
@@ -730,6 +745,74 @@ fn what_the_command_suggests_never_outlives_the_read_of_the_running_codex() {
     }
 }
 
+/// The kernel shows a program that is just starting with its arguments and
+/// an empty environment for a moment. A Codex with none stands in for one
+/// read then.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_codex_whose_environment_is_not_there_yet_is_not_rung() {
+    let machine = Machine::new();
+    machine.install("");
+    let mut codex = std::process::Command::new(machine.fill(NATIVE[0]));
+    codex
+        .args(&NATIVE[1..])
+        .current_dir(machine.path("home"))
+        .env_clear()
+        .stdin(std::process::Stdio::piped());
+    let starting = machine.started(codex, NATIVE[0], |_| true);
+    // Neither the default home nor the files the command shows bind.
+    let keys = machine.keys("codex", &[], "home");
+    assert_eq!(asked_of(&keys, &starting), Asked::Unreadable);
+    // It is a failed read, so the next ring asks again.
+    let child = machine.run(&NATIVE, "home", "home/.codex", NATIVE[0]);
+    assert_eq!(asked_of(&keys, &child), Asked::Rings);
+    assert_eq!(keys.hold(), None);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_codex_that_changed_while_it_was_read_is_not_read() {
+    let machine = Machine::new();
+    machine.install("");
+    let child = machine.run(&NATIVE, "home", "home/.codex", NATIVE[0]);
+    let pid = child.0.id();
+    let start = crate::platform::proc::process_start_of(pid).unwrap();
+    assert!(launch_of(pid, Some(start), &[]).is_ok());
+    for other in [Some(start + 1), None] {
+        assert!(launch_of(pid, other, &[]).is_err(), "{other:?}");
+    }
+}
+
+/// The kernel lets no one but root look into a program its user may run and
+/// not read, as with one another user runs.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_codex_the_deck_may_not_look_into_counts_as_one_it_cannot_follow() {
+    use std::os::unix::fs::PermissionsExt;
+    let machine = Machine::new();
+    let native = machine.path("native/codex");
+    std::fs::create_dir_all(machine.path("native")).unwrap();
+    std::fs::copy("/bin/sh", &native).unwrap();
+    std::fs::set_permissions(&native, std::fs::Permissions::from_mode(0o111)).unwrap();
+    let mut codex = std::process::Command::new(&native);
+    codex.args(&NATIVE[1..]).stdin(std::process::Stdio::piped());
+    let child = machine.started(codex, NATIVE[0], |_| true);
+    let pid = child.0.id();
+    if std::fs::read_link(format!("/proc/{pid}/cwd")).is_ok() {
+        // Root may look.
+        return;
+    }
+    for (config, found) in [
+        ("", Found::Clear),
+        (BINDS, Found::Bound(LIST, Source::User)),
+    ] {
+        machine.write("home/.codex/config.toml", config);
+        let reading = (machine.keys("codex", &[], "home").reader)(Some(pid));
+        let resolved = false;
+        assert_eq!(reading, Reading { found, resolved });
+    }
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn a_process_runs_codex_itself_or_as_a_script() {
@@ -782,7 +865,7 @@ fn walked(tree: &[(u32, u32, &str)]) -> Option<(u32, String)> {
         below.map(|(own, ..)| *own).collect()
     };
     walk(1, read, children).map(|(pid, start, args)| {
-        assert_eq!(start, u64::from(pid));
+        assert_eq!(start, Some(u64::from(pid)));
         (pid, args.join(" "))
     })
 }

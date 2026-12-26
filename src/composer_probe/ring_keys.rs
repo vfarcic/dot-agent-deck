@@ -78,6 +78,8 @@ pub enum Source {
     Project,
     /// A `-c` on Codex's command line.
     CommandLine,
+    /// Codex's own process, which says which files it reads.
+    Process,
 }
 
 impl Source {
@@ -87,6 +89,7 @@ impl Source {
             Source::User => "user",
             Source::Project => "project",
             Source::CommandLine => "command line",
+            Source::Process => "process",
         }
     }
 }
@@ -129,7 +132,8 @@ pub enum Found {
     /// No binding acts on the head.
     Clear,
     Bound(FirstStageBinding, Source),
-    /// A file Codex must load can't be read or parsed.
+    /// A file Codex must load can't be read or parsed, or its process
+    /// couldn't be read this time.
     Unreadable(Source, Hold),
 }
 
@@ -195,9 +199,24 @@ impl CodexRingKeys {
     ) -> CodexRingKeys {
         let command = command.unwrap_or_default().to_string();
         Self::reading(move |child| {
-            let launch = child
-                .and_then(running)
-                .unwrap_or_else(|| Launch::of_command(&command, &env, start()));
+            let follow = || Launch::of_command(&command, &env, start());
+            let launch = match child.map_or(Ok(None), running) {
+                Ok(Some(launch)) => launch,
+                Ok(None) => follow(),
+                // No later read may look either, so the command is all there is.
+                Err(std::io::ErrorKind::PermissionDenied) => Launch {
+                    resolved: false,
+                    ..follow()
+                },
+                // That Codex may load what the command doesn't show.
+                Err(why) => {
+                    let hold = Hold::Unreadable(super::keymap::Unreadable::Io(why));
+                    return Reading {
+                        found: Found::Unreadable(Source::Process, hold),
+                        resolved: true,
+                    };
+                }
+            };
             launch.read(&system)
         })
     }
@@ -1066,19 +1085,20 @@ fn names_codex(word: &str) -> bool {
 /// with the directory it is in and the variables and arguments it was started
 /// with: the first one found going down from the child that is Codex itself.
 /// A script named Codex may start the real one with other settings, so it
-/// counts only where no such process is below it. `None` where there is
-/// neither, or one of those can't be read, or the process changed while it
-/// was read.
+/// counts only where no such process is below it. `Ok(None)` where the deck
+/// finds neither; `Err` where it finds one and can't read it, with
+/// `PermissionDenied` where it may not look into it.
 #[cfg(target_os = "linux")]
-fn running(child: u32) -> Option<Launch> {
+fn running(child: u32) -> Result<Option<Launch>, std::io::ErrorKind> {
     let read = |pid| {
         let start = crate::platform::proc::process_start_of(pid);
         let argv = super::observe::proc_argv(pid).unwrap_or_default();
         let argv = argv.iter().map(|arg| arg.to_string_lossy().into_owned());
         (start, argv.collect())
     };
-    let (pid, start, args) = walk(child, read, super::observe::children)?;
-    launch_of(pid, start, &args)
+    walk(child, read, super::observe::children)
+        .map(|(pid, start, args)| launch_of(pid, start, &args))
+        .transpose()
 }
 
 /// [`running`]'s search from `child`, at most [`PROCESSES_MAX`] processes
@@ -1090,16 +1110,16 @@ fn walk(
     child: u32,
     read: impl Fn(u32) -> (Option<u64>, Vec<String>),
     children: impl Fn(u32) -> Vec<u32>,
-) -> Option<(u32, u64, Vec<String>)> {
+) -> Option<(u32, Option<u64>, Vec<String>)> {
     let mut queue = std::collections::VecDeque::from([child]);
     let mut script = None;
     for _ in 0..PROCESSES_MAX {
         let Some(pid) = queue.pop_front() else { break };
         let (start, argv) = read(pid);
         match codex_args(&argv) {
-            Some((args, Runs::Itself)) => return Some((pid, start?, args.to_vec())),
+            Some((args, Runs::Itself)) => return Some((pid, start, args.to_vec())),
             Some((args, Runs::Script)) if script.is_none() => {
-                script = Some((pid, start?, args.to_vec()));
+                script = Some((pid, start, args.to_vec()));
                 queue.clear();
             }
             _ => {}
@@ -1110,12 +1130,18 @@ fn walk(
 }
 
 /// The launch of the Codex `pid`, which started at `start` with `args`.
+/// `WouldBlock` where it changed while it was read, or its environment isn't
+/// there: Linux shows a program that is just starting with its arguments and,
+/// for a moment, an empty environment, which would read as no `CODEX_HOME`.
+/// A Codex really started with none is never rung.
 #[cfg(target_os = "linux")]
-fn launch_of(pid: u32, start: u64, args: &[String]) -> Option<Launch> {
-    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
-    let environ = super::observe::proc_environ(pid)?;
-    if crate::platform::proc::process_start_of(pid) != Some(start) {
-        return None;
+fn launch_of(pid: u32, start: Option<u64>, args: &[String]) -> Result<Launch, std::io::ErrorKind> {
+    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).map_err(|error| error.kind())?;
+    let environ = super::observe::proc_environ(pid)
+        .filter(|environ| !environ.is_empty())
+        .ok_or(std::io::ErrorKind::WouldBlock)?;
+    if start.is_none() || crate::platform::proc::process_start_of(pid) != start {
+        return Err(std::io::ErrorKind::WouldBlock);
     }
     let env = |name: &str| {
         Ok(environ
@@ -1124,12 +1150,12 @@ fn launch_of(pid: u32, start: u64, args: &[String]) -> Option<Launch> {
             .map(|(_, value)| value.clone()))
     };
     let args: Vec<Option<String>> = args.iter().cloned().map(Some).collect();
-    Some(Launch::new(&args, env, Some(cwd), true))
+    Ok(Launch::new(&args, env, Some(cwd), true))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn running(_child: u32) -> Option<Launch> {
-    None
+fn running(_child: u32) -> Result<Option<Launch>, std::io::ErrorKind> {
+    Ok(None)
 }
 
 /// How a process runs Codex.
