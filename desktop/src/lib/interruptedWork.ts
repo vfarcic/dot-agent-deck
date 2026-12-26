@@ -783,6 +783,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "task-not-delivered": "The agent started over, but the deck could not give it its saved task, so it stopped the agent again. The item is still listed; try again.",
   "not-recorded": "The agent started, but the deck could not record it in its work journal, so it stopped the agent again. The item is still listed; try again.",
   "restore-busy": "Refused: another restore or start over is in progress. Try again in a moment.",
+  "team-not-approved": "Refused: the lead's orchestration is not in its folder's .dot-agent-deck.toml, or its text there is not approved. Approve it, then try again.",
 };
 
 /** `restore_refusal_sentence`: a refusal of a newer daemon's reads as {@link REFUSED_UNKNOWN}. */
