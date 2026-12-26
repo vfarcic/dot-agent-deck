@@ -766,6 +766,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "shutting-down": "Refused: the deck is shutting down or restarting.",
   "spawn-failed": "Refused: the deck could not start the agent.",
   "not-resumed": "The agent started but did not come back into its conversation, so the deck stopped it before sending it anything. You can start it over in this worktree instead.",
+  "startup-question": "The agent stopped to ask you something as it started, such as whether to trust its folder, and did not get past it in time, so the deck stopped it before sending it anything. Start the agent yourself in that folder, answer the question, exit the agent, then try again.",
   "task-unsafe": "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large).",
   "no-saved-task": "Refused: the unit's saved task is not there.",
   "session-in-use": "Refused: another agent the deck runs is in this conversation now, or is being restored into it, or an agent the deck could not confirm it stopped may be in it, so two agents would write to one conversation.",

@@ -95,6 +95,7 @@ When a check fails the deck starts nothing, and when the agent it started did no
 | The agent cannot be restored with its conversation yet | Use **Start over in this worktree**. |
 | The deck does not know which conversation the agent was in | Use Start over. |
 | The deck tried to restore the agent's conversation and could not | Use Start over, or dismiss the item. |
+| The agent stopped to ask you something as it started, such as whether to trust its folder | Start the agent yourself in that folder, answer the question and exit the agent, then choose the same action again: Restore is still offered. |
 | The deck has no record of how the agent was started, or which folder it ran in | Dismiss the item, and start the agent yourself in its folder. |
 | The deck cannot confirm the old agent has stopped | Use Start over, or dismiss the item. |
 | The old agent is still running, or another agent is in this conversation now | Stop that agent, then restore again. |

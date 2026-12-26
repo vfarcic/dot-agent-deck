@@ -2774,6 +2774,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a real Codex (`journal/restore/017`), a lock held under `flock`, or the automatic restore (the confirmation is the same `confirm`).
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/303 — A restore stopped at the agent's trust question can be tried again.
+
+- **Layer:** L2 headless `daemon serve`, restarted with an 8-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic `claude` with `trust-question`: it writes the OSC 7501 bytes measured at Claude Code 2.1.353's folder-trust question and reports no conversation until the sentinel is removed.
+- **Asserts:** a restore whose time runs out at the question answers `startup-question`, stops the agent, sends nothing and leaves the item with verdict `resume` (issue #3023); so does one whose question is answered with the conversation not reported in the time left; with the question answered, the same restore brings the agent back with its restart note and the item leaves the list.
+- **Does not assert:** a real Claude Code; Codex's startup questions; the agent being kept while it waits, which it is not.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/304 — Automatic restore and Start over name the startup question too.
+
+- **Layer:** L2 headless `daemon serve` with automatic restore on and a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 303 stand-in, asking throughout.
+- **Asserts:** the automatic restore's outcome is `not_restored` with reason `startup-question` and the item's verdict stays `resume`; a Start over stopped at the question answers `startup-question`, sends nothing and leaves the verdict `resume`.
+- **Does not assert:** the notice either client shows for it (the shared sentence is pinned by `journal/restore/009`).
+- **Platform coverage:** mac+linux.
+
 ##### journal/restore/310 — A dispatched unit interrupted again keeps its task.
 
 - **Layer:** L2 headless `daemon serve` and CLI, restarted several times, lane 1 (`tests/e2e_agent_restore.rs`).
