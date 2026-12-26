@@ -913,6 +913,199 @@ pub fn command_line_of(pid: u32) -> Option<Vec<String>> {
     split_command_line(line)
 }
 
+/// What another process was started with and keeps up to date in its own
+/// memory: its `RTL_USER_PROCESS_PARAMETERS`, which Windows documents only in
+/// part. The offsets are those of a 64-bit process, the only kind the deck is
+/// built for.
+pub(crate) struct Parameters<'p> {
+    process: std::os::windows::io::BorrowedHandle<'p>,
+    at: u64,
+}
+
+impl<'p> Parameters<'p> {
+    /// Those of `process`, open with the rights to query it and to read its
+    /// memory.
+    pub(crate) fn of(process: std::os::windows::io::BorrowedHandle<'p>) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Wdk::System::Threading::{
+            NtQueryInformationProcess, ProcessBasicInformation,
+        };
+        use windows_sys::Win32::System::Threading::PROCESS_BASIC_INFORMATION;
+        /// `PEB::ProcessParameters`.
+        const PARAMETERS: u64 = 0x20;
+
+        let mut basic = PROCESS_BASIC_INFORMATION::default();
+        let mut length = 0;
+        // SAFETY: an open process handle, and an out-buffer of the type and
+        // size this class fills.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                process.as_raw_handle() as HANDLE,
+                ProcessBasicInformation,
+                std::ptr::from_mut(&mut basic).cast(),
+                std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+                &mut length,
+            )
+        };
+        if status != 0 || basic.PebBaseAddress.is_null() {
+            return None;
+        }
+        let block = Self {
+            process,
+            at: basic.PebBaseAddress as u64,
+        };
+        let at = block.word(PARAMETERS)?;
+        (at != 0).then_some(Self { process, at })
+    }
+
+    /// The 64-bit value `offset` bytes into them.
+    pub(crate) fn word(&self, offset: u64) -> Option<u64> {
+        let mut word = [0; 8];
+        self.memory(self.at + offset, &mut word)
+            .then(|| u64::from_ne_bytes(word))
+    }
+
+    /// Fill `into` from the address `at` of the process, or say that it isn't
+    /// all there.
+    fn memory(&self, at: u64, into: &mut [u8]) -> bool {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+        // SAFETY: the address is the other process' and is only read through
+        // this call, which fails for one that is not there; the buffer is ours
+        // and as long as the length says.
+        unsafe {
+            ReadProcessMemory(
+                self.process.as_raw_handle() as HANDLE,
+                at as *const _,
+                into.as_mut_ptr().cast(),
+                into.len(),
+                std::ptr::null_mut(),
+            ) != 0
+        }
+    }
+
+    /// The `UNICODE_STRING` `offset` bytes into them.
+    fn text(&self, offset: u64) -> Option<std::ffi::OsString> {
+        // Its length in bytes is the first two of the first word, its buffer
+        // the second word.
+        let length = usize::from(self.word(offset)? as u16);
+        let mut text = vec![0; length];
+        self.memory(self.word(offset + 8)?, &mut text)
+            .then(|| wide(&text))
+    }
+
+    /// The environment block, up to the empty string that ends it. Read page
+    /// by page, since what follows it may not be there.
+    fn variables(&self) -> Option<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+        const ENVIRONMENT: u64 = 0x80;
+        const PAGE: u64 = 4096;
+        /// Far more than programs are given, so a block with no end is not
+        /// read for ever.
+        const MAX: usize = 4 * 1024 * 1024;
+
+        let mut at = self.word(ENVIRONMENT).filter(|at| *at != 0)?;
+        let mut block = Vec::new();
+        loop {
+            let mut page = vec![0; (PAGE - at % PAGE) as usize];
+            if block.len() > MAX || !self.memory(at, &mut page) {
+                return None;
+            }
+            at += page.len() as u64;
+            block.extend(page);
+            if let Some(variables) = variables_in(&block) {
+                return Some(variables);
+            }
+        }
+    }
+}
+
+/// UTF-16 `bytes` as text.
+fn wide(bytes: &[u8]) -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt as _;
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|unit| u16::from_ne_bytes([unit[0], unit[1]]))
+        .collect();
+    std::ffi::OsString::from_wide(&units)
+}
+
+/// The variables of the environment block that `bytes` begin with, or `None`
+/// when its end is not among them. A name may begin with `=`, as those that
+/// keep each drive's folder do.
+fn variables_in(bytes: &[u8]) -> Option<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+    let mut variables = Vec::new();
+    let mut rest = bytes;
+    loop {
+        let end = rest.chunks_exact(2).position(|unit| unit == [0, 0])? * 2;
+        if end == 0 {
+            return Some(variables);
+        }
+        let entry = &rest[..end];
+        if let Some(equals) = entry
+            .chunks_exact(2)
+            .skip(1)
+            .position(|unit| unit == [b'=', 0])
+        {
+            let equals = (equals + 1) * 2;
+            variables.push((wide(&entry[..equals]), wide(&entry[equals + 2..])));
+        }
+        rest = &rest[end + 2..];
+    }
+}
+
+/// PRD #2828: the folder process `pid`, started at `start`, is in and its
+/// environment variables, as it has them now. `PermissionDenied` when this
+/// user may not look into it, `NotFound` when it is gone, and `Unsupported`
+/// for a 32-bit program, which keeps its own copy elsewhere.
+pub(crate) fn folder_and_variables_of(
+    pid: u32,
+    start: u64,
+) -> std::io::Result<(
+    std::path::PathBuf,
+    Vec<(std::ffi::OsString, std::ffi::OsString)>,
+)> {
+    use std::io::{Error, ErrorKind};
+    use std::os::windows::io::BorrowedHandle;
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessWow64Information};
+    use windows_sys::Win32::System::Threading::PROCESS_VM_READ;
+    /// `RTL_USER_PROCESS_PARAMETERS::CurrentDirectory.DosPath`.
+    const FOLDER: u64 = 0x38;
+
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ)?
+        .ok_or(ErrorKind::NotFound)?;
+    // Asked while the process is held, so its number is still its own.
+    if process_start_of(pid) != Some(start) {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let mut wow64 = 0usize;
+    let mut length = 0;
+    // SAFETY: `process` is open with the right the call needs, and the buffer
+    // is the pointer-sized value this class fills.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.0,
+            ProcessWow64Information,
+            std::ptr::from_mut(&mut wow64).cast(),
+            std::mem::size_of::<usize>() as u32,
+            &mut length,
+        )
+    };
+    if status != 0 || wow64 != 0 {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    // SAFETY: `process` stays open for as long as this borrow is used.
+    let held = unsafe { BorrowedHandle::borrow_raw(process.0 as _) };
+    let read = || {
+        let parameters = Parameters::of(held)?;
+        Some((parameters.text(FOLDER)?, parameters.variables()?))
+    };
+    let (folder, variables) = read().ok_or_else(|| Error::from(ErrorKind::WouldBlock))?;
+    if folder.is_empty() {
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    Ok((folder.into(), variables))
+}
+
 /// `line`, a whole command line, as the arguments Windows reads in it.
 fn split_command_line(line: &[u16]) -> Option<Vec<String>> {
     use windows_sys::Win32::Foundation::LocalFree;

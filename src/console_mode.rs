@@ -82,6 +82,10 @@ pub struct Answer {
     pub line: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub echo: Option<bool>,
+    /// Whether the console gives its programs escape sequences as they are.
+    /// Additive: an answer without it is one that did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vt: Option<bool>,
     /// Why there is no reading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -194,20 +198,35 @@ pub enum Target {
     Inside { child: u32, start: u64 },
 }
 
-/// What one question found. `raw` is `None` when there was no reading.
+/// How a console hands its program what is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Input {
+    /// Key by key, with nothing echoed.
+    pub raw: bool,
+    /// Escape sequences come through (`ENABLE_VIRTUAL_TERMINAL_INPUT`), so a
+    /// bracketed paste arrives with its markers. Codex asks for it only on a
+    /// console that answered its questions about pastes, and otherwise reads a
+    /// paste as single keys (`codex-rs/tui/src/tui/windows_console.rs` at
+    /// `rust-v0.178.0`; Codex 0.174.0 and older never ask for it).
+    pub pastes: bool,
+}
+
+/// What one question found. `input` is `None` when there was no reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading {
     /// Taken before the question was asked, so the mode was read after it.
     pub started: Instant,
-    pub raw: Option<bool>,
+    pub input: Option<Input>,
 }
 
 impl Reading {
-    /// The reading as the doorbell's evidence.
-    pub fn evidence(self) -> Result<(), &'static str> {
-        match self.raw {
-            Some(true) => Ok(()),
-            Some(false) => Err(ModeClause::Cooked.as_str()),
+    /// The reading as the doorbell's evidence, for an agent that must get a
+    /// paste as one when `pastes`.
+    pub fn evidence(self, pastes: bool) -> Result<(), &'static str> {
+        match self.input {
+            Some(input) if !input.raw => Err(ModeClause::Cooked.as_str()),
+            Some(input) if pastes && !input.pastes => Err(ModeClause::PasteAsKeys.as_str()),
+            Some(_) => Ok(()),
             None => Err(ModeClause::Unverified.as_str()),
         }
     }
@@ -240,9 +259,9 @@ struct Readings {
 
 impl Readings {
     /// Note what the question that started at `started` found.
-    fn finish(&mut self, started: Instant, raw: Option<bool>) {
-        self.newest = Some(Reading { started, raw });
-        if raw.is_some() {
+    fn finish(&mut self, started: Instant, input: Option<Input>) {
+        self.newest = Some(Reading { started, input });
+        if input.is_some() {
             self.failed = 0;
             self.not_before = None;
         } else {
@@ -292,12 +311,18 @@ impl Pane {
     /// that two callers waiting for one pane do not move each other's start. A
     /// reading older than [`ANSWER_WAIT`] is for a step that was given up, and
     /// begins a new one.
-    pub fn for_step(&self, step: &mut Option<Instant>) -> Option<Result<(), &'static str>> {
+    ///
+    /// `pastes` as in [`Reading::evidence`].
+    pub fn for_step(
+        &self,
+        step: &mut Option<Instant>,
+        pastes: bool,
+    ) -> Option<Result<(), &'static str>> {
         let mut readings = self.state.lock();
         let mut asked = *step.get_or_insert_with(Instant::now);
         if readings.newest.is_some_and(|reading| {
             reading.started >= asked
-                && reading.raw.is_some()
+                && reading.input.is_some()
                 && reading.started.elapsed() > ANSWER_WAIT
         }) {
             asked = *step.insert(Instant::now());
@@ -306,8 +331,8 @@ impl Pane {
             // One that failed counts too, once there is no time for another:
             // a helper that died with a closing pane costs a retry, not the
             // step.
-            Some(reading) if reading.started >= asked && reading.raw.is_some() => {
-                reading.evidence()
+            Some(reading) if reading.started >= asked && reading.input.is_some() => {
+                reading.evidence(pastes)
             }
             _ if asked.elapsed() >= ANSWER_WAIT => Err(ModeClause::Unverified.as_str()),
             _ => {
@@ -320,8 +345,9 @@ impl Pane {
     }
 
     /// The newest reading's evidence, however old, and a new reading asked
-    /// for when it is older than `every`. `None` before the first.
-    pub fn newest(&self, every: Duration) -> Option<Result<(), &'static str>> {
+    /// for when it is older than `every`. `None` before the first. `pastes` as
+    /// in [`Reading::evidence`].
+    pub fn newest(&self, every: Duration, pastes: bool) -> Option<Result<(), &'static str>> {
         let mut readings = self.state.lock();
         if readings
             .newest
@@ -329,7 +355,7 @@ impl Pane {
         {
             self.want(&mut readings);
         }
-        readings.newest.map(Reading::evidence)
+        readings.newest.map(|reading| reading.evidence(pastes))
     }
 }
 
@@ -409,7 +435,7 @@ impl Helper {
         (pid, start): (u32, u64),
         not: Option<u32>,
         deadline: Instant,
-    ) -> io::Result<Option<bool>> {
+    ) -> io::Result<Option<Input>> {
         self.nonce += 1;
         let request = Request {
             nonce: self.nonce,
@@ -430,9 +456,13 @@ impl Helper {
             Answer {
                 line: Some(line),
                 echo: Some(echo),
+                vt,
                 error: None,
                 ..
-            } => Some(!line && !echo),
+            } => Some(Input {
+                raw: !line && !echo,
+                pastes: vt == Some(true),
+            }),
             answer => {
                 tracing::debug!(
                     target: "doorbell",
@@ -474,7 +504,7 @@ fn ask_one(
     helper: &mut Option<Helper>,
     pane: &PaneState,
     deadline: Instant,
-) -> io::Result<Option<bool>> {
+) -> io::Result<Option<Input>> {
     let (process, not) = match pane.target {
         Target::Pane { pid, start } => ((pid, start), None),
         Target::Inside { child, start } => match inside(child, start) {
@@ -495,7 +525,7 @@ fn ask_one(
 }
 
 /// No reading, though nothing is wrong with the helper.
-fn no_reading(pane: &PaneState, why: &'static str) -> Option<bool> {
+fn no_reading(pane: &PaneState, why: &'static str) -> Option<Input> {
     tracing::debug!(
         target: "doorbell",
         agent_id = %pane.generation,

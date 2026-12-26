@@ -255,6 +255,8 @@ pub use windows::{
     send_sigterm_to_child_group, spawn_detached, terminate_child_with_grace_and_wait,
     terminate_pid,
 };
+#[cfg(windows)]
+pub(crate) use windows::{Parameters, folder_and_variables_of};
 
 /// The process that started this one, or `None` when it is gone on a system
 /// where its number may name another process by now (Windows; on Unix an

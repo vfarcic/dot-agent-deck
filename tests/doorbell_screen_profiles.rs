@@ -158,6 +158,33 @@ impl Trace {
 }
 
 impl Trace {
+    /// This trace with each line's token respelled in today's
+    /// `TOKEN_ALPHABET`, in the index and wherever the agent drew it: letter
+    /// for letter, so every offset stands.
+    fn with_tokens_of_today(mut self) -> Trace {
+        use dot_agent_deck::doorbell_txn::TOKEN_ALPHABET;
+        for line in &mut self.lines {
+            let old = line.as_bytes()[..8].to_vec();
+            assert_eq!((old[0], old[7]), (b'(', b')'), "{line}");
+            let mut new = old.clone();
+            for letter in &mut new[1..7] {
+                if !TOKEN_ALPHABET.contains(letter) {
+                    *letter = TOKEN_ALPHABET[usize::from(*letter - b'a') % TOKEN_ALPHABET.len()];
+                }
+            }
+            let mut drawn = 0;
+            for at in 0..self.bytes.len().saturating_sub(7) {
+                if self.bytes[at..at + 8] == old[..] {
+                    self.bytes[at..at + 8].copy_from_slice(&new);
+                    drawn += 1;
+                }
+            }
+            assert!(drawn > 0, "the agent drew {line} whole");
+            line.replace_range(..8, std::str::from_utf8(&new).unwrap());
+        }
+        self
+    }
+
     /// This trace with every geometry two columns wider: the agent's bytes
     /// replayed on a terminal it did not draw for.
     fn widened(&self) -> Trace {
@@ -2544,7 +2571,7 @@ fn doorbell_036_go_no_go_over_measured_key_effects() {
             .expect("folder trust measured")
             .keys
             .iter()
-            .map(|&(k, e)| (k, if k == b'p' { KeyEffect::Commits } else { e }))
+            .map(|&(k, e)| (k, if k == b'g' { KeyEffect::Commits } else { e }))
             .collect();
         let edited: Vec<DialogKeys<'_>> = dialogs
             .iter()
@@ -2566,7 +2593,7 @@ fn doorbell_036_go_no_go_over_measured_key_effects() {
             )),
             Activation::NoGo(NoGo::FirstStageCommits {
                 dialog: "trust".into(),
-                key: b'p'
+                key: b'g'
             }),
             "{}",
             record.release
@@ -2574,9 +2601,9 @@ fn doorbell_036_go_no_go_over_measured_key_effects() {
     }
 }
 
-/// The bytes the token head can contain: two parentheses and fifteen letters
-/// (sixteen until PRD #2905 took `t` out, for Codex 0.178.0's hooks browser).
-const TOKEN_HEAD_ALPHABET: usize = 17;
+/// The bytes the token head can contain: two parentheses and ten letters
+/// (issue #2956 took Codex's default approval keys out).
+const TOKEN_HEAD_ALPHABET: usize = 12;
 
 /// Scenario: Replay the staged composer series recorded on Codex 0.164.0 and 0.160.0 at 24 × 80 through the frame builder the transaction reads. On every trial the screen after the head's one write shows only the placeholder or a prefix of the head until the composer holds exactly the eight-character head with the cursor after it, and no dialog; after the rest's write it shows only prefixes of the line until it holds exactly the whole line; after the Enter a frame shows the line as a user message with the composer no longer holding it. On every head-only trial the composer holds exactly the head, and after the eight deletes it shows the placeholder again.
 #[spec("inbox/doorbell/036")]
@@ -2699,20 +2726,11 @@ fn doorbell_036_the_transaction_reads_real_frames_through_the_profile() {
             &CODEX_PROFILE,
         ),
     ] {
-        let trace = fixture(stem);
-        // The first trial whose recorded token the deck can still type: the
-        // captures used the alphabet of their day, which held `t` (PRD #2905
-        // took it out), and every token of Codex 0.164.0's first four trials
-        // has one.
-        let trial = 1 + trace
-            .lines
-            .iter()
-            .position(|line| {
-                line.as_bytes()[1..7]
-                    .iter()
-                    .all(|b| dot_agent_deck::doorbell_txn::TOKEN_ALPHABET.contains(b))
-            })
-            .expect("a trial the alphabet can type");
+        // The captures used the alphabet of their day, which held letters the
+        // deck no longer types (PRD #2905, issue #2956), and the transaction
+        // draws its token from today's.
+        let trace = fixture(stem).with_tokens_of_today();
+        let trial = 1;
         let line = &trace.lines[trial - 1];
         let typed_point = format!("typed-{trial:02}");
         let empty = frame(profile, &trace.grid("empty"), 3, true, Some(line));
@@ -2817,6 +2835,7 @@ fn replay_trial(
     let admission = Admission {
         activation: Ok(()),
         mode: Ok(()),
+        paste_mode: true,
         ledger_idle: true,
         watermark: 0,
         job_mark: 0,
@@ -2865,6 +2884,7 @@ fn replay_trial(
         job_mark: 0,
         frame: empty,
         mode: Ok(()),
+        paste_mode: true,
         open: true,
     });
     let mut actions = txn.start(&mut seam, start);
@@ -2878,7 +2898,7 @@ fn replay_trial(
                 Action::Enqueue(job, claim) => {
                     assert!(claim.start());
                     let accepted = match &job {
-                        Job::Line(text) => text.len(),
+                        Job::Line(_) | Job::Paste(_) => job.bytes().len(),
                         Job::Cr => 1,
                         Job::Deletes(_) | Job::Clears(_) => {
                             panic!("unexpected cleanup write: {job:?}")
@@ -3065,13 +3085,14 @@ fn doorbell_036_a_recorded_late_codex_echo_is_waited_for() {
                 job_mark: 0,
                 frame: self.0.clone(),
                 mode: Ok(()),
+                paste_mode: true,
                 open: true,
             })
         }
     }
     for (stem, whole) in [("line", true), ("head", false)] {
         let name = format!("codex-inbox/conpty/late-echo/{stem}");
-        let trace = fixture(&name);
+        let trace = fixture(&name).with_tokens_of_today();
         let index: serde_json::Value = serde_json::from_slice(
             &std::fs::read(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -3114,6 +3135,7 @@ fn doorbell_036_a_recorded_late_codex_echo_is_waited_for() {
         let admission = Admission {
             activation: Ok(()),
             mode: Ok(()),
+            paste_mode: true,
             ledger_idle: true,
             watermark: 0,
             job_mark: 0,
@@ -3177,7 +3199,7 @@ fn doorbell_036_a_recorded_late_codex_echo_is_waited_for() {
             let now = start + Duration::from_millis(ms);
             if let Some(job) = queued {
                 let accepted = match &job {
-                    Job::Line(text) => text.len(),
+                    Job::Line(_) | Job::Paste(_) => job.bytes().len(),
                     _ => 1,
                 };
                 jobs.push(job);
@@ -3200,7 +3222,7 @@ fn doorbell_036_a_recorded_late_codex_echo_is_waited_for() {
         }
         let mut expected = vec![
             Job::Line(line[..8].to_string()),
-            Job::Line(line[8..].to_string()),
+            Job::Paste(line[8..].to_string()),
         ];
         if whole {
             expected.push(Job::Cr);

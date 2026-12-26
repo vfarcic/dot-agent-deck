@@ -39,6 +39,16 @@ pub const WAKE_HOLD_AWAITING_PROMPT: &str =
     "not yet taken: the agent may be waiting at a prompt. Check its pane.";
 /// The card's words for [`WakeHold::PasteOpen`].
 pub const WAKE_HOLD_PASTE_OPEN: &str = "waiting: a paste into its input has not finished.";
+/// The card's words for [`WakeHold::CannotType`] with the detail cause
+/// [`HoldCause::KeyBinding`].
+pub const CANNOT_TYPE_KEY_BINDING: &str = "waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.";
+/// The card's words for [`WakeHold::CannotType`] with the detail cause
+/// [`HoldCause::PasteAsKeys`].
+pub const CANNOT_TYPE_PASTE_AS_KEYS: &str = "waiting: this console hands the deck's notice to Codex as separate keys. Send it a prompt, or update Codex and Windows.";
+/// The card's words for [`WakeHold::CannotType`] with the detail cause
+/// [`HoldCause::BindingsUnreadable`].
+pub const CANNOT_TYPE_BINDINGS_UNREADABLE: &str =
+    "waiting: the deck can't read this Codex's key bindings. Send it a prompt.";
 /// The card's words for [`WakeHold::CannotType`].
 pub const WAKE_HOLD_CANNOT_TYPE: &str = "waiting for the agent to fetch it. Send it a prompt.";
 /// The card's words for [`WakeHold::NotTaken`].
@@ -682,7 +692,10 @@ impl WakeHold {
 /// display text, for a client to escape and never run. Additive: an older
 /// client ignores it, and a cause this build does not know reads as
 /// [`HoldCause::Unknown`]. Set with `cannot_check` when the deck refused a
-/// Codex generation's export directory before its spawn (Q35-27).
+/// Codex generation's export directory before its spawn (Q35-27), and with
+/// `cannot_type`, with no strings, when a Codex key binding acts on a
+/// character of the deck's line (issue #2956), and on Windows when the deck
+/// can't read those bindings or the console would hand Codex a paste as keys.
 ///
 /// Both strings are cut to [`MAX_HOLD_DETAIL_CHARS`] as they are read, so a
 /// peer that sends more is bounded whichever constructor it bypassed.
@@ -809,6 +822,15 @@ pub enum HoldCause {
     ExportFile,
     /// A read the check needs failed.
     Io,
+    /// Issue #2956, beside [`WakeHold::CannotType`]: a Codex key binding acts
+    /// on a character of the deck's line.
+    KeyBinding,
+    /// Beside [`WakeHold::CannotType`]: on Windows, the console Codex runs in
+    /// gives it a paste as single keys.
+    PasteAsKeys,
+    /// Beside [`WakeHold::CannotType`]: on Windows, the deck can't read the
+    /// key bindings of the Codex in the pane.
+    BindingsUnreadable,
     /// A cause a newer deck names: a client shows its generic words.
     #[serde(other)]
     Unknown,
@@ -817,7 +839,9 @@ pub enum HoldCause {
 impl HoldCause {
     /// The cause's sentence in [`CANNOT_CHECK_DETAIL`], with `{path}` for the
     /// path component and `{filesystem}` for its filesystem; `None` for
-    /// [`HoldCause::Unknown`].
+    /// [`HoldCause::Unknown`], and for the causes beside
+    /// [`WakeHold::CannotType`] ([`Self::cannot_type_words`]), which stop no
+    /// check.
     pub fn template(self) -> Option<&'static str> {
         match self {
             HoldCause::Filesystem => Some(HOLD_CAUSE_FILESYSTEM),
@@ -826,8 +850,30 @@ impl HoldCause {
             HoldCause::Acl => Some(HOLD_CAUSE_ACL),
             HoldCause::ExportFile => Some(HOLD_CAUSE_EXPORT_FILE),
             HoldCause::Io => Some(HOLD_CAUSE_IO),
-            HoldCause::Unknown => None,
+            // Words of its own, not a check's cause.
+            HoldCause::KeyBinding
+            | HoldCause::PasteAsKeys
+            | HoldCause::BindingsUnreadable
+            | HoldCause::Unknown => None,
         }
+    }
+
+    /// The card's words for [`WakeHold::CannotType`] with this cause; `None`
+    /// for one that says nothing beside it.
+    pub fn cannot_type_words(self) -> Option<&'static str> {
+        match self {
+            HoldCause::KeyBinding => Some(CANNOT_TYPE_KEY_BINDING),
+            HoldCause::PasteAsKeys => Some(CANNOT_TYPE_PASTE_AS_KEYS),
+            HoldCause::BindingsUnreadable => Some(CANNOT_TYPE_BINDINGS_UNREADABLE),
+            _ => None,
+        }
+    }
+
+    /// The cause a `cannot_type` clause of the doorbell's puts on the card,
+    /// where the card says more than that the deck does not type.
+    pub fn of_clause(clause: &str) -> Option<HoldCause> {
+        (clause == crate::input_mode::ModeClause::PasteAsKeys.as_str())
+            .then_some(HoldCause::PasteAsKeys)
     }
 
     /// What the user can do about the cause: remove others' write from a
@@ -841,6 +887,9 @@ impl HoldCause {
             | HoldCause::ForeignOwner
             | HoldCause::Acl
             | HoldCause::ExportFile
+            | HoldCause::KeyBinding
+            | HoldCause::PasteAsKeys
+            | HoldCause::BindingsUnreadable
             | HoldCause::Unknown => HOLD_REMEDY_RELOCATE,
         }
     }
@@ -1036,7 +1085,8 @@ pub struct CardInbox {
     /// the waiting messages, once it says so ([`WakeHold`]).
     pub hold: Option<WakeHold>,
     /// PRD #1666 part 3 (Q35): why the deck can't check the agent's input
-    /// box, beside [`WakeHold::CannotCheck`] and replaced with it.
+    /// box, beside [`WakeHold::CannotCheck`], or that a key binding keeps it
+    /// from typing, beside [`WakeHold::CannotType`]; replaced with the hold.
     pub hold_detail: Option<HoldDetail>,
     /// PRD #1666 part 3 (Q35): why the deck holds what the user typed into
     /// the agent's pane, from the daemon's last snapshot of it.
@@ -1155,7 +1205,8 @@ impl CardInbox {
 
     /// The hold's words: [`WakeHold::CannotCheck`]'s with the cause, path
     /// and remedy its [`HoldDetail`] names, when this build knows the cause
-    /// ([`HoldDetail::words`]), and [`WakeHold::words`] otherwise. A detail
+    /// ([`HoldDetail::words`]), [`WakeHold::CannotType`]'s for its cause
+    /// ([`HoldCause::cannot_type_words`]), and [`WakeHold::words`] otherwise. A detail
     /// beside any other hold is a stale one and says nothing.
     fn hold_words(&self) -> Option<String> {
         let hold = self.hold?;
@@ -1163,6 +1214,12 @@ impl CardInbox {
             && let Some(words) = self.hold_detail.as_ref().and_then(HoldDetail::words)
         {
             return Some(words);
+        }
+        if hold == WakeHold::CannotType
+            && let Some(detail) = &self.hold_detail
+            && let Some(words) = detail.cause.cannot_type_words()
+        {
+            return Some(words.to_string());
         }
         hold.words().map(str::to_string)
     }
@@ -1425,6 +1482,20 @@ mod tests {
             )
             .hold_text(),
             Some(format!("{GLYPH}1 {WAKE_HOLD_CANNOT_CHECK}"))
+        );
+        let binding = HoldDetail::new(HoldCause::KeyBinding, None, None);
+        assert_eq!(
+            card(WakeHold::CannotType, Some(binding.clone())).hold_text(),
+            Some(format!("{GLYPH}1 {CANNOT_TYPE_KEY_BINDING}"))
+        );
+        // Each cause belongs to its own hold.
+        assert_eq!(
+            card(WakeHold::CannotCheck, Some(binding)).hold_text(),
+            Some(format!("{GLYPH}1 {WAKE_HOLD_CANNOT_CHECK}"))
+        );
+        assert_eq!(
+            card(WakeHold::CannotType, Some(io.clone())).hold_text(),
+            Some(format!("{GLYPH}1 {WAKE_HOLD_CANNOT_TYPE}"))
         );
         assert_eq!(
             card(WakeHold::NeedsFetch, Some(io)).hold_text(),
@@ -1744,6 +1815,30 @@ mod tests {
         );
         assert_eq!(words["inputNotDelivered"], INPUT_NOT_DELIVERED);
         assert_eq!(words["cannotCheckDetail"], CANNOT_CHECK_DETAIL);
+        assert_eq!(
+            words["cannotTypeDetails"],
+            serde_json::json!({
+                "key_binding": CANNOT_TYPE_KEY_BINDING,
+                "paste_as_keys": CANNOT_TYPE_PASTE_AS_KEYS,
+                "bindings_unreadable": CANNOT_TYPE_BINDINGS_UNREADABLE,
+            })
+        );
+        for (cause, value) in [
+            (HoldCause::KeyBinding, "key_binding"),
+            (HoldCause::PasteAsKeys, "paste_as_keys"),
+            (HoldCause::BindingsUnreadable, "bindings_unreadable"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(cause).unwrap(),
+                serde_json::json!(value)
+            );
+            assert_eq!(cause.template(), None, "{value}");
+            assert_eq!(
+                cause.cannot_type_words(),
+                words["cannotTypeDetails"][value].as_str(),
+                "{value}"
+            );
+        }
         assert_eq!(words["holdPathUnnamed"], HOLD_PATH_UNNAMED);
         assert_eq!(words["holdFilesystemUnnamed"], HOLD_FILESYSTEM_UNNAMED);
         for (value, cause, remedy) in [

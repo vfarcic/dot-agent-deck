@@ -150,6 +150,56 @@ impl Composer {
     }
 }
 
+/// Undoes the form a console gives each key once its program turned on
+/// `CSI ? 9001 h`, as Codex does: `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`, `Uc`
+/// being the UTF-16 unit and `Kd` 1 for a key that goes down.
+#[derive(Debug, Default)]
+pub struct Records {
+    open: String,
+}
+
+impl Records {
+    /// `keys` with each such record as the character it stands for.
+    pub fn plain(&mut self, keys: &str) -> String {
+        let mut units: Vec<u16> = Vec::new();
+        for key in keys.chars() {
+            if key == '\x1b' {
+                units.extend(std::mem::take(&mut self.open).encode_utf16());
+            }
+            self.open.push(key);
+            let inside = match self.open.as_str() {
+                "\x1b" | "\x1b[" => continue,
+                open => open.strip_prefix("\x1b["),
+            };
+            let Some(inside) = inside else {
+                units.extend(std::mem::take(&mut self.open).encode_utf16());
+                continue;
+            };
+            if key.is_ascii_digit() || key == ';' {
+                continue;
+            }
+            let numbers: Vec<u32> = inside
+                .trim_end_matches('_')
+                .split(';')
+                .map(|n| n.parse().unwrap_or(0))
+                .collect();
+            if key == '_' && numbers.len() >= 4 {
+                if let (Ok(unit @ 1..), 1) = (u16::try_from(numbers[2]), numbers[3]) {
+                    units.push(unit);
+                }
+                self.open.clear();
+            } else {
+                units.extend(std::mem::take(&mut self.open).encode_utf16());
+            }
+        }
+        // A lone Escape is a key of its own.
+        if self.open == "\x1b" {
+            units.extend(std::mem::take(&mut self.open).encode_utf16());
+        }
+        String::from_utf16_lossy(&units)
+    }
+}
+
 #[cfg(windows)]
 pub use windows::*;
 
@@ -170,7 +220,7 @@ mod windows {
     };
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
-    use super::{COLS, Composer, Plays};
+    use super::{COLS, Composer, Plays, Records};
 
     // `windows-sys` does not have it, nor do Windows' import libraries: it is
     // looked up in the system's own library.
@@ -205,18 +255,28 @@ mod windows {
     /// What its input box has to end on for it to turn line editing on,
     /// before it draws the box again.
     pub const EDITS_LINES_AT: &str = "DAD_TEST_AGENT_EDITS_LINES_AT";
+    /// Set when its console is to hand it a paste as single keys, as an older
+    /// Codex has it.
+    pub const PASTES_AS_KEYS: &str = "DAD_TEST_AGENT_PASTES_AS_KEYS";
+    /// Set when it asks its console whether pastes arrive as such, and has
+    /// them so only where the console says yes, as Codex 0.178.0 does.
+    pub const ASKS_PASTES: &str = "DAD_TEST_AGENT_ASKS_PASTES";
 
     // `ENABLE_LINE_INPUT` and `ENABLE_ECHO_INPUT`: the two the deck asks about.
     const LINE_EDITING: u32 = 0x2 | 0x4;
     // `ENABLE_WINDOW_INPUT` and `ENABLE_VIRTUAL_TERMINAL_INPUT`, the mode Claude
-    // Code was measured running in.
-    const RAW: u32 = 0x8 | 0x200;
+    // Code was measured running in. The second keeps a paste's markers.
+    const RAW: u32 = 0x8;
+    const PASTES: u32 = 0x200;
     // Processed, wrapping, VT output that a line feed does not return.
     const OUTPUT: u32 = 0x1 | 0x2 | 0x4 | 0x8;
 
     struct Console {
         input: std::fs::File,
         output: std::fs::File,
+        /// A paste arrives with its markers.
+        pastes: std::cell::Cell<bool>,
+        edits_lines: std::cell::Cell<bool>,
     }
 
     impl Console {
@@ -231,13 +291,31 @@ mod windows {
             let console = Self {
                 input: open("CONIN$"),
                 output: open("CONOUT$"),
+                pastes: std::cell::Cell::new(true),
+                edits_lines: std::cell::Cell::new(false),
             };
             set_mode(&console.output, OUTPUT);
             console
         }
 
         fn edit_lines(&self, on: bool) {
-            let mode = if on { RAW | LINE_EDITING } else { RAW };
+            self.edits_lines.set(on);
+            self.set_input();
+        }
+
+        fn take_pastes(&self, on: bool) {
+            self.pastes.set(on);
+            self.set_input();
+        }
+
+        fn set_input(&self) {
+            let mut mode = RAW;
+            if self.pastes.get() {
+                mode |= PASTES;
+            }
+            if self.edits_lines.get() {
+                mode |= LINE_EDITING;
+            }
             set_mode(&self.input, mode);
         }
 
@@ -423,6 +501,42 @@ mod windows {
         console.write("\x1b]7501;state=clear\x07");
     }
 
+    /// Ask the console how it hands pastes over, as Codex 0.178.0 does
+    /// (`codex-rs/tui/src/tui/windows_console.rs`): on one that knows both
+    /// bracketed paste and `CSI ? 9001 h`, turn the second on and have escape
+    /// sequences come through; on any other, leave a paste to arrive as keys.
+    /// The answers are in `pastes-answer`.
+    fn ask_about_pastes(dir: &Path, console: &Console) {
+        console.take_pastes(false);
+        console.write("\x1b[?2004h\x1b[?2004$p\x1b[?9001$p\x1b[c");
+        let started = Instant::now();
+        let mut answers = String::new();
+        // The answer to `CSI c`, which every console gives, comes last.
+        let ended = |answers: &str| {
+            answers
+                .rsplit_once("\x1b[?")
+                .is_some_and(|(_, last)| last.ends_with('c'))
+        };
+        while !ended(&answers) && started.elapsed() < Duration::from_secs(10) {
+            answers.push_str(&console.keys().0);
+        }
+        let says = |mode: &str, states: [&str; 2]| {
+            states
+                .iter()
+                .any(|state| answers.contains(&format!("\x1b[?{mode};{state}$y")))
+        };
+        let framed = says("2004", ["1", "3"]) && says("9001", ["1", "2"]);
+        if framed {
+            console.write("\x1b[?9001h");
+            console.take_pastes(true);
+        }
+        append(
+            dir,
+            "pastes-answer",
+            &format!("{framed} after {:?}: {answers:?}", started.elapsed()),
+        );
+    }
+
     /// Run the deck with the arguments `run` in its folder lists, as an agent
     /// runs a command, and leave how it went in `ran`.
     fn run_an_order(dir: &Path) {
@@ -474,8 +588,8 @@ mod windows {
     /// prompt hook handed it), `hooks` (how each hook went), and a line in `ready`
     /// each time it has drawn its first screen and, as Claude Code, reported its
     /// start.
-    /// A file `raw` or `edits-lines` put there sets the input mode, and is
-    /// gone once it is set; a file `run`, a JSON list, has it run the deck with
+    /// A file `raw`, `edits-lines` or `takes-pastes` put there sets the input
+    /// mode, and is gone once it is set; a file `run`, a JSON list, has it run the deck with
     /// those arguments, and how that went is in `ran`; while a file
     /// `keep-working` is there, a turn it starts does not end; a file
     /// `interrupt` has it end that turn as an interrupted one, and both are gone
@@ -491,6 +605,7 @@ mod windows {
         let edits_lines_at = std::env::var(EDITS_LINES_AT).ok();
         let console = Console::open();
         console.edit_lines(std::env::var_os(EDITS_LINES).is_some());
+        console.take_pastes(std::env::var_os(PASTES_AS_KEYS).is_none());
         append(
             &dir,
             "session.jsonl",
@@ -499,6 +614,7 @@ mod windows {
         append(&dir, "keys", "");
 
         let mut composer = Composer::default();
+        let mut records = Records::default();
         let mut transcript = Vec::new();
         // `cleared` goes in the same write as the screen, as the real agents
         // write a redraw: a write of its own lets ConPTY repaint the empty
@@ -510,6 +626,9 @@ mod windows {
         };
         if std::env::var_os(ASKS_TRUST).is_some() {
             ask_whether_to_trust(&dir, &console);
+        }
+        if std::env::var_os(ASKS_PASTES).is_some() {
+            ask_about_pastes(&dir, &console);
         }
         // Its own screen, and pastes marked as such, which a typed press needs.
         console.write("\x1b[?1049h\x1b[2J\x1b[?2004h");
@@ -529,6 +648,10 @@ mod windows {
                     std::fs::remove_file(dir.join(name)).expect("take the order");
                 }
             }
+            if dir.join("takes-pastes").exists() {
+                console.take_pastes(true);
+                std::fs::remove_file(dir.join("takes-pastes")).expect("take the order");
+            }
             if dir.join("end").exists() {
                 // As a kill ends it: the screen stays as it is.
                 std::process::exit(1);
@@ -540,6 +663,7 @@ mod windows {
                 std::fs::remove_file(dir.join("interrupt")).expect("take the order");
             }
             let (keys, resized) = console.keys();
+            let keys = records.plain(&keys);
             if !keys.is_empty() {
                 append(&dir, "keys", &keys);
             }

@@ -360,7 +360,12 @@ fn deck(more: &[(&str, &str)]) -> Daemon {
                 plays.name(),
                 pane_stand_in::DECK,
                 bin.join("dot-agent-deck.exe").display(),
-                stand_in("stand_in_agent"),
+                if program == Program::Codex {
+                    let folder = bin.with_file_name("codex-program");
+                    stand_in_called("codex.exe", &folder, "stand_in_agent")
+                } else {
+                    stand_in("stand_in_agent")
+                },
             );
             std::fs::write(bin.join(format!("{name}.cmd")), text)
                 .expect("write the agent's program");

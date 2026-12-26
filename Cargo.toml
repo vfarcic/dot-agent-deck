@@ -267,6 +267,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Diagnostics_ToolHelp",
     # PRD #164: `GetSystemDirectoryW`, where `schtasks.exe` is started from.
     "Win32_System_SystemInformation",
+    # Issue #2956: `SHGetKnownFolderPath` and the `CoTaskMemFree` it needs,
+    # for the ProgramData folder (`platform::paths::program_data_dir`).
+    "Win32_System_Com",
     # PRD #2828: `JOB_OBJECT_QUERY`, with which a later daemon asks for an
     # agent's job.
     "Win32_System_SystemServices",
@@ -280,7 +283,7 @@ windows-sys = { version = "0.101", features = [
     # PRD #2828: which start of the computer is running (`platform::boot`).
     "Wdk_System_SystemInformation",
     # PRD #2828: `CommandLineToArgvW`, for another process's arguments
-    # (`platform::proc::command_line_of`).
+    # (`platform::proc::command_line_of`), and `SHGetKnownFolderPath` above.
     "Win32_UI_Shell",
 ] }
 # PRD #164: the Task Scheduler's COM interface, which is what reports a task's

@@ -16,9 +16,10 @@
 //! recorded measurements.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::composer_probe::ring_keys::CodexRingKeys;
 use crate::doorbell_activation::{Activation, AgentFacts, LatchedRelease, NoGo, activation};
 use crate::doorbell_switch::DoorbellSwitch;
 use crate::doorbell_txn::{AttemptCounter, AttemptRing, Latch, LatchCell, Leftover, RingToken};
@@ -209,6 +210,12 @@ pub struct GenerationDoorbell {
     dialog_quiet: Mutex<DialogQuiet>,
     /// What the last attempt may have left in the agent's box.
     left_in_box: Mutex<Option<LeftInBox>>,
+    /// Issue #2956: the key bindings of the Codex this generation runs, if
+    /// it runs one, as the ring checks them.
+    ring_keys: Option<Arc<CodexRingKeys>>,
+    /// Issue #2995: the claim of the job that writes the first byte of the
+    /// ring now holding the writer, once that job is queued.
+    first_job: Mutex<Option<Arc<crate::doorbell_txn::JobClaim>>>,
 }
 
 impl LeftInBox {
@@ -252,7 +259,45 @@ impl GenerationDoorbell {
             switch: DoorbellSwitch::default(),
             dialog_quiet: Mutex::new(DialogQuiet::default()),
             left_in_box: Mutex::new(None),
+            ring_keys: None,
+            first_job: Mutex::new(None),
         }
+    }
+
+    /// Issue #2995: a ring took the writer and has written nothing.
+    pub fn ring_took_writer(&self) {
+        *self.first_job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Issue #2995: the ring holding the writer is about to queue a job. The
+    /// first one the writer starts is the ring's first byte.
+    pub fn ring_queues(&self, claim: &Arc<crate::doorbell_txn::JobClaim>) {
+        let mut first = self.first_job.lock().unwrap_or_else(|e| e.into_inner());
+        if first.as_ref().is_none_or(|job| job.started_at().is_none()) {
+            *first = Some(Arc::clone(claim));
+        }
+    }
+
+    /// Issue #2995: when the ring holding the writer wrote its first byte, or
+    /// the moment before; `None` while it has written nothing.
+    pub fn ring_first_byte_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.first_job
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()?
+            .started_at()
+    }
+
+    /// This generation with the key-binding check of its launch.
+    pub fn with_ring_keys(mut self, keys: Arc<CodexRingKeys>) -> Self {
+        self.ring_keys = Some(keys);
+        self
+    }
+
+    /// The key-binding check a ring of a Codex runs first; `None` for a
+    /// generation built without one, whose bindings nobody can read.
+    pub fn ring_keys(&self) -> Option<&Arc<CodexRingKeys>> {
+        self.ring_keys.as_ref()
     }
 
     /// This generation with the doorbell switch the daemon read at its spawn.
@@ -424,7 +469,7 @@ impl GenerationDoorbell {
         }
         #[cfg(windows)]
         {
-            self.newest_mode(crate::console_mode::WHILE_WAITING)
+            self.newest_mode(crate::console_mode::WHILE_WAITING, false)
                 .unwrap_or(Err(crate::input_mode::ModeClause::Unverified.as_str()))
         }
     }
@@ -437,11 +482,16 @@ impl GenerationDoorbell {
 
     /// The newest reading of the pane's input mode, and another asked for when
     /// it is older than `every`; `None` before the first. For what types
-    /// nothing: a card's reason, and whether to go on with a ring.
+    /// nothing: a card's reason, and whether to go on with a ring. `pastes` as
+    /// in [`crate::console_mode::Reading::evidence`].
     #[cfg(windows)]
-    pub fn newest_mode(&self, every: std::time::Duration) -> Option<Result<(), &'static str>> {
+    pub fn newest_mode(
+        &self,
+        every: std::time::Duration,
+        pastes: bool,
+    ) -> Option<Result<(), &'static str>> {
         match self.mode_pane.get() {
-            Some(pane) => pane.newest(every),
+            Some(pane) => pane.newest(every, pastes),
             None => Some(Err(crate::input_mode::ModeClause::Unverified.as_str())),
         }
     }
@@ -453,9 +503,10 @@ impl GenerationDoorbell {
     pub fn mode_for_step(
         &self,
         step: &mut Option<std::time::Instant>,
+        pastes: bool,
     ) -> Option<Result<(), &'static str>> {
         match self.mode_pane.get() {
-            Some(pane) => pane.for_step(step),
+            Some(pane) => pane.for_step(step, pastes),
             None => Some(Err(crate::input_mode::ModeClause::Unverified.as_str())),
         }
     }

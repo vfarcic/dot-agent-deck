@@ -14,8 +14,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{
-    AttachConsole, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, FreeConsole, GetConsoleMode,
-    GetConsoleProcessList, SetConsoleCtrlHandler,
+    AttachConsole, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
+    FreeConsole, GetConsoleMode, GetConsoleProcessList, SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::Threading::TerminateProcess;
 
@@ -89,6 +89,7 @@ pub fn run() -> ExitCode {
             start,
             line: mode.map(|mode| mode & ENABLE_LINE_INPUT != 0),
             echo: mode.map(|mode| mode & ENABLE_ECHO_INPUT != 0),
+            vt: mode.map(|mode| mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0),
             error,
         };
         if say(serde_json::to_string(&answer)).is_err() || stuck {

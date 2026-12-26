@@ -31,7 +31,7 @@ use dot_agent_deck::doorbell_screen::{CLAUDE_PROFILE, CODEX_PROFILE};
 use dot_agent_deck::event::AgentType;
 use dot_agent_deck::evidence_state::EvidenceState;
 use dot_agent_deck::inbox::{MessageSummary, StateName};
-use dot_agent_deck::inbox_display::WakeHold;
+use dot_agent_deck::inbox_display::{HoldCause, WakeHold};
 use dot_agent_deck::inbox_hub::PostOrigin;
 use dot_agent_deck::state::SessionStatus;
 use dot_agent_deck::typed_delivery::{
@@ -55,10 +55,49 @@ fn stand_in_agent() {
     pane_stand_in::be_an_agent();
 }
 
+/// The stand-in reads what its console makes of keys as Codex does, so the tests
+/// below see what was typed whichever form it came in, cut anywhere.
+#[test]
+fn a_console_record_is_read_as_the_key_it_stands_for() {
+    let record = |unit: u16, down: u8| format!("\x1b[0;0;{unit};{down};0;1_");
+    let sent = "(b)\x1b[200~é😀\x1b[201~\r";
+    let records: String = sent
+        .encode_utf16()
+        .flat_map(|unit| [record(unit, 1), record(unit, 0)])
+        .collect();
+    let mut read = pane_stand_in::Records::default();
+    assert_eq!(read.plain(&records), sent);
+    assert_eq!(read.plain(sent), sent, "nothing to undo");
+    let (first, rest) = "\x1b[0;0;98;1;0;1_".split_at(5);
+    assert_eq!(read.plain(first), "");
+    assert_eq!(read.plain(rest), "b");
+    assert_eq!(read.plain("\x1b"), "\x1b");
+}
+
 /// Not a test of its own: the `codex app-server` the deck asks for its hooks.
 #[test]
 fn stand_in_codex_app_server() {
     answer_as_codexs_app_server();
+}
+
+/// The command of a pane whose Codex is the stand-in under the name `program`.
+/// A batch file starts it, as npm's does, so that the arguments the deck puts
+/// before a `codex`'s own don't reach the test harness in it.
+fn started_by_a_launcher(daemon: &Daemon, program: &str) -> String {
+    let folder = daemon.dir.path().join("codex-program");
+    let line = stand_in_called(program, &folder, "stand_in_agent");
+    std::fs::create_dir_all(codex_home(daemon)).expect("create Codex's home");
+    let launcher = folder.join("launch.cmd");
+    std::fs::write(&launcher, format!("@{line}\r\n")).expect("write the launcher");
+    format!("\"{}\"", launcher.display())
+}
+
+/// The Codex home of the daemon's panes, a scratch one.
+fn codex_home(daemon: &Daemon) -> PathBuf {
+    let home = isolated(daemon.dir.path(), "deck")
+        .into_iter()
+        .find_map(|(name, value)| (name == "CODEX_HOME").then_some(value));
+    home.expect("a scratch Codex home").into()
 }
 
 /// How an agent's console starts and what it does with it.
@@ -71,6 +110,10 @@ enum Input {
     /// Raw until the deck's whole notice is in its box, which it draws only
     /// after it turned line input and echo on.
     EditsLinesOnceNotified,
+    /// Reads single keys, and is handed a paste as single keys too.
+    PastesAsKeys,
+    /// Asks its console about pastes, as Codex does, and goes by the answer.
+    AsksAboutPastes,
 }
 
 /// A stand-in agent in a pane, named by its pane id.
@@ -85,14 +128,19 @@ impl<'a> Agent<'a> {
     /// Start one, and wait until it has drawn its ready screen, the deck's own
     /// reading of what ConPTY made of it agrees, and its start is reported.
     fn start(daemon: &'a Daemon, pane: &'static str, plays: Plays, input: Input) -> Self {
-        Self::start_as(daemon, pane, plays, input, None)
+        Self::start_as(daemon, pane, plays, input, None, "codex.exe")
+    }
+
+    /// [`Self::start`] for a Codex whose program is called `program`.
+    fn start_codex_called(daemon: &'a Daemon, pane: &'static str, program: &str) -> Self {
+        Self::start_as(daemon, pane, Plays::Codex, Input::Raw, None, program)
     }
 
     /// [`Self::start`] for a Claude Code started as a dispatcher, which the
     /// Fleet view takes messages for.
     fn start_dispatcher(daemon: &'a Daemon, pane: &'static str, input: Input) -> Self {
         let kind = Some(AuthoringKind::Dispatcher);
-        Self::start_as(daemon, pane, Plays::Claude, input, kind)
+        Self::start_as(daemon, pane, Plays::Claude, input, kind, "")
     }
 
     fn start_as(
@@ -101,6 +149,7 @@ impl<'a> Agent<'a> {
         plays: Plays,
         input: Input,
         kind: Option<AuthoringKind>,
+        program: &str,
     ) -> Self {
         let (dir, mut env) = Self::folder(daemon, pane, plays);
         let folder = dir.to_str().expect("UTF-8").to_string();
@@ -111,13 +160,18 @@ impl<'a> Agent<'a> {
             Input::EditsLinesOnceNotified => {
                 env.push((pane_stand_in::EDITS_LINES_AT.into(), " inbox fetch".into()));
             }
+            Input::PastesAsKeys => env.push((pane_stand_in::PASTES_AS_KEYS.into(), "1".into())),
+            Input::AsksAboutPastes => env.push((pane_stand_in::ASKS_PASTES.into(), "1".into())),
         }
         let agent_type = match plays {
             Plays::Claude => AgentType::ClaudeCode,
             Plays::Codex => AgentType::Codex,
         };
         let options = StartAgentOptions {
-            command: Some(stand_in("stand_in_agent")),
+            command: Some(match plays {
+                Plays::Claude => stand_in("stand_in_agent"),
+                Plays::Codex => started_by_a_launcher(daemon, program),
+            }),
             cwd: Some(folder),
             display_name: Some(pane.into()),
             rows: ROWS,
@@ -357,6 +411,56 @@ fn hold(daemon: &Daemon, agent: &str) -> Option<WakeHold> {
         .find(|record| record.id == agent)
         .and_then(|record| record.inbox)
         .and_then(|inbox| inbox.wake_hold)
+}
+
+/// What the card of `agent` says more of why its messages wait.
+fn hold_cause(daemon: &Daemon, agent: &str) -> Option<HoldCause> {
+    daemon
+        .runtime
+        .block_on(daemon.client().list_agents())
+        .expect("list the agents")
+        .into_iter()
+        .find(|record| record.id == agent)
+        .and_then(|record| record.inbox)
+        .and_then(|inbox| inbox.hold_detail)
+        .map(|detail| detail.cause)
+}
+
+/// Wait until the deck says on the card of `agent`, which got message `id`,
+/// that it does not type into it because of `cause`, and assert that it typed
+/// nothing and keeps the message.
+fn assert_held_for(agent: &Agent, id: &str, cause: HoldCause) {
+    assert_held(agent.daemon, &agent.id);
+    assert!(
+        wait_until(WAIT, || hold_cause(agent.daemon, &agent.id) == Some(cause)),
+        "the card gives the cause {:?}. {}",
+        hold_cause(agent.daemon, &agent.id),
+        agent.state()
+    );
+    assert_eq!(agent.file("keys"), "", "{}", agent.state());
+    assert_eq!(agent.message(id).state, StateName::Queued);
+}
+
+/// Assert that the notice of message `id` came to Codex as a few keys and then
+/// one paste, its markers around it, and that Enter came after it.
+fn assert_pasted(agent: &Agent, id: &str) {
+    let keys = agent.file("keys");
+    let pasted = keys
+        .split_once("\x1b[200~")
+        .and_then(|(head, rest)| Some((head, rest.split_once("\x1b[201~")?)));
+    let Some((head, (paste, after))) = pasted else {
+        panic!("no paste with its markers. {}", agent.state());
+    };
+    assert!(
+        head.starts_with('(') && head.ends_with(')') && head.chars().count() == 8,
+        "keys before the paste: {head:?}. {}",
+        agent.state()
+    );
+    assert!(
+        paste.contains(&format!("message {id} waiting")),
+        "{paste:?}"
+    );
+    assert_eq!(after, "\r", "{}", agent.state());
 }
 
 /// Wait until the deck shows on `agent`'s card that it does not type into it.
@@ -626,6 +730,91 @@ fn windows_doorbell_008_the_mode_that_counts_is_codexs_own() {
     agent.take_keys();
     agent.assert_delivered(&id, body);
     assert_eq!(agent.enters(), 1, "{}", agent.state());
+}
+
+/// Scenario: Post a message to Codex in a console that keeps a paste whole. Codex gets the first eight characters of the deck's notice as keys and the rest as one paste with its markers, then one Enter, through the deck's wrapper and both consoles.
+#[spec("inbox/windows-doorbell/013")]
+#[test]
+fn windows_doorbell_013_codex_gets_the_notice_as_a_paste() {
+    let daemon = Daemon::start_installed(Start::Detached, DOORBELL);
+    let agent = Agent::start(&daemon, "codex-pasted", Plays::Codex, Input::Raw);
+    let body = "WINDOWS-CODEX-PASTED-TASK-41d7";
+    let id = agent.post(body);
+    agent.assert_delivered(&id, body);
+    assert_pasted(&agent, &id);
+}
+
+/// Scenario: Post a message to a Codex that says it takes pastes while its console would hand it one as single keys. The deck types nothing and the card says why. Once the console keeps a paste whole, the notice arrives as one.
+#[spec("inbox/windows-doorbell/014")]
+#[test]
+fn windows_doorbell_014_nothing_is_typed_where_a_paste_arrives_as_keys() {
+    let daemon = Daemon::start_installed(Start::Detached, DOORBELL);
+    let agent = Agent::start(&daemon, "codex-keys", Plays::Codex, Input::PastesAsKeys);
+    let body = "WINDOWS-CODEX-KEYS-TASK-90ce";
+    let id = agent.post(body);
+    assert_held_for(&agent, &id, HoldCause::PasteAsKeys);
+
+    std::fs::write(agent.dir.join("takes-pastes"), "").expect("order the mode");
+    agent.assert_delivered(&id, body);
+    assert_pasted(&agent, &id);
+}
+
+/// Scenario: Bind `b`, which the deck's notice can type, to accept a row of a list in the config of the Codex in a pane, and post it a message. The deck types nothing, also after the binding is gone again, and the card names the key binding.
+#[spec("inbox/windows-doorbell/015")]
+#[test]
+fn windows_doorbell_015_a_codex_that_binds_a_letter_of_the_notice_is_not_rung() {
+    use std::io::Write as _;
+    let daemon = Daemon::start_installed(Start::Detached, DOORBELL);
+    let agent = Agent::start(&daemon, "codex-binding", Plays::Codex, Input::Raw);
+    let config = codex_home(&daemon).join("config.toml");
+    let before = std::fs::read(&config).unwrap_or_default();
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&config)
+        .and_then(|mut file| file.write_all(b"\n[tui.keymap.list]\naccept = \"b\"\n"))
+        .expect("bind the letter");
+    let id = agent.post("WINDOWS-CODEX-BINDING-TASK-7b1a");
+    assert_held_for(&agent, &id, HoldCause::KeyBinding);
+
+    std::fs::write(&config, before).expect("take the binding back");
+    let second = agent.post("WINDOWS-CODEX-BINDING-TASK-7b1b");
+    // Long enough for several rounds of the doorbell.
+    std::thread::sleep(Duration::from_secs(8));
+    assert_held_for(&agent, &second, HoldCause::KeyBinding);
+}
+
+/// Scenario: Post a message to a Codex pane whose Codex runs under a program name the deck does not know, so it can't tell which config files that Codex reads. The deck types nothing and the card says that it can't read the key bindings.
+#[spec("inbox/windows-doorbell/016")]
+#[test]
+fn windows_doorbell_016_a_codex_whose_bindings_cannot_be_read_is_not_rung() {
+    let daemon = Daemon::start_installed(Start::Detached, DOORBELL);
+    let agent = Agent::start_codex_called(&daemon, "codex-unknown", "renamed.exe");
+    let id = agent.post("WINDOWS-CODEX-UNKNOWN-TASK-c25e");
+    assert_held_for(&agent, &id, HoldCause::BindingsUnreadable);
+}
+
+/// Scenario: A stand-in asks its console how pastes arrive, with the questions Codex 0.178.0 asks, and goes by the answer as Codex does. Where this Windows answers, a message's notice arrives as a paste; where it does not, the deck types nothing and the card says why. The answer is printed, since it says whether Codex gets notices on this Windows.
+#[spec("inbox/windows-doorbell/017")]
+#[test]
+fn windows_doorbell_017_the_deck_goes_by_what_this_windows_says_of_pastes() {
+    let daemon = Daemon::start_installed(Start::Detached, DOORBELL);
+    let agent = Agent::start(&daemon, "codex-asks", Plays::Codex, Input::AsksAboutPastes);
+    let answer = agent.file("pastes-answer");
+    let version = std::process::Command::new("cmd")
+        .args(["/d", "/c", "ver"])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
+    println!("{version:?}: a paste reaches Codex as one: {answer}");
+    let body = "WINDOWS-CODEX-ASKS-TASK-5a03";
+    let id = agent.post(body);
+    if answer.starts_with("true") {
+        agent.assert_delivered(&id, body);
+        assert_pasted(&agent, &id);
+    } else {
+        assert!(answer.starts_with("false"), "{}", agent.state());
+        assert_held_for(&agent, &id, HoldCause::PasteAsKeys);
+    }
 }
 
 /// The processes `parent` started that run the deck's program.

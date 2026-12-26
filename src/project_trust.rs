@@ -668,16 +668,51 @@ impl TrustCheck {
         if self.verdict.is_approved() {
             return None;
         }
+        let how = self.approve_where_it_is(loaded_name, ", then try again.", windows_host);
+        Some(refusal_with(
+            &self.project,
+            &self.orchestration,
+            &self.verdict,
+            &how,
+        ))
+    }
+
+    /// [`Self::refusal`] for an orchestrator that runs, whose instructions are
+    /// not sent again. As in [`Self::restore_refusal`], its folder cannot be
+    /// renamed. Blocking.
+    pub fn rearm_refusal(&self, loaded_name: &str, windows_host: bool) -> Option<String> {
+        if self.verdict.is_approved() {
+            return None;
+        }
+        Some(refusal_with(
+            &self.project,
+            &self.orchestration,
+            &self.verdict,
+            &self.approve_a_running(loaded_name, windows_host),
+        ))
+    }
+
+    /// How a person approves the text of an orchestrator that runs, and when it
+    /// then gets its instructions.
+    fn approve_a_running(&self, loaded_name: &str, windows_host: bool) -> String {
+        const THEN: &str = ". The coordinator gets its instructions after its next compaction or \
+                            /clear.";
+        self.approve_where_it_is(loaded_name, THEN, windows_host)
+    }
+
+    /// How a person approves this text while its folder keeps its name: with
+    /// the command, or, where none can hold the folder, in the New Agent form,
+    /// `then` ending that sentence.
+    fn approve_where_it_is(&self, loaded_name: &str, then: &str, windows_host: bool) -> String {
         let from_the_form =
             match from_terminal_for(&self.config_dir, &self.orchestration, windows_host) {
                 FromTerminal::Run { .. } => None,
                 FromTerminal::First(_) => self.where_the_form_approves(loaded_name),
             };
-        let how = match from_the_form {
+        match from_the_form {
             Some((folder, name)) => format!(
                 "Approve it in the deck: open the New Agent form on the folder {}, choose \
-                 '{name}' and approve it. That also starts the team there: close that one, then \
-                 try again.",
+                 '{name}' and approve it. That also starts the team there: close that one{then}",
                 plain(&folder)
             ),
             None => how_to_approve_for(
@@ -686,13 +721,7 @@ impl TrustCheck {
                 &self.orchestration,
                 windows_host,
             ),
-        };
-        Some(refusal_with(
-            &self.project,
-            &self.orchestration,
-            &self.verdict,
-            &how,
-        ))
+        }
     }
 
     /// The folder on which the New Agent form approves exactly this text, and
@@ -1315,6 +1344,23 @@ pub struct ProjectTrustView {
     pub config_revision: Option<String>,
 }
 
+impl ProjectTrustView {
+    /// How a person approves this text for an orchestrator that runs in
+    /// [`Self::config_dir`], whose team is called `loaded_name` in the config
+    /// there ([`TrustCheck::rearm_refusal`]). Blocking.
+    pub fn how_to_approve_a_running(&self, loaded_name: &str, windows_host: bool) -> String {
+        TrustCheck {
+            project: PathBuf::from(&self.project),
+            config_dir: PathBuf::from(&self.config_dir),
+            orchestration: self.orchestration.clone(),
+            roles: self.roles.iter().map(|role| role.text.clone()).collect(),
+            verdict: TrustVerdict::NeverApproved,
+            approved_roles: None,
+        }
+        .approve_a_running(loaded_name, windows_host)
+    }
+}
+
 /// One role in a [`ProjectTrustView`]: its recorded text and how it compares.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustRoleView {
@@ -1886,6 +1932,22 @@ prompt_template = "Be brief."
         assert!(told.contains(&form_on(&unit)), "{told}");
         approve_now(&store, &unit, "team");
         assert_eq!(refusal(true), None, "what it says to do is enough");
+
+        // An orchestrator that runs there is told the same, and when it gets
+        // its instructions, whichever check refused it.
+        write_config(&unit, &TEAM.replace("claude", "claude --other"));
+        let check = inspect(&store, &unit, "team").unwrap();
+        for told in [
+            check.rearm_refusal("team", true).unwrap(),
+            check.view().how_to_approve_a_running("team", true),
+        ] {
+            assert!(told.contains(&form_on(&unit)), "{told}");
+            assert!(!told.contains("rename"), "{told}");
+            assert!(told.ends_with("next compaction or /clear."), "{told}");
+        }
+        approve_now(&store, &unit, "team");
+        let check = inspect(&store, &unit, "team").unwrap();
+        assert_eq!(check.rearm_refusal("team", true), None);
 
         // Where a command can hold the folder, it is still the command.
         write_config(&unit, TEAM);

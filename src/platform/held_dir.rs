@@ -16,16 +16,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, READ_CONTROL, VOLUME_NAME_DOS,
 };
-use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-use windows_sys::Win32::System::Threading::{PROCESS_BASIC_INFORMATION, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 /// A folder held open so that nobody can rename, delete or replace it, nor
 /// rename a folder above it. What is in the folder can still be changed, by
@@ -226,48 +224,14 @@ fn wait_until_entered(process: BorrowedHandle<'_>, limit: Duration) -> bool {
 /// It is in the process' own memory, at places that have not moved in any
 /// 64-bit Windows; were they to, the folder is held for longer than needed.
 fn working_folder_handle(process: BorrowedHandle<'_>) -> Option<u64> {
-    /// `PEB::ProcessParameters`.
-    const PARAMETERS: u64 = 0x20;
     /// `RTL_USER_PROCESS_PARAMETERS::CurrentDirectory.Handle`.
     const FOLDER_HANDLE: u64 = 0x48;
 
-    let process = process.as_raw_handle() as HANDLE;
-    let mut basic = PROCESS_BASIC_INFORMATION::default();
-    let mut length = 0;
-    // SAFETY: an open process handle, and an out-buffer of the type and size
-    // this class fills.
-    let status = unsafe {
-        NtQueryInformationProcess(
-            process,
-            ProcessBasicInformation,
-            std::ptr::from_mut(&mut basic).cast(),
-            std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32,
-            &mut length,
-        )
-    };
-    if status != 0 || basic.PebBaseAddress.is_null() {
-        return None;
-    }
-    let read = |at: u64| {
-        let mut value = 0_u64;
-        // SAFETY: the address is the other process' and is only read through
-        // this call, which fails for one that is not there; the buffer is ours
-        // and as long as the length says.
-        let done = unsafe {
-            ReadProcessMemory(
-                process,
-                at as *const _,
-                std::ptr::from_mut(&mut value).cast(),
-                std::mem::size_of::<u64>(),
-                std::ptr::null_mut(),
-            )
-        } != 0;
-        done.then_some(value)
-    };
-    let parameters = read(basic.PebBaseAddress as u64 + PARAMETERS)?;
     // The two lowest bits are free for marks, which Windows sets on a handle
     // that is the parent's and not yet the process' own.
-    read(parameters + FOLDER_HANDLE).filter(|handle| *handle != 0 && handle & 3 == 0)
+    crate::platform::proc::Parameters::of(process)?
+        .word(FOLDER_HANDLE)
+        .filter(|handle| *handle != 0 && handle & 3 == 0)
 }
 
 /// The longest path Windows starts a program in, whatever the program or the

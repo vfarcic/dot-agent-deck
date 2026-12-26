@@ -114,7 +114,9 @@ export type WakeHold =
   | "unknown";
 /**
  * PRD #1666 part 3 (Q35): the daemon's `HoldDetail` — what stopped the check
- * of an agent's input box. `pathComponent` and `filesystem` are display text
+ * of an agent's input box, or, with `cannot_type`, why the deck types nothing
+ * (`key_binding`, issue #2956; on Windows also `paste_as_keys` and
+ * `bindings_unreadable`). `pathComponent` and `filesystem` are display text
  * from the daemon, shown escaped and never run; `unknown` for a cause a newer
  * deck names.
  */
@@ -124,7 +126,7 @@ export type HoldDetail = {
   filesystem?: string;
 };
 /** PRD #1666 part 3 (Q35): the daemon's `HoldCause` wire values. */
-export type HoldCause = "filesystem" | "writable_directory" | "foreign_owner" | "acl" | "export_file" | "io" | "unknown";
+export type HoldCause = "filesystem" | "writable_directory" | "foreign_owner" | "acl" | "export_file" | "io" | "key_binding" | "paste_as_keys" | "bindings_unreadable" | "unknown";
 /** PRD #1666 part 3 (Q35, core §7): the daemon's `InputHeldCause` wire values. */
 export type InputHeldCause =
   | "checking"

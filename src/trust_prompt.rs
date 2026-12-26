@@ -360,6 +360,17 @@ pub fn decide_rearm(
     reread: impl FnOnce() -> Option<OrchestrationConfig>,
     local: impl FnOnce() -> TrustCheck,
 ) -> Rearm {
+    decide_rearm_for(answer, current, reread, local, cfg!(windows))
+}
+
+/// [`decide_rearm`] with the host as a parameter.
+fn decide_rearm_for(
+    answer: Result<GatedQuery<ProjectTrustView>, String>,
+    current: &OrchestrationConfig,
+    reread: impl FnOnce() -> Option<OrchestrationConfig>,
+    local: impl FnOnce() -> TrustCheck,
+    windows_host: bool,
+) -> Rearm {
     let lead = rearm_lead(&current.name);
     match answer {
         Ok(GatedQuery::Answered(view)) if view.state == "approved" => {
@@ -396,14 +407,10 @@ pub fn decide_rearm(
             };
             refuse_rearm(format!(
                 "{lead}, because its config {state}. {}",
-                crate::project_trust::how_to_approve(
-                    crate::project_trust::ApproveAfter::Refused,
-                    Path::new(&view.config_dir),
-                    &view.orchestration
-                )
+                view.how_to_approve_a_running(&current.name, windows_host)
             ))
         }
-        Ok(GatedQuery::Unsupported) => match local().refusal() {
+        Ok(GatedQuery::Unsupported) => match local().rearm_refusal(&current.name, windows_host) {
             None => Rearm::Publish,
             Some(refusal) => refuse_rearm(format!("{lead}. {OLDER_DAEMON_NOTE} {refusal}")),
         },
@@ -1251,6 +1258,37 @@ mod tests {
                 "{message}"
             ),
             other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// PRD #2828: Windows refuses to rename a folder a program runs in, so a
+    /// refused re-arm of a running orchestrator whose folder no command can
+    /// hold names the form that approves it, from either check.
+    #[test]
+    fn a_refused_rearm_does_not_ask_to_rename_the_folder_it_runs_in() {
+        let held = orchestration("cat");
+        let mut view = view_of(&held, "changed");
+        view.config_dir = "/work/50%off".to_string();
+        let local = || TrustCheck {
+            project: "/work/project".into(),
+            config_dir: "/work/50%off".into(),
+            orchestration: held.name.clone(),
+            roles: crate::project_trust::role_texts(&held),
+            verdict: crate::project_trust::TrustVerdict::NeverApproved,
+            approved_roles: None,
+        };
+        for answer in [Ok(GatedQuery::Answered(view)), Ok(GatedQuery::Unsupported)] {
+            for windows_host in [true, false] {
+                let answer = answer.clone();
+                let Rearm::Refuse(told) =
+                    decide_rearm_for(answer, &held, || None, local, windows_host)
+                else {
+                    panic!("expected a refusal");
+                };
+                assert!(!told.contains("rename"), "{told}");
+                let form = told.contains("New Agent form on the folder /work/50%off,");
+                assert_eq!(form, windows_host, "{told}");
+            }
         }
     }
 

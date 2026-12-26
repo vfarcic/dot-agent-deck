@@ -21,6 +21,10 @@ enum Does {
     Raw,
     /// Answers that the console edits lines.
     EditsLines,
+    /// Answers that it reads single keys and gets a paste as keys too.
+    PastesAsKeys,
+    /// Answers as a helper that does not say how a paste arrives.
+    SayNothingOfPastes,
     NotStart,
     EndAtOnce,
     StaySilent,
@@ -111,6 +115,7 @@ impl FakeHelper {
                     start: asked.start,
                     line: Some(false),
                     echo: Some(false),
+                    vt: Some(true),
                     error: None,
                 };
                 let mut line = String::new();
@@ -120,6 +125,8 @@ impl FakeHelper {
                         answer.line = Some(true);
                         answer.echo = Some(true);
                     }
+                    Does::PastesAsKeys => answer.vt = Some(false),
+                    Does::SayNothingOfPastes => answer.vt = None,
                     Does::StaySilent => continue,
                     Does::AnswerGarbage => line = "raw, probably".into(),
                     Does::AnswerForAnotherNonce => answer.nonce += 1,
@@ -129,6 +136,7 @@ impl FakeHelper {
                     Does::SayItCannot => {
                         answer.line = None;
                         answer.echo = None;
+                        answer.vt = None;
                         answer.error = Some("no console".into());
                     }
                     Does::NotStart | Does::EndAtOnce | Does::SpeakAnotherFormat => return,
@@ -169,7 +177,7 @@ fn step(pane: &Pane) -> Result<(), &'static str> {
 fn step_from(pane: &Pane, step: &mut Option<Instant>) -> Result<(), &'static str> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(evidence) = pane.for_step(step) {
+        if let Some(evidence) = pane.for_step(step, false) {
             return evidence;
         }
         assert!(Instant::now() < deadline, "the step was never answered");
@@ -185,10 +193,41 @@ fn a_step_gets_what_the_console_is_set_to() {
     helper.now(Does::EditsLines);
     // A good reading is there already, from before this step: the step does
     // not take it.
-    assert_eq!(pane.newest(Duration::from_secs(60)), Some(Ok(())));
+    assert_eq!(pane.newest(Duration::from_secs(60), false), Some(Ok(())));
     assert_eq!(step(&pane), Err("input_mode_cooked"));
     helper.now(Does::Raw);
     assert_eq!(step(&pane), Ok(()));
+}
+
+/// Codex shows that it takes pastes on every console, so the console itself has
+/// to say that one arrives as a paste. What does not say so counts as no.
+#[test]
+fn an_agent_that_needs_pastes_is_refused_where_one_arrives_as_keys() {
+    let every = Duration::from_secs(60);
+    for (does, codex) in [
+        (Does::Raw, Ok(())),
+        (Does::PastesAsKeys, Err("paste_as_keys")),
+        (Does::SayNothingOfPastes, Err("paste_as_keys")),
+        (Does::EditsLines, Err("input_mode_cooked")),
+    ] {
+        let pane = pane(&FakeHelper::that(does));
+        let other = match does {
+            Does::EditsLines => codex,
+            _ => Ok(()),
+        };
+        assert_eq!(step(&pane), other, "{does:?}");
+        assert_eq!(pane.newest(every, true), Some(codex), "{does:?}");
+        let mut asked = None;
+        let read = Instant::now() + Duration::from_secs(10);
+        let codexs = loop {
+            if let Some(evidence) = pane.for_step(&mut asked, true) {
+                break evidence;
+            }
+            assert!(Instant::now() < read, "{does:?}: never read");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(codexs, codex, "{does:?}");
+    }
 }
 
 /// Two callers can wait for one pane at once, such as a ring and a button that
@@ -198,15 +237,15 @@ fn a_step_is_not_served_by_a_reading_another_step_waited_for() {
     let helper = FakeHelper::that(Does::Raw);
     let pane = pane(&helper);
     let (mut first, mut second) = (None, None);
-    assert_eq!(pane.for_step(&mut first), None);
+    assert_eq!(pane.for_step(&mut first, false), None);
     let read = Instant::now() + Duration::from_secs(10);
-    while pane.newest(Duration::from_secs(60)).is_none() {
+    while pane.newest(Duration::from_secs(60), false).is_none() {
         assert!(Instant::now() < read, "never read");
         std::thread::sleep(Duration::from_millis(1));
     }
     helper.now(Does::EditsLines);
-    assert_eq!(pane.for_step(&mut second), None);
-    assert_eq!(pane.for_step(&mut first), Some(Ok(())));
+    assert_eq!(pane.for_step(&mut second, false), None);
+    assert_eq!(pane.for_step(&mut first, false), Some(Ok(())));
     assert_eq!(step_from(&pane, &mut second), Err("input_mode_cooked"));
 }
 
@@ -217,7 +256,7 @@ fn a_reading_for_a_step_that_was_given_up_does_not_serve_a_later_one() {
     let helper = FakeHelper::that(Does::Raw);
     let pane = pane(&helper);
     let mut given_up = None;
-    assert_eq!(pane.for_step(&mut given_up), None);
+    assert_eq!(pane.for_step(&mut given_up, false), None);
     // On a busy machine the reading starts late, and its age counts from then.
     // Looked at without asking for another one.
     let read = Instant::now() + Duration::from_secs(10);
@@ -228,7 +267,7 @@ fn a_reading_for_a_step_that_was_given_up_does_not_serve_a_later_one() {
     std::thread::sleep(ANSWER_WAIT + Duration::from_millis(100));
     helper.now(Does::EditsLines);
     assert_eq!(
-        pane.newest(Duration::from_secs(60)),
+        pane.newest(Duration::from_secs(60), false),
         Some(Ok(())),
         "read while the step waited"
     );
@@ -245,7 +284,7 @@ fn a_helper_that_fails_gives_a_step_no_reading_and_a_better_one_after_it_does() 
         // reading that failed is in.
         let failed = Instant::now() + Duration::from_secs(10);
         let newest = loop {
-            if let Some(newest) = pane.newest(Duration::from_secs(60)) {
+            if let Some(newest) = pane.newest(Duration::from_secs(60), false) {
                 break newest;
             }
             assert!(Instant::now() < failed, "{fails:?}: no reading");
@@ -270,7 +309,7 @@ fn a_pane_whose_reader_has_no_thread_gets_no_reading_and_does_not_hang() {
         let pane = pane(&FakeHelper::that(Does::Raw));
         let (queue, _) = std::sync::mpsc::channel();
         assert!(pane.reader.shared.queue.set(Mutex::new(queue)).is_ok());
-        let first = pane.newest(Duration::from_secs(60));
+        let first = pane.newest(Duration::from_secs(60), false);
         let _ = done.send((first, step(&pane), step(&pane)));
     });
     let none = Err("input_mode_unverified");
