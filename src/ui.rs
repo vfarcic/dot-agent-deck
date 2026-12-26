@@ -15794,18 +15794,25 @@ fn dispatch_action(
                     true
                 }
                 Ok(crate::daemon_client::GatedQuery::Unsupported) => {
+                    use crate::project_trust::{COVERS_EVERY, FromTerminal, THEN_APPROVE};
                     // The command names the config's path and orchestration:
                     // shown, never obeyed.
                     let dir = std::path::Path::new(&view.config_dir);
                     let name = &view.orchestration;
-                    let how = match crate::project_trust::approve_command(dir, name) {
-                        Some(command) => {
+                    let how = match crate::project_trust::from_terminal(dir, name) {
+                        FromTerminal::Run {
+                            command,
+                            every: false,
+                        } => {
                             format!("run `{command}` from a terminal outside the deck.")
                         }
-                        None => format!(
-                            "approve it {}",
-                            crate::project_trust::approve_from_terminal(dir, name)
+                        FromTerminal::Run {
+                            command,
+                            every: true,
+                        } => format!(
+                            "run `{command}`, {COVERS_EVERY}, from a terminal outside the deck."
                         ),
+                        FromTerminal::First(first) => format!("first {first}, {THEN_APPROVE}"),
                     };
                     ui.status_message = Some((
                         crate::untrusted_text::escape_control_and_bidi(&format!(
@@ -57270,8 +57277,8 @@ mod tests {
     /// approve and against one whose refusal carries the same characters. The
     /// status line shows every one of them escaped (Qodo #8 on PR #2256). The
     /// project's folder has the override in its name too, which Windows allows:
-    /// there the command to paste holds neither name, and the folder is still
-    /// shown, escaped, to say where to open a terminal (PRD #2828).
+    /// there no command to paste is shown, and the folder is still shown,
+    /// escaped, as the one to rename (PRD #2828).
     #[test]
     fn prompt_007_an_approval_refusal_shows_hostile_text_escaped() {
         const HOSTILE: &str = "\u{1b}[2J\u{7}\u{202e}";
@@ -57319,6 +57326,14 @@ mod tests {
                 "{label}: the hostile name is shown escaped, and only a command to paste \
                  on Windows leaves it out: {status:?}"
             );
+            if cfg!(windows) && command_shown {
+                assert!(
+                    status.contains("Not approved: first rename the folder ")
+                        && status.ends_with("then start the orchestration again and approve it.")
+                        && !status.contains("trust approve"),
+                    "{label}: {status:?}"
+                );
+            }
             let shown = if command_shown {
                 "pro\\u{202e}ject"
             } else {

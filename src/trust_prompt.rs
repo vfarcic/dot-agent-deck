@@ -395,8 +395,9 @@ pub fn decide_rearm(
                 "was never approved"
             };
             refuse_rearm(format!(
-                "{lead}, because its config {state}. Review and approve it {}",
-                crate::project_trust::approve_from_terminal(
+                "{lead}, because its config {state}. {}",
+                crate::project_trust::how_to_approve(
+                    crate::project_trust::ApproveAfter::Refused,
                     Path::new(&view.config_dir),
                     &view.orchestration
                 )

@@ -2657,15 +2657,72 @@ pub(crate) fn pasted_command_word(word: &str, windows_host: bool) -> String {
 /// Public for the desktop app, which quotes for a deck on Windows whatever
 /// system it runs on itself.
 pub fn pasted_untrusted_word(word: &str, windows_host: bool) -> Option<String> {
-    let unsafe_in_windows = |c: char| {
-        matches!(c, '%' | '!' | '\u{2028}' | '\u{2029}')
-            || c.is_control()
-            || crate::untrusted_text::is_bidi_format_char(c)
-    };
-    if windows_host && (powershell_expands(word) || word.contains(unsafe_in_windows)) {
+    if windows_host && word.contains(misread_in_windows_terminal) {
         return None;
     }
     Some(pasted_command_word(word, windows_host))
+}
+
+/// Whether a Windows terminal could take `c` for something else inside double
+/// quotes ([`pasted_untrusted_word`]).
+fn misread_in_windows_terminal(c: char) -> bool {
+    matches!(c, '%' | '!' | '\u{2028}' | '\u{2029}')
+        || POWERSHELL_EXPANDS.contains(&c)
+        || c.is_control()
+        || crate::untrusted_text::is_bidi_format_char(c)
+}
+
+/// [`pasted_untrusted_word`] for a project's folder, in the spelling the user
+/// knows ([`without_verbatim_prefix`]). For a folder no command can hold, the
+/// error is what the person does instead, as an instruction to continue a
+/// sentence with.
+pub fn pasted_untrusted_folder(path: &str, windows_host: bool) -> Result<String, String> {
+    let path = without_verbatim_prefix(path);
+    pasted_untrusted_word(&path, windows_host).ok_or_else(|| fix_folder_name(&path))
+}
+
+/// What a person does about the last folder in `path` whose name a Windows
+/// terminal could misread, saying which characters of it are the cause.
+fn fix_folder_name(path: &str) -> String {
+    let separator = ['\\', '/'];
+    let last = path.rfind(misread_in_windows_terminal).unwrap_or(0);
+    let end = path[last..]
+        .find(separator)
+        .map_or(path.len(), |at| last + at);
+    let folder = &path[..end];
+    let name = folder.rsplit(separator).next().unwrap_or(folder);
+    let mut found: Vec<String> = Vec::new();
+    for c in name.chars().filter(|c| misread_in_windows_terminal(*c)) {
+        let shown = if matches!(c, '\u{2028}' | '\u{2029}')
+            || c.is_control()
+            || crate::untrusted_text::is_bidi_format_char(c)
+        {
+            format!("the invisible {}", c.escape_unicode())
+        } else {
+            c.to_string()
+        };
+        if !found.contains(&shown) {
+            found.push(shown);
+        }
+    }
+    let (count, characters) = match &found[..] {
+        [init @ .., last] if !init.is_empty() => {
+            ("characters", format!("{} and {last}", init.join(", ")))
+        }
+        _ => ("a character", found.concat()),
+    };
+    // A server or a share, such as `\\wsl$`, is not the user's to rename.
+    let in_share = folder
+        .strip_prefix(r"\\")
+        .is_some_and(|rest| rest.matches(separator).count() < 2);
+    let act = if in_share {
+        "open the project by another path than"
+    } else {
+        "rename the folder"
+    };
+    format!(
+        "{act} {folder}, whose name has {count} a Windows terminal could misread ({characters})"
+    )
 }
 
 /// `path` as the program of a command a person pastes into `cmd.exe` or
@@ -2693,8 +2750,11 @@ pub(crate) fn pasted_windows_program(path: &str) -> Option<String> {
 /// than itself: a variable or `$(…)`, its escape character, or a character it
 /// takes for the closing quote, the typographic ones included.
 fn powershell_expands(word: &str) -> bool {
-    word.contains(['$', '`', '"', '\u{201C}', '\u{201D}', '\u{201E}'])
+    word.contains(POWERSHELL_EXPANDS)
 }
+
+/// The characters of [`powershell_expands`].
+const POWERSHELL_EXPANDS: [char; 6] = ['$', '`', '"', '\u{201C}', '\u{201D}', '\u{201E}'];
 
 /// `word` as a PowerShell string in which nothing is expanded: in single
 /// quotes, each one inside doubled. PowerShell reads the typographic single quotes as `'`.
@@ -5866,6 +5926,7 @@ mod tests {
             "a\u{202e}b",
         ] {
             assert_eq!(pasted_untrusted_word(word, true), None, "{word:?}");
+            assert!(pasted_untrusted_folder(word, true).is_err(), "{word:?}");
             assert_eq!(
                 pasted_untrusted_word(word, false),
                 Some(shell_quote_if_needed(word)),
@@ -5888,6 +5949,51 @@ mod tests {
                 "{word:?}"
             );
         }
+    }
+
+    /// PRD #2828: for a folder no pasted command can hold, the person is told
+    /// which folder to rename and for which characters, never to go into it. A
+    /// share cannot be renamed, so there it is another path to the project.
+    #[test]
+    fn a_folder_no_command_can_hold_is_one_to_rename() {
+        for (path, expected) in [
+            (
+                r"\\?\C:\$x & calc",
+                r"rename the folder C:\$x & calc, whose name has a character a Windows terminal could misread ($)",
+            ),
+            (
+                r"C:\work\100% $a $b\sub",
+                r"rename the folder C:\work\100% $a $b, whose name has characters a Windows terminal could misread (% and $)",
+            ),
+            (
+                "C:\\a\u{202e}b`\u{201c}",
+                "rename the folder C:\\a\u{202e}b`\u{201c}, whose name has characters a Windows \
+                 terminal could misread (the invisible \\u{202e}, ` and \u{201c})",
+            ),
+            (
+                r"\\?\UNC\wsl$\Ubuntu\home\me\proj",
+                r"open the project by another path than \\wsl$, whose name has a character a Windows terminal could misread ($)",
+            ),
+            (
+                r"\\server\c$\proj",
+                r"open the project by another path than \\server\c$, whose name has a character a Windows terminal could misread ($)",
+            ),
+            (
+                r"\\server\share\$a",
+                r"rename the folder \\server\share\$a, whose name has a character a Windows terminal could misread ($)",
+            ),
+        ] {
+            assert_eq!(
+                pasted_untrusted_folder(path, true).unwrap_err(),
+                expected,
+                "{path:?}"
+            );
+            assert!(pasted_untrusted_folder(path, false).is_ok(), "{path:?}");
+        }
+        assert_eq!(
+            pasted_untrusted_folder(r"\\?\C:\a b", true).as_deref(),
+            Ok(r#""C:\a b""#)
+        );
     }
 
     #[test]

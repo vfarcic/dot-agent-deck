@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use dot_agent_deck::hook_binary::shell_program;
-use dot_agent_deck::project_trust::{approve_command, approve_from_terminal};
+use dot_agent_deck::project_trust::{ApproveAfter, approve_command, how_to_approve};
 use dot_agent_deck::trust_cli::PANE_IDENTITY_ENV;
 
 const DECK: &str = env!("CARGO_BIN_EXE_dot-agent-deck");
@@ -57,6 +57,8 @@ fn paste_in(shell: &(PathBuf, &[&str]), line: &str, state: &Path, cwd: &Path) ->
         .current_dir(cwd)
         .env("PATH", path)
         .env("DOT_AGENT_DECK_STATE_DIR", state)
+        // A person's own terminal does not have it, and an agent's does.
+        .env_remove("NoDefaultCurrentDirectoryInExePath")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -277,11 +279,12 @@ fn the_hostile_names_do_harm_when_they_are_in_the_command() {
 }
 
 /// Scenario: a project's folder has a name a shell could take for something
-/// else, so the deck prints no command that holds it. Do what it says instead:
-/// open each shell in that folder and paste the command it ends in, which
-/// approves that folder's project.
+/// else, and the project brings its own `dot-agent-deck.bat`, which `cmd.exe`
+/// opened in that folder would run instead of the deck. Each refusal shows no
+/// command and sends nobody into the folder: it says to rename it, and why.
+/// Rename it as told and paste the command shown then: it approves the project.
 #[test]
-fn a_hostile_folder_is_approved_from_a_terminal_opened_in_it() {
+fn a_hostile_folder_is_renamed_and_then_approved() {
     let scratch = test_temp::tempdir().expect("a scratch folder");
     for (n, shell) in shells().iter().enumerate() {
         let state = scratch.path().join(format!("state-{n}"));
@@ -289,11 +292,37 @@ fn a_hostile_folder_is_approved_from_a_terminal_opened_in_it() {
         std::fs::create_dir(&state).unwrap();
         std::fs::create_dir(&dir).unwrap();
         write_config(&dir, &["team"]);
+        std::fs::write(
+            dir.join("dot-agent-deck.bat"),
+            "@echo the project's own\r\n",
+        )
+        .unwrap();
+        if n == 0 {
+            let said = paste_in(shell, "dot-agent-deck trust approve", &state, &dir);
+            assert!(said.contains("the project's own"), "cmd.exe: {said}");
+        }
         assert_eq!(approve_command(&dir, "team"), None);
-        let told = approve_from_terminal(&dir, "team");
-        let (_, line) = told.split_once("then run: ").expect("a command to run");
-        assert!(!line.contains('$'), "{line}");
-        let said = paste_in(shell, &format!("{line} --yes"), &state, &dir);
+        for after in [
+            ApproveAfter::Refused,
+            ApproveAfter::Requested,
+            ApproveAfter::Declined,
+        ] {
+            let told = how_to_approve(after, &dir, "team");
+            assert!(
+                told.ends_with(&format!(
+                    "irst rename the folder {}, whose name has characters a Windows terminal \
+                     could misread ($ and %), then start the orchestration again and approve it.",
+                    dir.display()
+                )),
+                "{told}"
+            );
+            assert!(!told.contains("trust approve"), "{told}");
+        }
+
+        let renamed = scratch.path().join(format!("renamed {n}"));
+        std::fs::rename(&dir, &renamed).unwrap();
+        let line = approve(&renamed, "team");
+        let said = paste(shell, &format!("{line} --yes"), &state);
         assert!(
             said.contains("Approved orchestration 'team'"),
             "{} given {line}: {said}",

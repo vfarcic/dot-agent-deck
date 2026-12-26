@@ -674,9 +674,9 @@ pub fn refusal_text(
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{orchestration}' of project {} {state}, so nothing from it was \
-         started. Review and approve it {}",
+         started. {}",
         plain(project),
-        approve_from_terminal(config_dir, orchestration)
+        how_to_approve(ApproveAfter::Refused, config_dir, orchestration)
     ))
 }
 
@@ -696,8 +696,7 @@ pub fn requested_refusal_text(check: &TrustCheck, told: bool) -> String {
         return String::new();
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
-        "orchestration '{}' of project {} {state}, so nothing from it was started. {} {} \
-         Or approve it {}",
+        "orchestration '{}' of project {} {state}, so nothing from it was started. {} {} {}",
         check.orchestration,
         plain(&check.project),
         REQUESTED_IN_DECK,
@@ -706,7 +705,11 @@ pub fn requested_refusal_text(check: &TrustCheck, told: bool) -> String {
         } else {
             REQUESTED_RETRY
         },
-        approve_from_terminal(&check.config_dir, &check.orchestration)
+        how_to_approve(
+            ApproveAfter::Requested,
+            &check.config_dir,
+            &check.orchestration
+        )
     ))
 }
 
@@ -787,10 +790,14 @@ pub fn declined_refusal_text(check: &TrustCheck) -> String {
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{}' of project {} {state} and {DECLINED_IN_DECK}, so nothing from it \
-         was started. To start it, approve it from the deck's New Agent form or {}",
+         was started. {}",
         check.orchestration,
         plain(&check.project),
-        approve_from_terminal(&check.config_dir, &check.orchestration)
+        how_to_approve(
+            ApproveAfter::Declined,
+            &check.config_dir,
+            &check.orchestration
+        )
     ))
 }
 
@@ -824,6 +831,21 @@ pub(crate) fn plain(path: &Path) -> String {
     crate::platform::paths::without_verbatim_prefix(&path.to_string_lossy()).into_owned()
 }
 
+/// How a person approves an orchestration from a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FromTerminal {
+    /// By running this command.
+    Run {
+        command: String,
+        /// The orchestration's name is left out, so the command covers every
+        /// orchestration of the project.
+        every: bool,
+    },
+    /// Not before doing this ([`crate::platform::paths::pasted_untrusted_folder`]):
+    /// no command can hold the folder.
+    First(String),
+}
+
 /// `dot-agent-deck trust approve <dir> --orchestration <name>`, each argument
 /// quoted for the terminal a person pastes it into when it needs it.
 ///
@@ -831,41 +853,107 @@ pub(crate) fn plain(path: &Path) -> String {
 /// Windows ([`crate::platform::paths::pasted_untrusted_word`]) a name a shell
 /// could take for something else is left out, and the command then shows every
 /// orchestration of the folder before it asks; and for such a folder there is
-/// no command (`None`). [`approve_from_terminal`] says what to do then.
+/// no command. The person is then never sent into the folder to run one there:
+/// `cmd.exe` looks for a program in the current folder first, so it would run
+/// the project's own `dot-agent-deck.bat`.
+pub fn from_terminal(config_dir: &Path, orchestration: &str) -> FromTerminal {
+    from_terminal_for(config_dir, orchestration, cfg!(windows))
+}
+
+/// [`from_terminal`] with the host as a parameter, so both spellings are
+/// tested on every host.
+fn from_terminal_for(config_dir: &Path, orchestration: &str, windows_host: bool) -> FromTerminal {
+    use crate::platform::paths::{pasted_untrusted_folder, pasted_untrusted_word};
+    let folder = match pasted_untrusted_folder(&config_dir.to_string_lossy(), windows_host) {
+        Ok(folder) => folder,
+        Err(first) => return FromTerminal::First(first),
+    };
+    match pasted_untrusted_word(orchestration, windows_host) {
+        Some(name) => FromTerminal::Run {
+            command: format!("{APPROVE_VERB} {folder} --orchestration {name}"),
+            every: false,
+        },
+        None => FromTerminal::Run {
+            command: format!("{APPROVE_VERB} {folder}"),
+            every: true,
+        },
+    }
+}
+
+/// The command of [`from_terminal`], or `None` when there is none.
 pub fn approve_command(config_dir: &Path, orchestration: &str) -> Option<String> {
     approve_command_for(config_dir, orchestration, cfg!(windows))
 }
 
-/// [`approve_command`] with the host as a parameter, so both spellings are
-/// tested on every host.
+/// [`approve_command`] with the host as a parameter.
 pub(crate) fn approve_command_for(
     config_dir: &Path,
     orchestration: &str,
     windows_host: bool,
 ) -> Option<String> {
-    let word = |text: &str| crate::platform::paths::pasted_untrusted_word(text, windows_host);
-    let folder = word(&plain(config_dir))?;
-    Some(match word(orchestration) {
-        Some(name) => format!("{APPROVE_VERB} {folder} --orchestration {name}"),
-        None => format!("{APPROVE_VERB} {folder}"),
-    })
+    match from_terminal_for(config_dir, orchestration, windows_host) {
+        FromTerminal::Run { command, .. } => Some(command),
+        FromTerminal::First(_) => None,
+    }
 }
 
-/// How a person approves `orchestration` of the config in `config_dir` from a
-/// terminal: what follows "approve it" in a message, ending in the command.
-pub fn approve_from_terminal(config_dir: &Path, orchestration: &str) -> String {
-    approve_from_terminal_for(config_dir, orchestration, cfg!(windows))
+/// What a message says of a command with [`FromTerminal::Run`]'s `every`.
+pub const COVERS_EVERY: &str = "which covers every orchestration of the project";
+
+/// What follows [`FromTerminal::First`] in a message.
+pub const THEN_APPROVE: &str = "then start the orchestration again and approve it.";
+
+/// The message a [`from_terminal`] ends, which decides how it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApproveAfter {
+    /// The message names no other way: [`refusal_text`], a refused re-arm.
+    Refused,
+    /// The deck asked the attached clients: [`requested_refusal_text`].
+    Requested,
+    /// The user declined it: [`declined_refusal_text`].
+    Declined,
 }
 
-/// [`approve_from_terminal`] with the host as a parameter.
-fn approve_from_terminal_for(config_dir: &Path, orchestration: &str, windows_host: bool) -> String {
-    match approve_command_for(config_dir, orchestration, windows_host) {
-        Some(command) => format!("from a terminal outside the deck with: {command}"),
-        None => format!(
-            "from a terminal outside the deck: open the terminal in the folder {}, then run: \
-             {APPROVE_VERB}",
-            plain(config_dir)
-        ),
+/// The end of a refusal: how a person approves `orchestration` of the config in
+/// `config_dir`. It ends in the command when there is one.
+pub fn how_to_approve(after: ApproveAfter, config_dir: &Path, orchestration: &str) -> String {
+    how_to_approve_for(after, config_dir, orchestration, cfg!(windows))
+}
+
+/// [`how_to_approve`] with the host as a parameter.
+fn how_to_approve_for(
+    after: ApproveAfter,
+    config_dir: &Path,
+    orchestration: &str,
+    windows_host: bool,
+) -> String {
+    match from_terminal_for(config_dir, orchestration, windows_host) {
+        FromTerminal::Run { command, every } => {
+            let lead = match after {
+                ApproveAfter::Refused => "Review and approve it",
+                ApproveAfter::Requested => "Or approve it",
+                ApproveAfter::Declined => {
+                    "To start it, approve it from the deck's New Agent form or"
+                }
+            };
+            let with = if every {
+                format!("with this command, {COVERS_EVERY}")
+            } else {
+                "with".to_string()
+            };
+            format!("{lead} from a terminal outside the deck {with}: {command}")
+        }
+        FromTerminal::First(first) => {
+            let lead = match after {
+                ApproveAfter::Refused => "First",
+                ApproveAfter::Requested => "Or, to approve it from a terminal, first",
+                ApproveAfter::Declined => {
+                    "To start it, approve it from the deck's New Agent form. To approve it from a \
+                     terminal instead, first"
+                }
+            };
+            format!("{lead} {first}, {THEN_APPROVE}")
+        }
     }
 }
 
@@ -1823,34 +1911,78 @@ prompt_template = "Be brief."
     }
 
     /// PRD #2828: on Windows a name a shell could take for something else is
-    /// left out of the command, and a folder like that is in no command. The
-    /// other platforms quote both, as before.
+    /// left out of the command, and each refusal then says what the command
+    /// covers. The other platforms quote both, as before.
     #[test]
-    fn a_hostile_name_or_folder_is_in_no_windows_command() {
+    fn a_hostile_name_is_in_no_windows_command() {
         let folder = Path::new(r"\\?\C:\a b");
         for name in [
             "$ & calc & ",
             "%CMDCMDLINE:~0,1% & calc & ",
             "my team\" --yes",
         ] {
-            assert_eq!(
-                approve_from_terminal_for(folder, name, true),
-                r#"from a terminal outside the deck with: dot-agent-deck trust approve "C:\a b""#,
-                "{name}"
-            );
-            assert_eq!(
-                approve_from_terminal_for(Path::new("/a"), name, false),
-                format!(
-                    "from a terminal outside the deck with: dot-agent-deck trust approve /a \
-                     --orchestration '{name}'"
-                )
-            );
+            for (after, lead) in [
+                (ApproveAfter::Refused, "Review and approve it"),
+                (ApproveAfter::Requested, "Or approve it"),
+                (
+                    ApproveAfter::Declined,
+                    "To start it, approve it from the deck's New Agent form or",
+                ),
+            ] {
+                assert_eq!(
+                    how_to_approve_for(after, folder, name, true),
+                    format!(
+                        "{lead} from a terminal outside the deck with this command, which \
+                         covers every orchestration of the project: \
+                         dot-agent-deck trust approve \"C:\\a b\""
+                    )
+                );
+                assert_eq!(
+                    how_to_approve_for(after, folder, "team", true),
+                    format!(
+                        "{lead} from a terminal outside the deck with: \
+                         dot-agent-deck trust approve \"C:\\a b\" --orchestration team"
+                    )
+                );
+                assert_eq!(
+                    how_to_approve_for(after, Path::new("/$a"), name, false),
+                    format!(
+                        "{lead} from a terminal outside the deck with: \
+                         dot-agent-deck trust approve '/$a' --orchestration '{name}'"
+                    )
+                );
+            }
         }
+    }
+
+    /// PRD #2828: a folder with such a name is in no Windows command, and
+    /// nobody is sent into it, where `cmd.exe` would run the project's own
+    /// `dot-agent-deck.bat`: the person renames it first.
+    #[test]
+    fn a_hostile_folder_is_renamed_before_it_is_approved() {
         let folder = Path::new(r"\\?\C:\$x & calc");
         assert_eq!(approve_command_for(folder, "team", true), None);
-        assert_eq!(
-            approve_from_terminal_for(folder, "team", true),
-            r"from a terminal outside the deck: open the terminal in the folder C:\$x & calc, then run: dot-agent-deck trust approve"
-        );
+        for (after, lead) in [
+            (ApproveAfter::Refused, "First"),
+            (
+                ApproveAfter::Requested,
+                "Or, to approve it from a terminal, first",
+            ),
+            (
+                ApproveAfter::Declined,
+                "To start it, approve it from the deck's New Agent form. To approve it from a \
+                 terminal instead, first",
+            ),
+        ] {
+            let told = how_to_approve_for(after, folder, "team", true);
+            assert_eq!(
+                told,
+                format!(
+                    "{lead} rename the folder C:\\$x & calc, whose name has a character a Windows \
+                     terminal could misread ($), then start the orchestration again and approve it."
+                )
+            );
+            assert!(!told.contains(APPROVE_VERB), "{told}");
+        }
     }
 }

@@ -246,6 +246,13 @@ fn revoke_resolved(
             });
         (removed, removed > 0)
     });
+    let covered_by = still_covered.then(|| {
+        format!(
+            "This folder is still approved as part of project {}. Revoke that project too to \
+             take its approval back.",
+            shown(&resolved.to_string_lossy())
+        )
+    });
     let shown = shown(&project.to_string_lossy());
     match removed {
         Ok(0) => {
@@ -257,6 +264,9 @@ fn revoke_resolved(
                 None => format!("project {shown}"),
             };
             let _ = writeln!(err, "Nothing to revoke: no approval is stored for {what}.");
+            if let Some(covered_by) = covered_by {
+                let _ = writeln!(err, "{covered_by}");
+            }
             false
         }
         Ok(n) => {
@@ -265,13 +275,8 @@ fn revoke_resolved(
                 "Revoked {n} approval{} of project {shown}.",
                 if n == 1 { "" } else { "s" }
             );
-            if still_covered {
-                let _ = writeln!(
-                    out,
-                    "This folder is still approved as part of project {}. Revoke that project \
-                     too to take its approval back.",
-                    self::shown(&resolved.to_string_lossy())
-                );
+            if let Some(covered_by) = covered_by {
+                let _ = writeln!(out, "{covered_by}");
             }
             true
         }
@@ -783,6 +788,47 @@ prompt_template = "Line one.\nLine 2."
             let left = f.store.load().unwrap().approvals;
             assert_eq!(left.len(), 1);
             assert_eq!(left[0].project, main);
+        }
+    }
+
+    /// PRD #2828: nor is that project left out when nothing was removed, as with
+    /// an old entry of the folder under another orchestration's name.
+    #[test]
+    fn a_revoke_that_removes_nothing_names_the_project_that_covers_the_folder() {
+        let f = fixture();
+        let main = Path::new(r"\\?\Q:\main");
+        for (main_has, told) in [("team", true), ("other", false)] {
+            f.store
+                .update(|approvals| {
+                    approvals.approvals.clear();
+                    for (project, name) in [(Path::new(r"\\?\Q:\wt"), "old"), (main, main_has)] {
+                        approvals.approve(project, name, Vec::new(), chrono::Utc::now());
+                    }
+                    ((), true)
+                })
+                .unwrap();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            assert!(!revoke_resolved(
+                &f.store,
+                Path::new(r"Q:\wt"),
+                main.into(),
+                Some("team"),
+                &mut out,
+                &mut err
+            ));
+            assert!(out.is_empty());
+            let mut expected = String::from(
+                "Nothing to revoke: no approval is stored for orchestration 'team' of project \
+                 Q:\\wt.\n",
+            );
+            if told {
+                expected.push_str(
+                    "This folder is still approved as part of project Q:\\main. Revoke that \
+                     project too to take its approval back.\n",
+                );
+            }
+            assert_eq!(String::from_utf8(err).unwrap(), expected);
+            assert_eq!(f.store.load().unwrap().approvals.len(), 2);
         }
     }
 

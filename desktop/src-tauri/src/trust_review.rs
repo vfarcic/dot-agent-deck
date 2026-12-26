@@ -32,7 +32,7 @@
 
 use dot_agent_deck::agent_pty::is_valid_display_name;
 use dot_agent_deck::daemon_client::GatedQuery;
-use dot_agent_deck::platform::paths::pasted_untrusted_word;
+use dot_agent_deck::platform::paths::{pasted_untrusted_folder, pasted_untrusted_word};
 use dot_agent_deck::trust_diff::{ReviewChange, shown_name};
 use dot_agent_deck::untrusted_text::escape_control_and_bidi;
 use serde::Serialize;
@@ -211,32 +211,42 @@ macro_rules! review_from_view {
 ///
 /// On a Windows host, which its path tells, a name or folder from the project
 /// that a shell there could take for something else is not in the command
-/// ([`pasted_untrusted_word`], PRD #2828), as in the daemon's own refusals.
+/// ([`pasted_untrusted_word`], PRD #2828), as in the daemon's own refusals: the
+/// command without the name covers every orchestration, and a folder like that
+/// is renamed first. Nobody is sent into the folder, where `cmd.exe` would run
+/// the project's own `dot-agent-deck.bat`.
 pub(crate) fn older_deck_refusal(path: &str, orchestration: &str) -> String {
     let on_windows = path.starts_with(r"\\")
         || matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic());
+    let from_the_tui = "and start the orchestration from the TUI there";
     let how = if on_windows {
-        let name = pasted_untrusted_word(orchestration, true)
-            .map(|name| format!(" --orchestration {name}"))
-            .unwrap_or_default();
-        match pasted_untrusted_word(path, true) {
-            Some(folder) => {
-                format!("review and approve them with `{APPROVE_VERB} {folder}{name}`")
-            }
-            None => format!(
-                "open a terminal in the folder {path}, review and approve them with \
-                 `{APPROVE_VERB}`"
+        match (
+            pasted_untrusted_folder(path, true),
+            pasted_untrusted_word(orchestration, true),
+        ) {
+            (Ok(folder), Some(name)) => format!(
+                "review and approve them with `{APPROVE_VERB} {folder} --orchestration {name}` \
+                 {from_the_tui}"
+            ),
+            (Ok(folder), None) => format!(
+                "review and approve them with `{APPROVE_VERB} {folder}`, which covers every \
+                 orchestration of the project, {from_the_tui}"
+            ),
+            (Err(first), _) => format!(
+                "{first}, then choose the orchestration here again to see the command that \
+                 approves it"
             ),
         }
     } else {
         format!(
-            "review and approve them with `{APPROVE_VERB} {path} --orchestration {orchestration}`"
+            "review and approve them with `{APPROVE_VERB} {path} --orchestration {orchestration}` \
+             {from_the_tui}"
         )
     };
     safe_message(format!(
         "This deck's daemon is older than this app and cannot show the review of the \
          orchestration's commands and prompts, so nothing was started. Upgrade that deck's \
-         daemon, or on its host {} and start the orchestration from the TUI there.",
+         daemon, or on its host {}.",
         escape_control_and_bidi(&how),
     ))
 }
@@ -683,13 +693,19 @@ mod tests {
             (
                 r"C:\a",
                 "$ & calc & ",
-                r"host review and approve them with `dot-agent-deck trust approve C:\a` and",
+                r"host review and approve them with `dot-agent-deck trust approve C:\a`, which covers every orchestration of the project, and start the orchestration from the TUI there.",
             ),
             (
                 r"C:\$a",
                 "team",
-                r"host open a terminal in the folder C:\$a, review and approve them with `dot-agent-deck trust approve` and",
+                r"host rename the folder C:\$a, whose name has a character a Windows terminal could misread ($), then choose the orchestration here again to see the command that approves it.",
             ),
+            (
+                r"\\?\C:\proj",
+                "team",
+                r"host review and approve them with `dot-agent-deck trust approve C:\proj --orchestration team` and",
+            ),
+            (r"\\?\C:\$a", "team", r"host rename the folder C:\$a, whose"),
         ] {
             let reason = older_deck_refusal(path, name);
             assert!(reason.contains(how), "{reason}");
