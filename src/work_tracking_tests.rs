@@ -2029,6 +2029,7 @@ fn launch_records_are_kept_while_the_read_skipped_an_unknown_kind() {
         pid: None,
         pid_start: None,
         launch_nonce: None,
+        restore_of: None,
         outside_launcher: false,
         seat: None,
     };
@@ -2122,6 +2123,10 @@ async fn a_launch_nonce_goes_to_the_launch_record_and_not_to_a_respawn() {
                     crate::launch_records::ENV_LAUNCH_NONCE.to_string(),
                     nonce.to_string(),
                 ),
+                (
+                    crate::launch_records::ENV_RESTORE_OF.to_string(),
+                    "run0/3".to_string(),
+                ),
             ],
             ..SpawnOptions::default()
         })
@@ -2140,10 +2145,17 @@ async fn a_launch_nonce_goes_to_the_launch_record_and_not_to_a_respawn() {
         .filter_map(|r| r.launch_nonce.as_deref())
         .collect();
     assert_eq!(with, vec![nonce], "only the restore's start carries it");
+    let of: Vec<_> = records
+        .iter()
+        .filter_map(|r| r.restore_of.as_ref())
+        .map(|a| a.to_string())
+        .collect();
+    assert_eq!(of, vec!["run0/3"], "nor whom it was started for");
     let kept = registry.spawn_env_of_for_test(&agent).expect("the agent");
     assert!(
         kept.iter()
-            .all(|(k, _)| k != crate::launch_records::ENV_LAUNCH_NONCE),
+            .all(|(k, _)| k != crate::launch_records::ENV_LAUNCH_NONCE
+                && k != crate::launch_records::ENV_RESTORE_OF),
         "not replayed by a respawn: {kept:?}"
     );
     registry.shutdown_all();
@@ -2764,6 +2776,7 @@ fn pending_cleanup_reads_real_held_free_and_missing_run_locks() {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         },

@@ -635,11 +635,9 @@ pub(super) fn sync(ui: &mut UiState, incarnation: &Incarnation) {
     if iw.fetched_for.as_deref() == Some(process) {
         // PRD #1790: while agents are still being brought back, ask again
         // now and then, so the notice and the list follow them.
-        if auto_restore_in_progress(iw)
+        if let Some(poll) = auto_restore_poll(iw)
             && iw.list_op.is_none()
-            && iw
-                .auto_polled
-                .is_none_or(|at| at.elapsed() >= AUTO_RESTORE_POLL)
+            && iw.auto_polled.is_none_or(|at| at.elapsed() >= poll)
         {
             iw.auto_polled = Some(std::time::Instant::now());
             request_list(iw, false);
@@ -696,27 +694,38 @@ pub(super) fn sync(ui: &mut UiState, incarnation: &Incarnation) {
 /// bringing agents back.
 const AUTO_RESTORE_POLL: Duration = Duration::from_secs(1);
 
+/// The same while the list only waits for a person to answer an agent, which
+/// can take hours: each list has the daemon read its journal.
+const WAITING_POLL: Duration = Duration::from_secs(5);
+
 /// The attached daemon's automatic restore status, as its list said.
 fn own_auto_status(iw: &InterruptedWork) -> Option<&words::AutoRestoreStatus> {
     let auto = iw.list.as_ref()?.auto_restore.as_ref()?;
     (iw.instance.as_deref() == Some(auto.process.as_str())).then_some(auto)
 }
 
-/// Whether the attached daemon is still planning or bringing agents back, or
-/// one it started waits for the person's answer (issue #3029), so its list
-/// will change.
-fn auto_restore_in_progress(iw: &InterruptedWork) -> bool {
-    own_auto_status(iw).is_some_and(|auto| {
+/// How often to ask for the list again, while it will change by itself:
+/// [`AUTO_RESTORE_POLL`] while the attached daemon is still planning or
+/// bringing agents back, [`WAITING_POLL`] while all that is left is an agent
+/// that waits for the person's answer (issue #3029), else not at all.
+fn auto_restore_poll(iw: &InterruptedWork) -> Option<Duration> {
+    let auto = own_auto_status(iw);
+    if auto.is_some_and(|auto| {
         matches!(
             auto.phase,
             words::AutoRestorePhase::Planning | words::AutoRestorePhase::Running
-        ) || auto.waits_for_answer()
-    }) || iw.list.as_ref().is_some_and(|list| {
-        list.items
-            .iter()
-            .flat_map(|item| &item.agents)
-            .any(|agent| agent.waiting.is_some())
-    })
+        )
+    }) {
+        return Some(AUTO_RESTORE_POLL);
+    }
+    let waits = auto.is_some_and(|auto| auto.waits_for_answer())
+        || iw.list.as_ref().is_some_and(|list| {
+            list.items
+                .iter()
+                .flat_map(|item| &item.agents)
+                .any(|agent| agent.waiting.is_some())
+        });
+    waits.then_some(WAITING_POLL)
 }
 
 /// PRD #1790 (§3.3): the after-restart notice from the attached daemon's

@@ -8786,6 +8786,40 @@ fn journal_restore_304_start_over_waits_at_the_startup_question() {
     assert!(decks.runs(&string(waiting, "agent_id")));
 }
 
+/// Scenario: After a restart, start a scripted Codex over while it asks whether to trust its folder. Start over answers that it waits for the person and the item stays listed; declining leaves the item offered as before, and starting it over again and answering brings the new agent up and takes the item off the list.
+#[spec("journal/restore/304")]
+#[test]
+fn journal_restore_304_a_codex_start_over_waits_at_the_startup_question() {
+    let mut decks = Decks::start();
+    decks.install_codex();
+    let attempt = decks.start_codex("restore-codex-304", "exec codex-launcher");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", QUESTION_BOUND)]);
+    let trust = decks.root.join("codex-trust-question");
+    std::fs::write(&trust, "").unwrap();
+    let id = string(&decks.item_for(&attempt), "id");
+    let request = json!({
+        "op":"start-over-interrupted", "id":id, "agent":attempt, "dry_run":false
+    });
+    let reply = final_reply(&decks, request.clone());
+    assert_eq!(
+        reply["interrupted_start_over"]["waiting"]["attempt"],
+        attempt.as_str(),
+        "{reply}"
+    );
+    assert_eq!(string(&decks.item_for(&attempt), "id"), id);
+    let declined = decks.root.join("trust-declined");
+    std::fs::write(&declined, "").unwrap();
+    decks.assert_offered_again(&attempt);
+
+    std::fs::remove_file(&declined).unwrap();
+    let reply = final_reply(&decks, request);
+    let waiting = &reply["interrupted_start_over"]["waiting"];
+    assert_eq!(waiting["attempt"], attempt.as_str(), "{reply}");
+    std::fs::remove_file(&trust).unwrap();
+    decks.assert_gone_from_list(&id);
+    assert!(decks.runs(&string(waiting, "agent_id")));
+}
+
 /// Scenario: A restored Claude waits at its trust question and the person declines, so it exits. The item stays listed and still offers Restore, nothing was sent, and the same restore works once the question is answered.
 #[spec("journal/restore/313")]
 #[test]
@@ -11157,7 +11191,13 @@ if args[:1] == ['resume'] and not os.path.exists(os.path.join(root, 'drop-resume
             f.write(json.dumps({'type':'event_msg', 'payload':{
                 'type':'thread_settings_applied', 'thread_id':session,
                 'thread_settings':{'cwd':os.getcwd()}}}) + '\n')
-fresh = session is None and not os.path.exists(os.path.join(root, 'drop-resume'))
+trust = os.path.join(root, 'codex-trust-question')
+asks = os.path.exists(trust)
+fresh = session is None and not asks and not os.path.exists(os.path.join(root, 'drop-resume'))
+if asks:
+    # Asks whether to trust the folder until the sentinel is gone, in the bytes
+    # measured on Codex 0.178.0, and reports no conversation before a prompt.
+    os.write(1, b'\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x1b\\')
 if session is None and os.path.exists(os.path.join(root, 'resume-silently')):
     # A blank Codex of that release locks the new conversation it opens.
     import uuid
@@ -11188,6 +11228,13 @@ if fresh:
     if hook.returncode:
         sys.stderr.buffer.write(hook.stderr)
         sys.exit(97)
+if asks:
+    while os.path.exists(trust):
+        if os.path.exists(os.path.join(root, 'trust-declined')):
+            os._exit(1)
+        time.sleep(0.05)
+    os.write(1, b'\x1b]7501;state=clear:id=startup/trust\x1b\\')
+    os.write(1, b'\x1b]7501;state=idle:app=codex\x1b\\')
 open(os.path.join(root, 'ready-' + pane), 'w').close()
 tty.setraw(0)
 os.write(1, '› Ask Codex to do anything\r\n'.encode())

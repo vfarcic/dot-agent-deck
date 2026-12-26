@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as words from "./interruptedWork";
-import type { InterruptedItem, ItemAgent, RestoreVerdict } from "./interruptedWork";
+import type { InterruptedItem, InterruptedList, ItemAgent, RestoreVerdict } from "./interruptedWork";
 
 /**
  * PRD #1790 stage 2 (decision D2, CLAUDE.md rule 22) — the desktop's copy of
@@ -237,5 +237,22 @@ describe("the interrupted work wording", () => {
       expect(words.restoreRefusalSentence(code), code).toBe(sentence);
     }
     expect(words.restoreRefusalSentence("a-newer-refusal")).toBe(words.REFUSED_UNKNOWN);
+  });
+});
+
+describe("restorePollMs", () => {
+  const list = (phase: string, outcomes: unknown[] = [], agents: unknown[] = []) =>
+    ({ items: [{ agents }], auto_restore: { process: "p", phase, outcomes } }) as unknown as InterruptedList;
+
+  /** Scenario: while the daemon brings agents back the list is read each second; while only an agent waiting for an answer is left, every five; for a settled restore, or another process's, not again. */
+  it("reads a list that only waits for a person less often", () => {
+    const waiting = { attempt: "r/1", agent_id: "1", pane_id: "p1" };
+    expect(words.restorePollMs(list("running"), "p")).toBe(1000);
+    expect(words.restorePollMs(list("running", [{ outcome: "waiting" }], [{ waiting }]), "p")).toBe(1000);
+    expect(words.restorePollMs(list("settled", [{ outcome: "waiting" }]), "p")).toBe(5000);
+    expect(words.restorePollMs(list("settled", [], [{ waiting }]), "p")).toBe(5000);
+    expect(words.restorePollMs(list("settled"), "p")).toBeUndefined();
+    expect(words.restorePollMs(list("running"), "other")).toBeUndefined();
+    expect(words.restorePollMs(undefined, "p")).toBeUndefined();
   });
 });

@@ -702,6 +702,17 @@ impl AutoRestore {
         }
     }
 
+    /// Issue #3029: the role names of orchestration instance
+    /// `orchestration_id` whose agent waits for the person's answer.
+    pub fn roles_waiting_for_answer(&self, orchestration_id: &str) -> HashSet<String> {
+        self.lock()
+            .waiting_roles
+            .iter()
+            .filter(|(_, instance, _)| instance == orchestration_id)
+            .map(|(_, _, role)| role.clone())
+            .collect()
+    }
+
     /// Issue #929 (audit A2): the orchestration instances this daemon's
     /// automatic restore is bringing back, while it runs, and after that the
     /// ones with a role whose agent waits for the person's answer (issue
@@ -4179,6 +4190,7 @@ mod tests {
                     pid: Some(1),
                     pid_start: Some(1),
                     launch_nonce: None,
+                    restore_of: None,
                     outside_launcher: false,
                     seat: None,
                 })

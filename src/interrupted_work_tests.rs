@@ -825,6 +825,7 @@ fn record(w: &WorkId, a: &AttemptId, name: &str, cwd: Option<&str>) -> LaunchRec
         pid: None,
         pid_start: None,
         launch_nonce: None,
+        restore_of: None,
         outside_launcher: false,
         seat: None,
     }
@@ -2546,4 +2547,60 @@ fn the_notice_names_the_agents_waiting_for_an_answer() {
         "{notice}"
     );
     assert!(!notice.contains(AUTO_RESTORE_NOT_RESTORED), "{notice}");
+}
+
+/// Issue #3029: an agent a restore started and a restart interrupted before
+/// it was confirmed is not listed beside the one it was started for. One that
+/// was confirmed and reports no conversation is, also after the journal let
+/// the work holding its `attempt_restored` go (review, Qodo).
+#[test]
+fn an_unconfirmed_successor_is_hidden_only_beside_the_agent_it_was_started_for() {
+    use crate::event::AgentType;
+    use crate::work_journal::RestoredHow;
+    let (before, after) = (work(1), work(2));
+    let (from, to) = (attempt(OLD, 1), attempt(OLD, 2));
+    let folder = abs("/home/someone/code/p");
+    let listed = |holds_before: bool, confirmed: bool| {
+        let mut j = Journal::default();
+        for (w, a, held) in [(&before, &from, holds_before), (&after, &to, true)] {
+            if held {
+                j.opened(
+                    w,
+                    Launch::Pane,
+                    None,
+                    pane_refs("pane-1"),
+                    Some(folder.as_str()),
+                );
+                j.started(w, a);
+                j.ended(w, a, EndHow::Interrupted);
+            }
+        }
+        if holds_before && confirmed {
+            j.push(
+                OLD,
+                Event::AttemptRestored {
+                    work: before.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                    how: RestoredHow::StartedOver,
+                    session: None,
+                    auto: false,
+                    task_held: false,
+                },
+            );
+        }
+        let mut records = vec![restore_record(&after, &to, AgentType::ClaudeCode)];
+        records[0].restore_of = Some(from.clone());
+        if holds_before {
+            records.push(restore_record(&before, &from, AgentType::ClaudeCode));
+        }
+        let list = derive_in(&j, records, &[]);
+        list.items
+            .iter()
+            .flat_map(|item| &item.agents)
+            .any(|agent| agent.attempt == to)
+    };
+    assert!(!listed(true, false), "beside the one it was started for");
+    assert!(listed(true, true), "confirmed");
+    assert!(listed(false, true), "after compaction");
 }

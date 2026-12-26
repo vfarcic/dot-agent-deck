@@ -3248,6 +3248,10 @@ async fn start(
             nonce.clone(),
         ));
     }
+    env.push((
+        crate::launch_records::ENV_RESTORE_OF.to_string(),
+        target.attempt.to_string(),
+    ));
     if let Some(shell) = &record.shell {
         env.push(("SHELL".to_string(), shell.clone()));
     }
@@ -4777,6 +4781,11 @@ struct Unfresh {
 /// naming another conversation is the one confirmed. When none comes in
 /// time, the shim's acknowledgement settles it, as it does without
 /// `old_session`.
+///
+/// Issue #3029: Codex is started without a new id and reports no conversation
+/// before its first prompt, so its acknowledgement settles it only once it is
+/// past its startup questions, or, for a Codex that does not say so, when
+/// `bound` runs out.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn confirm_fresh(
@@ -4827,8 +4836,17 @@ async fn confirm_fresh(
                 };
             }
             // Nothing to tell it from the old conversation by: the
-            // acknowledgement is the check.
-            (AckState::Resumed, None, None) if old_session.is_none() => return Ok(None),
+            // acknowledgement is the check, once an agent whose startup
+            // questions the deck reads (Codex) is past them (issue #3029).
+            // One that never says so settles on it when its time runs out.
+            (AckState::Resumed, None, None)
+                if old_session.is_none()
+                    && registry
+                        .startup_questions_over(agent_id)
+                        .is_none_or(|over| over && !registry.pane_occupant_has_exited(pane)) =>
+            {
+                return Ok(None);
+            }
             (AckState::Resumed, Some(new), Some(seen)) => {
                 return if seen == new {
                     Ok(Some(seen))
@@ -6125,6 +6143,7 @@ mod tests {
             pid,
             pid_start,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         };
@@ -6267,6 +6286,7 @@ mod tests {
             pid,
             pid_start,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         };
@@ -6343,6 +6363,7 @@ mod tests {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         };
@@ -6620,6 +6641,7 @@ mod tests {
             pid: Some(pid),
             pid_start: start,
             launch_nonce: nonce.map(str::to_string),
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         }
@@ -7024,6 +7046,7 @@ mod tests {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: Some(crate::launch_records::RoleSeat {
                 role_index: 1,
@@ -7472,6 +7495,7 @@ mod tests {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         };

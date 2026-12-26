@@ -2785,8 +2785,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/304 — Automatic restore and Start over wait at the startup question too.
 
 - **Layer:** L2 headless `daemon serve`, with automatic restore on for the first test, and a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** the 303 stand-in.
-- **Asserts:** the automatic restore settles with outcome `waiting`, which becomes `restored` once the question is answered; a Start over answers `waiting` and, once answered, runs in a conversation of its own; the item leaves the list in both.
+- **Agent:** the 303 stand-in, and a Codex stand-in for one Start over.
+- **Asserts:** the automatic restore settles with outcome `waiting`, which becomes `restored` once the question is answered; a Start over answers `waiting` and, once answered, runs in a conversation of its own; the item leaves the list in both. A Codex start over, which reports no conversation before a prompt, answers `waiting` too: declined, the item is offered as before; answered, the new agent runs and the item leaves the list.
 - **Does not assert:** the notice either client shows for it (the shared sentences are pinned by the desktop's word-for-word tests).
 - **Platform coverage:** mac+linux.
 

@@ -132,6 +132,9 @@ pub struct LaunchDetails<'a> {
     /// The launch nonce a restore handed the spawn
     /// ([`crate::launch_records::LaunchRecord::launch_nonce`]).
     pub launch_nonce: Option<&'a str>,
+    /// The attempt a restore made this start for
+    /// ([`crate::launch_records::LaunchRecord::restore_of`]).
+    pub restore_of: Option<&'a crate::work_journal::AttemptId>,
     /// PRD #1886: the pane's kind
     /// ([`crate::launch_records::LaunchRecord::pane_kind`]).
     pub pane_kind: Option<crate::control_plane::PaneKind>,
@@ -1098,6 +1101,7 @@ impl WorkTracker {
             pid: launch.pid,
             pid_start: launch.pid.and(launch.pid_start),
             launch_nonce: launch.launch_nonce.map(str::to_string),
+            restore_of: launch.restore_of.cloned(),
             outside_launcher: held.get(agent_id).is_some_and(|&(_, outside)| outside),
             seat,
             pane_kind: launch.pane_kind,

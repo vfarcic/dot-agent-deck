@@ -674,15 +674,18 @@ export const AUTO_RESTORE_STORE_UNREADABLE = "The deck could not read its record
 /** The config file exists and could not be read. */
 export const AUTO_RESTORE_CONFIG_UNREADABLE = "The deck could not read its config file, so it does not bring agents back on its own until the file is fixed. They are listed in Interrupted work.";
 /**
- * Issue #3029: whether `list` (of the process it was read from) still has an
- * agent that waits for the person's answer, or whose restore is under way, so
- * it is read again.
+ * How long until `list` (of the process `instance`) is read again, while it
+ * will change by itself, as the TUI's `auto_restore_poll`: a second while the
+ * daemon is still bringing agents back, five while all that is left is an
+ * agent that waits for the person's answer (issue #3029), which can take
+ * hours; `undefined` otherwise.
  */
-export function restoreUnderWay(list: InterruptedList | undefined, instance: string | undefined): boolean {
-  const auto = list?.auto_restore;
-  const own = auto !== undefined && auto.process === instance
-    && (auto.phase === "planning" || auto.phase === "running" || (auto.outcomes ?? []).some((one) => one.outcome === "waiting"));
-  return own || (list?.items ?? []).some((item) => item.agents?.some((agent) => agent.waiting));
+export function restorePollMs(list: InterruptedList | undefined, instance: string | undefined): number | undefined {
+  const auto = list?.auto_restore?.process === instance ? list?.auto_restore : undefined;
+  if (auto?.phase === "planning" || auto?.phase === "running") return 1000;
+  const waits = (auto?.outcomes ?? []).some((one) => one.outcome === "waiting")
+    || (list?.items ?? []).some((item) => item.agents?.some((agent) => agent.waiting));
+  return waits ? 5000 : undefined;
 }
 /** An agent from before the computer restarted. */
 export const AUTO_RESTORE_COMPUTER_RESTARTED = "The computer restarted since this agent ran, so the deck did not bring it back.";

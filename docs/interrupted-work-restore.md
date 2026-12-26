@@ -90,7 +90,7 @@ It warns when your command or script calls the agent by its full path, replaces 
 
 Claude Code and Codex can ask a question before a conversation starts: whether to trust the folder and, in Codex, whether to update or to trust its hooks. A restored or started-over agent that asks one keeps running until you answer, however long that takes, and the deck goes on with the other agents meanwhile.
 
-The TUI, the desktop app and `interrupted restore` answer `Started <agent>, and it is waiting for your answer in its pane, …`. Open its pane and answer. The deck then finishes bringing it back: it gets its message about the restart, and once all of its item's agents are back the item leaves Interrupted work.
+The desktop app, the TUI and `interrupted restore` answer `Started <agent>, and it is waiting for your answer in its pane, …`. Open its pane and answer. The deck then finishes bringing it back: it gets its message about the restart, and once all of its item's agents are back the item leaves Interrupted work.
 
 - Until then the item stays listed, and its details say `Started again, and waiting for your answer in its pane.` So do `interrupted show` and `daemon status`, and after a deck restart the notice names the agent. The item cannot be restored, dismissed or reclaimed while it waits.
 - If you say no, exit the agent, close its pane or stop the deck instead, nothing was sent to it, and the item offers what it offered before.

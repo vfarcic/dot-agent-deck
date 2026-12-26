@@ -3099,11 +3099,13 @@ struct Index<'a> {
     /// unit, and is not listed on its own. Issue #3025: nor is one whose unit
     /// was brought back again since, as another agent.
     stand_ins: HashSet<&'a AttemptId>,
-    /// Issue #3029: agents a restore or start over started that were never
-    /// confirmed: their launch record carries a restore's nonce, no
-    /// `attempt_restored` names them, and they reported no conversation. The
-    /// agent each was started for is still listed, so one a stop or crash of
-    /// the daemon interrupted is not listed beside it.
+    /// Issue #3029: agents a restore or start over started and did not
+    /// confirm: their launch record names the attempt they were started for,
+    /// no `attempt_restored` names them, and they reported no conversation.
+    /// So one a stop or crash of the daemon interrupted is not listed beside
+    /// the one it was started for. Only while the journal still holds that
+    /// one: its work holds the `attempt_restored`, so once it was let go
+    /// nothing says whether they were confirmed, and they are listed.
     unconfirmed: HashSet<&'a AttemptId>,
     /// Each attempt's latest session, as
     /// [`crate::work_journal::latest_session_of`] answers it, indexed in the
@@ -3302,7 +3304,10 @@ impl<'a> Index<'a> {
             .records
             .iter()
             .filter(|(attempt, record)| {
-                record.launch_nonce.is_some()
+                record
+                    .restore_of
+                    .as_ref()
+                    .is_some_and(|from| index.first_work.contains_key(from))
                     && !index.successors.contains(*attempt)
                     && !index.sessions.contains_key(*attempt)
             })

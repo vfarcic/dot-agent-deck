@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DeckBridge } from "../lib/bridge";
-import { isInterruptedList, listedCount, restoreUnderWay, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "../lib/interruptedWork";
+import { isInterruptedList, listedCount, restorePollMs, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "../lib/interruptedWork";
 import type { DeckFleet } from "../types";
 
 /** PRD #1790 stage 2 — what the app holds of one deck's interrupted work. */
@@ -187,13 +187,14 @@ export function useInterruptedWork(bridge: DeckBridge, fleet: DeckFleet): Interr
   const refresh = useCallback((deckId: string, git = false) => fetchList(deckId, git), [fetchList]);
   /* PRD #1790 — while a deck's daemon is still bringing agents back after its
      restart, or an agent it started waits for the person's answer (issue
-     #3029), its list is asked for again each second, so the restart notice
-     and the list follow it as the TUI's do. */
+     #3029), its list is asked for again after `restorePollMs`, so the restart
+     notice and the list follow it as the TUI's do. */
   useEffect(() => {
-    const busy = Object.entries(decks).filter(([, deck]) => restoreUnderWay(deck.list, deck.instance)).map(([deckId]) => deckId);
-    if (busy.length === 0) return;
-    const timer = setTimeout(() => { for (const deckId of busy) void fetchList(deckId, false); }, 1000);
-    return () => clearTimeout(timer);
+    const timers = Object.entries(decks).flatMap(([deckId, deck]) => {
+      const wait = restorePollMs(deck.list, deck.instance);
+      return wait === undefined ? [] : [setTimeout(() => { void fetchList(deckId, false); }, wait)];
+    });
+    return () => timers.forEach(clearTimeout);
   }, [decks, fetchList]);
   const hide = useCallback((deckId: string) => {
     const instance = current.current.get(deckId);
