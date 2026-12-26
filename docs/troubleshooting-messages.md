@@ -172,12 +172,12 @@ The cause is in the [deck log](troubleshooting.md#enabling-debug-logs)'s latest 
 
 *Codex only, in the desktop app and the TUI.*
 
-The card says `waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.` In Codex you bound one of the characters `b f g i m r v w x z ( )`, on its own, to an action in lists or in approval prompts. The deck's notice starts with some of those characters, so a list or a prompt that opened at that moment could take one as your key. The deck therefore types no notice into that Codex.
+The agent's card in the TUI, and its pane in the desktop app, say `waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.` In Codex you bound one of the characters `b f g i m r v w x z ( )`, on its own, to an action in lists or in approval prompts. The deck's notice starts with some of those characters, so a list or a prompt that opened at that moment could take one as your key. The deck therefore types no notice into that Codex.
 
 - **To hand over the waiting message now**, type a prompt in Codex's pane.
 - **To get automatic delivery back**, give the action another key. Look under `[tui.keymap.list]` and `[tui.keymap.approval]` in `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`), in the project's `.codex/config.toml`, in any `-c` option you start Codex with, and in `/etc/codex` if your machine has it. A combination such as `alt-b`, or a letter not listed above, is fine. Then restart Codex from the deck once it has taken its messages.
 
-The [deck log](troubleshooting.md#enabling-debug-logs) names the action, such as `list.accept`, and where it was set (`user`, `project`, `system` or `command line`) in its `clause="key_binding"` line. The card says the same when one of those two sections holds a key the deck can't read. What you send from Fleet control or a card still reaches Codex. Other agents are not affected: the deck reads these settings for Codex alone.
+The [deck log](troubleshooting.md#enabling-debug-logs) names the action, such as `list.accept`, and where it was set (`user`, `project`, `system` or `command line`) in its `clause="key_binding"` line. You see the same line when one of those two sections holds a key the deck can't read. What you send from the [Fleet view](fleet-view.md) still reaches Codex. Other agents are not affected: the deck reads these settings for Codex alone.
 
 ### The doorbell misbehaves after an agent update
 
