@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use spec::spec;
 
 use super::{RemoteLaunch, RemoteStart};
+use crate::agent_host::test_support::{STEP, bounded, read_to_eof};
 use crate::agent_host::{HostOptions, LISTEN_ADDR_FILE, Listen};
 use crate::agent_link::transport::DirectTransport;
 
@@ -113,12 +114,6 @@ fn read_until(reader: &mut Box<dyn Read + Send>, seen: &mut String, needle: &str
     }
 }
 
-/// How long one step of a test here may take: each takes well under a second
-/// on Linux and macOS alike, or a few where the agent sleeps, so a step past
-/// this is stuck, and the test fails naming it rather than running into
-/// nextest's timeout with nothing said.
-const STEP: Duration = Duration::from_secs(30);
-
 /// A PTY reader read on a thread of its own, so a wait for what it gives is
 /// bounded: its chunks arrive on a channel, which closes at EOF.
 struct Pumped(std::sync::mpsc::Receiver<Vec<u8>>);
@@ -173,40 +168,6 @@ impl Pumped {
                     panic!("{what}: no EOF within {STEP:?}")
                 }
             }
-        }
-    }
-}
-
-/// Run `step` on a thread of its own and wait for it at most [`STEP`],
-/// failing with `what` when it does not finish.
-fn bounded<T: Send + 'static>(what: &str, step: impl FnOnce() -> T + Send + 'static) -> T {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(step());
-    });
-    rx.recv_timeout(STEP)
-        .unwrap_or_else(|e| panic!("{what}: not done within {STEP:?} ({e})"))
-}
-
-/// Read `stream` into `seen` until its other end finishes sending, keeping
-/// what came before an error. It asks again every few milliseconds rather than
-/// blocking: macOS can leave a thread that is blocked in `recv` on a Unix
-/// socket asleep after the other end's half-close, with the end of file
-/// already there to read.
-fn read_to_eof(
-    stream: &mut std::os::unix::net::UnixStream,
-    seen: &mut String,
-) -> std::io::Result<()> {
-    stream.set_nonblocking(true)?;
-    let mut buf = [0u8; 4096];
-    loop {
-        match stream.read(&mut buf) {
-            Ok(0) => return stream.set_nonblocking(false),
-            Ok(n) => seen.push_str(&String::from_utf8_lossy(&buf[..n])),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(e) => return Err(e),
         }
     }
 }
@@ -1561,11 +1522,12 @@ mod e2e_only {
                     }
                     Err(_) => return,
                 };
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut request = String::new();
-                stream.read_to_string(&mut request).unwrap();
+                let (back, request) = bounded("reading the delegate's request", move || {
+                    let mut request = String::new();
+                    read_to_eof(&mut stream, &mut request).unwrap();
+                    (stream, request)
+                });
+                stream = back;
                 let request: crate::event::DaemonMessage =
                     serde_json::from_str(request.trim()).unwrap();
                 assert!(matches!(request, crate::event::DaemonMessage::Delegate(_)));
@@ -1603,9 +1565,6 @@ mod e2e_only {
         let mut pty = launch.start(start).unwrap();
         read_until(&mut pty.reader, &mut String::new(), "READY");
         let mut command = crate::agent_host::test_support::connect_blocking(&relay);
-        command
-            .set_read_timeout(Some(Duration::from_secs(15)))
-            .unwrap();
         let request = serde_json::json!({"message_type":"delegate",
             "pane_id":"remote-command", "token":"synthetic-token", "to":["worker"],
             "task":"APPLY-ONCE-2662", "timestamp":chrono::Utc::now()});
@@ -1638,8 +1597,11 @@ mod e2e_only {
         // Let the relay consume the EOF while its link is still held down.
         std::thread::sleep(Duration::from_millis(200));
         std::fs::remove_file(cut).unwrap();
-        let mut reply = String::new();
-        command.read_to_string(&mut reply).unwrap();
+        let reply = bounded("the end of the delegate's reply", move || {
+            let mut reply = String::new();
+            read_to_eof(&mut command, &mut reply).unwrap();
+            reply
+        });
         finished.store(true, Ordering::SeqCst);
         handler.join().unwrap();
         assert_eq!(

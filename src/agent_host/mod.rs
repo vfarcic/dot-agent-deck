@@ -1030,6 +1030,51 @@ pub(crate) fn host_state(running: bool, started_any: bool) -> HostState {
 /// Test helpers shared by the host's tests.
 #[cfg(test)]
 pub(crate) mod test_support {
+    use std::io::Read as _;
+
+    /// How long one step of a host or link test may take: each takes well
+    /// under a second on Linux and macOS alike, or a few where the agent
+    /// sleeps, so a step past this is stuck, and the test fails naming it
+    /// rather than running into nextest's timeout with nothing said.
+    pub(crate) const STEP: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Run `step` on a thread of its own and wait for it at most [`STEP`],
+    /// failing with `what` when it does not finish.
+    pub(crate) fn bounded<T: Send + 'static>(
+        what: &str,
+        step: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(step());
+        });
+        rx.recv_timeout(STEP)
+            .unwrap_or_else(|e| panic!("{what}: not done within {STEP:?} ({e})"))
+    }
+
+    /// Read `stream` into `seen` until its other end finishes sending, keeping
+    /// what came before an error. It asks again every few milliseconds rather than
+    /// blocking: macOS can leave a thread that is blocked in `recv` on a Unix
+    /// socket asleep after the other end's half-close, with the end of file
+    /// already there to read.
+    pub(crate) fn read_to_eof(
+        stream: &mut std::os::unix::net::UnixStream,
+        seen: &mut String,
+    ) -> std::io::Result<()> {
+        stream.set_nonblocking(true)?;
+        let mut buf = [0u8; 4096];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => return stream.set_nonblocking(false),
+                Ok(n) => seen.push_str(&String::from_utf8_lossy(&buf[..n])),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     /// A `python3` to run inside a generation, `None` when there is none.
     pub(crate) fn python3() -> Option<std::path::PathBuf> {
         ["/usr/bin/python3", "/bin/python3"]
