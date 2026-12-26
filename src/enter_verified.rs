@@ -124,16 +124,16 @@ pub(crate) fn wrap(
 }
 
 /// The deck binary the trampoline runs: this process's own executable, or —
-/// when this process is a cargo test harness (`target/<profile>/deps/…-<hash>`)
-/// — the deck cargo built beside it, `target/<profile>/dot-agent-deck`, the
+/// when this process is a cargo test harness
+/// ([`crate::platform::paths::is_cargo_test_harness`]) — the deck cargo built
+/// in the same profile directory, `target/<profile>/dot-agent-deck`, the
 /// rule [`crate::wrap`] uses for the same reason. `None` when neither is an
 /// existing file: the start is then refused, never sent down the pathname
 /// alone.
 fn deck_program() -> Option<PathBuf> {
     let exe = PathBuf::from(crate::platform::paths::executable_path()?);
     let exe = if crate::platform::paths::is_cargo_test_harness(&exe) {
-        exe.parent()?
-            .parent()?
+        crate::platform::paths::cargo_harness_profile_dir(exe.parent()?)?
             .join(crate::platform::paths::durable_binary_file_name())
     } else {
         exe

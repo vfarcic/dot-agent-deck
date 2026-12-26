@@ -6,10 +6,15 @@
 # units leave behind, skipping what a process was found using. That check reads
 # /proc once per run (scratchpad files are checked again right before removal),
 # so a file opened after it is not seen:
-#   1. stale test binaries: extensionless executables >20 MB in any
-#      */target/*/deps under a ~/code/dot-agent-deck* worktree with no build
-#      running, older than STALE_MIN minutes, not currently executed by any
-#      process (cargo keeps every old copy forever). Libraries (*.so proc-macros,
+#   1. stale test binaries: extensionless executables >20 MB where cargo puts
+#      them under a ~/code/dot-agent-deck* worktree with no build running, older
+#      than STALE_MIN minutes, not currently executed by any process (cargo
+#      keeps every old copy forever). Since cargo 1.100 that is
+#      */target/*/build/<package>/<hash>/out, before it */target/*/deps; both are
+#      read. An out/ is considered only when cargo's record beside it says it
+#      built a binary, a test or an example: a build script's OUT_DIR is an out/
+#      too, and cargo does not make a file deleted from one again (measured with
+#      cargo 1.100, 2026-12-26). Libraries (*.so proc-macros,
 #      *.rlib) are never touched: cargo does not rebuild a deleted proc-macro and
 #      the next build fails with "can't find crate" (2026-10-17);
 #   2. incremental caches: */target/debug/incremental of a worktree with no
@@ -18,9 +23,12 @@
 #      /tmp tmpfs, older than SCRATCH_MIN minutes, not executed or held open.
 set -u
 CODE_ROOT="${CODE_ROOT:-$HOME/code}"
+# Resolved, so that the paths below compare with the ones /proc gives.
+CODE_ROOT=$(readlink -f -- "$CODE_ROOT") || exit 1
 STALE_MIN="${STALE_MIN:-360}"
 IDLE_MIN="${IDLE_MIN:-60}"
 SCRATCH_MIN="${SCRATCH_MIN:-60}"
+SCRATCH_ROOT="${SCRATCH_ROOT:-/tmp/claude-$(id -u)}"
 LOG="${LOG:-$HOME/.local/state/dad-box-cleanup.log}"
 mkdir -p "$(dirname "$LOG")"
 
@@ -52,16 +60,33 @@ build_running_in() {
   return 1
 }
 
+# Whether no part of $1 below CODE_ROOT is a symlink. What a symlinked worktree,
+# target/ or profile directory leads to is another tree's, which this worktree's
+# build_running_in does not cover.
+is_own_dir() { [ "$(readlink -f -- "$1")" = "$1" ]; }
+
+# Whether the build unit holding $1 (<unit>/out/<file>) compiled a binary, a test
+# or an example, by the name of cargo's record in <unit>/fingerprint.
+is_built_binary() {
+  local unit="${1%/out/*}" record
+  for record in "$unit"/fingerprint/{bin,test,example}-*; do [ -e "$record" ] && return 0; done
+  return 1
+}
+
 bins=0
-for deps in "$CODE_ROOT"/dot-agent-deck*/target/*/deps; do
-  [ -d "$deps" ] || continue
-  # A symlinked target/ is another tree's, which this worktree's checks do not cover.
-  [ -L "${deps%/target/*}/target" ] && continue
-  build_running_in "${deps%/target/*}" && continue
+for dir in "$CODE_ROOT"/dot-agent-deck*/target/*/{deps,build}; do
+  [ -d "$dir" ] || continue
+  is_own_dir "$dir" || continue
+  build_running_in "${dir%/target/*}" && continue
+  case "$dir" in
+    */build) where=(-mindepth 4 -maxdepth 4 -path '*/out/*') ;;
+    *) where=(-maxdepth 1) ;;
+  esac
   while IFS= read -r -d '' f; do
     is_used "$f" && continue
+    case "$dir" in */build) is_built_binary "$f" || continue ;; esac
     rm -f -- "$f" && bins=$((bins + 1))
-  done < <(find "$deps" -maxdepth 1 -type f -executable ! -name '*.*' -size +20M -mmin +"$STALE_MIN" -print0 2>/dev/null)
+  done < <(find "$dir" "${where[@]}" -type f -executable ! -name '*.*' -size +20M -mmin +"$STALE_MIN" -print0 2>/dev/null)
 done
 
 incr=0
@@ -69,7 +94,7 @@ for wt in "$CODE_ROOT"/dot-agent-deck*/; do
   wt=${wt%/}
   inc="$wt/target/debug/incremental"
   [ -d "$inc" ] || continue
-  [ -L "$wt/target" ] && continue
+  is_own_dir "$inc" || continue
   build_running_in "$wt" && continue
   # Idle means no write near the top of target/ and none anywhere in the cache,
   # whose session files sit deeper than the first check reaches.
@@ -90,7 +115,7 @@ while IFS= read -r -d '' f; do
   is_used "$f" && continue
   open_now "$f" && continue
   rm -f -- "$f" && scratch=$((scratch + 1))
-done < <(find /tmp/claude-"$(id -u)" -path '*/scratchpad/*' -type f -size +100M -mmin +"$SCRATCH_MIN" -print0 2>/dev/null)
+done < <(find "$SCRATCH_ROOT" -path '*/scratchpad/*' -type f -size +100M -mmin +"$SCRATCH_MIN" -print0 2>/dev/null)
 
 after=$(free_g); tmp_after=$(tmp_pct)
 echo "$(date -Is) stale_bins=$bins incremental_dirs=$incr scratch_files=$scratch disk_free=${before}G->${after}G tmpfs=${tmp_before}%->${tmp_after}%" >> "$LOG"

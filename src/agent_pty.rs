@@ -22721,10 +22721,13 @@ impl AgentPtyRegistry {
             }
         }
         #[cfg(feature = "e2e")]
-        if crate::task_completion::e2e_seams::fault(_name) {
-            return true;
+        {
+            crate::task_completion::e2e_seams::fault(_name)
         }
-        false
+        #[cfg(not(feature = "e2e"))]
+        {
+            false
+        }
     }
 
     /// PRD #1589: the record of dispatched units. Held only for pure reads and

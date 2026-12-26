@@ -3601,11 +3601,8 @@ fn lift_marker(placed: claim::Placed, state_dir: &Path, attempt: &AttemptId) {
 /// B1).
 #[cfg(unix)]
 fn narrow_refused_for_test() -> bool {
-    #[cfg(feature = "e2e")]
-    if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_NARROW").as_deref() == Ok("1") {
-        return true;
-    }
-    false
+    cfg!(feature = "e2e")
+        && std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_NARROW").as_deref() == Ok("1")
 }
 
 /// Whether the failure record's write fails on purpose: in an e2e build
@@ -3614,11 +3611,8 @@ fn narrow_refused_for_test() -> bool {
 /// written takes (round-4 B2).
 #[cfg(unix)]
 fn failure_refused_for_test() -> bool {
-    #[cfg(feature = "e2e")]
-    if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_FAILURE").as_deref() == Ok("1") {
-        return true;
-    }
-    false
+    cfg!(feature = "e2e")
+        && std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_FAILURE").as_deref() == Ok("1")
 }
 
 /// Whether the successor link's write fails on purpose: in an e2e build
@@ -3626,11 +3620,8 @@ fn failure_refused_for_test() -> bool {
 /// can reach the path a journal that cannot take it takes (audit B1).
 #[cfg(unix)]
 fn edge_refused_for_test() -> bool {
-    #[cfg(feature = "e2e")]
-    if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_EDGE").as_deref() == Ok("1") {
-        return true;
-    }
-    false
+    cfg!(feature = "e2e")
+        && std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_EDGE").as_deref() == Ok("1")
 }
 
 /// A new conversation id for a start over that names one (audit B3): a
