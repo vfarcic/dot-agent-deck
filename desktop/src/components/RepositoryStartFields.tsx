@@ -11,7 +11,7 @@ export interface DeckSizes {
 }
 
 /** What pressing Start approves, as both clients say it (`APPROVAL` in `src/ui_repository_form.rs`). */
-export const REPOSITORY_APPROVAL = "The agent loads the repository's own settings, hooks included. Start approves that for this one start.";
+export const REPOSITORY_APPROVAL = "The agent loads the repository's own settings, hooks included. Start approves them on this deck, for later starts too.";
 /** Start was pressed with no repository, or no command: `NO_REPOSITORY` and `NO_COMMAND` in the TUI's form. */
 export const NO_REPOSITORY = "Give the repository to clone, such as https://github.com/acme/widgets.";
 export const NO_COMMAND = "Give the command that starts the agent, such as claude.";

@@ -22,8 +22,10 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
 use tokio::sync::watch;
 
 use super::Host;
-use super::repo::Request;
-use crate::agent_link::frame::{Checkout, Sequenced, StartSpec};
+use super::repo::{Job, Request};
+use crate::agent_link::frame::{
+    Checkout, MAX_FRAME_BYTES, RepositoryAsk, RepositoryReply, Sequenced, StartSpec,
+};
 
 /// How long one clone may take.
 pub const CHECKOUT_LIMIT: Duration = Duration::from_secs(30 * 60);
@@ -124,14 +126,52 @@ async fn make(host: &Arc<Host>, spec: &StartSpec, helper: &HelperGroup) -> Resul
     };
     let request = Request {
         work: host.options.work.clone(),
-        checkout: checkout.clone(),
+        job: Job::CheckOut(checkout.clone()),
     };
-    let (child, stdout) = Helper::spawn(host, spec, &request, helper)?;
+    let (child, stdout) = Helper::spawn(host, &spec.env, &request, helper)?;
     let mut lines = tokio::io::BufReader::new(stdout).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         say(&line);
     }
     child.finish().await
+}
+
+/// PRD #2662 M9f: answer `ask` about a repository in the git child, which
+/// checks nothing out ([`super::repo_read`]).
+pub(super) async fn read_repository(host: &Arc<Host>, ask: RepositoryAsk) -> RepositoryReply {
+    let read = async {
+        let dirs = Arc::clone(host);
+        tokio::task::spawn_blocking(move || super::agent::prepare_dirs(&dirs))
+            .await
+            .map_err(|e| e.to_string())??;
+        let request = Request {
+            work: host.options.work.clone(),
+            job: Job::Read(ask.question),
+        };
+        let (child, stdout) = Helper::spawn(host, &ask.env, &request, &HelperGroup::default())?;
+        // Room for the frame around the answer.
+        let most = MAX_FRAME_BYTES as u64 - 1024;
+        let mut said = Vec::new();
+        let mut stdout = stdout.take(most + 1);
+        let _ = stdout.read_to_end(&mut said).await;
+        if said.len() as u64 > most {
+            return Err("the repository's answer is too large".to_string());
+        }
+        child.finish().await?;
+        serde_json::from_slice(&said).map_err(|e| format!("git answered oddly: {e}"))
+    };
+    let answer = tokio::time::timeout(CHECKOUT_LIMIT, read)
+        .await
+        .unwrap_or_else(|_| Err("reading the repository took too long".to_string()));
+    let (contents, error) = match answer {
+        Ok(contents) => (Some(contents), None),
+        Err(why) => (None, Some(why)),
+    };
+    RepositoryReply {
+        req: ask.req,
+        contents,
+        error,
+    }
 }
 
 /// The git child ([`super::repo`]), leading a process group of its own. It
@@ -144,11 +184,11 @@ struct Helper {
 }
 
 impl Helper {
-    /// Run `request` as the agent `spec` starts, with that agent's own
-    /// environment, and hand back its stdout.
+    /// Run `request` with the agent's rights and, of the environment, `env`,
+    /// and hand back its stdout.
     fn spawn(
         host: &Host,
-        spec: &StartSpec,
+        env: &[(String, String)],
         request: &Request,
         group: &HelperGroup,
     ) -> Result<(Self, tokio::process::ChildStdout), String> {
@@ -158,7 +198,7 @@ impl Helper {
             "agent-host-git".to_string(),
             serde_json::to_string(request).map_err(|e| e.to_string())?,
         ];
-        let mut command = tokio::process::Command::from(super::agent::as_agent(host, spec, argv)?);
+        let mut command = tokio::process::Command::from(super::agent::as_agent(host, env, argv)?);
         command
             .current_dir("/")
             .stdin(std::process::Stdio::null())

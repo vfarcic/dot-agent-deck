@@ -128,6 +128,7 @@ fn clone_of(url: &str) -> Checkout {
         url: url.into(),
         branch: None,
         subdir: None,
+        commit: None,
     }
 }
 

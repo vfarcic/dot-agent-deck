@@ -6515,6 +6515,12 @@ impl ProjectConfigs {
         dir: &str,
         name: &str,
     ) -> Option<crate::project_trust::TrustCheck> {
+        // PRD #2662 M9f: a team from a repository is checked against its
+        // repository's trust, at each start.
+        #[cfg(unix)]
+        if crate::substrate::repository_runs::is_run(std::path::Path::new(dir)) {
+            return None;
+        }
         let orchestration = self
             .by_dir
             .get(dir)?

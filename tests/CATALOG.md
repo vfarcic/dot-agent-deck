@@ -22047,7 +22047,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/check/004 — An agent cannot change the connection or approve a repository start.
 - **Layer:** L2 synthetic attach server, lane 1 (`tests/e2e_substrate_check.rs`): `serve_attach` for a cluster deck with the request-origin lookups replaced, no daemon process and no cluster.
 - **Agent:** none.
-- **Asserts:** an unverified caller has connection settings and checks refused with `CLIENT_ONLY_REFUSED_FROM_AGENT`; a repository start is refused even when it carries a self-asserted approval, with no agent created and no control API call. Saved settings stay unchanged; the same connection check from a person runs and dials the API.
+- **Asserts:** an unverified caller has connection settings and checks refused with `CLIENT_ONLY_REFUSED_FROM_AGENT`; a repository start is refused even when it carries a self-asserted approval, with no agent created and no control API call; approving a repository while preparing it and revoking its trust are refused too. Saved settings stay unchanged; the same connection check from a person runs and dials the API.
 - **Does not assert:** a real agent pane's process ancestry (`request_origin`'s own tests), or the concurrency bound on checks.
 - **Platform coverage:** mac+linux.
 
@@ -23036,7 +23036,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/037 — A full cluster refuses another agent visibly, and the agent stays listed as failed until it is closed.
 - **Layer:** L2 synthetic daemon and attached terminal, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); requires the cluster, image, dummy Secret and stub, and fails its preflight instead of skipping under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 - **Agent:** shell stand-ins, dummy git credentials only.
-- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start's terminal displays the complete no-room reason within 30 seconds, plain and without the `UNTRUSTED-SUBSTRATE-TEXT` frame; the deck lists it as a start that failed within 30 seconds, its reason exactly the deck's words with Substrate's framed as `[UNTRUSTED-SUBSTRATE-TEXT: … :END-UNTRUSTED-SUBSTRATE-TEXT]`; its attach stream ends within 20 seconds; and closing it removes its record. The shared fixture guard closes every filler and deletes its actors.
+- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start, approved while there was room to read its repository, displays in its terminal the complete no-room reason within 30 seconds, plain and without the `UNTRUSTED-SUBSTRATE-TEXT` frame; the deck lists it as a start that failed within 30 seconds, its reason exactly the deck's words with Substrate's framed as `[UNTRUSTED-SUBSTRATE-TEXT: … :END-UNTRUSTED-SUBSTRATE-TEXT]`; its attach stream ends within 20 seconds; and closing it removes its record. The shared fixture guard closes every filler and deletes its actors.
 - **Does not assert:** a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
 - **Platform coverage:** Linux with KinD.
 
@@ -23456,12 +23456,63 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the actor being deleted (`substrate/kind/001`).
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
-##### substrate/work/004 — Both New agent forms ask for a repository and show size sources and one-start approval.
+##### substrate/work/004 — Both New agent forms ask for a repository and show size sources and what Start approves.
 - **Layer:** Vitest (`desktop/src/components/NewAgentDialog.test.tsx`) and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`); the TUI form's own tests are `substrate/start/003`.
 - **Agent:** none.
-- **Asserts:** a cluster deck's form asks for Repository, Branch, Subdirectory, CPU and Memory, shows the size's source, and explains that Start approves this start with the repository's settings and hooks. The desktop memory override shows `set here`; machine decks retain the directory form.
-- **Does not assert:** a successful clone (`substrate/work/001`) or remembered repository trust, which comes later.
+- **Asserts:** a cluster deck's form asks for Repository, Branch, Subdirectory, CPU and Memory, shows the size's source, and explains that Start approves the repository's settings and hooks on this deck, for later starts too. The desktop memory override shows `set here`; machine decks retain the directory form.
+- **Does not assert:** a successful clone (`substrate/work/001`) or what the deck then asks again about (`substrate/trust/004`).
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
+
+#### substrate/trust
+
+##### substrate/trust/001 — One repository has one canonical URL.
+- **Layer:** fast unit (`src/substrate/repository.rs`).
+- **Agent:** none.
+- **Asserts:** the HTTPS and SSH spellings of a repository give one URL, with the host in lower case and port 443 left out; on github.com, gitlab.com and bitbucket.org the path is in lower case without `.git`, and on any other host it is kept byte for byte; the canonical URL of a canonical URL is itself.
+- **Does not assert:** a clone from a real git host.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/trust/002 — An agent host reads a repository without checking it out.
+- **Layer:** fast unit (`src/agent_host/repo_read.rs`), against local git repositories.
+- **Agent:** none.
+- **Asserts:** a branch, or the default one, is resolved to its commit, and that commit is read again after the branch moved; the project file and the wanted files come out of git's objects with no file of the repository written; files are found in any folder, in plugin folders, by path and through links inside the repository; a link that leads out is listed as one; a project file that is no plain file, a missing branch and too long a chain of links are refused with a reason; git speaks HTTPS alone.
+- **Does not assert:** a real git host or Substrate's gateway.
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/003 — What decides an agent's permissions is named for each supported agent.
+- **Layer:** fast unit (`src/substrate/repository_trust.rs`).
+- **Agent:** none; file names from each CLI's own documentation, linked from `docs/develop/repository-trust.md`.
+- **Asserts:** for each supported agent, which files of a repository count, in its top folder and in a package, and which do not, those that only instruct the agent and another agent's among them; a command with no known agent counts every agent's; a file the command hands its agent counts, and a script it runs does not.
+- **Does not assert:** that a CLI reads the files its documentation names.
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/004 — A trusted repository asks again on any change to what decides permissions, and on nothing else.
+- **Layer:** fast unit (`src/substrate/repository_trust.rs`).
+- **Agent:** none.
+- **Asserts:** each change asks once and says what changed, a narrowing, a new credential and a role added or removed among them; what a role is told starts with a notice instead, once; noting that notice grants nothing; revoking covers everything started from the repository and no other repository; a trust file that cannot be read refuses; the digest covers the repository, the commit, the team, its permissions and what its roles are told.
+- **Does not assert:** who may approve (`substrate/trust/006`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/005 — The sandbox a repository is read in is always deleted.
+- **Layer:** fast unit (`src/substrate/bootstrap.rs`), with a host in memory.
+- **Agent:** none.
+- **Asserts:** the host is asked for the commit first and then for the files at that commit; the sandbox is in the actor map as never started while it exists, and is deleted and forgotten after a success, git's error, a project file that is not valid, a host too old to be asked and a reading that takes too long; one that Substrate would not delete stays in the map and is deleted by the next daemon.
+- **Does not assert:** a real actor (`substrate/kind/038`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/006 — A team waits until a person starts it once.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`), with a host in memory.
+- **Agent:** none.
+- **Asserts:** preparing a new repository without a person's approval is refused and writes nothing; with it, the same start needs no approval afterwards; an approval of something other than what the repository now holds is refused. An agent's request that approves or revokes is `substrate/check/004`'s.
+- **Does not assert:** a client's screens.
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/007 — A prepared team starts what was approved, at its commit.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`), with a host in memory.
+- **Agent:** none.
+- **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was revoked or replaced starts nothing; a single agent is one role; two teams of one name, and a name no team has, are refused.
+- **Does not assert:** a role running (`substrate/trust/008`).
+- **Platform coverage:** mac+linux.
 
 #### substrate/start
 
@@ -23557,10 +23608,17 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** linux.
 
 ##### substrate/start/008 — A clone that fails ends as a failed start in the TUI.
-- **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in with a branch the repository does not have.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in with a subdirectory the repository does not have.
 - **Agent:** none.
-- **Asserts:** the pane says the agent did not start on its host, then the same failed state as `substrate/start/007`, with git's reason listed.
+- **Asserts:** the pane says the agent did not start on its host, then the same failed state as `substrate/start/007`, with the missing folder named.
 - **Does not assert:** a private repository's credential refusal.
+- **Platform coverage:** linux.
+
+##### substrate/start/016 — A branch the repository does not have is said in the TUI's form.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in.
+- **Agent:** none.
+- **Asserts:** the New agent form stays open with git's reason and what was typed, and the deck lists no agent.
+- **Does not assert:** the desktop's dialog (`NewAgentDialog.test.tsx` holds a refused start's text).
 - **Platform coverage:** linux.
 
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.

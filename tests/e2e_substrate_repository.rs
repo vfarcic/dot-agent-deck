@@ -225,7 +225,7 @@ fn settings_009_a_deck_that_cannot_save_its_size_stays_up_and_starts_nothing() {
         "{view:#}"
     );
 
-    let reply = request(&deck.socket, start_request("pi", "seed-refused", URL));
+    let reply = approve_and_start(&deck.socket, start_request("pi", "seed-refused", URL));
     assert_eq!(reply["ok"], false, "{reply}");
     let error = reply["error"].as_str().unwrap_or_default();
     assert!(

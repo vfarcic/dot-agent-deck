@@ -268,6 +268,7 @@ fn start_request(name: &str, ready: &str) -> crate::StartAgentRequest {
             url: REPOSITORY.into(),
             branch: Some("main".into()),
             subdirectory: None,
+            ..Default::default()
         }),
         size: Some(SizeSettings {
             cpu: Some("500m".into()),

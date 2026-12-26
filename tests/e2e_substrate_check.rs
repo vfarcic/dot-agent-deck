@@ -356,7 +356,8 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
 async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
     use dot_agent_deck::agent_pty::AgentPtyRegistry;
     use dot_agent_deck::daemon_protocol::{
-        CLIENT_ONLY_REFUSED_FROM_AGENT, KIND_REQ, KIND_RESP, read_frame, serve_attach, write_frame,
+        APPROVAL_IS_A_PERSONS, CLIENT_ONLY_REFUSED_FROM_AGENT, KIND_REQ, KIND_RESP, read_frame,
+        serve_attach, write_frame,
     };
     use dot_agent_deck::platform::ipc::{IpcListener, IpcStream};
     use dot_agent_deck::request_origin::{Lookups, test_lookups};
@@ -463,6 +464,24 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
                 registry.is_empty(),
                 "a refused repository start creates no agent"
             );
+            for (body, why) in [
+                (
+                    json!({"op":"prepare-repository-orchestration",
+                        "repository":{"url":"https://github.com/acme/widgets"},
+                        "command":"pi","agent_type":"pi",
+                        "commit":"a".repeat(40),"digest":"d","approve":true}),
+                    APPROVAL_IS_A_PERSONS,
+                ),
+                (
+                    json!({"op":"revoke-repository-trust",
+                        "url":"https://github.com/acme/widgets"}),
+                    CLIENT_ONLY_REFUSED_FROM_AGENT,
+                ),
+            ] {
+                let refused = ask(&endpoint, body).await;
+                assert_eq!(refused["ok"], false, "{refused}");
+                assert_eq!(refused["error"], why, "{refused}");
+            }
             assert_eq!(tested["ok"], false, "{tested}");
             assert_eq!(tested["error"], CLIENT_ONLY_REFUSED_FROM_AGENT);
             assert!(tested.get("substrate_test").is_none(), "{tested}");

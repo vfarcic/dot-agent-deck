@@ -360,7 +360,7 @@ fn read_map(dir: &Path) -> Result<Map, String> {
 /// state directory being owner-only now says nothing of a file put there
 /// before it was. On Windows the owner and the DACL answer the same questions
 /// ([`crate::platform::fsperm::refuse_untrusted_file`]).
-fn read_trusted(path: &Path) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_trusted(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -829,7 +829,7 @@ impl ClusterState {
 /// Write `bytes` to `path` in `dir` whole or not at all, readable by its owner
 /// only, through a temporary file created exclusively, under a random name
 /// ([`crate::agent_hook_config::write_atomic_owner_only`]).
-fn write_owner_only(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_owner_only(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     crate::agent_hook_config::write_atomic_owner_only(dir, path, bytes)
 }
 

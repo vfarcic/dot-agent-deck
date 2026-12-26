@@ -16854,6 +16854,21 @@ impl AgentPtyRegistry {
             .map_err(AgentPtyError::Spawn)
     }
 
+    /// PRD #2662 M9f: the host a repository is read on, and what its git runs
+    /// with ([`crate::substrate::bootstrap`]). Blocking.
+    #[cfg(unix)]
+    pub(crate) fn place_reader(
+        self: &Arc<Self>,
+        source: &crate::substrate::repository::RepositorySource,
+    ) -> Result<crate::substrate::launch::ReaderHost, String> {
+        #[cfg(test)]
+        if let Some(launch) = self.next_launch.lock().unwrap().take() {
+            return Ok((launch, Vec::new()));
+        }
+        let (launch, env) = crate::substrate::launch::build_reader(self, source)?;
+        Ok((Arc::new(launch), env))
+    }
+
     #[cfg(not(unix))]
     fn place(self: &Arc<Self>, opts: &mut SpawnOptions<'_>) -> Result<HostLaunch, AgentPtyError> {
         on_this_machine(opts)

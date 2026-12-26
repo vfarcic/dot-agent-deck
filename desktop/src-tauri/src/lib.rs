@@ -5080,16 +5080,23 @@ async fn start_agent_action(
         seed: whats_new_seed,
         ..Default::default()
     };
+    let within = match &options.repository {
+        Some(_) => dot_agent_deck::substrate::repository::START_TIMEOUT,
+        None => ORCHESTRATION_ROLE_START_TIMEOUT,
+    };
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     // PRD #1223 audit F4: bounded like every role start, so the New agent
     // dialog — which cannot be closed while a start is in flight (audit F5) —
     // always gets an answer.
     let started = match authoring_kind {
-        None => bounded_plain_start(daemon.client.start_form_agent(options)).await?,
+        None => bounded_plain_start(within, daemon.client.start_form_agent(options)).await?,
         Some(kind) => {
-            match bounded_plain_start(daemon.client.start_form_authoring_agent(options, kind))
-                .await?
+            match bounded_plain_start(
+                within,
+                daemon.client.start_form_authoring_agent(options, kind),
+            )
+            .await?
             {
                 GatedQuery::Answered(started) => started,
                 GatedQuery::Unsupported => return Err(authoring_unsupported_message(kind)),
@@ -5108,19 +5115,19 @@ async fn start_agent_action(
     })
 }
 
-/// One plain or authoring start under [`ORCHESTRATION_ROLE_START_TIMEOUT`] (PRD #1223
-/// audit F4). The elapsed case says what it is: the deck may still start the
+/// One plain or authoring start `within` its time (PRD #1223 audit F4). The elapsed case says what it is: the deck may still start the
 /// agent, so the user is told to look before starting a second one.
 async fn bounded_plain_start<T, E: std::fmt::Display>(
+    within: Duration,
     start: impl std::future::Future<Output = Result<T, E>>,
 ) -> Result<T, String> {
-    match tokio::time::timeout(ORCHESTRATION_ROLE_START_TIMEOUT, start).await {
+    match tokio::time::timeout(within, start).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(safe_message(error.to_string())),
         Err(_) => Err(format!(
             "the daemon did not answer the start within {}s; the agent may still appear, so check \
              the daemon before starting it again",
-            ORCHESTRATION_ROLE_START_TIMEOUT.as_secs()
+            within.as_secs()
         )),
     }
 }

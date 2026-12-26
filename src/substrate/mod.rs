@@ -21,6 +21,8 @@ pub mod actors;
 )]
 #[rustfmt::skip]
 pub mod ateapi_v1;
+#[cfg(unix)]
+pub(crate) mod bootstrap;
 pub mod check;
 pub mod cli;
 pub mod cluster_deck;
@@ -36,6 +38,10 @@ pub mod kube;
 pub mod launch;
 pub mod removal;
 pub mod repository;
+#[cfg(unix)]
+pub(crate) mod repository_runs;
+#[cfg(unix)]
+pub mod repository_trust;
 pub mod router;
 pub mod settings;
 pub mod sleep;

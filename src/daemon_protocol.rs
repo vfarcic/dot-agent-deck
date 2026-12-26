@@ -1428,6 +1428,15 @@ pub const CAP_AGENT_IDS_OUTLIVE_PROCESS: &str = "agent-ids-outlive-process";
 /// names it, so no [`PROTOCOL_VERSION`] bump.
 pub const CAP_REMOVE_DECK: &str = "remove-deck";
 
+/// PRD #2662 M9f: this deck answers [`AttachRequest::ResolveRepository`],
+/// [`AttachRequest::PrepareRepositoryOrchestration`] and
+/// [`AttachRequest::RevokeRepositoryTrust`], and starts agents from a
+/// repository only as one of the starts it prepared. Advertised by a cluster
+/// deck ([`AttachResponse::for_deck`]), not on [`DAEMON_CAPABILITIES`]; a
+/// client sends the requests only to a deck that names it, so no
+/// [`PROTOCOL_VERSION`] bump.
+pub const CAP_REPOSITORY_ORCHESTRATION: &str = "repository-orchestration";
+
 /// PRD #2662 M5a: whom [`AttachRequest::AllowSubstrateHost`] allows a host
 /// for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -4050,6 +4059,59 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_agent_pane: bool,
     },
+    /// PRD #2662 M9f: what a repository would start on this deck, read at its
+    /// branch's newest commit in a sandbox that is then deleted, and whether
+    /// the deck trusts it: each team of its project file, or the one agent
+    /// `command` starts. Answered on [`AttachResponse::resolved_repository`].
+    /// It records nothing. It can take minutes. **Withheld unless the daemon
+    /// advertises [`CAP_REPOSITORY_ORCHESTRATION`].**
+    ResolveRepository {
+        repository: crate::substrate::repository::RepositorySource,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        /// The one agent's type, when its command does not say it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<crate::event::AgentType>,
+    },
+    /// PRD #2662 M9f: keep the start of a team, or of the one agent `command`
+    /// starts, pinned to `commit`, as [`AttachRequest::ResolveRepository`]
+    /// showed it: `digest` is the one shown, and the deck refuses another.
+    /// Refused too while the deck does not trust it, unless `approve` says a
+    /// person was shown it and started it, which an agent's request may not.
+    /// Answered on [`AttachResponse::prepared_repository`]; each agent is
+    /// then started with [`AttachRequest::StartAgent`], naming it. **Withheld
+    /// unless the daemon advertises [`CAP_REPOSITORY_ORCHESTRATION`].**
+    PrepareRepositoryOrchestration {
+        repository: crate::substrate::repository::RepositorySource,
+        commit: String,
+        digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orchestration: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<crate::event::AgentType>,
+        /// The team's task.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approve: bool,
+        /// The caller says it runs in an agent's pane of another deck: it may
+        /// not approve.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
+    /// PRD #2662 M9f: take back the trust in the repository at `url`,
+    /// whatever was started from it. What runs goes on; the next start asks a
+    /// person again. A person's act. **Withheld unless the daemon advertises
+    /// [`CAP_REPOSITORY_ORCHESTRATION`].**
+    RevokeRepositoryTrust {
+        url: String,
+        /// The caller says it runs in an agent's pane of another deck
+        /// ([`crate::control_plane::other_decks_agent_refusal`]): refused.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
     /// the `waiting`, `done` or `failed` reason its card report raised, so
@@ -5401,6 +5463,20 @@ pub struct AttachResponse {
     /// and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deck_removal: Option<crate::substrate::removal::DeckRemoval>,
+    /// PRD #2662 M9f: the answer to [`AttachRequest::ResolveRepository`].
+    /// Additive and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_repository: Option<crate::substrate::repository::ResolvedRepository>,
+    /// PRD #2662 M9f: the answer to
+    /// [`AttachRequest::PrepareRepositoryOrchestration`]. Additive and
+    /// optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_repository: Option<crate::substrate::repository::PreparedRepositoryStart>,
+    /// PRD #2662 M9f: the answer to [`AttachRequest::RevokeRepositoryTrust`]:
+    /// whether there was any trust to take back. Additive and optional; the
+    /// request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_revoked: Option<bool>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -5815,6 +5891,7 @@ impl AttachResponse {
             capabilities.push(CAP_CLUSTER_DECK.to_string());
             capabilities.push(CAP_AGENT_IDS_OUTLIVE_PROCESS.to_string());
             capabilities.push(CAP_REMOVE_DECK.to_string());
+            capabilities.push(CAP_REPOSITORY_ORCHESTRATION.to_string());
         }
         self
     }
@@ -7264,7 +7341,10 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         AttachRequest::StopDaemon { .. } => Some(CAP_STOP_DAEMON),
         AttachRequest::RestartDaemon { .. } => Some(CAP_RESTART_DAEMON),
         AttachRequest::RemoveDeck { .. } => Some(CAP_REMOVE_DECK),
-        AttachRequest::GetSubstrateSettings { .. }
+        AttachRequest::ResolveRepository { .. }
+        | AttachRequest::PrepareRepositoryOrchestration { .. }
+        | AttachRequest::RevokeRepositoryTrust { .. }
+        | AttachRequest::GetSubstrateSettings { .. }
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
         | AttachRequest::TestSubstrateConnection { .. }
@@ -7330,7 +7410,10 @@ fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
         | AttachRequest::TestSubstrateConnection { .. }
-        | AttachRequest::RemoveDeck { .. } => true,
+        | AttachRequest::RemoveDeck { .. }
+        | AttachRequest::ResolveRepository { .. }
+        | AttachRequest::PrepareRepositoryOrchestration { .. }
+        | AttachRequest::RevokeRepositoryTrust { .. } => true,
         AttachRequest::ListAgents
         | AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }
@@ -7397,6 +7480,75 @@ fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
         #[cfg(feature = "e2e")]
         AttachRequest::E2eComposerControl { .. } => false,
     }
+}
+
+/// PRD #2662 M9f: why a request that approves a repository is refused to an
+/// agent, of this deck or another.
+pub const APPROVAL_IS_A_PERSONS: &str = "Refused: only a person approves what a repository's \
+     agents may do. Ask them to start it from the TUI or the desktop app. Nothing was started.";
+
+/// PRD #2662 M9f: the three requests about a repository. `by_agent` is how
+/// the request arrived, not what it says.
+#[cfg(unix)]
+async fn repository_request(
+    registry: &Arc<AgentPtyRegistry>,
+    request: AttachRequest,
+    by_agent: bool,
+) -> Result<AttachResponse, String> {
+    use crate::substrate::repository_runs::{self as runs, Ask, What};
+    if crate::substrate::removal::is_removing() {
+        return Err(crate::substrate::removal::BEING_REMOVED.to_string());
+    }
+    let mut resp = AttachResponse::ok();
+    match request {
+        AttachRequest::ResolveRepository {
+            repository,
+            command,
+            agent_type,
+        } => {
+            let what = What::of(command, agent_type, None);
+            resp.resolved_repository = Some(runs::resolve(registry, &repository, &what).await?);
+        }
+        AttachRequest::PrepareRepositoryOrchestration {
+            repository,
+            commit,
+            digest,
+            orchestration,
+            command,
+            agent_type,
+            task,
+            approve,
+            from_agent_pane,
+        } => {
+            if approve && (by_agent || from_agent_pane) {
+                return Err(APPROVAL_IS_A_PERSONS.into());
+            }
+            let ask = Ask {
+                source: repository,
+                commit,
+                digest,
+                what: What::of(command, agent_type, orchestration),
+                task,
+                approved: approve,
+            };
+            resp.prepared_repository = Some(runs::prepare(registry, ask).await?);
+        }
+        AttachRequest::RevokeRepositoryTrust { url, .. } => {
+            resp.trust_revoked = Some(runs::revoke(registry, &url)?);
+        }
+        _ => return Err("not a request about a repository".to_string()),
+    }
+    Ok(resp)
+}
+
+/// No Windows deck runs in a cluster, so none gets here.
+#[cfg(not(unix))]
+async fn repository_request(
+    _registry: &Arc<AgentPtyRegistry>,
+    _request: AttachRequest,
+    _by_agent: bool,
+) -> Result<AttachResponse, String> {
+    Err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER.to_string())
 }
 
 /// PRD #2662 M5a: [`AttachRequest::AllowSubstrateHost`]'s handling.
@@ -9844,6 +9996,36 @@ async fn handle_connection(
                 }
                 _ => (command, agent_type, display_name, seed),
             };
+            // PRD #2662 M9f: a role of a team from a repository runs as the
+            // project file of the prepared commit says, and the orchestrator
+            // is told its role and its task by the deck, since its sandbox
+            // has no file of the deck's to read them from.
+            #[cfg(unix)]
+            let (command, agent_type, display_name, seed) = {
+                let prepared = repository
+                    .as_ref()
+                    .and_then(|from| from.prepared.as_deref());
+                let role = prepared.map(|id| {
+                    crate::substrate::repository_runs::role(&registry, id, tab_membership.as_ref())
+                });
+                match role.transpose() {
+                    Ok(Some(Some(run))) => (
+                        Some(run.role.command.clone()),
+                        run.role.resolved_agent_type(),
+                        display_name.or(Some(run.role.name)),
+                        run.context.or(seed),
+                    ),
+                    Ok(_) => (command, agent_type, display_name, seed),
+                    Err(why) => {
+                        write_resp(
+                            &mut stream,
+                            &AttachResponse::start_refused(format!("start-agent: {why}")),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                }
+            };
 
             // PRD #1790 §1.5, review R7: while the daemon's automatic restore
             // is bringing back an agent with this command in this folder, or
@@ -9947,7 +10129,12 @@ async fn handle_connection(
                     }),
                     _ => None,
                 });
-            let cwd_for_state = cwd.clone();
+            // PRD #2662 M9f: a team from a repository has no folder of its
+            // own but the one its start was prepared in.
+            let cwd_for_state = cwd.clone().or_else(|| {
+                repository.as_ref()?.prepared.as_ref()?;
+                orchestration_meta.as_ref()?.orchestration_cwd.clone()
+            });
             // Issue #1540: whether an accepted start becomes the deck's last
             // command. Decided here, from the request as it stands, because
             // `tab_membership` moves into the spawn. A role start — a prepared
@@ -11119,6 +11306,15 @@ async fn handle_connection(
         AttachRequest::RemoveDeck { .. } => {
             // PRD #1886: an agent caller never reaches this arm.
             let resp = remove_deck(&registry, &state, &event_tx, &worktree_registry).await;
+            write_resp(&mut stream, &resp).await?
+        }
+        request @ (AttachRequest::ResolveRepository { .. }
+        | AttachRequest::PrepareRepositoryOrchestration { .. }
+        | AttachRequest::RevokeRepositoryTrust { .. }) => {
+            let by_agent = conn.caller.is_agent();
+            let resp = repository_request(&registry, request, by_agent)
+                .await
+                .unwrap_or_else(AttachResponse::err);
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::TestSubstrateConnection { .. } => {

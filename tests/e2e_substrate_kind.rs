@@ -86,6 +86,21 @@ fn repository_deck() -> Option<(KindCluster, repository::DeckProcess, DeckCleanu
 }
 
 fn start_repository_actor(deck: &repository::DeckProcess, pane: &str, script: &str) -> String {
+    start_approved(deck, approved_repository_actor(deck, pane, script))
+}
+
+fn start_approved(deck: &repository::DeckProcess, body: serde_json::Value) -> String {
+    let reply = repository::request(&deck.socket, body);
+    assert_eq!(reply["ok"], true, "repository actor start: {reply}");
+    reply["id"].as_str().unwrap().into()
+}
+
+/// The request that starts `script` as an agent, once a person approved it.
+fn approved_repository_actor(
+    deck: &repository::DeckProcess,
+    pane: &str,
+    script: &str,
+) -> serde_json::Value {
     let command = format!("env sh -c {}", shlex::try_quote(script).unwrap());
     let mut body =
         repository::start_request(&command, pane, "https://github.com/dot-deck/fixture.git");
@@ -94,9 +109,8 @@ fn start_repository_actor(deck: &repository::DeckProcess, pane: &str, script: &s
         .as_object_mut()
         .unwrap()
         .remove("subdirectory");
-    let reply = repository::request(&deck.socket, body);
-    assert_eq!(reply["ok"], true, "repository actor start: {reply}");
-    reply["id"].as_str().unwrap().into()
+    repository::approved(&deck.socket, body)
+        .unwrap_or_else(|refused| panic!("repository actor start: {refused}"))
 }
 
 async fn repository_output(
@@ -161,6 +175,9 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
     let client = DaemonClient::new(deck.socket.clone());
     // The script's WorkerPool has two workers, each with a 3Gi ceiling.
     // Each 2Gi actor therefore occupies one worker; both belong to this test.
+    // Reading a repository takes a worker too, so the third start is approved
+    // while there is one.
+    let third = approved_repository_actor(&deck, "kind-037-rejected", "exec cat");
     let mut fillers = Vec::new();
     for pane in ["kind-037-fill-one", "kind-037-fill-two"] {
         let id = start_repository_actor(
@@ -176,7 +193,7 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
         ));
         fillers.push(attached);
     }
-    let rejected = start_repository_actor(&deck, "kind-037-rejected", "exec cat");
+    let rejected = start_approved(&deck, third);
     let mut pane = rt.block_on(client.attach(&rejected)).unwrap();
     let reason = "the cluster has no room for the agent: no worker has room for the actor";
     let mut seen = String::new();

@@ -19,7 +19,7 @@ expression: text
             │ Command:      claude                                                     │            
             │                                                                          │            
             │ The agent loads the repository's own settings, hooks included. Start     │            
-            │ approves that for this one start.                                        │            
+            │ approves them on this deck, for later starts too.                        │            
             │                                                                          │            
             │ [Start] [Cancel]                                                         │            
             │ Tab/↑↓: fields  Enter: next  Ctrl+u: clear  Esc: cancel                  │            

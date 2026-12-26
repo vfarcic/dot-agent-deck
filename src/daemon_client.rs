@@ -3088,6 +3088,16 @@ impl DaemonClient {
                 crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK.into(),
             ));
         }
+        let mut opts = opts;
+        if let Some(from) = opts.repository.take() {
+            opts.repository = Some(match from.prepared {
+                Some(_) => from,
+                None => {
+                    self.approve_single_agent(from, opts.command.clone(), opts.agent_type.clone())
+                        .await?
+                }
+            });
+        }
         let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
         let req = AttachRequest::StartAgent {
             command: opts.command,
@@ -5819,6 +5829,135 @@ impl DaemonClient {
                 .map(GatedQuery::Answered)
                 .ok_or_else(|| ClientError::Malformed("the deck answered no removal".into())),
         }
+    }
+
+    /// PRD #2662 M9f: what `repository` would start on this deck: each team of
+    /// its project file, or the one agent `command` starts. It can take
+    /// minutes. **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
+    pub async fn resolve_repository(
+        &self,
+        repository: crate::substrate::repository::RepositorySource,
+        command: Option<String>,
+        agent_type: Option<AgentType>,
+    ) -> Result<GatedQuery<crate::substrate::repository::ResolvedRepository>, ClientError> {
+        let req = AttachRequest::ResolveRepository {
+            repository,
+            command,
+            agent_type,
+        };
+        self.repository_request(&req, |resp| resp.resolved_repository)
+            .await
+    }
+
+    /// PRD #2662 M9f: keep `start` of `repository`, as
+    /// [`Self::resolve_repository`] showed it at `commit`, for its agents to
+    /// be started. With `approve`, a person was shown it and started it.
+    /// **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
+    pub async fn prepare_repository_start(
+        &self,
+        repository: crate::substrate::repository::RepositorySource,
+        commit: String,
+        start: &crate::substrate::repository::RepositoryStart,
+        agent_type: Option<AgentType>,
+        task: Option<String>,
+        approve: bool,
+    ) -> Result<GatedQuery<crate::substrate::repository::PreparedRepositoryStart>, ClientError>
+    {
+        // A single agent is the one role of a start with no team.
+        let command = match &start.orchestration {
+            Some(_) => None,
+            None => start.roles.first().map(|role| role.command.clone()),
+        };
+        let req = AttachRequest::PrepareRepositoryOrchestration {
+            repository,
+            commit,
+            digest: start.digest.clone(),
+            orchestration: start.orchestration.clone(),
+            command,
+            agent_type,
+            task,
+            approve,
+            from_agent_pane: self.from_agent_pane,
+        };
+        self.repository_request(&req, |resp| resp.prepared_repository)
+            .await
+    }
+
+    /// PRD #2662 M9f: take back the trust in the repository at `url`, and say
+    /// whether there was any. A person's act: an agent caller is refused by
+    /// the deck. **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
+    pub async fn revoke_repository_trust(
+        &self,
+        url: String,
+    ) -> Result<GatedQuery<bool>, ClientError> {
+        let req = AttachRequest::RevokeRepositoryTrust {
+            url,
+            from_agent_pane: self.from_agent_pane,
+        };
+        self.repository_request(&req, |resp| resp.trust_revoked)
+            .await
+    }
+
+    async fn repository_request<T>(
+        &self,
+        req: &AttachRequest,
+        answer: impl FnOnce(AttachResponse) -> Option<T>,
+    ) -> Result<GatedQuery<T>, ClientError> {
+        let capability = crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION;
+        match self.substrate_request(req, capability, capability).await? {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => answer(resp).map(GatedQuery::Answered).ok_or_else(|| {
+                ClientError::Malformed("the deck did not answer about the repository".into())
+            }),
+        }
+    }
+
+    /// PRD #2662 M9f: `from` as the start the deck prepared for the one agent
+    /// `command` starts. The New agent forms say that Start approves what the
+    /// repository's settings let its agent do, so pressing it is the approval.
+    async fn approve_single_agent(
+        &self,
+        from: crate::substrate::repository::RepositorySource,
+        command: Option<String>,
+        agent_type: Option<AgentType>,
+    ) -> Result<crate::substrate::repository::RepositorySource, ClientError> {
+        let unsupported = || {
+            ClientError::Server(
+                "this deck cannot check what an agent may do in a repository: upgrade the deck. \
+                 Nothing was started."
+                    .into(),
+            )
+        };
+        let command = Some(command.unwrap_or_default());
+        let GatedQuery::Answered(resolved) = self
+            .resolve_repository(from.clone(), command, agent_type.clone())
+            .await?
+        else {
+            return Err(unsupported());
+        };
+        let start = resolved.starts.first().ok_or_else(|| {
+            ClientError::Malformed("the deck named nothing to start from the repository".into())
+        })?;
+        let prepared = self
+            .prepare_repository_start(
+                from.clone(),
+                resolved.commit.clone(),
+                start,
+                agent_type,
+                None,
+                true,
+            )
+            .await?;
+        let GatedQuery::Answered(prepared) = prepared else {
+            return Err(unsupported());
+        };
+        Ok(crate::substrate::repository::RepositorySource {
+            prepared: Some(prepared.prepared),
+            ..from
+        })
     }
 
     /// Stop agent `id`. On a gated handle the request goes only to a daemon

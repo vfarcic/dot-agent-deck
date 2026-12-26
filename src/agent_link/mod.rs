@@ -61,6 +61,8 @@ pub mod frame;
 pub mod log;
 pub mod mail;
 #[cfg(unix)]
+pub(crate) mod reader;
+#[cfg(unix)]
 pub mod remote_pty;
 pub mod session;
 pub mod transport;

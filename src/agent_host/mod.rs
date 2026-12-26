@@ -36,6 +36,7 @@ mod link_tests;
 pub mod mail;
 pub mod procs;
 pub mod repo;
+pub mod repo_read;
 pub mod server;
 
 use std::net::SocketAddr;
@@ -407,6 +408,7 @@ impl Host {
             in_applied: self.link.applied(),
             input: (!before_adoption).then(|| self.link.input_counts()),
             ran: Some(ran),
+            reads_repositories: true,
         };
         let hello = Frame::Hello(hello);
         let greeted = tokio::select! {
@@ -665,6 +667,14 @@ impl Host {
                     }
                 }
                 Inbound::Control(Frame::NetAllow(allow)) => self.net.set_allow(allow),
+                Inbound::Control(Frame::Repository(ask)) => {
+                    // PRD #2662 M9f: a fetch can take minutes, so not here.
+                    let host = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        let answer = checkout::read_repository(&host, ask).await;
+                        host.link.control(Frame::RepositoryReply(answer));
+                    });
+                }
                 Inbound::Control(Frame::Error(error)) => {
                     tracing::warn!(?error, "agent host: the daemon reported an error");
                 }

@@ -689,7 +689,7 @@ pub(super) const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/
 
 /// The agent's environment: a clean base, then `START`'s, then the host's.
 pub(crate) fn agent_env(
-    spec: &StartSpec,
+    own: &[(String, String)],
     host_env: &[(String, String)],
     path: Option<String>,
 ) -> Vec<(String, String)> {
@@ -700,7 +700,7 @@ pub(crate) fn agent_env(
     };
     set("PATH", path.as_deref().unwrap_or(SYSTEM_PATH));
     set("TERM", "xterm-256color");
-    for (k, v) in &spec.env {
+    for (k, v) in own {
         // `SHELL` is the wrap's choice, never exported (as for a local pane).
         if k == "SHELL" {
             continue;
@@ -731,16 +731,16 @@ pub(super) fn host_program(name: &str, path: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{name} is not in the agent host's PATH ({path})"))
 }
 
-/// `argv` as a command run with the rights and the environment of the agent
-/// `spec` starts, and no more: dropped to the agent's uid as [`command`]
+/// `argv` as a command run with the rights of the host's agent and the
+/// environment one started with `env` gets, and no more: dropped to the agent's uid as [`command`]
 /// drops the agent, when the host is root.
 pub(super) fn as_agent(
     host: &Host,
-    spec: &StartSpec,
+    env: &[(String, String)],
     argv: Vec<String>,
 ) -> Result<std::process::Command, String> {
     let path = std::env::var("PATH").unwrap_or_else(|_| SYSTEM_PATH.to_string());
-    let env = agent_env(spec, &host_env(host), Some(path.clone()));
+    let env = agent_env(env, &host_env(host), Some(path.clone()));
     let mut cmd = match host.options.agent_uid {
         None => {
             let mut cmd = std::process::Command::new(&argv[0]);
@@ -982,7 +982,7 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
     let path = std::env::var("PATH").unwrap_or_else(|_| SYSTEM_PATH.to_string());
     let cmd = command(
         spec,
-        agent_env(spec, &host_env(host), Some(path.clone())),
+        agent_env(&spec.env, &host_env(host), Some(path.clone())),
         host.options.agent_uid,
         &running_cwd(host, spec),
         &path,
@@ -1337,7 +1337,7 @@ mod tests {
                 "/nonexistent-2662".to_string(),
             ),
         ]);
-        let env = agent_env(&start, &[], Some(path.clone()));
+        let env = agent_env(&start.env, &[], Some(path.clone()));
         let work = at("work").to_string_lossy().into_owned();
         let cmd = command(&start, env, Some(4242), &work, &path).expect("a command");
         let pair = NativePtySystem::default()
@@ -1387,7 +1387,7 @@ mod tests {
     #[test]
     fn the_host_endpoints_win_and_shell_is_not_exported() {
         let env = agent_env(
-            &spec(None),
+            &spec(None).env,
             &[("HOME".into(), "/deck/home".into())],
             Some("/bin".into()),
         );

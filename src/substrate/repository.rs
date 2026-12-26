@@ -30,12 +30,111 @@ pub struct RepositorySource {
     /// The folder of the repository the agent starts in; its top when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdirectory: Option<String>,
+    /// PRD #2662 M9f: the start the deck prepared for it
+    /// ([`PreparedRepositoryStart::prepared`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<String>,
+    /// The commit the deck pinned the start to. Never on the wire: the deck
+    /// takes it from what it prepared.
+    #[serde(skip)]
+    pub commit: Option<String>,
+}
+
+/// PRD #2662 M9f: how long both clients wait for a start from a repository,
+/// which reads it in a sandbox of its own before it starts the agent.
+pub const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// PRD #2662 M9f: what starting from a repository would run, at its branch's
+/// newest commit ([`crate::daemon_protocol::AttachRequest::ResolveRepository`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedRepository {
+    /// Its canonical URL, which trust in it is kept under.
+    pub url: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    pub commit: String,
+    /// Each team of its project file, or the one agent that was asked about.
+    #[serde(default)]
+    pub starts: Vec<RepositoryStart>,
+}
+
+/// One thing a repository can start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryStart {
+    /// The team's name; absent for a single agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration: Option<String>,
+    #[serde(default)]
+    pub default: bool,
+    #[serde(default)]
+    pub on_demand: bool,
+    pub roles: Vec<RepositoryRole>,
+    pub trust: RepositoryTrust,
+    /// What names everything above at this commit: a preparation gives it
+    /// back, and is refused when the deck works out another one.
+    pub digest: String,
+}
+
+/// One role of a [`RepositoryStart`], and what decides what it may do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryRole {
+    /// Empty for a single agent.
+    pub name: String,
+    /// Whether it is the orchestrator.
+    #[serde(default)]
+    pub start: bool,
+    /// Its agent's name; empty for one the deck does not know.
+    pub agent: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Where the deck signs it in, never with what.
+    #[serde(default)]
+    pub credentials: Vec<String>,
+    /// The repository's files its agent takes permissions from.
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+/// Whether the deck starts it with nobody asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RepositoryTrust {
+    /// Yes; with what its roles are told that changed since the last start.
+    Trusted {
+        #[serde(default)]
+        news: Vec<String>,
+    },
+    /// No person started it on this deck, or its trust was taken back.
+    New,
+    /// What decides what its roles may do changed since a person did.
+    Changed {
+        #[serde(default)]
+        changes: Vec<String>,
+    },
+    /// A state a newer deck names: read as one that asks.
+    #[serde(other)]
+    Unknown,
+}
+
+/// PRD #2662 M9f: a start the deck keeps, pinned to its commit
+/// ([`crate::daemon_protocol::AttachRequest::PrepareRepositoryOrchestration`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreparedRepositoryStart {
+    /// What each agent's start names it by ([`RepositorySource::prepared`]).
+    pub prepared: String,
+    /// The team's directory on the deck: its orchestration's
+    /// `orchestration_cwd`.
+    pub project_dir: String,
+    /// What its roles are told that changed since the last start.
+    #[serde(default)]
+    pub news: Vec<String>,
 }
 
 const NEEDS_A_REPOSITORY: &str = "this deck runs its agents in sandboxes in its cluster, so it \
      starts agents from a git repository, not from a directory. Nothing was started.";
 
-const NOT_FOR_SHELLS: &str = "this deck runs agents, not shells: give the command that starts an \
+pub(super) const NOT_FOR_SHELLS: &str = "this deck runs agents, not shells: give the command that starts an \
      agent, such as claude. Nothing was started.";
 
 /// Why a deck on a machine refuses a start that names a repository or a size.
@@ -196,12 +295,12 @@ fn given(value: &Option<String>) -> Option<&str> {
 }
 
 impl RepositorySource {
-    fn checkout(&self) -> Result<Checkout, String> {
+    pub(super) fn checkout(&self) -> Result<Checkout, String> {
         // First, so a token goes nowhere: not into the name, not to the host.
         if self.holds_credential() {
             return Err(LOOKS_LIKE_A_CREDENTIAL.into());
         }
-        let url = clone_url(self.url.trim()).ok_or(NOT_A_REPOSITORY)?;
+        let url = clone_url(&self.url).ok_or(NOT_A_REPOSITORY)?;
         let branch = given(&self.branch);
         if branch.is_some_and(|branch| !is_branch(branch)) {
             return Err(NOT_A_BRANCH.into());
@@ -215,7 +314,13 @@ impl RepositorySource {
             url,
             branch: branch.map(str::to_string),
             subdir: subdir.map(str::to_string),
+            commit: self.commit.clone(),
         })
+    }
+
+    /// The URL trust in it is kept under ([`canonical_url`]).
+    pub(crate) fn canonical(&self) -> Option<String> {
+        canonical_url(&self.url)
     }
 
     /// The name of the folder the repository is cloned into, which is also
@@ -227,7 +332,7 @@ impl RepositorySource {
         }
         // The folder is checked too (review of M9a part 2, finding 6): it
         // is what becomes the agent's default name, shown and sent.
-        clone_url(self.url.trim())
+        clone_url(&self.url)
             .map(|url| folder(&url))
             .filter(|name| !holds_credential(name))
     }
@@ -242,19 +347,41 @@ impl RepositorySource {
     }
 }
 
-/// The hosts whose repositories answer at `<path>.git`. GitLab redirects any
-/// other spelling there, and the agent's host follows no redirect.
-const NAMED_DOT_GIT: [&str; 3] = ["github.com", "gitlab.com", "bitbucket.org"];
+/// The hosts that take a repository's path in any case, with or without
+/// `.git`, so every spelling of it there is one repository. A clone asks for
+/// `<path>.git`: GitLab redirects any other spelling to it, and the agent's
+/// host follows no redirect.
+const ONE_REPOSITORY_ANY_SPELLING: [&str; 3] = ["github.com", "gitlab.com", "bitbucket.org"];
 
-/// The HTTPS URL `url` is cloned from, or `None` when the deck does not take
+/// The HTTPS URL `url` is cloned from: its [`canonical_url`], with `.git` on
+/// the hosts of [`ONE_REPOSITORY_ANY_SPELLING`].
+fn clone_url(url: &str) -> Option<String> {
+    let canonical = canonical_url(url)?;
+    let suffix = if any_spelling(&canonical) { ".git" } else { "" };
+    Some(canonical + suffix)
+}
+
+/// Whether `url` is on one of the hosts of [`ONE_REPOSITORY_ANY_SPELLING`],
+/// on HTTPS's own port.
+fn any_spelling(url: &str) -> bool {
+    url.strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(authority, _)| ONE_REPOSITORY_ANY_SPELLING.contains(&authority))
+}
+
+/// The one URL that names the repository at `url`, however it was written,
+/// and what trust in it is kept under; `None` when the deck does not take
 /// it. The two SSH spellings people copy, `git@host:path` and
 /// `ssh://host/path`, name the same repository over HTTPS, which is what a
 /// sandbox can reach. A credential in the URL is refused rather than dropped:
-/// the gateway adds the deck's own, and a token is not to be typed here.
-fn clone_url(url: &str) -> Option<String> {
+/// the gateway adds the deck's own, and a token is not to be typed here. On a
+/// host that is not one of [`ONE_REPOSITORY_ANY_SPELLING`] the path is kept
+/// byte for byte, since two spellings can be two repositories there.
+pub(crate) fn canonical_url(url: &str) -> Option<String> {
     // Graphic ASCII without what would start a query, a fragment or an
     // escape, or stand for a slash.
     let plain = |c: char| c.is_ascii_graphic() && !matches!(c, '?' | '#' | '%' | '\\');
+    let url = url.trim();
     if !url.chars().all(plain) {
         return None;
     }
@@ -280,12 +407,13 @@ fn clone_url(url: &str) -> Option<String> {
     {
         return None;
     }
-    let suffix = if NAMED_DOT_GIT.contains(&authority.as_str()) && !path.ends_with(".git") {
-        ".git"
-    } else {
-        ""
-    };
-    Some(format!("https://{authority}/{path}{suffix}"))
+    let url = format!("https://{authority}/{path}");
+    if !any_spelling(&url) {
+        return Some(url);
+    }
+    let url = url.to_ascii_lowercase();
+    let url = url.trim_end_matches(".git");
+    (!url.ends_with('/')).then(|| url.to_string())
 }
 
 /// `host[:port]` of an HTTPS URL, the port HTTPS has anyway left out.
@@ -413,7 +541,7 @@ mod tests {
     #[spec("substrate/work/001")]
     #[test]
     fn work_001_a_repository_is_cloned_over_https_however_it_is_written() {
-        let widgets = "https://github.com/acme/Widgets.git";
+        let widgets = "https://github.com/acme/widgets.git";
         for (typed, cloned) in [
             ("https://github.com/acme/Widgets", widgets),
             (" https://github.com/acme/Widgets.git ", widgets),
@@ -433,6 +561,61 @@ mod tests {
             let checkout = prepared(&start(Some(source(typed)))).expect(typed);
             assert_eq!(checkout.url, cloned, "{typed}");
         }
+    }
+
+    /// Scenario: The deck keeps its trust in a repository under one URL. Every spelling of a repository on github.com, gitlab.com and bitbucket.org gives the same one; on any other host, a different case, a `.git` or a port names another repository; and the URL a clone uses gives the repository's own again.
+    #[spec("substrate/trust/001")]
+    #[test]
+    fn trust_001_one_repository_has_one_canonical_url() {
+        for (typed, canonical) in [
+            (
+                "https://github.com/Acme/Widgets",
+                "https://github.com/acme/widgets",
+            ),
+            (
+                "git@GitHub.com:acme/widgets.git",
+                "https://github.com/acme/widgets",
+            ),
+            (
+                "ssh://git@gitlab.com/Group/Sub/App.git",
+                "https://gitlab.com/group/sub/app",
+            ),
+            (
+                "https://bitbucket.org:443/Acme/App.GIT",
+                "https://bitbucket.org/acme/app",
+            ),
+            (
+                "https://Git.Example.com/Acme/App.git",
+                "https://git.example.com/Acme/App.git",
+            ),
+            (
+                "https://git.example.com/acme/app",
+                "https://git.example.com/acme/app",
+            ),
+            (
+                "https://git.example.com:8443/acme/app",
+                "https://git.example.com:8443/acme/app",
+            ),
+            // Not one of the three hosts, whatever it is called.
+            (
+                "https://www.github.com/Acme/App",
+                "https://www.github.com/Acme/App",
+            ),
+            (
+                "https://github.com:8443/Acme/App",
+                "https://github.com:8443/Acme/App",
+            ),
+        ] {
+            assert_eq!(canonical_url(typed).as_deref(), Some(canonical), "{typed}");
+            assert_eq!(canonical_url(canonical).as_deref(), Some(canonical));
+            let cloned = clone_url(typed).unwrap();
+            assert_eq!(
+                canonical_url(&cloned).as_deref(),
+                Some(canonical),
+                "{typed}"
+            );
+        }
+        assert_eq!(canonical_url("https://github.com/acme/.git.git"), None);
     }
 
     /// Scenario: A person types something that is not a repository's HTTPS URL: one with a token or a password in it, plain HTTP, a folder, an address instead of a name, a query, an escape, `..`, a trailing slash. Each start is refused without repeating the value.
@@ -482,6 +665,7 @@ mod tests {
                 url: "https://github.com/acme/widgets".into(),
                 branch: Some(branch.into()),
                 subdirectory: Some(dir.into()),
+                ..Default::default()
             })))
         };
         let good = with("feature/x-1", "packages/app/").unwrap();
@@ -521,6 +705,7 @@ mod tests {
             url,
             branch,
             subdirectory: dir,
+            ..Default::default()
         };
         for repository in [
             field(format!("https://github.com/{token}/widgets"), None, None),
@@ -561,6 +746,7 @@ mod tests {
             url,
             branch,
             subdirectory: dir,
+            ..Default::default()
         };
         let widgets = || "https://github.com/acme/widgets".to_string();
         let mut repositories = Vec::new();

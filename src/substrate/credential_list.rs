@@ -454,6 +454,12 @@ impl CredentialList {
         &self.0
     }
 
+    /// Its rows for git hosts alone.
+    pub fn for_git(&self) -> Self {
+        let git = |row: &&CredentialRow| matches!(row.purpose, CredentialFor::Git(_));
+        Self(self.0.iter().filter(git).cloned().collect())
+    }
+
     /// The Secret listed for `purpose`.
     pub fn secret(&self, purpose: &CredentialFor) -> Option<&str> {
         self.0

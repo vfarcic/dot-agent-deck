@@ -11,13 +11,23 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::agent_link::frame::Checkout;
+use crate::agent_link::frame::{Checkout, RepositoryQuestion};
 
-/// What the host asks of the child: make `checkout` in `work`.
+/// What the host asks of the child, in the folder `work`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Request {
     pub work: PathBuf,
-    pub checkout: Checkout,
+    pub job: Job,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Job {
+    /// Clone a repository for the agent to work in ([`check_out`]).
+    CheckOut(Checkout),
+    /// PRD #2662 M9f: answer a question about a repository, as one line of
+    /// JSON, checking nothing out ([`super::repo_read::read`]).
+    Read(RepositoryQuestion),
 }
 
 /// The identity of a commit the agent makes when nothing else names one: the
@@ -30,12 +40,18 @@ const DEFAULT_IDENTITY: [(&str, &str); 2] = [
 
 /// `dot-agent-deck agent-host-git <request>`.
 pub fn run(request: &str) -> Result<(), String> {
-    let Request { work, checkout } =
+    let Request { work, job } =
         serde_json::from_str(request).map_err(|e| format!("not a git request: {e}"))?;
     let mut stdout = std::io::stdout();
-    check_out(&work, &checkout, &mut |line| {
-        let _ = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
-    })
+    match job {
+        Job::CheckOut(checkout) => check_out(&work, &checkout, &mut |line| {
+            let _ = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
+        }),
+        Job::Read(question) => {
+            let contents = super::repo_read::read(&work, &question).map_err(|e| guarded(&e))?;
+            serde_json::to_writer(&mut stdout, &contents).map_err(|e| e.to_string())
+        }
+    }
 }
 
 /// Clone `checkout` to `work/<name>`. It is made beside that name and renamed
@@ -125,6 +141,19 @@ fn clone(
     }
     args.extend(["--", &checkout.url, &at]);
     git(beside, &args)?;
+    // PRD #2662 M9f: every agent of a team works from the commit that was
+    // approved, wherever the branch is by now. Asked for by name when the
+    // branch was moved off it.
+    if let Some(commit) = &checkout.commit {
+        let reset = || git(made, &["reset", "--quiet", "--hard", commit]);
+        if reset().is_err() {
+            git(made, &["fetch", "--quiet", "--no-tags", "origin", commit])
+                .and_then(|_| reset())
+                .map_err(|why| {
+                    format!("the commit this start was approved for, {commit}, is gone from the repository: start it again ({why})")
+                })?;
+        }
+    }
     if let Some(subdir) = &checkout.subdir
         && !made.join(subdir).is_dir()
     {
@@ -146,10 +175,16 @@ fn clone(
 /// Run git in `dir`: what it printed, or why it failed. It asks nobody for
 /// a password, starts no upkeep that would outlive it, and follows no
 /// redirect, so what is cloned is the repository the person named.
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_with(dir, &[], args)
+}
+
+/// [`git`], with `config` (`-c <name>=<value>`, …) for this command alone.
+pub(super) fn git_with(dir: &Path, config: &[&str], args: &[&str]) -> Result<String, String> {
     let out = crate::git_env::git_at(dir)
         .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(["-c", "http.followRedirects=false"])
+        .args(config)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
@@ -232,6 +267,7 @@ mod tests {
                 url: self.root.join("remote").to_str().unwrap().into(),
                 branch: branch.map(Into::into),
                 subdir: subdir.map(Into::into),
+                commit: None,
             }
         }
 
@@ -284,6 +320,41 @@ mod tests {
                 "the agent's"
             );
         }
+    }
+
+    /// Scenario: A team's role starts after its branch got another commit, then after the branch was moved off the approved one: each time the clone is on the branch, at the approved commit. A commit the repository does not have fails the clone, saying to start again.
+    #[spec("substrate/work/001")]
+    #[test]
+    fn work_001_a_clone_is_at_the_commit_that_was_approved() {
+        let f = Fixture::new();
+        let remote = f.root.join("remote");
+        let mut checkout = f.checkout(Some("feature/x"), None);
+        checkout.commit = Some(f.feature.clone());
+        let cloned_at_it = || {
+            f.clone(&checkout).expect("cloned");
+            let at = f.work.join("widgets");
+            assert_eq!(git(&at, &f.root, &["rev-parse", "HEAD"]), f.feature);
+            assert_eq!(
+                git(&at, &f.root, &["branch", "--show-current"]),
+                "feature/x"
+            );
+            std::fs::remove_dir_all(at).unwrap();
+        };
+        git(&remote, &f.root, &["checkout", "-q", "feature/x"]);
+        commit(&remote, &f.root, "later.txt");
+        cloned_at_it();
+        git(&remote, &f.root, &["reset", "-q", "--hard", &f.main]);
+        git(
+            &remote,
+            &f.root,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        cloned_at_it();
+
+        checkout.commit = Some("a".repeat(40));
+        let why = f.clone(&checkout).unwrap_err();
+        assert!(why.contains("start it again"), "{why}");
+        assert!(f.holds().is_empty());
     }
 
     /// Scenario: The repository is not there, then the branch is not, then the subdirectory. Each time the clone fails naming what is missing, and leaves nothing in the work folder.

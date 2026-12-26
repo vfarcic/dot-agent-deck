@@ -31,6 +31,16 @@ pub fn tui_with_agent_as(
     branch: &str,
     name: &str,
 ) -> (tempfile::TempDir, common::TuiDeck) {
+    tui_with_agent_in(env, script, [branch, ""], name)
+}
+
+/// [`tui_with_agent_as`], with a branch and a subdirectory typed.
+pub fn tui_with_agent_in(
+    env: &[(&str, &str)],
+    script: &str,
+    [branch, subdirectory]: [&str; 2],
+    name: &str,
+) -> (tempfile::TempDir, common::TuiDeck) {
     let fixture = common::harness_tempdir().unwrap();
     let widgets = fixture.path().join("widgets");
     std::fs::create_dir(&widgets).unwrap();
@@ -62,7 +72,7 @@ pub fn tui_with_agent_as(
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
     // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{URL}\t{branch}\t\t\t\t\t").as_bytes());
+    deck.send_keys(format!("{URL}\t{branch}\t{subdirectory}\t\t\t\t").as_bytes());
     deck.send_keys(stand_in.to_string_lossy().as_bytes());
     deck.send_keys(b"\r");
     (fixture, deck)

@@ -18,6 +18,42 @@ pub(crate) fn build(
     registry: &Arc<AgentPtyRegistry>,
     opts: &mut SpawnOptions<'_>,
 ) -> Result<RemoteLaunch, String> {
+    // PRD #2662 M9f: what a repository starts is what was approved for it.
+    super::repository_runs::admit(registry, opts)?;
+    on_a_host(registry, opts, registry.credentials())
+}
+
+/// A host that only reads a repository, and what its git runs with.
+pub(crate) type ReaderHost = (Arc<RemoteLaunch>, Vec<(String, String)>);
+
+/// PRD #2662 M9f: the launch of a host that only reads the repository
+/// `source` names ([`super::bootstrap`]), and what its git runs with: the
+/// deck's git credentials, and no other. Blocking.
+pub(crate) fn build_reader(
+    registry: &Arc<AgentPtyRegistry>,
+    source: &repository::RepositorySource,
+) -> Result<(RemoteLaunch, Vec<(String, String)>), String> {
+    // A pane of its own, so its host is no other's.
+    let pane = format!("read-{}", crate::prep_token::random_hex128());
+    let mut opts = SpawnOptions {
+        env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane)],
+        command: Some(READER),
+        repository: Some(source.clone()),
+        ..SpawnOptions::default()
+    };
+    let launch = on_a_host(registry, &mut opts, registry.credentials().for_git())?;
+    Ok((launch, opts.env))
+}
+
+/// What stands for the command where nothing is run: no agent's, so the
+/// sandbox gets no agent's credential.
+pub(crate) const READER: &str = "read-repository";
+
+fn on_a_host(
+    registry: &Arc<AgentPtyRegistry>,
+    opts: &mut SpawnOptions<'_>,
+    credentials: super::credential_list::CredentialList,
+) -> Result<RemoteLaunch, String> {
     if opts.authoring_kind.is_some()
         || matches!(opts.tab_membership, Some(TabMembership::Mode { .. }))
     {
@@ -76,7 +112,6 @@ pub(crate) fn build(
         .agent_type
         .clone()
         .or_else(|| crate::event::AgentType::from_command(opts.command));
-    let credentials = registry.credentials();
     let plan = actors::Plan {
         credentials: credentials::granted(agent_type.as_ref(), &credentials),
         settings,

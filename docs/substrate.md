@@ -114,7 +114,7 @@ A deck in a cluster has no folders of its own to offer: neither client lists its
 2. Give the **Repository**, such as `https://github.com/acme/widgets`. `git@github.com:acme/widgets.git` works too, and is cloned over HTTPS. **Branch** is optional and is the repository's default branch when empty. **Subdirectory**, also optional, is the folder of the repository the agent starts in.
 3. Change **CPU** or **Memory** if this agent needs more or less than others. The form says where each number comes from: `the deck's default`, or `set here`.
 4. Give the **Command** that starts the agent, such as `claude`. A shell is refused: a cluster deck runs agents.
-5. Press **Start**. The agent loads the repository's own settings, hooks included, so pressing Start approves that for this one start.
+5. Press **Start**. The agent loads the repository's own settings, hooks included, so pressing Start approves them on this deck, for later starts too.
 
 The deck creates a sandbox for the agent in its atespace, from `image` or else `agent_image`, and you type to it, read it and stop it from its pane. The agent's clone is `/deck/work/<repository>` in its sandbox. Submodules and Git LFS files are not fetched. When the clone fails, [the agent does not start](#when-an-agent-does-not-start) and its pane shows git's reason. When a stored Substrate setting is not valid, the agent does not start and you see which one.
 

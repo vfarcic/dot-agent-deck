@@ -804,6 +804,7 @@ mod tests {
                 in_applied: host.applied(),
                 input: None,
                 ran: Some(true),
+                reads_repositories: false,
             }),
         )
         .await

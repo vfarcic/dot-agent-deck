@@ -13,7 +13,7 @@ use crate::substrate::settings::{SizeSettings, SubstrateSettingsView};
 
 /// What pressing Start approves, as both clients say it.
 pub const APPROVAL: &str = "The agent loads the repository's own settings, hooks included. Start \
-     approves that for this one start.";
+     approves them on this deck, for later starts too.";
 
 /// How long opening the form waits for the deck's sizes: the key press waits
 /// on it. Without them the form still opens, naming no number.
@@ -145,6 +145,7 @@ impl RepositoryForm {
             url: given(Field::Repository).ok_or(NO_REPOSITORY)?,
             branch: given(Field::Branch),
             subdirectory: given(Field::Subdirectory),
+            ..Default::default()
         };
         let command = given(Field::Command).ok_or(NO_COMMAND)?;
         let size = SizeSettings {
@@ -473,6 +474,7 @@ mod tests {
                 url: "https://github.com/acme/widgets".into(),
                 branch: Some("feature".into()),
                 subdirectory: Some("packages/app".into()),
+                ..Default::default()
             })
         );
         let size = SizeSettings {

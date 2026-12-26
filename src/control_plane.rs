@@ -325,7 +325,10 @@ pub fn other_decks_agent_refusal(request: &AttachRequest) -> Option<&'static str
             from_agent_pane, ..
         }
         | AttachRequest::TestSubstrateConnection { from_agent_pane }
-        | AttachRequest::RemoveDeck { from_agent_pane } => *from_agent_pane,
+        | AttachRequest::RemoveDeck { from_agent_pane }
+        | AttachRequest::RevokeRepositoryTrust {
+            from_agent_pane, ..
+        } => *from_agent_pane,
         _ => false,
     };
     refused.then_some(OTHER_DECKS_AGENT_REFUSED)
@@ -349,6 +352,13 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::RestoreInterrupted { .. }
         | AttachRequest::StartOverInterrupted { .. }
         | AttachRequest::SendSavedTask { .. } => OwnRefusal,
+        // PRD #2662 M9f: an agent may ask what a repository would start, and
+        // prepare what a person already trusts; its handler refuses an
+        // approval that comes from an agent, and what waits for one.
+        AttachRequest::ResolveRepository { .. }
+        | AttachRequest::PrepareRepositoryOrchestration { .. } => OwnRefusal,
+        // Taking trust back is the person's, as giving it is.
+        AttachRequest::RevokeRepositoryTrust { .. } => Refused,
         AttachRequest::StopDaemon { .. } => Consent,
         AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }
@@ -873,6 +883,8 @@ mod tests {
             // PRD #2662 M9e: an agent never removes the deck it runs in.
             json!({"op":"remove-deck"}),
             json!({"op":"remove-deck","from_agent_pane":false}),
+            // PRD #2662 M9f: nor takes back what a person approved.
+            json!({"op":"revoke-repository-trust","url":"https://github.com/acme/widgets"}),
         ] {
             assert_eq!(
                 agent_access(&request(refused.clone())),
@@ -937,6 +949,8 @@ mod tests {
             json!({"op":"allow-substrate-host","host":"pypi.org","scope":"deck"}),
             // PRD #2662 M9e: another deck's agent never removes this one.
             json!({"op":"remove-deck"}),
+            // PRD #2662 M9f: nor takes back what a person approved in it.
+            json!({"op":"revoke-repository-trust","url":"https://github.com/acme/widgets"}),
         ] {
             assert_eq!(claimed(op.clone()), Some(OTHER_DECKS_AGENT_REFUSED), "{op}");
             assert_eq!(

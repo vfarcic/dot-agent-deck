@@ -1731,6 +1731,7 @@ fn serve_incompatible_host() -> (
                         in_applied: 0,
                         input: None,
                         ran: None,
+                        reads_repositories: false,
                     });
                     if session::send(&mut ws, &hello).await.is_err() {
                         return;
@@ -3790,6 +3791,7 @@ fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
         url: "https://github.com/o/project.git".into(),
         branch: None,
         subdir: None,
+        commit: None,
     });
     let _checkout = session.start_generation(spec, None, true).unwrap();
     assert!(session.core.checking_out());
@@ -4821,6 +4823,7 @@ fn restart_022_a_pane_restart_after_adoption_starts_in_the_clone() {
         url: "https://example.test/team/widgets.git".into(),
         branch: Some("feature".into()),
         subdir: Some("packages/app".into()),
+        commit: None,
     }));
     first
         .spawn_agent(SpawnOptions {
@@ -4978,6 +4981,7 @@ fn start_006_a_clone_that_fails_ends_the_pane_as_a_start_that_failed() {
             url: "https://example.test/team/widgets.git".into(),
             branch: None,
             subdir: None,
+            commit: None,
         }),
     );
     let id = registry
@@ -5314,6 +5318,7 @@ fn scripted_hello(ran: Option<bool>) -> crate::agent_link::frame::Frame {
         in_applied: 0,
         input: Some(HostInput::default()),
         ran,
+        reads_repositories: false,
     })
 }
 
@@ -5361,6 +5366,7 @@ fn restart_057_an_adopted_agent_is_asked_to_redraw_only_once_it_ran() {
             url: "https://example.test/team/widgets.git".into(),
             branch: None,
             subdir: None,
+            commit: None,
         });
         let mut pty = next
             .adopt(1, "scripted-boot".into(), plain_start("exec cat"))

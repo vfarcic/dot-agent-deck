@@ -158,7 +158,7 @@ fn work_003_the_tui_says_that_closing_deletes_the_sandbox() {
     assert_eq!(state(), before);
 }
 
-/// Scenario: Open New agent on a cluster deck: it asks for Repository, Branch, Subdirectory and a size with its source, and says that Start approves this start with the repository's settings and hooks. Type a branch, subdirectory and memory size, and check that all entered values appear completely. Open New agent on a machine deck as a control: it keeps the directory picker and directory form.
+/// Scenario: Open New agent on a cluster deck: it asks for Repository, Branch, Subdirectory and a size with its source, and says that Start approves the repository's settings and hooks on this deck. Type a branch, subdirectory and memory size, and check that all entered values appear completely. Open New agent on a machine deck as a control: it keeps the directory picker and directory form.
 #[spec("substrate/work/004")]
 #[test]
 fn work_004_new_agent_uses_repository_on_a_cluster_and_directory_on_a_machine() {
@@ -183,7 +183,7 @@ fn work_004_new_agent_uses_repository_on_a_cluster_and_directory_on_a_machine() 
     // All of the form: a frame arrives in pieces, so one label is no sign
     // that the rest is drawn.
     deck.wait_until_grid(
-        "every field of the cluster form, and Start explaining its one-start approval",
+        "every field of the cluster form, and Start explaining what it approves",
         |grid| {
             let words = grid.to_lowercase();
             [
@@ -197,7 +197,7 @@ fn work_004_new_agent_uses_repository_on_a_cluster_and_directory_on_a_machine() 
             ]
             .iter()
             .all(|label| grid.contains(label))
-                && ["settings", "hooks", "approv", "this one start"]
+                && ["settings", "hooks", "approv", "later starts"]
                     .iter()
                     .all(|word| words.contains(word))
         },

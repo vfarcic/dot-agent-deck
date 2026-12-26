@@ -65,8 +65,12 @@ pub fn runtime() -> tokio::runtime::Runtime {
 }
 
 pub fn request(socket: &Path, body: Value) -> Value {
+    request_within(socket, body, LIMIT)
+}
+
+fn request_within(socket: &Path, body: Value, limit: Duration) -> Value {
     let mut stream = UnixStream::connect(socket).expect("connect to the test's daemon");
-    stream.set_read_timeout(Some(LIMIT)).unwrap();
+    stream.set_read_timeout(Some(limit)).unwrap();
     stream.set_write_timeout(Some(LIMIT)).unwrap();
     let payload = serde_json::to_vec(&body).unwrap();
     let mut header = [KIND_REQ, 0, 0, 0, 0];
@@ -90,8 +94,51 @@ pub fn start_request(command: &str, pane: &str, url: &str) -> Value {
         "size":{"cpu":"1","memory":"2Gi"}})
 }
 
+/// How long reading a repository may take: a sandbox of its own is made for
+/// it, on a cluster that may have to fetch the image first.
+const READING: Duration = Duration::from_secs(300);
+
+/// [`request`], for one the deck reads a repository to answer.
+pub fn reading(socket: &Path, body: Value) -> Value {
+    request_within(socket, body, READING)
+}
+
+/// Start the one agent `body` ([`start_request`]) describes as a client does
+/// when a person presses Start: [`approved`], then start it. The first answer
+/// that is a refusal, or the start's.
+pub fn approve_and_start(socket: &Path, body: Value) -> Value {
+    match approved(socket, body) {
+        Ok(body) => request(socket, body),
+        Err(refused) => refused,
+    }
+}
+
+/// `body` once a person approved what it would start; the refusal otherwise.
+pub fn approved(socket: &Path, mut body: Value) -> Result<Value, Value> {
+    let resolved = reading(
+        socket,
+        json!({"op":"resolve-repository","repository":body["repository"], "command":body["command"],
+            "agent_type":body["agent_type"]}),
+    );
+    if resolved["ok"] != true {
+        return Err(resolved);
+    }
+    let found = &resolved["resolved_repository"];
+    let prepared = reading(
+        socket,
+        json!({"op":"prepare-repository-orchestration", "repository":body["repository"],
+            "command":body["command"], "agent_type":body["agent_type"],
+            "commit":found["commit"], "digest":found["starts"][0]["digest"], "approve":true}),
+    );
+    if prepared["ok"] != true {
+        return Err(prepared);
+    }
+    body["repository"]["prepared"] = prepared["prepared_repository"]["prepared"].clone();
+    Ok(body)
+}
+
 pub fn started(socket: &Path, command: &str, pane: &str, url: &str) -> String {
-    let reply = request(socket, start_request(command, pane, url));
+    let reply = approve_and_start(socket, start_request(command, pane, url));
     assert_eq!(reply["ok"], true, "repository start must succeed: {reply}");
     reply["id"].as_str().expect("the started agent id").into()
 }

@@ -634,6 +634,12 @@ impl RemoteLaunch {
         Some((self.saved_host.as_ref()?, self.session_key.as_deref()?))
     }
 
+    /// PRD #2662 M9f: the way to its host, for a host that is asked without
+    /// an agent on it ([`super::reader`]).
+    pub(crate) fn transport(&self) -> Arc<dyn LinkTransport> {
+        Arc::clone(&self.transport)
+    }
+
     /// PRD #2662 M9a: the newest generation started on this launch's
     /// session, while it is open.
     pub fn last_generation(&self) -> Option<u32> {

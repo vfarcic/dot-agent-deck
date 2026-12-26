@@ -1156,29 +1156,32 @@ pub fn default_orchestration<'a>(
     })
 }
 
+/// The project file `contents`, of the project in `dir`. Every reader of one
+/// comes through here, so an orchestration without a name is called after its
+/// project's folder everywhere, and a lookup by name finds what a client
+/// opened.
+pub(crate) fn parse_project_config(
+    contents: &str,
+    dir: &Path,
+) -> Result<ProjectConfig, toml::de::Error> {
+    let mut config: ProjectConfig = toml::from_str(contents)?;
+    for orch in &mut config.orchestrations {
+        if orch.name.is_empty() {
+            orch.name = resolve_orchestration_name(&orch.name, dir);
+        }
+    }
+    Ok(config)
+}
+
 pub fn load_project_config(dir: &Path) -> Result<Option<ProjectConfig>, ProjectConfigError> {
     let path = dir.join(CONFIG_FILE_NAME);
     match std::fs::read_to_string(&path) {
-        Ok(contents) => {
-            let mut config: ProjectConfig =
-                toml::from_str(&contents).map_err(|source| ProjectConfigError::Parse {
-                    path: path.display().to_string(),
-                    source,
-                })?;
-            // Round-10 reviewer #1: normalize empty orchestration names
-            // to the cwd-basename fallback at load time, so the daemon's
-            // `handle_delegate` lookup-by-name matches what
-            // `tab.rs::open_orchestration_tab` stored in the
-            // `TabMembership` / `Tab::Orchestration::name`. Both sides
-            // call this loader; doing the normalization here is the one
-            // place that keeps the contract consistent.
-            for orch in &mut config.orchestrations {
-                if orch.name.is_empty() {
-                    orch.name = resolve_orchestration_name(&orch.name, dir);
-                }
-            }
-            Ok(Some(config))
-        }
+        Ok(contents) => parse_project_config(&contents, dir)
+            .map(Some)
+            .map_err(|source| ProjectConfigError::Parse {
+                path: path.display().to_string(),
+                source,
+            }),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(ProjectConfigError::Io {
             path: path.display().to_string(),

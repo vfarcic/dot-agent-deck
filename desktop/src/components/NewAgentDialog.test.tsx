@@ -2834,8 +2834,8 @@ describe("New agent dialog — reviewing project commands (PRD #1885)", () => {
 });
 
 describe("a deck in a cluster (PRD #2662 M9a)", () => {
-  /** Scenario: open New agent on a cluster deck, fill its repository, branch and subdirectory, and override its default memory size. The form shows where each size comes from and says Start approves the repository's settings and hooks for this one start; machine decks retain the directory form in the adjacent control test. */
-  it("substrate/work/004: starts from a repository with size sources and one-start approval", async () => {
+  /** Scenario: open New agent on a cluster deck, fill its repository, branch and subdirectory, and override its default memory size. The form shows where each size comes from and says Start approves the repository's settings and hooks on this deck; machine decks retain the directory form in the adjacent control test. */
+  it("substrate/work/004: starts from a repository with size sources and the approval", async () => {
     const runtime = fakeRuntime({ fleet: [deck(LOCAL, { deckKind: "local", clusterDeck: true })] });
     renderDialog(runtime);
     const repository = await screen.findByRole("textbox", { name: /^Repository$/i });
@@ -2846,7 +2846,7 @@ describe("a deck in a cluster (PRD #2662 M9a)", () => {
     expect(screen.getByTestId("new-agent-memory-source")).toHaveTextContent("the deck's default");
     fireEvent.change(screen.getByRole("textbox", { name: /^Memory$/i }), { target: { value: "2Gi" } });
     expect(screen.getByTestId("new-agent-memory-source")).toHaveTextContent("set here");
-    expect(screen.getByTestId("new-agent-approval")).toHaveTextContent("The agent loads the repository's own settings, hooks included. Start approves that for this one start.");
+    expect(screen.getByTestId("new-agent-approval")).toHaveTextContent("The agent loads the repository's own settings, hooks included. Start approves them on this deck, for later starts too.");
     expect(screen.queryByTestId("new-agent-directory-list")).toBeNull();
     expect(screen.queryByTestId("new-agent-mode-none")).toBeNull();
     expect(runtime.listDirectories).not.toHaveBeenCalled();

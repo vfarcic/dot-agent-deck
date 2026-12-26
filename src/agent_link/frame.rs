@@ -55,6 +55,8 @@ const T_MODE_REPLY: u8 = 21;
 const T_INPUT_DISCARDED: u8 = 22;
 const T_NET_BLOCKED: u8 = 23;
 const T_NET_ALLOW: u8 = 24;
+const T_REPOSITORY: u8 = 25;
+const T_REPOSITORY_REPLY: u8 = 26;
 
 /// The most of a logical connection's bytes one [`Sequenced::ConnData`]
 /// carries.
@@ -133,6 +135,146 @@ pub enum Frame {
     /// the whole list each time, in place of the one the start or an earlier
     /// frame gave, unless that one is newer ([`ListStamp`]). The host counts refusals against it.
     NetAllow(NetAllow),
+    /// Daemon→host, optional (PRD #2662 M9f): a question about a repository
+    /// ([`Hello::reads_repositories`]).
+    Repository(RepositoryAsk),
+    /// Host→daemon, optional: the answer to [`Frame::Repository`].
+    RepositoryReply(RepositoryReply),
+}
+
+/// PRD #2662 M9f: a question to the host about a repository
+/// ([`Frame::Repository`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryAsk {
+    pub req: u32,
+    /// What git on the host is given beside the host's own environment.
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    pub question: RepositoryQuestion,
+}
+
+/// What to read of a repository, with nothing checked out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryQuestion {
+    pub url: String,
+    /// The default branch when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// A commit an earlier question to the same host resolved, to read again;
+    /// the branch's newest when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub wanted: WantedFiles,
+}
+
+/// Which files of a repository to list. A name is one or more whole parts of
+/// a path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WantedFiles {
+    /// A file or folder of one of these names, in any folder…
+    pub anywhere: Vec<String>,
+    /// …unless it is one of these, or inside it.
+    #[serde(default)]
+    pub except: Vec<String>,
+    /// A folder that directly holds one of these is a plugin…
+    pub plugin_markers: Vec<String>,
+    /// …and these are the parts of it to list.
+    pub plugin_parts: Vec<String>,
+    /// Files and folders by their path from the repository's top.
+    pub paths: Vec<String>,
+}
+
+impl WantedFiles {
+    /// Which of `paths` it names, [`Self::paths`] aside. Both ends choose by
+    /// it: the host what to list, the daemon what of the list is one agent's.
+    pub fn select<'a>(
+        &self,
+        paths: impl Iterator<Item = &'a String> + Clone,
+    ) -> std::collections::BTreeSet<&'a str> {
+        let slashed = |names: &[String]| -> Vec<String> {
+            names.iter().map(|name| format!("/{name}/")).collect()
+        };
+        let (names, except) = (slashed(&self.anywhere), slashed(&self.except));
+        let markers = slashed(&self.plugin_markers);
+        let mut plugins = std::collections::BTreeSet::new();
+        for path in paths.clone() {
+            let whole = format!("/{path}/");
+            for marker in &markers {
+                plugins.extend(
+                    whole
+                        .match_indices(marker)
+                        .map(|(at, _)| whole[..=at].to_string()),
+                );
+            }
+        }
+        paths
+            .filter(|path| {
+                let whole = format!("/{path}/");
+                // A name inside an excepted folder is one all the same: an
+                // agent started there reads it.
+                names.iter().any(|name| {
+                    let mut at = whole.match_indices(name).map(|(at, _)| at);
+                    at.any(|at| !except.iter().any(|e| whole[at..].starts_with(e)))
+                }) || plugins.iter().any(|folder| {
+                    whole
+                        .strip_prefix(folder)
+                        .is_some_and(|inside| self.plugin_parts.iter().any(|p| is_in(inside, p)))
+                })
+            })
+            .map(String::as_str)
+            .collect()
+    }
+}
+
+/// Whether `path` is `part` or inside it.
+pub fn is_in(path: &str, part: &str) -> bool {
+    path.strip_prefix(part)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// `to`, read from the folder `from` of a repository, both from its top;
+/// `None` when it leads out of it.
+pub fn path_inside(from: &str, to: &str) -> Option<String> {
+    if to.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = from.split('/').filter(|p| !p.is_empty()).collect();
+    for part in to.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// What a repository holds at one commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryContents {
+    #[serde(default)]
+    pub branch: Option<String>,
+    pub commit: String,
+    /// The project file at the repository's top, when it has one.
+    #[serde(default)]
+    pub config: Option<String>,
+    /// The wanted files, by path, each with what it holds: the SHA-256 of its
+    /// bytes, or where a link leads that leaves the repository.
+    #[serde(default)]
+    pub files: std::collections::BTreeMap<String, String>,
+}
+
+/// The answer to a [`RepositoryAsk`]: the contents, or why there are none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryReply {
+    pub req: u32,
+    #[serde(default)]
+    pub contents: Option<RepositoryContents>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// PRD #2662 M5a: the host's table of refused names ([`Frame::NetBlocked`]).
@@ -442,6 +584,9 @@ pub struct Hello {
     /// Absent from a host built before this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran: Option<bool>,
+    /// PRD #2662 M9f: whether the host answers [`Frame::Repository`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_repositories: bool,
 }
 
 /// PRD #2662 M9a: keystroke bytes the host admitted, the ones it is done
@@ -528,6 +673,10 @@ pub struct Checkout {
     /// The folder inside the repository to start the agent in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdir: Option<String>,
+    /// PRD #2662 M9f: the commit to put the branch at, which the deck
+    /// approved; the branch's newest when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -782,6 +931,10 @@ impl Frame {
             // them drops them, and the deck shows no blocked hosts.
             Frame::NetBlocked(table) => optional_json_frame(&mut out, T_NET_BLOCKED, table),
             Frame::NetAllow(allow) => optional_json_frame(&mut out, T_NET_ALLOW, allow),
+            Frame::Repository(ask) => optional_json_frame(&mut out, T_REPOSITORY, ask),
+            Frame::RepositoryReply(reply) => {
+                optional_json_frame(&mut out, T_REPOSITORY_REPLY, reply)
+            }
         }
         out
     }
@@ -926,6 +1079,8 @@ impl Frame {
             T_MODE_REPLY => Frame::ModeReply(json_body(ty, body)?),
             T_NET_BLOCKED => Frame::NetBlocked(json_body(ty, body)?),
             T_NET_ALLOW => Frame::NetAllow(json_body(ty, body)?),
+            T_REPOSITORY => Frame::Repository(json_body(ty, body)?),
+            T_REPOSITORY_REPLY => Frame::RepositoryReply(json_body(ty, body)?),
             unknown if flags & FLAG_OPTIONAL != 0 => {
                 tracing::debug!(
                     ty = unknown,
@@ -988,6 +1143,7 @@ mod tests {
                     discarded: 1,
                 }),
                 ran: Some(true),
+                reads_repositories: true,
             }),
             Frame::Attach(Attach {
                 link: 1,
@@ -1079,6 +1235,29 @@ mod tests {
                     count: 3,
                     last: 1_800_000_000,
                 }],
+            }),
+            Frame::Repository(RepositoryAsk {
+                req: 4,
+                env: vec![("K".into(), "v".into())],
+                question: RepositoryQuestion {
+                    url: "https://example.test/a/b".into(),
+                    branch: Some("main".into()),
+                    commit: None,
+                    wanted: WantedFiles {
+                        anywhere: vec![".mcp.json".into()],
+                        ..Default::default()
+                    },
+                },
+            }),
+            Frame::RepositoryReply(RepositoryReply {
+                req: 4,
+                contents: Some(RepositoryContents {
+                    branch: Some("main".into()),
+                    commit: "c".into(),
+                    config: Some("x".into()),
+                    files: [(".mcp.json".to_string(), "h".to_string())].into(),
+                }),
+                error: None,
             }),
             Frame::NetAllow(NetAllow {
                 hosts: vec!["pypi.org".into()],

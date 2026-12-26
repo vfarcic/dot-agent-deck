@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 use super::remote_pty::RemoteLaunch;
 use super::transport::DirectTransport;
 use crate::agent_pty::AgentPtyError;
+use crate::substrate::launch::READER;
 
 /// In the daemon's environment: `1` (see the module docs).
 pub const DIRECT_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT";
@@ -102,7 +103,8 @@ pub const HOLD_FIRST_ATTACH_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_AT
 
 /// In the daemon's environment: every direct host's start fails for good
 /// with this value as its reason, as an actor's start does when Substrate
-/// refuses it ("the cluster has no room for the agent: …"). The host is
+/// refuses it ("the cluster has no room for the agent: …"). A host that only
+/// reads a repository starts, as if the room was taken since. The host is
 /// started and then stopped by the launch's cleanup, as a refused actor is
 /// deleted.
 pub const START_FAIL_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_START_FAIL";
@@ -315,7 +317,7 @@ pub fn provision(
         let _ = std::fs::remove_dir_all(own_work);
     });
     let transport: Arc<dyn super::transport::LinkTransport> = match std::env::var(START_FAIL_ENV) {
-        Ok(why) if !why.is_empty() => Arc::new(RefusedStart {
+        Ok(why) if !why.is_empty() && opts.command != Some(READER) => Arc::new(RefusedStart {
             inner: DirectTransport::Tcp(addr),
             why,
         }),

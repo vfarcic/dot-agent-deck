@@ -19,7 +19,7 @@ use std::time::Duration;
 use dot_agent_deck::agent_pty::LinkView;
 use dot_agent_deck::daemon_protocol::{AttachRequest, KIND_REQ, KIND_STREAM_END, KIND_STREAM_OUT};
 use spec::spec;
-use substrate_tui::tui_with_agent_on;
+use substrate_tui::{tui_with_agent_in, tui_with_agent_on};
 
 const NO_ROOM: &str = "the cluster has no room for the agent: no worker has room for the actor";
 
@@ -105,18 +105,31 @@ fn start_007_a_start_the_cluster_has_no_room_for_ends_as_failed_in_the_tui() {
     assert!(!deck.snapshot_grid().contains("NEVER-STARTED"));
 }
 
-/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI from a repository on a branch the repository does not have. Its pane says the agent did not start on its host with git's reason, and it ends in the same failed state as a start the cluster refused: `Substrate · start failed` on the border and the card, `Did not start:` on the card, listed with git's reason and its attach stream ended; closing it removes it.
+/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI in a folder its repository does not have. Its pane says the agent did not start on its host and names the folder, and it ends in the same failed state as a start the cluster refused: `Substrate · start failed` on the border and the card, `Did not start:` on the card, listed with that reason and its attach stream ended; closing it removes it.
 #[spec("substrate/start/008")]
 #[test]
 fn start_008_a_clone_that_fails_ends_as_a_failed_start_in_the_tui() {
-    let (_fixture, deck) = tui_with_agent_on(
+    let (_fixture, deck) = tui_with_agent_in(
         &[],
         "#!/bin/sh\necho NEVER-STARTED\nexec cat\n",
-        "no-such-branch",
+        ["", "no-such-folder"],
+        "pi",
     );
     deck.wait_for_string("the agent did not start on its host");
-    ends_as_a_start_that_failed(&deck, "no-such-branch");
+    ends_as_a_start_that_failed(&deck, "no-such-folder");
     assert!(!deck.snapshot_grid().contains("NEVER-STARTED"));
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI from a repository on a branch the repository does not have. The form stays open with git's reason, everything typed still in it, and the deck lists no agent.
+#[spec("substrate/start/016")]
+#[test]
+fn start_016_a_branch_the_repository_does_not_have_is_said_in_the_form() {
+    let (_fixture, deck) = tui_with_agent_on(&[], "#!/bin/sh\nexec cat\n", "no-such-branch");
+    deck.wait_for_string("the repository could not be read");
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains("New Agent"), "{grid}");
+    assert!(grid.contains("Branch:       no-such-branch"), "{grid}");
+    assert!(common::agent_records_on(deck.attach_socket_path()).is_empty());
 }
 
 /// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI while the cluster has no room for it. Once its card reads `Substrate · start failed` with `Did not start:` and its pane reads disconnected, the card names the agent's type, Pi, and reads Error, the stats bar counts one error, and nothing on the screen calls it Thinking, Working, Compacting or Running, because an agent that never started is not at work.
