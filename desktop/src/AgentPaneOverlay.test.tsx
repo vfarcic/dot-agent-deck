@@ -900,7 +900,8 @@ describe("moving between agents in the pane", () => {
    * opens the second, Previous agent the first, and Next needing you the third,
    * which needs input. With the keyboard outside the terminal the keys `[`, `]`
    * and `n` do the same. On the third agent, Next needing you says in the pane
-   * that no other agent needs you.
+   * that no other agent needs you. With the dashboard filtered, moves skip
+   * the agent the table hides.
    */
   it("desktop/dashboard-view/005: steps through the dashboard's agents by button and by key", () => {
     const initial = runtime();
@@ -932,5 +933,16 @@ describe("moving between agents in the pane", () => {
     fireEvent.click(screen.getByTestId("agent-pane-next-needs-you"));
     shows("Charlie");
     expect(screen.getByTestId("agent-pane-nav-notice")).toHaveTextContent("No other agent needs you.");
+    /* The filter hides Bravo, so a full turn is two moves; then only Charlie is left to show. */
+    const filterBy = (text: string) => fireEvent.change(screen.getByPlaceholderText("Filter agents"), { target: { value: text } });
+    filterBy("ha");
+    fireEvent.click(screen.getByTestId("agent-pane-next"));
+    shows("Alpha");
+    fireEvent.click(screen.getByTestId("agent-pane-next"));
+    shows("Charlie");
+    filterBy("charlie");
+    fireEvent.click(screen.getByTestId("agent-pane-next"));
+    shows("Charlie");
+    filterBy("");
   });
 });

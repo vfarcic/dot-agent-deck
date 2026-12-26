@@ -19483,7 +19483,7 @@ These entries are Vitest + Testing Library tests in the webview (`cd desktop && 
 ##### desktop/dashboard-view/005 — The agent pane steps through the dashboard's agents by button and by key.
 - **Test:** vitest `desktop/dashboard-view/005: …` in `desktop/src/AgentPaneOverlay.test.tsx`.
 - **Layer:** the desktop shell (jsdom).
-- **Asserts:** Previous agent, Next agent, `[` and `]` open the pane of the neighbouring row in the Table's order, wrapping at both ends; Next needing you and `n` open the next agent that needs input; when no other agent needs you, the pane stays and says "No other agent needs you."
+- **Asserts:** Previous agent, Next agent, `[` and `]` open the pane of the neighbouring row in the Table's order, wrapping at both ends; Next needing you and `n` open the next agent that needs input; when no other agent needs you, the pane stays and says "No other agent needs you."; an agent the dashboard filter hides is skipped.
 - **Does not assert:** where the keyboard focus lands, or keys typed while the terminal has focus.
 
 ##### desktop/dashboard-view/006 — Needs you only in a real browser, at a phone's width and a desktop's.

@@ -22,8 +22,11 @@ use crate::roles_cli::CliOutput;
 
 /// `waiting` with no question.
 pub const CODE_QUESTION_EMPTY: &str = "question_empty";
-/// A `card publish --file` that cannot be read as a report.
+/// A `card publish` whose status or `--file` cannot be read as a report.
 pub const CODE_REPORT_INVALID: &str = "report_invalid";
+
+/// The largest `card publish --file`, as releases with agent cards had it.
+const MAX_REPORT_BYTES: usize = 64 * 1024;
 
 fn error(sentence: impl std::fmt::Display, code: &str, exit: u8) -> CliOutput {
     CliOutput {
@@ -57,8 +60,24 @@ pub fn run_waiting(question: &str) -> CliOutput {
 /// The hidden `card publish`: a `waiting` status is [`run_waiting`] with the
 /// summary as the question, and any other says the agent no longer waits.
 pub fn run_card_publish(status: Option<&str>, summary: Option<&str>) -> CliOutput {
-    let status = status.and_then(ReportStatus::parse).unwrap_or_default();
+    let Some(status) = status.map_or(Some(ReportStatus::default()), ReportStatus::parse) else {
+        return invalid("the status is not working, waiting, done or failed");
+    };
     publish(status, summary.unwrap_or_default())
+}
+
+/// `card publish --clear`: an empty report, which ends a wait here and, on a
+/// daemon that still has agent cards, removes the agent's card.
+pub fn run_card_clear() -> CliOutput {
+    send(AgentReport::default())
+}
+
+fn invalid(why: impl std::fmt::Display) -> CliOutput {
+    error(
+        format_args!("the report is not valid: {why}."),
+        CODE_REPORT_INVALID,
+        EXIT_REFUSED,
+    )
 }
 
 fn publish(status: ReportStatus, question: &str) -> CliOutput {
@@ -79,30 +98,24 @@ fn publish(status: ReportStatus, question: &str) -> CliOutput {
 /// one question, of the report in `path` (`-` for stdin); the rest of the card
 /// is ignored.
 pub fn run_card_publish_file(path: &str, format: Option<&str>) -> CliOutput {
-    let read = if path == "-" {
-        std::io::read_to_string(std::io::stdin())
-    } else {
-        std::fs::read_to_string(path)
-    };
-    let text = match read {
+    let text = match read_report(path, std::io::stdin()) {
         Ok(text) => text,
-        Err(e) => {
-            return error(
-                format_args!("could not read the report: {e}."),
-                CODE_REPORT_INVALID,
-                EXIT_REFUSED,
-            );
-        }
+        Err(e) => return invalid(e),
     };
     let toml = format.map_or_else(|| path.ends_with(".toml"), |f| f == "toml");
     match parse_report(&text, toml) {
         Ok(report) => publish(report.status.unwrap_or_default(), &report.text()),
-        Err(e) => error(
-            format_args!("the report is not valid: {e}."),
-            CODE_REPORT_INVALID,
-            EXIT_REFUSED,
-        ),
+        Err(e) => invalid(e),
     }
+}
+
+/// The report's text: bounded, and from a regular file or stdin only.
+fn read_report(path: &str, stdin: impl std::io::Read) -> Result<String, String> {
+    let text = crate::bounded_read::read_task_input(path, stdin)?;
+    if text.len() > MAX_REPORT_BYTES {
+        return Err(format!("it is larger than {MAX_REPORT_BYTES} bytes"));
+    }
+    Ok(text)
 }
 
 fn parse_report(text: &str, toml: bool) -> Result<AgentReport, String> {
@@ -220,6 +233,28 @@ mod tests {
             assert_eq!(report.summary.as_deref(), Some("PR is ready"));
         }
         assert!(parse_report("status =", true).is_err());
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_read_is_refused_before_anything_is_sent() {
+        let out = run_card_publish(Some("waitng"), Some("Delete it?"));
+        assert_eq!(out.code, EXIT_REFUSED);
+        assert!(out.stderr.contains("[report_invalid]"), "{}", out.stderr);
+
+        let big = "x".repeat(MAX_REPORT_BYTES + 1);
+        assert!(read_report("-", big.as_bytes()).is_err());
+        assert!(read_report("-", &big.as_bytes()[1..]).is_ok());
+        let dir = crate::test_temp::tempdir().unwrap();
+        assert!(read_report(dir.path().to_str().unwrap(), std::io::empty()).is_err());
+    }
+
+    /// An empty report is what a daemon with agent cards clears a card on.
+    #[test]
+    fn the_cleared_report_is_empty_on_the_wire() {
+        assert_eq!(
+            serde_json::to_string(&AgentReport::default()).unwrap(),
+            "{}"
+        );
     }
 
     #[test]

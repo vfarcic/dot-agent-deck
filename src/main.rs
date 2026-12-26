@@ -1247,9 +1247,9 @@ enum CardAction {
         /// Accepted and ignored.
         #[arg(long = "action", value_name = "NAME")]
         _actions: Vec<String>,
-        /// No status: the agent no longer waits.
-        #[arg(long = "clear")]
-        _clear: bool,
+        /// An empty report: the agent no longer waits.
+        #[arg(long, conflicts_with_all = ["file", "status", "summary"])]
+        clear: bool,
         /// Accepted and ignored.
         #[arg(long = "json")]
         _json: bool,
@@ -3139,9 +3139,11 @@ fn main() -> ExitCode {
                     format,
                     status,
                     summary,
+                    clear,
                     ..
                 },
         }) => print_cli_output(match file {
+            _ if clear => dot_agent_deck::waiting_cli::run_card_clear(),
             Some(file) => {
                 dot_agent_deck::waiting_cli::run_card_publish_file(&file, format.as_deref())
             }

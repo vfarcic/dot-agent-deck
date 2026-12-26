@@ -1780,10 +1780,10 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
      experimental flag, read here at the seam, and a daemon on screen that has
      fleet views. Off, a remembered Fleet shows the table. */
   const fleetShown = desktopFeaturesOf(runtime).showFleetView && runtime.fleetViews !== undefined && decks.some((deck) => deck.connected && deck.snapshot.connection.fleetView === true);
-  /* Every agent of the daemons that answer, in the Table's order: what the
-     open pane moves among. */
+  /* Every agent of the daemons that answer, in the Table's order, with
+     whether the filter keeps it: what the open pane moves among. */
   const stepOrder = useMemo<SteppedAgent[]>(() => decks.flatMap((deck) => (deck.connected
-    ? deck.groups.flatMap((group) => group.agents.map((agent) => ({ deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation !== undefined ? { incarnation: agent.incarnation } : {}), needsYou: statusNeedsYou(agent.status) })))
+    ? deck.groups.flatMap((group) => group.agents.map((agent) => ({ deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation !== undefined ? { incarnation: agent.incarnation } : {}), needsYou: statusNeedsYou(agent.status), shown: deck.matchingAgents.includes(agent) })))
     : [])), [decks]);
   const openStepped = useCallback((agent: SteppedAgent) => {
     openAgentView(overviewControls, { deckId: agent.deckId, agentId: agent.agentId, from: "overview", incarnation: agent.incarnation });
