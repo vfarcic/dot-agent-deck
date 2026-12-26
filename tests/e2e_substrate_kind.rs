@@ -22,6 +22,8 @@ mod team;
 #[path = "support/repository_start.rs"]
 #[allow(dead_code)]
 mod repository;
+#[path = "support/repository_team.rs"]
+mod repository_team;
 
 use std::time::{Duration, Instant};
 
@@ -128,6 +130,166 @@ async fn repository_output(
     })
     .await
     .unwrap_or_else(|_| panic!("actor pane never showed {marker:?}:\n{seen}"));
+}
+
+/// A branch of the stub's repository that is this run's own, made and moved
+/// in the stub's pod.
+struct Branch<'a> {
+    cluster: &'a KindCluster,
+    name: String,
+}
+
+impl<'a> Branch<'a> {
+    fn new(cluster: &'a KindCluster) -> Self {
+        let name = format!("kind38-{}", std::process::id());
+        let branch = Self { cluster, name };
+        branch.git(
+            "git -C /tmp/git/fixture worktree add -q -b \"$0\" \"/tmp/git/$0\" main",
+            &[],
+        );
+        branch
+    }
+
+    /// Run `script` in the stub's pod, `$0` the branch.
+    fn run(&self, script: &str, args: &[&str]) -> std::process::Output {
+        let identity = "export HOME=/tmp GIT_AUTHOR_NAME=T GIT_COMMITTER_NAME=T \
+                        GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_EMAIL=t@example.invalid; ";
+        std::process::Command::new(
+            self.cluster
+                .kubeconfig
+                .parent()
+                .unwrap()
+                .join("bin/kubectl"),
+        )
+        .arg("--kubeconfig")
+        .arg(&self.cluster.kubeconfig)
+        .args(["--context", &self.cluster.context, "--request-timeout=30s"])
+        .args([
+            "-n",
+            "dad-stub",
+            "exec",
+            "deployment/stub",
+            "--",
+            "sh",
+            "-ec",
+        ])
+        .arg(format!("{identity}{script}"))
+        .arg(&self.name)
+        .args(args)
+        .output()
+        .expect("run kubectl")
+    }
+
+    fn git(&self, script: &str, args: &[&str]) -> String {
+        let out = self.run(script, args);
+        assert!(out.status.success(), "{script}: {}", text(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Commit `text` as `file`, and say which commit that is.
+    fn commit(&self, file: &str, text: &str) -> String {
+        self.git(
+            "cd \"/tmp/git/$0\"; mkdir -p \"$(dirname \"$1\")\"; printf %s \"$2\" > \"$1\"
+             git add . && git commit -q -m team && git rev-parse HEAD",
+            &[file, text],
+        )
+    }
+}
+
+impl Drop for Branch<'_> {
+    fn drop(&mut self) {
+        let out = self.run(
+            "cd /tmp/git/fixture; git worktree remove --force \"/tmp/git/$0\"; git branch -q -D \"$0\"",
+            &[],
+        );
+        if !out.status.success() {
+            eprintln!("the stub keeps branch {}: {}", self.name, text(&out));
+        }
+    }
+}
+
+/// Scenario: On the developer KinD cluster, a person approves a team from a non-default branch of the stub's repository, and the branch moves on before the roles start: both roles' terminals show the approved commit. A changed prompt starts with a notice; an added role waits for a person, and so does a role whose settings were narrowed. The coder confirms one task and the daemon is killed and started again: its report reaches the lead once. The daemon is killed again with a second task unconfirmed, and the lead is told that one may not have arrived.
+#[spec("substrate/kind/038")]
+#[test]
+fn kind_038_a_team_from_a_branch_keeps_its_commit_its_trust_and_its_tasks() {
+    let Some((cluster, mut deck, _cleanup)) = repository_deck() else {
+        return;
+    };
+    let socket = deck.socket.clone();
+    let branch = Branch::new(&cluster);
+    let from = serde_json::json!({
+        "url":"https://github.com/dot-deck/fixture.git","branch":branch.name});
+    const PROJECT: &str = ".dot-agent-deck.toml";
+    const SETTINGS: &str = ".pi/settings.json";
+    branch.commit(SETTINGS, r#"{"packages":["npm:one","npm:two"]}"#);
+    let first = branch.commit(PROJECT, &repository_team::project_file("Write it.", ""));
+    let shown = repository_team::found(&socket, &from);
+    assert_eq!(shown["commit"], first.as_str());
+    let reply = repository_team::prepare(&socket, &from, &shown, true);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let prepared = &reply["prepared_repository"];
+
+    branch.commit(
+        PROJECT,
+        &repository_team::project_file("Write it well.", ""),
+    );
+    let [lead, coder] = ["lead", "coder"].map(|role| {
+        let reply = repository_team::start(&socket, &from, prepared, role);
+        assert_eq!(reply["ok"], true, "{role}: {reply}");
+        reply["id"].as_str().unwrap().to_string()
+    });
+    for agent in [&lead, &coder] {
+        repository_team::Pane::of(&socket, agent).shows(&format!("AT:{first}"), FIRST_START);
+    }
+
+    let state = || repository_team::found(&socket, &from)["starts"][0]["trust"].clone();
+    let trust = state();
+    assert_eq!(trust["state"], "trusted", "{trust}");
+    assert_eq!(trust["news"].as_array().unwrap().len(), 1, "{trust}");
+    let role = "[[orchestrations.roles]]\nname = 'tester'\ncommand = 'pi'\n";
+    branch.commit(
+        PROJECT,
+        &repository_team::project_file("Write it well.", role),
+    );
+    assert_eq!(state()["state"], "changed", "an added role waits");
+    branch.commit(
+        PROJECT,
+        &repository_team::project_file("Write it well.", ""),
+    );
+    assert_eq!(state()["state"], "trusted");
+    branch.commit(SETTINGS, r#"{"packages":["npm:one"]}"#);
+    assert_eq!(state()["state"], "changed", "a narrowed role waits");
+
+    let run = |agent: &str, line: &str, mark: &str| {
+        let line = format!("\"$DOT_AGENT_DECK_EXE\" {line}");
+        repository_team::Pane::of(&socket, agent).runs(&line, mark);
+    };
+    let about = |pane: &str, text: &str| {
+        let mail = repository_team::messages(&socket, pane).into_iter();
+        mail.filter(|m| m.to_string().contains(text))
+            .map(|m| m["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    run(&lead, "delegate --to coder --task 'NUMBER-ONE'", "GIVEN");
+    assert!(repository::wait(|| about("coder", "NUMBER-ONE").len() == 1));
+    let task = about("coder", "NUMBER-ONE").remove(0);
+    run(&coder, "inbox fetch", "TAKEN");
+    run(&coder, &format!("ack {task}"), "CONFIRMED");
+    deck.replace(libc::SIGKILL, true);
+    let report = format!("work-done --task-id {task} --task 'WRITTEN-IT'");
+    run(&coder, &report, "REPORTED");
+    assert_eq!(about("lead", "WRITTEN-IT").len(), 1);
+
+    run(&lead, "delegate --to coder --task 'NUMBER-TWO'", "AGAIN");
+    deck.replace(libc::SIGKILL, true);
+    assert_eq!(about("lead", "WRITTEN-IT").len(), 1, "reported once");
+    let told = "a task may not have arrived";
+    assert_eq!(
+        about("lead", told).len(),
+        1,
+        "{:?}",
+        repository_team::messages(&socket, "lead")
+    );
 }
 
 /// Scenario: On the developer KinD cluster, start an agent from the stub git server with one CPU and 2Gi, overriding the smaller deck default. Its terminal reads the committed sentinel, Substrate records the requested limits on the actor's template, and closing it deletes the actor; only the dummy git Secret is used.

@@ -1103,6 +1103,9 @@ async fn save(
             .and_then(|recipient| recipient.agent_id.as_deref()),
     );
     let completion = committed(outcome, &claimed.mode).unwrap_or(Completion::Unconfirmed);
+    // PRD #2662 M9f: on a cluster deck, before the worker is answered.
+    let keeping = Arc::clone(&registry);
+    let _ = tokio::task::spawn_blocking(move || keeping.inbox().keep_team_work()).await;
     let _ = handed.send(completion);
     // Only after the handover: the wakes and the owed notices.
     let _ = registry.fault_point(FAULT_AFTER_HANDOVER);

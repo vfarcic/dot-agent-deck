@@ -23040,6 +23040,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/038 — A team from a branch keeps its commit, its trust and its tasks.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub. It makes a branch of its own in the stub's pod and deletes it afterwards.
+- **Agent:** shell stand-ins; dummy git credential only.
+- **Asserts:** both roles of an approved team show the approved commit though the branch moved on; a changed prompt is a notice, while an added role and a narrowed settings file each wait for a person; after a SIGKILL of the daemon the coder's report reaches the lead once; after another, a task the coder had not confirmed is reported to the lead.
+- **Does not assert:** a deck installed in the cluster, or a client's screens.
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/042 — A sidecar capturing the deck pod's loopback sees only TLS ciphertext.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards (`tests/support/cluster_install.rs`, whose cleanup failing fails the test); self-skips without the cluster, images, dummy Secret and stub.
 - **Agent:** shell stand-in; dummy git credential only.
@@ -23513,6 +23520,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was revoked or replaced starts nothing; a single agent is one role; two teams of one name, and a name no team has, are refused.
 - **Does not assert:** a role running (`substrate/trust/008`).
 - **Platform coverage:** mac+linux.
+
+##### substrate/trust/008 — A team from a branch starts at the commit a person approved.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in and a git shim, over the attach socket.
+- **Agent:** none; shells standing in for Pi.
+- **Asserts:** a new team is refused without approval and starts no agent; approved, both roles show the approved commit though the branch moved on, and the lead is given its task; a changed prompt is a notice, an added role asks again, and after a revocation the prepared team starts nothing.
+- **Does not assert:** a real actor (`substrate/kind/038`) or a client's screens.
+- **Platform coverage:** linux.
 
 #### substrate/start
 
@@ -24099,6 +24113,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** a daemon that adopts an agent whose seeded actor-map entry names two unconfirmed message ids holds them for the adopted generation; after a successful restart of the agent's pane on the same session, which registers and queues the next run, it holds none for that generation, the entry's generation has moved on, and a pass of the registry's unconfirmed keeper for the pane, as any inbox change after the restart runs, leaves the entry naming no message, so a later deck restart would not name them.
 - **Does not assert:** what either client shows for the restarted agent; the next daemon's adoption (restart_049, which runs no keeper pass between the restart and that adoption).
 - **Platform coverage:** Linux and macOS (the module is `cfg(unix)`).
+
+##### substrate/restart/071 — A team's open task outlives the deck, and an unconfirmed one is reported to its orchestrator.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), three registries in turn on one state directory.
+- **Agent:** none (`/bin/cat` stand-ins that keep their ids).
+- **Asserts:** after a restart the worker still owes the task and is sent nothing; for a task it had not confirmed the orchestrator gets one message saying it may not have arrived, and for a confirmed one none; delegating again replaces the task.
+- **Does not assert:** real agents (`substrate/restart/073`, `substrate/kind/038`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/072 — A report is posted again under its own id until its orchestrator has read it.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), several registries in turn on one state directory.
+- **Agent:** none (`/bin/cat` stand-ins that keep their ids).
+- **Asserts:** a report is saved before `work-done` is answered; after each of two restarts it is in the orchestrator's inbox once, under the same id, and repeating `work-done` says it was already taken; once read, a restart posts nothing; nothing is kept for agents that are gone.
+- **Does not assert:** a write that fails on a full volume.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/073 — A team from a repository goes on after its deck is killed.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with the real CLI in each role's sandbox.
+- **Agent:** none; shells standing in for Pi.
+- **Asserts:** after a SIGKILL the running coder reports its confirmed task to the lead once; after another the lead has the same report under the same id and no word of a lost task; and the lead can still delegate to the coder.
+- **Does not assert:** a real actor (`substrate/kind/038`).
+- **Platform coverage:** linux.
 
 #### substrate/live
 

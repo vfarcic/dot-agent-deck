@@ -1131,6 +1131,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
                 warn!(error = %e, "the agents a previous daemon left running could not be adopted");
             }
         }
+        crate::team_restore::reseat_adopted(&pty_registry, &state).await;
         pty_registry.spawn_unconfirmed_keeper(event_tx.subscribe());
     }
 

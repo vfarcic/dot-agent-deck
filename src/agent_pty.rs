@@ -10034,6 +10034,10 @@ mod replacement_tests;
 #[path = "agent_pty_report_tests.rs"]
 mod report_tests;
 
+#[cfg(all(test, unix))]
+#[path = "agent_pty_team_work_tests.rs"]
+mod team_work_tests;
+
 /// PRD #1666 part 3 (Q35-06): the input epoch on the real writer, output hook
 /// and retirement paths.
 #[cfg(test)]
@@ -16604,6 +16608,9 @@ impl AgentPtyRegistry {
         };
         let registry = Arc::clone(self);
         let mut statuses = Vec::new();
+        // PRD #2662 M9f: the reports this process posts again are not among
+        // the messages an agent may have missed.
+        let posted_again = crate::inbox_hub::unread_reports(state.dir());
         // PRD #2662 M9e: creates are noted on the volume from here on, and
         // the ones an earlier process left unanswered are taken back.
         if let Err(why) = crate::substrate::removal::init(state.dir()) {
@@ -16637,6 +16644,9 @@ impl AgentPtyRegistry {
             &state,
             |saved| crate::substrate::launch::remove_left_host(&registry, saved),
             |saved| {
+                let mut saved = saved.clone();
+                saved.unconfirmed.retain(|id| !posted_again.contains(id));
+                let saved = &saved;
                 let id = self.adopt_one(saved)?;
                 let pane = crate::substrate::launch::saved_pane(saved);
                 statuses.extend(saved.status.as_ref().and_then(|s| s.event(&pane, &id)));
@@ -16735,6 +16745,11 @@ impl AgentPtyRegistry {
                     };
                     for pane in panes {
                         registry.keep_unconfirmed(&pane);
+                    }
+                    // PRD #2662 M9f: a daemon that is going leaves them as
+                    // they stand.
+                    if !registry.is_shutting_down() {
+                        registry.inbox().keep_team_work();
                     }
                 }
             });

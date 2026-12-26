@@ -359,8 +359,8 @@ impl OutcomeStore {
 // ---------------------------------------------------------------------------
 
 /// A posted report or dispatch result, held until its message is
-/// acknowledged or set aside.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// acknowledged or set aside. A cluster deck keeps it on its volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptedReport {
     pub provenance: ReportProvenance,
     pub phase: OutcomePhase,
@@ -721,7 +721,8 @@ pub type FallbackBodies = HashMap<String, FallbackBody>;
 
 /// What a delegated task is bound to when it is posted. Immutable: a report
 /// is checked against it, never against whoever holds the worker's pane now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A cluster deck keeps it on its volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskBinding {
     pub worker_pane: String,
     pub worker_agent: String,
@@ -862,6 +863,11 @@ impl TaskLedger {
             .settled
             .values()
             .any(|task| task.worker_pane == pane_id && task.worker_agent == agent_id)
+    }
+
+    /// Every open task, in no order.
+    pub fn open(&self) -> impl Iterator<Item = (&str, &Task)> {
+        self.open.iter().map(|(id, task)| (id.as_str(), task))
     }
 
     pub fn lookup(&self, task_id: &str) -> TaskLookup<'_> {

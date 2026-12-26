@@ -61,3 +61,15 @@ A prepared start is a folder, `repository-runs/<id>` in the state directory: `ru
 `repository_runs::admit` is where a launch is let through (`src/substrate/launch.rs::build`): a role a person starts, one that a delegate starts on demand and one restarted in its pane without a sandbox. It refuses a repository start with no run, and a run whose approval was revoked or replaced by one with other permissions. Delegating to a worker that is already running asks nothing.
 
 A run nothing has used for an hour is deleted when the deck starts or prepares another.
+
+## After the deck restarts
+
+A cluster deck's agents outlive it, with their agent and pane ids. After the adoption and before the hook socket answers, `src/team_restore.rs::reseat_adopted` gives them back their roles from the seats saved in the actor map.
+
+`src/inbox_team_work.rs` keeps the open tasks and the reports nobody confirmed in `team-work.json`:
+
+- A task is saved before it is sent, with who gave it, who has it and whether the worker confirmed it. After a restart a confirmed one carries on. For an unconfirmed one the orchestrator gets the message `a task may not have arrived`, and delegating again replaces it.
+- A report is saved before the worker's `work-done` is answered. It is posted again under its own id until the orchestrator confirms it. A worker that repeats `work-done` is told that the report was already taken.
+- What belongs to an agent that is gone is dropped.
+
+A task carried over has no idle-worker timer.

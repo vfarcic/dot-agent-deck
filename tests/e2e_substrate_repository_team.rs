@@ -1,0 +1,177 @@
+#![cfg(all(feature = "e2e", target_os = "linux"))]
+
+//! A team from a repository on a cluster deck, its agents on direct agent
+//! hosts and its repository behind a git shim: what is approved, what starts,
+//! and what a restart of the deck leaves of it.
+dot_agent_deck_test_harness::link!();
+
+#[path = "support/repository_start.rs"]
+#[allow(dead_code)]
+mod repository;
+#[path = "support/repository_team.rs"]
+mod team;
+
+use repository::*;
+use serde_json::{Value, json};
+use spec::spec;
+use std::path::Path;
+use team::*;
+
+fn from() -> Value {
+    json!({"url":URL,"branch":"feature"})
+}
+
+/// Commit `text` as the project file on the fixture's `feature` branch, and
+/// say which commit that is.
+fn commit(deck: &DeckProcess, text: &str) -> String {
+    let repo = deck.root.join("fixture");
+    let git = |args: &[&str]| {
+        let out = common::fixture_git(&repo, &deck.root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["checkout", "-q", "feature"]);
+    std::fs::write(repo.join(".dot-agent-deck.toml"), text).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "the team"]);
+    git(&["rev-parse", "HEAD"])
+}
+
+fn deck() -> DeckProcess {
+    let mut deck = DeckProcess::new();
+    deck.fixture_repository();
+    deck.with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1");
+    deck.spawn(false);
+    deck.wait_ready();
+    deck
+}
+
+fn id(reply: &Value) -> String {
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["id"].as_str().unwrap().to_string()
+}
+
+fn approved(socket: &Path) -> Value {
+    let reply = prepare(socket, &from(), &found(socket, &from()), true);
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["prepared_repository"].clone()
+}
+
+fn no_agent(socket: &Path) {
+    let listed = request(socket, json!({"op":"list-agents"}));
+    assert_eq!(listed["agent_records"], json!([]));
+}
+
+/// Scenario: Ask a cluster deck what a repository's team on a non-default branch would start: it is new, so preparing it without a person's approval is refused. A person approves it, and the branch moves on before its roles start: both work at the approved commit, and the lead is given its task. A changed prompt then starts with a notice, an added role asks again, and once the trust is taken back nothing starts, the team already prepared included.
+#[spec("substrate/trust/008")]
+#[test]
+fn trust_008_a_team_from_a_branch_starts_at_the_commit_a_person_approved() {
+    let deck = deck();
+    let socket = &deck.socket;
+    let first = commit(&deck, &project_file("Write it.", ""));
+    let shown = found(socket, &from());
+    assert_eq!(shown["commit"], first.as_str());
+    assert_eq!(shown["starts"][0]["trust"]["state"], "new", "{shown}");
+    let refused = prepare(socket, &from(), &shown, false);
+    assert_eq!(refused["ok"], false);
+    let why = refused["error"].as_str().unwrap();
+    assert!(why.contains("A person has to start it once"), "{why}");
+    no_agent(socket);
+
+    let team = approved(socket);
+    commit(&deck, &project_file("Write it well.", ""));
+    let lead = id(&start(socket, &from(), &team, "lead"));
+    let coder = id(&start(socket, &from(), &team, "coder"));
+    for agent in [&lead, &coder] {
+        Pane::of(socket, agent).shows(&format!("AT:{first}"), LIMIT);
+    }
+    let told = messages(socket, "lead");
+    assert!(
+        told.iter()
+            .any(|m| m.to_string().contains("Fix the build.")),
+        "{told:?}"
+    );
+
+    let shown = found(socket, &from());
+    let trust = &shown["starts"][0]["trust"];
+    assert_eq!(trust["state"], "trusted", "{trust}");
+    assert_eq!(trust["news"].as_array().unwrap().len(), 1, "{trust}");
+    assert_eq!(prepare(socket, &from(), &shown, false)["ok"], true);
+
+    let role = "[[orchestrations.roles]]\nname = 'tester'\ncommand = 'pi'\n";
+    commit(&deck, &project_file("Write it well.", role));
+    let shown = found(socket, &from());
+    assert_eq!(shown["starts"][0]["trust"]["state"], "changed", "{shown}");
+    assert_eq!(prepare(socket, &from(), &shown, false)["ok"], false);
+
+    for agent in [&lead, &coder] {
+        request(socket, json!({"op":"stop-agent","id":agent}));
+    }
+    let revoked = request(socket, json!({"op":"revoke-repository-trust","url":URL}));
+    assert_eq!(revoked["trust_revoked"], true, "{revoked}");
+    let refused = start(socket, &from(), &team, "lead");
+    assert_eq!(refused["ok"], false, "{refused}");
+    no_agent(socket);
+}
+
+/// Scenario: The lead of a team from a repository delegates a task to its coder, who confirms it. The deck's daemon is killed and started again. The coder, still running, reports the task and the lead gets the report once; the deck is killed again before the lead read it, and the lead gets the same report again under its own id. Then the lead gives the coder a second task, as before the restarts.
+#[spec("substrate/restart/073")]
+#[test]
+fn restart_073_a_team_from_a_repository_goes_on_after_the_deck_restarts() {
+    let mut deck = deck();
+    let socket = deck.socket.clone();
+    commit(&deck, &project_file("Write it.", ""));
+    let team = approved(&socket);
+    let lead = id(&start(&socket, &from(), &team, "lead"));
+    let coder = id(&start(&socket, &from(), &team, "coder"));
+    let run = |agent: &str, line: &str, mark: &str| {
+        let line = format!("\"$DOT_AGENT_DECK_EXE\" {line}");
+        Pane::of(&socket, agent).runs(&line, mark);
+    };
+    let task_saying = |text: &str| {
+        let mail = messages(&socket, "coder");
+        let task = mail.iter().find(|m| m.to_string().contains(text));
+        task.map(|m| m["id"].as_str().unwrap().to_string())
+    };
+    run(&lead, "delegate --to coder --task 'NUMBER-ONE'", "GIVEN");
+    assert!(wait(|| task_saying("NUMBER-ONE").is_some()));
+    let task = task_saying("NUMBER-ONE").unwrap();
+    run(&coder, "inbox fetch", "TAKEN");
+    run(&coder, &format!("ack {task}"), "CONFIRMED");
+    let saved = deck.root.join("state/team-work.json");
+    let confirmed = || {
+        let saved = std::fs::read_to_string(&saved);
+        saved.is_ok_and(|saved| saved.contains("\"confirmed\": true"))
+    };
+    assert!(wait(confirmed), "the confirmed task is on the volume");
+
+    deck.replace(libc::SIGKILL, false);
+    let reports = || {
+        let mail = messages(&socket, "lead").into_iter();
+        let about = mail.filter(|m| m["provenance"]["task_id"] == task.as_str());
+        about.map(|m| m["id"].clone()).collect::<Vec<_>>()
+    };
+    let report = format!("work-done --task-id {task} --task 'It is written.'");
+    run(&coder, &report, "REPORTED");
+    let first = reports();
+    assert_eq!(first.len(), 1, "{:?}", messages(&socket, "lead"));
+
+    deck.replace(libc::SIGKILL, false);
+    assert_eq!(reports(), first, "the same report, once");
+    let told = messages(&socket, "lead");
+    assert!(
+        !told
+            .iter()
+            .any(|m| m["subject"] == "a task may not have arrived"),
+        "{told:?}"
+    );
+    run(&lead, "delegate --to coder --task 'NUMBER-TWO'", "AGAIN");
+    assert!(
+        wait(|| task_saying("NUMBER-TWO").is_some()),
+        "{:?}",
+        messages(&socket, "coder")
+    );
+}

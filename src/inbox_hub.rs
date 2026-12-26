@@ -177,6 +177,10 @@ mod reports;
 
 #[path = "inbox_claims.rs"]
 mod claims;
+#[path = "inbox_team_work.rs"]
+mod team_work;
+#[cfg(unix)]
+pub(crate) use team_work::unread_reports;
 
 #[cfg(all(test, unix))]
 pub(crate) use claims::claim_seams;
@@ -865,6 +869,10 @@ pub struct InboxHub {
     /// its own saves there too; `None` until the ledger is opened, when
     /// [`crate::config::state_dir`] is the fallback as before.
     state_dir: Mutex<Option<std::path::PathBuf>>,
+    /// PRD #2662 M9f: where a cluster deck keeps its open tasks and unread
+    /// reports ([`Self::restore_team_work`]); `None` on any other deck. Taken
+    /// before the hub's lock, never under it.
+    team_work: Mutex<Option<team_work::TeamWorkFile>>,
     /// Woken whenever a deadline may have moved, so the ticker re-plans.
     changed: Arc<Notify>,
     /// U1 (R2-fix3): whether the ticker's [`Self::tick`] is running on the
@@ -1098,6 +1106,7 @@ impl InboxHub {
             }),
             spill_manifest: Mutex::new(None),
             state_dir: Mutex::new(None),
+            team_work: Mutex::new(None),
             changed: Arc::new(Notify::new()),
             clock_io: std::sync::Mutex::new(ClockIo::default()),
             keepalive,
@@ -2127,6 +2136,8 @@ impl InboxHub {
             debug!(pane_id = %worker.pane_id, superseded, "inbox: older delegated tasks superseded");
         }
         info!(message_id = %id, pane_id = %worker.pane_id, role, "inbox: delegated task posted");
+        // PRD #2662 M9f: before its worker can have it.
+        self.keep_team_work();
         self.changed.notify_one();
         match &worker.agent_id {
             Some(agent) => self.dispatch_agent(&worker.pane_id, agent),
