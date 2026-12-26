@@ -2018,6 +2018,32 @@ mod tests {
         );
     }
 
+    /// A custom credential typed with its prefix last keeps the prefix's
+    /// space in what the install is given.
+    #[test]
+    fn a_typed_prefix_keeps_its_space_in_the_install() {
+        let mut ui = settings();
+        ui.add_deck.advanced = true;
+        ui.add_deck.form.credentials.push(CredentialInput {
+            purpose: "custom:models.example.com".into(),
+            secret: String::new(),
+        });
+        let rows = ui.add_deck.rows();
+        ui.add_deck.row = rows
+            .iter()
+            .position(|row| *row == Row::Credential(0))
+            .unwrap();
+        key(&mut ui, KeyCode::Enter);
+        for c in "a/b/c,env=MODELS_KEY,prefix=Key ".chars() {
+            key(&mut ui, KeyCode::Char(c));
+        }
+        key(&mut ui, KeyCode::Enter);
+        assert_eq!(
+            ui.add_deck.form.credential_flags(),
+            ["custom:models.example.com=a/b/c,env=MODELS_KEY,prefix=Key "]
+        );
+    }
+
     /// Scenario: Edit each field of Set it up by hand, typing a made-up key into it, and press i. Install is refused for that field, and neither the field nor the refusal shows the key, for each of two key shapes.
     #[spec("cluster/setup/076")]
     #[test]

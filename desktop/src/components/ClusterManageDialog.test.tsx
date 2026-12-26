@@ -111,14 +111,15 @@ describe("Remove deck, Upgrade and Change credentials (PRD #2662 M9e)", () => {
     expect(screen.queryByTestId("cluster-manage-too-small")).not.toBeInTheDocument();
   });
 
-  /// Scenario: Open Change credentials with the deck's list, change a Secret and press Apply. The confirmation shows the GitOps warning and the new list, Back returns to the list as edited, and Apply again and confirm sends it, with a custom credential's header, prefix and variable as they were.
+  /// Scenario: Open Change credentials with the deck's list, change a Secret, type a custom credential that ends in its prefix's space, and press Apply. The confirmation shows the GitOps warning and the new list, Back returns to the list as edited, and Apply again and confirm sends it, the prefix's space with it.
   it("desktop/cluster-setup/015: Change credentials edits the list, confirms it and applies it", async () => {
-    const CUSTOM = { purpose: "custom:models.example.com", secret: "agent-secrets/own/key,header=x-key,prefix=Key ,env=MODELS_KEY" };
+    const CUSTOM = { purpose: "custom:models.example.com", secret: "agent-secrets/own/key,header=x-key,env=MODELS_KEY,prefix=Key " };
     const onDone = vi.fn();
-    const { api } = open({ request: { kind: "credentials", selection: DECK, rows: [{ purpose: "anthropic", secret: "agent-secrets/anthropic/api-key" }, CUSTOM] }, onDone });
+    const { api } = open({ request: { kind: "credentials", selection: DECK, rows: [{ purpose: "anthropic", secret: "agent-secrets/anthropic/api-key" }, { ...CUSTOM, secret: "" }] }, onDone });
     const run = vi.spyOn(api, "manage");
     expect(dialog()).toHaveTextContent(WORDS.credentialsLead);
     await act(async () => { fireEvent.change(screen.getByLabelText("Secret of credential 1"), { target: { value: "other/anthropic/api-key" } }); });
+    await act(async () => { fireEvent.change(screen.getByLabelText("Secret of credential 2"), { target: { value: CUSTOM.secret } }); });
     fireEvent.click(screen.getByTestId("cluster-manage-apply"));
     await confirm();
     expect(screen.getByTestId("cluster-manage-warning")).toHaveTextContent(WORDS.changeWarning);

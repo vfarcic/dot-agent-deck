@@ -36,6 +36,7 @@ use dot_agent_deck::cluster_setup::{self as setup, FoundDeck};
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
 use dot_agent_deck::deck_list::shown_field;
 use dot_agent_deck::substrate::check::PieceState;
+use dot_agent_deck::substrate::credential_list::typed_reference;
 use dot_agent_deck::substrate::repository::holds_credential;
 use dot_agent_deck::untrusted_text::escape_control_and_bidi;
 use serde::{Deserialize, Serialize};
@@ -707,7 +708,10 @@ fn action_of(
         ManageRequest::Credentials { selection, rows } => {
             let rows: Vec<(String, String)> = rows
                 .into_iter()
-                .map(|row| (row.purpose.trim().into(), row.secret.trim().into()))
+                .map(|row| {
+                    let secret = typed_reference(&row.secret);
+                    (row.purpose.trim().into(), secret.into())
+                })
                 .collect();
             manage::credential_list(&rows).map_err(|why| escape_control_and_bidi(&why))?;
             manage::Action::Credentials(deck(&selection)?, rows)
@@ -1333,6 +1337,18 @@ mod tests {
             question
                 .detail
                 .contains("anthropic from agent-secrets/anthropic/api-key"),
+            "{question:?}"
+        );
+        // A typed prefix keeps its space.
+        let question = ask(
+            " custom:models.example.com ",
+            " a/b/c,env=MODELS_KEY,prefix=Key ",
+        )
+        .unwrap();
+        assert!(
+            question.detail.contains(
+                "custom:models.example.com from a/b/c,env=MODELS_KEY,prefix=Key . Its pod"
+            ),
             "{question:?}"
         );
         let refused = ask("anthropic", TOKEN).unwrap_err();

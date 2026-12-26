@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use super::*;
 use crate::cluster_link::registry::ClusterDeckEntry;
 use crate::cluster_setup::manage::{self, Finished, shown_credential as shown};
+use crate::substrate::credential_list::typed_reference;
 use crate::untrusted_text::escape_control_and_bidi;
 
 /// The widest the overlay grows.
@@ -414,7 +415,7 @@ fn choose(deck: &mut ManageDeck, press: Press) {
         {
             match part {
                 Part::Purpose => *purpose = value.trim().to_string(),
-                Part::Secret => *secret = value.trim().to_string(),
+                Part::Secret => *secret = typed_reference(&value).to_string(),
             }
         }
         if press == Press::Back
@@ -1000,6 +1001,40 @@ mod tests {
             unreachable!()
         };
         assert!(refusal.is_some(), "a refused purpose stays with its reason");
+    }
+
+    /// A custom credential typed with its prefix last keeps the prefix's
+    /// space in the list that is applied.
+    #[test]
+    fn a_typed_prefix_keeps_its_space_when_the_list_is_applied() {
+        let mut ui = opened(
+            Kind::Credentials {
+                entry: entry(),
+                rows: Vec::new(),
+                row: 0,
+                editing: None,
+                refusal: None,
+            },
+            Stage::Choose,
+        );
+        key(&mut ui, KeyCode::Char('n'));
+        paste(&mut ui, "custom:models.example.com");
+        key(&mut ui, KeyCode::Enter);
+        key(&mut ui, KeyCode::Enter);
+        for c in "a/b/c,env=MODELS_KEY,prefix=Key ".chars() {
+            key(&mut ui, KeyCode::Char(c));
+        }
+        key(&mut ui, KeyCode::Enter);
+        key(&mut ui, KeyCode::Char('a'));
+        let deck = ui.manage_deck.as_ref().unwrap();
+        assert_eq!(deck.stage, Stage::Confirm, "{:?}", deck.kind);
+        let Kind::Credentials { rows, .. } = &deck.kind else {
+            unreachable!()
+        };
+        assert_eq!(
+            manage::credential_list(rows).unwrap().rows()[0].reference(),
+            "a/b/c,prefix=Key ,env=MODELS_KEY"
+        );
     }
 
     /// Scenario: A removal that finished shows its steps and what a Substrate

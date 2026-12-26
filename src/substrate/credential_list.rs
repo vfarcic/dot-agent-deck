@@ -329,6 +329,21 @@ impl CredentialRow {
     }
 }
 
+/// A REF a person typed, without the blanks and line breaks around it. The
+/// spaces that end a custom row's prefix (`prefix=Key `) are part of it: the
+/// gateway writes the key right after them.
+pub fn typed_reference(text: &str) -> &str {
+    let text = text.trim_start();
+    let cut = text.trim_end();
+    let last = cut.rsplit(',').next().and_then(|last| last.split_once('='));
+    if last.is_none_or(|(key, value)| key.trim() != "prefix" || value.is_empty()) {
+        return cut;
+    }
+    let after = &text[cut.len()..];
+    let spaces = after.len() - after.trim_start_matches(' ').len();
+    &text[..cut.len() + spaces]
+}
+
 /// `reference`, a custom row's REF, as its Secret and how its key is sent. A
 /// refusal repeats nothing of it.
 fn custom_reference(reference: &str) -> Result<(&str, Custom), String> {
@@ -774,6 +789,21 @@ mod tests {
             CredentialList::from_flags(&["git:github.com=a/b".into(), "git:GITHUB.com=a/c".into()]);
         let why = twice.unwrap_err();
         assert!(why.contains("git:github.com is listed twice"), "{why}");
+    }
+
+    /// A typed REF loses the blanks around it, but not those of its prefix.
+    #[test]
+    fn a_typed_prefix_keeps_its_last_space() {
+        for (typed, kept) in [
+            (" a/b/c,env=K,prefix=Key ", "a/b/c,env=K,prefix=Key "),
+            ("a/b/c,env=K, prefix=Key \r\n ", "a/b/c,env=K, prefix=Key "),
+            ("a/b/c,prefix=Key ,env=K \n", "a/b/c,prefix=Key ,env=K"),
+            ("a/b/c,env=K,prefix= ", "a/b/c,env=K,prefix="),
+            ("\ta/b/c \n", "a/b/c"),
+            ("  ", ""),
+        ] {
+            assert_eq!(typed_reference(typed), kept, "{typed:?}");
+        }
     }
 
     /// Scenario: Give custom rows as a `prepare --credential`: with only a host, a Secret and a variable, and with a header and a prefix of its own, an empty one among them. The first gets `authorization` and `Bearer `, each row written out again is the same row, and the install file's fields make the same list. Wrong hosts, variables, headers and prefixes, fields given twice or unknown, a made-up token in any of them, and rows that take another's header or variable are each refused, saying why.

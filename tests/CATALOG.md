@@ -24531,7 +24531,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### desktop/cluster-setup/015 — Change credentials edits the deck's list, confirms it and applies it.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`, `desktop/src/components/SubstratePanel.test.tsx`), and a Rust unit in `desktop/src-tauri/src/cluster_setup.rs`.
 - **Agent:** none; the cluster setup and Substrate fixtures; a made-up key.
-- **Asserts:** the button and `c` in Change install settings open the list with the deck's own rows; Apply confirms the new list after the GitOps warning, Back keeps the edit and leaves an answer still on its way unused, and confirming sends the list the question was asked with, after which the settings are read again; a key typed into the list is refused and shown nowhere.
+- **Asserts:** the button and `c` in Change install settings open the list with the deck's own rows; Apply confirms the new list after the GitOps warning, Back keeps the edit and leaves an answer still on its way unused, and confirming sends the list the question was asked with, after which the settings are read again; a typed prefix keeps its last space; a key typed into the list is refused and shown nowhere.
 - **Does not assert:** the change through Helm (`substrate/kind/055`).
 - **Platform coverage:** jsdom on Node; the unit on each platform.
 

@@ -118,7 +118,7 @@ An agent in Substrate reaches these hosts, and is blocked from every other:
 | `network.allow` | — | Hosts every agent on this deck may reach, comma-separated: `docs.example.com,*.example.org`. A `*.` covers one level of subdomain. No scheme, port or path. |
 | `network.defaults` | on | `off` drops the package registries from the list, `github.com` among them. |
 
-**GitHub with `network.defaults` off.** An agent then reaches `github.com` only with a `git:github.com` credential, or when `github.com` is in `network.allow` or allowed for that agent. A public repository needs no credential, only the site.
+**GitHub with `network.defaults` off.** An agent then reaches `github.com` with a credential for that host, such as `git:github.com`, or when `github.com` is in `network.allow` or allowed for that agent. A public repository needs no credential, only the site.
 
 Changing either setting reaches the agents already running too, also when it takes a site out. A change that adds a site is refused, and nothing is saved, when a running agent has no room for it; one that only takes sites out is always saved.
 

@@ -82,7 +82,7 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
     expect(lines).toHaveTextContent("Name: no deck named team-deck in namespace dot-agent-deck");
   });
 
-  /// Scenario: Press i with no agent size: Agent CPU and Agent memory are refused and nothing installs. Give a size and press i: each step is shown done in turn, then the Added screen says the deck is on this computer, waits for the Substrate owner's step with the command to give them, asks again on its own, and Open it now shows the new deck.
+  /// Scenario: Press i with no agent size: Agent CPU and Agent memory are refused and nothing installs. Give a size and a custom credential that ends in its prefix's space, and press i: the install is given both as typed, each step is shown done in turn, then the Added screen says the deck is on this computer, waits for the Substrate owner's step with the command to give them, asks again on its own, and Open it now shows the new deck.
   it("desktop/cluster-setup/002: Install shows each step, then the Added screen with readiness and Open it now", async () => {
     const api = fixtureClusterSetupApi();
     const readiness = vi.spyOn(api, "readiness");
@@ -96,11 +96,15 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
     expect(screen.getByTestId("cluster-setup-refusal-memory")).toBeVisible();
     expect(install).not.toHaveBeenCalled();
     fill({ "Agent CPU": "2", "Agent memory": "8Gi" });
+    const custom = { purpose: "custom:models.example.com", secret: "a/b/c,env=MODELS_KEY,prefix=Key " };
+    fireEvent.click(screen.getByTestId("cluster-setup-advanced"));
+    fireEvent.click(screen.getByTestId("cluster-setup-add-credential"));
+    fill({ "What credential 1 is for": custom.purpose, "Secret of credential 1": custom.secret });
     await act(async () => { await Promise.resolve(); });
     fireEvent.click(screen.getByTestId("cluster-setup-install"));
     const added = await screen.findByTestId("cluster-setup-added");
     expect(added).toHaveTextContent("team-deck is on this computer: dot-agent-deck connect team-deck opens it.");
-    expect(install).toHaveBeenCalledWith(expect.objectContaining({ name: "team-deck", cpu: "2", memory: "8Gi", context: "kind-dot" }), "install", expect.any(Function));
+    expect(install).toHaveBeenCalledWith(expect.objectContaining({ name: "team-deck", cpu: "2", memory: "8Gi", context: "kind-dot", credentials: [custom] }), "install", expect.any(Function));
     const status = await within(added).findByTestId("cluster-readiness");
     expect(status).toHaveTextContent(WORDS.waitingForOwner);
     expect(status).toHaveTextContent("dot-agent-deck cluster-deck owner-commands --context kind-dot --namespace dot-agent-deck --name team-deck");

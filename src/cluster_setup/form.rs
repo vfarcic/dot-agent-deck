@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::cluster_deck_cli::check::CheckOptions;
 use crate::cluster_deck_cli::prepare::{PrepareOptions, storage_class};
 use crate::cluster_deck_cli::{MAX_NAME, Target, checked, dns_label};
-use crate::substrate::credential_list::CredentialList;
+use crate::substrate::credential_list::{CredentialList, typed_reference};
 
 /// The namespace a new deck goes in unless the user names another; it is
 /// created when it is missing.
@@ -170,7 +170,7 @@ impl SetupForm {
     pub fn credential_flags(&self) -> Vec<String> {
         self.credentials
             .iter()
-            .map(|row| format!("{}={}", row.purpose.trim(), row.secret.trim()))
+            .map(|row| format!("{}={}", row.purpose.trim(), typed_reference(&row.secret)))
             .collect()
     }
 
