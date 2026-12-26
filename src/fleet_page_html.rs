@@ -592,7 +592,8 @@ pub fn target_key(value: &str) -> String {
 /// `&lowbar;`, `&UnderBar;`, `&Tab;`, `&NewLine;` and `&fjlig;` (`fj`), the
 /// whole list in the HTML table (checked against Python's
 /// `html.entities.html5`), and those [`command_prompts`] looks for: `&sol;`,
-/// `&excl;`, `&num;` and `&nbsp;`. No other named reference decodes to a
+/// `&excl;`, `&num;` and the ones that are white space, `&nbsp` also without
+/// its `;` where a browser reads it so in an attribute. No other named reference decodes to a
 /// character a target holds, so leaving it as written (its `&` refuses the
 /// value just the same) gives every value the same verdict and every target
 /// the same key as a full decoder would. A numeric reference to no character
@@ -600,7 +601,7 @@ pub fn target_key(value: &str) -> String {
 /// U+0080 to U+009F is kept, where a browser maps most of them to other
 /// characters, none of which a target holds either.
 pub fn decode_char_refs(value: &str) -> std::borrow::Cow<'_, str> {
-    const NAMED: [(&str, &str); 11] = [
+    const NAMED: [(&str, &str); 24] = [
         ("colon;", ":"),
         ("period;", "."),
         ("lowbar;", "_"),
@@ -608,12 +609,25 @@ pub fn decode_char_refs(value: &str) -> std::borrow::Cow<'_, str> {
         ("Tab;", "\t"),
         ("NewLine;", "\n"),
         ("fjlig;", "fj"),
-        // What [`command_prompts`] looks for, and the space that may precede
-        // it. No target holds one either.
+        // What [`command_prompts`] looks for, and every reference that is
+        // white space, which may precede it. No target holds one either.
         ("sol;", "/"),
         ("excl;", "!"),
         ("num;", "#"),
         ("nbsp;", "\u{a0}"),
+        ("NonBreakingSpace;", "\u{a0}"),
+        ("ensp;", "\u{2002}"),
+        ("emsp;", "\u{2003}"),
+        ("emsp13;", "\u{2004}"),
+        ("emsp14;", "\u{2005}"),
+        ("numsp;", "\u{2007}"),
+        ("puncsp;", "\u{2008}"),
+        ("thinsp;", "\u{2009}"),
+        ("ThinSpace;", "\u{2009}"),
+        ("hairsp;", "\u{200a}"),
+        ("VeryThinSpace;", "\u{200a}"),
+        ("MediumSpace;", "\u{205f}"),
+        ("ThickSpace;", "\u{205f}\u{200a}"),
     ];
     if !value.contains('&') {
         return std::borrow::Cow::Borrowed(value);
@@ -650,6 +664,12 @@ pub fn decode_char_refs(value: &str) -> std::borrow::Cow<'_, str> {
         } else if let Some((name, text)) = NAMED.iter().find(|(name, _)| after.starts_with(name)) {
             out.push_str(text);
             rest = &after[name.len()..];
+            continue;
+        } else if let Some(tail) = after.strip_prefix("nbsp")
+            && !tail.starts_with(|c: char| c == '=' || c.is_ascii_alphanumeric())
+        {
+            out.push('\u{a0}');
+            rest = tail;
             continue;
         }
         out.push('&');
@@ -688,6 +708,26 @@ pub fn page_targets(html: &str) -> Vec<(String, PageTarget)> {
     out
 }
 
+/// The attributes of each start tag of `html` that the page can show, in
+/// order: not one inside a `<template>`, which the desktop takes out of the
+/// page, nor one after `<plaintext>`, which makes the rest of a page text.
+fn shown_tags(html: &str) -> Vec<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let mut templates = 0usize;
+    for tag in tags(html) {
+        match tag.kind {
+            TagKind::Start { name, .. } if name == "plaintext" => break,
+            TagKind::Start {
+                name, self_closing, ..
+            } if name == "template" => templates += usize::from(!self_closing),
+            TagKind::Start { attrs, .. } if templates == 0 => out.push(attrs),
+            TagKind::End { name } if name == "template" => templates = templates.saturating_sub(1),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// The values of `attribute` on the prompt buttons of `html` with more than
 /// `max` characters, each once, in the order they first appear, as `(its first
 /// 40 characters, its length)`. A value's length is the one it has with the
@@ -697,10 +737,7 @@ pub fn page_targets(html: &str) -> Vec<(String, PageTarget)> {
 pub fn long_button_names(html: &str, attribute: &str, max: usize) -> Vec<(String, usize)> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for tag in tags(html) {
-        let TagKind::Start { attrs, .. } = &tag.kind else {
-            continue;
-        };
+    for attrs in shown_tags(html) {
         // The first of two attributes with one name is the one a page reads.
         let first = |wanted: &str| attrs.iter().find(|(name, _)| name == wanted);
         let (Some(_), Some((_, value))) = (first(PROMPT_ATTRIBUTE), first(attribute)) else {
@@ -733,10 +770,7 @@ pub struct CommandPrompt {
 /// ([`crate::typed_delivery::leading_command`]).
 pub fn command_prompts(html: &str) -> Vec<CommandPrompt> {
     let mut out = Vec::new();
-    for tag in tags(html) {
-        let TagKind::Start { attrs, .. } = &tag.kind else {
-            continue;
-        };
+    for attrs in shown_tags(html) {
         // The first of two attributes with one name is the one a page reads.
         let first = |wanted: &str| {
             attrs
@@ -996,6 +1030,10 @@ mod tests {
             ("&Colon;", "&Colon;"),
             ("&amp;colon;", "&amp;colon;"),
             ("a & b &", "a & b &"),
+            ("&sol;&excl;&num;", "/!#"),
+            ("&ensp;&nbsp;&ThickSpace;", "\u{2002}\u{a0}\u{205f}\u{200a}"),
+            ("&nbsp/x &nbsp", "\u{a0}/x \u{a0}"),
+            ("&nbsp=x &nbspx", "&nbsp=x &nbspx"),
         ] {
             assert_eq!(decode_char_refs(raw), decoded, "{raw}");
         }

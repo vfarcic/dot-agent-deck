@@ -729,7 +729,7 @@ pub const PAGE_GUIDANCE: &str = "This is catalog version 3: version 2 plus `Html
 Give each part of the page a stable `id` (`<section id=\"release-train\">`). The app updates the page in place: a section whose `id` and content are unchanged keeps what the user opened or scrolled in it, while a section you change is drawn anew. When you send a page again, keep the `HtmlPage` component's `id` and each button's `id`: by them the app knows which button was pressed and shows its press there.\n\n\
 - Update by section, not by rebuilding: run `dot-agent-deck fleet get` to read the page the deck holds, then send only what changed with `dot-agent-deck fleet send --sections <path>`, a file of the HTML of one or more elements, each replacing the page's element with the same `id`. The deck keeps the rest and refuses an `id` the page does not have. Send a whole page with `fleet send --file` only when the deck asks for one or the layout itself changes.\n\
 - Send only in answer to the deck: its request, a press or a message. Never send unprompted, not even for something urgent: nobody may be looking, and the deck asks when the user opens the view. Say what is urgent in your conversation.\n\
-- A press: before you do what it asks, send the section holding the pressed button again (`fleet send --sections`) with a short line beside the button, never in it (\"Working on it: merging #41\"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label, `data-fleet-prompt` and `data-fleet-decision`: the deck draws the press's state on it. Then do the work, updating that line if it takes long. When it is done, read the page again (`fleet get`) and send every section whose content the outcome changed: the one with the button, now with the result, and any other that shows what changed. Only then may you change or remove the button. When the line under the press asks for the whole view instead (a `PromptButton` beside the page, or a page with no `id` the deck can replace), send the whole view again (`fleet send --file`).\n\
+- A press: before you do what it asks, send the section holding the pressed button again (`fleet send --sections`) with a short line beside the button, never in it (\"Working on it: merging #41\"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label, `data-fleet-prompt` and `data-fleet-decision`: the deck draws the press's state on it. Then do the work, updating that line if it takes long. When it is done, read the page again (`fleet get`) and send every section whose content the outcome changed: the one with the button, now with the result, and any other that shows what changed. Where one of them holds another, send only the outer one, with both changes: the deck refuses two that overlap. Only then may you change or remove the button. When the line under the press asks for the whole view instead (a `PromptButton` beside the page, or a page with no `id` the deck can replace), send the whole view again (`fleet send --file`).\n\
 - A message from the user: answer it with `dot-agent-deck fleet send --reply <text>` (the app shows it beside the message box). If you act on it, read the page again afterwards and update every section whose content the outcome changed.\n\n\
 ## Page buttons\n\n\
 Each button has a stable `id` of its own, of at most 256 characters, and one of two attributes:\n\n\
@@ -2763,6 +2763,9 @@ mod tests {
             ("&#32;&sol;clear", "/"),
             ("&nbsp;&excl;ls", "!"),
             ("&num;2997: option A", "#"),
+            ("&ensp;/clear", "/"),
+            ("&NonBreakingSpace;&ThickSpace;!ls", "!"),
+            ("&nbsp/clear", "/"),
         ] {
             for words in ["`option-a`", &format!("starts with `{leader}`"), "a word"] {
                 assert_refused_naming(&prompting("id=\"option-a\"", prompt), "page", words);
@@ -2775,6 +2778,12 @@ mod tests {
                 "{prompt:?}"
             );
         }
+
+        // A button a page never shows is not one a user can press.
+        let unused = page(
+            r#"<template><button id="t" data-fleet-prompt="/clear">T</button></template><button id="b" data-fleet-prompt="Go">B</button><plaintext><button id="p" data-fleet-prompt="!ls">P</button>"#,
+        );
+        assert!(validate_view(unused.as_bytes()).is_ok());
 
         let none = BTreeMap::new();
         assert!(
