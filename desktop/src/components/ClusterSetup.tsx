@@ -56,6 +56,7 @@ import {
   type SetupForm,
   type ShownCommand,
   type Tools,
+  withProgress,
 } from "../lib/clusterSetup";
 import { CredentialRows, shownAs } from "./CredentialRows";
 
@@ -370,7 +371,7 @@ export function ClusterSetup({
     writesRound.current += 1;
     setProgress([]);
     setScreen({ kind: "installing", running: true });
-    api.install(target, chosen, (line) => { if (mounted.current) setProgress((lines) => [...lines, line]); }).then(
+    api.install(target, chosen, (line) => { if (mounted.current) setProgress((lines) => withProgress(lines, line)); }).then(
       (outcome) => {
         if (!mounted.current) return;
         if (outcome.outcome === "added") { setReadiness(undefined); setScreen({ kind: "added", deck: outcome.deck }); }

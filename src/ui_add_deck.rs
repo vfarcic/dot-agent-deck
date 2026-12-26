@@ -445,7 +445,7 @@ pub(super) fn drain(ui: &mut UiState) {
                 deck.finding = false;
                 deck.found = Some(result);
             }
-            Answer::Progress(progress) => deck.progress.push(progress),
+            Answer::Progress(progress) => note_progress(&mut deck.progress, progress),
             Answer::Installed(result) => {
                 deck.installing = false;
                 match result {
@@ -905,6 +905,15 @@ fn install(deck: &mut AddDeck) {
     }
     let form = deck.form.clone();
     begin_install(deck, button, form);
+}
+
+/// Add `progress` to `list`: what a step ended with takes the place of its
+/// line saying that it runs. The desktop's is `withProgress`.
+fn note_progress(list: &mut Vec<Progress>, progress: Progress) {
+    if matches!(progress.update, StepUpdate::Done(_) | StepUpdate::Failed(_)) {
+        list.retain(|line| line.step != progress.step || line.update != StepUpdate::Running);
+    }
+    list.push(progress);
 }
 
 /// Run the install `button` asks for, on a thread of its own.
@@ -2122,7 +2131,7 @@ mod tests {
                 update: StepUpdate::Running,
             },
         ] {
-            ui.add_deck.progress.push(progress);
+            note_progress(&mut ui.add_deck.progress, progress);
         }
         let (text, targets) = drawn(&ui, 100, 30);
         insta::assert_snapshot!("add_deck_installing", text);
@@ -2136,11 +2145,14 @@ mod tests {
         assert_eq!(ui.add_deck.screen, Screen::Installing);
         ui.add_deck.installing = false;
         ui.add_deck.install_failed = Some("helm failed".into());
-        ui.add_deck.progress.push(Progress {
+        let failed = Progress {
             step: Step::Helm,
             update: StepUpdate::Failed(format!("Error: bad value {}", TOKENS[0])),
-        });
+        };
+        note_progress(&mut ui.add_deck.progress, failed);
         let (text, _) = drawn(&ui, 100, 30);
+        assert_eq!(text.matches(Step::Helm.label()).count(), 1, "{text}");
+        assert!(!text.contains('…'), "no step still runs: {text}");
         assert!(text.contains("Nothing after the failed step ran"), "{text}");
         key(&mut ui, KeyCode::Esc);
         assert_eq!(ui.add_deck.screen, Screen::Settings);

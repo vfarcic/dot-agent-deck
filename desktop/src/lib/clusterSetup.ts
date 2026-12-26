@@ -147,6 +147,15 @@ export type Installed = { outcome: "added"; deck: AddedDeck } | { outcome: "show
 
 export type InstallStep = "check" | "prepare" | "helm" | "start" | "add";
 
+/**
+ * `lines` with `line` added: what a step ended with takes the place of its
+ * line saying that it runs. The TUI's is `note_progress` (`src/ui_add_deck.rs`).
+ */
+export function withProgress(lines: readonly InstallProgress[], line: InstallProgress): InstallProgress[] {
+  const ended = line.update.update === "done" || line.update.update === "failed";
+  return [...lines.filter((earlier) => !ended || earlier.step !== line.step || earlier.update.update !== "running"), line];
+}
+
 export type StepUpdate = { update: "running" } | { update: "note"; text: string } | { update: "done"; text: string } | { update: "failed"; text: string };
 
 export interface InstallProgress {

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { CLUSTER_SETUP_WORDS as WORDS, fixtureClusterSetupApi, type ClusterSetupApi } from "../lib/clusterSetup";
+import { CLUSTER_SETUP_WORDS as WORDS, fixtureClusterSetupApi, withProgress, type ClusterSetupApi, type InstallProgress } from "../lib/clusterSetup";
 import { ClusterDeckReadiness, ClusterSetup } from "./ClusterSetup";
 
 /* A made-up key of a shape the deck refuses; never a real one. */
@@ -80,6 +80,16 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
     const lines = await screen.findByTestId("cluster-setup-check");
     expect(lines).toHaveTextContent(/\[ok\s*\] Cluster: kind-dot answered/);
     expect(lines).toHaveTextContent("Name: no deck named team-deck in namespace dot-agent-deck");
+  });
+
+  /// Scenario: A step of the install runs, notes something and fails: its line saying that it runs is gone, and the note and the failure are shown.
+  it("desktop/cluster-setup/002: a step that ended no longer shows as running", () => {
+    const lines = [
+      { step: "check", update: { update: "running" } },
+      { step: "check", update: { update: "note", text: "reading the cluster" } },
+      { step: "check", update: { update: "failed", text: "no Substrate" } },
+    ] as const;
+    expect(lines.reduce<InstallProgress[]>(withProgress, []).map((line) => line.update.update)).toEqual(["note", "failed"]);
   });
 
   /// Scenario: Press i with no agent size: Agent CPU and Agent memory are refused and nothing installs. Give a size and a custom credential that ends in its prefix's space, and press i: the install is given both as typed, each step is shown done in turn, then the Added screen says the deck is on this computer, waits for the Substrate owner's step with the command to give them, asks again on its own, and Open it now shows the new deck.
