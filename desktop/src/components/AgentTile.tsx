@@ -27,7 +27,7 @@ import { displayBackgroundWork, displayUptime } from "../lib/displayText";
 import { agentTitle } from "../lib/agentNames";
 import { configActionVerb, OVERVIEW_CLOCK_TICK_MS } from "./AgentOverview";
 import { PullRequestBadge } from "./PullRequestBadge";
-import { OpenPullRequest } from "../lib/prBrowser";
+import { OpenPullRequest } from "../lib/githubLinks";
 import { questionBadgeText } from "../lib/questionAge";
 import { TerminalViewport } from "./TerminalViewport";
 import { reportRefusal, type AppControls } from "../lib/appControls";
@@ -183,7 +183,7 @@ export function AgentTile({
   generateConfig,
 }: AgentTileProps) {
   const generateContext = generateConfig?.context;
-  /* PRD #1401 — the badge opens the in-app browser where the shell offers one. */
+  /* PRD #1401 — the badge opens the pull request where the shell offers it. */
   const openPullRequest = useContext(OpenPullRequest);
   /* PRD #1666 part 2 (G-fix6): keystrokes and sizes carry the incarnation of
      the record this tile renders, so they reach the session attached for that

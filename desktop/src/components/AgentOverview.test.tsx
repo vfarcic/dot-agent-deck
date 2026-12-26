@@ -43,7 +43,7 @@ import { DeckShell } from "../App";
 import logoUrl from "../assets/logo.svg";
 import { agentDomKey, agentKey, AgentOverview, ALL_OVERVIEW_COLUMNS, countByStatus, OVERVIEW_CLOCK_TICK_MS, anonymousOrchestrationKey, DEFAULT_OVERVIEW_COLUMNS, gridTemplateFor, groupAgents, groupKey, hoistedCwdOf, orderedColumns, OVERVIEW_COLUMNS_STORAGE_KEY, PERMANENT_COLUMN, readStoredColumns, type OverviewAgent, type OverviewGroupKind, overviewFilterFacts, toOverviewAgent } from "./AgentOverview";
 import { filterDashboardAgents } from "../lib/dashboardFilter";
-import { OpenPullRequest } from "../lib/prBrowser";
+import { OpenPullRequest } from "../lib/githubLinks";
 
 // Existing overview/deck navigation cases exercise the experimental surface.
 // Each shipped-default case below removes this query parameter explicitly.
@@ -1827,11 +1827,11 @@ describe("AgentOverview", () => {
   });
 
   /**
-   * Scenario: click the badge on an overview row. The pull request opens in
-   * the in-app browser for that agent on its own deck, and the agent's pane
-   * does not also open; without an in-app browser the badge is plain text.
+   * Scenario: click the badge on an overview row. The app is asked to
+   * open that agent's pull request on its own deck, and the agent's pane does
+   * not also open; where nothing can open it the badge is plain text.
    */
-  it("opens the pull request in the app from the row's badge, without opening the pane (PRD #1401)", () => {
+  it("opens the pull request from the row's badge, without opening the pane (PRD #1401)", () => {
     const onNavigate = vi.fn();
     const openPullRequest = vi.fn();
     const snapshot = createFixtureSnapshot("connected");

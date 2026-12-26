@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
 import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered, normalizeFleetViews } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
-import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
 import { FLEET_PAGE_BRIDGE } from "../lib/fleetPage";
 import { COMPOSED_AT, DECK, HTML_PAGE, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, htmlPageViews, messagesWith, type FleetViews } from "../test/fleetView";
 
@@ -37,22 +36,13 @@ function checkedReference(kind: "issue" | "pull_request", number = 7) {
   };
 }
 
-function browserHost() {
-  return {
-    available: true, open: vi.fn(async () => undefined), setBounds: vi.fn(async () => undefined),
-    setVisible: vi.fn(async () => undefined), back: vi.fn(async () => undefined),
-    openExternal: vi.fn(async () => undefined), close: vi.fn(async () => undefined), signOut: vi.fn(async () => undefined),
-    onClosed: vi.fn(() => () => undefined),
-  } satisfies PrBrowserHost;
-}
-
 function drawShell(views: FleetViews) {
-  const runtime = fleetRuntime(views);
+  const openGithubPage = vi.fn(async (_url: string): Promise<string | undefined> => undefined);
+  const runtime = { ...fleetRuntime(views), openGithubPage };
   runtime.getSettings = vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: undefined }));
-  const host = browserHost();
-  render(<PrBrowserHostContext.Provider value={host}><DeckShell runtime={runtime} initialView={{ kind: "overview" }} /></PrBrowserHostContext.Provider>);
+  render(<DeckShell runtime={runtime} initialView={{ kind: "overview" }} />);
   fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
-  return { runtime, host };
+  return { runtime, openGithubPage };
 }
 
 function opener(reference: HTMLElement): HTMLElement {
@@ -281,19 +271,17 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(field).toHaveValue("");
   });
 
-  /// Scenario: open Fleet with an issue or PR whose composition supplies a fake title and URL. The deck's checked title appears, and clicking its reference opens that checked GitHub page in the app's browser.
-  it.each(["issue", "pull_request"] as const)("desktop/fleet-view/017: %s shows the checked title and opens the in-app browser", async (kind) => {
+  /// Scenario: open Fleet with an issue or PR whose composition supplies a fake title and URL. The deck's checked title appears, and clicking its reference opens that checked GitHub page in the user's browser.
+  it.each(["issue", "pull_request"] as const)("desktop/fleet-view/017: %s shows the checked title and opens it in the user's browser", async (kind) => {
     const views = fleetViews(messagesWith([{ id: "reference", component: "DeckRef", kind, repo: REPO, number: 7, title: "DISPATCHER-FAKE-TITLE", url: UNTRUSTED_URL }]));
     const fact = checkedReference(kind);
     views.dispatchers[0].checkedRefs = { reference: fact };
-    const { host } = drawShell(views);
+    const { openGithubPage } = drawShell(views);
     const reference = screen.getByTestId("fleet-view-ref-reference");
     expect(reference).toHaveTextContent(CHECKED_TITLE);
     expect(reference).not.toHaveTextContent("DISPATCHER-FAKE-TITLE");
     await act(async () => { fireEvent.click(opener(reference)); });
-    expect(screen.getByTestId("pr-browser")).toHaveAccessibleName(new RegExp(`${kind === "issue" ? "Issue" : "Pull request"} #7`));
-    await waitFor(() => expect(host.open).toHaveBeenCalledWith(fact.url, expect.any(Object)));
-    expect(host.openExternal).not.toHaveBeenCalled();
+    await waitFor(() => expect(openGithubPage).toHaveBeenCalledWith(fact.url));
   });
 
   /// Scenario: a reference has no check, a pending check, or a failed check, and the view contains URLs in its prose and optional fields. No reference becomes an opener and clicking the prose opens no page.
@@ -303,15 +291,14 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
       { id: "prose", component: "Text", text: UNTRUSTED_URL },
     ]));
     if (status !== "absent") views.dispatchers[0].checkedRefs = { reference: { ...checkedReference("issue"), result: { status, reason: "not_found" } } };
-    const { host } = drawShell(views);
+    const { openGithubPage } = drawShell(views);
     const external = vi.spyOn(window, "open").mockImplementation(() => null);
     const reference = screen.getByTestId("fleet-view-ref-reference");
     expect(reference.matches("a[href], button, [role=link], [role=button]")).toBe(false);
     expect(within(reference).queryByRole("link")).toBeNull();
     expect(within(reference).queryByRole("button")).toBeNull();
     fireEvent.click(screen.getByText(UNTRUSTED_URL));
-    expect(screen.queryByTestId("pr-browser")).toBeNull();
-    expect(host.open).not.toHaveBeenCalled();
+    expect(openGithubPage).not.toHaveBeenCalled();
     expect(external).not.toHaveBeenCalled();
     expect(document.querySelector(`a[href="${UNTRUSTED_URL}"]`)).toBeNull();
   });
@@ -322,13 +309,13 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     const checkedUrl = `https://github.com/${REPO}/commit/${commit}`;
     const views = fleetViews(messagesWith([{ id: "main", component: "DeckRef", kind: "main-ci", repo: REPO, url: UNTRUSTED_URL }]));
     views.dispatchers[0].checkedRefs = { main: { type: "main_ci", repo: REPO, result: { status: "checked", branch: "main", commit, url: checkedUrl, state: "failing", checked_at: COMPOSED_AT, stale: false } } };
-    const { host } = drawShell(views);
+    const { openGithubPage } = drawShell(views);
     const reference = screen.getByTestId("fleet-view-ref-main");
     expect(reference).toHaveTextContent("main CI");
     expect(reference).toHaveTextContent("failing");
     await act(async () => { fireEvent.click(opener(reference)); });
-    await waitFor(() => expect(host.open).toHaveBeenCalledWith(checkedUrl, expect.any(Object)));
-    expect(host.open).not.toHaveBeenCalledWith(UNTRUSTED_URL, expect.anything());
+    await waitFor(() => expect(openGithubPage).toHaveBeenCalledWith(checkedUrl));
+    expect(openGithubPage).not.toHaveBeenCalledWith(UNTRUSTED_URL);
   });
 
   /// Scenario: the deck resolves an AgentRef to a live unit. Clicking that reference opens that unit's terminal pane over Fleet.

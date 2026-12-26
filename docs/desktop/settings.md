@@ -1,6 +1,6 @@
 # Settings
 
-**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with six sections: **Appearance**, **Daemons**, **Zoom**, **Notifications**, **GitHub** and **What's new**. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md).
+**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with five sections: **Appearance**, **Daemons**, **Zoom**, **Notifications** and **What's new**. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md).
 
 ## Appearance
 
@@ -21,10 +21,6 @@ Either modifier works on every platform, also while an agent's terminal has focu
 ## Notifications
 
 **Notify when a question waits** sets how long a question an agent asked (a permission prompt, a menu or a form) may wait unanswered before the app sends one notification for it: after 5, 10, 15, 30 or 60 minutes, or **Off**. The default is 10 minutes. The TUI has the same notification, set with `dot-agent-deck config set notifications.question_after_minutes <minutes>`; [When a question waits](../session-management.md#when-a-question-waits) describes both.
-
-## GitHub
-
-**Sign out of GitHub** ends the GitHub sign-in of the app's [pull request page](dashboard.md#read-a-pull-request-in-the-app); wait until it says `Signed out`. Your system browser's sign-in is not affected. If it says `Could not sign out`, or on macOS before 14 (Sonoma), where the button cannot sign out, sign out on GitHub's page itself (your avatar, then **Sign out**). The TUI opens pull requests in your system browser, so it has no such setting.
 
 ## What's new
 

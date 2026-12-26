@@ -388,12 +388,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "fleet-view-reference-hover",
-        description: "The same Fleet view with the pull request's checked reference under the pointer and keyboard focus: its title and badge are the button that opens it in the app's browser (issue #2616).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-reference-browser",
-        description: "The app's own browser on pull request #412, opened by clicking its reference on the Fleet view (issue #2616).",
+        description: "The same Fleet view with the pull request's checked reference under the pointer and keyboard focus: its title and badge are the button that opens it in the user's browser (issue #2616).",
         clients: &[Client::Desktop],
     },
     Scenario {
