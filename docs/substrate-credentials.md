@@ -16,7 +16,7 @@ A deck has one list of credentials, fixed when it is installed. Each row says wh
 
 Each value is sent only to the hosts in its row. Allowing a site for agents adds no credential to it.
 
-The agent starts with a placeholder where the key would be, such as `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` and a `~/.codex/auth.json` sign-in for Codex, `GH_TOKEN` for `gh`, and a git setting that sends the placeholder to each git host. Substrate's gateway swaps the placeholder for the Secret's value on the agent's requests to that host, so the key is never in the sandbox. An agent whose credential is not listed starts without it. A pane restarted as another agent, such as Codex in place of Claude Code, gets the new agent's credential and loses the old one's.
+The key is never in the sandbox: the agent starts with a placeholder where it would be, such as `ANTHROPIC_API_KEY`, `CODEX_API_KEY` or `GH_TOKEN`, and Substrate swaps it for the Secret's value on requests to that host. An agent whose credential is not listed starts without it. A pane restarted as another agent, such as Codex in place of Claude Code, gets the new agent's credential.
 
 An agent in Substrate does not get your environment variables. To give it one that is not a secret, write it into the **Command** you start it with, as in `RUST_LOG=debug claude`.
 
@@ -120,9 +120,9 @@ An agent in Substrate reaches these hosts, and is blocked from every other:
 
 **GitHub with `network.defaults` off.** An agent then reaches `github.com` with a credential for that host, such as `git:github.com`, or when `github.com` is in `network.allow` or allowed for that agent. A public repository needs no credential, only the site.
 
-Changing either setting reaches the agents already running too, also when it takes a site out. A change that adds a site is refused, and nothing is saved, when a running agent has no room for it; one that only takes sites out is always saved.
+Changing either setting reaches the agents already running too. A change that adds a site is refused when a running agent has no room for it.
 
-An agent's list holds at most 256 entries, a wildcard such as `*.example.org` counting once. An agent whose list would be longer does not start, and the deck says how long the list is.
+An agent's list holds at most 256 entries. An agent whose list would be longer does not start, and the deck says how long the list is.
 
 ## When an agent is blocked
 
@@ -138,9 +138,9 @@ Allow a site in either client or from the CLI:
 
 When a site cannot be allowed for an agent, the list and the CLI say why. **Allow on this deck** saves nothing when a running agent's list is full.
 
-A running agent the cluster refuses after **Allow on this deck** keeps its list: the message names it, its card says `Network not updated` (after its blocked sites, if any), and its **Blocked hosts** list says why, in both clients. The deck tries that agent again later on its own; to let it reach one site before then, use **Allow for this agent**.
+A running agent the cluster refuses after **Allow on this deck** keeps its list: its card says `Network not updated`, and its **Blocked hosts** list says why. The deck tries again on its own; to let it reach one site before then, use **Allow for this agent**.
 
-While a saved network setting (`network.allow` or `network.defaults`) is not valid, for example after `substrate.toml` was edited by hand, the deck refuses to allow a site, to change its network or to restart an agent, and names the setting. Running agents keep what they can reach. Correct it with `dot-agent-deck substrate set`.
+While a saved network setting is not valid, for example after `substrate.toml` was edited by hand, the deck does not allow a site or restart an agent, and names the setting. Correct it with `dot-agent-deck substrate set`.
 
 Sites allowed for an agent stay allowed when the agent is restarted in its pane. When a site allowed on the deck no longer fits in its list, it restarts without it and its card says `Network not updated`.
 

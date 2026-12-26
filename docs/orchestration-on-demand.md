@@ -66,7 +66,7 @@ On a deck on your own machine or a server, every instance works in the orchestra
 
 The deck does not create those worktrees itself, and how your team divides its work is yours to decide: put it in the orchestrator's `prompt_template`, or ask the orchestrator in its pane.
 
-A deck installed in a cluster [does not run orchestrations yet](substrate.md#run-an-agent-in-substrate).
+On a deck installed in a cluster, an orchestration [starts from a git repository](substrate.md#run-an-agent-in-substrate).
 
 ## Seeing and closing instances yourself
 

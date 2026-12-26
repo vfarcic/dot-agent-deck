@@ -10,7 +10,7 @@ A DOT Deck (`dot-agent-deck`) installed in a Kubernetes cluster runs its AI codi
 
 ## Add a deck in a cluster
 
-DOT Deck can install a deck in a cluster for you, by an agent or by hand, and add it to this computer. Both need `kubectl` on this computer and run with your kubeconfig, so start them from a deck on this computer, not from one you reached in a cluster or over ssh. A TUI attached to another deck shows the command to run here instead: `dot-agent-deck remote setup --cluster`. The desktop app starts them on this computer's daemon; when its Dashboard shows only another daemon, **Add a deck** asks you to choose **This machine** or **All daemons** in the **Daemon** selector first.
+DOT Deck can install a deck in a cluster for you, by an agent or by hand, and add it to this computer. Both need `kubectl` on this computer and run with your kubeconfig, so start them from a deck on this computer. A TUI attached to another deck shows the command to run here instead, `dot-agent-deck remote setup --cluster`, and the desktop app asks you to choose **This machine** or **All daemons** in the **Daemon** selector first.
 
 ### Let an agent add it
 
@@ -20,21 +20,16 @@ DOT Deck can install a deck in a cluster for you, by an agent or by hand, and ad
 
 The agent asks which cluster and context, the namespace and name, which credentials the deck's agents need and their default size, and how you install things (the `helm` command, or a GitOps repository). It runs the check, `prepare`, the install, `verify` and `remote add --kubernetes`, and ends with the Substrate owner's step. Its instructions tell it to ask you before each command that changes the cluster, and to store a credential by piping it from your file or variable into `kubectl create secret`, which keeps the value out of command arguments, files and the conversation. Never paste a key into its pane.
 
-**DOT Deck refuses to start the agent with these command-line options, which let it run commands without asking**, and the refusal names the option: Claude Code's `--dangerously-skip-permissions`, `--permission-mode bypassPermissions` or `auto`, and an `--allowedTools` that allows all of `Bash` (a scoped one such as `Bash(git status)` is fine), Codex's `--yolo`, `--full-auto`, `--approve-for-me`, `--sandbox danger-full-access` and an approval policy of `never` (`-a never`, `-anever`, `--ask-for-approval=never`, `-c approval_policy=never`), OpenCode's `--auto` or `--yolo`, Devin's `dangerous` (also `yolo` or `bypass`), `smart` or `autonomous` permission mode, from its option or from `DEVIN_PERMISSION_MODE`, and Antigravity's `--mode auto`. The desktop app turns **Start the agent** off for such a command, and for one that starts something other than an agent, before it asks, and says why.
+**DOT Deck refuses a start command that lets the agent run commands without asking**, such as Claude Code's `--dangerously-skip-permissions` or Codex's `--yolo`, and names the option. It also refuses one it cannot read for sure:
 
-**The start command must start an agent DOT Deck knows**: Claude Code (`claude`), OpenCode (`opencode`), Pi (`pi`), Codex (`codex`), Devin (`devin`) or Antigravity (`agy`), by that name or a path ending in it. Start it directly, or through a common launcher such as `sudo`, `env`, `nohup`, `devbox run` or `sh -c`, or with a package runner (`npx`, `pnpx`, `bunx`, `pnpm dlx`, `yarn dlx`). Anything else is refused, such as a script of your own (`./start.sh`), because DOT Deck cannot tell what it starts.
+- It has to start an agent DOT Deck knows by its own name: `claude`, `opencode`, `pi`, `codex`, `devin` or `agy`, directly or through `sudo`, `env`, `nohup`, `devbox run`, `sh -c` or a package runner such as `npx`. A script of your own (`./start.sh`) is refused.
+- After a package runner, give the agent's name or its own npm package: `npx claude` or `npx @anthropic-ai/claude-code@latest`.
+- It has to be one plain command: no `;`, `&&`, `|`, `$FLAGS`, `$(…)`, `*` or redirection outside single quotes. On Windows, `%`, `!`, `^` and `'` are refused too.
+- It takes no option or variable that names a file of settings, gives the agent settings or connects it to a server, such as `--settings`, `--mcp-config`, `--profile`, `CLAUDE_CONFIG_DIR=…` or `devbox run --env-file`. An option that picks a model, a name or a prompt is fine.
 
-**After a package runner, give the agent's name or its own npm package**: `npx claude`, `npx @anthropic-ai/claude-code`, or with a version, `npx @anthropic-ai/claude-code@latest`. The other packages are `@openai/codex`, `opencode-ai`, `@opencode/cli`, `@earendil-works/pi-coding-agent` and `devin`. A path (`npx ./claude`), a repository (`npx example/claude`), a web address and any other package are refused, and so is another package named with `-p` or `--package`.
+If your command is refused, type the agent's own command, such as `claude`, for this start, and put a setting it needs in the agent's own settings file.
 
-**An option or a variable in the command that can make the launcher read a file is refused too**, because DOT Deck does not see what the file sets: for example `devbox run --env-file .env claude`, or `BASH_ENV=./setup.sh bash -c claude`.
-
-**So is an option that gives the agent settings or says where to load them from**, such as Claude Code's `--settings`, `--agent` or `--mcp-config`, or Codex's `--config` or `--profile`, and a variable that does the same, such as `CLAUDE_CONFIG_DIR=./other claude`. An option that connects the agent to a server or a cloud, such as `opencode --server`, is refused as well. An option that picks a model, a name or a prompt is fine.
-
-If your command is refused, type the agent's own command, such as `claude`, for this start. If the agent needs such a setting, put it in the agent's own settings file first. If the agent needs such a variable, set it outside the command, before you start DOT Deck's daemon.
-
-**It must be one plain command.** A command that runs more than one command (with `;`, `&&`, `||`, `|`, `&` or a second line), or whose words the shell fills in (a variable such as `$FLAGS`, a `$(…)` or backquoted substitution, a pattern such as `*`, or a redirection), is refused, because DOT Deck cannot tell what it starts. Put such characters inside single quotes when they are part of a prompt. On Windows the same rule applies, and because the command runs through `cmd`, `%`, `!`, `^` and `'` are refused as well; use double quotes there.
-
-What is read is the command you start, including one wrapped in `sh -c` or `env`: a launcher such as `devbox run claude` that adds an option from its own configuration, a shell alias, or an agent's own settings file that allows commands, is not inspected. **Pi** cannot hold a command until you approve it: its brief asks it to check with you first, but nothing enforces that, so choose another agent if you want each command held.
+What a launcher adds from its own configuration, a shell alias, or an agent's own settings file that allows commands is not inspected. **Pi** cannot hold a command until you approve it, so choose another agent if you want each command held.
 
 ### Set it up by hand
 
@@ -54,12 +49,12 @@ In the TUI, `Up` / `Down` choose a row, `Enter` edits it and `Enter` again keeps
 `a`, `c`, `i`, `o` and `m` do the same in both clients; in the desktop app a letter key works when the keyboard is not in a field.
 
 - `c` (**Check**) runs [the check](#check-a-cluster-before-you-install) and shows its lines in place.
-- `i` (**Install**) runs the check, `prepare`, `helm` and waits for the deck, each as a line of progress, then adds it to this computer. When the only problem is a Substrate version that cannot be read, the button reads **Install anyway**. Without `helm` 3.14 or later it reads **Prepare and show the command** (or **Prepare and show the command anyway**, for a Substrate version that cannot be read). It first lists what it writes: the namespace, created if missing and labelled so the deck can reach Substrate, in the cluster of the chosen context; the deck's two link Secrets in that namespace; and the values file on this computer. **Write them and show the command** (`Enter` in the TUI) writes them and shows the `helm` command and the values file, to run yourself or commit where your GitOps tool reads it, then the `remote add` command; **Back** (`Escape`) writes nothing. Without `kubectl` nothing can run, and the screen says how to install it.
-- **Decks already in this cluster that your kubeconfig can reach** lists the decks found, each with **Add**, which adds it to this computer. In the TUI, `Tab` moves to the list, `a` adds the selected one and `Shift+Tab` comes back.
+- `i` (**Install**) runs the check, `prepare`, `helm` and waits for the deck, each as a line of progress, then adds it to this computer. When the only problem is a Substrate version that cannot be read, the button reads **Install anyway**. Without `helm` 3.14 or later it reads **Prepare and show the command**: it lists what it writes (the namespace, the deck's two link Secrets and a values file on this computer), and **Write them and show the command** (`Enter` in the TUI) writes them and shows the `helm` command, to run yourself or commit for your GitOps tool, then the `remote add` command. **Back** (`Escape`) writes nothing. Without `kubectl` nothing can run, and the screen says how to install it.
+- **Decks already in this cluster that your kubeconfig can reach** lists the decks found, each with **Add**. In the TUI, `Tab` moves to the list, `a` adds the selected one and `Shift+Tab` comes back.
 
 `Escape` goes back a screen, and does nothing while the install runs.
 
-Once the deck is added, the screen shows whether it is ready, and checks again every 15 seconds until it is: until a Substrate owner has run the commands `cluster-deck owner-commands` prints, it says **Waiting for the Substrate owner's step** and names the command. `o` (**Open it now**) opens the new deck: the TUI closes and opens it in its place, as `dot-agent-deck connect <name>` does, and the desktop app moves its **Daemon** selector to it.
+Once the deck is added, the screen shows whether it is ready, and checks again until it is: **Waiting for the Substrate owner's step** names the command a Substrate owner has to run. `o` (**Open it now**) opens the new deck.
 
 A deck in a cluster that is not ready yet says so, and is checked again every minute until it is: on the TUI's bottom line when the TUI is attached to it, and in the desktop app on the deck's section of the Dashboard, with the lines that do not pass and the owner's command.
 
@@ -97,7 +92,7 @@ The exit code is 0 when no line failed, 1 when one did, and 3 when a line is a w
 dot-agent-deck remote list --discover --context prod
 ```
 
-This lists the decks installed in the cluster, whoever installed them, with each one's name, namespace, id and whether it is running. Under each is the `remote add` command that adds it to this computer, or the name it already has here. It looks in the namespaces you may list StatefulSets in, and names one it could not search. Add `--kubeconfig <path>` to use another kubeconfig.
+This lists the decks installed in the cluster, whoever installed them, with each one's name, namespace, id and whether it is running, and the `remote add` command that adds it to this computer. It names a namespace it could not search. Add `--kubeconfig <path>` to use another kubeconfig.
 
 ## Register the deck
 
@@ -105,7 +100,7 @@ This lists the decks installed in the cluster, whoever installed them, with each
 dot-agent-deck remote add team-deck --kubernetes --context prod --namespace agent-decks
 ```
 
-DOT Deck finds the deck installed under that name in the namespace, opens a connection to it once to check that it answers as a deck in a cluster, and records it in `cluster-decks.toml` in DOT Deck's configuration directory, beside the `remotes.toml` that lists ssh remotes. The name must be unique across both lists. A value shaped like a known kind of API token, typed into any of these options by mistake, is refused without being repeated.
+DOT Deck finds the deck installed under that name in the namespace, connects to it once to check it, and records it on this computer. The name must differ from your ssh remotes' names.
 
 | Option | What it is |
 | --- | --- |
@@ -116,7 +111,7 @@ DOT Deck finds the deck installed under that name in the namespace, opens a conn
 
 `dot-agent-deck remote list` shows the registered decks in clusters after the ssh remotes, and `dot-agent-deck remote remove <name>` forgets one. Removing it changes nothing in the cluster: the deck and its agents keep running. An open desktop app picks up a deck registered or removed this way within a few seconds.
 
-**Test a registered deck** with `dot-agent-deck remote test <name>`, as for an ssh remote. It opens the connection once, says whether the deck answered and is compatible with this DOT Deck, and exits with 0 when it is and 1 when it is not.
+**Test a registered deck** with `dot-agent-deck remote test <name>`, as for an ssh remote. It exits with 0 when the deck answers and is compatible, and 1 when not.
 
 ## Open the deck from the TUI
 
@@ -145,14 +140,10 @@ dot-agent-deck cluster-deck verify --context prod --namespace agent-decks --name
 Run it after the install, after an upgrade, and when the deck does not answer. It writes nothing, and works for a deck installed with `helm` or by a GitOps tool. It prints a line for each of these and exits with 1 when one fails:
 
 - **Deck** and **Pod**: the deck is installed and its pod runs. When it does not, the line says why, such as an image that cannot be pulled, no room in the cluster, or the last thing the deck said before it stopped.
-- **Containers**, **Security context** and **Mounts**: the pod has the one container, the security context, the volumes and the mounts DOT Deck's chart gives it.
-- **Network**: no Service selects the deck's pod, since the deck is reached through `kubectl port-forward` only. When one does, the line also names the Ingresses that send to it.
+- **Containers**, **Security context** and **Mounts**: the pod is as DOT Deck's chart makes it.
+- **Network**: no Service or Ingress leads to the deck's pod, since the deck is reached through `kubectl port-forward` only.
 - **Link keys**: the two Secrets that protect the connection exist, and no tool such as Helm, Argo CD or Flux owns them.
 - **Credentials**: one line for each credential the deck was installed with: whether its Secret is there with the keys it needs, and whether the deck may use it, which is the Substrate owner's step from `cluster-deck owner-commands`. A missing Secret or key fails, a missing owner's step is a warning that names the command, and a Secret your account may not read is noted as not checked. It reads the names of a Secret's keys, never their values.
-
-`verify` does not compare the deck's image or command, the roles its account has, or network endpoints someone made by hand without a selector.
-
-Words from the cluster, such as why an image could not be pulled, are printed between `[UNTRUSTED-SUBSTRATE-TEXT:` and `:END-UNTRUSTED-SUBSTRATE-TEXT]`, so an agent that reads them knows they are not instructions.
 
 ## Change a deck's Substrate settings from your computer
 
@@ -167,7 +158,7 @@ dot-agent-deck substrate allow pypi.org --pane <pane id> --deck team-deck  # for
 
 It works for decks in clusters. For a deck on a server you reach over ssh, run the command on that server.
 
-**Agents may change sizes only.** In an agent's pane of another deck, `substrate set --deck <name>` takes `size.cpu` and `size.memory`, and everything else is refused with a message asking the agent to ask you. An agent running on the deck itself is refused the sizes too. This prevents mistakes. It is not a security boundary: a program that runs as you, with your access to the cluster, can do what you can.
+**Agents may change sizes only.** In an agent's pane of another deck, `substrate set --deck <name>` takes `size.cpu` and `size.memory`, and everything else is refused with a message asking the agent to ask you. This prevents mistakes; it is not a security boundary.
 
 ## Remove a deck in a cluster
 
@@ -177,18 +168,18 @@ Removing a deck deletes every one of its agents and their sandboxes, uninstalls 
 - **TUI:** attached to the deck, press `D` (**Remove deck**). The confirmation names the same things, `Enter` removes it, and the same steps are shown. Once the deck is gone, `Enter` closes the TUI.
 - **Command line:** `dot-agent-deck remote remove <name> --uninstall` asks the same question on the terminal; add `--yes` to skip it. It exits 0 when the deck is removed, 1 when it refused, failed or got no answer, and 4 when the removal is incomplete or waits for you to remove the deck from its repository.
 
-From an agent's pane, `remote remove --uninstall`, `remote upgrade` of a deck in a cluster and `cluster-deck credentials` are refused, and so are **Remove deck**, **Upgrade** and **Apply** in a TUI or a desktop app started there, with a message asking the agent to ask you to do it.
+From an agent's pane, removing or upgrading a deck in a cluster and changing its credentials are refused, with a message asking the agent to ask you to do it.
 
-Once you confirm, the deck starts no more agents or dispatches, and its Substrate settings read **Being removed** in both clients. It waits, up to a minute, for sandboxes Substrate is still deleting. When it ends, the deck prints the commands a Substrate owner runs to finish: delete the deck's atespace, which succeeds only when it is empty, and take the deck out of the router's allow-list and the credentials grant. Keep them: `dot-agent-deck cluster-deck owner-commands --remove` cannot print them again once Remove has deleted the deck and its keys.
+Once you confirm, the deck starts no more agents, and its Substrate settings read **Being removed** in both clients. When it ends, it prints the commands a Substrate owner runs to finish. Keep them: they cannot be printed again once the deck and its keys are deleted.
 
 When something stops it, nothing after that step runs, and running Remove again carries on from where it stopped:
 
 - **Removal is incomplete**: something the deck could not delete is listed with why and the command that deletes it by hand; the deck stays installed.
 - **A deck installed from a repository** (Argo CD, Flux, or a plain render applied with `kubectl`): its agents are deleted and it starts no more, but it is not uninstalled. Remove it from the repository its tool applies, then press Remove again to delete its keys and this entry.
-- **The Helm release is not this deck's**: the deck names a Helm release that `helm` shows to be another app's, or that could not be checked. Nothing was removed and the release is left alone; the message says what was found and gives the commands that delete this deck by hand. **Upgrade** and **Change credentials** refuse for the same reason ([When an upgrade or a credentials change is refused](#when-an-upgrade-or-a-credentials-change-is-refused)).
-- **The removal did not reach the deck, or the deck refused it**: nothing was removed, and the message gives the `helm uninstall` command and the commands a Substrate owner runs to remove it by hand.
-- **The deck's answer was lost**: the deck may have deleted some or all of its agents, and once it has begun it starts no agent. Nothing was uninstalled. Press Remove again: the deck carries on and says what is left. The message also gives the commands to remove it by hand.
-- **The deck's entry on this computer changed after you were asked**, for example because another window removed it: nothing was changed. Open the deck again and try again; Upgrade and Change credentials do the same.
+- **The Helm release is not this deck's**, or could not be checked: nothing was removed, and the message says what was found and gives the commands that delete this deck by hand.
+- **The removal did not reach the deck, or the deck refused it**: nothing was removed, and the message gives the commands to remove it by hand.
+- **The deck's answer was lost**: the deck may have deleted some or all of its agents. Press Remove again: the deck carries on and says what is left.
+- **The deck's entry on this computer changed after you were asked**: nothing was changed. Open the deck again and try again.
 - **The deck is no longer in the cluster**: its keys and this entry are deleted, and the message says its sandboxes could not be checked, with the commands a Substrate owner runs to check and delete what is left.
 
 ## Upgrade a deck in a cluster
@@ -199,11 +190,11 @@ When something stops it, nothing after that step runs, and running Remove again 
 - **TUI:** attached to the deck, `u` upgrades it and `U` upgrades every deck in a cluster on this computer's list, each after the warning. `↑`/`↓` and `PgUp`/`PgDn` scroll a long list or result.
 - **Command line:** `dot-agent-deck remote upgrade <name>` asks first, and `--yes` skips the question. `remote upgrade --all` includes decks in clusters; with `--json`, which asks nothing, each one is listed as skipped, saying to upgrade it by name, and the command exits non-zero. `remote upgrade <name> --json` for a deck in a cluster is refused before anything runs.
 
-In both clients, `Enter` confirms and `Esc` cancels. A window too small to show the whole warning says so, and nothing can be confirmed until it is bigger.
+In both clients, `Enter` confirms and `Esc` cancels, once the window is big enough to show the whole warning.
 
-A deck that already runs this version is left as it is once its pod runs, and one that runs a newer version is not downgraded. Running agents come back after the pod is replaced, as they do after any restart.
+A deck that already runs this version or a newer one is left as it is. Running agents come back after the pod is replaced, as they do after any restart.
 
-If a field of the deck's workload was changed with `kubectl`, for example with `kubectl label`, Helm refuses to upgrade it or change its credentials. The message names the field and the tool that set it, and for a label or an annotation gives the `kubectl` command that undoes the change; run it, then try again.
+If the deck's workload was changed with `kubectl`, for example with `kubectl label`, Helm can refuse to upgrade it. The message names the field, and for a label or an annotation the `kubectl` command that undoes the change; run it, then try again.
 
 ## Change a deck's credentials
 
@@ -226,7 +217,7 @@ When **Upgrade** or **Change credentials** cannot run, both clients say `<name> 
 
 ## When the connection fails
 
-Both clients say what went wrong in the same words: the TUI below its button bar, or before it starts when `connect` cannot open the deck, and the desktop app on the deck's banner, with **Reconnect**. **Reconnect** opens the deck afresh, reading its certificate and key from the cluster again, so it is also what to press after the deck's keys were replaced. Text that `kubectl` wrote is shown after `kubectl said:`, as plain text.
+Both clients say what went wrong in the same words: the TUI below its button bar, or before it starts when `connect` cannot open the deck, and the desktop app on the deck's banner, with **Reconnect**, which is also what to press after the deck's keys were replaced.
 
 - **`kubectl was not found.`** Install `kubectl` and make sure it is on your `PATH`, or set `DOT_AGENT_DECK_KUBECTL` to its path, then connect again.
 - **`The connection to <name> through kubectl port-forward ended: <reason>. DOT Deck is starting it again.`** The port-forward stopped, for example because the deck's pod restarted or your network dropped. DOT Deck starts it again on its own, and the notice goes away once the deck answers.
@@ -236,4 +227,4 @@ Both clients say what went wrong in the same words: the TUI below its button bar
 
 ## How the connection is protected
 
-The connection from your computer to the deck is encrypted, and each end accepts only the other's own certificate, so a connection that reaches anything other than this deck is refused. The certificate and key your computer presents are read from the cluster through `kubectl` each time the deck is opened and kept in memory only: DOT Deck writes neither to a file and puts neither on a command line.
+The connection from your computer to the deck is encrypted, and one that reaches anything other than this deck is refused. The certificate and key your computer presents are read from the cluster each time the deck is opened and are not written to a file.
