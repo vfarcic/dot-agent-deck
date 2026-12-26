@@ -20,3 +20,24 @@ export type LinkAnswer = string | undefined | Promise<string | undefined>;
 
 /** Issue #2616 — open a {@link FleetReferenceTarget} in the user's browser. Provided by the shell. */
 export const OpenFleetReference = createContext<((target: FleetReferenceTarget) => LinkAnswer) | undefined>(undefined);
+
+/**
+ * One place that says why a link did not open, for clicks whose answers can
+ * arrive in any order. Call the result once per click, for the function that
+ * takes that click's answer. The click clears what the last one said. A link
+ * that opened says nothing, so it never hides another link's failure, and a
+ * failure is shown unless a later click's failure was shown first.
+ */
+export function linkAnswers(show: (why: string | undefined) => void): () => (why: string | undefined) => void {
+  let clicks = 0;
+  let shown = 0;
+  return () => {
+    const click = ++clicks;
+    show(undefined);
+    return (why) => {
+      if (why === undefined || click < shown) return;
+      shown = click;
+      show(why);
+    };
+  };
+}

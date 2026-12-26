@@ -8,7 +8,7 @@ import { createFleetPressStore, fleetPageKey, type FleetControlIdentity, type Fl
 import { FLEET_PAGE_COMPONENT, fleetPageTargetKey, fleetWebAddress } from "../lib/fleetPage";
 import { fleetPressTaken, fleetTypedNotSent, type FleetPressAnswered } from "../lib/fleetPageListing";
 import { quotedText } from "../lib/displayText";
-import type { FleetReferenceTarget, LinkAnswer } from "../lib/githubLinks";
+import { linkAnswers, type FleetReferenceTarget, type LinkAnswer } from "../lib/githubLinks";
 import type { DeckRuntimeState, FleetDelivery, FleetDispatcher, FleetViews, TypedPressStatus } from "../types";
 
 const NO_SENDING = "This window cannot send text to a dispatcher.";
@@ -99,6 +99,30 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     else next.set(key, text);
     return next;
   }), []);
+  /* Issue #3015 — the links clicked under each dispatcher, by the same key:
+     their answers can arrive in any order. A click clears what an earlier
+     link said, and leaves a notice that is not a link's, such as a
+     Refresh's. */
+  const linksClicked = useRef(new Map<string, ReturnType<typeof linkAnswers>>());
+  const linkClicked = useCallback((key: string) => {
+    let clicked = linksClicked.current.get(key);
+    if (!clicked) {
+      let said: string | undefined;
+      clicked = linkAnswers((why) => {
+        const before = said;
+        said = why;
+        if (why !== undefined) noticeAt(key, why);
+        else if (before !== undefined) setNotices((current) => {
+          if (current.get(key) !== before) return current;
+          const next = new Map(current);
+          next.delete(key);
+          return next;
+        });
+      });
+      linksClicked.current.set(key, clicked);
+    }
+    return clicked();
+  }, [noticeAt]);
   /* Each press the deck has not confirmed, by everything that names it:
      deck, dispatcher, view (`viewId` and revision), control and its own
      request id, with exactly the text and values it sent (rounds 14 and 15
@@ -709,9 +733,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       const last = control ? store.takenOf(control).at(-1) : undefined;
       return control && last !== undefined ? store.failureOf(control, last) : undefined;
     },
-    /* Why it did not open is said under the dispatcher's header; a reference that opens clears an earlier answer. */
+    /* Why it did not open is said under the dispatcher's header. */
     openReference: (dispatcher, componentId) => {
-      void Promise.resolve(openReferenceOf(deckId, dispatcher, componentId)).then((why) => noticeAt(`${deckId}\u0000${dispatcher.dispatcherPaneId}`, why));
+      void Promise.resolve(openReferenceOf(deckId, dispatcher, componentId)).then(linkClicked(`${deckId}\u0000${dispatcher.dispatcherPaneId}`));
     },
     openWebPage: (url) => openWebPage(url),
     itemExpanded: (dispatcher, itemId) => expanded.has(itemKey(deckId, dispatcher, itemId)),
@@ -733,7 +757,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     pressRestartLost: (dispatcher, requestId, sourceComponentId, text, values, viaPage) => pressRestartLost(deckId, dispatcher, requestId, sourceComponentId, text, values, viaPage),
     sendRestartLost: (dispatcher, requestId) => sendRestartLost(deckId, dispatcher, requestId),
     /* `pressVersion` is read through the store: a press's change redraws its button. */
-  }), [heldBy, keptPressesOf, incarnationOf, openTargetOf, openWebPage, cancelPress, checkMessageAgain, sendMessageAgain, pressRestartLost, sendRestartLost, controlOf, decisionOf, dismissMessageWarning, dismissUncertain, expanded, itemKey, messageKey, messages, noticeAt, notices, openReferenceOf, press, pressStateOf, refresh, restoreMessage, sendMessage, store, toggleItem, updateMessage, pressVersion]);
+  }), [heldBy, keptPressesOf, incarnationOf, openTargetOf, openWebPage, cancelPress, checkMessageAgain, sendMessageAgain, pressRestartLost, sendRestartLost, controlOf, decisionOf, dismissMessageWarning, dismissUncertain, expanded, itemKey, linkClicked, messageKey, messages, noticeAt, notices, openReferenceOf, press, pressStateOf, refresh, restoreMessage, sendMessage, store, toggleItem, updateMessage, pressVersion]);
 
   /* The view a dispatcher shows now, as held input is keyed: its identity and revision. */
   const viewOf = useCallback((deckId: string, dispatcherPaneId: string): string => {

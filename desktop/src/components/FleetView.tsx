@@ -16,7 +16,7 @@ import { fleetPressButton, fleetPressHolding, fleetPressOnButton, fleetStructure
 import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, fleetPressTaken, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
 import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
-import type { LinkAnswer } from "../lib/githubLinks";
+import { linkAnswers, type LinkAnswer } from "../lib/githubLinks";
 import type { CheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./ExactText";
 import { Prose } from "./Prose";
@@ -1704,6 +1704,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const srcdoc = useMemo(() => (base.tooLarge ? "" : fleetPageSrcdoc(base.html, node.id, base.theme, base.brought)), [base, node.id]);
   const [height, setHeight] = useState<number | undefined>(undefined);
   const [openWhy, setOpenWhy] = useState<string | undefined>(undefined);
+  const [linkClicked] = useState(() => linkAnswers(setOpenWhy));
   const latest = useRef(ctx);
   latest.current = ctx;
   const view = ctx.dispatcher.view;
@@ -2048,7 +2049,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         return;
       }
       if (message.kind === "open-too-long") {
-        setOpenWhy(FLEET_PAGE_OPEN_TOO_LONG);
+        linkClicked()(FLEET_PAGE_OPEN_TOO_LONG);
         return;
       }
       if (message.kind === "prompt") {
@@ -2073,17 +2074,17 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         void pressNow.current(shown === undefined ? target.key : message.key, message.text, target.decision, message.review === true || before?.review === true || (shown === undefined && textReviewed(message.text)));
         return;
       }
-      setOpenWhy(undefined);
+      const answer = linkClicked();
       if (!message.url) {
-        setOpenWhy("Nothing was opened: the page named no address.");
+        answer("Nothing was opened: the page named no address.");
         return;
       }
       /* A deck target opens in the app, from the deck's own fact; anything else is a web address, which only the user's browser opens. */
       if (fleetPageTarget(message.url) !== undefined) {
-        reportRefusal(now.controls.openTarget?.(now.dispatcher, message.url) ?? FLEET_CANNOT_OPEN_TARGET, setOpenWhy);
+        reportRefusal(now.controls.openTarget?.(now.dispatcher, message.url) ?? FLEET_CANNOT_OPEN_TARGET, answer);
         return;
       }
-      reportRefusal(now.controls.openWebPage?.(message.url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE), setOpenWhy);
+      reportRefusal(now.controls.openWebPage?.(message.url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE), answer);
     };
     window.addEventListener("message", listen);
     const frames = latest.current.pageElements?.frames;

@@ -238,4 +238,23 @@ describe("issue #3015 — a pull request opens in the user's browser", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dismiss link message" }));
     expect(screen.queryByTestId("link-toast")).toBeNull();
   });
+
+  /** Scenario: click the badge twice. The second click fails at once, then the first one's browser opens: the failure stays. Click twice again, and this time the first click fails last: its failure shows, although the later click worked. */
+  it("keeps a failure when answers arrive out of click order", async () => {
+    const answers: ((why: string | undefined) => void)[] = [];
+    renderShell([withPr], vi.fn(() => new Promise<string | undefined>((resolve) => { answers.push(resolve); })));
+    const click = () => act(async () => { fireEvent.click(screen.getByTestId("pr-badge-7")); });
+    const answer = (index: number, why?: string) => act(async () => { answers[index](why); });
+    await click();
+    await click();
+    await answer(1, "The second did not open.");
+    await answer(0);
+    expect(screen.getByTestId("link-toast")).toHaveTextContent("The second did not open.");
+    await click();
+    expect(screen.queryByTestId("link-toast"), "a click clears the last answer").toBeNull();
+    await click();
+    await answer(3);
+    await answer(2, "The third did not open.");
+    expect(screen.getByTestId("link-toast")).toHaveTextContent("The third did not open.");
+  });
 });

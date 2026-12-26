@@ -57,9 +57,9 @@ function settingsStore() {
 }
 
 /** The real shell on Fleet. */
-function drawShell(views: FleetViews) {
+function drawShell(views: FleetViews, overrides: Partial<ReturnType<typeof fleetRuntime>> = {}) {
   const openGithubPage = vi.fn(async (_url: string): Promise<string | undefined> => undefined);
-  const runtime = { ...fleetRuntime(views), ...settingsStore(), openGithubPage };
+  const runtime = { ...fleetRuntime(views), ...settingsStore(), openGithubPage, ...overrides };
   render(<DeckShell runtime={runtime} initialView={{ kind: "overview" }} />);
   fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
   return { openGithubPage };
@@ -132,5 +132,30 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
     expect(screen.getByText("Your browser did not open.")).toBeVisible();
     await click();
     expect(screen.queryByText("Your browser did not open.")).toBeNull();
+  });
+
+  /// Scenario: click a checked reference twice while the browser is slow. The second click fails, then the first one opens. The second's reason stays under the dispatcher.
+  it("desktop/fleet-view/026: an earlier click that opens late leaves a later click's reason", async () => {
+    const { openGithubPage } = drawShell(referenceViews(issueFact(`https://github.com/${REPO}/issues/7`)));
+    const answers: ((why: string | undefined) => void)[] = [];
+    openGithubPage.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    const click = () => act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-reference"))); });
+    await click();
+    await click();
+    await act(async () => { answers[1]("The second did not open."); });
+    await act(async () => { answers[0](undefined); });
+    expect(screen.getByText("The second did not open.")).toBeVisible();
+  });
+
+  /// Scenario: press Refresh while the deck still waits on the last one, so a warning shows under the dispatcher. Click a checked reference that opens. The Refresh warning stays.
+  it("desktop/fleet-view/026: a reference that opens leaves a Refresh warning in place", async () => {
+    const requestFleetView = vi.fn(async () => ({ asked: false }));
+    const { openGithubPage } = drawShell(referenceViews(issueFact(`https://github.com/${REPO}/issues/7`)), { requestFleetView } as unknown as Partial<ReturnType<typeof fleetRuntime>>);
+    const dispatcher = screen.getByTestId(/^fleet-view-dispatcher-/);
+    await act(async () => { fireEvent.click(within(dispatcher).getByRole("button", { name: "Refresh" })); });
+    expect(screen.getByText(/^The dispatcher was not asked again/)).toBeVisible();
+    await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-reference"))); });
+    expect(openGithubPage).toHaveBeenCalledOnce();
+    expect(screen.getByText(/^The dispatcher was not asked again/)).toBeVisible();
   });
 });

@@ -19,7 +19,7 @@ import { ConfirmDialog, type ConfirmAction, type ConfirmChoice, type ConfirmStat
 import { UpgradeDialog, type UpgradeTarget } from "./components/UpgradeDialog";
 import { AddDeckDialog, AddDeckOpener, type AddDeckStarted } from "./components/AddDeck";
 import { SettingsSheet } from "./components/SettingsSheet";
-import { OpenFleetReference, OpenPullRequest, type FleetReferenceTarget, type LinkAnswer } from "./lib/githubLinks";
+import { OpenFleetReference, OpenPullRequest, linkAnswers, type FleetReferenceTarget, type LinkAnswer } from "./lib/githubLinks";
 import { isCommitUrl, isIssueUrl } from "./lib/checkedReferences";
 import { isPullRequestUrl } from "./lib/pullRequest";
 import { LocalUpgradeFlow } from "./components/LocalUpgradeFlow";
@@ -782,13 +782,15 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   /** Why a pull request badge opened nothing, in a toast slot of its own. */
   const [linkToast, setLinkToast] = useState<string>();
   const dismissLinkToast = useCallback(() => setLinkToast(undefined), []);
+  const [linkClicked] = useState(() => linkAnswers(setLinkToast));
   const openPullRequest = useCallback((target: { deckId: string; agentId: string }) => {
+    const answer = linkClicked();
     const agent = runtime.fleet.find((entry) => entry.connection.deckId === target.deckId)?.agents.find((candidate) => candidate.id === target.agentId);
     /* The badge is a button only while its agent has an address to open. */
     const url = agent?.pullRequest?.url;
-    if (url === undefined) return setLinkToast(PULL_REQUEST_GONE);
-    void openLink(url).then(setLinkToast);
-  }, [openLink, runtime.fleet]);
+    if (url === undefined) return answer(PULL_REQUEST_GONE);
+    void openLink(url).then(answer);
+  }, [linkClicked, openLink, runtime.fleet]);
   /* Issue #2616 — an issue, pull request or default branch CI a Fleet view
      names, at the address the deck checked. Opened only while the
      dispatcher's listing still holds that very fact: the address the view

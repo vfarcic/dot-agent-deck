@@ -2184,6 +2184,19 @@ describe("desktop/fleet-view — a page's deck targets open (PRD #2737)", () => 
     expect(runtime.openWebPage).toHaveBeenCalledWith("https://example.com/notes");
     expect(openGithubPage).not.toHaveBeenCalled();
   });
+
+  /// Scenario: press a page link twice while the browser is slow. The second press fails, then the first one fails too. The frame keeps the second's reason.
+  it("desktop/fleet-view/053: an earlier link's late failure leaves a later link's reason", async () => {
+    const { runtime } = drawShell(pageViews('<button id="open" data-fleet-open="https://example.com/notes">Notes</button>'));
+    const answers: ((why: string | undefined) => void)[] = [];
+    vi.mocked(runtime.openWebPage!).mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    const page = livePage(frame());
+    await act(async () => { page.click("#open"); });
+    await act(async () => { page.click("#open"); });
+    await act(async () => { answers[1]("The second did not open."); });
+    await act(async () => { answers[0]("The first did not open."); });
+    expect(screen.getByTestId("fleet-view-page-open-page")).toHaveTextContent("The second did not open.");
+  });
 });
 
 describe("desktop/fleet-view — a page's embedded badges are the deck's (PRD #2737)", () => {
