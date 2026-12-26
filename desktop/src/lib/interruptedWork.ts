@@ -83,6 +83,16 @@ export interface ItemAgent {
   role?: string | null;
   folder?: string | null;
   restore: RestoreVerdict;
+  /** Issue #3029: the agent started in its place, while it waits at a question of its own before its session starts. Absent otherwise, and from an older daemon. */
+  waiting?: WaitingAgent | null;
+}
+
+/** Issue #3029 — an agent a restore or start-over started that waits for the person's answer in its pane (`WaitingAgent`). */
+interface WaitingAgent {
+  attempt: string;
+  agent_id: string;
+  pane_id: string;
+  name?: string | null;
 }
 
 /** PRD #1790 stage 3 — which note a restored agent receives first (`RestoreMode`). */
@@ -112,6 +122,8 @@ export interface RestoreOutcome {
   refused: RestoreRefused[];
   would_restore?: string[];
   git?: InterruptedGitFacts | null;
+  /** Issue #3029: agents started that wait at a question of their own; the deck finishes each once it is answered. */
+  waiting?: WaitingAgent[];
 }
 
 /** The answer to a start-over (`StartOverOutcome`). */
@@ -121,6 +133,8 @@ export interface StartOverOutcome {
   refused?: RestoreRefused | null;
   would_start?: boolean;
   git?: InterruptedGitFacts | null;
+  /** As {@link RestoreOutcome.waiting}, for its one agent. */
+  waiting?: WaitingAgent | null;
 }
 
 export interface InterruptedList {
@@ -138,7 +152,7 @@ type AutoRestorePhase = "planning" | "running" | "settled" | "held" | "off" | (s
 interface AutoRestoreOutcome {
   attempt: string;
   name?: string;
-  outcome: "restored" | "started_over" | "not_restored" | (string & {});
+  outcome: "restored" | "started_over" | "not_restored" | "waiting" | (string & {});
   reason?: string;
   message?: string;
   successor_agent?: string;
@@ -184,7 +198,7 @@ export interface InterruptedShow {
 type RefusalReason =
   | "agent-caller" | "bad-request" | "too-large" | "unreadable" | "incomplete-read" | "not-listed" | "ambiguous"
   | "plain-agent" | "no-worktree" | "not-linked-worktree" | "branch-mismatch" | "not-owned" | "newer-run"
-  | "owner-unconfirmed" | "still-in-use" | "in-use-unknown" | "not-recorded" | "being-restored" | "unknown";
+  | "owner-unconfirmed" | "still-in-use" | "in-use-unknown" | "not-recorded" | "being-restored" | "waiting-for-answer" | "unknown";
 
 interface Refusal { reason: RefusalReason | string; message: string }
 
@@ -389,6 +403,7 @@ export const REFUSED_IN_USE_UNKNOWN = "Refused: the deck could not tell whether 
 export const REFUSED_NOT_RECORDED = "Refused: the deck could not record the dismissal.";
 /** Issue #2780: a dismissal or reclaim of an item whose agents the deck is still bringing back after its restart. */
 export const REFUSED_BEING_RESTORED = "Refused: the deck is bringing this item's agents back after its restart. Once they are back, close any you do not want.";
+export const REFUSED_WAITING_FOR_ANSWER = "Refused: an agent of this item was started again and is waiting for your answer in its pane. Answer it, or close its pane, then try again.";
 export const REFUSED_UNKNOWN = "Refused.";
 
 export const NOTHING_INTERRUPTED = "No interrupted work.";
@@ -561,6 +576,7 @@ const REFUSAL_SENTENCES: Record<string, string> = {
   "in-use-unknown": REFUSED_IN_USE_UNKNOWN,
   "not-recorded": REFUSED_NOT_RECORDED,
   "being-restored": REFUSED_BEING_RESTORED,
+  "waiting-for-answer": REFUSED_WAITING_FOR_ANSWER,
 };
 
 /** `refusal_sentence`; a reason this app does not know shows the daemon's own words, escaped. */
@@ -621,6 +637,19 @@ function restoredSentence(name: string): string {
   return `Restored ${name} with its conversation.`;
 }
 
+/** `waiting_sentence` (issue #3029): the answer of a restore or start-over whose agent waits at a question of its own. */
+function waitingSentence(name: string): string {
+  return `Started ${name}, and it is waiting for your answer in its pane, such as whether to trust its folder. Once you answer, the deck finishes bringing it back.`;
+}
+
+/** Issue #3029: an item's agent while the one started in its place waits at a question of its own. */
+export const AGENT_WAITING = "Started again, and waiting for your answer in its pane.";
+
+/** `agent_sentence`: {@link AGENT_WAITING}, or the agent's verdict. */
+export function agentSentence(agent: ItemAgent): string {
+  return agent.waiting ? AGENT_WAITING : restoreVerdictSentence(agent.restore);
+}
+
 /** `started_over_sentence`. */
 function startedOverSentence(name: string): string {
   return `Started ${name} over in this worktree.`;
@@ -644,6 +673,17 @@ export const AUTO_RESTORE_TOO_MANY = "The deck brings back at most 64 agents on 
 export const AUTO_RESTORE_STORE_UNREADABLE = "The deck could not read its record of earlier restarts, so it does not bring agents back on its own. They are listed in Interrupted work.";
 /** The config file exists and could not be read. */
 export const AUTO_RESTORE_CONFIG_UNREADABLE = "The deck could not read its config file, so it does not bring agents back on its own until the file is fixed. They are listed in Interrupted work.";
+/**
+ * Issue #3029: whether `list` (of the process it was read from) still has an
+ * agent that waits for the person's answer, or whose restore is under way, so
+ * it is read again.
+ */
+export function restoreUnderWay(list: InterruptedList | undefined, instance: string | undefined): boolean {
+  const auto = list?.auto_restore;
+  const own = auto !== undefined && auto.process === instance
+    && (auto.phase === "planning" || auto.phase === "running" || (auto.outcomes ?? []).some((one) => one.outcome === "waiting"));
+  return own || (list?.items ?? []).some((item) => item.agents?.some((agent) => agent.waiting));
+}
 /** An agent from before the computer restarted. */
 export const AUTO_RESTORE_COMPUTER_RESTARTED = "The computer restarted since this agent ran, so the deck did not bring it back.";
 /** An agent whose command gives it a task, which an automatic restore would run again (review R1). */
@@ -706,7 +746,7 @@ export interface AutoOutcome { attempt: string; name?: string; outcome: string; 
  * else the daemon's own message, else none (review R12).
  */
 export function autoOutcomeReason(outcome: AutoOutcome): string | undefined {
-  if (outcome.outcome === "restored") return undefined;
+  if (outcome.outcome === "restored" || outcome.outcome === "waiting") return undefined;
   const code = outcome.reason;
   let known: string | undefined;
   if (code === "computer-restarted") known = AUTO_RESTORE_COMPUTER_RESTARTED;
@@ -766,7 +806,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "shutting-down": "Refused: the deck is shutting down or restarting.",
   "spawn-failed": "Refused: the deck could not start the agent.",
   "not-resumed": "The agent started but did not come back into its conversation, so the deck stopped it before sending it anything. You can start it over in this worktree instead.",
-  "startup-question": "The agent stopped to ask you something as it started, such as whether to trust its folder, and did not get past it in time, so the deck stopped it before sending it anything. Start the agent yourself in that folder, answer the question, exit the agent, then try again.",
+  "startup-question": "The agent asked you something as it started, such as whether to trust its folder, and ended before its conversation came back. Nothing was sent to it. Try again, and answer the question in its pane.",
   "task-unsafe": "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large).",
   "no-saved-task": "Refused: the unit's saved task is not there.",
   "session-in-use": "Refused: another agent the deck runs is in this conversation now, or is being restored into it, or an agent the deck could not confirm it stopped may be in it, so two agents would write to one conversation.",
@@ -807,7 +847,7 @@ export function offersChoice(verdict: RestoreVerdict): boolean {
  * for an item from a daemon that lists no agents.
  */
 export function restoreAgent(item: InterruptedItem): ItemAgent | undefined {
-  return item.agents?.find((agent) => offersChoice(agent.restore)) ?? item.agents?.[0];
+  return item.agents?.find((agent) => !agent.waiting && offersChoice(agent.restore)) ?? item.agents?.[0];
 }
 
 /** `restore_refusal_text`: the shared sentence for the refusal's code, or for a code this app does not know, the daemon's own words, escaped. */
@@ -835,10 +875,12 @@ export function restoreMessage(outcome: RestoreOutcome): string {
     if (!agent.first_message_posted) warned.push(RESTART_NOTE_NOT_SENT);
     if (!agent.recorded) warned.push(RESTORE_NOT_RECORDED);
   }
+  const waiting = outcome.waiting ?? [];
+  for (const agent of waiting) said.push(waitingSentence(displayValue(agent.name ?? "")), `${LABEL_ATTEMPT}: ${displayValue(agent.attempt)}`);
   for (const refused of outcome.refused) {
     warned.push(typeof refused.attempt === "string" ? `${displayValue(refused.attempt)}: ${restoreRefusalText(refused)}` : restoreRefusalText(refused));
   }
-  const acted = outcome.restored.length > 0 || (outcome.would_restore?.length ?? 0) > 0;
+  const acted = outcome.restored.length > 0 || waiting.length > 0 || (outcome.would_restore?.length ?? 0) > 0;
   if (!acted && outcome.refused.length === 0) warned.push(NOTHING_RESTORED);
   return [...said, ...warned].join(" ");
 }
@@ -850,6 +892,7 @@ export function startOverMessage(outcome: StartOverOutcome): string {
     const note = restoreGitNote(outcome.git);
     return note ? `${START_OVER_WOULD} ${note}` : START_OVER_WOULD;
   }
+  if (outcome.waiting) return waitingSentence(displayValue(outcome.waiting.name ?? ""));
   const agent = outcome.started;
   if (!agent) return NOTHING_RESTORED;
   const lines = [startedOverSentence(displayValue(agent.name ?? ""))];

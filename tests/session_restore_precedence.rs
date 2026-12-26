@@ -117,6 +117,7 @@ fn journal_restore_018_saved_panes_defer_only_an_exact_restorable_launch() {
     }))
     .unwrap();
     interrupted.items[0].agents = vec![ItemAgent {
+        waiting: None,
         attempt: launch.attempt.clone(),
         name: launch.name.clone(),
         agent_type: launch.agent_type.clone(),

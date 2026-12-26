@@ -780,6 +780,22 @@ function sceneParam(name: string, value: string): boolean {
 }
 
 /**
+ * Issue #3029 — two of the `docs` agents just after the deck brought them
+ * back (`interrupted=auto-waiting`): Plan / architecture in its conversation,
+ * and Contract review, a Claude Code here, asking whether to trust its folder.
+ */
+function restoreWaitingDocsAgents(): AgentSession[] {
+  return autoRestoredDocsAgents()
+    .filter((agent) => agent.displayName === "Plan / architecture" || agent.displayName === "Contract review")
+    .map((agent) => agent.displayName !== "Contract review" ? agent : {
+      ...agent,
+      cli: "claude",
+      ...fixtureAgentIdentity("claude"),
+      status: "needs_input",
+    });
+}
+
+/**
  * PRD #1790 — the `docs` agents just after the deck brought them back on its
  * own (`interrupted=auto-docs`), each idle and up a minute: the Claude Code
  * and Codex agents in their conversations, and the unit started over, a Devin
@@ -1891,6 +1907,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
         ? onDemandAgents(onDemand)
       : state === "docs" && sceneParam("interrupted", "auto-docs")
         ? autoRestoredDocsAgents()
+      : state === "docs" && sceneParam("interrupted", "auto-waiting")
+        ? restoreWaitingDocsAgents()
       : state === "docs" && sceneParam("interrupted", "auto-team")
         ? autoRestoredTeamAgents()
       : state === "docs" && sceneParam("interrupted", "auto-idle")

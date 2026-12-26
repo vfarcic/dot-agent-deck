@@ -2610,6 +2610,7 @@ fn restore_fixture(id: &str, attempt: &str, name: &str, resume: bool) -> Interru
         role: None,
         folder: listed.worktree.clone(),
         orchestration_id: None,
+        waiting: None,
         restore: if resume {
             RestoreVerdict::Resume
         } else {
@@ -2956,6 +2957,46 @@ fn journal_restore_043_a_partly_restored_item_offers_only_the_agent_still_interr
         )],
         "c restores the agent still interrupted, alone"
     );
+}
+
+/// Scenario: Open the interrupted list on an item whose agent was started again and waits for an answer in its pane, open its details, and press s in the list and in the details. The details say it waits instead of that it can be restored, s says the same on the list, and nothing is asked or sent.
+#[spec("journal/restore/314")]
+#[test]
+fn journal_restore_314_an_agent_waiting_for_an_answer_is_said_and_not_offered() {
+    let mut listed = restore_fixture(AGENT_ID, RESTORE_ATTEMPT_A, "restore-asks", true);
+    let agent = &mut listed.agents[0];
+    agent.waiting = Some(dot_agent_deck::interrupted_work::WaitingAgent {
+        attempt: agent.attempt.clone(),
+        agent_id: "7".into(),
+        pane_id: "p7".into(),
+        name: agent.name.clone(),
+    });
+    let steps = |more: &[KeyCode]| {
+        let mut steps = vec![InterruptedSeamStep::RestoreCapability(true), ch('I')];
+        steps.extend(more.iter().copied().map(key));
+        steps
+    };
+    let said = dot_agent_deck::interrupted_work::AGENT_WAITING;
+    let (shown, _) = run(&only(listed.clone()), &steps(&[KeyCode::Enter]));
+    let details = shown.last().unwrap();
+    at(details, said);
+    assert!(
+        !details.contains(&restore_verdict_sentence(RestoreVerdict::Resume)),
+        "{details}"
+    );
+    for keys in [
+        &[KeyCode::Char('s')][..],
+        &[KeyCode::Enter, KeyCode::Char('s')][..],
+    ] {
+        let (shown, sent) = run(&only(listed.clone()), &steps(keys));
+        let after = shown.last().unwrap();
+        at(after, said);
+        assert!(
+            !after.contains(&restore_question("restore-asks")),
+            "{after}"
+        );
+        assert!(restore_actions(&sent).is_empty(), "{sent:?}");
+    }
 }
 
 /// Scenario: Open the interrupted list on an item that lists no agent, from a daemon that restores agents and from one that does not, and press s in the list and in its details. Neither hint offers s, the frame after s is the frame before it, and nothing is sent, as the desktop app hides Restore for such an item.

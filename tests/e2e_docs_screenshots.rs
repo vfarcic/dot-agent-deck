@@ -3034,6 +3034,13 @@ tmp = os.path.join(root, 'start-' + pane + '.tmp')
 with open(tmp, 'w') as f:
     json.dump(record, f)
 os.replace(tmp, os.path.join(root, 'start-' + pane + '.json'))
+trust = os.path.join(root, 'trust-question')
+if os.path.exists(trust) and open(trust).read() == session:
+    # Asks whether to trust its folder before its session starts, in the bytes
+    # Claude Code reports it with, and is never answered.
+    os.write(1, 'Do you trust the files in this folder?\r\n\r\n❯ 1. Yes, I trust this folder\r\n  2. No, exit\r\n'.encode())
+    os.write(1, b'\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07')
+    signal.pause()
 payload = {'hook_event_name':'SessionStart', 'session_id':session,
            'source':source, 'cwd':os.getcwd()}
 agent = 'devin' if os.path.basename(sys.argv[0]) == 'devin' else 'claude-code'
@@ -3445,6 +3452,111 @@ fn docs_screenshot_auto_restore_held() {
     capture(&deck, "auto-restore-held", |grid| {
         grid.contains("The deck stopped unexpectedly soon after it last restored agents")
     });
+}
+
+/// Where the [`restore_waiting`] scenes say their project is, in place of a
+/// `/tmp` folder whose path is exactly as long.
+const RESTORE_WAITING_DISPLAY_DIR: &str = "/home/dev/storefront";
+
+/// Issue #3029: two stand-in Claude Code agents the deck brought back after a
+/// restart, of which `Contract review` waits at its folder-trust question.
+/// Answers the attached TUI, the scene, and the project's real folder.
+fn restore_waiting() -> (TuiDeck, AutoRestoreScene, tempfile::TempDir) {
+    html_dir();
+    const RANDOM: usize = 6;
+    let name_len = RESTORE_WAITING_DISPLAY_DIR.len() - "/tmp/".len();
+    let project = tempfile::Builder::new()
+        .prefix(&"dad-docs-waiting"[..name_len - RANDOM])
+        .rand_bytes(RANDOM)
+        .tempdir_in("/tmp")
+        .expect("create the scene's project folder");
+    let mut scene = AutoRestoreScene::without_agents();
+    scene.repo = project.path().canonicalize().unwrap();
+    journal::init_repo(&scene.repo);
+    std::fs::write(
+        scene.repo.join(".git/info/exclude"),
+        "/.dot-agent-deck/\n.test-capability-*\n.route-*\n",
+    )
+    .unwrap();
+    scene.start_claude("plan", "Plan / architecture");
+    scene.start_claude("review", "Contract review");
+    let asks = scene.wait_start("review")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::write(scene.root.join("trust-question"), asks).unwrap();
+    scene.restart(&[]);
+    scene.wait_phase("settled");
+    (scene.attach_tui(), scene, project)
+}
+
+/// Scenario: Run two stand-in Claude Code agents, restart the daemon, and let
+/// one of them ask whether to trust its folder. Attach the TUI: the footer's
+/// notice says one came back and the other waits for an answer in its pane,
+/// and that frame is written as `restore-waiting-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_restore_waiting() {
+    let (deck, scene, _project) = restore_waiting();
+    capture_waiting(&deck, &scene, "restore-waiting", |grid| {
+        grid.contains(AUTO_NOTICE_BACK)
+            && grid.contains("waiting for your answer")
+            && grid.contains("Contract review")
+    });
+}
+
+/// Scenario: In the `restore-waiting` scene, open Interrupted work with `I`
+/// and the item's details with Enter: they say the agent was started again
+/// and waits for an answer in its pane, and that frame is written as
+/// `restore-waiting-details-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_restore_waiting_details() {
+    let (deck, scene, _project) = restore_waiting();
+    deck.wait_until_grid("the footer names the waiting agent", |grid| {
+        grid.contains("waiting for your answer")
+    });
+    deck.send_keys(b"I");
+    deck.wait_until_grid("the list shows the waiting agent's item", |grid| {
+        grid.contains("Interrupted work") && grid.contains("Contract review")
+    });
+    deck.send_keys(b"\r");
+    capture_waiting(&deck, &scene, "restore-waiting-details", |grid| {
+        grid.contains(dot_agent_deck::interrupted_work::AGENT_WAITING)
+    });
+}
+
+/// [`capture`] of a [`restore_waiting`] scene, with its `/tmp` project shown as
+/// [`RESTORE_WAITING_DISPLAY_DIR`], by its path and by its name alone.
+fn capture_waiting(
+    deck: &TuiDeck,
+    scene: &AutoRestoreScene,
+    scenario: &str,
+    ready: impl Fn(&str) -> bool,
+) {
+    let page = deck.capture_screen_when(scenario, |screen| {
+        let grid = screen.contents();
+        (ready(&grid) && !STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note))).then(|| {
+            render_page(
+                screen,
+                &format!("{scenario} (TUI)"),
+                &RenderOptions::default(),
+            )
+        })
+    });
+    let real = scene.repo.to_str().unwrap();
+    let folder = scene.repo.file_name().unwrap().to_str().unwrap();
+    let shown = RESTORE_WAITING_DISPLAY_DIR.rsplit('/').next().unwrap();
+    let page = page
+        .replace(
+            real,
+            &format!("{RESTORE_WAITING_DISPLAY_DIR:<width$}", width = real.len()),
+        )
+        .replace(folder, &format!("{shown:<width$}", width = folder.len()));
+    for leak in ["/tmp/", "/var/tmp", "dad-docs-", "dad-tests-", "dad-e2e-"] {
+        assert!(!page.contains(leak), "{leak} reaches the image");
+    }
+    write_page(scenario, &page);
 }
 
 /// What a card says of an agent a restart will not bring back (PRD #1790 PR C).

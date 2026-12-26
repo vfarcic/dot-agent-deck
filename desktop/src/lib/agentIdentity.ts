@@ -59,6 +59,7 @@ export const AUTO_RESTORE_CONVERSATIONS = "Back with their conversations, waitin
 /** The notice's list of agents started over. */
 export const AUTO_RESTORE_STARTED_OVER = "Started over without their conversations";
 /** The notice's list of agents not brought back. */
+export const AUTO_RESTORE_WAITING = "Started, and waiting for your answer in their panes before they continue";
 export const AUTO_RESTORE_NOT_RESTORED = "Not brought back";
 /** What the notice opens with. */
 export const AUTO_RESTORE_DECK_RESTARTED = "The deck restarted.";
@@ -137,6 +138,8 @@ export function autoRestoreNotice(status: { phase: string; reason?: string; outc
   };
   const restored = of("restored");
   if (restored.length > 0) parts.push(`${AUTO_RESTORE_CONVERSATIONS}: ${restored.map(nameOf).join(", ")}.`);
+  const waiting = of("waiting");
+  if (waiting.length > 0) parts.push(`${AUTO_RESTORE_WAITING}: ${waiting.map(nameOf).join(", ")}.`);
   const started = of("started_over");
   if (started.length > 0) {
     parts.push(`${AUTO_RESTORE_STARTED_OVER}: ${started.map(nameOf).join(", ")}.`);

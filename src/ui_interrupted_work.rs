@@ -408,7 +408,7 @@ fn offers_choice(verdict: RestoreVerdict) -> bool {
 fn restore_target(item: &InterruptedItem) -> Option<&ItemAgent> {
     item.agents
         .iter()
-        .find(|agent| offers_choice(agent.restore))
+        .find(|agent| agent.waiting.is_none() && offers_choice(agent.restore))
         .or_else(|| item.agents.first())
 }
 
@@ -633,8 +633,8 @@ pub(super) fn sync(ui: &mut UiState, incarnation: &Incarnation) {
     };
     let iw = &mut ui.interrupted;
     if iw.fetched_for.as_deref() == Some(process) {
-        // PRD #1790: while the automatic restore is still bringing agents
-        // back, ask again now and then, so the notice follows it.
+        // PRD #1790: while agents are still being brought back, ask again
+        // now and then, so the notice and the list follow them.
         if auto_restore_in_progress(iw)
             && iw.list_op.is_none()
             && iw
@@ -702,13 +702,20 @@ fn own_auto_status(iw: &InterruptedWork) -> Option<&words::AutoRestoreStatus> {
     (iw.instance.as_deref() == Some(auto.process.as_str())).then_some(auto)
 }
 
-/// Whether the attached daemon is still planning or bringing agents back.
+/// Whether the attached daemon is still planning or bringing agents back, or
+/// one it started waits for the person's answer (issue #3029), so its list
+/// will change.
 fn auto_restore_in_progress(iw: &InterruptedWork) -> bool {
     own_auto_status(iw).is_some_and(|auto| {
         matches!(
             auto.phase,
             words::AutoRestorePhase::Planning | words::AutoRestorePhase::Running
-        )
+        ) || auto.waits_for_answer()
+    }) || iw.list.as_ref().is_some_and(|list| {
+        list.items
+            .iter()
+            .flat_map(|item| &item.agents)
+            .any(|agent| agent.waiting.is_some())
     })
 }
 
@@ -1622,6 +1629,15 @@ fn ask_restore(ui: &mut UiState) {
         return;
     }
     let target = restore_target(item);
+    // Issue #3029: started again already, and waiting for the person: there
+    // is nothing to choose.
+    let waits = target.is_some_and(|agent| agent.waiting.is_some());
+    if waits {
+        iw.show_op = None;
+        iw.view = View::List;
+        iw.message = Some(words::AGENT_WAITING.to_string());
+        return;
+    }
     let view = View::Restore {
         id: item.id.as_str().to_string(),
         attempt: target.map(|agent| agent.attempt.as_str().to_string()),
@@ -2064,7 +2080,7 @@ fn details_body(
         }
         lines.extend(wrapped(&said, width, "    ", text_primary()));
         lines.extend(wrapped(
-            &words::restore_verdict_sentence(agent.restore),
+            &words::agent_sentence(agent),
             width,
             "      ",
             text_dim(),

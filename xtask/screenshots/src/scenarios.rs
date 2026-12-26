@@ -657,6 +657,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "restore-waiting",
+        description: "The daemon brought its agents back after a restart, and one asked whether to trust its folder: the notice in the TUI's footer row and the desktop's corner says it waits for an answer in its pane (issue #3029).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restore-waiting-details",
+        description: "The same agent in Interrupted work: its item's details, saying it was started again and waits for an answer in its pane, instead of that it can be restored (issue #3029).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "auto-restore-held",
         description: "The deck stopped unexpectedly soon after it last brought agents back, so this start brought none back: the notice saying so, in both clients (PRD #1790).",
         clients: &[Client::Tui, Client::Desktop],

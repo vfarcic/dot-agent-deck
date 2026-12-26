@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DeckBridge } from "../lib/bridge";
-import { isInterruptedList, listedCount, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "../lib/interruptedWork";
+import { isInterruptedList, listedCount, restoreUnderWay, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "../lib/interruptedWork";
 import type { DeckFleet } from "../types";
 
 /** PRD #1790 stage 2 — what the app holds of one deck's interrupted work. */
@@ -186,13 +186,11 @@ export function useInterruptedWork(bridge: DeckBridge, fleet: DeckFleet): Interr
 
   const refresh = useCallback((deckId: string, git = false) => fetchList(deckId, git), [fetchList]);
   /* PRD #1790 — while a deck's daemon is still bringing agents back after its
-     restart, its list is asked for again each second, so the restart notice
-     follows the automatic restore as the TUI's does. */
+     restart, or an agent it started waits for the person's answer (issue
+     #3029), its list is asked for again each second, so the restart notice
+     and the list follow it as the TUI's do. */
   useEffect(() => {
-    const busy = Object.entries(decks).filter(([, deck]) => {
-      const auto = deck.list?.auto_restore;
-      return auto !== undefined && auto.process === deck.instance && (auto.phase === "planning" || auto.phase === "running");
-    }).map(([deckId]) => deckId);
+    const busy = Object.entries(decks).filter(([, deck]) => restoreUnderWay(deck.list, deck.instance)).map(([deckId]) => deckId);
     if (busy.length === 0) return;
     const timer = setTimeout(() => { for (const deckId of busy) void fetchList(deckId, false); }, 1000);
     return () => clearTimeout(timer);

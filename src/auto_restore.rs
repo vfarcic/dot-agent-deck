@@ -219,8 +219,9 @@ impl RunFile {
 pub enum RestoringRoles {
     /// The restore is still planning: it may bring back any name.
     Unknown,
-    /// The role names it is bringing back (empty once it is no longer
-    /// running, or when it brings back none of that orchestration).
+    /// The role names it is bringing back (empty when it brings back none of
+    /// that orchestration, and once it is no longer running, but for a role
+    /// whose agent waits for the person's answer, issue #3029).
     Known(HashSet<String>),
 }
 
@@ -346,6 +347,11 @@ struct Inner {
     /// instance name a restored agent is about to take again
     /// ([`AutoRestore::restoring_roles_of`]).
     restoring_roles: Vec<(String, String)>,
+    /// Issue #3029: the role seats of the agents that wait at a question of
+    /// their own ([`AutoRestoreOutcomeKind::Waiting`]), by attempt, as
+    /// (attempt, orchestration instance, role name): still coming back, also
+    /// once every other agent is and the restore settled.
+    waiting_roles: Vec<(AttemptId, String, String)>,
     /// Issue #2862: the person closed this start's notice
     /// ([`AutoRestoreStatus::dismissed`]). Beside the status because the plan
     /// replaces that, and in memory only: the next daemon process is another
@@ -685,13 +691,21 @@ impl AutoRestore {
                     .map(|(_, role)| role.clone())
                     .collect(),
             ),
-            _ => RestoringRoles::Known(HashSet::new()),
+            _ => RestoringRoles::Known(
+                inner
+                    .waiting_roles
+                    .iter()
+                    .filter(|(_, instance, _)| instance == orchestration_id)
+                    .map(|(_, _, role)| role.clone())
+                    .collect(),
+            ),
         }
     }
 
     /// Issue #929 (audit A2): the orchestration instances this daemon's
-    /// automatic restore is bringing back, while it runs (empty once it no
-    /// longer does). `None` while it is still planning, when which those are
+    /// automatic restore is bringing back, while it runs, and after that the
+    /// ones with a role whose agent waits for the person's answer (issue
+    /// #3029). `None` while it is still planning, when which those are
     /// is not known yet.
     pub fn restoring_orchestrations(&self) -> Option<HashSet<String>> {
         let inner = self.lock();
@@ -704,15 +718,25 @@ impl AutoRestore {
                     .map(|(instance, _)| instance.clone())
                     .collect(),
             ),
-            _ => Some(HashSet::new()),
+            _ => Some(
+                inner
+                    .waiting_roles
+                    .iter()
+                    .map(|(_, instance, _)| instance.clone())
+                    .collect(),
+            ),
         }
     }
 
     /// Whether this daemon's automatic restore is still planning or bringing
     /// agents back: an agent it brings back holds its role again only once
     /// its own start has finished, and the phase leaves
-    /// [`AutoRestorePhase::Running`] after the last one.
+    /// [`AutoRestorePhase::Running`] after the last one. Issue #3029: but for
+    /// one that waits for the person's answer, which counts until it ended.
     pub fn bringing_back(&self) -> bool {
+        if !self.lock().waiting_roles.is_empty() {
+            return true;
+        }
         matches!(
             self.phase(),
             Some(AutoRestorePhase::Planning | AutoRestorePhase::Running)
@@ -1142,6 +1166,41 @@ impl AutoRestore {
         }
         inner.in_flight.extend(attempts.iter().cloned());
         true
+    }
+
+    /// Issue #3029: `agent`'s new agent `agent_id` waits at a question of its
+    /// own. It runs in its folder, so it counts as brought back for a
+    /// client's start of the same agent.
+    async fn waits(&self, agent_id: &str, agent: &Planned) {
+        self.brought_back(agent_id, agent).await;
+        let mut inner = self.lock();
+        if let Some((instance, role)) = agent.seat.clone() {
+            inner
+                .waiting_roles
+                .push((agent.attempt.clone(), instance, role));
+        }
+        if let Some(status) = inner.status.as_mut() {
+            status.outcomes.push(AutoRestoreOutcome {
+                outcome: AutoRestoreOutcomeKind::Waiting,
+                ..restored(agent, agent_id.to_string())
+            });
+        }
+    }
+
+    /// Issue #3029: the start of `agent` that waited came to `outcome`.
+    fn wait_ended(&self, agent: &Planned, outcome: AutoRestoreOutcome) {
+        let mut inner = self.lock();
+        inner
+            .waiting_roles
+            .retain(|(attempt, ..)| *attempt != agent.attempt);
+        if let Some(status) = inner.status.as_mut()
+            && let Some(waiting) = status.outcomes.iter_mut().find(|waiting| {
+                waiting.outcome == AutoRestoreOutcomeKind::Waiting
+                    && waiting.attempt == outcome.attempt
+            })
+        {
+            *waiting = outcome;
+        }
     }
 
     /// The starts [`Self::begin_starts`] marked are over.
@@ -2548,6 +2607,7 @@ async fn run(
         "automatic restore: bringing agents back after the restart"
     );
     let auto = registry.auto_restore();
+    let late = crate::agent_restore::Late::default();
     let mut started = 0u64;
     for mut item in items {
         // PR #2646 review: a client's start of the same agent that was let
@@ -2591,6 +2651,7 @@ async fn run(
                     },
                     item.item.clone(),
                     resume.iter().map(|a| a.attempt.to_string()).collect(),
+                    &late,
                 )
             })
             .await;
@@ -2601,6 +2662,12 @@ async fn run(
                     started += 1;
                     auto.brought_back(&back.agent_id, agent).await;
                     outcomes.push(restored(agent, back.agent_id.clone()));
+                } else if let Some(waiting) =
+                    outcome.waiting.iter().find(|w| w.attempt == agent.attempt)
+                {
+                    started += 1;
+                    auto.waits(&waiting.agent_id, agent).await;
+                    follow_waiting(&registry, &late, agent, None);
                 } else {
                     let refusal = outcome
                         .refused
@@ -2640,37 +2707,22 @@ async fn run(
                     },
                     item.item.clone(),
                     agent.attempt.to_string(),
+                    &late,
                 )
             })
             .await;
+            if let Some(waiting) = &outcome.waiting {
+                started += 1;
+                auto.waits(&waiting.agent_id, agent).await;
+                follow_waiting(&registry, &late, agent, Some(item.item.clone()));
+                auto.end_starts(&attempts);
+                continue;
+            }
             let result = match outcome.started {
                 Some(back) => {
                     started += 1;
                     auto.brought_back(&back.agent_id, agent).await;
-                    let held = agent.unit && agent.cwd.is_some();
-                    if held {
-                        auto.hold_saved_task(
-                            &back.agent_id,
-                            HeldTask {
-                                work: agent.work.clone(),
-                                item: WorkId::parse(&item.item)
-                                    .unwrap_or_else(|| agent.work.clone()),
-                                cwd: agent.cwd.clone().unwrap_or_default(),
-                                cwd_identity: agent.cwd_identity,
-                                pane_id: back.pane_id.clone(),
-                                lead: agent.lead.clone(),
-                            },
-                        );
-                    }
-                    let mut result = restored(agent, back.agent_id);
-                    result.outcome = AutoRestoreOutcomeKind::StartedOver;
-                    result.reason = Some(code(agent.start_over_reason));
-                    result.message = Some(
-                        crate::interrupted_work::restore_reason_sentence(agent.start_over_reason)
-                            .to_string(),
-                    );
-                    result.saved_task_held = held;
-                    result
+                    started_over(auto, &item.item, agent, back)
                 }
                 None => not_restored(agent, outcome.refused.map(|r| r.reason)),
             };
@@ -2713,6 +2765,68 @@ async fn run(
             writer.auto_restore().update_file(|file| file.stable = true)
         })
         .await;
+    }
+}
+
+/// Issue #3029: `agent`'s start waits at a question of its own: put its end
+/// in the status once there is one. `over` names the item of a start over,
+/// `None` for a restore.
+fn follow_waiting(
+    registry: &Arc<AgentPtyRegistry>,
+    late: &crate::agent_restore::Late,
+    agent: &Planned,
+    over: Option<String>,
+) {
+    use crate::agent_restore::Ended;
+    let end = late.take(&agent.attempt);
+    let registry = Arc::clone(registry);
+    let agent = agent.clone();
+    tokio::spawn(async move {
+        let end = match end {
+            Some(end) => end.await.ok(),
+            None => None,
+        };
+        let auto = registry.auto_restore();
+        let outcome = match (end, over) {
+            (Some(Ended::Back(back)), Some(item)) => started_over(auto, &item, &agent, back),
+            (Some(Ended::Back(back)), None) => restored(&agent, back.agent_id),
+            (Some(Ended::Refused(reason)), _) => not_restored(&agent, Some(reason)),
+            (None, _) => not_restored(&agent, None),
+        };
+        auto.wait_ended(&agent, outcome);
+    });
+}
+
+/// The outcome of `agent`, of the item `item`, started over as `back`, its
+/// saved task held when it is a dispatched unit's.
+fn started_over(
+    auto: &AutoRestore,
+    item: &str,
+    agent: &Planned,
+    back: crate::interrupted_work::RestoredAgent,
+) -> AutoRestoreOutcome {
+    let held = agent.unit && agent.cwd.is_some();
+    if held {
+        auto.hold_saved_task(
+            &back.agent_id,
+            HeldTask {
+                work: agent.work.clone(),
+                item: WorkId::parse(item).unwrap_or_else(|| agent.work.clone()),
+                cwd: agent.cwd.clone().unwrap_or_default(),
+                cwd_identity: agent.cwd_identity,
+                pane_id: back.pane_id.clone(),
+                lead: agent.lead.clone(),
+            },
+        );
+    }
+    AutoRestoreOutcome {
+        outcome: AutoRestoreOutcomeKind::StartedOver,
+        reason: Some(code(agent.start_over_reason)),
+        message: Some(
+            crate::interrupted_work::restore_reason_sentence(agent.start_over_reason).to_string(),
+        ),
+        saved_task_held: held,
+        ..restored(agent, back.agent_id)
     }
 }
 
@@ -4193,6 +4307,7 @@ mod tests {
         let mut launches = launches_of(1..=2).records;
         launches[0].outside_launcher = true;
         let agent = |n: u64| crate::interrupted_work::ItemAgent {
+            waiting: None,
             attempt: attempt(n),
             name: None,
             agent_type: Some(AgentType::ClaudeCode),

@@ -86,6 +86,16 @@ It warns when your command or script calls the agent by its full path, replaces 
 - **Start over must start a new conversation.** A command with `--continue`, `--resume` or `codex resume` is refused for Start over; remove that option, or restore instead.
 - **One at a time.** While one restore or start-over is starting its agent, another is refused with `Refused: another restore or start over is in progress. …`.
 
+### When an agent asks you something first
+
+Claude Code and Codex can ask a question before a conversation starts: whether to trust the folder and, in Codex, whether to update or to trust its hooks. A restored or started-over agent that asks one keeps running until you answer, however long that takes, and the deck goes on with the other agents meanwhile.
+
+The TUI, the desktop app and `interrupted restore` answer `Started <agent>, and it is waiting for your answer in its pane, …`. Open its pane and answer. The deck then finishes bringing it back: it gets its message about the restart, and once all of its item's agents are back the item leaves Interrupted work.
+
+- Until then the item stays listed, and its details say `Started again, and waiting for your answer in its pane.` So do `interrupted show` and `daemon status`, and after a deck restart the notice names the agent. The item cannot be restored, dismissed or reclaimed while it waits.
+- If you say no, exit the agent, close its pane or stop the deck instead, nothing was sent to it, and the item offers what it offered before.
+- Other agents are not recognised when they ask something as they start: one that does not reach its conversation in 30 seconds is stopped and reported as not restored.
+
 ### When an agent is not restored
 
 When a check fails the deck starts nothing, and when the agent it started did not come back in its conversation it stops it before sending it anything. The answer says why:
@@ -95,7 +105,7 @@ When a check fails the deck starts nothing, and when the agent it started did no
 | The agent cannot be restored with its conversation yet | Use **Start over in this worktree**. |
 | The deck does not know which conversation the agent was in | Use Start over. |
 | The deck tried to restore the agent's conversation and could not | Use Start over, or dismiss the item. |
-| The agent stopped to ask you something as it started, such as whether to trust its folder | Start the agent yourself in that folder, answer the question and exit the agent, then choose the same action again: Restore is still offered. |
+| The agent asked you something as it started, such as whether to trust its folder, and ended before its conversation came back | Try again, and answer the question in its pane ([When an agent asks you something first](#when-an-agent-asks-you-something-first)). |
 | The deck has no record of how the agent was started, or which folder it ran in | Dismiss the item, and start the agent yourself in its folder. |
 | The deck cannot confirm the old agent has stopped | Use Start over, or dismiss the item. |
 | The old agent is still running, or another agent is in this conversation now | Stop that agent, then restore again. |
