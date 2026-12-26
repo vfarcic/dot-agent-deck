@@ -13,17 +13,14 @@ import { type WorktreeKeptEntry } from "./lib/worktreeClose";
 import { KeptWorktreeText } from "./components/KeptWorktreeText";
 import { NavigationRail, type RailContext } from "./components/NavigationRail";
 import { AgentTile, type AgentTileProps } from "./components/AgentTile";
-import { AgentCardPanel } from "./components/AgentCardPanel";
-import { EndedCardPane } from "./components/EndedCardPane";
-import { createPaneCardsChannel, usePaneCards, type PaneCardsChannel } from "./lib/paneCards";
+import { createPaneStepsChannel, usePaneSteps, type PaneStepsChannel } from "./lib/paneSteps";
 import { ConfirmDialog, type ConfirmAction, type ConfirmChoice, type ConfirmState } from "./components/ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./components/UpgradeDialog";
 import { AddDeckDialog, AddDeckOpener, type AddDeckStarted } from "./components/AddDeck";
 import { SettingsSheet } from "./components/SettingsSheet";
 import { PullRequestBrowser, type PullRequestBrowserSession } from "./components/PullRequestBrowser";
-import { OpenCardReference, OpenFleetReference, OpenPullRequest, PrBrowserHostContext, type CardReferenceTarget, type FleetReferenceTarget } from "./lib/prBrowser";
-import { cardListing } from "./lib/agentCards";
-import { isCommitUrl, isIssueUrl, openableReference } from "./lib/agentCardsTree";
+import { OpenFleetReference, OpenPullRequest, PrBrowserHostContext, type FleetReferenceTarget } from "./lib/prBrowser";
+import { isCommitUrl, isIssueUrl } from "./lib/checkedReferences";
 import { isPullRequestUrl } from "./lib/pullRequest";
 import { LocalUpgradeFlow } from "./components/LocalUpgradeFlow";
 import { SelfUpgradeBanner, SelfUpgradeRailButton, noticeOf } from "./components/SelfUpgradeNotice";
@@ -63,7 +60,7 @@ import { AgentPermissionGate } from "./components/AgentPermissionDialog";
 import { useAntigravityNotice } from "./lib/antigravityNotice";
 import { useStartupNotice } from "./lib/startupNotice";
 import { useWhatsNew, WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_TITLE, WhatsNewContext, type WhatsNewAsk, type WhatsNewRelease } from "./lib/whatsNew";
-import type { AgentSession, CleanupWarningEntry, DeckRuntimeState, DeckSnapshot, DeckView, PanelTab } from "./types";
+import type { AgentSession, CleanupWarningEntry, DeckRuntimeState, DeckSnapshot, DeckView } from "./types";
 
 /** Issue #2454: how many times one open of an agent is reported before giving up. */
 export const AGENT_OPENED_ATTEMPTS = 3;
@@ -72,12 +69,6 @@ export const AGENT_OPENED_RETRY_MS = 2000;
 
 /** PRD #1401 — what opening a pull request answers when its agent is no longer listed. */
 const PULL_REQUEST_AGENT_GONE = "That agent is no longer on its daemon.";
-/** Issue #2418 — what opening a card's checked reference answers when its daemon no longer lists that card. */
-const CARD_REFERENCE_GONE = "That card is no longer on its daemon, so its page was not opened.";
-/** Issue #2418 — …when the card's daemon is not answering. */
-const CARD_REFERENCE_DECK_SILENT = "That card's daemon is not answering, so its page was not opened.";
-/** Issue #2418 — …when the card no longer carries that reference as the deck checked it. */
-const cardReferenceChanged = (name: string, what: string) => `${name}'s card no longer shows that ${what} as the deck checked it, so it was not opened.`;
 /** Issue #2616 — what opening a Fleet view's checked reference answers when its daemon is not answering, its dispatcher is gone, or its check changed. */
 const FLEET_REFERENCE_DECK_SILENT = "That dispatcher's daemon is not answering, so the page was not opened.";
 const FLEET_REFERENCE_GONE = "That dispatcher is no longer on the Fleet view, so the page was not opened.";
@@ -100,21 +91,18 @@ function issueReferencePage(url: string, repo: unknown, number: unknown): boolea
 const PULL_REQUEST_NONE_OPEN = "No pull request is open.";
 /**
  * PRD #1401 — a pull request in the in-app browser: the view it opened over,
- * and which frame it is in. Issue #2418 — `card` when a card's checked
- * reference opened it: the card it came from, which it lasts as long as its
- * daemon lists, whether or not that card's agent is still running.
+ * and which frame it is in.
  */
-type OpenPrBrowser = PullRequestBrowserSession & { over: DeckView; opened: number; card?: { instanceId: string; key: string } };
+type OpenPrBrowser = PullRequestBrowserSession & { over: DeckView; opened: number };
 
 /**
- * An accepted open, from the pull request badge or a card's reference, given
+ * An accepted open, from the pull request badge or a Fleet view's reference, given
  * the page on screen (`open`) and any switch still waiting (`pending`). With
  * no page open it opens one, numbered from `opened`. With the page on
  * another address, or a switch waiting, it is a switch, which the page makes
  * and only then the toolbar shows (`switchPrBrowser`). With the page already
  * on that address and nothing waiting, the page is not reloaded, but the
- * session takes the new request's subject (its name, deck, agent, and whether
- * a card owns it), so the browser closes with what asked for it last rather
+ * session takes the new request's subject (its name, deck and agent), so the browser closes with what asked for it last rather
  * than with whatever first opened the address (issue #2418 review).
  */
 function admitPrBrowser(open: OpenPrBrowser | undefined, pending: OpenPrBrowser | undefined, wanted: Omit<OpenPrBrowser, "opened">, opened: { current: number }): { show: OpenPrBrowser; switchTo?: undefined } | { show?: undefined; switchTo: OpenPrBrowser } {
@@ -124,17 +112,6 @@ function admitPrBrowser(open: OpenPrBrowser | undefined, pending: OpenPrBrowser 
   }
   if (pending || open.url !== wanted.url) return { switchTo: { ...wanted, opened: open.opened } };
   return { show: { ...wanted, opened: open.opened } };
-}
-
-/**
- * Issue #2418 — the card a checked reference names, as its deck's daemon lists
- * it now: by deck, the daemon process that listed it, and its key. Only from a
- * daemon that builds the card tree, whose checked references are its own.
- */
-function listedCard(cards: DeckRuntimeState["agentCards"], target: Pick<CardReferenceTarget, "deckId" | "instanceId" | "cardKey">) {
-  const snapshot = cards?.[target.deckId];
-  if (!snapshot?.tree) return undefined;
-  return snapshot.entries.find((entry) => entry.instance_id === target.instanceId && entry.key === target.cardKey);
 }
 
 export default function App() {
@@ -283,11 +260,10 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const zoom = useZoom(runtime, settings);
   const agentView = view.kind === "agent" ? view : undefined;
   /**
-   * PR #2491 decision 2026-11-25 — the dashboard's cards, which the overview
-   * publishes for the agent pane drawn beside it: the pane's Card tab reads
-   * them from here.
+   * The moves between agents, which the overview publishes for the agent pane
+   * drawn beside it.
    */
-  const [paneCards] = useState<PaneCardsChannel>(createPaneCardsChannel);
+  const [paneSteps] = useState<PaneStepsChannel>(createPaneStepsChannel);
   const [agentStopConfirm, setAgentStopConfirm] = useState<ConfirmState & { ownerView: NonNullable<typeof agentView> }>();
   useEffect(() => {
     setAgentStopConfirm((current) => current?.ownerView === agentView ? current : undefined);
@@ -341,14 +317,14 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       if (!step) return;
       const focused = document.activeElement;
       if (focused instanceof Element && focused.closest(".agent-terminal-stack, .xterm, input, textarea, select, [contenteditable='true']")) return;
-      const cards = paneCards.get();
-      if (!cards?.shownFor(agentView.deckId)) return;
+      const steps = paneSteps.get();
+      if (!steps) return;
       event.preventDefault();
-      reportRefusal(cards.controls.stepAgentCard(step), cards.controls.reportRefused);
+      reportRefusal(steps.controls.stepAgent(step), steps.controls.reportRefused);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [agentView, closeAgent, paneCards]);
+  }, [agentView, closeAgent, paneSteps]);
   /**
    * Issue #1197 — the one rail, and the overlays it shows as open. Held here
    * because this is the only component mounted for every view.
@@ -816,61 +792,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    *
    * The condition is written for `agentView`, the stale view itself.
    */
-  /**
-   * PR #2491 review J1 — a card the deck keeps while its agent is gone (an
-   * orchestration role that exited) opens a read-only pane backed by the card
-   * alone: {@link EndedCardPane}. So a pane opened on the overview whose agent
-   * no deck lists is not retired while its daemon still lists its card, and
-   * is kept, saying the card is not available, while that daemon is not
-   * answering. A pane whose agent the user just closed is not this: it goes
-   * back to the dashboard as before. Read from the cards channel as a
-   * boolean, so the shell re-renders only when it flips.
-   */
-  const retainedCard = useSyncExternalStore(paneCards.subscribe, () => (
-    agentView !== undefined && paneCards.get()?.cardFor(agentView.deckId, agentView.agentId, agentView.incarnation) !== undefined
-  ));
-  /*
-   * PR #2491 review L1 and L2 — once a view has been shown card-backed, it
-   * stays so until the card is really gone or the agent really back:
-   *
-   * - while its deck is not answering, it stays the ended pane, even when a
-   *   live record of the same agent was held from before it ended (L2): what
-   *   the user last saw is that it ended;
-   * - on a deck answering again, it is retired only when a current listing of
-   *   that deck's cards, from the daemon process it is connected to now,
-   *   leaves the card out ({@link cardListing}). The decision reads the
-   *   runtime's listing in this render, never the cards channel, which the
-   *   dashboard publishes a render later (L1): a reconnect answers its agents
-   *   before its cards, and that gap is not an absence;
-   * - a fresh live record of the agent makes it the live pane again, and
-   *   forgets that it was card-backed.
-   */
-  const [endedPaneView, setEndedPaneView] = useState<DeckView>();
-  const wasCardBacked = agentView !== undefined && endedPaneView === agentView;
-  const keptCardListing = wasCardBacked && paneDeckAttachable && paneDeck
-    ? cardListing(runtime.agentCards?.[agentView.deckId], paneDeck.connection, agentView.agentId, agentView.incarnation)
-    : undefined;
-  const cardBackedPane = agentView !== undefined && paneAgent === undefined && !paneAgentReplaced
-    && stoppingAttempt.current?.view !== agentView
-    && (paneDeckAttachable ? retainedCard || (wasCardBacked && keptCardListing !== "omitted") : wasCardBacked);
-  if (cardBackedPane && endedPaneView !== agentView) setEndedPaneView(agentView);
-  // The agent is listed again: its view is the live pane's, no longer card-backed.
-  if (paneAgent !== undefined && endedPaneView !== undefined) setEndedPaneView(undefined);
-  const paneAgentRetired = agentView !== undefined && paneDeckAttachable && paneAgent === undefined && !cardBackedPane;
-  /**
-   * PR #2491 decision 2026-11-26 — the tab the overview's agent pane shows,
-   * for this opening only (`ofView` is the view it was chosen in). Every way
-   * into an agent opens on Terminal, apart from the two that ask for the card
-   * itself (`cardTab` on the view: a card's `+N`) and the ended pane, which has no terminal and opens on Card. A
-   * choice is never carried to the next opening, nor stored: the next opening
-   * of any agent, the same one included, starts again. Switching tabs never
-   * resizes the terminal, which stays mounted under the Card tab.
-   */
-  const [paneTabChoice, setPaneTabChoice] = useState<{ ofView: DeckView; tab: PanelTab }>();
-  const overviewPaneTab: PanelTab = agentView === undefined ? "terminal"
-    : paneTabChoice?.ofView === view ? paneTabChoice.tab
-    : agentView.cardTab === true || cardBackedPane ? "card" : "terminal";
-  const changePaneTab = useCallback((tab: PanelTab) => setPaneTabChoice({ ofView: view, tab }), [view]);
+  const paneAgentRetired = agentView !== undefined && paneDeckAttachable && paneAgent === undefined;
   useEffect(() => {
     if (!paneAgentRetired) return;
     if (stoppingAttempt.current?.view === agentView) setView({ kind: "overview" });
@@ -954,24 +876,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       else setPrBrowser(admitted.show);
       return undefined;
     },
-    /* Issue #2418 — a pull request or issue a card's agent reported, at the
-       address the deck checked. Allowed and named from the CARD as its
-       daemon lists it now, not from the deck's running agents: the deck
-       keeps the card of an agent that stopped and was not closed, and that
-       card's references open too (review F2). The pull request badge's own path above is
-       unchanged. */
-    openCheckedReference: (target) => {
-      const deck = runtime.fleet.find((entry) => entry.connection.deckId === target.deckId);
-      if (deck?.connection.status !== "connected") return CARD_REFERENCE_DECK_SILENT;
-      const card = listedCard(runtime.agentCards, target);
-      if (!card) return CARD_REFERENCE_GONE;
-      const reference = (card.checked_refs ?? []).find((candidate) => candidate.kind === target.kind && openableReference(candidate) && candidate.number === target.number && candidate.url === target.url);
-      if (!reference) return cardReferenceChanged(displayText(card.name, DISPLAY_LIMITS.name), target.kind === "issue" ? "issue" : "pull request");
-      const admitted = admitPrBrowser(prBrowser, prBrowserRequest, { deckId: target.deckId, agentId: card.agent_id, agentLabel: card.name, number: target.number, url: target.url, kind: target.kind, card: { instanceId: card.instance_id, key: card.key }, over: view }, prBrowserOpened);
-      if (admitted.switchTo) setPrBrowserRequest(admitted.switchTo);
-      else setPrBrowser(admitted.show);
-      return undefined;
-    },
     /* Issue #2616 — an issue, pull request or default branch CI a Fleet view
        names, at the address the deck checked. Opened only while the
        dispatcher's listing still holds that very fact: the address the view
@@ -1008,7 +912,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     },
     closePullRequest: closePrBrowser,
     pullRequestBack: () => { if (prBrowser) void onPrBrowserPage(prBrowser.opened, prBrowserHost.back()); },
-  }), [closePrBrowser, forgetPrBrowser, onPrBrowserPage, prBrowser, prBrowserHost, prBrowserRequest, runtime.agentCards, runtime.fleet, runtime.fleetViews, view]);
+  }), [closePrBrowser, forgetPrBrowser, onPrBrowserPage, prBrowser, prBrowserHost, prBrowserRequest, runtime.fleet, runtime.fleetViews, view]);
   /* The page has moved to `request`, or failed to: the toolbar names it only
      once the host has it there, and a failure is said under the toolbar of
      the pull request still on screen. The host runs its calls in order, so a
@@ -1024,15 +928,9 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const openPullRequest = useCallback((target: { deckId: string; agentId: string }) => { pullRequestContext.openPullRequest({ deckId: target.deckId, agentId: target.agentId }); }, [pullRequestContext]);
   const prBrowserDeck = prBrowser ? runtime.fleet.find((entry) => entry.connection.deckId === prBrowser.deckId) : undefined;
   /* Gone from a deck that is ANSWERING — a deck that is not reports no agents
-     at all, which is not evidence the agent ended (see `paneAgentRetired`).
-     A page a card's reference opened goes with the CARD, once a list from
-     its daemon no longer holds it: its agent stopping is not that, since
-     the deck keeps a stopped agent's card until it is closed (issue #2418
-     review, F2). */
-  const prBrowserCards = prBrowser?.card ? runtime.agentCards?.[prBrowser.deckId] : undefined;
-  const prBrowserAgentGone = prBrowser !== undefined && prBrowserDeck?.connection.status === "connected" && (prBrowser.card
-    ? prBrowserCards !== undefined && listedCard(runtime.agentCards, { deckId: prBrowser.deckId, instanceId: prBrowser.card.instanceId, cardKey: prBrowser.card.key }) === undefined
-    : !prBrowserDeck.agents.some((agent) => agent.id === prBrowser.agentId));
+     at all, which is not evidence the agent ended (see `paneAgentRetired`). */
+  const prBrowserAgentGone = prBrowser !== undefined && prBrowserDeck?.connection.status === "connected"
+    && !prBrowserDeck.agents.some((agent) => agent.id === prBrowser.agentId);
   const prBrowserViewLeft = prBrowser !== undefined && JSON.stringify(prBrowser.over) !== JSON.stringify(view);
   useEffect(() => {
     /* The browser's subject went away (its agent ended, or the view it was
@@ -1097,7 +995,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const openAgent = agentView ? { deckId: agentView.deckId, agentId: agentView.agentId, ...(viewBound(agentView) ? { incarnation: agentView.incarnation } : {}) } : undefined;
   const screenNode = (
       <>
-        <AgentOverview runtime={runtime} settings={settings} onNavigate={setView} agentPaneOpen={agentView !== undefined} agentPane={openAgent} paneCards={paneCards} onConfirmationChange={setConfirmationOpen} onNewAgentChange={setNewAgentOpen} notice={noticeOf(selfUpgrade) !== dismissedSelfUpgrade ? <SelfUpgradeBanner check={selfUpgrade} onOpen={openSelfUpgrade} onDismiss={() => setDismissedSelfUpgrade(noticeOf(selfUpgrade))} /> : undefined} selfUpgrade={{ check: selfUpgrade, api: selfUpgradeApi, onClosed: recheckSelfUpgrade }} />
+        <AgentOverview runtime={runtime} settings={settings} onNavigate={setView} agentPaneOpen={agentView !== undefined} agentPane={openAgent} paneSteps={paneSteps} onConfirmationChange={setConfirmationOpen} onNewAgentChange={setNewAgentOpen} notice={noticeOf(selfUpgrade) !== dismissedSelfUpgrade ? <SelfUpgradeBanner check={selfUpgrade} onOpen={openSelfUpgrade} onDismiss={() => setDismissedSelfUpgrade(noticeOf(selfUpgrade))} /> : undefined} selfUpgrade={{ check: selfUpgrade, api: selfUpgradeApi, onClosed: recheckSelfUpgrade }} />
         {/*
           The overview mounts no terminal of its own (PRD #745's commitment), so
           there is no tile here to promote and the pane is a sibling of the
@@ -1105,8 +1003,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
           one live `TerminalViewport` for the agent, which is the property M3
           actually requires.
         */}
-        {agentView && cardBackedPane && <EndedCardPane view={agentView} paneCards={paneCards} tab={overviewPaneTab} onTabChange={changePaneTab} onClose={closeAgent} />}
-        {agentView && paneDeck && paneAgentShown && !paneAgentReplaced && !cardBackedPane && <OverviewAgentPane runtime={runtime} view={agentView} deck={paneDeck} agent={paneAgentShown} held={heldPaneAgent} attached={paneDeckAttachable} onClose={closeAgent} stopContext={agentStopContext} generateConfig={paneGenerateConfig} paneCards={paneCards} tab={overviewPaneTab} onTabChange={changePaneTab} />}
+        {agentView && paneDeck && paneAgentShown && !paneAgentReplaced && <OverviewAgentPane runtime={runtime} view={agentView} deck={paneDeck} agent={paneAgentShown} held={heldPaneAgent} attached={paneDeckAttachable} onClose={closeAgent} stopContext={agentStopContext} generateConfig={paneGenerateConfig} paneSteps={paneSteps} />}
         {/*
           PRD #1223 audit W2 — the runtime's last failure, on THIS screen too.
 
@@ -1150,7 +1047,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   return (
     <WhatsNewContext.Provider value={whatsNewContext}>
     <OpenPullRequest.Provider value={openPullRequest}>
-    <OpenCardReference.Provider value={pullRequestContext.openCheckedReference}>
     <OpenFleetReference.Provider value={pullRequestContext.openCheckedFleetReference}>
       <AddDeckOpener.Provider value={openAddDaemon}>
         <NavigationRail screen={screen} overlays={overlaysOpen} context={railContext} connection={runtime.snapshot.connection} update={<SelfUpgradeRailButton check={selfUpgrade} onOpen={openSelfUpgrade} />} />
@@ -1201,7 +1097,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         )}
       </AddDeckOpener.Provider>
     </OpenFleetReference.Provider>
-    </OpenCardReference.Provider>
     </OpenPullRequest.Provider>
     </WhatsNewContext.Provider>
   );
@@ -1273,31 +1168,13 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
  * attributed to another. The pane reaching its own deck is what made that
  * unnecessary rather than merely unwise.
  */
-function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose, stopContext, generateConfig, paneCards, tab, onTabChange }: { runtime: DeckRuntimeState; view: Extract<DeckView, { kind: "agent" }>; deck: DeckSnapshot; agent: AgentSession; held?: HeldAgentRecord; attached: boolean; onClose: () => void; stopContext?: AgentTileProps["stopContext"]; generateConfig?: AgentTileProps["generateConfig"]; paneCards?: PaneCardsChannel; tab: PanelTab; onTabChange: (tab: PanelTab) => void }) {
-  /* PR #2491 decision 2026-11-25 — the agent's card, in its Card tab (2026-11-26),
-     while its daemon shows cards, and the header's moves between agents. */
-  const cards = usePaneCards(paneCards);
-  const withCards = cards !== undefined && cards.shownFor(view.deckId);
-  const card = withCards ? cards.cardFor(view.deckId, agent.id, view.incarnation) : undefined;
-  /* PR #2491 review J2 — while the Card tab is shown, it stays while the
-     card is gone or its daemon is not answering, and says the card is not
-     available there, rather than switching the pane to Terminal with nothing
-     pressed. */
-  const offersCard = cards !== undefined && (withCards || tab === "card");
-  const cardHeader = offersCard ? { controls: cards.controls } : undefined;
-  const cardTab = offersCard
-    ? {
-      needsYou: card?.entry.needs_you === true,
-      panel: <AgentCardPanel card={card} name={agent.displayName} results={card ? cards.resultsFor(card) : {}} tree={withCards && cards.treeFor(view.deckId)} ended={card ? cards.endedFor(card) : undefined} notice={withCards ? cards.notice : undefined} section={view.cardSection} controls={cards.controls} cardActions={withCards && (cards.cardActionsFor?.(view.deckId) ?? false)} />,
-    }
-    : undefined;
+function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose, stopContext, generateConfig, paneSteps }: { runtime: DeckRuntimeState; view: Extract<DeckView, { kind: "agent" }>; deck: DeckSnapshot; agent: AgentSession; held?: HeldAgentRecord; attached: boolean; onClose: () => void; stopContext?: AgentTileProps["stopContext"]; generateConfig?: AgentTileProps["generateConfig"]; paneSteps?: PaneStepsChannel }) {
+  const steps = usePaneSteps(paneSteps);
   return (
     <AgentPaneFrame
-      cardHeader={cardHeader}
-      cardTab={cardTab}
+      steps={steps}
       agent={agent}
       mode={runtime.mode}
-      tab={tab}
       terminalFeed={runtime.terminalFeed}
       /* The deck named by the fleet entry this pane resolved through — so the
          sentence names the agent's OWN deck, not whichever one is selected, and
@@ -1324,7 +1201,6 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
          rejection notice under this agent's heading, and that deck's cached
          grid would be submitted to this agent's PTY — reflowing it, and every
          other viewer attached to it, from a viewport on another machine. */
-      onTabChange={onTabChange}
       onTerminalInput={runtime.sendTerminalInput}
       onTerminalResize={runtime.resizeTerminal}
       appliedGeometry={runtime.appliedGeometry?.[boundAgentKey({ deckId: view.deckId, agentId: agent.id, incarnation: agent.incarnation })]}

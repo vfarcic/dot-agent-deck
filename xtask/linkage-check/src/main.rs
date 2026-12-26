@@ -3801,16 +3801,16 @@ let y = 2;"###;
         let text = "\
 ## Desktop agent cards (webview)
 
-##### desktop/agent-cards/031 — One thing.
+##### desktop/example/031 — One thing.
 - **Test:** vitest.
 
-##### desktop/agent-cards/031 — Another thing.
+##### desktop/example/031 — Another thing.
 - **Test:** vitest.
 ";
         assert!(parse_catalog_ids(text).is_empty());
         let failures = duplicate_heading_failures(&catalog_headings(text));
         assert_eq!(failures.len(), 1, "{failures:#?}");
-        assert!(failures[0].contains("`desktop/agent-cards/031` heads 2 entries"));
+        assert!(failures[0].contains("`desktop/example/031` heads 2 entries"));
     }
 
     /// A mention of an id that is not an entry heading — a deeper or shallower

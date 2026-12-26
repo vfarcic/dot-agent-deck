@@ -1,5 +1,5 @@
 //! The deck wakes an agent in a Windows pane by typing one line into it, and
-//! types what the user pressed on its card (PRD #2828). It may do neither
+//! types what the user writes to it in the Fleet view (PRD #2828). It may do neither
 //! into a line somebody is editing: a shell's, or any program's whose console
 //! has line input and echo on. Catalog area `inbox/windows-doorbell`.
 //!
@@ -25,7 +25,7 @@ mod windows_deck;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use dot_agent_deck::agent_cards_cli::new_request_id;
+use dot_agent_deck::authoring_seeds::AuthoringKind;
 use dot_agent_deck::daemon_client::{GatedQuery, StartAgentOptions};
 use dot_agent_deck::doorbell_screen::{CLAUDE_PROFILE, CODEX_PROFILE};
 use dot_agent_deck::event::AgentType;
@@ -33,6 +33,7 @@ use dot_agent_deck::evidence_state::EvidenceState;
 use dot_agent_deck::inbox::{MessageSummary, StateName};
 use dot_agent_deck::inbox_display::WakeHold;
 use dot_agent_deck::inbox_hub::PostOrigin;
+use dot_agent_deck::state::SessionStatus;
 use dot_agent_deck::typed_delivery::{
     PressSource, TypedPressRequest, TypedPressResult, TypedState, WaitReason,
 };
@@ -84,6 +85,23 @@ impl<'a> Agent<'a> {
     /// Start one, and wait until it has drawn its ready screen, the deck's own
     /// reading of what ConPTY made of it agrees, and its start is reported.
     fn start(daemon: &'a Daemon, pane: &'static str, plays: Plays, input: Input) -> Self {
+        Self::start_as(daemon, pane, plays, input, None)
+    }
+
+    /// [`Self::start`] for a Claude Code started as a dispatcher, which the
+    /// Fleet view takes messages for.
+    fn start_dispatcher(daemon: &'a Daemon, pane: &'static str, input: Input) -> Self {
+        let kind = Some(AuthoringKind::Dispatcher);
+        Self::start_as(daemon, pane, Plays::Claude, input, kind)
+    }
+
+    fn start_as(
+        daemon: &'a Daemon,
+        pane: &'static str,
+        plays: Plays,
+        input: Input,
+        kind: Option<AuthoringKind>,
+    ) -> Self {
         let (dir, mut env) = Self::folder(daemon, pane, plays);
         let folder = dir.to_str().expect("UTF-8").to_string();
         env.push(("DOT_AGENT_DECK_PANE_ID".to_string(), pane.to_string()));
@@ -98,7 +116,7 @@ impl<'a> Agent<'a> {
             Plays::Claude => AgentType::ClaudeCode,
             Plays::Codex => AgentType::Codex,
         };
-        let id = daemon.start_agent_with(StartAgentOptions {
+        let options = StartAgentOptions {
             command: Some(stand_in("stand_in_agent")),
             cwd: Some(folder),
             display_name: Some(pane.into()),
@@ -107,7 +125,16 @@ impl<'a> Agent<'a> {
             env,
             agent_type: Some(agent_type),
             ..StartAgentOptions::default()
-        });
+        };
+        let id = match kind {
+            None => daemon.start_agent_with(options),
+            kind => {
+                let client = daemon.client();
+                let started = client.start_client_seeded_form_agent(options, kind);
+                let started = daemon.runtime.block_on(started);
+                started.expect("start the dispatcher").agent_id
+            }
+        };
         Self::started(daemon, pane, plays, id, dir)
     }
 
@@ -171,7 +198,7 @@ impl<'a> Agent<'a> {
         written(&agent.dir, "ready");
         if plays == Plays::Claude {
             assert!(
-                wait_until(WAIT, || agent.status() == "idle"),
+                wait_until(WAIT, || agent.status() == Some(SessionStatus::Idle)),
                 "{pane}: the stand-in's start never reached the deck, which reads {:?}; hooks: {}",
                 agent.status(),
                 agent.file("hooks")
@@ -185,24 +212,16 @@ impl<'a> Agent<'a> {
         std::fs::read_to_string(self.dir.join(name)).unwrap_or_default()
     }
 
-    /// The status on its card.
-    fn status(&self) -> String {
-        self.card().map(|card| card.status).unwrap_or_default()
-    }
-
-    fn card(&self) -> Option<dot_agent_deck::agent_cards::AgentCardEntry> {
-        let cards = self
-            .daemon
+    /// The status its card and its row show.
+    fn status(&self) -> Option<SessionStatus> {
+        self.daemon
             .runtime
-            .block_on(self.daemon.client().list_agent_cards())
-            .expect("list the cards");
-        let GatedQuery::Answered(cards) = cards else {
-            panic!("the daemon has no cards");
-        };
-        cards
-            .entries
+            .block_on(self.daemon.client().list_agents())
+            .expect("list the agents")
             .into_iter()
-            .find(|card| card.agent_id == self.id)
+            .find(|record| record.id == self.id)
+            .and_then(|record| record.live)
+            .map(|live| live.status)
     }
 
     /// Set the stand-in's console to read single keys, and wait until it is.
@@ -490,31 +509,22 @@ fn windows_doorbell_004_no_enter_once_the_console_edits_lines_again() {
     assert_eq!(agent.message(&id).state, StateName::Queued);
 }
 
-/// Press the card's Reply with `text`, and answer the press's id.
-fn reply(agent: &Agent, text: &str) -> String {
-    let card = agent.card().expect("the agent's card");
-    let action = card
-        .actions
-        .iter()
-        .find(|action| action.id == "reply")
-        .unwrap_or_else(|| panic!("the card offers no reply: {:?}", card.actions));
-    let request_id = new_request_id();
+/// Send `text` from the Fleet view's "Message the dispatcher" field, and answer
+/// the press's id.
+fn message_dispatcher(agent: &Agent, text: &str) -> String {
+    let request_id = "windows-press-1".to_string();
     let pressed = agent
         .daemon
         .runtime
         .block_on(agent.daemon.client().typed_press(&TypedPressRequest {
             request_id: request_id.clone(),
-            press: PressSource::CardAction {
-                pane_id: card.pane_id.clone(),
-                agent_id: card.agent_id.clone(),
-                action_id: action.id.clone(),
-                action_token: action.token.clone(),
-                instance_id: card.instance_id.clone(),
-                confirm: false,
-                text: Some(text.into()),
+            press: PressSource::FleetMessage {
+                dispatcher_pane_id: agent.pane.into(),
+                expected_agent_id: agent.id.clone(),
+                text: text.into(),
             },
         }))
-        .expect("press Reply");
+        .expect("send the message");
     match pressed {
         GatedQuery::Answered(result) if result.outcome == "accepted" => request_id,
         other => panic!("the deck did not take the press: {other:?}"),
@@ -552,25 +562,25 @@ fn assert_pressed(agent: &Agent, request_id: &str, text: &str) {
     assert!(keys.ends_with('\r'), "{}", agent.state());
 }
 
-/// Scenario: Press Reply on an agent's card and write a line. The deck types the line into the agent's box and presses Enter once, and the press reads as delivered.
+/// Scenario: Write a line to a dispatcher in the Fleet view. The deck types the line into the agent's box and presses Enter once, and the press reads as delivered.
 #[spec("inbox/windows-doorbell/005")]
 #[test]
-fn windows_doorbell_005_a_reply_pressed_on_the_card_is_typed_and_submitted() {
+fn windows_doorbell_005_a_message_to_a_dispatcher_is_typed_and_submitted() {
     let daemon = Daemon::start_with(Start::Detached, DOORBELL);
-    let agent = Agent::start(&daemon, "raw-agent", Plays::Claude, Input::Raw);
+    let agent = Agent::start_dispatcher(&daemon, "raw-agent", Input::Raw);
     let text = "Please review the plan first";
-    let press = reply(&agent, text);
+    let press = message_dispatcher(&agent, text);
     assert_pressed(&agent, &press, text);
 }
 
-/// Scenario: Press Reply on the card of an agent whose console edits lines. The press waits, saying that the deck cannot type there, and nothing is typed. Once the console reads single keys, the line is typed once and submitted.
+/// Scenario: Write a line in the Fleet view to a dispatcher whose console edits lines. The press waits, saying that the deck cannot type there, and nothing is typed. Once the console reads single keys, the line is typed once and submitted.
 #[spec("inbox/windows-doorbell/006")]
 #[test]
-fn windows_doorbell_006_a_reply_waits_while_the_console_edits_lines() {
+fn windows_doorbell_006_a_message_to_a_dispatcher_waits_while_the_console_edits_lines() {
     let daemon = Daemon::start_with(Start::Detached, DOORBELL);
-    let agent = Agent::start(&daemon, "editing-agent", Plays::Claude, Input::EditsLines);
+    let agent = Agent::start_dispatcher(&daemon, "editing-agent", Input::EditsLines);
     let text = "Please review the plan first";
-    let press = reply(&agent, text);
+    let press = message_dispatcher(&agent, text);
     let waits = wait_until(WAIT, || {
         let status = press_status(&agent, &press);
         status.state == Some(TypedState::Waiting)
@@ -822,14 +832,14 @@ fn windows_doorbell_012_an_interrupted_turn_reads_idle_and_holds_the_next_messag
     let first_body = "WINDOWS-INTERRUPTED-TASK-3d18";
     let first = agent.post(first_body);
     assert!(
-        wait_until(WAIT, || agent.status() == "thinking"),
+        wait_until(WAIT, || agent.status() == Some(SessionStatus::Thinking)),
         "the turn never started. {}",
         agent.state()
     );
     let interrupted = Instant::now();
     publish(&agent.dir, "interrupt", "");
     assert!(
-        wait_until(WAIT, || agent.status() == "idle"),
+        wait_until(WAIT, || agent.status() == Some(SessionStatus::Idle)),
         "the interrupted turn does not read Idle. {}",
         agent.state()
     );
@@ -885,7 +895,8 @@ fn startup_trust_windows_001_the_decks_answer_reaches_claude_code() {
         dir: dir.clone(),
     };
     assert!(
-        wait_until(WAIT, || agent.status() == "waiting_for_input"),
+        wait_until(WAIT, || agent.status()
+            == Some(SessionStatus::WaitingForInput)),
         "the card does not say that the agent waits. {}",
         agent.state()
     );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCommitUrl } from "./agentCardsTree";
+import { isCommitUrl } from "./checkedReferences";
 import cases from "./commitUrlCases.json";
 
 /*

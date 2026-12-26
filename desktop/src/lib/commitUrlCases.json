@@ -1,5 +1,5 @@
 {
-  "_comment": "Issue #2616 (audit finding S4): the one matrix both commit-URL guards are tested against, pr_browser::is_commit_url (native) and isCommitUrl (desktop/src/lib/agentCardsTree.ts). Add a case here and both sides run it.",
+  "_comment": "Issue #2616 (audit finding S4): the one matrix both commit-URL guards are tested against, pr_browser::is_commit_url (native) and isCommitUrl (desktop/src/lib/checkedReferences.ts). Add a case here and both sides run it.",
   "accept": [
     "https://github.com/o/r/commit/abcdef0",
     "https://github.com/vfarcic/dot-agent-deck/commit/abcdef0",

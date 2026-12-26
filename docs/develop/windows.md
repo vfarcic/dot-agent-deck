@@ -77,7 +77,7 @@ The task's `<Hidden>` setting hides the task in Task Scheduler's list, not its w
 | Which program a command starts, npm's `.cmd` files, `TERM` | `tests/windows_agent_command.rs`, `windows_agent_start.rs`, `windows_pane_term.rs` |
 | Codex under `wrap` | `tests/windows_wrap.rs`, `src/wrap/windows.rs` |
 | Hooks of Claude Code, Antigravity and Devin | `tests/windows_hook_command.rs`, `windows_antigravity_devin_hooks.rs` |
-| Messages: receivers, the typed notice, a Reply from the card | `tests/windows_receivers.rs`, `windows_doorbell.rs` |
+| Messages: receivers, the typed notice, a message to a dispatcher | `tests/windows_receivers.rs`, `windows_doorbell.rs` |
 | Teams | `tests/windows_teams.rs`, `windows_team_runs.rs`, and `windows_doorbell_011` for delegating and reporting back |
 | Agents and teams after a restart | `tests/windows_restore.rs`, `windows_launch_shim.rs`, `windows_shim_arguments.rs` |
 | Commands the deck prints to be pasted into `cmd.exe` or PowerShell | `tests/windows_pasted_commands.rs` |

@@ -2,13 +2,13 @@
  * Issue #2620 — what a press says once the deck types it into the agent's
  * input box (or hands it to the agent's integration) instead of posting it to
  * the agent's inbox: the route it took, where it is now, why it waits, and
- * why it failed, in the words the Fleet view and the agent cards both show.
+ * why it failed, in the words the Fleet view shows.
  * The daemon's words come from `src/typed_delivery.rs` (`Route`,
  * `TypedState`, `WaitReason`, `FailReason`); a word this build does not know
  * reads as the plain state.
  */
 
-/** The typed-delivery fields of one press, as the Fleet listing (camelCase) and the cards (snake_case, through {@link cardTypedLedger}) carry them. */
+/** The typed-delivery fields of one press, as the Fleet listing carries them. */
 export interface TypedLedger {
   route?: string;
   inboxReason?: string;
@@ -16,28 +16,6 @@ export interface TypedLedger {
   waitReason?: string;
   failReason?: string;
   typedText?: string;
-}
-
-/** A card delivery's typed fields as the cards spell them. */
-export interface CardTypedFields {
-  route?: string;
-  inbox_reason?: string;
-  typed_state?: string;
-  wait_reason?: string;
-  fail_reason?: string;
-  typed_text?: string;
-}
-
-/** A card delivery's typed fields as {@link TypedLedger}. */
-export function cardTypedLedger(delivery: CardTypedFields): TypedLedger {
-  return {
-    ...(delivery.route !== undefined ? { route: delivery.route } : {}),
-    ...(delivery.inbox_reason !== undefined ? { inboxReason: delivery.inbox_reason } : {}),
-    ...(delivery.typed_state !== undefined ? { typedState: delivery.typed_state } : {}),
-    ...(delivery.wait_reason !== undefined ? { waitReason: delivery.wait_reason } : {}),
-    ...(delivery.fail_reason !== undefined ? { failReason: delivery.fail_reason } : {}),
-    ...(delivery.typed_text !== undefined ? { typedText: delivery.typed_text } : {}),
-  };
 }
 
 /**
@@ -91,7 +69,7 @@ export function inboxReasonWords(reason: string | undefined): string {
   }
 }
 
-/** Why a waiting press waits, in the user's words; `who` is the receiving agent ("the dispatcher", or a card's name). */
+/** Why a waiting press waits, in the user's words; `who` is the receiving agent ("the dispatcher"). */
 export function typedWaitWords(reason: string | undefined, who: string): string {
   switch (reason) {
     case "agent_busy": return `Waiting: ${who} is busy. It is sent when ${who} is idle.`;

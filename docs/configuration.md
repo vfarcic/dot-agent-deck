@@ -120,13 +120,14 @@ codex = true
 question_after_minutes = 10
 ```
 
-`config set` rewrites the keys above and keeps the rest of the file, such as the [agent cards' `[catalog]`](desktop/agent-cards-catalog.md); a comment inside one of their tables, such as `[bell]`, can be lost.
+`config set` rewrites the keys above and keeps the rest of the file; a comment inside one of their tables, such as `[bell]`, can be lost.
 
 **When the file cannot be used.** A file that does not parse, or gives a key above a value of the wrong type, is read as the defaults: the TUI and `config` print `Invalid config at <path>: <error>`, and `config set` refuses to save over a parse error (`Not saving config at <path>: it is not valid TOML …`). Fix the file by hand first. Meanwhile the daemon holds the doorbell off for Claude Code and Codex ([`turned_off`](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)).
 
 - **A link whose target is missing** (`config.toml` or the config folder) prints `Failed to read config at <path>: it is a link whose target is missing`, and `config get` then shows the default, not what the daemon uses. Restore the target before running `config set`.
 - **A config folder on a drive that is not mounted** looks like a first run, and `config set` writes a file the drive hides once mounted: mount it first.
-- **`Not saving config at <path>: another program was saving it …; try again`** means the Card actions editor was saving at the same time; run it again ([When a save is refused](desktop/agent-cards-catalog.md#when-a-save-is-refused)).
+- **`Not saving config at <path>: another program was saving it …; try again`** means another `config set` was saving at the same time; run it again.
+- **A `[catalog]` table left from a release with agent cards** is ignored. You can delete it.
 
 ## Create a project configuration
 

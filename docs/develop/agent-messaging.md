@@ -258,7 +258,7 @@ Codex additionally requires a recognised empty composer on screen, so an Enter i
 **After a size change (issue #2940).** An agent can be blocked while it redraws: Codex 0.178.0 answers each size change with a cursor query of its own and waits about 2 seconds for the reply, so a screen that already looks current can belong to an agent that reads nothing yet. Three rules follow.
 
 - **A ring waits.** The deck estimates per generation when those waits have run out, from the size changes it applied and the queries it saw (`src/composer_probe/query_wait.rs`; the times are in each screen profile's `redraw`). While that lies ahead, a ring types nothing (`Admission::redraw_waiting`, `NotTyped::Layout`) and is asked again (`inbox/doorbell/050`, `inbox/probe/055`).
-- **A typed press waits too**: a card action, a Fleet control or Message the dispatcher stays in the typed queue as `AgentNotReady` until then (`fleet-view/typed/024`).
+- **A typed press waits too**: a Fleet control or Message the dispatcher stays in the typed queue as `AgentNotReady` until then (`fleet-view/typed/024`).
 - **The doorbell's nudge** is sent when the screen still cannot be told to be current after that estimate, once per episode. An edge it did not make, a real resize or a profile learned, lets it fire once more; its own two edges do not, so it cannot loop on them (`EvidenceState::outside_edges`, `inbox/doorbell/041`).
 
 Eligibility is revalidated under the PTY writer before each automatic write step. A per-pane admission epoch changes when the agent, doorbell-relevant status, writability or wrapper fork changes, invalidating a previously scheduled ring; an armed consumer also cancels a ring.

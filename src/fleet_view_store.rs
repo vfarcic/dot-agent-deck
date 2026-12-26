@@ -9,7 +9,7 @@
 //! an agent.
 //! Listing, storing a view, the watcher's [`tick`] and a dispatcher merely
 //! existing send nothing, and start no reference lookup beyond what a stored
-//! view names ([`WantedSource::FleetView`]).
+//! view names ([`crate::reference_check::ReferenceChecks::set_wanted`]).
 //!
 //! **In memory only**, like [`crate::dispatched_units::DispatchedUnits`]: a
 //! daemon restart forgets every view, request and delivery, and the next open
@@ -27,7 +27,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agent_cards::CheckedReference;
 use crate::agent_pty::AgentPtyRegistry;
 use crate::authoring_seeds::AuthoringKind;
 use crate::event::BroadcastMsg;
@@ -37,7 +36,8 @@ pub use crate::fleet_view::ControlValue;
 use crate::fleet_view::{DeckRefKind, ValidatedView};
 use crate::github_refs::ReferenceKind;
 use crate::pull_request_info::MainCiResult;
-use crate::reference_check::{WantedRefs, WantedSource};
+pub use crate::reference_check::CheckResult;
+use crate::reference_check::{CheckedReference, ReferenceChecks, WantedRefs};
 
 /// How old a stored view may be before an ordinary open asks for a fresh
 /// one, by default. Issue #2953: opening the view is what asks for a fresh
@@ -170,8 +170,8 @@ impl ViewLine {
 pub const MAX_DELIVERIES: usize = 16;
 
 /// How long a control's request id is remembered, so a retry answers as the
-/// first press and sends nothing again; the cards' window.
-pub const REQUEST_ID_MEMORY: Duration = crate::agent_cards::REQUEST_ID_MEMORY;
+/// first press and sends nothing again.
+pub const REQUEST_ID_MEMORY: Duration = Duration::from_secs(10 * 60);
 
 /// The most control request ids remembered at once. The desktop gives every
 /// press a new request id and never reuses one for another press, so a
@@ -180,13 +180,12 @@ pub const REQUEST_ID_MEMORY: Duration = crate::agent_cards::REQUEST_ID_MEMORY;
 const MAX_REMEMBERED_CONTROLS: usize = 1024;
 
 /// The longest control request id accepted, in bytes.
-pub const MAX_REQUEST_ID_BYTES: usize = crate::agent_cards::MAX_REQUEST_ID_BYTES;
+pub const MAX_REQUEST_ID_BYTES: usize = 128;
 
 /// The metadata key of a fleet-view doorbell naming the dispatcher's pane. A
-/// fleet-view doorbell is a card doorbell ([`crate::event::EventType::AgentCard`],
-/// forwarded only to subscribers that opted into card doorbells) carrying
-/// this key instead of a card key: a client that knows it re-reads
-/// `list-fleet-views`, and an older one re-reads its cards, which is harmless.
+/// fleet-view doorbell ([`crate::event::EventType::AgentCard`], forwarded only
+/// to subscribers that opted into it) carries this key; its reader re-reads
+/// `list-fleet-views`.
 pub const DOORBELL_DISPATCHER_METADATA_KEY: &str = "fleet_view_dispatcher";
 
 /// The metadata key saying what changed: [`CHANGE_VIEW`], [`CHANGE_REQUEST`]
@@ -351,7 +350,7 @@ pub struct FleetDispatcher {
     pub agent_id: String,
     /// The name the deck shows for it.
     pub name: String,
-    /// Its live status, in the cards' words (`thinking`, `idle`, …).
+    /// Its live status, in the wire's words (`thinking`, `idle`, …).
     pub status: String,
     /// The latest view it composed; `null` before its first.
     pub view: Option<FleetViewSnapshot>,
@@ -465,7 +464,7 @@ pub struct FleetDelivery {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FleetCheckedRef {
-    /// A `pull_request` or `issue` DeckRef: the cards' checked reference,
+    /// A `pull_request` or `issue` DeckRef: its checked reference,
     /// with the component id as its `field`.
     Reference(CheckedReference),
     /// A `main-ci` DeckRef: the repository (once known) and its
@@ -860,6 +859,10 @@ impl Inner {
 #[derive(Default)]
 pub struct FleetViewStore {
     inner: Mutex<Inner>,
+    /// The checked answers for the references the views name.
+    references: ReferenceChecks,
+    /// The daemon's fan-out to attached clients, once [`Self::install`] ran.
+    broadcast: Mutex<Option<tokio::sync::broadcast::Sender<BroadcastMsg>>>,
     /// One turn at a time for what reads the deck, sends, and records what
     /// it sent: a request, a control, a store.
     serial: tokio::sync::Mutex<()>,
@@ -887,6 +890,24 @@ impl std::fmt::Debug for FleetViewStore {
 }
 
 impl FleetViewStore {
+    /// Ring the doorbells on `broadcast`, the daemon's fan-out to attached
+    /// clients.
+    pub fn install(&self, broadcast: tokio::sync::broadcast::Sender<BroadcastMsg>) {
+        *self.broadcast.lock().unwrap_or_else(|e| e.into_inner()) = Some(broadcast);
+    }
+
+    fn sender(&self) -> Option<tokio::sync::broadcast::Sender<BroadcastMsg>> {
+        self.broadcast
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The deck's checked answers for the references the views name.
+    pub fn references(&self) -> &ReferenceChecks {
+        &self.references
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1153,9 +1174,7 @@ fn gather_blocking(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Share
                 record
                     .live
                     .as_ref()
-                    .map_or("unknown", |l| {
-                        crate::agent_cards::session_status_name(&l.status)
-                    })
+                    .map_or("unknown", |l| session_status_name(&l.status))
                     .to_string()
             };
             let orchestration_id = match &record.tab_membership {
@@ -1165,7 +1184,7 @@ fn gather_blocking(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Share
                 _ => None,
             };
             agents.push(LiveAgent {
-                name: crate::agent_cards::agent_name(&record, &pane_id),
+                name: agent_name(&record, &pane_id),
                 agent_id: record.id.clone(),
                 dispatcher: record.authoring_kind == Some(AuthoringKind::Dispatcher),
                 pane_id,
@@ -1329,10 +1348,69 @@ fn agent_fact(agent: &str, found: Option<&LiveAgent>) -> FleetCheckedRef {
     }
 }
 
+/// Whether `name` is a status word this listing uses for an agent, "unknown"
+/// aside. A client shows any other word as unknown.
+pub fn is_status_name(name: &str) -> bool {
+    matches!(
+        name,
+        "waiting_for_input"
+            | "blocked"
+            | "error"
+            | "waiting"
+            | "working"
+            | "thinking"
+            | "compacting"
+            | "idle"
+            | "stopped"
+    )
+}
+
+fn session_status_name(status: &crate::state::SessionStatus) -> &'static str {
+    use crate::state::SessionStatus as S;
+    match status {
+        S::Thinking => "thinking",
+        S::Working => "working",
+        S::Compacting => "compacting",
+        S::WaitingForInput => "waiting_for_input",
+        S::Idle => "idle",
+        S::Error => "error",
+        S::Blocked => "blocked",
+        S::Waiting => "waiting",
+        S::Unknown => "unknown",
+    }
+}
+
+/// The name an agent's row shows: the record's display name, else its orchestration
+/// role, else its agent type's name, else its pane id.
+fn agent_name(record: &crate::agent_pty::AgentRecord, pane_id: &str) -> String {
+    if let Some(name) = record
+        .display_name
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+    {
+        return name.to_string();
+    }
+    if let Some(crate::agent_pty::TabMembership::Orchestration { role_name, .. }) =
+        &record.tab_membership
+        && !role_name.trim().is_empty()
+    {
+        return role_name.clone();
+    }
+    let agent_type = record
+        .live
+        .as_ref()
+        .and_then(|l| l.agent_type.clone())
+        .or_else(|| record.agent_type.clone());
+    if let Some(t) = agent_type.filter(|t| *t != crate::event::AgentType::None) {
+        return crate::hook_binary::agent_display_name(&t).to_string();
+    }
+    pane_id.to_string()
+}
+
 /// Drop the slots of dispatchers that are gone, compute every live
 /// dispatcher's row, and record what the stored views want looked up.
 ///
-/// The fleet view's wanted set ([`WantedSource::FleetView`]) is the union of
+/// The fleet view's wanted set ([`crate::reference_check::ReferenceChecks::set_wanted`]) is the union of
 /// what the **latest view of each live dispatcher** names: it is replaced
 /// every time the rows are computed — a listing, a store, the watcher's tick
 /// — so a dispatcher that goes away takes its references with it at the next
@@ -1344,7 +1422,7 @@ fn compute(
     states: &HashMap<String, (String, Option<String>)>,
 ) -> FleetViewList {
     inner.prune(deck);
-    let refs = registry.agent_cards().references().view();
+    let refs = registry.fleet_views().references().view();
     let mut wanted = WantedRefs::default();
     let now = Instant::now();
     let timeout = answer_timeout();
@@ -1436,10 +1514,7 @@ fn compute(
         }
         dispatchers.push(row);
     }
-    registry
-        .agent_cards()
-        .references()
-        .set_wanted(WantedSource::FleetView, wanted);
+    registry.fleet_views().references().set_wanted(wanted);
     let unowned_agents = deck
         .agents
         .iter()
@@ -1506,11 +1581,11 @@ fn delivery_states(
     if wanted.is_empty() {
         return HashMap::new();
     }
-    crate::agent_cards::inbox_delivery_states(registry, &wanted)
+    crate::deck_message::inbox_delivery_states(registry, &wanted)
 }
 
 fn ring(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: Option<&str>, change: &str) {
-    let Some(tx) = registry.agent_cards().sender() else {
+    let Some(tx) = registry.fleet_views().sender() else {
         return;
     };
     // Errs only when nobody is subscribed, which is not a failure.
@@ -1578,8 +1653,32 @@ pub async fn list(
         .await
 }
 
-/// The watcher's turn, every [`crate::agent_cards::WATCH_INTERVAL`]: while
-/// any dispatcher has a slot, recompute the rows and ring a doorbell for each
+/// How often the daemon looks for changes to the fleet view's rows.
+pub const WATCH_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Whether `msg` is a fleet-view doorbell: forwarded only to a subscriber
+/// that opted into them.
+pub fn is_doorbell(msg: &BroadcastMsg) -> bool {
+    matches!(msg, BroadcastMsg::Event(e) if e.event_type == crate::event::EventType::AgentCard)
+}
+
+/// The daemon's watcher: [`tick`], every [`WATCH_INTERVAL`].
+pub fn spawn_watcher(
+    registry: Arc<AgentPtyRegistry>,
+    state: crate::state::SharedState,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(WATCH_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            tick(&registry, &state).await;
+        }
+    })
+}
+
+/// The watcher's turn, every [`WATCH_INTERVAL`]: while any dispatcher has a
+/// slot, recompute the rows and ring a doorbell for each
 /// row that changed since the last turn — a dispatcher that went unanswered,
 /// a delivery that changed state, a reference answered, a dispatcher gone.
 /// Sends nothing to any agent.
@@ -1729,7 +1828,7 @@ pub async fn request(
         });
         (version, catch_up, seen)
     };
-    let message_id = crate::agent_cards::post_card_message(
+    let message_id = crate::deck_message::post_message(
         registry,
         pane_id,
         &agent_id,
@@ -1846,7 +1945,7 @@ pub async fn control(
         .await
         .map_err(|(_, why)| why)?;
     let pane_id = request.dispatcher_pane_id.as_str();
-    let message_id = crate::agent_cards::post_card_message(
+    let message_id = crate::deck_message::post_message(
         registry,
         pane_id,
         &agent_id,
@@ -2082,7 +2181,7 @@ pub(crate) fn record_typed(
 /// record moved.
 ///
 /// Second review, reviewer B1: only the slot `agent_id` itself holds is
-/// looked in. A pane the store holds no slot for (an agent card's press to a
+/// looked in. A pane the store holds no slot for (a worker's press to a
 /// worker, which is no dispatcher) gets none, and a slot a newer dispatcher
 /// generation holds in the pane is left as it is.
 pub(crate) fn move_typed_to_inbox(
@@ -2135,7 +2234,7 @@ pub(crate) enum ViewCheck {
 /// is still the view `agent_id` last stored in `pane_id`, in the store's
 /// turn, the one a publication ([`store`]) takes too, so no view is stored
 /// between the comparison and the end of `step`. With no `view_id` (a
-/// message, a card press: not bound to a view) `step` runs at once.
+/// message: not bound to a view) `step` runs at once.
 pub(crate) async fn with_view_current<R>(
     registry: &Arc<AgentPtyRegistry>,
     pane_id: &str,
@@ -2321,7 +2420,7 @@ pub async fn message(
         .await
         .map_err(|(_, why)| why)?;
     let pane_id = request.dispatcher_pane_id.as_str();
-    let message_id = crate::agent_cards::post_card_message(
+    let message_id = crate::deck_message::post_message(
         registry,
         pane_id,
         &agent_id,
@@ -3618,7 +3717,7 @@ mod tests {
         ))
     }
 
-    /// Scenario: The deck posts a typed press to the inbox and moves its Fleet record, for a pane the store holds no dispatcher slot for (a worker's card press) and for a pane a newer dispatcher generation has since taken. No slot is created for the unknown pane, the newer dispatcher's slot keeps its view, revision and records, and only the generation's own slot has its record moved (issue #2736, second review: reviewer B1).
+    /// Scenario: The deck posts a typed press to the inbox and moves its Fleet record, for a pane the store holds no dispatcher slot for (a worker's press) and for a pane a newer dispatcher generation has since taken. No slot is created for the unknown pane, the newer dispatcher's slot keeps its view, revision and records, and only the generation's own slot has its record moved (issue #2736, second review: reviewer B1).
     #[test]
     fn typed_delivery_moving_a_press_to_the_inbox_never_creates_or_replaces_a_slot() {
         let registry = Arc::new(AgentPtyRegistry::new());
@@ -4281,19 +4380,25 @@ mod tests {
     }
 
     #[test]
-    fn a_doorbell_names_the_dispatcher_and_rides_the_card_doorbell() {
+    fn a_doorbell_names_its_dispatcher() {
         let event = doorbell_event("p1", Some("3"), CHANGE_VIEW);
         assert_eq!(doorbell_dispatcher(&event), Some("p1"));
         assert_eq!(event.metadata[DOORBELL_CHANGE_METADATA_KEY], CHANGE_VIEW);
-        assert!(crate::agent_cards::is_doorbell(&BroadcastMsg::Event(
-            event.clone()
-        )));
-        // Not a card's: it names no card key.
-        assert!(
-            !event
-                .metadata
-                .contains_key(crate::agent_cards::AGENT_CARD_KEY_METADATA_KEY)
-        );
+        assert!(is_doorbell(&BroadcastMsg::Event(event.clone())));
+        // It reaches only a subscription that opted in: a client from before
+        // fleet views does not read it.
+        let msg = BroadcastMsg::Event(event.clone());
+        let frame = |agent_cards| {
+            crate::daemon_protocol::event_frame(
+                &msg,
+                crate::daemon_protocol::EventFrames {
+                    agent_cards,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(frame(false).is_none());
+        assert!(frame(true).is_some_and(|frame| frame.is_ok()));
         let mut plain = event;
         plain.metadata.clear();
         assert_eq!(doorbell_dispatcher(&plain), None);

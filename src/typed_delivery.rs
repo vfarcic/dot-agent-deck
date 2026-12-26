@@ -1,12 +1,11 @@
 //! Issue #2620: typed delivery of what the user pressed or wrote — a Fleet
-//! control, a "Message the dispatcher" message, an agent card's action — into
+//! control, a "Message the dispatcher" message — into
 //! the receiving agent's input box, submitted as the user's own keystrokes
 //! are, so the agent receives an ordinary user turn rather than an inbox
 //! message its harness labels as automated.
 //!
 //! This module holds the wire of
-//! [`crate::daemon_protocol::AttachRequest::TypedPress`],
-//! [`crate::daemon_protocol::AttachRequest::TypedCardActionBatch`] and
+//! [`crate::daemon_protocol::AttachRequest::TypedPress`] and
 //! [`crate::daemon_protocol::AttachRequest::CancelTypedPress`], the pure
 //! policy ([`route_for`], [`admit`], [`typed_text`], the agent-text checks)
 //! and the in-memory queue ([`TypedDeliveryStore`]). The verbs and the driver
@@ -14,10 +13,8 @@
 //! [`crate::agent_pty::AgentPtyRegistry::type_press`].
 //!
 //! **What does not change.** The inbox verbs keep their meaning:
-//! [`crate::daemon_protocol::AttachRequest::FleetControl`],
-//! [`crate::daemon_protocol::AttachRequest::SendFleetViewMessage`],
-//! [`crate::daemon_protocol::AttachRequest::InvokeCardAction`] and
-//! [`crate::daemon_protocol::AttachRequest::InvokeCardActionBatch`] still post
+//! [`crate::daemon_protocol::AttachRequest::FleetControl`] and
+//! [`crate::daemon_protocol::AttachRequest::SendFleetViewMessage`] still post
 //! to the agent's inbox, so an older client against a newer daemon behaves as
 //! before. A client sends the typed verbs only to a daemon that advertises
 //! [`crate::daemon_protocol::CAP_TYPED_PRESSES`], and falls back to the inbox
@@ -93,9 +90,6 @@ pub const CODE_REPLACED: &str = "replaced";
 pub const CODE_STALE_VIEW: &str = "stale_view";
 /// The control or its values do not match the view.
 pub const CODE_CONTROL_INVALID: &str = "control_invalid";
-/// A card action refusal; `message` carries the card path's own code and
-/// reason (stale entry, stale action, confirm required, …).
-pub const CODE_CARD_REFUSED: &str = "card_refused";
 /// The agent's typed queue already holds [`MAX_WAITING_PER_AGENT`] presses.
 pub const CODE_QUEUE_FULL: &str = "queue_full";
 /// The deck was too busy to take the press within its turn deadline.
@@ -146,22 +140,6 @@ pub enum PressSource {
         dispatcher_pane_id: String,
         expected_agent_id: String,
         text: String,
-    },
-    /// One action of one agent card whose kind sends text (a prompt or a
-    /// reply): the fields of
-    /// [`crate::daemon_protocol::AttachRequest::InvokeCardAction`] but
-    /// `request_id`. An action that sends no text (close, open) is refused
-    /// here; it keeps its own verb.
-    CardAction {
-        pane_id: String,
-        agent_id: String,
-        action_id: String,
-        action_token: String,
-        instance_id: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        confirm: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
     },
 }
 
@@ -347,16 +325,13 @@ pub struct TypedPressResult {
     /// A refusal's code, one of the `CODE_*` constants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
-    /// A refusal's reason, or the card's name for an accepted card action.
+    /// A refusal's reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// For a card action, the entry's revision after the press.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entry_revision: Option<u64>,
 }
 
 /// The ledger word an older client reads for a typed delivery's state: the
-/// Fleet ledger's and the card's `state` keep the inbox's vocabulary
+/// Fleet ledger's `state` keeps the inbox's vocabulary
 /// (`queued`, `delivered`, `uncertain`, `not_delivered`), and the typed
 /// detail rides beside it in additive fields.
 pub fn legacy_state(state: TypedState) -> &'static str {
@@ -485,8 +460,7 @@ pub fn admit(facts: &AdmissionFacts) -> Admission {
 /// The exact text a press of something on a page types, or a message to a
 /// dispatcher with one, from what its source shows: the text, one newline and
 /// [`crate::fleet_view_store::PRESS_VIEW_LINE`] or
-/// [`crate::fleet_view_store::MESSAGE_VIEW_LINE`]; a card action's text as it
-/// is. No marker, no token, nothing the user was not shown. A Fleet press or
+/// [`crate::fleet_view_store::MESSAGE_VIEW_LINE`]. No marker, no token, nothing the user was not shown. A Fleet press or
 /// message the deck accepts gets the line that fits the view it holds
 /// ([`crate::fleet_view_store::ViewLine::under`]).
 pub fn typed_text(press: &PressSource, shown: &str) -> String {
@@ -494,7 +468,6 @@ pub fn typed_text(press: &PressSource, shown: &str) -> String {
     match press {
         PressSource::FleetControl { .. } => ViewLine::PressPage.under(shown),
         PressSource::FleetMessage { .. } => ViewLine::MessagePage.under(shown),
-        PressSource::CardAction { .. } => shown.to_string(),
     }
 }
 
@@ -505,11 +478,10 @@ pub fn typed_text(press: &PressSource, shown: &str) -> String {
 /// Who wrote the text a press delivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAuthor {
-    /// The user typed it (the "Message the dispatcher" field, a card's
-    /// reply): delivered verbatim, whatever it starts with.
+    /// The user typed it (the "Message the dispatcher" field):
+    /// delivered verbatim, whatever it starts with.
     User,
-    /// An agent wrote it (a Fleet PromptButton, a card action's or a card
-    /// suggestion's prompt), and the user pressed the control that shows it.
+    /// An agent wrote it (a Fleet PromptButton), and the user pressed the control that shows it.
     Agent,
 }
 
@@ -520,17 +492,11 @@ pub enum TextAuthor {
 /// memory note.
 pub const COMMAND_LEADERS: [char; 3] = ['/', '!', '#'];
 
-/// Who wrote what `press` delivers. A card action that carries `text` is a
-/// reply the user typed; one without is the action's own prompt, which an
-/// agent or the user's catalog wrote and the press-time check reads from the
-/// card entry ([`agent_text_refusal`]).
+/// Who wrote what `press` delivers.
 pub fn author_of(press: &PressSource) -> TextAuthor {
     match press {
         PressSource::FleetMessage { .. } => TextAuthor::User,
-        PressSource::CardAction { text: Some(_), .. } => TextAuthor::User,
-        PressSource::FleetControl { .. } | PressSource::CardAction { text: None, .. } => {
-            TextAuthor::Agent
-        }
+        PressSource::FleetControl { .. } => TextAuthor::Agent,
     }
 }
 
@@ -545,8 +511,7 @@ pub fn leading_command(text: &str) -> Option<char> {
 
 /// Why agent-written text may not be delivered, naming `what` (for example
 /// "action \"merge\"'s prompt"), or `None` when it may. The same check runs
-/// where the text is composed (the Fleet validator, the card publish
-/// validator) and again when the press is taken (a [`CODE_TEXT_INVALID`]
+/// where the text is composed (the Fleet validator) and again when the press is taken (a [`CODE_TEXT_INVALID`]
 /// refusal), so text stored before the check existed is refused too.
 pub fn agent_text_refusal(what: &str, text: &str) -> Option<String> {
     leading_command(text).map(|leader| {
@@ -575,18 +540,6 @@ pub fn invisible_text_refusal(what: &str, text: &str) -> Option<String> {
     })
 }
 
-/// Issue #2620 (audit S2C-2): a card's prompt as a press types it, settled
-/// where the card is drawn so the review, the hover, the batch quotation,
-/// the delivery history and the typed payload are one string: line breaks
-/// other than LF become LF ([`crate::pane_input::normalize_line_breaks`])
-/// and trailing line breaks, spaces and tabs go, as
-/// [`crate::agent_pty::press_paste`] would otherwise drop them only after the
-/// user reviewed the text.
-pub fn settled_card_text(text: &str) -> String {
-    crate::submitted_prompt::normalize_for_match(&crate::pane_input::normalize_line_breaks(text))
-        .to_string()
-}
-
 /// The press-time check on the text a press would deliver, on every route:
 /// `None` when it may be delivered, or the [`CODE_TEXT_INVALID`] reason. Any
 /// text that does not show as itself is refused
@@ -605,10 +558,9 @@ pub fn press_text_refusal(author: TextAuthor, text: &str) -> Option<String> {
 // The ledger fields clients read
 // ---------------------------------------------------------------------------
 
-/// What a Fleet delivery and a card delivery record carry beside their
+/// What a Fleet delivery carries beside its
 /// inbox-worded `state` once a press went the typed way: flattened into
-/// [`crate::fleet_view_store::FleetDelivery`] and
-/// [`crate::agent_cards::CardDeliveryRecord`], every field optional, so an
+/// [`crate::fleet_view_store::FleetDelivery`], every field optional, so an
 /// older client reads the same object it always did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypedLedger {
@@ -643,66 +595,6 @@ impl TypedLedger {
             ..TypedLedger::default()
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// A card press's answer, for a client that reads the card verbs' results
-// ---------------------------------------------------------------------------
-
-/// Issue #2620: the typed verb refused the press because its action sends
-/// no text, so it keeps the inbox verb (a close, an open).
-pub fn sends_no_text(result: &TypedPressResult) -> bool {
-    result.outcome == OUTCOME_REFUSED
-        && result.code.as_deref() == Some(CODE_CARD_REFUSED)
-        && result.message.as_deref().is_some_and(|m| {
-            m.starts_with(&format!("{}:", crate::agent_cards::CODE_CLIENT_SIDE_ACTION))
-        })
-}
-
-/// Issue #2620: a typed press's answer as `invoke-card-action` answers, for
-/// a client that reads the card verb's result (the desktop): accepted is
-/// `sent`, with the delivery's id as the message id (an inbox message's id on
-/// the inbox route), and a refusal carries the card path's own code where it
-/// has one. The press's state is read from the card's deliveries.
-pub fn typed_card_result(result: &TypedPressResult) -> crate::agent_cards::CardActionResult {
-    if result.outcome == OUTCOME_ACCEPTED {
-        return crate::agent_cards::CardActionResult {
-            request_id: result.request_id.clone(),
-            outcome: "sent".into(),
-            message_id: result.delivery_id.clone(),
-            kept_worktree: None,
-            code: None,
-            message: result.message.clone(),
-            entry_revision: result.entry_revision,
-        };
-    }
-    let message = result.message.as_deref().unwrap_or("refused");
-    let (code, message) = match result.code.as_deref() {
-        Some(CODE_CARD_REFUSED) => message
-            .split_once(": ")
-            .unwrap_or((CODE_CARD_REFUSED, message)),
-        Some(code) => (code, message),
-        None => ("refused", message),
-    };
-    crate::agent_cards::CardActionResult::refused(&result.request_id, code, message)
-}
-
-/// Issue #2620: an executed `typed-card-action-batch` refused its entries
-/// because the action sends no text (a close), and delivered none, so the
-/// whole request keeps the inbox verb, `invoke-card-action-batch`.
-pub fn typed_batch_sends_no_text(result: &crate::agent_cards::CardBatchResult) -> bool {
-    let client_side = format!("{}:", crate::agent_cards::CODE_CLIENT_SIDE_ACTION);
-    !result
-        .entries
-        .iter()
-        .any(|e| e.outcome == crate::agent_cards::BATCH_DELIVERED)
-        && result.entries.iter().any(|e| {
-            e.outcome == crate::agent_cards::BATCH_FAILED
-                && e.code.as_deref() == Some(CODE_CARD_REFUSED)
-                && e.message
-                    .as_deref()
-                    .is_some_and(|m| m.starts_with(&client_side))
-        })
 }
 
 // ---------------------------------------------------------------------------
@@ -800,7 +692,6 @@ impl TurnGate {
 pub struct NativePost {
     pub reason: &'static str,
     pub subject: String,
-    pub untrusted: bool,
 }
 
 /// Issue #2736: what a press on the typed route is posted to its agent's
@@ -1094,8 +985,7 @@ impl<T> RequestTable<T> {
     }
 }
 
-/// What reserving a request id answered ([`TypedDeliveryStore::claim_press`],
-/// [`TypedDeliveryStore::claim_batch`]).
+/// What reserving a request id answered ([`TypedDeliveryStore::claim_press`]).
 #[must_use]
 pub enum Claim<'a, T: Clone> {
     /// The id is new, and is now this caller's: act on it, then
@@ -1176,8 +1066,6 @@ struct StoreInner {
     order: std::collections::VecDeque<String>,
     /// `typed-press` request ids (review R1: reserved before any effect).
     requests: RequestTable<TypedPressResult>,
-    /// Executed `typed-card-action-batch` requests, by batch id.
-    batches: RequestTable<crate::agent_cards::CardBatchResult>,
     /// The next reservation's token.
     next_token: u64,
     /// Issue #2620 (reviews R2, R3, R7): per generation, what its latest
@@ -1189,25 +1077,7 @@ struct StoreInner {
     /// taken is read, or until [`TURN_START_GRACE`] shows the submission
     /// started no turn ([`TypedDeliveryStore::turn_gate`]).
     turn_gates: std::collections::HashMap<(String, String), TurnGate>,
-    /// Issue #2736 (fifth review, auditor S2-A): each press handed to its
-    /// agent's inbox ([`TypedDeliveryStore::sent_to_inbox`]) and the inbox
-    /// message it became, oldest first, kept apart from the ended history
-    /// [`MAX_ENDED`] bounds: a card's record of the press moves onto the
-    /// inbox message at the cards' next refresh, which may come after the
-    /// press itself rolled out of that history. The cards' refresh forgets
-    /// an entry once no card record names the press
-    /// ([`TypedDeliveryStore::keep_handoffs_named`]), and at most
-    /// [`MAX_HANDED_OFF`] are kept between refreshes.
-    handed_off: std::collections::VecDeque<(String, String)>,
 }
-
-/// Issue #2736 (fifth review, auditor S2-A): how many inbox handoffs the
-/// store remembers for the cards' next refresh
-/// ([`TypedDeliveryStore::handed_off_to`]). Only a handoff, which a press
-/// reaches after waiting [`CANNOT_CHECK_INBOX_AFTER`], adds one, and every
-/// refresh of the cards forgets the ones no card names, so ordinary presses
-/// ending do not push them out.
-pub const MAX_HANDED_OFF: usize = 1024;
 
 /// The daemon's typed presses, held on
 /// [`crate::agent_pty::AgentPtyRegistry`]. In memory only: a daemon restart
@@ -1341,16 +1211,6 @@ impl TypedDeliveryStore {
             }
         }
         result
-    }
-
-    /// [`Self::claim_press`] for an executed `typed-card-action-batch`.
-    pub async fn claim_batch(
-        &self,
-        request_id: &str,
-        fingerprint: &str,
-    ) -> Claim<'_, crate::agent_cards::CardBatchResult> {
-        self.claim(|inner| &mut inner.batches, request_id, fingerprint)
-            .await
     }
 
     async fn claim<T: Clone>(
@@ -1931,11 +1791,11 @@ impl TypedDeliveryStore {
     /// was posted to its agent's inbox as `inbox_id`: it ends, and its ledger
     /// shows the inbox route from now on ([`Delivery::ledger`]). Whether it
     /// was so claimed. Third review (auditor B1): this is the authoritative
-    /// end, recorded as soon as the inbox took the post; the Fleet and card
-    /// records of the press follow it onto the inbox message afterwards, and
-    /// a reader that meets the press ended while a record still names it
-    /// moves that record itself (`follow_to_inbox` in the Fleet store, the
-    /// card store's commit), so it never reads as delivered.
+    /// end, recorded as soon as the inbox took the post; the Fleet
+    /// record of the press follows it onto the inbox message afterwards, and
+    /// a reader that meets the press ended while the record still names it
+    /// moves that record itself (`follow_to_inbox` in the Fleet store), so it
+    /// never reads as delivered.
     pub fn sent_to_inbox(&self, id: &str, inbox_id: String) -> bool {
         let mut inner = self.lock();
         let Some(d) = inner
@@ -1949,51 +1809,11 @@ impl TypedDeliveryStore {
         // Ended: what happens to it now is the inbox message's.
         d.state = TypedState::Delivered;
         d.inbox_claimed = false;
-        d.inbox_id = Some(inbox_id.clone());
-        // Fifth review (auditor S2-A): remembered past the ended history's
-        // bound, for a card's record of it to follow.
-        inner.handed_off.push_back((id.to_string(), inbox_id));
-        while inner.handed_off.len() > MAX_HANDED_OFF {
-            inner.handed_off.pop_front();
-        }
+        d.inbox_id = Some(inbox_id);
         Self::evict(&mut inner);
         drop(inner);
         self.wake.notify_one();
         true
-    }
-
-    /// Issue #2736 (fifth review, auditor S2-A): the inbox message typed
-    /// press `id` was handed over as ([`Self::sent_to_inbox`]), while the
-    /// store remembers the handoff, which it does after the press itself
-    /// rolled out of the ended history ([`MAX_ENDED`]) until the cards'
-    /// refresh no longer needs it ([`Self::keep_handoffs_named`]).
-    pub fn handed_off_to(&self, id: &str) -> Option<String> {
-        let inner = self.lock();
-        inner
-            .handed_off
-            .iter()
-            .rev()
-            .find(|(typed, _)| typed == id)
-            .map(|(_, inbox)| inbox.clone())
-            .or_else(|| {
-                inner
-                    .deliveries
-                    .get(id)
-                    .filter(|d| d.route == Route::Inbox)
-                    .and_then(|d| d.inbox_id.clone())
-            })
-    }
-
-    /// Issue #2736 (fifth review, auditor S2-A): forget each remembered
-    /// handoff whose press no card record names: the cards' refresh moved
-    /// the record onto the inbox message, or the record was pruned, or no
-    /// card recorded the press (a Fleet control's). Called by the cards'
-    /// refresh once it has committed, with every message id a card record
-    /// names.
-    pub fn keep_handoffs_named(&self, named: &std::collections::HashSet<String>) {
-        self.lock()
-            .handed_off
-            .retain(|(typed, _)| named.contains(typed));
     }
 
     /// Issue #2736: the inbox did not take typed press `id`, claimed by
@@ -2222,18 +2042,6 @@ mod tests {
         }
     }
 
-    fn card(text: Option<&str>) -> PressSource {
-        PressSource::CardAction {
-            pane_id: "p".into(),
-            agent_id: "a".into(),
-            action_id: "merge".into(),
-            action_token: "t".into(),
-            instance_id: "i".into(),
-            confirm: false,
-            text: text.map(str::to_string),
-        }
-    }
-
     #[test]
     fn route_types_into_measured_agents_hands_to_integrations_and_posts_the_rest() {
         for agent in [
@@ -2351,17 +2159,9 @@ mod tests {
     }
 
     #[test]
-    fn card_text_is_typed_as_shown() {
-        assert_eq!(typed_text(&card(None), "Merge it"), "Merge it");
-        assert_eq!(typed_text(&card(Some("yes")), "yes"), "yes");
-    }
-
-    #[test]
     fn who_wrote_a_press() {
         assert_eq!(author_of(&message("x")), TextAuthor::User);
-        assert_eq!(author_of(&card(Some("x"))), TextAuthor::User);
         assert_eq!(author_of(&control("x")), TextAuthor::Agent);
-        assert_eq!(author_of(&card(None)), TextAuthor::Agent);
     }
 
     #[test]
@@ -3035,43 +2835,6 @@ mod tests {
         assert_eq!(now(store.recall_press("filler-1")), Some(answer("t-1")));
     }
 
-    /// Scenario: Execute exactly as many typed card batches as the deck remembers, then repeat the oldest batch id with the same cards and with different ones (review R6). The repeat is answered from memory and the different batch is a conflict, and no remembered batch is evicted by either (issue #2620).
-    #[tokio::test]
-    async fn typed_delivery_retrying_the_oldest_batch_at_the_cap_evicts_nothing() {
-        let store = TypedDeliveryStore::default();
-        let batch = || crate::agent_cards::CardBatchResult {
-            request_id: "b".into(),
-            entries: Vec::new(),
-        };
-        let ids = fill_to_the_cap(
-            |id| {
-                use futures_util::FutureExt;
-                store
-                    .claim_batch(id, "cards-a")
-                    .now_or_never()
-                    .expect("the claim did not wait")
-            },
-            "oldest",
-            batch,
-        );
-        for _ in 0..3 {
-            match now(store.claim_batch("oldest", "cards-a")) {
-                Claim::Answer(again) => assert_eq!(again, batch()),
-                _ => panic!("the oldest batch at the cap is answered from memory"),
-            }
-            assert!(matches!(
-                now(store.claim_batch("oldest", "cards-b")),
-                Claim::Conflict
-            ));
-        }
-        for id in &ids {
-            assert!(
-                matches!(now(store.claim_batch(id, "cards-a")), Claim::Answer(_)),
-                "{id} was evicted by a repeat"
-            );
-        }
-    }
-
     /// Scenario: A reserved request id whose press was refused, or whose caller went away before answering, is free again (review R1): a caller waiting on it gets the refusal, and a later repeat runs afresh; a waiting caller whose first caller vanished reserves the id itself (issue #2620).
     #[tokio::test]
     async fn typed_delivery_a_refused_or_abandoned_reservation_frees_its_id() {
@@ -3098,31 +2861,6 @@ mod tests {
         ));
     }
 
-    /// Scenario: An executed typed card batch reserves its batch id before any entry is pressed (review R1): a concurrent repeat of the same batch waits and shares the first answer, a different batch under the id is refused, and the batch ids are their own namespace beside the press ids (issue #2620).
-    #[tokio::test]
-    async fn typed_delivery_a_batch_id_is_reserved_and_shared() {
-        use futures_util::FutureExt;
-        let store = TypedDeliveryStore::default();
-        let first = run(now(store.claim_batch("b", "cards-a")));
-        let mut waiting = Box::pin(store.claim_batch("b", "cards-a"));
-        assert!((&mut waiting).now_or_never().is_none());
-        assert!(matches!(
-            now(store.claim_batch("b", "cards-b")),
-            Claim::Conflict
-        ));
-        let press = run(now(store.claim_press("b", "press")));
-        drop(press);
-        let result = crate::agent_cards::CardBatchResult {
-            request_id: "b".into(),
-            entries: Vec::new(),
-        };
-        first.complete(result.clone(), true);
-        match now(waiting) {
-            Claim::Answer(shared) => assert_eq!(shared, result),
-            _ => panic!("the waiting repeat shares the first batch's answer"),
-        }
-    }
-
     #[test]
     fn the_ledger_fields_are_absent_for_an_inbox_press_and_read_back() {
         let none = serde_json::to_value(TypedLedger::default()).unwrap();
@@ -3146,7 +2884,6 @@ mod tests {
         NativePost {
             reason: "fleet_control",
             subject: "fleet control: b".into(),
-            untrusted: false,
         }
     }
 
@@ -3328,64 +3065,5 @@ mod tests {
         assert!(store.start_typing(&d.id));
         assert!(!store.note_prompt("a", "hi there", std::time::Instant::now()));
         assert_eq!(store.get(&d.id).unwrap().state, TypedState::Typing);
-    }
-
-    /// Scenario: read a typed card press's answers as a card client does. An accepted press reads as `sent` with the delivery id; a refusal keeps the card path's own code; a refusal because the action sends no text (a close) is told apart, and so is a batch whose entries were all refused for it with none delivered (issue #2620).
-    #[test]
-    fn typed_delivery_a_card_client_reads_a_typed_answer_as_the_card_verb_s() {
-        use crate::agent_cards::{
-            BATCH_DELIVERED, BATCH_FAILED, CODE_CLIENT_SIDE_ACTION, CardBatchOutcome,
-            CardBatchResult,
-        };
-        let accepted = TypedPressResult {
-            request_id: "r".into(),
-            outcome: OUTCOME_ACCEPTED.into(),
-            delivery_id: Some("t-1".into()),
-            message: Some("checkout-retry".into()),
-            ..TypedPressResult::default()
-        };
-        let card = typed_card_result(&accepted);
-        assert_eq!(card.outcome, "sent");
-        assert_eq!(card.message_id.as_deref(), Some("t-1"));
-        assert!(!sends_no_text(&accepted));
-        let stale = TypedPressResult {
-            request_id: "r".into(),
-            outcome: OUTCOME_REFUSED.into(),
-            code: Some(CODE_CARD_REFUSED.into()),
-            message: Some("stale_action: the action changed".into()),
-            ..TypedPressResult::default()
-        };
-        let card = typed_card_result(&stale);
-        assert_eq!(card.code.as_deref(), Some("stale_action"));
-        assert_eq!(card.message.as_deref(), Some("the action changed"));
-        assert!(!sends_no_text(&stale));
-        let close = TypedPressResult {
-            message: Some(format!("{CODE_CLIENT_SIDE_ACTION}: Close sends no text")),
-            ..stale
-        };
-        assert!(sends_no_text(&close));
-        let entry = |outcome: &str, code: &str, message: &str| CardBatchOutcome {
-            outcome: outcome.into(),
-            code: Some(code.into()),
-            message: Some(message.into()),
-            ..CardBatchOutcome::default()
-        };
-        let client_side = format!("{CODE_CLIENT_SIDE_ACTION}: Close sends no text");
-        let closes = CardBatchResult {
-            request_id: "b".into(),
-            entries: vec![
-                entry(BATCH_FAILED, CODE_CARD_REFUSED, "stale_action: changed"),
-                entry(BATCH_FAILED, CODE_CARD_REFUSED, &client_side),
-            ],
-        };
-        assert!(typed_batch_sends_no_text(&closes));
-        let mixed = CardBatchResult {
-            entries: vec![
-                entry(BATCH_DELIVERED, "", ""),
-                entry(BATCH_FAILED, CODE_CARD_REFUSED, &client_side),
-            ],
-            ..closes
-        };
-        assert!(!typed_batch_sends_no_text(&mixed));
     }
 }

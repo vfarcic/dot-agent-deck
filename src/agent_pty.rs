@@ -9261,9 +9261,9 @@ pub struct AgentPtyRegistry {
         { crate::lock_rank::LEAF },
         crate::unit_follow_up::ReplyRoutes,
     >,
-    /// PRD #2374: the agent cards' reports, delivery state and revisions.
-    /// See [`crate::agent_cards`].
-    agent_cards: crate::agent_cards::CardStore,
+    /// Issue #2896: the waits for the user that agents reported. See
+    /// [`crate::agent_waiting`].
+    agent_waits: crate::agent_waiting::AgentWaits,
     /// PRD #2557: the fleet views dispatchers composed.
     fleet_views: crate::fleet_view_store::FleetViewStore,
     /// Issue #2620: the presses queued to be typed into agents' input boxes.
@@ -9986,9 +9986,9 @@ struct UnitWaitingRecord {
     seq: u64,
     /// The registry agent id that is waiting.
     agent_id: String,
-    /// The card publish this wait is about, or `None` for a wait the agent's
+    /// The report this wait is about, or `None` for a wait the agent's
     /// own hook reported (`WaitingForInput`).
-    card_publish: Option<u64>,
+    reported_publish: Option<u64>,
     /// Whether this wait's one notice has been decided. A settled record stays
     /// until the wait ends, so the same wait is never reported twice.
     settled: bool,
@@ -9999,15 +9999,14 @@ struct UnitWaitingRecord {
 /// ([`AgentPtyRegistry::arm_unit_waiting_notice`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnitWait {
-    /// The agent's own hook reported it waiting for input. `outstanding_card`
-    /// is the publish number of a card report of the same agent that still
-    /// says `waiting` and that nobody has dealt with, read by the caller: a
-    /// wait that report already announced is the same wait. Only its presence
-    /// is compared: a republished `waiting` card continues its wait.
-    Hook { outstanding_card: Option<u64> },
-    /// The agent published its card with status `waiting`, as publish number
+    /// The agent's own hook reported it waiting for input. `outstanding_report`
+    /// is the number of a wait the same agent reported that has not ended, read
+    /// by the caller: that is the same wait. Only its presence is compared: a
+    /// wait reported again continues.
+    Hook { outstanding_report: Option<u64> },
+    /// The agent reported that it waits for the user, as report number
     /// `publish`.
-    Card { publish: u64 },
+    Reported { publish: u64 },
 }
 
 /// Issue #447: handed back by [`AgentPtyRegistry::arm_waiting_notice`] to the
@@ -11994,7 +11993,7 @@ impl AgentPtyRegistry {
             reply_routes: crate::lock_rank::RankedMutex::new(
                 crate::unit_follow_up::ReplyRoutes::default(),
             ),
-            agent_cards: crate::agent_cards::CardStore::default(),
+            agent_waits: crate::agent_waiting::AgentWaits::default(),
             fleet_views: crate::fleet_view_store::FleetViewStore::default(),
             typed_deliveries: crate::typed_delivery::TypedDeliveryStore::default(),
             delivery_notice_sink: Mutex::new(None),
@@ -13090,12 +13089,12 @@ impl AgentPtyRegistry {
     ///
     /// `None`, nothing armed, when the pane is mid-close, or when an episode of
     /// the same agent is already open for the same wait, settled or not: one
-    /// notice per wait. A hook-reported wait and a card published as
-    /// `waiting` are the same wait while both last — a card published at a
-    /// prompt the hook reported, or a prompt reached while a card the agent
-    /// published still says `waiting` and nobody has dealt with it. Anything
-    /// else replaces the episode: a new card publish, or a hook wait after the
-    /// card's wait was dealt with.
+    /// notice per wait. A hook-reported wait and one the agent
+    /// reported itself are the same wait while both last — a report made at a
+    /// prompt the hook reported, or a prompt reached while the agent's own
+    /// report still stands and nobody has dealt with it. Anything
+    /// else replaces the episode: a new reported wait, or a hook wait after
+    /// the reported one was dealt with.
     ///
     /// `cooldown` bounds the rate per pane as [`Self::arm_waiting_notice`]'s
     /// does: it delays a notice and never drops one.
@@ -13113,13 +13112,13 @@ impl AgentPtyRegistry {
         if let Some(open) = tracker.unit_waiting_notices.get(pane_id)
             && open.agent_id == agent_id
         {
-            let same_wait = match (wait, open.card_publish) {
-                (UnitWait::Hook { .. }, None) | (UnitWait::Card { .. }, None) => true,
-                // A card publish starts a wait only when the last one no
-                // longer waited, so a card still waiting is the one this
+            let same_wait = match (wait, open.reported_publish) {
+                (UnitWait::Hook { .. }, None) | (UnitWait::Reported { .. }, None) => true,
+                // A report starts a wait only when the last one no longer
+                // waited, so a reported wait still open is the one this
                 // episode is about, whatever it was republished as since.
-                (UnitWait::Hook { outstanding_card }, Some(_)) => outstanding_card.is_some(),
-                (UnitWait::Card { publish }, Some(open_publish)) => publish == open_publish,
+                (UnitWait::Hook { outstanding_report }, Some(_)) => outstanding_report.is_some(),
+                (UnitWait::Reported { publish }, Some(open_publish)) => publish == open_publish,
             };
             if same_wait {
                 return None;
@@ -13132,9 +13131,9 @@ impl AgentPtyRegistry {
             UnitWaitingRecord {
                 seq,
                 agent_id: agent_id.to_string(),
-                card_publish: match wait {
+                reported_publish: match wait {
                     UnitWait::Hook { .. } => None,
-                    UnitWait::Card { publish } => Some(publish),
+                    UnitWait::Reported { publish } => Some(publish),
                 },
                 settled: false,
                 _cancel: Some(cancel_tx),
@@ -13161,7 +13160,7 @@ impl AgentPtyRegistry {
         if !tracker
             .unit_waiting_notices
             .get(pane_id)
-            .is_some_and(|open| open.agent_id == agent_id && open.card_publish.is_none())
+            .is_some_and(|open| open.agent_id == agent_id && open.reported_publish.is_none())
         {
             return false;
         }
@@ -23088,9 +23087,9 @@ impl AgentPtyRegistry {
     /// PRD #1589: the record of dispatched units. Held only for pure reads and
     /// updates of [`crate::dispatched_units::DispatchedUnits`]; never across an
     /// await or while taking the registry lock.
-    /// PRD #2374: the agent cards' store.
-    pub fn agent_cards(&self) -> &crate::agent_cards::CardStore {
-        &self.agent_cards
+    /// Issue #2896: the waits for the user that agents reported.
+    pub fn agent_waits(&self) -> &crate::agent_waiting::AgentWaits {
+        &self.agent_waits
     }
 
     /// PRD #2557: the fleet views' store.
@@ -35313,7 +35312,7 @@ mod spawn_tests {
         Arc::new(|| TypedAdmission::Holds)
     }
 
-    /// Scenario: A Claude Code 2.1.310 model editor shows its empty composer, Clean, but a size change applied to its pane leaves its redraw wait two seconds ahead, as the doorbell's nudge leaves Codex 0.178.0's (issue #2940). A card's press then types nothing and waits for the agent to be ready; once the wait has run out, the press goes in as one paste with one Enter and is submitted.
+    /// Scenario: A Claude Code 2.1.310 model editor shows its empty composer, Clean, but a size change applied to its pane leaves its redraw wait two seconds ahead, as the doorbell's nudge leaves Codex 0.178.0's (issue #2940). A press then types nothing and waits for the agent to be ready; once the wait has run out, the press goes in as one paste with one Enter and is submitted.
     #[spec("fleet-view/typed/024")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn typed_024_a_press_waits_out_the_agents_redraw_wait() {
@@ -35352,7 +35351,7 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: Press a card's button that types text into a Claude Code pane. The text goes in as one paste with one Enter and is submitted. Press again in a pane that goes back to line editing once the text has arrived, as when the agent ended and the shell under it took over: the text stays in the box, no Enter is pressed, and the press ends left in the input.
+    /// Scenario: Press a Fleet button that types text into a Claude Code pane. The text goes in as one paste with one Enter and is submitted. Press again in a pane that goes back to line editing once the text has arrived, as when the agent ended and the shell under it took over: the text stays in the box, no Enter is pressed, and the press ends left in the input.
     #[spec("fleet-view/typed/030")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn typed_030_a_press_reads_the_input_mode_again_before_its_enter() {
@@ -35382,7 +35381,7 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: Press a card's button that types text into a Claude Code pane which goes back to line editing after the deck admitted the press and before it types. Nothing is typed, and the press goes back to waiting because the deck cannot type there.
+    /// Scenario: Press a Fleet button that types text into a Claude Code pane which goes back to line editing after the deck admitted the press and before it types. Nothing is typed, and the press goes back to waiting because the deck cannot type there.
     #[spec("fleet-view/typed/030")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn typed_030_a_press_reads_the_input_mode_again_before_its_paste() {
