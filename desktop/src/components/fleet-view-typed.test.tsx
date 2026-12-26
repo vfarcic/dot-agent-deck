@@ -68,7 +68,7 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     const delivery: Delivery = { requestId, sourceComponentId: "page", text, sentAt: SENT_AT, state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", messageId: "t-page-a", revision: 7 };
     waiting.dispatchers[0].deliveries = [delivery];
     update(waiting);
-    expect(dispatcher()).toHaveTextContent(/Waiting: the dispatcher is busy/);
+    expect(dispatcher()).toHaveTextContent(/Waiting: the agent is busy/);
     let finish: ((value: { messageId: string }) => void) | undefined;
     if (change === "B pending") {
       runtime.sendFleetControl.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
@@ -117,10 +117,10 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(dock(), "Dismiss hides A's outcome").not.toHaveTextContent(textA);
     expect(runtime.sendFleetControl, "Dismiss sends nothing").toHaveBeenCalledTimes(1);
     expect(runtime.cancelTypedPress).not.toHaveBeenCalled();
-    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the agent's terminal is gone"));
     await pressPage("Button B is refused", "b");
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
-    expect(dock()).toHaveTextContent(/the dispatcher's pane is gone/);
+    expect(dock()).toHaveTextContent(/the agent's terminal is gone/);
     expect(dock(), "a later refused press must not bring A's dismissed outcome back").not.toHaveTextContent(textA);
     drawn.unmount();
     drawn = render(tree(structuredClone(failed)));
@@ -157,7 +157,7 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     const dock = dispatcher().querySelector(".fleet-dock")! as HTMLElement;
     expect(dock).toHaveTextContent("Button B has separate progress");
     expect(dock, "pressing B must not hide A's waiting receipt").toHaveTextContent("Button A waits for the dispatcher");
-    expect(dock).toHaveTextContent(/waiting: the dispatcher is busy/i);
+    expect(dock).toHaveTextContent(/waiting: the agent is busy/i);
     const cancel = within(dock).getByRole("button", { name: "Cancel" });
     await act(async () => { fireEvent.click(cancel); });
     expect(runtime.cancelTypedPress).toHaveBeenCalledWith("t-page-a", DECK);
@@ -283,7 +283,7 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
       next.dispatchers[0].deliveries = [{ requestId, sourceComponentId: "page", text: HTML_PROMPT, sentAt: SENT_AT, state: outcome === "delivered" ? "delivered" : "queued", route: "typed", typedState: outcome, ...(outcome === "waiting" ? { waitReason: "agent_busy" } : {}), messageId: "t-html-press", revision: 7 } as Delivery];
       update(next);
       const receipt = within(dispatcher()).getByRole("status");
-      expect(receipt).toHaveTextContent(outcome === "waiting" ? /waiting: the dispatcher is busy/i : /delivered/i);
+      expect(receipt).toHaveTextContent(outcome === "waiting" ? /waiting: the agent is busy/i : /delivered/i);
       expect(receipt).toHaveTextContent(HTML_PROMPT.replace(/\s+/g, " "));
       expect(receipt.closest(".fleet-surface")).toBeNull();
       expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
@@ -295,7 +295,7 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     const { runtime } = draw(withDeliveries([pressed({ route: "typed", typedState: "waiting", waitReason: "agent_busy" })]));
     const receipt = within(dispatcher()).getByTestId("fleet-view-delivery-send-control");
     expect(receipt).toHaveTextContent("typed into its input box");
-    expect(receipt).toHaveTextContent("Waiting: the dispatcher is busy. It is sent when the dispatcher is idle.");
+    expect(receipt).toHaveTextContent("Waiting: the agent is busy. It is sent when the agent is idle.");
     await act(async () => { fireEvent.click(within(receipt).getByRole("button", { name: "Cancel" })); });
     expect(runtime.cancelTypedPress).toHaveBeenCalledWith("t-1", DECK);
   });

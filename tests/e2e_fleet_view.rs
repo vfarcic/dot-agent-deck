@@ -737,7 +737,7 @@ fn send_sections(test: &FleetDeck, pane: &Pane, html: &str) -> Output {
     )
 }
 
-/// Scenario: A dispatcher runs fleet get before it has sent anything and is told plainly that the deck holds no view for it. After it sends an HTML page, and again after it sends a second one, fleet get prints the page the deck holds, unescaped, with that view's revision.
+/// Scenario: An agent runs fleet get before it has sent anything and is told plainly, in generic agent wording, that the deck holds no view for it. After it sends an HTML page, and again after it sends a second one, fleet get prints the page the deck holds, unescaped, with that view's revision.
 #[test]
 #[spec("fleet-view/send/007")]
 fn fleet_view_send_007_fleet_get_prints_the_held_page_and_revision() {
@@ -753,6 +753,10 @@ fn fleet_view_send_007_fleet_get_prints_the_held_page_and_revision() {
     assert!(
         said.contains("no") && said.contains("view"),
         "fleet get says plainly that no view is held: {said}"
+    );
+    assert!(
+        !said.contains("dispatcher"),
+        "Brief CLI sentences use generic agent wording: {said}"
     );
     assert_eq!(
         request_version(&test, &dispatcher, false, Some(3))["asked"],
@@ -2005,7 +2009,7 @@ fn fleet_view_request_001_only_selected_agent_is_asked_and_requests_dedupe() {
     assert_eq!(ids(&test, &dispatcher), dispatcher_before);
 }
 
-/// Scenario: Replace an ordinary agent in the same pane, then open or refresh Brief using the previous agent's identity and try reading that old page. The stale requests and read are refused, the replacement receives no message, and opening Brief with its current identity succeeds.
+/// Scenario: Replace an ordinary agent in the same pane, then open or refresh Brief using the previous agent's identity and try reading that old page. The stale requests and read are refused in generic agent wording, the replacement receives no message, and opening Brief with its current identity succeeds.
 #[test]
 #[spec("fleet-view/request/001")]
 fn fleet_view_request_001_stale_agent_identity_reaches_nobody() {
@@ -2040,6 +2044,14 @@ fn fleet_view_request_001_stale_agent_identity_reaches_nobody() {
                     .as_str()
                     .is_some_and(|s| !s.trim().is_empty()),
                 "stale identity gets a reason: {refused}"
+            );
+            assert!(
+                !refused["error"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .contains("dispatcher"),
+                "the daemon's sentence reaches Brief without role-specific wording: {refused}"
             );
             assert_eq!(ids(&test, &second), before);
             assert_eq!(ids(&test, &other), other_before);
@@ -3151,7 +3163,7 @@ fn view_id_of(test: &FleetDeck, pane: &Pane) -> String {
         .to_owned()
 }
 
-/// Scenario: Replace a dispatcher in the same pane with a new one publishing the same first revision. Old and unnamed view presses reach nobody, while a press in the replacement view delivers the exact prompt without a suffix.
+/// Scenario: Replace an agent in the same pane with a new one publishing the same first revision. Old and unnamed view presses reach nobody, the old-page refusal uses generic agent wording, and a press in the replacement view delivers the exact prompt without a suffix.
 #[test]
 #[spec("fleet-view/control/002")]
 fn fleet_view_control_002_a_press_in_a_replaced_dispatchers_view_is_refused() {
@@ -3197,6 +3209,14 @@ fn fleet_view_control_002_a_press_in_a_replaced_dispatchers_view_is_refused() {
             .as_str()
             .is_some_and(|e| e.contains("no longer shown") && e.contains("nothing was sent")),
         "the refusal says the view is gone: {stale}"
+    );
+    assert!(
+        !stale["error"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("dispatcher"),
+        "the page-press refusal uses generic agent wording: {stale}"
     );
     let unnamed = press(None, "fleet-control-2557-unnamed");
     assert_eq!(unnamed["ok"], false, "a press naming no view: {unnamed}");

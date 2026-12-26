@@ -67,7 +67,7 @@ describe("desktop/fleet-view — view text is bounded before it is preprocessed 
     fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const dispatcher = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     const note = within(dispatcher).getByTestId("fleet-view-refused");
-    expect(note.textContent).toContain("The deck could not draw this dispatcher's view: component `odd`: `Script` is not in the catalog");
+    expect(note.textContent).toContain("The deck could not draw this agent's view: component `odd`: `Script` is not in the catalog");
     expect(within(dispatcher).queryByRole("button", { name: /Merge|Hold/ })).toBeNull();
   });
 });
@@ -180,6 +180,7 @@ describe("desktop/fleet-view — a field cannot start a button's text with a com
       fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: typed } });
       const why = limits.fleetLeadingCommandProblem(`${typed} please`);
       expect(why, typed).toContain(`start with ${leader}`);
+      expect(why, "the command refusal also uses generic agent wording").toContain("which the agent's input box runs as a command instead of a message");
       expect(button()?.disabled, typed).toBe(true);
       expect(button()?.title, typed).toBe(why);
       expect(within(view()).getByTestId("fleet-view-unsendable-go").textContent, typed).toBe(why);

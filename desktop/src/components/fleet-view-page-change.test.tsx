@@ -107,7 +107,7 @@ function laidOut(live: Live, room = Infinity, visibility = true): Live {
 }
 
 const early = (text: string) => `Nothing was sent: the page changed just before your press of “${text}”. Read the page, then choose again.`;
-const closed = (text: string) => `Nothing was sent: the dispatcher updated its view while you were checking “${text}”. Read the page, then choose again.`;
+const closed = (text: string) => `Nothing was sent: the agent updated its view while you were checking “${text}”. Read the page, then choose again.`;
 
 describe("desktop/fleet-view — a press of a button the user had no time to read (PRD #2737)", () => {
   /// Scenario: the user aims at Hold as the dispatcher's next page comes in, with Merge in its place. A press of Merge before that page is on the screen, or up to half a second after, sends nothing, holds nothing, and the dock says that the page just changed. Half a second after it was on the screen, Merge sends.
@@ -478,8 +478,8 @@ describe("desktop/fleet-view — what the dock says when a new page undoes a pre
     ["the same button", "merged in", page(REVIEWED), closed("Merge")],
     ["no such button", "merged in", page("<p>Merged</p>"), closed("Merge")],
     ["the same button in a new theme", "merged in, in a new theme", page(REVIEWED), closed("Merge")],
-    ["a page too large to draw", "merged in", page(TOO_LARGE), "Nothing was sent: the dispatcher updated its view while you were checking “Merge”, and the new page is too large to draw."],
-    ["no page", "merged in", STRUCTURED, "Nothing was sent: the dispatcher updated its view while you were checking “Merge”, and the new view has no page."],
+    ["a page too large to draw", "merged in", page(TOO_LARGE), "Nothing was sent: the agent updated its view while you were checking “Merge”, and the new page is too large to draw."],
+    ["no page", "merged in", STRUCTURED, "Nothing was sent: the agent updated its view while you were checking “Merge”, and the new view has no page."],
   ] as const)("desktop/fleet-view/052: a new view with %s closes an open confirm step and says so", async (_name, how, next, words) => {
     const fleet = draw(listing(page(REVIEWED)));
     await press(held(), "#m");
@@ -533,7 +533,7 @@ describe("desktop/fleet-view — what the dock says when a new page undoes a pre
     const live = held();
     await press(live, "#b");
     expect(fleet.sent()).toEqual([]);
-    expect(refusals()).toEqual([`Nothing was sent: the name of this button's decision is longer than ${FLEET_PAGE_MAX_DECISION} characters. Ask the dispatcher for a shorter one.`]);
+    expect(refusals()).toEqual([`Nothing was sent: the name of this button's decision is longer than ${FLEET_PAGE_MAX_DECISION} characters. Ask the agent for a shorter one.`]);
     await press(live, "#a");
     expect(fleet.sent()).toEqual(["Yes"]);
   });

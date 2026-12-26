@@ -416,7 +416,7 @@ test("desktop/fleet-view/016 — a PromptButton sends its label exactly and show
   const delivery = page.getByTestId("fleet-view-delivery-d-ren-2523-hold");
   await expect(delivery).toHaveAttribute("data-typed-state", "waiting");
   await expect(delivery).toContainText(/typed into its input box/i);
-  await expect(delivery).toContainText(/Waiting: the dispatcher is busy/);
+  await expect(delivery).toContainText(/Waiting: the agent is busy/);
   await expect(delivery).toContainText(label!);
   await expect(delivery).toContainText(/\d\d:\d\d/);
   await expect(page.getByTestId("fleet-view-cancel-d-ren-2523-hold")).toBeVisible();
@@ -689,6 +689,36 @@ async function publishPage(page: Page, html: string) {
     ];
     hook.push(next);
   }, html);
+}
+
+for (const route of ["Terminal tab", "Open Terminal"] as const) {
+  /// Scenario: type a draft into an ordinary agent's HTML page, then visit Terminal directly or follow Open Terminal when the agent needs input. Returning to Brief for that same agent and unchanged page preserves both the input and multiline draft, without resending the press.
+  test(`desktop/fleet-view/048 — page drafts survive a Terminal round trip via ${route}`, async ({ page }) => {
+    await dashboard(page, false, "page");
+    await page.getByRole("tab", { name: "Brief", exact: true }).click();
+    await publishPage(page, '<label>Release name <input id="release-name" value=""></label><label>Release notes <textarea id="release-notes"></textarea></label><button data-fleet-prompt="Check the release draft">Check draft</button>');
+    const frame = page.frameLocator("iframe.fleet-page-frame");
+    const name = "Café release — keep my draft";
+    const notes = "First line stays.\nSecond line: 日本語, $HOME and `main`.";
+    await frame.getByRole("textbox", { name: "Release name" }).fill(name);
+    await frame.getByRole("textbox", { name: "Release notes" }).fill(notes);
+    const before = await page.evaluate(() => { const row = window.__dadFixtureBrief.snapshot(); return { agent: row.agentId, view: row.view!.viewId, revision: row.view!.revision }; });
+    if (route === "Open Terminal") {
+      await pageRead(page);
+      await frame.getByRole("button", { name: "Check draft", exact: true }).click();
+      await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Check the release draft"]);
+      await page.evaluate(() => window.__dadFixtureBrief.setStatus("needs_input"));
+      await page.getByRole("button", { name: "Open Terminal", exact: true }).click();
+    } else {
+      await page.getByRole("tab", { name: /^Terminal/ }).click();
+    }
+    await expect(page.getByRole("tab", { name: /^Terminal/ })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: "Brief", exact: true }).click();
+    expect(await page.evaluate(() => { const row = window.__dadFixtureBrief.snapshot(); return { agent: row.agentId, view: row.view!.viewId, revision: row.view!.revision }; })).toEqual(before);
+    await expect.soft(frame.getByRole("textbox", { name: "Release name" }), "the same page keeps the single-line draft").toHaveValue(name);
+    await expect.soft(frame.getByRole("textbox", { name: "Release notes" }), "the same page keeps the multiline draft").toHaveValue(notes);
+    expect((await calls(page)).controls).toHaveLength(route === "Open Terminal" ? 1 : 0);
+  });
 }
 
 /// Scenario: a page that says nothing about cursors, or whose own reset clears them, has buttons, a link button, a disabled button and one held by a pressed choice. In Chromium and WebKit the pointer shows a hand over those that work and not-allowed over those that do not (issue #3010).

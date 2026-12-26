@@ -65,7 +65,7 @@ const click = async (text = START) => { await act(async () => { fireEvent.click(
 function withDelivery(views: FleetViews, requestId: string, state: "queued" | "delivered" | "not_delivered") {
   const next = structuredClone(views);
   next.dispatchers[0].deliveries = [{ requestId, sourceComponentId: "start", text: START, sentAt: SENT_AT, state }];
-  if (state === "not_delivered") Object.assign(next.dispatchers[0].deliveries[0], { detail: "dispatcher closed before delivery" });
+  if (state === "not_delivered") Object.assign(next.dispatchers[0].deliveries[0], { detail: "agent closed before delivery" });
   return next;
 }
 
@@ -94,7 +94,7 @@ describe("desktop/fleet-view — pressed decisions", () => {
       if (outcome === "dismiss" || outcome === "not_delivered") expect(button(label)).toBeEnabled();
       else expect(button(label)).toBeDisabled();
     }
-    if (outcome === "not_delivered") expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
+    if (outcome === "not_delivered") expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*agent closed before delivery/);
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
@@ -110,8 +110,8 @@ describe("desktop/fleet-view — pressed decisions", () => {
     expect(button(OTHER)).toBeEnabled();
     await click(HOLD);
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
-    await act(async () => { refused.reject(new Error("dispatcher closed before delivery")); });
-    expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
+    await act(async () => { refused.reject(new Error("agent closed before delivery")); });
+    expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*agent closed before delivery/);
     expect(button()).toBeEnabled();
     expect(button(HOLD)).toBeEnabled();
 
@@ -235,10 +235,10 @@ describe("desktop/fleet-view — pressed decisions", () => {
   it.each(["refused", "not_delivered"] as const)("desktop/fleet-view/033: a %s press leaves its decision usable", async (outcome) => {
     const views = decisionViews();
     const { runtime, update } = draw(views);
-    if (outcome === "refused") runtime.sendFleetControl.mockRejectedValueOnce(new Error("dispatcher closed before delivery"));
+    if (outcome === "refused") runtime.sendFleetControl.mockRejectedValueOnce(new Error("agent closed before delivery"));
     await click();
     if (outcome === "not_delivered") update(withDelivery(views, runtime.sendFleetControl.mock.calls[0][0].requestId, "not_delivered"));
-    await waitFor(() => expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*dispatcher closed before delivery/));
+    await waitFor(() => expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*agent closed before delivery/));
     expect(button()).not.toHaveAttribute("aria-pressed", "true");
     expect(button()).toBeEnabled();
     expect(button(HOLD)).toBeEnabled();
@@ -251,7 +251,7 @@ describe("desktop/fleet-view — pressed decisions", () => {
       update(evicted);
       expect(button(), "a known failed press must not lock again when its ledger entry ages out").toBeEnabled();
       expect(button(HOLD)).toBeEnabled();
-      expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
+      expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*agent closed before delivery/);
     }
     await click();
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);

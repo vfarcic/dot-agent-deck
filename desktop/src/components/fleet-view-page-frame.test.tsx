@@ -234,6 +234,56 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     return screen.getByTestId("fleet-view-page-hover-page");
   }
 
+  /// Scenario: an ordinary agent's Brief receives a page press and then each sending, waiting, delivered, working, needs-input or failed outcome. The page's real bridge and progress dock show that state, and all their visible sentences, tooltips, accessible names and descriptions use generic agent wording.
+  it.each([
+    ["sending", "sending"], ["busy", "waiting"], ["input draft", "needs-you"],
+    ["typing", "sending"], ["delivered", "delivered"], ["working", "working"],
+    ["needs input", "needs-you"], ["blocked", "needs-you"], ["finished", "finished-no-update"],
+    ["lost answer", "not-confirmed"], ["typed unconfirmed", "not-confirmed"],
+    ["view replaced", "not-sent"], ["cancelled", "not-sent"], ["refused", "not-sent"],
+    ["inbox queued", "waiting"],
+  ] as const)("desktop/fleet-view/049: an ordinary agent's Brief never calls it a dispatcher (%s)", async (kind, stage) => {
+    const views = pageViews('<button id="a" data-fleet-prompt="Ship A">A</button><button data-fleet-prompt="Ship B" data-fleet-decision="release">B</button><button data-fleet-prompt="Ship C" data-fleet-decision="release">C</button>');
+    views.dispatchers[0].name = "Everyday agent";
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    const send = deferredSend(runtime);
+    await act(async () => { page.click(B); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    const requestId = lastRequest(runtime).requestId;
+    expect(lastRequest(runtime).text).toBe("Ship B");
+    try {
+      if (kind === "lost answer") await send.refuse(new FleetControlUnanswered("the deck's answer was lost", true));
+      else if (kind === "refused") await send.refuse(new Error("the agent's terminal is gone; nothing was sent"));
+      else if (kind !== "sending") {
+        await send.answer("t-ordinary");
+        let fields: Record<string, unknown> = { state: "delivered", typedState: "delivered", messageId: "t-ordinary" };
+        if (kind === "busy" || kind === "input draft") fields = { state: "queued", typedState: "waiting", waitReason: kind === "busy" ? "agent_busy" : "input_not_empty" };
+        if (kind === "typing") fields = { state: "queued", typedState: "typing" };
+        if (kind === "typed unconfirmed") fields = { state: "uncertain", typedState: "unconfirmed" };
+        if (kind === "view replaced") fields = { state: "not_delivered", typedState: "failed", failReason: "view_replaced" };
+        if (kind === "cancelled") fields = { state: "not_delivered", typedState: "cancelled" };
+        if (kind === "inbox queued") fields = { state: "queued", route: "inbox" };
+        const next = listed(views, (row) => {
+          row.deliveries = [pagePress(requestId, "Ship B", fields)];
+          row.status = kind === "delivered" ? "idle" : kind === "needs input" ? "waiting_for_input" : kind === "blocked" ? "error" : "working";
+        });
+        await update(next);
+        if (kind === "finished") await update(listed(next, (row) => { row.status = "idle"; }));
+      }
+      expect(page.element(B), "the requested press state is actually drawn").toHaveAttribute("data-fleet-stage", stage);
+      await hover(page, B);
+      const words = (root: HTMLElement) => {
+        const copy = root.cloneNode(true) as HTMLElement;
+        for (const hidden of copy.querySelectorAll("script,style")) hidden.remove();
+        return [copy.textContent, ...[root, ...root.querySelectorAll("*")].flatMap((element) => ["title", "aria-label", "aria-description"].map((attribute) => element.getAttribute(attribute)))].filter(Boolean).join("\n");
+      };
+      expect([words(screen.getByRole("tabpanel", { name: "Brief" })), words(page.doc.body)].join("\n"), "an ordinary agent's Brief uses agent wording, including progress and accessible text").not.toMatch(/dispatcher/i);
+    } finally {
+      if (kind === "sending") await send.answer("t-ordinary");
+    }
+  });
+
   const escaped = (words: string) => new RegExp(words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 
   /// Scenario: press the second of three page buttons, none but the first with an id, while the dispatcher is working. The button shows a spinner while the deck has not answered, an hourglass while the deck queues it behind the busy dispatcher (the reason in its description and in the dock's hover preview, not written on it), a working icon once it is delivered while the dispatcher works, and once the dispatcher goes idle with no new view, a check with Refresh and the words "Finished without an update". The other buttons show nothing, and the dock still lists the press.
@@ -252,11 +302,11 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await send.answer("t-b");
     const queued = listed(views, (row) => { row.deliveries = [waiting(requestId, "Ship B", "t-b")]; });
     await update(queued);
-    expectStage(page, B, "B", "waiting", escaped(typedWaitWords("agent_busy", "the dispatcher")));
-    expect(await hover(page, B), "the hover says why the button waits, beside what it sends").toHaveTextContent(/Waiting: the dispatcher is busy/);
+    expectStage(page, B, "B", "waiting", escaped(typedWaitWords("agent_busy", "the agent")));
+    expect(await hover(page, B), "the hover says why the button waits, beside what it sends").toHaveTextContent(/Waiting: the agent is busy/);
     expect(screen.getByTestId("fleet-view-page-hover-page")).toHaveTextContent("Ship B");
     expect(await hover(page, "#a"), "an unpressed button's hover has no stage").not.toHaveTextContent(/Waiting/);
-    expect(dock(), "the status line under the page still lists it").toHaveTextContent(/Waiting: the dispatcher is busy/);
+    expect(dock(), "the status line under the page still lists it").toHaveTextContent(/Waiting: the agent is busy/);
     const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
     await update(taken);
     expectStage(page, B, "B", "working", /Delivered.*working/i);
@@ -323,8 +373,8 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
 
   /// Scenario: press a page button and have it delivered while the dispatcher works; the dispatcher then asks the user something in its pane, or stops with an error. Only the user can unblock it, so the button shows the alert icon and writes why on itself, beginning with a capital letter, and its description and the dock's hover say the same.
   it.each([
-    ["waiting_for_input", /dispatcher.*(asking you|needs you|needs your (input|answer)|waiting for you)/i],
-    ["error", /dispatcher.*(stopped|failed|ended).*error|error.*dispatcher/i],
+    ["waiting_for_input", /agent.*(asking you|needs you|needs your (input|answer)|waiting for you)/i],
+    ["error", /agent.*(stopped|failed|ended).*error|error.*agent/i],
   ] as const)("desktop/fleet-view/049: a delivered press whose dispatcher turns %s reads needs-you", async (status, reason) => {
     const views = pageViews(PAGE);
     const { runtime, update } = draw(views);
@@ -634,7 +684,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     const fleet = leavable(views, how);
     await act(async () => { fleet.page().click("#a"); });
     const queued = waiting(lastRequest(fleet.runtime).requestId, "Ship A", "t-a");
-    if (end === "refused by the deck") fleet.runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+    if (end === "refused by the deck") fleet.runtime.sendFleetControl.mockRejectedValueOnce(new Error("the agent's terminal is gone"));
     await act(async () => { fleet.page().click(B); });
     const notSent = failed(lastRequest(fleet.runtime).requestId, "Ship B", "t-b");
     const now = (from: FleetViews, deliveries: Delivery[]) => listed(from, (row) => { row.deliveries = deliveries; });
@@ -667,7 +717,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await fleet.listing(nextPage(queued, NEXT));
     await fleet.back();
     expect(fleet.page().element("#news")).toHaveTextContent("Build 42 is ready");
-    expectStage(fleet.page(), B, "B", "waiting", /Waiting: the dispatcher is busy/);
+    expectStage(fleet.page(), B, "B", "waiting", /Waiting: the agent is busy/);
     await act(async () => { fleet.page().click(B); });
     expect(fleet.runtime.sendFleetControl, "the first press may still reach the dispatcher").toHaveBeenCalledTimes(1);
     expect(dispatcher()).toHaveTextContent(/still waiting/i);
@@ -710,7 +760,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await fleet.listing(next);
     if (how !== "with Fleet open") await fleet.back();
     expect(fleet.page().element("#news"), "the new page is shown").toHaveTextContent("Build 42 is ready");
-    const why = /Not sent: the dispatcher sent a newer view first\. Press again in the new view/;
+    const why = /Not sent: the agent sent a newer view first\. Press again in the new view/;
     expectStage(fleet.page(), "#a", "A", "not-sent", why, /Not sent/);
     expectStage(fleet.page(), B, "B", "not-sent", why, /Not sent/);
     const dropped = listed(next, (row) => { row.deliveries = []; });
@@ -743,11 +793,11 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     fleet.leave();
     const next = nextPage(views, NEXT);
     await fleet.listing(next);
-    await send.refuse(new Error("the dispatcher's pane is gone"));
+    await send.refuse(new Error("the agent's terminal is gone"));
     await fleet.listing(listed(next, () => undefined));
     await fleet.back();
     expect(fleet.page().element("#news")).toHaveTextContent("Build 42 is ready");
-    expectRefused(fleet.page(), B, "B", "the dispatcher's pane is gone");
+    expectRefused(fleet.page(), B, "B", "the agent's terminal is gone");
     await fleet.listing(nextPage(next, PAGE + '<p id="news">Build 43 is ready</p>'));
     expect(fleet.page().element("#news")).toHaveTextContent("Build 43 is ready");
     expectUnmarked(fleet.page(), B);
@@ -757,23 +807,23 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
   it("desktop/fleet-view/049: two refused presses each carry their own reason, whichever the line under the page names", async () => {
     const { runtime } = draw(pageViews(PAGE));
     const page = livePage(frame());
-    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone")).mockRejectedValueOnce(new Error("the deck was too busy to take this within 5s"));
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the agent's terminal is gone")).mockRejectedValueOnce(new Error("the deck was too busy to take this within 5s"));
     await act(async () => { page.click("#a"); });
-    expectRefused(page, "#a", "A", "the dispatcher's pane is gone");
+    expectRefused(page, "#a", "A", "the agent's terminal is gone");
     await act(async () => { page.click(B); });
     expectRefused(page, B, "B", "the deck was too busy to take this within 5s");
-    expectRefused(page, "#a", "A", "the dispatcher's pane is gone");
+    expectRefused(page, "#a", "A", "the agent's terminal is gone");
   });
 
   /// Scenario: press a page button that the deck refuses. The button's description, the dock's hover preview and the line under the page all give the deck's own sentence, without the "daemon returned error:" the client library puts in front of it.
   it("desktop/fleet-view/049: a refusal reads as the deck's own sentence, without daemon returned error", async () => {
     const { runtime } = draw(pageViews(PAGE));
     const page = livePage(frame());
-    runtime.sendFleetControl.mockRejectedValueOnce(new Error("daemon returned error: the dispatcher's pane is gone; nothing was sent"));
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("daemon returned error: the agent's terminal is gone; nothing was sent"));
     await act(async () => { page.click(B); });
-    expect(await hover(page, B)).toHaveTextContent("Not sent: the dispatcher's pane is gone; nothing was sent");
-    expectStage(page, B, "B", "not-sent", /Not sent: the dispatcher's pane is gone; nothing was sent/, /Not sent/);
-    expect(dispatcher()).toHaveTextContent("Not sent: the dispatcher's pane is gone; nothing was sent");
+    expect(await hover(page, B)).toHaveTextContent("Not sent: the agent's terminal is gone; nothing was sent");
+    expectStage(page, B, "B", "not-sent", /Not sent: the agent's terminal is gone; nothing was sent/, /Not sent/);
+    expect(dispatcher()).toHaveTextContent("Not sent: the agent's terminal is gone; nothing was sent");
     expect(document.body).not.toHaveTextContent(/daemon returned error/);
     expect(page.doc.body).not.toHaveTextContent(/daemon returned error/);
   });
@@ -782,22 +832,22 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
   it("desktop/fleet-view/049: a refused press writes why on the button, not a bare Not sent", async () => {
     const { runtime } = draw(pageViews('<section id="s"><button id="a" data-fleet-prompt="#2997: option A">A</button></section>')); // theme-invariant: an issue number in prompt text, not a colour.
     const page = livePage(frame());
-    const why = "this button's prompt starts with `#`, which the dispatcher's input box runs as a command";
-    runtime.sendFleetControl.mockRejectedValueOnce(Object.assign(new Error(`daemon returned error: ${why}; ask the dispatcher to start that prompt with a word; nothing was sent`), { code: "text_invalid" }));
+    const why = "this button's prompt starts with `#`, which the agent's input box runs as a command";
+    runtime.sendFleetControl.mockRejectedValueOnce(Object.assign(new Error(`daemon returned error: ${why}; ask the agent to start that prompt with a word; nothing was sent`), { code: "text_invalid" }));
     await act(async () => { page.click("#a"); });
     expect(page.element("#a").querySelector("[data-deck=stage]")?.textContent).toBe(`Not sent: ${why}`);
-    expect(dispatcher()).toHaveTextContent(`Not sent: ${why}; ask the dispatcher to start that prompt with a word`);
+    expect(dispatcher()).toHaveTextContent(`Not sent: ${why}; ask the agent to start that prompt with a word`);
   });
 
   /// Scenario: press a page button; the deck lists the press as not delivered, with a reason. The button says that reason, not a bare Not sent. A reason too long for a button is cut on it and whole in its description.
-  it.each([["a short reason", "the dispatcher closed before delivery"], ["a long reason", `the dispatcher ${"kept on refusing it and ".repeat(12)}closed`]])("desktop/fleet-view/049: a press listed as not delivered writes %s on the button", async (_name, detail) => {
+  it.each([["a short reason", "the agent closed before delivery"], ["a long reason", `the agent ${"kept on refusing it and ".repeat(12)}closed`]])("desktop/fleet-view/049: a press listed as not delivered writes %s on the button", async (_name, detail) => {
     const views = pageViews(PAGE);
     const { runtime, update } = draw(views);
     const page = livePage(frame());
     await act(async () => { page.click(B); });
     await update(listed(views, (row) => { row.deliveries = [pagePress(lastRequest(runtime).requestId, "Ship B", { state: "not_delivered", detail })]; }));
     const label = page.element(B).querySelector("[data-deck=stage]")?.textContent ?? "";
-    expect(label.startsWith("Not sent: the dispatcher ")).toBe(true);
+    expect(label.startsWith("Not sent: the agent ")).toBe(true);
     expect(label.length).toBeLessThanOrEqual(121);
     if (detail.length < 100) expect(label).toBe(`Not sent: ${detail}`);
     expect(page.element(B)).toHaveAccessibleDescription(new RegExp(`Not sent: ${detail}`));
@@ -809,11 +859,11 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     views.dispatchers[0].deliveries = Array.from({ length: 6 }, (_, n) => pagePress(`old-${n}`, `Earlier ${n}`, { state: "not_delivered", typedState: "failed", failReason: "left_in_input" }));
     const { runtime } = draw(views);
     const page = livePage(frame());
-    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the agent's terminal is gone"));
     await act(async () => { page.click(B); });
     const progress = within(dispatcher()).getByTestId("fleet-view-page-progress-page");
     expect(progress.children.length).toBeGreaterThan(6);
-    expect(progress.lastElementChild).toHaveTextContent("Not sent: the dispatcher's pane is gone");
+    expect(progress.lastElementChild).toHaveTextContent("Not sent: the agent's terminal is gone");
   });
 
   /*
@@ -822,7 +872,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
    * in `src/typed_delivery.rs`), an optional `code` on the error the bridge rejects with, never by its sentence's wording.
    */
   const STALE_WHY = "the view this control was pressed in (revision 7) is no longer shown";
-  const STALE_SENTENCE = `daemon returned error: ${STALE_WHY}: the dispatcher in pane ${PANE} composed another view or was restarted (it is at revision 8); nothing was sent`;
+  const STALE_SENTENCE = `daemon returned error: ${STALE_WHY}: the agent in pane ${PANE} composed another view or was restarted (it is at revision 8); nothing was sent`;
 
   /// Scenario: the dispatcher has sent page 8 but the desktop still shows page 7 when the user presses a button; the deck refuses the press as made in a replaced view, page 7 is listed twice more, and then page 8 arrives, with the user on Fleet, on Table or with the Dashboard closed. Page 8 shows Not sent on the button with the deck's reason, also when listed again, and page 9 clears it.
   it.each(WHERE)("desktop/fleet-view/049: a press refused because its page was already replaced reads Not sent on the page that replaced it (%s)", async (how) => {
@@ -873,14 +923,14 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     const undrawn = listed(views, (row) => { row.view = null; row.deliveries = deliveries; });
     await fleet.listing(undrawn);
     if (how === "with Fleet open") expect(dispatcher().querySelector("iframe.fleet-page-frame"), "there is no page to draw").toBeNull();
-    await send?.refuse(new Error("the dispatcher's pane is gone"));
+    await send?.refuse(new Error("the agent's terminal is gone"));
     await fleet.listing(listed(undrawn, () => undefined));
     const next = listed(nextPage(views, NEXT), (row) => { row.deliveries = deliveries; });
     await fleet.listing(next);
     await fleet.back();
     expect(fleet.page().element("#news")).toHaveTextContent("Build 42 is ready");
-    if (end === "refused") expectRefused(fleet.page(), B, "B", "the dispatcher's pane is gone");
-    else expectStage(fleet.page(), B, "B", "not-sent", /Not sent: the dispatcher sent a newer view first/, /Not sent/);
+    if (end === "refused") expectRefused(fleet.page(), B, "B", "the agent's terminal is gone");
+    else expectStage(fleet.page(), B, "B", "not-sent", /Not sent: the agent sent a newer view first/, /Not sent/);
     await fleet.listing(nextPage(next, PAGE + '<p id="news">Build 43 is ready</p>'));
     expect(fleet.page().element("#news")).toHaveTextContent("Build 43 is ready");
     expectUnmarked(fleet.page(), B);
@@ -984,10 +1034,10 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
   /// Scenario: press a page button and lose the deck's answer, press Check again, and have a new page arrive before the deck answers that it refused the press, with the user on Fleet, on Table or with the Dashboard closed. The button reads Not sent on the new page with the deck's reason, and the page after clears the mark.
   it.each(WHERE)("desktop/fleet-view/049: Check again answered as refused after a new page arrived reads Not sent on that page until the next (%s)", async (how) => {
     const { fleet, next, lookup } = await checkedAcrossAPage(pageViews(PAGE), how);
-    await lookup({ outcome: "refused", message: "the dispatcher's pane is gone" });
+    await lookup({ outcome: "refused", message: "the agent's terminal is gone" });
     await fleet.listing(listed(next, () => undefined));
     await fleet.back();
-    expectRefused(fleet.page(), B, "B", "the dispatcher's pane is gone");
+    expectRefused(fleet.page(), B, "B", "the agent's terminal is gone");
     expect(screen.queryByTestId("fleet-view-page-forgotten-page"), "a refused press is not one the user has to check").toBeNull();
     await fleet.listing(nextPage(next, PAGE + '<p id="news">Build 43 is ready</p>'));
     expect(fleet.page().element("#news")).toHaveTextContent("Build 43 is ready");
@@ -1118,7 +1168,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
    * whether the agent now shown kept the conversation (then it may get the text twice) or is another one (then it did
    * not get the first press): no listing says which.
    */
-  const RESTART_WORDS = "Not confirmed: the dispatcher stopped before this press was confirmed, so it may or may not have got it. Check what it did before you press again; if it came back with its conversation, it may then get this twice:";
+  const RESTART_WORDS = "Not confirmed: the agent stopped before this press was confirmed, so it may or may not have got it. Check what it did before you press again; if it came back with its conversation, it may then get this twice:";
 
   /** Exactly one restart warning, for the press (or the message, with `words`) of `text`. */
   function expectRestartWarning(text: string, words = RESTART_WORDS) {
@@ -1180,7 +1230,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
   it.each(STOPPED.flatMap(([gone, name]) => SETTLED_AT_RESTART.map((state) => [state, name, gone] as const)))("desktop/fleet-view/049: a press %s gives no restart warning when %s", async (state, _name, gone) => {
     const views = ofProcess(pageViews(PAGE), "daemon-1");
     const fleet = leavable(views, "with Fleet open");
-    if (state === "refused by the deck") fleet.runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+    if (state === "refused by the deck") fleet.runtime.sendFleetControl.mockRejectedValueOnce(new Error("the agent's terminal is gone"));
     if (state === "the user cleared") fleet.runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered(ANSWER_LOST));
     await act(async () => { fleet.page().click(B); });
     const requestId = lastRequest(fleet.runtime).requestId;
@@ -1208,7 +1258,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await act(async () => { fleet.page().click(B); });
     const after = afterRestart(gone);
     await fleet.listing(after);
-    await send.refuse(new Error("the dispatcher's pane is gone"));
+    await send.refuse(new Error("the agent's terminal is gone"));
     await fleet.listing(listed(after, () => undefined));
     expect(warnings(), "the deck said nothing was sent").toHaveLength(0);
   });
@@ -1368,7 +1418,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     const entry = expectRestartWarning("Ship B");
     await act(async () => { fireEvent.click(within(entry).getByRole("button", { name: "Press again: Ship B" })); });
     expect(fleet.runtime.sendFleetControl, "the same text is already on its way").toHaveBeenCalledTimes(2);
-    expect(dispatcher()).toHaveTextContent(/still waiting to reach the dispatcher/);
+    expect(dispatcher()).toHaveTextContent(/still waiting to reach the agent/);
     expect(warnings(), "a press that was not made settles nothing").toHaveLength(1);
   });
 
@@ -1390,8 +1440,8 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
   } as const;
   type Renamed = keyof typeof RENAMED;
   const MAY_STILL_ARRIVE = {
-    "whose answer was lost": "Nothing was sent: the deck's answer to your first press of “Ship B” was lost, so it may have reached the dispatcher. Once you have checked, “I checked, clear this” under the page lets you press it again.",
-    "queued in the dispatcher's inbox": "Nothing was sent: your first press of “Ship B” is still waiting to reach the dispatcher.",
+    "whose answer was lost": "Nothing was sent: the deck's answer to your first press of “Ship B” was lost, so it may have reached the agent. Once you have checked, “I checked, clear this” under the page lets you press it again.",
+    "queued in the dispatcher's inbox": "Nothing was sent: your first press of “Ship B” is still waiting to reach the agent.",
     "still being sent": "Nothing was sent: your first press of “Ship B” is still waiting for the deck's answer.",
   } as const;
   type MayArrive = keyof typeof MAY_STILL_ARRIVE;
@@ -1658,7 +1708,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await act(async () => { page.click(B); });
     const requestId = lastRequest(runtime).requestId;
     await update(listed(views, (row) => { row.deliveries = [waiting(requestId, "Ship B", "t-b")]; }));
-    expectStage(page, B, "B", "waiting", escaped(typedWaitWords("agent_busy", "the dispatcher")));
+    expectStage(page, B, "B", "waiting", escaped(typedWaitWords("agent_busy", "the agent")));
     expect(page.element(B), "the page's text is not the button's description").not.toHaveAccessibleDescription(/fake/);
   });
 
@@ -1694,7 +1744,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expect(link, "the link is not marked").not.toHaveAttribute("data-fleet-stage");
     expect(link.querySelector("[data-deck-icon]"), "the link carries no icon").toBeNull();
     expect(link.querySelector("[data-deck=stage]"), "the link carries no stage words").toBeNull();
-    expect(link, "the link's description carries no stage").not.toHaveAccessibleDescription(/working|delivered|finished|dispatcher/i);
+    expect(link, "the link's description carries no stage").not.toHaveAccessibleDescription(/working|delivered|finished|agent/i);
   });
 
   /*
@@ -1897,7 +1947,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await act(async () => { page.click(B); });
     const requestId = lastRequest(runtime).requestId;
     await update(listed(views, (row) => { row.deliveries = [pagePress(requestId, "Ship B", { state: "queued", typedState: "waiting", waitReason: reason, messageId: "t-b" })]; }));
-    const words = typedWaitWords(reason, "the dispatcher");
+    const words = typedWaitWords(reason, "the agent");
     const short = words.slice(0, words.indexOf(". ") < 0 ? undefined : words.indexOf(". ")).replace(/^Waiting: /, "").replace(/\.$/, "");
     const shortWords = new RegExp(escaped(short).source, "i");
     expectStage(page, B, "B", "needs-you", escaped(words), shortWords);
@@ -1913,7 +1963,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await act(async () => { page.click(B); });
     const requestId = lastRequest(runtime).requestId;
     await update(listed(views, (row) => { row.deliveries = [pagePress(requestId, "Ship B", { state: "queued", typedState: "waiting", ...(reason !== undefined ? { waitReason: reason } : {}), messageId: "t-b" })]; }));
-    const words = typedWaitWords(reason, "the dispatcher");
+    const words = typedWaitWords(reason, "the agent");
     expectStage(page, B, "B", "waiting", escaped(words));
     expect(await hover(page, B)).toHaveTextContent(escaped(words.replace(/\..*$/, "")));
   });
@@ -1924,9 +1974,9 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     const { runtime, update } = draw(views);
     const page = livePage(frame());
     if (how === "refused") {
-      runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+      runtime.sendFleetControl.mockRejectedValueOnce(new Error("the agent's terminal is gone"));
       await act(async () => { page.click(B); });
-      expect(dock()).toHaveTextContent(/the dispatcher's pane is gone/);
+      expect(dock()).toHaveTextContent(/the agent's terminal is gone/);
       expectStage(page, B, "B", "not-sent", /Not sent/);
     } else {
       await act(async () => { page.click(B); });
@@ -2035,7 +2085,7 @@ describe("desktop/fleet-view — buttons of one decision hold each other (PRD #2
   it("desktop/fleet-view/051: a refused press releases its decision", async () => {
     const { runtime } = draw(pageViews(PAGE));
     const page = livePage(frame());
-    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the agent's terminal is gone"));
     await act(async () => { page.click("#yes"); });
     expect(held(page.element("#no"))).toBe(false);
     await act(async () => { page.click("#no"); });
@@ -2513,7 +2563,7 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     }));
     for (const at of [1, 2, 3]) await act(async () => { page.click(`button:nth-of-type(${at})`); });
     expect(runtime.sendFleetControl, "a place moved by the new page sends nothing twice").toHaveBeenCalledTimes(1);
-    expect(dispatcher()).toHaveTextContent(/still waiting to reach the dispatcher/);
+    expect(dispatcher()).toHaveTextContent(/still waiting to reach the agent/);
   });
 
   /// Scenario: a page has two buttons with no id whose texts ("bA" and "ab") have the same digest. Pressing the first marks only the first: the two get keys of their own.
@@ -2565,7 +2615,7 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     expect(page.element(`#${long("b")}`)).not.toHaveAttribute("data-fleet-stage");
     await act(async () => { page.click(`#${long("a")}`); });
     expect(runtime.sendFleetControl, "its waiting press is not sent twice").toHaveBeenCalledTimes(1);
-    expect(dispatcher()).toHaveTextContent(/still waiting to reach the dispatcher/);
+    expect(dispatcher()).toHaveTextContent(/still waiting to reach the agent/);
     await act(async () => { page.click(`#${long("b")}`); });
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
     expect(lastRequest(runtime).text).toBe("Button B");
@@ -2598,10 +2648,10 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     const finish = deferredSend(drawn.runtime);
     await act(async () => { drawn.page().click("#go"); });
     drawn.leave();
-    await finish.refuse(new Error("the dispatcher's pane is gone"));
+    await finish.refuse(new Error("the agent's terminal is gone"));
     await drawn.back(views);
     await waitFor(() => expect(drawn.page().element("#go")).toHaveAttribute("data-fleet-stage", "not-sent"));
-    expect(drawn.page().element("#go"), "the button's own description says why").toHaveAccessibleDescription(/the dispatcher's pane is gone/);
+    expect(drawn.page().element("#go"), "the button's own description says why").toHaveAccessibleDescription(/the agent's terminal is gone/);
     await act(async () => { drawn.page().click("#go"); });
     expect(drawn.runtime.sendFleetControl, "a press the deck refused does not hold its button").toHaveBeenCalledTimes(2);
   });

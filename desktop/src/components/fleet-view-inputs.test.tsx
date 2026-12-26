@@ -95,7 +95,7 @@ describe("desktop/fleet-view — a button's tooltip names its real recipient (re
     const views = fleetViews(messagesWith([{ id: "go", component: "PromptButton", agent: "unit-coder", text: "Merge it" }])) as unknown as FleetViews;
     render(<FleetDeckBody views={views} controls={controls()} values={() => new Map()} setValue={() => undefined} />);
     const title = screen.getByRole("button", { name: "Merge it" }).getAttribute("title") ?? "";
-    expect(title).toBe("Sends exactly this text to Fleet dispatcher, the dispatcher that composed this view");
+    expect(title).toBe("Sends exactly this text to Fleet dispatcher, the agent that composed this view");
     expect(title).not.toContain("unit-coder");
   });
 });

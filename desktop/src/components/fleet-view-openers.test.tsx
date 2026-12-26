@@ -154,9 +154,9 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
     const { openGithubPage } = drawShell(referenceViews(issueFact(`https://github.com/${REPO}/issues/7`)), { requestFleetView } as unknown as Partial<ReturnType<typeof fleetRuntime>>);
     const dispatcher = screen.getByTestId(/^fleet-view-dispatcher-/);
     await act(async () => { fireEvent.click(within(dispatcher).getByRole("button", { name: "Refresh" })); });
-    expect(screen.getByText(/^The dispatcher was not asked again/)).toBeVisible();
+    expect(screen.getByText(/^The agent was not asked again/)).toBeVisible();
     await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-reference"))); });
     expect(openGithubPage).toHaveBeenCalledOnce();
-    expect(screen.getByText(/^The dispatcher was not asked again/)).toBeVisible();
+    expect(screen.getByText(/^The agent was not asked again/)).toBeVisible();
   });
 });

@@ -107,8 +107,8 @@ const drawnPage = () => livePage(dispatcher().querySelector<HTMLIFrameElement>("
 describe("desktop/fleet-view — a held structured button says why (PRD #2737)", () => {
   /// Scenario: press a structured view's button; its answer is lost, or it waits in the dispatcher's inbox, or is still being sent. The dispatcher's next view gives the button another id. It is disabled, its title and a line under it say why, and a button with another text stays enabled.
   it.each([
-    ["whose answer was lost", "Held: your earlier press of “Ship B” was not confirmed, so it may have reached the dispatcher. Once you have checked, “I checked, clear this” under the view lets you press it again."],
-    ["in the inbox", "Held: your earlier press of “Ship B” is still waiting to reach the dispatcher. This button works again once that press is settled."],
+    ["whose answer was lost", "Held: your earlier press of “Ship B” was not confirmed, so it may have reached the agent. Once you have checked, “I checked, clear this” under the view lets you press it again."],
+    ["in the inbox", "Held: your earlier press of “Ship B” is still waiting to reach the agent. This button works again once that press is settled."],
     ["still being sent", "Held: your earlier press of “Ship B” is still waiting for the deck's answer."],
   ] as const)("desktop/fleet-view/049: a structured button held by a press %s is disabled and says why", async (state, why) => {
     const fleet = draw(listing([button("b", "Ship B"), button("c", "Ship C")]));
@@ -537,11 +537,11 @@ describe("desktop/fleet-view — what a held button says is true where it says i
   const CLEARABLE = "Once you have checked, “I checked, clear this” under the page lets you press it again.";
   /// Scenario: press a page button, leave the press waiting to be typed, queued in the inbox, being typed, listed as not confirmed, or lost with a Check again that could not say, and press the button again. The refusal reads exactly as here: Cancel only for the press that has one, and "I checked, clear this" for one nothing can confirm.
   it.each([
-    ["waiting to be typed", "Nothing was sent: your first press of “Ship B” is still waiting to reach the dispatcher. Cancel it under the page if you no longer want it."],
-    ["queued in the inbox", "Nothing was sent: your first press of “Ship B” is still waiting to reach the dispatcher. This button works again once that press is settled."],
-    ["being typed", "Nothing was sent: your first press of “Ship B” is still waiting to reach the dispatcher. This button works again once that press is settled."],
-    ["typed, not confirmed", `Nothing was sent: the deck could not confirm your first press of “Ship B”, so it may have reached the dispatcher. ${CLEARABLE}`],
-    ["whose lost answer Check again could not settle", `Nothing was sent: the deck's answer to your first press of “Ship B” was lost, so it may have reached the dispatcher. ${CLEARABLE}`],
+    ["waiting to be typed", "Nothing was sent: your first press of “Ship B” is still waiting to reach the agent. Cancel it under the page if you no longer want it."],
+    ["queued in the inbox", "Nothing was sent: your first press of “Ship B” is still waiting to reach the agent. This button works again once that press is settled."],
+    ["being typed", "Nothing was sent: your first press of “Ship B” is still waiting to reach the agent. This button works again once that press is settled."],
+    ["typed, not confirmed", `Nothing was sent: the deck could not confirm your first press of “Ship B”, so it may have reached the agent. ${CLEARABLE}`],
+    ["whose lost answer Check again could not settle", `Nothing was sent: the deck's answer to your first press of “Ship B” was lost, so it may have reached the agent. ${CLEARABLE}`],
   ] as const)("desktop/fleet-view/049: the refusal of a page button held by a press %s", async (hold, words) => {
     await held("the same page button", hold, false);
     expect(await heldWords()).toBe(words);
@@ -744,13 +744,13 @@ describe("desktop/fleet-view — warnings once the dispatcher stopped, for what 
     expect(warnings(), "Cancel settles nothing").toHaveLength(1);
     await click(again());
     if (end === "lost") fleet.runtime.sendFleetControl.mockRejectedValueOnce(LOST());
-    if (end === "refused") fleet.runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+    if (end === "refused") fleet.runtime.sendFleetControl.mockRejectedValueOnce(new Error("the agent's terminal is gone"));
     await click(within(review()!).getByRole("button", { name: /^Send/ }));
     expect(fleet.sent()).toHaveLength(2);
     expect(fleet.sent()[1]).toMatchObject({ text: "Ship B", viewId: `${VIEW_ID}-after` });
     expect(review()).toBeNull();
     expect(warnings()).toHaveLength(end === "refused" ? 1 : 0);
-    if (end === "refused") expect(dispatcher()).toHaveTextContent(/the dispatcher's pane is gone/);
+    if (end === "refused") expect(dispatcher()).toHaveTextContent(/the agent's terminal is gone/);
   });
 
   /// Scenario: lose the answer to a press of a page button marked for review, and Check again cannot say whether it arrived. Press again sends nothing yet: it opens the confirm step with the exact text. Cancel sends nothing and the press stays Not confirmed with its Press again; Send sends the text once, and the first press's warning goes.
@@ -952,7 +952,7 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     const words = await heldWords();
     expect(fleet.sent(), "nothing is sent twice").toHaveLength(1);
     expect(words).toContain("“I checked, clear this”");
-    expect(words).not.toMatch(/waiting for the deck's answer|when the dispatcher sends an updated view/);
+    expect(words).not.toMatch(/waiting for the deck's answer|when the agent sends an updated view/);
     expectNamesShown(words);
     expect(clears(), "one press, one way to clear it").toHaveLength(1);
     await click(clears()[0]);

@@ -296,7 +296,7 @@ describe("desktop/fleet-view — a cancelled press is settled at once (PRD #2737
     const asked = await askedAgain(what);
     await REASON[when](asked);
     await asked.list();
-    expect(asked.said()).toContain(what === "a page's button" ? "Check the dispatcher's pane before you send it again." : LEFT_WORDS);
+    expect(asked.said()).toContain(what === "a page's button" ? "Check the agent's terminal before you send it again." : LEFT_WORDS);
   });
 
 });
