@@ -202,8 +202,12 @@
      it is overridden by a `:root` rule inside `@media (max-width: 680px)`,
      media queries add no specificity, and a custom property declared later in
      source order would win over it unconditionally. */
-  --bottom-rail-height: 0px;
+  --bottom-rail-height: var(--approval-bar-height);
+  /* The bar at the very bottom saying an approval is waiting (issue #2511),
+     40px while it is shown: the rest of the app ends above it. */
+  --approval-bar-height: 0px;
 }
+:root:has(.trust-waiting-marker) { --approval-bar-height: 40px; }
 
 /* Dark values (PRD #743 M3), delivered twice because both paths are required:
    the media query is the OS default and must NOT apply when the user has
@@ -464,9 +468,9 @@ button:disabled { cursor: not-allowed; opacity: .46; }
 code, kbd, .instrument strong, .agent-instruments strong, time { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace; font-variant-numeric: tabular-nums; }
 
 .control-deck { min-height: 100vh; background: var(--canvas); }
-.deck-main { min-height: 100vh; margin-left: var(--rail-width); transition: margin-right .18s ease; }
+.deck-main { min-height: 100vh; margin: 0 0 var(--bottom-rail-height) var(--rail-width); transition: margin-right .18s ease; }
 
-.rail { position: fixed; z-index: 40; inset: 0 auto 0 0; width: var(--rail-width); padding: 14px 10px; display: flex; flex-direction: column; align-items: center; background: var(--shell); color: var(--shell-ink); border-right: 1px solid var(--shell-line-deep); }
+.rail { position: fixed; z-index: 40; inset: 0 auto var(--approval-bar-height) 0; width: var(--rail-width); padding: 14px 10px; display: flex; flex-direction: column; align-items: center; background: var(--shell); color: var(--shell-ink); border-right: 1px solid var(--shell-line-deep); }
 .brand-mark { width: 36px; height: 36px; display: block; }
 .rail nav { width: 100%; margin-top: 28px; display: grid; gap: 7px; }
 .rail nav button, .rail-bottom button { width: 52px; height: 48px; margin: auto; padding: 0; display: grid; place-items: center; border: 1px solid transparent; border-radius: 5px; color: var(--shell-muted); background: transparent; cursor: pointer; }
@@ -930,7 +934,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .deck-result-forwards ul { margin: 0; padding-left: 16px; }
 .deck-result-forwards li { font-family: "JetBrains Mono", monospace; overflow-wrap: anywhere; }
 
-.dialog-backdrop { z-index: 100; align-items: flex-start; justify-content: center; padding: 11vh 18px 20px; }
+.dialog-backdrop { z-index: 100; bottom: var(--approval-bar-height); align-items: flex-start; justify-content: center; padding: 11vh 18px 20px; }
 .confirm-dialog { width: min(380px, 100%); padding: 15px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--paper-strong); box-shadow: 0 18px 50px rgb(var(--scrim-rgb) / .22); }
 /* `max-height` and `overflow-y` (issue #2312): at the type scale's sizes a long
    message or an Upgrade decision with its stop list can be taller than a short
@@ -1298,14 +1302,13 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 
 @media (max-width: 680px) {
   /* The rail is a 54px BOTTOM bar here. */
-  :root { --rail-width: 0px; --bottom-rail-height: 54px; }
-  .rail { width: 100%; height: 54px; inset: auto 0 0; padding: 4px 8px; flex-direction: row; border: 0; border-top: 1px solid var(--shell-line-deep); }
+  :root { --rail-width: 0px; --bottom-rail-height: calc(54px + var(--approval-bar-height)); }
+  .rail { width: 100%; height: 54px; inset: auto 0 var(--approval-bar-height); padding: 4px 8px; flex-direction: row; border: 0; border-top: 1px solid var(--shell-line-deep); }
   .brand-mark, .rail-bottom { display: none; }
   .rail nav { margin: 0; display: flex; justify-content: space-around; }
   .rail nav button { width: 48px; height: 44px; margin: 0; }
   .rail nav button span { display: none; }
   .rail nav button.is-active { box-shadow: inset 0 -3px 0 var(--shell-teal); }
-  .deck-main { margin: 0 0 54px; }
   .topbar { padding: 0 10px; position: static; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
   .branch-line span:last-child, .top-actions .secondary { display: none; }
   .top-actions .button span { display: none; }
@@ -1360,8 +1363,11 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
   .deck-row-actions { padding-left: 0; }
 }
 
+/* No transition at all, not a very short one: `transition-property` is `all` by
+   default, so any length starts one for every change of every element, which
+   stays at its old value until the next frame (a ⋯ menu under the top bar). */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; }
 }
 
 /* ---- Agent overview: the fleet at a glance, with no terminals (PRD #745) ---- */
@@ -2197,13 +2203,13 @@ span.agent-card-blocked-line { cursor: default; }
 @media (max-width: 640px) { .card-actions-editor-backdrop { padding: 0; } .card-actions-editor { width: 100%; height: 100%; max-height: none; border-radius: 0; border: 0; } }
 
 /* Issue #2511 — the marker saying an approval is waiting while something the
-   user is in (an agent's pane, a dialog, a sheet) holds the review back. Top
-   centre, over the pane's header rather than its terminal, and above every
-   overlay layer (the dialogs are 100) but under the toasts (120), so it is on
-   screen whatever is open. It is a modal peer of the open overlay
+   user is in (an agent's pane, a dialog, a sheet) holds the review back. A
+   bar of its own at the very bottom of the window: the rail, the dashboard,
+   the panes, the dialogs and the toasts end above it (`--approval-bar-height`),
+   so it covers none of them, and it is on screen whatever is open. It is a modal peer of the open overlay
    (`APPROVAL_PEER_PROPS`), so it stays clickable over the pane. */
-.trust-waiting-marker { position: fixed; z-index: 110; top: 8px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 24px); }
-.trust-waiting-marker .button { gap: 6px; white-space: nowrap; box-shadow: 0 6px 18px rgb(var(--scrim-rgb) / .22); }
+.trust-waiting-marker { position: fixed; z-index: 110; inset: auto 0 0; height: var(--approval-bar-height); padding: 0 12px; display: flex; align-items: center; justify-content: center; border-top: 1px solid var(--line-strong); background: var(--canvas); }
+.trust-waiting-marker .button { gap: 6px; white-space: nowrap; }
 .trust-waiting-marker .trust-waiting-action { font-weight: 700; }
 
 /* PRD #2557 — the dashboard's Fleet view: each dispatcher's view, drawn with the app's own tokens. A tone sets four variables its parts read. */

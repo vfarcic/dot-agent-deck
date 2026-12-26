@@ -21,11 +21,11 @@ import { RepositoryReviewDialog } from "./RepositoryReviewDialog";
  *
  * Issue #2511 — a review held back that way is not silent. While a request is
  * waiting and something holds its review back (an agent's pane, any dialog or
- * sheet, the connection banner), a marker over whatever is open says how many
+ * sheet, the connection banner), a bar under whatever is open says how many
  * approvals are waiting, and clicking it opens the review over what is open. Without that, the review opens by itself
  * once nothing is open, as before. The marker is a peer of the open overlay
  * ({@link APPROVAL_PEER_PROPS}) rather than background, so it stays clickable
- * over the agent's pane.
+ * beside the agent's pane.
  *
  * PRD #2662 M9f — **a start from a repository** on a deck in a cluster is
  * counted by the same marker, and never opens by itself: its review has the

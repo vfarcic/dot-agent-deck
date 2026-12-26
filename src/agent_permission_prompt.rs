@@ -221,9 +221,10 @@ fn parts(request: &AgentPermissionRequest, focus: Choice, width: usize) -> Parts
         if focused {
             Span::styled(
                 text,
-                bold.fg(Color::Black)
-                    .bg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
+                // Reversed: a light theme's yellow is dark, and black on it
+                // could not be read.
+                bold.fg(Color::Yellow)
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD),
             )
         } else {
             Span::styled(text, plain)

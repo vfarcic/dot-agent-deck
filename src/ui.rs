@@ -28353,13 +28353,7 @@ fn render_bottom_bar_below_notice(
                         };
                         frame.render_widget(Clear, badge_area);
                         frame.render_widget(
-                            Paragraph::new(Line::styled(
-                                badge.text,
-                                Style::default()
-                                    .fg(Color::Black)
-                                    .bg(Color::Yellow)
-                                    .add_modifier(Modifier::BOLD),
-                            )),
+                            Paragraph::new(Line::styled(badge.text, waiting_badge_style())),
                             badge_area,
                         );
                         rects.insert(0, (Action::OpenUpgrade, badge_area));
@@ -28384,6 +28378,14 @@ fn render_bottom_bar_below_notice(
 /// The terminal cells `text` takes, saturated to `u16`.
 fn text_cells(text: &str) -> u16 {
     u16::try_from(unicode_width::UnicodeWidthStr::width(text)).unwrap_or(u16::MAX)
+}
+
+/// A badge on the button bar: the theme's yellow behind its own background
+/// colour. A light theme's yellow is dark, so black on it could not be read.
+fn waiting_badge_style() -> Style {
+    Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::REVERSED | Modifier::BOLD)
 }
 
 /// Issue #2511: the desktop app's "approval waiting" marker, in its words, at
@@ -28455,13 +28457,7 @@ fn render_trust_waiting_badge(
     };
     frame.render_widget(Clear, badge_area);
     frame.render_widget(
-        Paragraph::new(Line::styled(
-            text,
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
+        Paragraph::new(Line::styled(text, waiting_badge_style())),
         badge_area,
     );
     // A click on it presses nothing hidden beneath it.
@@ -56384,6 +56380,26 @@ mod tests {
             !rows.join("\n").contains("approval waiting"),
             "no badge while the review is open"
         );
+
+        // The theme's yellow behind the terminal's own background colour, so
+        // it reads in a light theme, whose yellow is dark, as in a dark one.
+        let mut ui = default_ui();
+        ui.mode = UiMode::Help;
+        poll_trust_requests(&mut ui, &snapshot, pc.as_ref());
+        let badge = std::cell::RefCell::new(Vec::new());
+        draw_then_paint(&mut ui, 120, 40, false, &[], |frame| {
+            let buffer = frame.buffer_mut();
+            let row = buffer.area.height - 1;
+            badge
+                .borrow_mut()
+                .extend((100..119).map(|x| buffer[(x, row)].clone()));
+        });
+        let text: String = badge.borrow().iter().map(|cell| cell.symbol()).collect();
+        assert_eq!(text, "1 approval waiting ", "the badge's cells");
+        for cell in badge.borrow().iter() {
+            assert_eq!((cell.fg, cell.bg), (Color::Yellow, Color::Reset));
+            assert!(cell.modifier.contains(Modifier::REVERSED), "{cell:?}");
+        }
 
         let mut ui = default_ui();
         *pc.approved.lock().unwrap() = true;

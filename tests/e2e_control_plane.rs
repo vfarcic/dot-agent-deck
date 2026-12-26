@@ -1437,12 +1437,16 @@ fn inbox_cli_001_substrate_fetch_settles_with_real_receipt_evidence() {
     assert_eq!(mail_message(&plane, "worker", &id)["deliveries"], 1);
 }
 
-/// Scenario: A local receiver and a Substrate receiver each lose a grant before it reaches their native waiter, with the Substrate link cut at that boundary. Neither prints task bytes or falsely acknowledges the task; after Idle and the normal receipt hold, a fresh waiter receives one complete copy, whose actual submission acknowledges it without a duplicate fetch.
+/// Scenario: A local receiver and a Substrate receiver each lose a grant before it reaches their native waiter, with the Substrate link cut at that boundary. Neither prints task bytes or falsely acknowledges the task; after Idle and the receipt hold, a fresh waiter receives one complete copy, whose actual submission acknowledges it without a duplicate fetch.
 #[spec("substrate/mail/001")]
 #[test]
 fn mail_001_cut_before_handover_does_not_commit_or_duplicate() {
+    // The production hold is a minute, which this test would wait out twice.
+    const HOLD: (&str, &str) = ("DOT_AGENT_DECK_INBOX_ACK_WAIT_MS", "15000");
     for placement in ["local", "substrate"] {
-        let plane = plane_in(placement);
+        let extra = [HOLD, (DIRECT_ENV, "1")];
+        let extra = &extra[..if placement == "substrate" { 2 } else { 1 }];
+        let plane = Plane::with_client(|_| "client.sock".into(), extra);
         mail_team(&plane, false);
         start_mail_team(&plane);
         native_wait(&plane, Some("grant"));
@@ -1481,10 +1485,10 @@ fn mail_001_cut_before_handover_does_not_commit_or_duplicate() {
             "{placement}: a fresh waiter must respect the local receipt hold"
         );
         assert_ne!(mail_message(&plane, "worker", &id)["state"], "acknowledged");
-        // This is a receipt-recovery wait, not a child-startup wait. The
-        // normal 60-second ack_wait needs its own bounded allowance.
+        // This is a receipt-recovery wait, not a child-startup wait: the
+        // hold needs its own bounded allowance.
         assert!(
-            common::wait_for_path(&reply, std::time::Duration::from_secs(75)),
+            common::wait_for_path(&reply, std::time::Duration::from_secs(30)),
             "{placement}: no recovery after Idle and ack_wait: {}",
             mail_message(&plane, "worker", &id)
         );
