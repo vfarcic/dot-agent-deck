@@ -968,6 +968,8 @@ function fleetPageOwn(page: Document, componentId: string, theme: FleetPageTheme
   for (const unused of Array.from(page.querySelectorAll("template"))) unused.remove();
   /* Nor is a <script>. The policy lets none of the page's run, but for one that is the bridge's own text, whose hash it names: a second bridge, run before the deck's, would take what the deck tells its own. One hidden in markup a second parse reads otherwise is not in the frame either, because the page is read until it settles ({@link fleetPageDocument}). */
   for (const script of Array.from(page.querySelectorAll("script"))) script.remove();
+  /* Nor is a <link>: a `preconnect` opens a connection and looks a name up whatever the policy says, and a name can carry data out. The policy lets no style sheet or icon load through one either, so a page loses nothing. */
+  for (const link of Array.from(page.querySelectorAll("link"))) link.remove();
   /* A page that reloads itself somewhere else is not the page the dispatcher sent. */
   for (const refresh of Array.from(page.querySelectorAll("meta[http-equiv]"))) {
     if ((refresh.getAttribute("http-equiv") ?? "").trim().toLowerCase() === "refresh") refresh.remove();
