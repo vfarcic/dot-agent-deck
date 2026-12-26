@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BriefOverview as AgentOverview } from "../test/briefView";
+import { BriefOverview as AgentOverview, reopenReplacedBrief } from "../test/briefView";
 import { FLEET_CONTROL_UNCERTAIN, FLEET_CONTROL_UNCERTAIN_TYPED, fleetForgottenWords, fleetRestartLostWords } from "./FleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
@@ -38,7 +38,7 @@ function draw(views: FleetViews) {
   const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
   const drawn = render(tree(views));
   fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
-  return { runtime, update: (current: FleetViews) => drawn.rerender(tree(current)) };
+  return { runtime, update: (current: FleetViews) => { drawn.rerender(tree(current)); reopenReplacedBrief(current); } };
 }
 
 const dispatcher = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { BriefOverview as AgentOverview } from "../test/briefView";
+import { BriefOverview as AgentOverview, reopenReplacedBrief } from "../test/briefView";
 import { type FleetPageButtonPress } from "./FleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
@@ -81,6 +81,7 @@ function draw(views: FleetViews, others: Record<string, FleetViews> = {}) {
         /* What `useDeckRuntime` does with every listing, whether or not the Dashboard is drawn. */
         else runtime.fleetPresses!.reconcile(all(current) as never);
       });
+      if (drawn !== undefined) reopenReplacedBrief(current);
     },
     leave: async (how: Where) => {
       await act(async () => {
@@ -91,6 +92,7 @@ function draw(views: FleetViews, others: Record<string, FleetViews> = {}) {
     back: async () => {
       await act(async () => { drawn ??= render(tree(shown)); });
       await act(async () => { show("Fleet"); });
+      reopenReplacedBrief(shown);
     },
   };
 }

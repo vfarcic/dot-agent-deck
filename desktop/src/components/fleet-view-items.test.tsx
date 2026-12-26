@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BriefOverview as AgentOverview } from "../test/briefView";
+import { BriefOverview as AgentOverview, visitBrief } from "../test/briefView";
 import { DEFAULT_DESKTOP_SETTINGS, normalizeFleetViews } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_PAGE_BRIDGE } from "../lib/fleetPage";
@@ -192,7 +192,7 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
       expect(parse.mock.calls.length, "an oversized UTF-8 page must be refused before DOMParser").toBe(0);
       expect(article.querySelector("iframe")).toBeNull();
       expect(article).toHaveTextContent(/too large|too big|128\s*ki?b|131.?072|size limit/i);
-      expect(within(article).getByRole("textbox", { name: MESSAGE_LABEL })).toBeEnabled();
+      expect(within(article).queryByRole("textbox", { name: MESSAGE_LABEL })).toBeNull();
     } else {
       expect(parse).toHaveBeenCalledWith(html, "text/html");
       expect(article.querySelector("iframe")).not.toBeNull();
@@ -309,11 +309,10 @@ describe("desktop/fleet-view — a page's section links scroll only the dashboar
     views.dispatchers.push({ ...structuredClone(views.dispatchers[0]), dispatcherPaneId: "second-page-pane", agentId: "second-page", name: "Second dispatcher" });
     render(<AgentOverview runtime={fleetRuntime(views)} onNavigate={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
-    const region = document.querySelector<HTMLElement>(".overview-body")!;
+    const region = document.querySelector<HTMLElement>(".agent-brief")!;
     const first = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
-    const second = screen.getByTestId("fleet-view-dispatcher-second-page-pane");
     const windowScrolls = [vi.spyOn(window, "scrollBy").mockImplementation(() => undefined), vi.spyOn(window, "scrollTo").mockImplementation(() => undefined)];
-    return { region, first, second, frames: [first.querySelector("iframe")!, second.querySelector("iframe")!] as const, windowScrolls };
+    return { region, first, frames: [first.querySelector("iframe")!] as const, windowScrolls };
   }
 
   /// Scenario: a page's link to one of its sections reports where the section is, while the dashboard's region has nothing to scroll and a nearer box around the frame could. Nothing scrolls: not that box, not the region, and never the window.
@@ -329,14 +328,13 @@ describe("desktop/fleet-view — a page's section links scroll only the dashboar
     for (const spy of windowScrolls) expect(spy, "a page's link never scrolls the window").not.toHaveBeenCalled();
   });
 
-  /// Scenario: two dispatchers each show a page, and a section link is followed in the first. The dashboard's shared region alone scrolls, to put that section of the first frame at its top, with the jump capped at the frame's height; the second frame and the window are never touched.
-  it("desktop/fleet-view/044: a jump in one frame moves only the shared region to that frame's target", () => {
-    const { region, first, second, frames: [frame, other], windowScrolls } = twoPages();
+  /// Scenario: follow a section link in one agent's Brief, then visit another agent. Only the active Brief's scroll region moves, jumps stay capped at its frame height, and a late scroll from the previous agent changes neither Brief nor the window.
+  it("desktop/fleet-view/044: section jumps stay inside their agent's Brief across navigation", () => {
+    const { region, first, frames: [frame], windowScrolls } = twoPages();
     const shared = geometry(region, { top: 100, height: 600, content: 5000 });
     const nearer = geometry(first, { top: 400, height: 400, content: 2000, overflowY: "auto" });
-    const otherArticle = geometry(second, { top: 2000, height: 1300, content: 3000, overflowY: "auto" });
-    const otherFrame = geometry(other, { top: 2100, height: 1200 });
-    const otherWindow = [vi.spyOn(other.contentWindow!, "scrollTo").mockImplementation(() => undefined), vi.spyOn(other.contentWindow!, "scrollBy").mockImplementation(() => undefined)];
+    const oldWindow = frame.contentWindow!;
+    const oldScrolls = [vi.spyOn(oldWindow, "scrollTo").mockImplementation(() => undefined), vi.spyOn(oldWindow, "scrollBy").mockImplementation(() => undefined)];
     geometry(frame, { top: 700, height: 1200 });
     shared.set(300);
     postScroll(frame, 450);
@@ -345,9 +343,21 @@ describe("desktop/fleet-view — a page's section links scroll only the dashboar
     postScroll(frame, 1e9);
     expect(shared.writes.at(-1), "a jump never goes past the frame's own height").toBe(300 + 700 + 1200 - 100);
     expect(nearer.writes, "a box nearer the frame is not the region").toEqual([]);
-    expect(otherArticle.writes, "the other dispatcher's frame is never touched").toEqual([]);
-    expect(otherFrame.writes).toEqual([]);
-    for (const spy of [...otherWindow, ...windowScrolls]) expect(spy).not.toHaveBeenCalled();
+    const firstWrites = [...shared.writes];
+    visitBrief("Second dispatcher");
+    const second = screen.getByTestId("fleet-view-dispatcher-second-page-pane");
+    const secondRegion = geometry(document.querySelector<HTMLElement>(".agent-brief")!, { top: 50, height: 600, content: 4000 });
+    const secondArticle = geometry(second, { top: 100, height: 400, content: 3000, overflowY: "auto" });
+    const other = second.querySelector("iframe")!;
+    const secondFrame = geometry(other, { top: 250, height: 1200 });
+    act(() => { window.dispatchEvent(new MessageEvent("message", { source: oldWindow, origin: "null", data: { type: "dot-agent-deck:fleet-scroll", componentId: "page", top: 450 } })); });
+    expect(secondRegion.writes, "a late message from the first agent cannot scroll the second").toEqual([]);
+    postScroll(other, 350);
+    expect(secondRegion.writes).toEqual([250 + 350 - 50]);
+    expect(shared.writes, "the first agent's region stays where it was").toEqual(firstWrites);
+    expect(secondArticle.writes).toEqual([]);
+    expect(secondFrame.writes).toEqual([]);
+    for (const spy of [...oldScrolls, ...windowScrolls]) expect(spy).not.toHaveBeenCalled();
   });
 });
 

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BriefOverview as AgentOverview } from "../test/briefView";
+import { BriefOverview as AgentOverview, visitBrief } from "../test/briefView";
 import { FLEET_CONTROL_UNCERTAIN, FLEET_PLACEHOLDER_COMPONENT, FLEET_PLACEHOLDER_TEXT, FleetDeckBody, parseFleetView, type FleetDeckControls } from "./FleetView";
 import { FleetControlUnanswered, normalizeFleetViews } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
@@ -310,7 +310,7 @@ describe("desktop/fleet-view — prose keeps its tabs and its joined text (round
 });
 
 describe("desktop/fleet-view — Refresh's notice names only what was skipped (round 10 of the 2026-11-28 review)", () => {
-  /// Scenario: two dispatchers are on Fleet. Refresh on the first is refused, then Refresh on the second asks it; the first's notice stays. Refresh on the first again is skipped by the deck (an earlier request is unanswered) and says so; a later Refresh that asks it clears the notice.
+  /// Scenario: refresh the first agent's Brief and get a refusal, visit the second agent and refresh successfully, then return to the first. Its refusal stays until its own Refresh is skipped and then succeeds, with no notice leaking between agents.
   it("a Refresh clears the notice only for the dispatcher it asked, and says when one was skipped", async () => {
     const views = fleetViews();
     const second = "pane-second-dispatcher";
@@ -325,15 +325,18 @@ describe("desktop/fleet-view — Refresh's notice names only what was skipped (r
     runtime.requestFleetView.mockImplementation(async (_pane: string, force: boolean) => (force ? answers.shift()!() : { asked: true, askedAt: SENT_AT }));
     draw(runtime);
     openFleet();
-    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(1));
     const refresh = (pane: string) => fireEvent.click(within(screen.getByTestId(`fleet-view-dispatcher-${pane}`)).getByRole("button", { name: "Refresh" }));
     const notice = () => within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).queryByTestId("fleet-view-notice")?.textContent ?? "";
 
     refresh(PANE);
     await waitFor(() => expect(notice()).toContain("the deck is gone"));
+    visitBrief("Second dispatcher");
+    expect(screen.queryByTestId(`fleet-view-dispatcher-${PANE}`)).toBeNull();
     refresh(second);
-    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenLastCalledWith(second, true));
+    await waitFor(() => expect(runtime.requestFleetView.mock.calls.at(-1)?.slice(0, 2)).toEqual([second, true]));
     await act(async () => { await Promise.resolve(); });
+    visitBrief("Fleet dispatcher");
     expect(notice(), "asking another dispatcher keeps the refused one's notice").toContain("the deck is gone");
 
     refresh(PANE);
@@ -344,7 +347,7 @@ describe("desktop/fleet-view — Refresh's notice names only what was skipped (r
     expect(runtime.requestFleetView.mock.calls.filter(([, force]) => force).map(([pane]) => pane)).toEqual([PANE, second, PANE, PANE]);
   });
 
-  /// Scenario: two dispatchers are on Fleet. Refresh on the first is refused; Refresh on the second is skipped by the deck, then asked. Each notice shows on its own dispatcher: the first's refusal stays through the second's skip and success, and the second's success clears only its own notice.
+  /// Scenario: the first agent's Refresh is refused, then visit the second whose Refresh is skipped. Switching back and forth preserves each agent's own notice, and success on the second clears only that notice before the first is explicitly dismissed.
   it("keeps one notice per dispatcher, shown on that dispatcher (round 11)", async () => {
     const views = fleetViews();
     const second = "pane-second-dispatcher";
@@ -358,19 +361,23 @@ describe("desktop/fleet-view — Refresh's notice names only what was skipped (r
     runtime.requestFleetView.mockImplementation(async (_pane: string, force: boolean) => (force ? answers.shift()!() : { asked: true, askedAt: SENT_AT }));
     draw(runtime);
     openFleet();
-    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(1));
     const card = (pane: string) => screen.getByTestId(`fleet-view-dispatcher-${pane}`);
     const refresh = (pane: string) => fireEvent.click(within(card(pane)).getByRole("button", { name: "Refresh" }));
     const notice = (pane: string) => within(card(pane)).queryByTestId("fleet-view-notice")?.textContent;
 
     refresh(PANE);
     await waitFor(() => expect(notice(PANE)).toContain("the deck is gone"));
+    visitBrief("Second dispatcher");
     refresh(second);
     await waitFor(() => expect(notice(second)).toContain("not asked again"));
+    visitBrief("Fleet dispatcher");
     expect(notice(PANE), "the second's skip does not replace the first's refusal").toContain("the deck is gone");
-
+    visitBrief("Second dispatcher");
+    expect(notice(second)).toContain("not asked again");
     refresh(second);
     await waitFor(() => expect(notice(second)).toBeUndefined());
+    visitBrief("Fleet dispatcher");
     expect(notice(PANE), "the second's success does not clear the first's refusal").toContain("the deck is gone");
     expect(screen.getAllByTestId("fleet-view-notice")).toHaveLength(1);
 

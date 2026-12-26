@@ -268,7 +268,7 @@ describe("a pane with no terminal", () => {
     // The rest of the pane is a working pane rather than a placeholder: the
     // agent's own identity, its tab, and the way out.
     expect(within(pane).getByRole("button", { name: "Back to dashboard" })).toBeVisible();
-    expect(within(pane).getAllByRole("tab")).toHaveLength(1);
+    expect(within(pane).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal", "Brief"]);
     // Nothing here writes the settings document, which is the line the descope
     // draws: opening a pane is navigation.
     expect(lost.saveSettings).not.toHaveBeenCalled();

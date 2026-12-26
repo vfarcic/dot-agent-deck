@@ -157,7 +157,7 @@ describe("agent pane overlay", () => {
     render(<DeckShell runtime={runtime()} />);
     fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
     const overlay = screen.getByTestId("agent-pane-overlay");
-    expect(within(overlay).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal"]);
+    expect(within(overlay).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal", "Brief"]);
     expect(within(overlay).getByRole("heading", { name: "Plan / architecture" })).toBeVisible();
   });
 
@@ -543,15 +543,15 @@ describe("the agent screen's tabs and readings", () => {
 
   /**
    * Scenario: open a live agent's pane from the dashboard. The tab strip holds
-   * Terminal alone, the readings are TIME and TOOLS (no ATT), and TIME counts
+   * Terminal and Brief, the readings are TIME and TOOLS (no ATT), and TIME counts
    * the agent's uptime from the spawn instant the daemon reported.
    */
-  it("shows only the terminal tab and the readings the daemon supplies", () => {
+  it("shows Terminal and Brief and the readings the daemon supplies", () => {
     const view = { kind: "agent" as const, deckId: "deck-000000000000dec1", agentId: "7", from: "overview" as const };
     render(<DeckShell runtime={liveRuntime(Date.now() - 5 * 60_000 - 5_000)} initialView={view} />);
     const pane = screen.getByTestId("agent-pane-overlay");
 
-    expect(within(pane).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal"]);
+    expect(within(pane).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal", "Brief"]);
     expect(within(pane).queryByText("ATT")).not.toBeInTheDocument();
     const metrics = within(pane).getByLabelText(/run metrics$/);
     expect(Array.from(metrics.children, (cell) => cell.querySelector("span")?.textContent)).toEqual(["TIME", "TOOLS"]);

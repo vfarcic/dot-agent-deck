@@ -395,12 +395,14 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     expect(fleet.sent()).toEqual(["Merge"]);
   });
 
-  /// Scenario: the user opened a `<details>`, typed in a field and has the keyboard focus on the page's second button when the app's theme changes, with no new page. The page takes the new theme's class, colours and colour scheme in the same document: the focus, the open part and the typed text stay. The page's own rules for the theme may have moved any button, so a press sends nothing for half a second, and then sends.
+  /// Scenario: after saved appearance has loaded, the user opens a `<details>`, types in a field and focuses the page's second button when the app's theme changes, with no new page. The page takes the new theme's class, colours and colour scheme in the same document: the focus, the open part and the typed text stay. The page's own rules for the theme may have moved any button, so a press sends nothing for half a second, and then sends.
   it("desktop/fleet-view/048: a theme change keeps the page's document, with the user's focus in it", async () => {
     const root = document.documentElement;
     root.style.setProperty("--paper", "rgb(1, 1, 1)"); // theme-invariant: a stand-in token value, never drawn.
     onTestFinished(() => { root.style.removeProperty("--paper"); });
     const fleet = draw(listing(page(`<details id="d"><summary>More</summary><p>Detail</p></details><input id="field">${one("a", "Merge")}${one("b", "Hold")}`)));
+    // The real shell applies its asynchronous settings load before the user's later theme change.
+    await act(async () => { await vi.mocked(fleet.runtime.getSettings).mock.results[0].value; });
     const live = held();
     const before = iframe();
     const srcdoc = before.getAttribute("srcdoc");

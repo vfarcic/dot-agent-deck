@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DeckShell } from "../App";
 import { boundAgentKey } from "../lib/agentKey";
@@ -43,7 +43,7 @@ it("desktop/fleet-view/003: only opening Brief or Refresh asks its agent", async
   await waitFor(() => expect(runtime.requestBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", false, DECK]]));
   brief();
   expect(runtime.requestBrief).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.click(within(screen.getByRole("tabpanel", { name: "Brief" })).getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(runtime.requestBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", false, DECK], [PANE, "fleet-dispatcher", true, DECK]]));
 });
 
@@ -88,11 +88,19 @@ it("desktop/fleet-view/003: a Brief belongs to its agent's deck rather than the 
   await waitFor(() => expect(runtime.requestBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", false, otherDeck]]));
 });
 
-/// Scenario: select Brief against a deck that lacks its capability. A sentence asks for a deck update, distinct from an unanswered agent, and neither a read nor a compose request is sent.
-it("desktop/fleet-view/013: an older deck explains Brief needs an update and sends nothing", () => {
-  const runtime = briefRuntime(fleetViews(), false);
-  draw(runtime);
+/// Scenario: select Brief on an older deck, or lose Brief support after a page was held. The update sentence replaces the page, distinct from an unanswered agent, and nothing reads or composes while support is absent.
+it.each(["at opening", "after a page was held"])("desktop/fleet-view/013: an older deck explains Brief needs an update and sends nothing (%s)", async (when) => {
+  const runtime = briefRuntime(fleetViews(), when !== "at opening");
+  const drawn = draw(runtime);
   brief();
+  if (when === "after a page was held") {
+    await waitFor(() => expect(runtime.requestBrief).toHaveBeenCalledTimes(1));
+    const snapshot = { ...runtime.snapshot, connection: { ...runtime.snapshot.connection, brief: false } };
+    drawn.rerender(<BriefShell runtime={{ ...runtime, snapshot, fleet: [snapshot] }} />);
+    runtime.getBrief.mockClear(); runtime.requestBrief.mockClear();
+    expect(screen.queryByText("A decision only the dispatcher knows")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
+  }
   expect(screen.getByText(/(?:update.*deck|deck.*updat)/i)).toBeVisible();
   expect(screen.queryByText(/not answering/i)).toBeNull();
   expect(runtime.getBrief).not.toHaveBeenCalled();

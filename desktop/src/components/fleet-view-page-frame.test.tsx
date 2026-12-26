@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BriefOverview as AgentOverview } from "../test/briefView";
+import { BriefOverview as AgentOverview, reopenReplacedBrief, returnToBrief } from "../test/briefView";
 import { fleetRestartLostWords } from "./FleetView";
 import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
@@ -86,7 +86,7 @@ function draw(views: FleetViews) {
   const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
   const drawn = render(tree(views));
   fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
-  const update = async (current: FleetViews) => { await act(async () => { drawn.rerender(tree(current)); }); };
+  const update = async (current: FleetViews) => { await act(async () => { drawn.rerender(tree(current)); }); reopenReplacedBrief(current); };
   return { runtime, update };
 }
 
@@ -97,7 +97,7 @@ function drawShell(views: FleetViews) {
   const tree = (current: FleetViews) => <DeckShell runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} initialView={{ kind: "overview" }} />;
   const drawn = render(tree(views));
   fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
-  const update = async (current: FleetViews) => { await act(async () => { drawn.rerender(tree(current)); }); };
+  const update = async (current: FleetViews) => { await act(async () => { drawn.rerender(tree(current)); }); reopenReplacedBrief(current); };
   return { runtime, openGithubPage: runtime.openGithubPage, update };
 }
 
@@ -511,6 +511,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
           /* What `useDeckRuntime` does with every listing, whether or not the Dashboard is drawn. */
           else (runtime as unknown as { fleetPresses: { reconcile: (views: Record<string, FleetViews>) => void } }).fleetPresses.reconcile(listings(current));
         });
+        if (drawn !== undefined) reopenReplacedBrief(current);
       },
       leave: () => {
         if (how === "with Fleet open") return;
@@ -524,14 +525,14 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
         if (how === "with Fleet open") return;
         vi.restoreAllMocks();
         if (drawn === undefined) drawn = render(tree(shown));
-        fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
+        returnToBrief(shown);
       },
       back: async (marked: string | null = B) => {
         if (!drawnFrame.isConnected) {
           page.stop();
           vi.restoreAllMocks();
           if (drawn === undefined) drawn = render(tree(shown));
-          fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
+          returnToBrief(shown);
           drawnFrame = anyFrame();
           page = livePage(drawnFrame);
         }
@@ -2134,7 +2135,7 @@ describe("desktop/fleet-view — a page's deck targets open (PRD #2737)", () => 
     const { runtime, openGithubPage } = drawShell(views);
     const page = livePage(frame());
     await act(async () => { page.click("#open"); });
-    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
+    expect(screen.getByTestId("agent-pane-overlay")).toContainElement(dispatcher());
     expect(openGithubPage).not.toHaveBeenCalled();
     expect(runtime.openWebPage).not.toHaveBeenCalled();
     expect(await screen.findByTestId("fleet-view-page-open-page"), "the frame says why nothing opened").toHaveTextContent(/Nothing was opened/);
@@ -2415,7 +2416,7 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     const { runtime, openGithubPage } = drawShell(views);
     const page = livePage(frame());
     await act(async () => { page.click("#open"); });
-    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
+    expect(screen.getByTestId("agent-pane-overlay")).toContainElement(dispatcher());
     expect(openGithubPage).not.toHaveBeenCalled();
     expect(runtime.openWebPage).not.toHaveBeenCalled();
     expect(await screen.findByTestId("fleet-view-page-open-page")).toHaveTextContent(/Nothing was opened/);
@@ -2680,7 +2681,7 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     const { runtime, openGithubPage } = drawShell(views);
     const page = livePage(frame());
     await act(async () => { page.click("#open"); });
-    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
+    expect(screen.getByTestId("agent-pane-overlay")).toContainElement(dispatcher());
     expect(openGithubPage).not.toHaveBeenCalled();
     expect(runtime.openWebPage).not.toHaveBeenCalled();
     expect(await screen.findByTestId("fleet-view-page-open-page")).toHaveTextContent(/Nothing was opened/);

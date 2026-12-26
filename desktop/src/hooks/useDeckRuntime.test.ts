@@ -417,7 +417,7 @@ describe("useDeckRuntime", () => {
 function briefDeck(deckId = FIXTURE_DAEMON_ID, agents = ["agent-a", "agent-b"], allDecks = false) {
   const snapshot = createFixtureSnapshot("connected");
   snapshot.connection = { ...snapshot.connection, deckId, brief: true };
-  snapshot.agents = agents.map((id) => ({ ...snapshot.agents[0], id, deckId, paneId: `pane-of-${id}` }));
+  snapshot.agents = agents.map((id) => ({ ...snapshot.agents[0], id, daemonId: deckId, paneId: `pane-of-${id}` }));
   return { ...snapshot, allDecks };
 }
 /** One agent's Brief as a deck answers it, told apart by `name`. */
@@ -490,6 +490,10 @@ describe("useDeckRuntime — one agent's Brief", () => {
     await act(async () => { answers[1](briefRow("agent-a", "changed")); });
     await act(async () => { answers[0](briefRow("agent-a", "stale")); });
     expect(held()).toEqual([["agent-a", "changed", undefined]]);
+    act(() => { void read("agent-a"); });
+    await waitFor(() => expect(answers).toHaveLength(3));
+    await act(async () => { answers[2](briefRow("agent-a", "later")); });
+    expect(held()).toEqual([["agent-a", "later", undefined]]);
   });
 
   /** Scenario: nothing is read when the app starts, nor when a deck says a Brief changed that was never opened. Once one agent's Brief was read, only that agent's changes, or a deck's "any of them", read it again; another deck's and another agent's do not, and no agent is asked for anything. */
@@ -509,15 +513,16 @@ describe("useDeckRuntime — one agent's Brief", () => {
   });
 
   /** Scenario: two agents' Briefs are held, then the deck refuses one agent's next reading because it is busy. Both pages and their deliveries stay, the refused one marked stale with the deck's reason; the next reading the deck answers clears the mark. */
-  it("a refused reading keeps the page and its deliveries, marked with why", async () => {
+  it.each(["busy refusal", "timeout"])("a refused reading keeps the page and its deliveries, marked with why (%s)", async (kind) => {
     const busy = "get-brief: deck_busy: the deck was too busy to take this within 5s; nothing was changed or sent, try again";
     const getBrief = vi.fn(async (_pane: string, agentId: string): Promise<unknown> => briefRow(agentId, "page"));
     stub.getBrief = getBrief;
     const { result, held, read } = await mounted();
     await act(async () => { await read("agent-a"); await read("agent-b"); });
-    getBrief.mockRejectedValueOnce(busy);
-    await act(async () => { await expect(read("agent-a")).rejects.toBe(busy); });
-    expect(held()).toEqual([["agent-a", "page", busy], ["agent-b", "page", undefined]]);
+    const failure = kind === "busy refusal" ? busy : new Error("GetBrief did not answer within 15s");
+    getBrief.mockRejectedValueOnce(failure);
+    await act(async () => { await expect(read("agent-a")).rejects.toBe(failure); });
+    expect(held()).toEqual([["agent-a", "page", typeof failure === "string" ? failure : failure.message], ["agent-b", "page", undefined]]);
     expect(Object.values(result.current.briefViews!)[0].deliveries.map(({ text }) => text)).toEqual(["Merge it."]);
     await act(async () => { await read("agent-a"); });
     expect(held().find(([agentId]) => agentId === "agent-a")).toEqual(["agent-a", "page", undefined]);
