@@ -24,6 +24,7 @@ When messages wait while the agent is idle, the desktop tile and the TUI card sa
 | `not yet taken: the agent may be waiting at a prompt. Check its pane.` | Answer the permission prompt or dialog in its pane, or send it a prompt. |
 | `not taken: the agent shows as busy but has sent nothing for a while. …` | The deck rings the doorbell once the agent's box is empty and ready, such as after you stopped a Devin turn with Esc. If the pane shows it idle and nothing arrives, ask it there to run `dot-agent-deck inbox fetch`. If it really is working, wait. |
 | `waiting for the agent to fetch it. Send it a prompt.` | The deck does not type into this agent (you turned its doorbell off, the agent has none, or a box the deck can't check was typed into). Type a prompt in its pane ([troubleshooting](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)). |
+| `waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.` | You bound a key in Codex that the deck's notice would press. Send Codex a prompt to hand it the message, or [change the binding](troubleshooting-messages.md#a-codex-card-says-a-key-binding-uses-a-letter-the-deck-types). |
 | `waiting: the agent did not take the deck's Enter. Send it a prompt.` | Send the agent a prompt. |
 | `waiting: the deck's notice may be in its input. Check it before Enter.` | Delete the deck's line, or send it. The deck types nothing more until you submit or clear the box. |
 | `waiting: a dialog may have taken the deck's keys. Check its pane.` | Check what the dialog did, then submit or clear the input box. |
@@ -73,7 +74,7 @@ Run `dot-agent-deck hooks install` after upgrading the deck or an agent, then re
 | Agent | When a message arrives | Limits |
 |---|---|---|
 | Claude Code | Wakes on its own from version 2.1.296 with the integration installed; from 2.1.328 also after a turn that ended on an API error. After a usage or credit limit (a **Blocked** card), messages wait. | Otherwise the deck types the doorbell. If the card says `this agent's deck hooks run a dot-agent-deck too old for its messages`, run the command it names and restart Claude Code ([troubleshooting](troubleshooting-agents.md#a-card-says-the-deck-integration-is-out-of-date-too-old-or-not-connected)). |
-| Codex | Hooks hand messages over at the end of a busy turn. When idle with an empty input box, the deck types the doorbell, at the earliest about seven seconds after the box first appears. | Once anything is typed into its pane, the deck rings only after [checking the box](#how-the-deck-checks-codexs-input-box). With untrusted hooks, ask it to run `inbox fetch`, which needs `network_access = true`. |
+| Codex | Hooks hand messages over at the end of a busy turn. When idle with an empty input box, the deck types the doorbell, at the earliest about seven seconds after the box first appears. | Once anything is typed into its pane, the deck rings only after [checking the box](#how-the-deck-checks-codexs-input-box). Where the deck's hooks don't run (untrusted, for example), the doorbell asks Codex to run `inbox fetch` itself, which needs [`network_access = true`](troubleshooting-agents.md#codex-as-a-role-or-worker-allow-sandbox-network-access); if a message still waits, ask it to. |
 | OpenCode | The full TUI receives messages through its TUI plugin; `--mini` (1.x) and `opencode mini` (2.x) receive them natively. | No doorbell. OpenCode 2 needs `--standalone` in each pane: the deck adds it to a command that runs `opencode` directly, and a wrapper must add it itself ([OpenCode 1.x and 2.x](agent-hooks.md#opencode-1x-and-2x)). `attach`, `acp`, `web`, `pr` and `github` are untested; expect messages to wait. |
 | Pi | Receives messages while idle; queues them while busy. | No doorbell. Its extension connects only when Pi runs in a deck pane. If the card says `this agent's deck integration is out of date; restart the agent to update it`, restart it. |
 | Devin | Takes messages by running `dot-agent-deck inbox fetch`. | No wake and no doorbell: ask it in its pane to run `dot-agent-deck inbox fetch`. |
@@ -92,7 +93,7 @@ If OpenCode 1.x's installation says it left `tui.json` unchanged, add the path i
 Native delivery does not type into your input box. When native wake is unavailable, the deck types a one-line doorbell into Claude Code, Codex or Antigravity, only when the agent is idle, its input box is on screen and empty, and nothing has been typed into it since the deck last knew it was empty:
 
 ```text
-(bmrtzx) dot-agent-deck: message m-… waiting, run: /home/you/.local/bin/dot-agent-deck inbox fetch
+(bmrvzx) dot-agent-deck: message m-… waiting, run: /home/you/.local/bin/dot-agent-deck inbox fetch
 ```
 
 - The path is the `dot-agent-deck` the daemon runs from. To have agents use another copy, start the deck from that copy and restart its daemon ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)).

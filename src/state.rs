@@ -2334,6 +2334,12 @@ pub struct AppState {
     /// it. Forgotten with the pane, so it does not grow by one entry per pane
     /// id ever seen.
     pane_event_epochs: HashMap<String, u64>,
+    /// Issue #2995: per pane, the newest [`Self::pane_event_epochs`] steps
+    /// that came only from the pane's output ([`Self::output_only_change`]):
+    /// the epoch each made and when the wrapper stamped it. At most
+    /// [`MAX_OUTPUT_EPOCHS`]. Forgotten with the pane's epochs, and when the
+    /// shell monitor sees a command start.
+    pane_output_epochs: HashMap<String, VecDeque<(u64, DateTime<Utc>)>>,
     /// Issue #2620 (reviews R2, R3): per pane, per agent generation, the
     /// latest [`Self::pane_event_epochs`] value at which a change left that
     /// generation not idle by its own hooks ([`Self::agent_doorbell_idle`]):
@@ -2908,7 +2914,20 @@ pub struct DoorbellAdmission {
     /// moves no event epoch, so this is what voids the ring when the agent
     /// turns out to be working after all. `None` for an idle admission.
     activity: Option<CardActivity>,
+    /// Issue #2995: when a hook of an agent in the pane last landed. Read only
+    /// by [`AppState::doorbell_admission_holds_past_output`]: a hook can leave
+    /// a card output already moved as it is, and so move no epoch.
+    native_hook_at: Option<std::time::Instant>,
 }
+
+/// Issue #2995: how many output-only epoch steps a pane remembers. A ring
+/// lasts [`crate::doorbell_txn::TXN_MAX`] at most, in which output going busy
+/// and quiet makes a few; one that needs a step already forgotten is
+/// cancelled.
+const MAX_OUTPUT_EPOCHS: usize = 8;
+
+/// One row of [`AppState::doorbell_view`].
+type DoorbellViewRow = (String, Option<String>, SessionStatus, Writable, bool);
 
 impl DoorbellAdmission {
     /// How far the admitted generation's own hooks have shown it is ready.
@@ -2932,6 +2951,7 @@ impl DoorbellAdmission {
             epoch,
             readiness,
             activity: None,
+            native_hook_at: None,
         }
     }
 }
@@ -9324,6 +9344,19 @@ impl AppState {
     /// session fresh without moving its status, so read by recency alone its
     /// boot-time Idle would outvote Codex's own Thinking.
     pub fn agent_doorbell_idle(&self, agent_id: &str, pane_id: &str) -> bool {
+        self.doorbell_session(agent_id, pane_id).is_some_and(|s| {
+            // Issue #1757: a Waiting agent's prompt is free, as an Idle
+            // one's is, so a message may start its next turn.
+            matches!(s.status, SessionStatus::Idle | SessionStatus::Waiting)
+                && !s
+                    .recent_events
+                    .back()
+                    .is_some_and(|event| event.is_wrapper_fork_session_start())
+        })
+    }
+
+    /// The card [`Self::agent_doorbell_idle`] reads.
+    fn doorbell_session(&self, agent_id: &str, pane_id: &str) -> Option<&SessionState> {
         let wrapper_only = |s: &&SessionState| {
             s.recent_events.iter().all(|event| {
                 event.is_wrapper_session_start() || event.is_wrapper_output_classified()
@@ -9345,15 +9378,6 @@ impl AppState {
                     .cmp(&b.last_activity)
                     .then_with(|| a.session_id.cmp(&b.session_id))
             })
-            .is_some_and(|s| {
-                // Issue #1757: a Waiting agent's prompt is free, as an Idle
-                // one's is, so a message may start its next turn.
-                matches!(s.status, SessionStatus::Idle | SessionStatus::Waiting)
-                    && !s
-                        .recent_events
-                        .back()
-                        .is_some_and(|event| event.is_wrapper_fork_session_start())
-            })
     }
 
     /// PRD #1666 hardening H3: everything about `pane_id`'s sessions that
@@ -9361,10 +9385,7 @@ impl AppState {
     /// writability and whether a wrapper fork is starting. An event that
     /// changes none of it (a wrapper's output frame, a repeated Idle) leaves an
     /// admission standing; any other voids it.
-    fn doorbell_view(
-        &self,
-        pane_id: &str,
-    ) -> Vec<(String, Option<String>, SessionStatus, Writable, bool)> {
+    fn doorbell_view(&self, pane_id: &str) -> Vec<DoorbellViewRow> {
         let mut view: Vec<_> = self
             .sessions
             .values()
@@ -9439,7 +9460,73 @@ impl AppState {
                 epoch: self.pane_event_epochs.get(pane_id).copied().unwrap_or(0),
                 readiness: self.doorbell_readiness(agent_id, pane_id).0,
                 activity: None,
+                native_hook_at: self.pane_native_hook_at(pane_id),
             })
+    }
+
+    /// Issue #2995: when a hook last landed on any of `pane_id`'s cards.
+    fn pane_native_hook_at(&self, pane_id: &str) -> Option<std::time::Instant> {
+        self.sessions
+            .values()
+            .filter(|s| s.pane_id.as_deref() == Some(pane_id))
+            .filter_map(|s| s.last_native_hook_at)
+            .max()
+    }
+
+    /// Issue #2995: whether the change a wrapped Codex's output report made to
+    /// [`Self::doorbell_view`] is only the status such a report sets: a card
+    /// moved between a free prompt and Thinking, and nothing else moved with
+    /// it.
+    fn output_only_change(before: &[DoorbellViewRow], after: &[DoorbellViewRow]) -> bool {
+        use SessionStatus::{Idle, Thinking, Waiting};
+        before.len() == after.len()
+            && before.iter().zip(after).all(|(b, a)| {
+                (&b.0, &b.1, &b.3, b.4) == (&a.0, &a.1, &a.3, a.4)
+                    && (b.2 == a.2
+                        || matches!((&b.2, &a.2), (Idle | Waiting, Thinking) | (Thinking, Idle)))
+            })
+    }
+
+    /// Issue #2995: whether `decided`, an idle admission a ring was decided on,
+    /// still stands for a ring that wrote its first byte at `first_byte`,
+    /// although the pane's epoch moved: every step since came only from the
+    /// pane's output ([`Self::output_only_change`]) and was stamped after that
+    /// byte, no hook landed in the pane since, and the agent is still idle but
+    /// for a Thinking that output set. Where a Codex's status is read off its
+    /// output, the echo of the deck's own line is such a step. A step is
+    /// recorded on what the event says it is, so the caller asks this only for
+    /// a ring of a wrapped Codex ([`crate::doorbell::ring_admission_check`]).
+    /// A command the shell monitor saw start forgets the steps before it, so
+    /// it cancels the ring here too.
+    pub(crate) fn doorbell_admission_holds_past_output(
+        &self,
+        decided: &DoorbellAdmission,
+        agent_id: &str,
+        pane_id: &str,
+        first_byte: DateTime<Utc>,
+    ) -> bool {
+        let Some(steps) = self
+            .pane_event_epoch(pane_id)
+            .checked_sub(decided.epoch)
+            .filter(|steps| *steps > 0)
+        else {
+            return false;
+        };
+        let from_output = self.pane_output_epochs.get(pane_id).map_or(0, |epochs| {
+            epochs
+                .iter()
+                .filter(|(epoch, stamped)| *epoch > decided.epoch && *stamped >= first_byte)
+                .count()
+        });
+        from_output as u64 == steps
+            && decided.activity.is_none()
+            && self.pane_native_hook_at(pane_id) == decided.native_hook_at
+            && self.doorbell_readiness(agent_id, pane_id).0 >= decided.readiness
+            && self.pane_writable(pane_id) == Writable::Live
+            && (self.agent_doorbell_idle(agent_id, pane_id)
+                || self
+                    .doorbell_session(agent_id, pane_id)
+                    .is_some_and(|s| s.status == SessionStatus::Thinking && s.output_set_status))
     }
 
     /// Issue #2385: [`Self::doorbell_admission`] for a generation whose card
@@ -9468,6 +9555,7 @@ impl AppState {
             epoch: self.pane_event_epochs.get(pane_id).copied().unwrap_or(0),
             readiness: self.doorbell_readiness(agent_id, pane_id).0,
             activity: Some(activity),
+            native_hook_at: self.pane_native_hook_at(pane_id),
         })
     }
 
@@ -9939,6 +10027,7 @@ impl AppState {
         self.untagged_status_panes.remove(pane_id);
         self.waiting_superseded_sessions.remove(pane_id);
         self.pane_event_epochs.remove(pane_id);
+        self.pane_output_epochs.remove(pane_id);
         self.pane_busy_epochs.remove(pane_id);
         self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
@@ -11017,6 +11106,7 @@ impl AppState {
         // at 0 cannot satisfy an admission captured for the previous agent:
         // the doorbell's writer re-checks the agent that owns the pane.
         self.pane_event_epochs.remove(pane_id);
+        self.pane_output_epochs.remove(pane_id);
         self.pane_busy_epochs.remove(pane_id);
         self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
@@ -13028,6 +13118,7 @@ impl AppState {
         self.pane_inboxes.remove(pane_id);
         self.pane_project_config.remove(pane_id);
         self.pane_event_epochs.remove(pane_id);
+        self.pane_output_epochs.remove(pane_id);
         self.pane_busy_epochs.remove(pane_id);
         self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
@@ -15491,6 +15582,10 @@ impl AppState {
         let call_change = self.antigravity_call_change(&mut event, attested_agent);
         let pane_id = event.pane_id.clone();
         let doorbell_view_before = pane_id.as_deref().map(|pane| self.doorbell_view(pane));
+        let output_stamp = (event.agent_type == AgentType::Codex
+            && event.is_wrapper_output_classified()
+            && event.declares_prompt_reports_unavailable())
+        .then_some(event.timestamp);
         self.applied_background = None;
         let surfaced_inbox = take_surfaced_inbox(&mut event);
         let applied = self.apply_event_unsettled(event, attested_agent);
@@ -15508,6 +15603,15 @@ impl AppState {
                     *epoch += 1;
                     *epoch
                 };
+                if let Some(stamped) = output_stamp
+                    && Self::output_only_change(&before, &after)
+                {
+                    let epochs = self.pane_output_epochs.entry(pane_id.clone()).or_default();
+                    if epochs.len() == MAX_OUTPUT_EPOCHS {
+                        epochs.pop_front();
+                    }
+                    epochs.push_back((epoch, stamped));
+                }
                 let busy: Vec<String> = after
                     .iter()
                     .filter_map(|(_, agent, ..)| agent.clone())
@@ -17416,6 +17520,15 @@ impl AppState {
 
         let asserted_status =
             Self::apply_status_transition(session, &event, newest_before, shell_status_owned);
+        // Issue #2995: a command started. On a card output already moved to
+        // Thinking that changes nothing and moves no epoch, so the output
+        // steps go instead: a ring they were excused for no longer adds up.
+        if event.event_type == EventType::ShellBusy
+            && !shell_status_owned
+            && let Some(pane) = event.pane_id.as_deref()
+        {
+            self.pane_output_epochs.remove(pane);
+        }
 
         // Issue #1678: the post-transition aggregate, computed here under the
         // caller's lock so the daemon broadcasts the event that changed it
@@ -28527,6 +28640,255 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Issue #2995: a Codex pane whose status is read off its output, idle at
+    /// second 1, the admission a ring was decided on there, and a check of
+    /// that admission for a ring whose first byte went in at second 10.
+    fn output_read_codex() -> (AppState, DoorbellAdmission) {
+        let mut state = AppState::default();
+        state.register_pane("pane-x".into());
+        state.apply_event(codex_wrapper_frame(EventType::SessionStart, true, 0));
+        state.apply_event(codex_wrapper_frame(EventType::Thinking, true, 0));
+        state.apply_event(codex_wrapper_frame(EventType::Idle, true, 1));
+        let decided = state
+            .doorbell_admission("agent-x", "pane-x")
+            .expect("an idle Codex is admitted");
+        (state, decided)
+    }
+
+    fn holds_past_output(state: &AppState, decided: &DoorbellAdmission) -> bool {
+        let first_byte = DateTime::<Utc>::UNIX_EPOCH + chrono::TimeDelta::seconds(10);
+        state.doorbell_admission_holds_past_output(decided, "agent-x", "pane-x", first_byte)
+    }
+
+    /// Issue #2995: the echo of the ring's own line, read as Thinking after
+    /// the first byte, leaves the ring's admission standing, and so does the
+    /// quiet Idle after it; the strict comparison still refuses both.
+    #[test]
+    fn a_ring_stands_through_changes_only_output_made_after_its_first_byte() {
+        let (mut state, decided) = output_read_codex();
+        state.apply_event(codex_wrapper_frame(EventType::Thinking, true, 11));
+        assert_eq!(pane_x_card(&state).status, SessionStatus::Thinking);
+        assert!(state.doorbell_admission("agent-x", "pane-x").is_none());
+        assert!(holds_past_output(&state, &decided));
+
+        state.apply_event(codex_wrapper_frame(EventType::Idle, true, 12));
+        let now = state.doorbell_admission("agent-x", "pane-x").unwrap();
+        assert!(!decided.still_holds(&now), "the epoch moved");
+        assert!(holds_past_output(&state, &decided));
+    }
+
+    /// Issue #2995: output stamped at the very moment the ring's first byte is
+    /// taken for its echo.
+    #[test]
+    fn output_stamped_with_a_rings_first_byte_counts_as_its_echo() {
+        let (mut state, decided) = output_read_codex();
+        state.apply_event(codex_wrapper_frame(EventType::Thinking, true, 10));
+        assert!(holds_past_output(&state, &decided));
+    }
+
+    /// Issue #2995: a command the deck's shell monitor sees start in a Codex
+    /// that runs no hooks cancels the ring whether it is reported before the
+    /// echo's Thinking or after it, where it changes nothing on the card, and
+    /// later output doesn't bring the ring back. It says nothing against the
+    /// next ring's decision.
+    #[test]
+    fn a_shell_command_after_a_rings_first_byte_cancels_it_in_either_order() {
+        let shell = |at| codex_status_frame(EventType::ShellBusy, true, at);
+        let output = |kind, at| codex_wrapper_frame(kind, true, at);
+        for shell_first in [false, true] {
+            let (mut state, decided) = output_read_codex();
+            if shell_first {
+                state.apply_event(shell(11));
+                state.apply_event(output(EventType::Thinking, 12));
+            } else {
+                state.apply_event(output(EventType::Thinking, 11));
+                assert!(holds_past_output(&state, &decided), "set-up: output alone");
+                state.apply_event(shell(12));
+                assert_eq!(pane_x_card(&state).status, SessionStatus::Thinking);
+            }
+            assert!(
+                !holds_past_output(&state, &decided),
+                "shell first: {shell_first}"
+            );
+            state.apply_event(output(EventType::Idle, 13));
+            assert!(
+                !holds_past_output(&state, &decided),
+                "shell first: {shell_first}, after more output"
+            );
+
+            state.apply_event(codex_status_frame(EventType::ShellIdle, true, 14));
+            let next = state.doorbell_admission("agent-x", "pane-x").unwrap();
+            state.apply_event(output(EventType::Thinking, 15));
+            assert!(holds_past_output(&state, &next), "the next ring's echo");
+        }
+    }
+
+    /// Issue #2995: the ring stands past its echo only on an idle decision, as
+    /// ready as it was then, into a pane that takes live input, and on a
+    /// Thinking that output set.
+    #[test]
+    fn a_ring_past_its_echo_needs_the_rest_of_its_admission() {
+        let echoed = || {
+            let (mut state, decided) = output_read_codex();
+            state.apply_event(codex_wrapper_frame(EventType::Thinking, true, 11));
+            assert!(holds_past_output(&state, &decided), "set-up");
+            (state, decided)
+        };
+
+        let (mut state, _) = output_read_codex();
+        state.apply_event(codex_wrapper_frame(EventType::Thinking, true, 2));
+        let busy = state
+            .doorbell_admission_past_busy("agent-x", "pane-x")
+            .expect("a busy Codex has a busy admission");
+        state.apply_event(codex_wrapper_frame(EventType::Idle, true, 11));
+        assert!(
+            !holds_past_output(&state, &busy),
+            "decided past the busy bound"
+        );
+
+        let (state, mut decided) = echoed();
+        assert!(decided.readiness < ReadinessLevel::StartedOnScreen);
+        decided.readiness = ReadinessLevel::StartedOnScreen;
+        assert!(!holds_past_output(&state, &decided), "less ready than then");
+
+        let (mut state, decided) = echoed();
+        let id = pane_x_card(&state).session_id;
+        state.sessions.get_mut(&id).unwrap().output_set_status = false;
+        assert!(
+            !holds_past_output(&state, &decided),
+            "not output's Thinking"
+        );
+
+        let (mut state, decided) = echoed();
+        let id = pane_x_card(&state).session_id;
+        let events = &mut state.sessions.get_mut(&id).unwrap().recent_events;
+        events.back_mut().unwrap().live_target = Some(crate::event::LiveTarget {
+            kind: crate::event::TargetKind::Process,
+            writable: Writable::HistoryOnly,
+        });
+        assert_ne!(state.pane_writable("pane-x"), Writable::Live);
+        assert!(!holds_past_output(&state, &decided), "no live input");
+    }
+
+    /// Issue #2995: a pane an earlier agent's close reached, or whose maps are
+    /// cleared for a new pane that reuses its id, keeps none of the output steps recorded for it, so the
+    /// ring decided before is cancelled.
+    #[test]
+    fn a_closed_or_reused_pane_forgets_its_output_steps() {
+        for closed in [false, true] {
+            let (mut state, decided) = output_read_codex();
+            state.apply_event(codex_wrapper_frame(EventType::Thinking, true, 11));
+            assert!(!state.pane_output_epochs.is_empty(), "set-up");
+            if closed {
+                // Another agent's close leaves this card on the pane; with no
+                // card left the pane is unregistered, which clears it too.
+                state.apply_daemon_pane_closed("pane-x", Some("agent-before"));
+                assert_eq!(pane_x_card(&state).agent_id.as_deref(), Some("agent-x"));
+            } else {
+                state.clear_pane_maps("pane-x");
+            }
+            assert!(state.pane_output_epochs.is_empty(), "closed: {closed}");
+            assert!(!holds_past_output(&state, &decided), "closed: {closed}");
+        }
+    }
+
+    /// Issue #2995: output stamped before the ring's first byte cancels it,
+    /// whenever it is read, and still does once more output follows the byte.
+    #[test]
+    fn output_before_a_rings_first_byte_cancels_it() {
+        let (mut state, decided) = output_read_codex();
+        state.apply_event(codex_wrapper_frame(EventType::Thinking, true, 9));
+        assert!(!holds_past_output(&state, &decided));
+        state.apply_event(codex_wrapper_frame(EventType::Idle, true, 13));
+        assert!(!holds_past_output(&state, &decided));
+    }
+
+    /// Issue #2995: any hook after the decision cancels the ring whichever
+    /// side of an output-only change it lands on, a prompt hook that leaves
+    /// the card on the Thinking output already set and a tool's end that
+    /// asserts nothing included.
+    #[test]
+    fn a_hook_beside_an_output_only_change_cancels_the_ring() {
+        for hook in [
+            EventType::Thinking,
+            EventType::ToolStart,
+            EventType::ToolEnd,
+            EventType::PermissionRequest,
+            EventType::WaitingForInput,
+            EventType::Compacting,
+            EventType::Error,
+            EventType::Idle,
+            EventType::SessionEnd,
+        ] {
+            for hook_first in [false, true] {
+                let (mut state, decided) = output_read_codex();
+                let hook_frame = codex_status_frame(hook.clone(), false, 12);
+                let output = |at| codex_wrapper_frame(EventType::Thinking, true, at);
+                if hook_first {
+                    state.apply_event(hook_frame);
+                    state.apply_event(output(13));
+                } else {
+                    state.apply_event(output(11));
+                    assert!(holds_past_output(&state, &decided), "set-up: output alone");
+                    state.apply_event(hook_frame);
+                }
+                assert!(
+                    !holds_past_output(&state, &decided),
+                    "{hook:?}, hook first: {hook_first}"
+                );
+            }
+        }
+    }
+
+    /// Issue #2995: a question after the first byte cancels the ring, with no
+    /// output read beside it too.
+    #[test]
+    fn a_question_after_a_rings_first_byte_cancels_it() {
+        let (mut state, decided) = output_read_codex();
+        state.apply_event(codex_status_frame(EventType::WaitingForInput, false, 11));
+        assert_eq!(pane_x_card(&state).status, SessionStatus::WaitingForInput);
+        assert!(!holds_past_output(&state, &decided));
+    }
+
+    /// Issue #2995: only a Codex whose wrapper declares its prompts unreported
+    /// has the exception. The same output from another wrapped agent moves its
+    /// card and cancels the ring as before; a forgotten pane, and more steps
+    /// than the pane remembers, cancel it too.
+    #[test]
+    fn no_other_change_stands_as_output_only() {
+        let mut state = AppState::default();
+        state.register_pane("pane-x".into());
+        let other = |kind, at| {
+            let mut event = codex_wrapper_frame(kind, true, at);
+            event.agent_type = AgentType::ClaudeCode;
+            event
+        };
+        state.apply_event(other(EventType::Idle, 1));
+        let decided = state.doorbell_admission("agent-x", "pane-x").unwrap();
+        state.apply_event(other(EventType::Thinking, 11));
+        assert_eq!(pane_x_card(&state).status, SessionStatus::Thinking);
+        assert!(state.pane_output_epochs.is_empty());
+        assert!(!holds_past_output(&state, &decided));
+
+        let (mut state, decided) = output_read_codex();
+        state.apply_event(codex_wrapper_frame(EventType::Thinking, true, 11));
+        state.unregister_pane("pane-x");
+        assert!(state.pane_output_epochs.is_empty());
+        assert!(!holds_past_output(&state, &decided));
+
+        let (mut state, decided) = output_read_codex();
+        for step in 0..=MAX_OUTPUT_EPOCHS as i64 {
+            let kind = if step % 2 == 0 {
+                EventType::Thinking
+            } else {
+                EventType::Idle
+            };
+            state.apply_event(codex_wrapper_frame(kind, true, 11 + step));
+        }
+        assert_eq!(state.pane_output_epochs["pane-x"].len(), MAX_OUTPUT_EPOCHS);
+        assert!(!holds_past_output(&state, &decided));
     }
 
     /// Issue #2385: the busy admission exists only while the generation's

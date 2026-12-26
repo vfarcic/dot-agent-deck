@@ -1224,6 +1224,41 @@ fn probe_017_hold_details_and_reason_replacement() {
     );
 }
 
+/// Scenario: Render a card whose waiting message the deck cannot type for, because a Codex key binding uses a letter it types, and one held the same way for a cause this build does not know or none at all. The first names the binding and what to do, in the shared words after the glyph and count; the others keep today's words.
+#[spec("inbox/probe/017")]
+#[test]
+fn probe_017_a_key_binding_hold_says_what_to_change() {
+    let words = inbox_display_words();
+    let glyph = words["glyph"].as_str().unwrap();
+    let card = |detail: serde_json::Value| {
+        probe_card_updates(&[(
+            serde_json::json!({}),
+            serde_json::json!({"wake_hold": "cannot_type", "hold_detail": detail}),
+        )])
+        .remove(0)
+    };
+    let generic = format!(
+        "{glyph}1 {}",
+        words["wakeHolds"]["cannot_type"].as_str().unwrap()
+    );
+    for detail in [
+        serde_json::Value::Null,
+        serde_json::json!({"cause": "future_cause", "path_component": "do-not-inherit"}),
+    ] {
+        let rendered = card(detail);
+        assert!(rendered.contains(&generic), "control:\n{rendered}");
+        assert!(!rendered.contains("do-not-inherit"), "{rendered}");
+    }
+    let binding = "waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.";
+    assert_eq!(words["cannotTypeDetails"]["key_binding"], binding);
+    let rendered = card(serde_json::json!({"cause": "key_binding"}));
+    assert!(
+        rendered.contains(&format!("{glyph}1 {binding}")),
+        "the card must name the key binding:\n{rendered}"
+    );
+    assert!(!rendered.contains(&generic), "{rendered}");
+}
+
 /// Scenario: Receive oversized path and wide-glyph filesystem text containing terminal controls, bidi overrides and shell punctuation through the wire. The card shows escaped text bounded to 256 source characters per field, with neither executable command markup nor the suffix beyond the bound.
 #[spec("inbox/probe/017")]
 #[test]

@@ -377,6 +377,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "key-binding-hold",
+        description: "A Codex card with a message waiting because a key binding in the user's Codex config uses a letter the deck types.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "agent-pane",
         description: "The desktop agent pane over the Dashboard.",
         clients: &[Client::Desktop],

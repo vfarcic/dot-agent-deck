@@ -387,6 +387,29 @@ fn probe_016_this_build_takes_v049_payloads() {
     );
 }
 
+/// Scenario: A daemon holds a Codex pane with `cannot_type` and the detail cause `key_binding`. This build reads the cause as one it knows and writes it back the same; a v0.49.0 reader of the same summary still decodes it, dropping the detail.
+#[spec("inbox/probe/016")]
+#[test]
+fn probe_016_the_key_binding_cause_crosses_the_wire() {
+    let mut wire = summary_json();
+    wire["wake_hold"] = json!("cannot_type");
+    wire["hold_detail"] = json!({"cause": "key_binding"});
+    let old: v049::InboxSummary = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(old.queued, 1);
+    let summary: InboxSummary = serde_json::from_value(wire).unwrap();
+    assert_eq!(summary.wake_hold, Some(WakeHold::CannotType));
+    let cause = summary.hold_detail.as_ref().expect("the detail").cause;
+    assert_ne!(
+        cause,
+        HoldCause::Unknown,
+        "this build must know the cause `key_binding`"
+    );
+    assert_eq!(
+        serde_json::to_value(&summary).unwrap()["hold_detail"],
+        json!({"cause": "key_binding"})
+    );
+}
+
 /// Scenario: Every new outcome, cause, decision, read and hold reason keeps its wire spelling and reads back as itself; one a newer deck adds reads as unknown, inside a whole snapshot, notice or reply as well as alone; a client built before this commit reads the two new hold reasons as unknown; and a card carries each new hold reason through its journal.
 #[spec("inbox/probe/016")]
 #[test]

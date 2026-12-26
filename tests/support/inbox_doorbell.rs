@@ -892,6 +892,19 @@ pub fn fixed_line(id: &str) -> String {
     format!("{PREFIX}{id}{WAITING}{bin}{FETCH}")
 }
 
+/// What the deck writes to type ring line `line` into a `kind` pane, before
+/// its Enter: for Codex the token head `(xxxxxx)` as keys and the rest as one
+/// bracketed paste, which Codex's hooks browser ignores (issue #2955); for
+/// the others the line as plain keys.
+pub fn ring_bytes(kind: &str, line: &str) -> String {
+    if kind == "codex" {
+        let (head, rest) = line.split_at(8);
+        format!("{head}\x1b[200~{rest}\x1b[201~")
+    } else {
+        line.to_string()
+    }
+}
+
 /// The command word a doorbell line `line` tells the agent to run `inbox
 /// fetch` with: the text between [`WAITING`] and the trailing [`FETCH`].
 pub fn command_word(line: &str) -> Option<&str> {

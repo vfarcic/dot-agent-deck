@@ -268,6 +268,10 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Diagnostics_ToolHelp",
     # PRD #164: `GetSystemDirectoryW`, where `schtasks.exe` is started from.
     "Win32_System_SystemInformation",
+    # Issue #2956: `SHGetKnownFolderPath` and the `CoTaskMemFree` it needs,
+    # for the ProgramData folder (`platform::paths::program_data_dir`).
+    "Win32_System_Com",
+    "Win32_UI_Shell",
 ] }
 # PRD #164: the Task Scheduler's COM interface, which is what reports a task's
 # owner and permissions (`platform::task_scheduler`); `schtasks` does not, and

@@ -10,12 +10,13 @@ and reaped before returning. Every submitted line starts a real model turn on
 the harness's imported login, which runs to its end before the next trial.
 
 The deck's staged transaction is reproduced at its own timing: the token head
-`(xxxxxx)` alone in one write; the rest of the line in one write as soon as the
-composer holds exactly the head with the cursor after it (checked after every
+`(xxxxxx)` alone in one write; the rest of the line as one bracketed paste
+(issue #2955), in one write, as soon as the composer holds exactly the head with the cursor after it (checked after every
 PTY read, and at least every 10 ms, the transaction's tick); the Enter once
 the composer holds exactly the whole line and no sooner than 150 ms after the
-rest's write returned (`SUBMIT_DELAY`). Withdrawals send 0x7f, one per owned
-character, as the deck does. pyte only schedules the writes; the Rust tests
+later of the rest's write and that echo (`SUBMIT_DELAY`, issue #2467). Withdrawals send 0x7f, one per owned
+character, as the deck does. The captures committed for 0.160.0 and 0.164.0
+were made before the rest became a paste, with it typed as keys. pyte only schedules the writes; the Rust tests
 replay the raw bytes through the deck's evidence state and screen profile and
 decide every reading from those.
 
@@ -52,7 +53,7 @@ from installed_program import installed
 # and that it did not change during the run. The captures committed under
 # `tests/fixtures/codex-inbox/release-0.164.0/` keep 0.164.0's hash as the
 # reference (`tests/codex_head_echo_evidence.rs`).
-TOKEN_ALPHABET = 'abcdfgimoprvwxz'
+TOKEN_ALPHABET = 'bfgimrvwxz'
 ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567'
 PREFIX, SUFFIX = ' dot-agent-deck: message ', ' waiting, run: dot-agent-deck inbox fetch'
 DEL = '\x7f'
@@ -203,6 +204,9 @@ class Recorder:
         assert written == len(data), 'single-write trial was partial'
         return t
 
+    def paste(self, text, label):
+        return self.send('\x1b[200~' + text + '\x1b[201~', label)
+
     def snap(self, name):
         self.points[name] = len(self.raw)
         self.frames[name] = {'text': self.text(), 'cursor': [self.screen.cursor.y, self.screen.cursor.x],
@@ -291,14 +295,15 @@ class Recorder:
             raise RuntimeError('trial %d: no exact head echo within the echo wait: %s' % (n, self.text()))
         trial['head_seen'] = seen
         self.points['mark:rest-%d' % n] = len(self.raw)
-        trial['rest_sent'] = self.send(rest, 'rest-%d' % n)
+        trial['rest_sent'] = self.paste(rest, 'rest-%d' % n)
         rest_done = self.events[-1]['done']
         seen = self.poll(lambda: self.holds(line) or self.dialog(), ECHO_WAIT)
         if seen is None or self.dialog():
             raise RuntimeError('trial %d: no exact line echo within the echo wait: %s' % (n, self.text()))
         trial['line_seen'] = seen
         self.snap('typed-%02d' % n)
-        floor = rest_done + int(SUBMIT_DELAY * 1e9)
+        # As `Txn::pre_cr`: from the later of the write and the echo.
+        floor = max(rest_done, seen) + int(SUBMIT_DELAY * 1e9)
         while time.monotonic_ns() < floor:
             self.read_once(min(TICK, (floor - time.monotonic_ns()) / 1e9))
         if not self.holds(line):
@@ -353,8 +358,8 @@ class Recorder:
 
     def staged_head_then(self, name, line, rest_part):
         """The head alone, its exact echo, then `rest_part` (a strict prefix
-        of the rest: the writer took only that much of the second stage), its
-        echo, then the strict withdrawal of everything owned."""
+        of the rest: the writer took only that much of the paste, and ended
+        it), its echo, then the strict withdrawal of everything owned."""
         if not self.ready():
             raise RuntimeError('%s: composer not empty and ready: %s' % (name, self.text()))
         head = line[:8]
@@ -368,7 +373,7 @@ class Recorder:
             raise RuntimeError('%s: no exact head echo: %s' % (name, self.text()))
         if rest_part:
             self.points['mark:rest:%s' % name] = len(self.raw)
-            entry['rest_sent'] = self.send(rest_part, 'rest:' + name)
+            entry['rest_sent'] = self.paste(rest_part, 'rest:' + name)
         entry['seen'] = self.poll(lambda: self.holds(owned) or self.dialog(), ECHO_WAIT)
         entry['dialog'] = self.dialog()
         self.pump(.3)
@@ -397,8 +402,8 @@ class Recorder:
 
     def enter_timed(self, name, line, delay_ms):
         """The staged line at the transaction's timing, but its Enter sent
-        `delay_ms` after the rest's write returned (or at the line's exact
-        echo, if that came later) instead of the deck's 150 ms."""
+        `delay_ms` after the later of the rest's write and the line's exact
+        echo instead of the deck's 150 ms."""
         if not self.ready():
             raise RuntimeError('%s: composer not empty and ready: %s' % (name, self.text()))
         head, rest = line[:8], line[8:]
@@ -408,11 +413,12 @@ class Recorder:
         entry['sent'] = self.send(head, name)
         if self.poll(lambda: self.holds(head), ECHO_WAIT) is None:
             raise RuntimeError('%s: no exact head echo: %s' % (name, self.text()))
-        entry['rest_sent'] = self.send(rest, 'rest:' + name)
-        floor = self.events[-1]['done'] + int(delay_ms * 1e6)
+        entry['rest_sent'] = self.paste(rest, 'rest:' + name)
+        rest_done = self.events[-1]['done']
         entry['line_seen'] = self.poll(lambda: self.holds(line), ECHO_WAIT)
         if entry['line_seen'] is None:
             raise RuntimeError('%s: no exact line echo: %s' % (name, self.text()))
+        floor = max(rest_done, entry['line_seen']) + int(delay_ms * 1e6)
         while time.monotonic_ns() < floor:
             self.read_once(min(TICK, (floor - time.monotonic_ns()) / 1e9))
         self.points['mark:cr:%s' % name] = len(self.raw)
@@ -511,9 +517,9 @@ class Recorder:
             line = self.fresh_line()
             self.lines.append(line)
             self.retained_on_enter('enter-%d' % n, line)
-        # The margin under the deck's floor: the staged line with its echo
-        # awaited, and its Enter 50, 100 or 120 ms after the rest's write.
-        for delay in (50, 100, 120):
+        # Around the deck's floor: the staged line with its Enter 50, 150 or
+        # 200 ms after its echo.
+        for delay in (50, 150, 200):
             for n in range(1, 3):
                 line = self.fresh_line()
                 self.lines.append(line)

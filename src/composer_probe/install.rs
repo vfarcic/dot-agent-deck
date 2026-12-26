@@ -948,7 +948,7 @@ fn remedy_text(refusal: &super::path_rule::Refusal, uid: u32) -> String {
 /// As the kernel names it (what Codex's
 /// `getcwd` and the bound agent's `/proc/<pid>/cwd` read), so a symlink in
 /// the path isn't a different project chain.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn spawn_start_dir(
     cwd: Option<&str>,
     lookup: impl Fn(&str) -> Option<OsString>,
@@ -968,6 +968,87 @@ pub(crate) fn spawn_start_dir(
                 .unwrap_or_else(|| std::path::PathBuf::from("/"))
         });
     std::fs::canonicalize(&dir).unwrap_or(dir)
+}
+
+/// [`spawn_start_dir`] on Windows (portable-pty 0.8.1,
+/// `CommandBuilder::current_directory`): `cwd`, else the child's
+/// `USERPROFILE`, each where it is a directory, else the daemon's `here`.
+/// Links and mapped drives stay as spelled
+/// ([`super::ring_keys::windows_folder`]): Codex takes its current directory
+/// without resolving them, and looks for projects above that spelling.
+#[cfg(any(test, not(unix)))]
+pub(crate) fn windows_start_dir(
+    cwd: Option<&str>,
+    lookup: impl Fn(&str) -> Option<OsString>,
+    here: &Path,
+) -> std::path::PathBuf {
+    let dir = cwd
+        .map(|dir| here.join(dir))
+        .filter(|dir| dir.is_dir())
+        .or_else(|| {
+            lookup("USERPROFILE")
+                .map(|home| here.join(home))
+                .filter(|home| home.is_dir())
+        })
+        .unwrap_or_else(|| here.to_path_buf());
+    super::ring_keys::windows_folder(&dir)
+}
+
+/// The variables a child spawned now with `env` gets off unix, for its
+/// `get_env`: portable-pty lays the machine's and the person's registry
+/// variables over the daemon's own, and `env` over those, and on Windows finds
+/// a name in any case of letters. `SHELL` in `env` only picks the pane's shell
+/// and never reaches the child. What the spawn then takes out or adds of the
+/// deck's own variables is not repeated here.
+#[cfg(any(test, not(unix)))]
+pub(crate) fn child_env(env: &[(String, String)]) -> portable_pty::CommandBuilder {
+    let mut child = portable_pty::CommandBuilder::new_default_prog();
+    for (name, value) in env.iter().filter(|(name, _)| name != "SHELL") {
+        child.env(name, value);
+    }
+    child
+}
+
+/// Issue #2956: the key-binding check of a spawn running `command`, with `env`
+/// its own variables over the daemon's (off unix, as [`child_env`] lays them)
+/// and `cwd` as [`spawn_start_dir`] (off unix, [`windows_start_dir`]) reads
+/// it. Reads no file: a ring that finds the pane runs Codex does.
+pub fn ring_keys_at_spawn(
+    command: Option<&str>,
+    env: &[(String, String)],
+    cwd: Option<&str>,
+) -> std::sync::Arc<super::ring_keys::CodexRingKeys> {
+    use super::ring_keys::{CodexRingKeys, system_dir};
+    #[cfg(unix)]
+    let lookup = {
+        let env = env.to_vec();
+        move |name: &str| {
+            env.iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| OsString::from(v))
+                .or_else(|| std::env::var_os(name))
+        }
+    };
+    #[cfg(not(unix))]
+    let lookup = {
+        let child = child_env(env);
+        move |name: &str| child.get_env(name).map(OsString::from)
+    };
+    let here = std::env::current_dir().unwrap_or_default();
+    let system = system_dir(&lookup);
+    let cwd = cwd.map(str::to_string);
+    let start = {
+        let lookup = lookup.clone();
+        move || {
+            #[cfg(unix)]
+            let start = spawn_start_dir(cwd.as_deref(), &lookup, &here);
+            #[cfg(not(unix))]
+            let start = windows_start_dir(cwd.as_deref(), &lookup, &here);
+            start
+        }
+    };
+    std::sync::Arc::new(CodexRingKeys::for_launch(command, lookup, start, system))
 }
 
 /// How long after a failed attempt to make the daemon's instance the next

@@ -1024,8 +1024,13 @@ impl Fixture {
     pub fn flag(&self, suffix: &str) {
         fs::write(self.path(suffix), "").unwrap();
     }
+    /// Write `value` for the stand-in to read. It polls for these files, so
+    /// each appears whole, by a rename: one created and then filled can be
+    /// read, and taken away, while it is still empty.
     pub fn setting(&self, suffix: &str, value: &str) {
-        fs::write(self.path(suffix), value).unwrap();
+        let whole = self.path(&format!("{suffix}.writing"));
+        fs::write(&whole, value).unwrap();
+        fs::rename(&whole, self.path(suffix)).unwrap();
     }
     pub fn remove(&self, suffix: &str) {
         let _ = fs::remove_file(self.path(suffix));

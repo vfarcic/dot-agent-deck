@@ -2032,7 +2032,7 @@ const WAKE_HOLDS = new Set([
   "no_activity",
 ]);
 /** PRD #1666 part 3 (Q35): the hold causes this build names; any other reads as `unknown`. */
-const HOLD_CAUSES = new Set(["filesystem", "writable_directory", "foreign_owner", "acl", "export_file", "io"]);
+const HOLD_CAUSES = new Set(["filesystem", "writable_directory", "foreign_owner", "acl", "export_file", "io", "key_binding"]);
 /** PRD #1666 part 3 (Q35): the held-input causes this build names; any other reads as `unknown`. */
 const INPUT_HELD_CAUSES = new Set(["checking", "check_not_opened", "check_not_returned", "after_your_ctrl_g", "queue_full", "check_blocked"]);
 

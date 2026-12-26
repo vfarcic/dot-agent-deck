@@ -10,6 +10,7 @@
 dot_agent_deck_test_harness::link!(then = live::native_entry);
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
+use inbox::ring_bytes as ring;
 #[path = "support/live_segments.rs"]
 mod live;
 
@@ -307,7 +308,7 @@ fn doorbell_019_claude_and_codex_interrupts_require_an_empty_check() {
         f.hook_event("idle");
         let id = f.enqueue();
         let line = delivered(&f, &id);
-        f.expect(format!("\x1b\x1bx\x7f\x07{line}\r").as_bytes());
+        f.expect(format!("\x1b\x1bx\x7f\x07{}\r", ring(kind, &line)).as_bytes());
     }
 }
 
@@ -460,10 +461,11 @@ fn codex_027_the_decks_own_line_typed_back_gets_no_byte_and_the_next_ring_a_fres
     let f = fixture("codex");
     let first = f.enqueue();
     let line = delivered(&f, &first);
-    f.expect(format!("{line}\r").as_bytes());
+    let rung = format!("{}\r", ring("codex", &line));
+    f.expect(rung.as_bytes());
     let mut human = f.connect();
     human.write(&line);
-    let typed_back = format!("{line}\r{line}");
+    let typed_back = format!("{rung}{line}");
     f.expect(typed_back.as_bytes());
     let second = f.enqueue();
     wait_hold(&f, "cannot_check");
@@ -476,13 +478,20 @@ fn codex_027_the_decks_own_line_typed_back_gets_no_byte_and_the_next_ring_a_fres
     assert!(mail_turns(&f, &second).is_empty());
     human.write("\x15");
     let cleared = format!("{typed_back}\x15");
-    f.expect(cleared.as_bytes());
+    // At least that far: the deck's next check may already be due, and then
+    // its Ctrl+G and ring follow at once. The last line below reads every
+    // byte.
+    assert!(
+        common::wait_until(WAIT, || f.input().starts_with(cleared.as_bytes())),
+        "the user's clear reaches the pane: {:?}",
+        f.input()
+    );
     // The refused check backs the schedule off; advance its clock rather
     // than wait it out. It moves no epoch number and grants nothing.
     f.control(&format!("schedule-advance:{}", BACKOFF[0].as_millis()));
     let again = delivered(&f, &second);
     assert_ne!(again[..8], line[..8], "a fresh token");
-    f.expect(format!("{cleared}\x07{again}\r").as_bytes());
+    f.expect(format!("{cleared}\x07{}\r", ring("codex", &again)).as_bytes());
 }
 
 /// Scenario: Type and delete a draft in an idle Claude composer, then queue mail. The real check must precede the single submitted notice and its real inbox fetch; deleting the draft alone is not permission to ring.
@@ -507,10 +516,17 @@ fn probe_024_touched_empty_codex_is_checked_then_rung() {
     touched_empty(&f);
     let id = f.enqueue();
     let line = delivered(&f, &id);
-    f.expect(format!("x\x7f\x07{line}\r").as_bytes());
+    f.expect(format!("x\x7f\x07{}\r", ring("codex", &line)).as_bytes());
     let next = f.enqueue();
     let second = delivered(&f, &next);
-    f.expect(format!("x\x7f\x07{line}\r{second}\r").as_bytes());
+    f.expect(
+        format!(
+            "x\x7f\x07{}\r{}\r",
+            ring("codex", &line),
+            ring("codex", &second)
+        )
+        .as_bytes(),
+    );
 }
 
 /// Scenario: Queue mail behind three spaces in Claude's composer and let the helper actually read them. No notice may be submitted; after the user deletes the spaces, a second check must read the now-empty box before delivery.
@@ -613,7 +629,7 @@ fn probe_031_mail_waits_for_e1_then_delivers_once() {
     assert!(mail_turns(&f, &id).is_empty());
     f.flag("resume-go");
     let line = delivered(&f, &id);
-    f.expect(format!("x\x7f\x07{line}\r").as_bytes());
+    f.expect(format!("x\x7f\x07{}\r", ring("codex", &line)).as_bytes());
 }
 
 /// Scenario: Emit a cursor-position query and accept a native Ctrl+G while that query is outstanding, then queue mail. The attached TUI must explain that the box cannot be checked, and no automatic check or notice may follow that native key.
@@ -719,7 +735,7 @@ fn probe_097_a_codex_whose_shell_leaves_visual_alone_is_checked_then_rung() {
     touched_empty(&f);
     let id = f.enqueue();
     let line = delivered(&f, &id);
-    f.expect(format!("x\x7f\x07{line}\r").as_bytes());
+    f.expect(format!("x\x7f\x07{}\r", ring("codex", &line)).as_bytes());
     assert!(!f.log_text().contains("Keymap(Editor)"), "{}", f.log_text());
 }
 
@@ -814,7 +830,7 @@ fn probe_098_a_codex_whose_config_adds_another_root_is_checked_then_rung() {
     touched_empty(&f);
     let id = f.enqueue();
     let line = delivered(&f, &id);
-    f.expect(format!("x\x7f\x07{line}\r").as_bytes());
+    f.expect(format!("x\x7f\x07{}\r", ring("codex", &line)).as_bytes());
     assert!(
         !f.log_text().contains("Keymap(CodexHome)"),
         "{}",
@@ -984,7 +1000,7 @@ fn probe_100_a_codex_whose_home_env_file_names_no_editor_is_checked_then_rung() 
     touched_empty(&f);
     let id = f.enqueue();
     let line = delivered(&f, &id);
-    f.expect(format!("x\x7f\x07{line}\r").as_bytes());
+    f.expect(format!("x\x7f\x07{}\r", ring("codex", &line)).as_bytes());
     assert!(!f.log_text().contains("Keymap(Editor)"), "{}", f.log_text());
 }
 

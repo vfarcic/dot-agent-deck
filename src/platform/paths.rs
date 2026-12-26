@@ -71,6 +71,33 @@ pub fn home_dir_with_tmp_fallback() -> PathBuf {
     }
 }
 
+/// The machine's ProgramData folder as Windows names it, whatever the
+/// `ProgramData` variable says; `None` where Windows doesn't answer.
+#[cfg(windows)]
+pub fn program_data_dir() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
+
+    let mut text = std::ptr::null_mut::<u16>();
+    // SAFETY: the id and `text` outlive the call, and no token (null) asks
+    // for the current user.
+    let answer =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut text) };
+    let folder = (answer == 0 && !text.is_null()).then(|| {
+        // SAFETY: on success `text` is a NUL-terminated UTF-16 string.
+        let wide = unsafe {
+            let len = (0..).take_while(|at| *text.add(*at) != 0).count();
+            std::slice::from_raw_parts(text, len)
+        };
+        PathBuf::from(std::ffi::OsString::from_wide(wide))
+    });
+    // SAFETY: the caller frees what the call left in `text`, on failure too;
+    // freeing null does nothing.
+    unsafe { CoTaskMemFree(text.cast()) };
+    folder
+}
+
 /// `path` without the `\\?\` prefix Windows' [`std::fs::canonicalize`] puts on
 /// every path, when what follows is a drive or a UNC share: the spelling a user
 /// knows, and one this module accepts in an agent's hook command, which a
@@ -2130,7 +2157,7 @@ fn reentrant_lookup<T>(
 
 /// `uid`'s home directory from the account database (`getpwuid_r`'s
 /// `pw_dir`), `None` when it has no entry or the lookup fails. Its callers:
-/// `composer_probe::install::spawn_start_dir` (Linux) and the launch folder
+/// `composer_probe::install::spawn_start_dir` and the launch folder
 /// a spawn records (`agent_pty::effective_launch_dir`, PRD #1790).
 #[cfg(unix)]
 pub(crate) fn passwd_home(uid: u32) -> Option<std::ffi::OsString> {
