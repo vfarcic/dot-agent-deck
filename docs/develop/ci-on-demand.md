@@ -98,9 +98,22 @@ gh run view <run-id> --log-failed                             # read only what b
 
 Run one of the four dispatch lines, chosen from the table above.
 
+### Finding the run a dispatch started
+
 **Take the run id from the URL that `gh workflow run` prints, not from a listing.** The command exits as soon as the dispatch is accepted, and on `gh` 2.98.0 it prints the new run's URL, whose last path segment is the run id. The obvious-looking alternative, `gh run list --workflow ci.yml --branch <branch> --limit 1`, is wrong twice over. For the first seconds the dispatch is not listed at all, so the newest run is the *previous* one — measured on 2026-09-15, the list was empty immediately after the dispatch and reported the run as `queued` about eleven seconds later. And a branch with an open pull request also carries `pull_request` runs, which are usually newer: measured on this branch, with the dispatch already complete, that exact command returned the PR's run `35025714262` on head `435e3358` rather than the dispatch `35025264144` on head `385e342d`. An agent that trusted it would have read a different run, on a different commit, as the answer to its dispatch. (Neither is a rejected dispatch — an empty list one second in means nothing.)
 
-If you must list — a run started in another session, say — pin the event and check the head:
+**No URL printed, though the command succeeded:** `gh` prints one only when GitHub sends it. The run exists, so never dispatch again to get an id. This works for every workflow, and it is the one case, besides a run started in another session, where you list:
+
+1. Before the dispatch, note the newest run: `gh run list --workflow <file> --limit 1 --json databaseId --jq '.[0].databaseId // 0'`. If you did not, use the time of your dispatch and compare `createdAt` instead.
+2. After it, list the newer runs, and repeat after a few seconds while the list is empty:
+
+   ```bash
+   gh run list --workflow <file> --branch <the --ref you gave> --event workflow_dispatch --limit 20 \
+     --json databaseId,createdAt,headSha,url --jq '.[] | select(.databaseId > <the noted id>)'
+   ```
+3. One run is yours. Its `headSha` is the commit the ref pointed at when you dispatched. If several are left, report them instead of guessing.
+
+For a run started in another session, pin the event and check the head:
 
 ```bash
 gh run list --workflow ci.yml --branch <branch> --event workflow_dispatch --limit 1 \
@@ -181,4 +194,4 @@ The p90-to-max spread is worth reading before planning around the median: a queu
 
 ## Where an agent is told this
 
-CLAUDE.md rule 5 carries the short version, next to the three tiers, because that is where a reader asks what they owe and on which machine. Since issue #2090 that version leads with [which sweep to run](#which-sweep-to-run-issue-2090) rather than with the bare dispatch. The three dispatch skills — [`issue-queue`](../../.claude/skills/issue-queue/SKILL.md), [`prd-queue`](../../.claude/skills/prd-queue/SKILL.md) and [`pr-review-queue`](../../.claude/skills/pr-review-queue/SKILL.md) — put a line in the task text they compose, so a dispatched unit learns it the same way it learns the gates. What those four carry is the relieves-nothing framing, the *when*, and the one or two numbers that make the case; the mechanism, the samples behind the numbers and the narrowings live here, and that is the split to preserve when any of them is edited.
+CLAUDE.md rule 5 points here. A dispatched unit gets the short version from the [`unit-task`](../../.claude/skills/unit-task/SKILL.md) skill, section "The full CI matrix on GitHub's runners", which its task tells it to read: that a dispatch replaces no gate, when to use it, and the two commands. The mechanism, the measurements and the narrower cases live here. Keep that split when you edit either.
