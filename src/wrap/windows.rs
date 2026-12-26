@@ -55,7 +55,7 @@ impl Launch {
     /// How to start `program` with `args`, or why it cannot be started.
     fn resolve(program: &str, args: &[String]) -> Result<Self, String> {
         use crate::platform::exe_lookup::{LookupStyle, is_batch_file, windows_command_program};
-        use crate::platform::shell::{cmd_exe_batch_arg, cmd_exe_line, cmd_exe_path};
+        use crate::platform::shell::cmd_exe_line;
 
         let path = std::env::var_os("PATH");
         let cwd = std::env::current_dir().ok();
@@ -72,6 +72,7 @@ impl Launch {
             && switch.eq_ignore_ascii_case("/c")
             && !rest.is_empty()
         {
+            not_on_the_network()?;
             let line = rest.join(" ");
             let line = cmd_exe_line(crate::platform::shell::one_cmd_exe_line(&line)?);
             return Ok(Self {
@@ -80,22 +81,42 @@ impl Launch {
                 env: line.env,
             });
         }
-        if is_batch_file(&found) {
-            let mut line = cmd_exe_path(
-                found
-                    .to_str()
-                    .ok_or_else(|| format!("{} is not a Unicode path", found.display()))?,
-            );
-            for arg in args {
-                line.push(' ');
-                line.push_str(&cmd_exe_batch_arg(arg)?);
+        // npm's own launcher hands `%*` to Node or to the package's program,
+        // which read every argument back whole, so its target is started
+        // directly, as the launch shim does: no `cmd.exe` reading, and none of
+        // the refusals a batch file needs (PRD #2828).
+        if is_batch_file(&found)
+            && let Some((target, script)) =
+                crate::telemetry::shim::npm_starts(&found, path.as_deref())
+            && let Some(script) = match &script {
+                None => Some(None),
+                Some(script) => script.to_str().map(Some),
             }
-            let line = cmd_exe_line(&line);
+        {
+            return Ok(Self {
+                program: target,
+                args: script
+                    .map(str::to_string)
+                    .into_iter()
+                    .chain(args.iter().cloned())
+                    .collect(),
+                env: Vec::new(),
+            });
+        }
+        if is_batch_file(&found) {
+            not_on_the_network()?;
+            let batch = found
+                .to_str()
+                .ok_or_else(|| format!("{} is not a Unicode path", found.display()))?;
+            let line = super::cmd_exe_batch_file_line(batch, args)?;
             return Ok(Self {
                 program: crate::platform::shell::default_shell(None).into(),
                 args: line.args,
                 env: line.env,
             });
+        }
+        if is_cmd_exe(&found) {
+            not_on_the_network()?;
         }
         Ok(Self {
             program: found,
@@ -105,8 +126,14 @@ impl Launch {
     }
 }
 
+/// Refuse to start `cmd.exe` in a network folder, where it would run in
+/// another one (PRD #2828).
+fn not_on_the_network() -> Result<(), String> {
+    crate::platform::shell::cmd_exe_refusal_here().map_or(Ok(()), Err)
+}
+
 /// Whether `program` is `cmd.exe`, by its file name.
-fn is_cmd_exe(program: &std::path::Path) -> bool {
+pub(crate) fn is_cmd_exe(program: &std::path::Path) -> bool {
     program
         .file_stem()
         .is_some_and(|stem| stem.eq_ignore_ascii_case("cmd"))
@@ -556,6 +583,148 @@ fn forward_input(mut writer: Box<dyn Write + Send>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// npm's own launcher, here for a package whose program is an `.exe`, is
+    /// started through its target with each argument as it was given, a quote
+    /// with a blank after it included, which Node and a Rust program read back
+    /// whole. Another batch file is still refused such an argument (PRD #2828).
+    #[test]
+    fn npms_launcher_is_given_a_quote_with_a_blank_after_it() {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let package = temp.path().join(r"node_modules\the agent");
+        std::fs::create_dir_all(&package).unwrap();
+        let agent = package.join("agent.exe");
+        std::fs::copy(
+            crate::platform::exe_lookup::system_program("ping.exe").unwrap(),
+            &agent,
+        )
+        .unwrap();
+        let npms = temp.path().join("codex.cmd");
+        std::fs::write(
+            &npms,
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\the agent\\agent.exe\"   %*\r\n",
+        )
+        .unwrap();
+        let args: Vec<String> = ["-c", r#"notify=["a", "b"]"#, r#"fix "the login" tests"#]
+            .map(String::from)
+            .to_vec();
+        let launch = Launch::resolve(npms.to_str().unwrap(), &args).expect("npm's launcher");
+        assert!(same_file(&launch.program, &agent), "{:?}", launch.program);
+        assert_eq!(launch.args, args);
+        assert!(launch.env.is_empty());
+
+        let other = temp.path().join("other.cmd");
+        std::fs::write(
+            &other,
+            "@echo off\r\n\"%~dp0node_modules\\the agent\\agent.exe\" %*\r\n",
+        )
+        .unwrap();
+        let refused = Launch::resolve(other.to_str().unwrap(), &args)
+            .err()
+            .expect("another batch file");
+        assert!(
+            refused.contains("a quote with a blank after it"),
+            "{refused}"
+        );
+    }
+
+    /// npm's `codex.cmd` in `dir`, as npm writes it for a package whose program
+    /// is a script for Node, and that script with the text `js`.
+    fn npms_codex(dir: &std::path::Path, js: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let script = dir.join(r"node_modules\@openai\codex\bin\codex.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, js).unwrap();
+        let launcher = dir.join("codex.cmd");
+        std::fs::write(
+            &launcher,
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n",
+        )
+        .unwrap();
+        (launcher, script)
+    }
+
+    /// The launcher npm writes for Codex runs a script with Node. The wrapper
+    /// starts that Node, here the one beside the launcher, with the script and
+    /// then each argument as it was given (PRD #2828).
+    #[test]
+    fn npms_codex_is_started_as_node_with_its_script() {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let (launcher, script) = npms_codex(temp.path(), "");
+        let node = temp.path().join("node.exe");
+        std::fs::copy(
+            crate::platform::exe_lookup::system_program("ping.exe").unwrap(),
+            &node,
+        )
+        .unwrap();
+        let args = ["-c", r#"notify=["a", "b"]"#, r#"fix "the login" tests"#].map(String::from);
+        let launch = Launch::resolve(launcher.to_str().unwrap(), &args).expect("npm's codex.cmd");
+        assert!(same_file(&launch.program, &node), "{:?}", launch.program);
+        let (first, rest) = launch.args.split_first().expect("the script");
+        assert!(same_file(std::path::Path::new(first), &script), "{first}");
+        assert_eq!(rest, args);
+        assert!(launch.env.is_empty());
+    }
+
+    /// The same launcher with the real Node on `PATH`, started as the wrapper
+    /// starts it with its output redirected and in a pane's console, which quote
+    /// a command line with different code: the script reads back every argument
+    /// as it was given (PRD #2828).
+    #[test]
+    fn npms_codex_reads_back_every_argument_it_is_given() {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let (launcher, script) = npms_codex(
+            temp.path(),
+            "require('fs').writeFileSync(__dirname + '/got.json', JSON.stringify(process.argv.slice(2)));",
+        );
+        let got = script.with_file_name("got.json");
+        let read_back = || -> Vec<String> {
+            let text = std::fs::read_to_string(&got).expect("the script ran");
+            std::fs::remove_file(&got).unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        let args = [
+            "-c",
+            r#"notify=["a", "b"]"#,
+            r#"fix "the login" tests"#,
+            "one\ntwo",
+            r"C:\a b\",
+        ]
+        .map(String::from);
+        let launch = Launch::resolve(launcher.to_str().unwrap(), &args).expect("npm's codex.cmd");
+
+        stdout_of(pipe_command(&launch, None));
+        assert_eq!(read_back(), args, "with its output redirected");
+
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: 24,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut child = pair
+            .slave
+            .spawn_command(console_command(&launch, None))
+            .unwrap();
+        // Read, so that a full console cannot hold the script up.
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        std::thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("the script did not end in the console");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        drop(pair);
+        assert_eq!(read_back(), args, "in a console");
+    }
+
+    fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+        std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok()
+    }
 
     /// A project folder holding a decoy `node.cmd`, and a tools folder, first on
     /// `PATH`, holding npm's `codex.cmd` (which runs a bare `node`) and the

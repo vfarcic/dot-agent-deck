@@ -319,34 +319,41 @@ fn capture_unless(
         return false;
     };
     let shown_dir = match scenario {
-        "new-agent" | "new-agent-schedule" => Some("Dir: /home/dev/demo-project"),
+        "new-agent" | "new-agent-schedule" | "new-agent-paste" => {
+            Some("Dir: /home/dev/demo-project")
+        }
         "schedule-edit" => Some("Dir: /home/dev/storefront"),
         "on-demand-entry" => Some("Dir: /home/dev/storefront"),
         _ => None,
     };
     if let Some(display) = shown_dir {
-        // The form shows the harness's random temp path. Replace only its
-        // visible Dir field, before the HTML becomes a published PNG, while
-        // keeping the same cell width and the rest of the real frame intact.
-        let start = page
-            .find("Dir: /")
-            .expect("New Agent form has an absolute Dir field");
-        let end = start
-            + page[start..]
-                .find("</span>")
-                .expect("Dir field ends in a rendered span");
-        let width = page[start..end].chars().count();
-        assert!(
-            display.len() <= width,
-            "Dir field is too narrow for the docs path"
-        );
-        page.replace_range(start..end, &format!("{display:<width$}"));
+        show_dir(&mut page, display);
         for leak in ["/var/tmp", "dad-tests-", "dad-e2e-"] {
             assert!(!page.contains(leak), "{leak} reaches the {scenario} image");
         }
     }
     write_page(scenario, &page);
     true
+}
+
+/// Show `display`, `Dir: ` and a path, in the New Agent form's Dir field.
+fn show_dir(page: &mut String, display: &str) {
+    // The form shows the harness's random temp path. Replace only its
+    // visible Dir field, before the HTML becomes a published PNG, while
+    // keeping the same cell width and the rest of the real frame intact.
+    let start = page
+        .find("Dir: /")
+        .expect("New Agent form has an absolute Dir field");
+    let end = start
+        + page[start..]
+            .find("</span>")
+            .expect("Dir field ends in a rendered span");
+    let width = page[start..end].chars().count();
+    assert!(
+        display.len() <= width,
+        "Dir field is too narrow for the docs path"
+    );
+    page.replace_range(start..end, &format!("{display:<width$}"));
 }
 
 /// Write a rendered frame as `<scenario>-tui.html`.
@@ -1196,6 +1203,31 @@ fn docs_screenshot_new_agent_schedule() {
             && grid.contains(DOCS_PROJECT_DIR)
             && grid.contains("Authoring agent:")
             && grid.contains("Not the schedule's command: this agent sets that.")
+    });
+}
+
+/// Scenario: Choose the sandbox project's directory through Ctrl+N, press Tab
+/// to the Command field and paste two lines. The form shows them in that field
+/// as one line and stays open.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_new_agent_paste() {
+    html_dir();
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder.with_launch_subdir(DOCS_PROJECT_DIR)
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("[No mode]");
+    deck.send_keys(b"\r"); // Mode → Name
+    deck.send_keys(b"\t"); // Name → Command
+    deck.send_bytes(b"\x1b[200~claude --model opus\r--permission-mode plan\r\x1b[201~");
+    capture(&deck, "new-agent-paste", |grid| {
+        grid.contains("┌ New Agent")
+            && grid.contains(DOCS_PROJECT_DIR)
+            && grid.contains("claude --model opus --permission-mode plan")
     });
 }
 
@@ -2592,6 +2624,101 @@ fn docs_screenshot_inbox_attention() {
     write_page("inbox-attention", &page);
 }
 
+/// Scenario: Start the scripted Codex screen as `builder`, behind the real
+/// wrapper, which cannot get the deck's hooks trusted, and post it a message.
+/// Nothing can wake it, so its card says to ask the agent to run `dot-agent-deck
+/// inbox fetch` and to reinstall the deck integration, wrapped over its rows.
+/// Open its pane and capture that card beside the idle Codex.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_codex_untrusted_hooks() {
+    use dot_agent_deck::inbox_display::WAKE_HOLD_NEEDS_FETCH;
+    html_dir();
+    // The card prints the folder's name and Codex its path, so both are
+    // written over by names of the same length, which moves no cell.
+    let cwd = tempfile::Builder::new()
+        .prefix("dad-docs-cdx")
+        .rand_bytes(0)
+        .tempdir_in("/tmp")
+        .expect("create the scene's working folder");
+    let cwd_text = cwd.path().to_str().expect("UTF-8 path").to_string();
+    assert_eq!(cwd_text, "/tmp/dad-docs-cdx");
+    let scripts = common::harness_tempdir().expect("the scene's scripts");
+    let script = scripts.path().join("codex_composer.py");
+    std::fs::write(&script, include_str!("support/codex_composer.py")).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}:/usr/bin:/bin",
+        root.join("tests/fixtures/codex-synthetic").display()
+    );
+    let deck = launch_with(|builder| {
+        builder
+            .with_env("PATH", path.clone())
+            // No hook of the deck's is listed, so none can be trusted.
+            .with_env("CODEX_HOOK_LIST_RESPONSE", "{}")
+            .with_env("DOT_AGENT_DECK_INBOX_WAKE_STALL_AFTER_MS", "2000")
+    });
+    deck.wait_for_string("No active agents");
+    let command = format!(
+        "exec python3 {} {} {} 0.164.0",
+        shell_word(&script),
+        shell_word(&scripts.path().join("builder")),
+        shell_word(common::contained_deck_binary()),
+    );
+    let reply = inbox::attach(
+        &deck,
+        serde_json::json!({
+            "op":"start-agent", "command":common::capability_export_command(&command),
+            "agent_type":"codex", "cwd":cwd_text, "display_name":"builder",
+            "rows":40, "cols":120,
+            "env":[["DOT_AGENT_DECK_PANE_ID","docs-codex"],
+                ["CODEX_HOME", deck.home_dir().join(".codex")], ["PATH", path]]
+        }),
+    );
+    assert_eq!(reply["ok"], true, "start the scripted Codex: {reply}");
+    // Started over the attach socket, so no pane took focus: once its card
+    // is drawn, Enter opens that card's pane, where the scripted Codex draws
+    // its screen.
+    deck.wait_for_string("Codex · builder");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("OpenAI Codex");
+    common::post_message_on(
+        deck.attach_socket_path(),
+        "docs-codex",
+        reply["id"].as_str().expect("the agent's id"),
+        "Implement the checkout retry flow.",
+    )
+    .expect("post a synthetic message");
+    // The card wraps the hint over its empty rows; the search key drops the
+    // spaces and borders between them, so the whole hint is waited for.
+    let hint = common::search_key(WAKE_HOLD_NEEDS_FETCH);
+    let page = deck.capture_screen_when("codex-untrusted-hooks", |screen| {
+        let grid = screen.contents();
+        let cards: String = common::role_pane_left_edge(&grid, "builder").map_or_else(
+            || grid.clone(),
+            |edge| {
+                grid.lines()
+                    .flat_map(|line| line.chars().take(edge))
+                    .collect()
+            },
+        );
+        (grid.contains("OpenAI Codex") && common::search_key(&cards).contains(&hint)).then(|| {
+            render_page(
+                screen,
+                "codex-untrusted-hooks (TUI)",
+                &RenderOptions::default(),
+            )
+        })
+    });
+    let page = page
+        .replace(&cwd_text, "/src/demo-project")
+        .replace("dad-docs-cdx", INBOX_ATTENTION_DISPLAY_DIR);
+    for leak in ["/tmp/", "/var/tmp", "dad-tests-", "dad-e2e-", "dad-docs"] {
+        assert!(!page.contains(leak), "{leak} reaches the image");
+    }
+    write_page("codex-untrusted-hooks", &page);
+}
+
 /// Scenario: Start a deck daemon of its own running two stand-in agents,
 /// `api-fix` and `docs-review`, and attach the TUI to it. Stop that daemon and
 /// start a new one on the same sockets with no agents: the TUI removes both
@@ -3355,11 +3482,20 @@ impl AutoRestoreScene {
 
     /// The TUI attached to the scene's current daemon.
     fn attach_tui(&self) -> TuiDeck {
+        self.attach_tui_in(None)
+    }
+
+    /// [`Self::attach_tui`], started in `folder`.
+    fn attach_tui_in(&self, folder: Option<&Path>) -> TuiDeck {
         let attach = self.live.attach_socket.to_string_lossy().into_owned();
         let hooks = self.live.hook_socket.to_string_lossy().into_owned();
         let state = self.state.to_string_lossy().into_owned();
         let path = self.path.clone();
         launch_with(|builder| {
+            let builder = match folder {
+                Some(folder) => builder.with_launch_subdir(folder),
+                None => builder,
+            };
             builder
                 .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", attach)
                 .with_env("DOT_AGENT_DECK_SOCKET", hooks)
@@ -3486,6 +3622,44 @@ fn docs_screenshot_launcher_warning() {
     });
 }
 
+/// Scenario: Start a stand-in Claude Code agent, `Plan / architecture`, take the
+/// deck's launcher for Claude Code away, as an antivirus program may, and start
+/// `Contract review`. Attach the TUI: that card says it won't come back after a
+/// restart because the launcher is missing and what to do, the first card says
+/// nothing of the kind, and that frame is written as
+/// `launcher-missing-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_launcher_missing() {
+    html_dir();
+    let warning = dot_agent_deck::launch_mark::restore_warning_text(
+        dot_agent_deck::launch_mark::LAUNCHER_MISSING_REASON,
+    );
+    let scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    std::fs::remove_file(scene.state.join("telemetry/bin/claude")).expect("the deck's launcher");
+    scene.start_claude("review", "Contract review");
+    let deck = scene.attach_tui();
+    capture(&deck, "launcher-missing", |grid| {
+        let Some(edge) = ["Plan / architecture", "Contract review"]
+            .iter()
+            .find_map(|name| common::role_pane_left_edge(grid, name))
+        else {
+            return false;
+        };
+        let cards: String = grid
+            .lines()
+            .flat_map(|line| line.chars().take(edge))
+            .collect();
+        common::label_in_box_top_border(grid, "Plan / architecture")
+            && common::label_in_box_top_border(grid, "Contract review")
+            && common::search_key(&cards)
+                .matches(&common::search_key(&warning))
+                .count()
+                == 1
+    });
+}
+
 /// Select the card titled `name` the way a user finds one card among many:
 /// filter the cards by its name (`/`, the name, `Enter`), which keeps the
 /// filter and selects the one card left.
@@ -3566,8 +3740,8 @@ fn docs_screenshot_restart_forecast() {
 /// Scenario: Start one stand-in Claude Code by its name and one by its full
 /// path, attach the TUI and wait for the second card's launcher warning, then
 /// press `Ctrl+C`: the quit dialog's forecast says the first comes back with
-/// its conversation and the second will not come back because it was started
-/// outside the deck's launcher; that frame is written as
+/// its conversation and the second will not come back because it was not
+/// started through the deck's launcher; that frame is written as
 /// `restart-forecast-launcher-tui.html`.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
@@ -3586,7 +3760,7 @@ fn docs_screenshot_restart_forecast_launcher() {
         grid.contains("When the deck starts again after Stop:")
             && grid.contains("back with its conversation")
             && key.contains(&common::search_key(
-                "will not come back. It was started outside the deck's launcher.",
+                "will not come back. It was not started through the deck's launcher.",
             ))
     });
 }
@@ -3655,10 +3829,48 @@ fn docs_screenshot_stop_refusal_launcher() {
         let key = common::search_key(grid);
         grid.contains("Stop refused")
             && key.contains(&common::search_key(
-                "Contract review — will not come back. It was started outside the deck's launcher.",
+                "Contract review — will not come back. It was not started through the deck's launcher.",
             ))
             && grid.contains("daemon stop --force")
     });
+}
+
+/// Scenario: Attach the TUI to a daemon running one stand-in Claude Code, press
+/// `Ctrl+C` and choose Stop, halt the daemon's process so that it answers
+/// nothing, and confirm: the `Stop refused` dialog says the deck could not check
+/// whether a stop is safe and how to end such a daemon, and that frame is
+/// written as `stop-stuck-daemon-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_stop_stuck_daemon() {
+    use dot_agent_deck::daemon_stop::{STOP_UNCHECKED, STOP_UNCHECKED_HINT};
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    let deck = scene.attach_tui();
+    deck.wait_until_grid("the agent has a card", |grid| {
+        grid.contains("Plan / architecture")
+    });
+    deck.send_keys(b"\x03");
+    deck.wait_for_string("Quit dot-agent-deck?");
+    deck.send_keys(b"\x1b[B");
+    deck.wait_until_grid("Quit selects Stop", |grid| grid.contains("> Stop"));
+    deck.send_keys(b"\r");
+    deck.wait_until_grid("the Stop confirmation is drawn", |grid| {
+        grid.contains("will be terminated")
+    });
+    let daemon = scene.live.pid() as libc::pid_t;
+    // SAFETY: signals only the daemon pid this scene started.
+    assert_eq!(unsafe { libc::kill(daemon, libc::SIGSTOP) }, 0);
+    deck.send_keys(b"y");
+    capture(&deck, "stop-stuck-daemon", |grid| {
+        let key = common::search_key(grid);
+        grid.contains("Stop refused")
+            && key.contains(&common::search_key(STOP_UNCHECKED))
+            && key.contains(&common::search_key(STOP_UNCHECKED_HINT))
+    });
+    // SAFETY: as above.
+    unsafe { libc::kill(daemon, libc::SIGCONT) };
 }
 
 // ---------------------------------------------------------------------------
@@ -5030,4 +5242,370 @@ fn docs_screenshot_hero() {
         );
     }
     unreachable!("the last attempt either captures or panics");
+}
+
+// ---------------------------------------------------------------------------
+// PRD #2828: a start the deck refuses says why and keeps what was asked for.
+// ---------------------------------------------------------------------------
+
+/// [`capture`] of a frame that names the scene's own folders, each `(real,
+/// shown)` of `swaps` applied to the HTML. The space a shorter path leaves
+/// goes to the end of its run of text, so no other cell moves. Refuses a frame
+/// in which a path of the harness survives. An open New Agent form, whose Dir
+/// field cuts the path off, shows the first swap's.
+fn capture_with_paths(
+    deck: &TuiDeck,
+    scenario: &str,
+    swaps: &[(String, &str)],
+    ready: impl Fn(&str) -> bool,
+) {
+    let mut page = deck.capture_screen_when(scenario, |screen| {
+        let grid = screen.contents();
+        (ready(&grid) && !STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note))).then(|| {
+            render_page(
+                screen,
+                &format!("{scenario} (TUI)"),
+                &RenderOptions::default(),
+            )
+        })
+    });
+    if page.contains("Dir: /") {
+        show_dir(&mut page, &format!("Dir: {}", swaps[0].1));
+    }
+    for (real, shown) in swaps {
+        let spare = real
+            .chars()
+            .count()
+            .checked_sub(shown.chars().count())
+            .expect("the shown path is no longer than the real one");
+        while let Some(at) = page.find(real.as_str()) {
+            let end = at + page[at..].find("</span>").expect("a rendered span");
+            page.insert_str(end, &" ".repeat(spare));
+            page.replace_range(at..at + real.len(), shown);
+        }
+    }
+    for leak in ["/tmp/", "/var/tmp", "dad-tests-", "dad-e2e-"] {
+        assert!(
+            !page.contains(leak),
+            "{leak} reaches the {scenario} image:\n{}",
+            deck.snapshot_grid()
+        );
+    }
+    write_page(scenario, &page);
+}
+
+/// The New Agent form for the sandbox project's team `demo-loop`, approved,
+/// with the title `Checkout retry` typed and nothing submitted. A file is in
+/// the place of the project's `.dot-agent-deck` folder, so the deck cannot
+/// write the team's instructions there.
+fn team_start_form() -> (TuiDeck, [(String, &'static str); 1]) {
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder.with_launch_subdir(DOCS_PROJECT_DIR)
+    });
+    let project = deck.workdir().join(DOCS_PROJECT_DIR);
+    deck.approve_project_trust(&project);
+    std::fs::write(project.join(".dot-agent-deck"), b"notes").expect("the file in the way");
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C\x1b[C"); // past dispatcher and No mode
+    deck.wait_for_string("Orch: demo-loop");
+    deck.send_keys(b"\r"); // Mode -> Name
+    deck.send_keys(&vec![0x7f; "demo-project-orchestrator-1".len()]);
+    deck.send_keys(b"Checkout retry");
+    deck.wait_for_string("Checkout retry");
+    let shown = [(
+        project.to_str().expect("UTF-8 path").to_string(),
+        "/home/dev/demo-project",
+    )];
+    (deck, shown)
+}
+
+/// Scenario: Choose the sandbox project's directory through Ctrl+N, select its
+/// team `demo-loop` and type `Checkout retry` as its name: the filled-in form,
+/// not yet submitted.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_team_start_form() {
+    html_dir();
+    let (deck, shown) = team_start_form();
+    capture_with_paths(&deck, "team-start-form", &shown, |grid| {
+        grid.contains("┌ New Agent")
+            && grid.contains("Orch: demo-loop")
+            && grid.contains("Checkout retry")
+    });
+}
+
+/// Scenario: Submit that form with a file in the place of the project's
+/// `.dot-agent-deck` folder. No agent starts, the status line says the team was
+/// not started and why, and the form is back with the team and the typed name.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_team_start_refused() {
+    html_dir();
+    let (deck, shown) = team_start_form();
+    deck.send_keys(b"\r");
+    capture_with_paths(&deck, "team-start-refused", &shown, |grid| {
+        grid.contains("Team not started: ")
+            && grid.contains(".dot-agent-deck could not be created or opened as a directory")
+            && grid.contains("┌ New Agent")
+            && grid.contains("Orch: demo-loop")
+            && grid.contains("Checkout retry")
+    });
+}
+
+/// The Schedules manager open on one schedule, `nightly-triage`, for the
+/// project folder `storefront`. `blocked` puts a file in the place of the
+/// folder the schedule's own folder would be made in.
+fn run_now_scene(blocked: bool) -> (TuiDeck, tempfile::TempDir, [(String, &'static str); 1]) {
+    // As long as the path shown, so the status line cuts off where a user's does.
+    let scratch = team_folders();
+    let storefront = scratch.path().join("storefront");
+    let folder = if blocked {
+        std::fs::write(&storefront, b"in the way").expect("the file in the way");
+        storefront.join("triage")
+    } else {
+        std::fs::create_dir(&storefront).expect("create the schedule's directory");
+        storefront.clone()
+    };
+    let schedules = scratch.path().join("schedules.toml");
+    std::fs::write(
+        &schedules,
+        format!(
+            "[[scheduled_tasks]]\nname = \"nightly-triage\"\ncron = \"0 9 * * *\"\nworking_dir = {}\ncommand = \"cat\"\nprompt = \"Summarize checkout changes.\"\nenabled = true\n",
+            toml::Value::String(folder.to_string_lossy().into_owned()),
+        ),
+    )
+    .expect("write docs schedule");
+    let deck = launch_with(|builder| {
+        builder.with_env("DOT_AGENT_DECK_SCHEDULES", schedules.to_string_lossy())
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"S");
+    deck.wait_for_string("nightly-triage");
+    let shown = [(
+        scratch.path().to_str().expect("UTF-8 path").to_string(),
+        TEAM_DISPLAY_ROOT,
+    )];
+    (deck, scratch, shown)
+}
+
+/// Scenario: Open the Schedules manager, halt the deck's daemon so that it has
+/// not answered yet, and press `r`: the manager stays open and the status line
+/// says the schedule is starting.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_schedule_run_now() {
+    html_dir();
+    let (deck, _scratch, shown) = run_now_scene(false);
+    let stream = std::os::unix::net::UnixStream::connect(deck.attach_socket_path())
+        .expect("the deck's daemon is serving");
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&stream);
+    let daemon = dot_agent_deck::platform::peercred::peer_pid_raw(fd).expect("its pid");
+    assert_ne!(daemon, std::process::id());
+    // SAFETY: signals only the daemon that serves this deck's own socket.
+    assert_eq!(
+        unsafe { libc::kill(daemon as libc::pid_t, libc::SIGSTOP) },
+        0
+    );
+    deck.send_keys(b"r");
+    capture_with_paths(&deck, "schedule-run-now", &shown, |grid| {
+        grid.contains("Starting schedule 'nightly-triage'…") && grid.contains("NEXT FIRE")
+    });
+    // SAFETY: as above.
+    unsafe { libc::kill(daemon as libc::pid_t, libc::SIGCONT) };
+}
+
+/// Scenario: Press `r` on the schedule in the Schedules manager: the status
+/// line says it ran.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_schedule_run_now_ran() {
+    html_dir();
+    let (deck, _scratch, shown) = run_now_scene(false);
+    deck.send_keys(b"r");
+    capture_with_paths(&deck, "schedule-run-now-ran", &shown, |grid| {
+        grid.contains("Ran schedule 'nightly-triage'") && grid.contains("NEXT FIRE")
+    });
+}
+
+/// Scenario: Press `r` on a schedule whose folder cannot be made, since a file
+/// is in the way: the status line says it was not started, and why.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_schedule_run_now_not_started() {
+    html_dir();
+    let (deck, _scratch, shown) = run_now_scene(true);
+    deck.send_keys(b"r");
+    capture_with_paths(&deck, "schedule-run-now-not-started", &shown, |grid| {
+        grid.contains("Schedule 'nightly-triage' not started: failed to create working_dir")
+            && grid.contains("NEXT FIRE")
+    });
+}
+
+/// What stands in the way of the restore a [`restore_question`] scene asks for.
+#[derive(PartialEq)]
+enum RestoreHurdle {
+    None,
+    /// The agent's program was taken away while the deck was stopped.
+    ProgramMissing,
+    /// The new daemon's journal has no room for a restored conversation.
+    NotRecorded,
+}
+
+/// `Plan / architecture`, a stand-in Claude Code, interrupted by a daemon
+/// restart, with the TUI's Interrupted work open at the question its Restore
+/// asks.
+fn restore_question(
+    hurdle: RestoreHurdle,
+) -> (AutoRestoreScene, TuiDeck, [(String, &'static str); 1]) {
+    let mut scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    // Only the scene's own `claude` is ever found, so that taking it away
+    // leaves none, whatever the machine has installed.
+    let bin = Path::new(scene.path.split(':').next().unwrap()).to_path_buf();
+    let kept: Vec<_> = std::env::split_paths(&scene.path)
+        .filter(|dir| *dir == bin || !dir.join("claude").exists())
+        .collect();
+    scene.path = std::env::join_paths(kept).unwrap().into_string().unwrap();
+    if hurdle == RestoreHurdle::ProgramMissing {
+        std::fs::remove_file(bin.join("claude")).expect("the stand-in's program");
+    }
+    let mut env = vec![("DOT_AGENT_DECK_AUTO_RESTORE", "off")];
+    if hurdle == RestoreHurdle::NotRecorded {
+        env.push(("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS", "full"));
+    }
+    scene.restart(&env);
+    let deck = scene.attach_tui();
+    deck.wait_for_string("1 interrupted item");
+    deck.send_keys(b"I");
+    deck.wait_until_grid("the interrupted agent is listed", |grid| {
+        grid.contains("Plan / architecture")
+    });
+    deck.send_keys(b"s");
+    deck.wait_for_string("Restore and continue");
+    let shown = [(
+        scene.repo.to_str().expect("UTF-8 path").to_string(),
+        "/home/dev/storefront",
+    )];
+    (scene, deck, shown)
+}
+
+/// Scenario: After a daemon restart, open Interrupted work with `I` and press
+/// `s` on `Plan / architecture`: the question offers Restore and continue.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_restore_question() {
+    html_dir();
+    let (_scene, deck, shown) = restore_question(RestoreHurdle::None);
+    capture_with_paths(&deck, "restore-question", &shown, |grid| {
+        grid.contains("Restore and continue") && grid.contains("Restore only")
+    });
+}
+
+/// Press Restore and continue in a [`restore_question`] scene and capture the
+/// deck saying `sentence` with the agent still listed.
+fn capture_refused_restore(scenario: &str, hurdle: RestoreHurdle, sentence: &str) {
+    html_dir();
+    let (_scene, deck, shown) = restore_question(hurdle);
+    deck.send_keys(b"c");
+    capture_with_paths(&deck, scenario, &shown, |grid| {
+        let key = common::search_key(grid);
+        key.contains(&common::search_key(sentence))
+            && grid.contains("Plan / architecture")
+            && !grid.contains("Restore only")
+    });
+}
+
+/// Scenario: Answer that question with `c` while the agent's program is
+/// missing: the deck says the program could not be started and that the
+/// conversation is kept, and the agent stays listed.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_restore_program_missing() {
+    use dot_agent_deck::interrupted_work::{RestoreRefusal, restore_refusal_sentence};
+    capture_refused_restore(
+        "restore-program-missing",
+        RestoreHurdle::ProgramMissing,
+        restore_refusal_sentence(RestoreRefusal::ProgramNotStarted),
+    );
+}
+
+/// Scenario: Answer that question with `c` on a daemon whose journal has no
+/// room for the restored conversation: the deck says it could not record the
+/// agent and stopped it again, and the agent stays listed.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_restore_not_recorded() {
+    use dot_agent_deck::interrupted_work::{RestoreRefusal, restore_refusal_sentence};
+    capture_refused_restore(
+        "restore-not-recorded",
+        RestoreHurdle::NotRecorded,
+        restore_refusal_sentence(RestoreRefusal::NotRecorded),
+    );
+}
+
+/// The command the restored agent of these scenes runs, and the one the New
+/// Agent form asks for again.
+const SECOND_START_COMMAND: &str = "claude --model opus";
+
+/// `Plan / architecture`, a stand-in Claude Code, brought back by the daemon
+/// after its restart, with the TUI's New Agent form filled in for a second
+/// agent with the same command in the same folder.
+fn second_start_form() -> (AutoRestoreScene, TuiDeck, [(String, &'static str); 1]) {
+    let mut scene = AutoRestoreScene::without_agents();
+    scene.start_claude_with("plan", "Plan / architecture", SECOND_START_COMMAND);
+    scene.restart(&[]);
+    scene.wait_phase("settled");
+    let deck = scene.attach_tui_in(Some(&scene.repo));
+    deck.wait_for_string("Plan / architecture");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C"); // past dispatcher -> No mode
+    deck.wait_for_string("[No mode]");
+    deck.send_keys(b"\t"); // Mode -> Name
+    deck.send_keys(&vec![0x7f; "storefront".len()]);
+    deck.send_keys(b"Second opinion");
+    deck.send_keys(b"\t"); // Name -> Command
+    deck.send_keys(SECOND_START_COMMAND.as_bytes());
+    deck.wait_for_string(SECOND_START_COMMAND);
+    let shown = [(
+        scene.repo.to_str().expect("UTF-8 path").to_string(),
+        "/home/dev/storefront",
+    )];
+    (scene, deck, shown)
+}
+
+/// Scenario: Restart the daemon under a stand-in Claude Code, which it brings
+/// back, and fill in New Agent for a second one with the same command in the
+/// same folder, not yet submitted.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_already_back_form() {
+    html_dir();
+    let (_scene, deck, shown) = second_start_form();
+    capture_with_paths(&deck, "already-back-form", &shown, |grid| {
+        grid.contains("┌ New Agent")
+            && grid.contains("Second opinion")
+            && grid.contains(SECOND_START_COMMAND)
+    });
+}
+
+/// Scenario: Submit that form within five minutes of the restart: no second
+/// agent starts, and the status line says the first is already back and how
+/// long to wait.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_already_back_refused() {
+    html_dir();
+    let (_scene, deck, shown) = second_start_form();
+    deck.send_keys(b"\r");
+    capture_with_paths(&deck, "already-back-refused", &shown, |grid| {
+        grid.contains(dot_agent_deck::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT)
+            && !grid.contains("┌ New Agent")
+    });
 }

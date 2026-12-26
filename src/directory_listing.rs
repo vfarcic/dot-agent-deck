@@ -139,7 +139,9 @@ pub const MAX_DIRECTORY_FILTER_LEN: usize = 255;
 pub struct DirectoryListing {
     /// The canonical absolute path that was listed. It may differ from the
     /// spelling the caller sent — a symlinked spelling lists its target — and
-    /// with no path sent it is the daemon user's home directory.
+    /// with no path sent it is the daemon user's home directory. On Windows a
+    /// folder of a drive connected to a share keeps its drive letter
+    /// ([`crate::platform::paths::under_its_drive_letter`]).
     pub path: String,
     /// The canonical absolute path of [`Self::path`]'s parent, which is what a
     /// client offers as "up". Absent at the filesystem root. There is no `..`
@@ -244,11 +246,19 @@ pub fn list_directories(
     // resolves every symlink in the spelling, refuses a non-directory, and
     // refuses a canonical form that is not UTF-8 — the three things a listed
     // path has to be before it can cross this JSON wire and come back.
-    let dir = crate::project_resolve::canonicalize_project_dir(&target).map_err(|_| refusal())?;
+    let dir = canonical_to_list(&target).map_err(|_| refusal())?;
     let mut listing = list_canonical_dir(&dir, options, MAX_DIRECTORY_ENTRIES, deadline)
         .map_err(|()| refusal())?;
     listing.options_applied = !options.is_default();
     Ok(listing)
+}
+
+/// `path` resolved, as it is listed and as a client starts an agent in it: with
+/// the drive letter it was given by when that drive is connected to a share
+/// ([`crate::platform::paths::under_its_drive_letter`]).
+fn canonical_to_list(path: &Path) -> Result<PathBuf, crate::project_resolve::ProjectResolveError> {
+    let canonical = crate::project_resolve::canonicalize_project_dir(path)?;
+    Ok(crate::platform::paths::under_its_drive_letter(path, &canonical).unwrap_or(canonical))
 }
 
 /// One name the scan kept: ordered by name first, so the heap displaces the
@@ -352,7 +362,7 @@ fn list_canonical_dir_between(
         // file never takes a slot either. One `realpath` per symlink, bounded
         // by the deadline check at the top of the loop.
         let target = if is_symlink {
-            match crate::project_resolve::canonicalize_project_dir(&dir.join(&name)) {
+            match canonical_to_list(&dir.join(&name)) {
                 Ok(target)
                     if target
                         .to_str()

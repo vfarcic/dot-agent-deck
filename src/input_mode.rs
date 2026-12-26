@@ -27,6 +27,11 @@ pub const MODE_REASSERT: std::time::Duration = std::time::Duration::from_secs(1)
 /// interval plus 250 ms for the tick and the send.
 pub const MODE_MAX_AGE_NS: u64 = 1_250_000_000;
 
+/// How long a step that found its evidence too old waits for the next report:
+/// the re-assertion interval, and half a second for a wrapper that samples or
+/// sends late on a busy machine.
+pub const MODE_LATE_WAIT: std::time::Duration = std::time::Duration::from_millis(1_500);
+
 /// How long the wrapper waits on one send.
 pub const MODE_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -251,6 +256,29 @@ impl InputModeStore {
         }
         Ok(sample)
     }
+
+    /// The evidence for one step that writes, called again and again at `now`
+    /// while the step waits. `late` is the step's own, `None` at its start.
+    ///
+    /// A sample that is too old says only that a report is late, so the answer
+    /// is `None` until the next one is in, for [`MODE_LATE_WAIT`] at most. A
+    /// step that waited takes only a sample taken since: the late report can
+    /// speak for a moment before the step. Every other refusal is final at
+    /// once, a pane seen editing lines above all.
+    pub fn for_step(&self, late: &mut Option<u64>, now: u64) -> Option<Result<(), ModeClause>> {
+        let read = match (self.usable(now), *late) {
+            (Ok(sample), Some(since)) if sample.sampled_mono_ns < since => Err(ModeClause::Stale),
+            (read, _) => read.map(|_| ()),
+        };
+        if read == Err(ModeClause::Stale) {
+            let since = *late.get_or_insert(now);
+            if now.saturating_sub(since) < MODE_LATE_WAIT.as_nanos() as u64 {
+                return None;
+            }
+        }
+        *late = None;
+        Some(read)
+    }
 }
 
 /// A read of a process's time-namespace link (`/proc/<pid>/ns/time`).
@@ -319,11 +347,14 @@ pub fn monotonic_ns() -> Option<u64> {
     (rc == 0).then(|| ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
 }
 
-/// No `CLOCK_MONOTONIC` off Unix: no mode evidence can be dated, so the
-/// doorbell types nothing there.
+/// Nanoseconds since this process first asked. Off Unix only the daemon reads
+/// it, and compares it with nothing another process wrote: there the mode is
+/// read by [`crate::console_mode`], not reported by a wrapper.
 #[cfg(not(unix))]
 pub fn monotonic_ns() -> Option<u64> {
-    None
+    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let first = FIRST.get_or_init(std::time::Instant::now);
+    u64::try_from(first.elapsed().as_nanos()).ok()
 }
 
 /// What one supervisory tick of [`InputModeWatch`] produced.

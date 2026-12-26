@@ -1,0 +1,12 @@
+---
+source: tests/render_dashboard.rs
+expression: "card.join(\"\\n\")"
+---
+┌ 1 ClaudeCode · api-svc ───────────────── ● Idle held ✉1 ┐
+Dir:  api-svc
+✉1 waiting: ask the agent to run dot-agent-deck inbox
+fetch; reinstall the deck integration to restore
+automatic delivery
+Prmt: move the stats into the border
+
+└──────────────────────────────────── Last: 1h  Tools: 14 ┘

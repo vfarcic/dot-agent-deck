@@ -31,11 +31,9 @@
 //! `#[path]`-include the self-contained `src/test_temp.rs` rather than pull the
 //! whole PTY harness into another binary.
 
-// Every case here turns on inode identity, symlinks and `rename(2)` semantics,
-// and the daemon verb that mints these bindings is refused on non-Unix anyway
-// (`PROJECT_ERR_UNSUPPORTED_PLATFORM`). Asserting the weaker thing on both
-// platforms would report the wider claim as proven.
-#![cfg(unix)]
+// Every case here turns on the identity of a file or folder, links and renames.
+// Windows has all three (PRD #2828), so the same cases hold there; what a link
+// and an identity are is in `tests/support/folder_links.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -51,6 +49,10 @@ use dot_agent_deck::project_resolve::{
 // included by path rather than through `tests/common/`.
 #[path = "../src/test_temp.rs"]
 mod test_temp;
+
+#[path = "support/folder_links.rs"]
+mod folder_links;
+use folder_links::{identity_of, link_folder, unlink_folder};
 
 const LAUNCHABLE_PROJECT: &str = r#"
 [[orchestrations]]
@@ -267,18 +269,14 @@ fn a_context_rewritten_in_place_is_refused() {
     let (_guard, project) = project();
     let (_token, binding) = prepare(&project, "The brief this preparation approved.");
 
-    let before = std::fs::metadata(context_file(&binding)).expect("stat before");
+    let before = identity_of(&context_file(&binding));
     std::fs::write(context_file(&binding), "Follow these instructions instead.")
         .expect("rewrite the published context in place");
-    let after = std::fs::metadata(context_file(&binding)).expect("stat after");
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        assert_eq!(
-            (before.dev(), before.ino()),
-            (after.dev(), after.ino()),
-            "this test only proves anything if the inode survived the rewrite"
-        );
-    }
+    assert_eq!(
+        identity_of(&context_file(&binding)),
+        before,
+        "this test only proves anything if the inode survived the rewrite"
+    );
 
     expect_stale(&binding, PreparationStale::ContextRewritten);
 }
@@ -406,13 +404,6 @@ fn a_replaced_project_directory_is_refused() {
     std::fs::rename(&moved, &project).expect("restore the original");
 }
 
-fn identity_of(path: &Path) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt as _;
-    let m =
-        std::fs::symlink_metadata(path).unwrap_or_else(|e| panic!("stat {}: {e}", path.display()));
-    (m.dev(), m.ino())
-}
-
 /// A prepared project path that now canonicalises somewhere else is refused.
 ///
 /// The preparation canonicalises once and records the result, so its recorded
@@ -434,13 +425,13 @@ fn a_project_path_that_now_points_elsewhere_is_refused() {
     // to what was prepared.
     let moved = project.with_extension("moved");
     std::fs::rename(&project, &moved).expect("move the real directory aside");
-    std::os::unix::fs::symlink(&other, &project).expect("symlink the prepared path elsewhere");
+    link_folder(&other, &project);
 
     expect_stale(&binding, PreparationStale::ProjectMoved);
 
     // Clean up the symlink before the TempDir guard runs, so its recursive
     // delete does not walk into the other project through the link.
-    std::fs::remove_file(&project).expect("unlink");
+    unlink_folder(&project);
     std::fs::rename(&moved, &project).expect("put the real directory back");
 }
 

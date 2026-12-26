@@ -118,6 +118,139 @@ pub(crate) struct Typing {
     pub(crate) release: Option<String>,
 }
 
+/// A terminal's own reports (focus, a query's reply, the pointer moving, the
+/// wheel), handed to the ring that holds their pane's writer. A ring waits up to
+/// [`txn::LATE_ECHO_MAX`] for an agent that has not drawn its line, and such
+/// a report is no person typing: it should neither end that wait nor wait it
+/// out, and a query's reply may be what the agent is waiting for.
+#[derive(Default)]
+pub(crate) struct ReportLane(Mutex<Lane>);
+
+#[derive(Default)]
+struct Lane {
+    open: bool,
+    offers: std::collections::VecDeque<Offer>,
+}
+
+struct Offer {
+    frame: Box<UserFrame>,
+    /// Whether the pane takes input now; `None` when that cannot be read
+    /// without waiting. Asked when the report is written: the ring can take
+    /// it seconds after it was offered.
+    live: Box<dyn Fn() -> Option<bool> + Send>,
+    answer: oneshot::Sender<ReportAnswer>,
+}
+
+/// What a ring did with an offered report.
+pub(crate) enum ReportAnswer {
+    /// Handed to the PTY writer, which answers the receiver.
+    Submitted(ReportWrite),
+    /// The pane's fence holds it, ticket and all.
+    Held,
+    /// Not written here: the frame back, for the usual way.
+    NotTaken(Box<UserFrame>),
+}
+
+/// A submitted report's write.
+pub(crate) struct ReportWrite(pub(super) oneshot::Receiver<PtyJobDone>);
+
+/// How [`AgentPtyRegistry::write_during_ring`] left a frame.
+pub(crate) enum DuringRing {
+    Written(std::io::Result<()>),
+    Held,
+    NotTaken(Box<UserFrame>),
+}
+
+impl ReportLane {
+    /// Take reports until the returned guard is dropped.
+    fn open(&self) -> OpenLane<'_> {
+        self.0.lock().unwrap().open = true;
+        OpenLane(self)
+    }
+
+    /// `frame`, for the ring that holds the writer; back when none does.
+    fn offer(
+        &self,
+        frame: Box<UserFrame>,
+        live: impl Fn() -> Option<bool> + Send + 'static,
+    ) -> Result<oneshot::Receiver<ReportAnswer>, Box<UserFrame>> {
+        let mut lane = self.0.lock().unwrap();
+        if !lane.open {
+            return Err(frame);
+        }
+        let (tx, rx) = oneshot::channel();
+        lane.offers.push_back(Offer {
+            frame,
+            live: Box::new(live),
+            answer: tx,
+        });
+        Ok(rx)
+    }
+}
+
+/// A ring's hold of its [`ReportLane`]. Dropping it, when the ring ends in
+/// any way, gives back what was not written.
+struct OpenLane<'a>(&'a ReportLane);
+
+impl OpenLane<'_> {
+    /// Write what was offered through `writer`; whether anything was. A
+    /// report for a pane that takes no input any more goes back, for its
+    /// connection to refuse; one whose pane cannot be asked right now stays
+    /// for the next call, with those after it.
+    fn serve(&self, writer: &PaneWriter, pane: &str) -> bool {
+        let mut offers = std::mem::take(&mut self.0.0.lock().unwrap().offers);
+        let mut wrote = false;
+        while let Some(offer) = offers.pop_front() {
+            let Some(live) = (offer.live)() else {
+                offers.push_front(offer);
+                break;
+            };
+            let Offer { frame, answer, .. } = offer;
+            let done = if live {
+                writer.accept_report(frame)
+            } else {
+                ReportAnswer::NotTaken(frame)
+            };
+            if !matches!(done, ReportAnswer::NotTaken(_)) {
+                wrote = true;
+                writer.note_user_input(pane);
+            }
+            let _ = answer.send(done);
+        }
+        if !offers.is_empty() {
+            let mut lane = self.0.0.lock().unwrap();
+            offers.append(&mut lane.offers);
+            lane.offers = offers;
+        }
+        wrote
+    }
+}
+
+impl Drop for OpenLane<'_> {
+    fn drop(&mut self) {
+        let offers = {
+            let mut lane = self.0.0.lock().unwrap();
+            lane.open = false;
+            std::mem::take(&mut lane.offers)
+        };
+        for Offer { frame, answer, .. } in offers {
+            let _ = answer.send(ReportAnswer::NotTaken(frame));
+        }
+    }
+}
+
+/// One step that writes, while it waits for its evidence of the input mode. A
+/// step has its own, so that no other step's wait counts for it.
+#[derive(Debug, Default)]
+struct ModeStep {
+    /// When it was first asked for.
+    #[cfg(windows)]
+    asked: Option<Instant>,
+    /// When it first found the newest report too old (`CLOCK_MONOTONIC`).
+    #[cfg(unix)]
+    late: Option<u64>,
+}
+
 /// A generation's handles, cloned out of the registry under its lock.
 pub(crate) struct Generation {
     pub(crate) agent_id: String,
@@ -143,8 +276,16 @@ impl Generation {
     /// The input-mode evidence now (plan §1.3): a wrapped pane's from its
     /// wrapper's reports (or a pane any reporter is bound to), an unwrapped
     /// one's from the deck's own PTY master.
+    ///
+    /// On Windows it is the newest reading of the pane's console, which is
+    /// enough to admit on: each step that then writes has its own
+    /// ([`Self::mode_for_step`]).
+    #[cfg_attr(windows, allow(unused_variables))]
     fn mode_now(&self, store: &crate::input_mode::InputModeStore) -> Result<(), &'static str> {
-        if self.doorbell.wrapped() || store.observer().is_some() || store.sticky().is_some() {
+        #[cfg(windows)]
+        return self.doorbell.unwrapped_mode();
+        #[cfg(unix)]
+        if self.mode_is_reported(store) {
             let now = crate::input_mode::monotonic_ns()
                 .ok_or(crate::input_mode::ModeClause::Unverified.as_str())?;
             store
@@ -154,6 +295,88 @@ impl Generation {
         } else {
             self.doorbell.unwrapped_mode()
         }
+    }
+
+    /// Whether the mode comes from a wrapper's reports.
+    #[cfg(unix)]
+    fn mode_is_reported(&self, store: &crate::input_mode::InputModeStore) -> bool {
+        self.doorbell.wrapped() || store.observer().is_some() || store.sticky().is_some()
+    }
+
+    /// The input-mode evidence for `step`, which writes, or `None` while it has
+    /// to be waited for, and the caller asks again: on Unix a wrapper's report
+    /// that is late ([`crate::input_mode::InputModeStore::for_step`]), on
+    /// Windows a reading that started after the step was asked for.
+    fn mode_for_step(
+        &self,
+        store: &crate::input_mode::InputModeStore,
+        step: &mut ModeStep,
+    ) -> Option<Result<(), &'static str>> {
+        #[cfg(unix)]
+        {
+            match crate::input_mode::monotonic_ns() {
+                Some(now) if self.mode_is_reported(store) => store
+                    .for_step(&mut step.late, now)
+                    .map(|read| read.map_err(crate::input_mode::ModeClause::as_str)),
+                _ => Some(self.mode_now(store)),
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = store;
+            self.doorbell.mode_for_step(&mut step.asked)
+        }
+    }
+
+    /// Whether a ring goes on between its steps. A reading that is missing or
+    /// late stops nothing here: the next step waits for its own.
+    fn mode_holds(&self, store: &crate::input_mode::InputModeStore) -> bool {
+        #[cfg(unix)]
+        {
+            let late = crate::input_mode::ModeClause::Stale.as_str();
+            self.mode_now(store)
+                .map_or_else(|why| why == late, |()| true)
+        }
+        #[cfg(windows)]
+        {
+            let _ = store;
+            self.doorbell
+                .newest_mode(crate::console_mode::BETWEEN_STEPS)
+                != Some(Err(crate::input_mode::ModeClause::Cooked.as_str()))
+        }
+    }
+
+    /// From when the first-ring window is counted, for what the store knows of
+    /// it: a wrapper's report, or on Windows, where none comes, the agent's
+    /// first empty box on screen.
+    fn anchor(&self, store: &crate::input_mode::InputModeStore) -> Option<u64> {
+        #[cfg(unix)]
+        {
+            store.anchor()
+        }
+        #[cfg(windows)]
+        {
+            let _ = store;
+            self.doorbell.screen_anchor()
+        }
+    }
+
+    /// Wait for a fresh reading of the input mode before the pane's writer is
+    /// taken, and answer why nothing may be typed, if the reading says so. On
+    /// Unix the mode is read where it is used, and this does nothing.
+    async fn mode_read(&self) -> Result<(), &'static str> {
+        #[cfg(windows)]
+        {
+            let mut asked = None;
+            loop {
+                if let Some(read) = self.doorbell.mode_for_step(&mut asked) {
+                    return read;
+                }
+                real_sleep(txn::SEAM_RETRY).await;
+            }
+        }
+        #[cfg(unix)]
+        Ok(())
     }
 
     /// PRD #2905: notes `frame`, just read from `state`, for the hold after a
@@ -200,6 +423,7 @@ fn frame_of(
 /// the transaction decided on it, then dropped.
 struct DaemonSeam<'g> {
     generation: &'g Generation,
+    step: &'g mut ModeStep,
     /// The registry's repaint nudges ([`AgentPtyRegistry::nudge_repaint`]).
     /// A nudge that started after the ring's admission read and before its
     /// transaction began is still in flight at the first seam; one from later
@@ -223,6 +447,15 @@ impl DaemonSeam<'_> {
 }
 
 impl txn::Seam for DaemonSeam<'_> {
+    fn next_step(&mut self) {
+        *self.step = ModeStep::default();
+    }
+
+    fn watermark(&mut self) -> Option<u64> {
+        let ledger = self.generation.ledger.try_hold()?;
+        Some(ledger.marks().watermark)
+    }
+
     fn read(&mut self) -> Option<txn::SeamRead> {
         self.held = None;
         let ledger = self.generation.ledger.try_hold()?;
@@ -233,6 +466,9 @@ impl txn::Seam for DaemonSeam<'_> {
             .try_lock()
             .ok()?
             .contains_key(&self.generation.agent_id);
+        // Last of what can still be missing: it is used up by being read, and
+        // `None` lets go of every lock above while it is waited for.
+        let read = self.generation.mode_for_step(&mode, self.step)?;
         // Q35-21: read inside the ledger's hold, which keeps every person's
         // op out until the job is enqueued, so no person's op moves the epoch
         // under it. An external edit (`GenerationInput::external_edit`) can
@@ -251,7 +487,7 @@ impl txn::Seam for DaemonSeam<'_> {
                     ..frame
                 }
             },
-            mode: self.generation.mode_now(&mode),
+            mode: read,
             open: self.generation.open(),
         };
         self.held = Some((ledger, bus, mode));
@@ -274,6 +510,9 @@ struct AdmissionReads {
     mode: Result<(), &'static str>,
     anchor: Option<u64>,
     nudge_in_flight: bool,
+    /// The generation's query-wait estimate stands ahead of now
+    /// ([`txn::Admission::redraw_waiting`]).
+    redraw_waiting: bool,
     /// PRD #2905: the frame is inside the hold after a Codex dialog. The tick
     /// and the typed driver ask before they decide, on an earlier frame: one
     /// that showed the dialog, or nothing whole yet, holds nothing there, and
@@ -340,7 +579,84 @@ pub(super) async fn admission_now(admitted: &TypedAdmissionCheck) -> bool {
     }
 }
 
+/// Whether the pane still reads single keys, read for one step of a typed
+/// press (its paste, then its Enter). What is not there yet is asked again
+/// after a short async sleep, until `deadline` at the latest, and still missing
+/// then reads as no.
+async fn mode_for_step(generation: &Generation, deadline: Instant) -> bool {
+    // The evidence bounds its own wait; this one is for a contended store.
+    #[cfg(windows)]
+    let evidence = crate::console_mode::ANSWER_WAIT;
+    #[cfg(unix)]
+    let evidence = crate::input_mode::MODE_LATE_WAIT;
+    let until = (Instant::now() + evidence + ADMISSION_CONTENDED_WAIT).min(deadline);
+    let mut step = ModeStep::default();
+    loop {
+        let read = generation
+            .mode
+            .try_lock()
+            .ok()
+            .and_then(|store| generation.mode_for_step(&store, &mut step));
+        match read {
+            Some(Ok(())) => return true,
+            Some(Err(clause)) => {
+                tracing::debug!(
+                    target: "doorbell",
+                    agent_id = %generation.agent_id,
+                    clause,
+                    "typed press: the pane's input mode refuses this step"
+                );
+                return false;
+            }
+            None if Instant::now() >= until => return false,
+            None => real_sleep(txn::SEAM_RETRY).await,
+        }
+    }
+}
+
 impl AgentPtyRegistry {
+    /// Write `frame` now when it is a terminal's own report and a ring holds
+    /// `agent_id`'s writer ([`ReportLane`]); any other frame, one no ring
+    /// takes, and one whose pane is no longer `live` (`None`: ask again) when
+    /// the ring gets to it, comes back for the usual way.
+    pub(crate) async fn write_during_ring(
+        &self,
+        agent_id: &str,
+        frame: UserFrame,
+        live: impl Fn() -> Option<bool> + Send + 'static,
+    ) -> DuringRing {
+        let frame = Box::new(frame);
+        let handles = {
+            let inner = self.inner.lock();
+            inner
+                .agents
+                .get(agent_id)
+                .map(|agent| (Arc::clone(&agent.bus), Arc::clone(&agent.doorbell)))
+        };
+        let Some((bus, doorbell)) = handles else {
+            return DuringRing::NotTaken(frame);
+        };
+        if !bus.input().passes_a_ring(frame.bytes()) {
+            return DuringRing::NotTaken(frame);
+        }
+        let answer = match doorbell.reports.offer(frame, live) {
+            Ok(answer) => answer,
+            Err(frame) => return DuringRing::NotTaken(frame),
+        };
+        let gone = || DuringRing::Written(Err(PtyWriterThread::gone()));
+        match answer.await {
+            Ok(ReportAnswer::Submitted(write)) => match write.0.await {
+                Ok(done) => DuringRing::Written(done.result),
+                Err(_) => gone(),
+            },
+            Ok(ReportAnswer::Held) => DuringRing::Held,
+            Ok(ReportAnswer::NotTaken(frame)) => DuringRing::NotTaken(frame),
+            // The lane answers every offer it takes; this is its lock
+            // poisoned.
+            Err(_) => gone(),
+        }
+    }
+
     /// `agent_id`'s handles, when it still holds `pane_id`.
     pub(crate) fn doorbell_generation(&self, pane_id: &str, agent_id: &str) -> Option<Generation> {
         let inner = self.inner.lock();
@@ -534,6 +850,11 @@ impl AgentPtyRegistry {
         let state = generation.bus.state.try_lock().ok()?;
         let store = generation.mode.try_lock().ok()?;
         let epoch = generation.bus.input().epoch();
+        let redraw_waiting = generation
+            .bus
+            .input()
+            .query_wait_estimate()
+            .is_some_and(|at| Instant::now() < at);
         let (frame, ready, shown, after_dialog) = match &typing {
             Ok(typing) => {
                 let (frame, ready, shown) =
@@ -557,8 +878,9 @@ impl AgentPtyRegistry {
             ready,
             shown,
             mode: generation.mode_now(&store),
-            anchor: store.anchor(),
+            anchor: generation.anchor(&store),
             nudge_in_flight: false,
+            redraw_waiting,
             after_dialog,
             typing,
             epoch,
@@ -591,7 +913,16 @@ impl AgentPtyRegistry {
             Ok(typing) => typing,
             Err(clause) => return Some(clause),
         };
-        if let Err(clause) = generation.mode_now(&generation.mode.lock().unwrap()) {
+        // On Windows the first reading is asked for here. Until it is in, the
+        // mode refuses nothing: a ring waits for a reading of its own.
+        #[cfg(windows)]
+        let mode = generation
+            .doorbell
+            .newest_mode(crate::console_mode::WHILE_WAITING)
+            .unwrap_or(Ok(()));
+        #[cfg(unix)]
+        let mode = generation.mode_now(&generation.mode.lock().unwrap());
+        if let Err(clause) = mode {
             return Some(clause);
         }
         // The same clause the publisher gives WAKE (Q18).
@@ -678,7 +1009,7 @@ impl AgentPtyRegistry {
         let Some(now) = crate::input_mode::monotonic_ns() else {
             return true;
         };
-        if !generation.doorbell.wrapped() {
+        if generation.doorbell.settles_from_screen() {
             let touched = generation.bus.input().touched();
             let ready = txn::Frame {
                 touched,
@@ -689,7 +1020,7 @@ impl AgentPtyRegistry {
                 generation.doorbell.note_ready_frame(now);
             }
         }
-        let anchor = generation.mode.lock().unwrap().anchor();
+        let anchor = generation.anchor(&generation.mode.lock().unwrap());
         generation.doorbell.settling(anchor, typing.settle, now)
     }
 
@@ -728,6 +1059,114 @@ impl AgentPtyRegistry {
             .is_some_and(|doorbell| doorbell.suspended())
     }
 
+    /// Whether an attempt that gave up may still have part of its line in
+    /// `agent_id`'s box.
+    pub fn doorbell_left_in_box(&self, agent_id: &str) -> bool {
+        self.generation_doorbell(agent_id)
+            .is_some_and(|doorbell| doorbell.left_in_box().is_some())
+    }
+
+    /// What an attempt left in `generation`'s box, when it can be taken back
+    /// now: the screen shows the start of the deck's line and nothing else, or
+    /// an empty box, and no person's bytes were written since the attempt
+    /// began. `None` too while a lock is contended, and it is asked again.
+    fn removable_now(
+        &self,
+        generation: &Generation,
+        hook_route: bool,
+    ) -> Option<(
+        crate::doorbell_generation::LeftInBox,
+        Typing,
+        txn::Frame,
+        u64,
+    )> {
+        let held = generation.doorbell.left_in_box()?;
+        if !held.due(Instant::now()) || !generation.open() {
+            return None;
+        }
+        let typing = self.doorbell_typing_now(generation, hook_route)?.ok()?;
+        let marks = generation.ledger.try_hold()?.marks();
+        if marks.job_mark != held.left.j0() {
+            // A person's bytes went in since: the box is theirs to clear.
+            generation.doorbell.forget_left_in_box();
+            return None;
+        }
+        let state = generation.bus.state.try_lock().ok()?;
+        let frame = frame_of(&state, typing.profile, Some(held.left.line()));
+        let after_dialog = generation.after_dialog(&state, &frame);
+        drop(state);
+        let nudged = self
+            .repaint_nudges
+            .try_lock()
+            .ok()?
+            .contains_key(&generation.agent_id);
+        (marks.outstanding == 0 && !after_dialog && !nudged && held.left.removable(&frame))
+            .then_some((held, typing, frame, marks.watermark))
+    }
+
+    /// Whether [`Self::take_back_left_line`] has something to do now.
+    pub fn doorbell_take_back_due(&self, pane_id: &str, agent_id: &str, hook_route: bool) -> bool {
+        self.doorbell_generation(pane_id, agent_id)
+            .is_some_and(|generation| self.removable_now(&generation, hook_route).is_some())
+    }
+
+    /// Delete what an attempt that gave up left in the agent's box
+    /// ([`txn::Txn::remove_leftover`]), and lift the suspension once the box shows
+    /// empty, so the doorbell rings again on its schedule. `None` when there
+    /// was nothing to do after all.
+    pub async fn take_back_left_line(
+        self: &Arc<Self>,
+        pane_id: &str,
+        agent_id: &str,
+        hook_route: bool,
+    ) -> Option<RingReport> {
+        let generation = self.doorbell_generation(pane_id, agent_id)?;
+        let stall = self.pty_write_stall_bound();
+        let guard = within_real_time(stall, Arc::clone(&generation.writer).lock_owned()).await?;
+        if !guard.physical_boundary().line_may_start() {
+            return None;
+        }
+        let registry = Arc::clone(self);
+        // Supervised as a ring is: the task owns the writer.
+        tokio::spawn(async move {
+            let evidence = registry.subscribe_doorbell_evidence(&generation.pane_id);
+            // Read again under the writer: a person's bytes may have gone in
+            // while this waited for it.
+            let (held, typing, frame, watermark) =
+                registry.removable_now(&generation, hook_route)?;
+            let txn = txn::Txn::remove_leftover(
+                generation.doorbell.cell(),
+                &held.left,
+                &frame,
+                watermark,
+                Instant::now(),
+            );
+            tracing::info!(
+                target: "doorbell",
+                pane_id = %generation.pane_id,
+                agent_id = %generation.agent_id,
+                attempt = txn.attempt(),
+                "taking back what an earlier doorbell attempt left in the box"
+            );
+            Some(
+                registry
+                    .drive_txn(
+                        &generation,
+                        guard,
+                        txn,
+                        typing.profile,
+                        held.admitted_epoch,
+                        evidence,
+                        || async { true },
+                    )
+                    .await,
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// Whether `agent_id`'s evidence state is waiting for the agent to redraw
     /// after a layout edge (Dirty), which only an agent's own redraw or a
     /// refresh nudge ends.
@@ -743,6 +1182,17 @@ impl AgentPtyRegistry {
                     | crate::evidence_state::EvidenceStatus::Pending { .. }
             )
         })
+    }
+
+    /// How many layout edges no repaint nudge made in `agent_id`'s
+    /// generation, 0 for one that is gone: the doorbell's evidence-refresh
+    /// nudge may fire again in an episode once this moves (issue #2940).
+    pub fn doorbell_outside_edges(&self, agent_id: &str) -> u64 {
+        let bus = {
+            let inner = self.inner.lock();
+            inner.agents.get(agent_id).map(|a| Arc::clone(&a.bus))
+        };
+        bus.map_or(0, |bus| bus.outside_edges())
     }
 
     /// PRD #1666 part 3 (Q35-18b, O1; A1 §4.3, A2 §6, A3 §6.4): whether
@@ -800,6 +1250,11 @@ impl AgentPtyRegistry {
         if generation.doorbell.suspended() {
             return RingReport::before_admission(RingOutcome::Suspended);
         }
+        if let Err(clause) = generation.mode_read().await {
+            return RingReport::before_admission(RingOutcome::Txn(txn::Outcome::NothingWritten(
+                txn::NotTyped::CannotType(clause),
+            )));
+        }
         let stall = self.pty_write_stall_bound();
         // PRD #1666 part 3 (Q35-16, core §4.8): a deck line starts only where
         // the bytes the pane took leave its input in ground or after a lone
@@ -831,7 +1286,8 @@ impl AgentPtyRegistry {
         }
         // The one deadline of the whole hold (plan §2.3): `D` runs from the
         // moment the writer is the ring's, so admission's reads spend the same
-        // budget as the transaction.
+        // budget as the transaction. The transaction moves its own copy while
+        // the echo is late and nobody waits (`Txn::hold_longer`).
         let deadline = Instant::now() + txn::TXN_MAX;
         let registry = Arc::clone(self);
         // Supervised: the task owns the writer, so dropping the caller (a
@@ -881,7 +1337,7 @@ impl AgentPtyRegistry {
             drop(guard);
             return RingReport::before_admission(RingOutcome::Suspended);
         }
-        let mut evidence = self.subscribe_doorbell_evidence(&pane);
+        let evidence = self.subscribe_doorbell_evidence(&pane);
         // Step 1: admission, with nothing written yet. The generation's
         // locks and the pane input state are read by `try_lock` and retried
         // until `D`, the admission check reads the hub the same way, and the
@@ -909,6 +1365,7 @@ impl AgentPtyRegistry {
             mode,
             anchor,
             nudge_in_flight,
+            redraw_waiting,
             after_dialog,
             epoch: admitted_epoch,
             ready: _,
@@ -919,7 +1376,7 @@ impl AgentPtyRegistry {
         // watermark the first seam checks (Q19).
         let ledger_idle = drained && marks.outstanding == 0;
         let now_ns = crate::input_mode::monotonic_ns().unwrap_or(0);
-        if frame.empty_and_ready() && !generation.doorbell.wrapped() {
+        if frame.empty_and_ready() && generation.doorbell.settles_from_screen() {
             generation.doorbell.note_ready_frame(now_ns);
         }
         let settle = typing.as_ref().map_or(Duration::ZERO, |t| t.settle);
@@ -948,6 +1405,7 @@ impl AgentPtyRegistry {
             job_mark: marks.job_mark,
             frame,
             nudge_in_flight,
+            redraw_waiting,
             settling,
             submit_route: caps.hook_route || caps.transcript_route,
             still_admitted: still,
@@ -985,6 +1443,12 @@ impl AgentPtyRegistry {
                     layout_epoch = admission.frame.epoch,
                     settling,
                     nudge_in_flight,
+                    redraw_waiting,
+                    redraw_wait_ms = generation
+                        .bus
+                        .input()
+                        .query_wait_estimate()
+                        .map(|at| at.saturating_duration_since(Instant::now()).as_millis()),
                     still_admitted = still,
                     ?why,
                     "doorbell attempt: not admitted"
@@ -997,6 +1461,10 @@ impl AgentPtyRegistry {
         };
         let typing = typing.expect("an admitted attempt has its typing");
         generation.doorbell.admitted();
+        #[cfg(test)]
+        if let Some(bound) = *self.late_echo_for_test.lock().unwrap() {
+            txn.late_echo_for_test(Instant::now(), bound);
+        }
         // PRD #211: Antigravity's composer was measured drawing the deck's
         // line, every byte of which it took, with a seven-column gap. Such an
         // echo is withdrawn and rung again once, never on the ring right
@@ -1045,6 +1513,37 @@ impl AgentPtyRegistry {
         if txn.attempt() > 1 {
             crate::doorbell::pause_rering_for_test(&pane, "admitted").await;
         }
+        self.drive_txn(
+            &generation,
+            guard,
+            txn,
+            typing.profile,
+            admitted_epoch.epoch(),
+            evidence,
+            still_admitted,
+        )
+        .await
+    }
+
+    /// Run an admitted transaction, or one that takes back what an earlier
+    /// attempt left, to its release.
+    #[allow(clippy::too_many_arguments)]
+    async fn drive_txn<F, Fut>(
+        self: &Arc<Self>,
+        generation: &Generation,
+        guard: tokio::sync::OwnedMutexGuard<PaneWriter>,
+        mut txn: txn::Txn<'_>,
+        profile: &'static crate::doorbell_screen::ScreenProfile,
+        admitted_epoch: u64,
+        mut evidence: tokio::sync::broadcast::Receiver<crate::agent_pty::RingEvidence>,
+        still_admitted: F,
+    ) -> RingReport
+    where
+        F: Fn() -> Fut + Send + Sync,
+        Fut: std::future::Future<Output = bool> + Send,
+    {
+        let pane = generation.pane_id.clone();
+        let agent = generation.agent_id.clone();
         self.doorbell_txn_begin(&agent);
         let line = txn.line().to_string();
         #[cfg(feature = "e2e")]
@@ -1054,13 +1553,16 @@ impl AgentPtyRegistry {
         let mut lost = false;
         let mut asked_at = Instant::now();
         let mut mode_was_usable = true;
+        let mut mode_step = ModeStep::default();
         let mut next: Option<txn::Event> = None;
+        let reports = generation.doorbell.reports.open();
         let outcome = loop {
             let (wake, released) = self.ring_step(
                 &mut txn,
                 next.take(),
-                &generation,
-                typing.profile,
+                generation,
+                &mut mode_step,
+                profile,
                 &line,
                 &guard,
                 &mut job,
@@ -1156,7 +1658,7 @@ impl AgentPtyRegistry {
                 .mode
                 .try_lock()
                 .ok()
-                .map(|store| generation.mode_now(&store).is_ok());
+                .map(|store| generation.mode_holds(&store));
             if let Some(usable) = usable {
                 if !usable && mode_was_usable {
                     pending.push_back(txn::Event::ModeChanged);
@@ -1173,18 +1675,29 @@ impl AgentPtyRegistry {
                     pending.push_back(txn::Event::AdmissionLost);
                 }
             }
+            if job.is_none()
+                && pending.is_empty()
+                && txn.takes_reports()
+                && reports.serve(&guard, &pane)
+            {
+                txn.report_written(Instant::now());
+            }
             let frame = generation
                 .bus
                 .state
                 .try_lock()
                 .ok()
-                .map(|state| frame_of(&state, typing.profile, Some(&line)));
+                .map(|state| frame_of(&state, profile, Some(&line)));
             pending.push_back(frame.map_or(txn::Event::Tick, txn::Event::Frame));
             next = pending.pop_front();
         };
+        drop(reports);
         if !matches!(outcome, txn::Outcome::NothingWritten(_)) {
             generation.doorbell.ring_wrote(txn.gap_withdrew());
         }
+        generation
+            .doorbell
+            .note_left_in_box(txn.leftover(), admitted_epoch, Instant::now());
         // PRD #1666 part 3 (Q35-21, R3 §3.5): Submitted, with no human job
         // since admission: the deck's own verified submit makes the box
         // untouched again, under the writer, iff the ring's own op is the
@@ -1203,10 +1716,7 @@ impl AgentPtyRegistry {
             && ledger.marks().job_mark == txn.j0()
         {
             let ring = crate::composer_probe::epoch::DeckJobId::ring(txn.attempt());
-            let reconciled = generation
-                .bus
-                .input()
-                .reconcile_ring(ring, admitted_epoch.epoch());
+            let reconciled = generation.bus.input().reconcile_ring(ring, admitted_epoch);
             drop(ledger);
             tracing::debug!(
                 target: "doorbell",
@@ -1273,6 +1783,7 @@ impl AgentPtyRegistry {
         txn: &mut txn::Txn<'_>,
         event: Option<txn::Event>,
         generation: &Generation,
+        mode_step: &mut ModeStep,
         profile: &'static crate::doorbell_screen::ScreenProfile,
         line: &str,
         guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
@@ -1281,6 +1792,7 @@ impl AgentPtyRegistry {
     ) -> (Option<Instant>, Option<txn::Outcome>) {
         let mut seam = DaemonSeam {
             generation,
+            step: mode_step,
             nudges: &self.repaint_nudges,
             profile,
             line: line.to_string(),
@@ -1583,6 +2095,13 @@ impl AgentPtyRegistry {
         *self.admission_seam.lock().unwrap() = Some(Box::new(seam));
     }
 
+    /// Test seam: read this registry's panes' input mode through `reader`, for
+    /// the panes spawned after this.
+    #[cfg(all(test, windows))]
+    pub fn set_mode_reader_for_test(&self, reader: crate::console_mode::Reader) {
+        *self.mode_reader.lock().unwrap() = reader;
+    }
+
     #[cfg(test)]
     pub(super) fn admission_seam_run(&self) {
         let seam = self.admission_seam.lock().unwrap().take();
@@ -1597,6 +2116,14 @@ impl AgentPtyRegistry {
     #[cfg(unix)]
     pub(crate) fn set_doorbell_settle_for_test(&self, settle: Option<Duration>) {
         *self.doorbell_settle_for_test.lock().unwrap() = settle;
+    }
+
+    /// Test seam: how long a ring waits for an echo of which nothing shows,
+    /// instead of [`txn::LATE_ECHO_MAX`].
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(crate) fn set_late_echo_for_test(&self, bound: Duration) {
+        *self.late_echo_for_test.lock().unwrap() = Some(bound);
     }
 
     /// Test seam: close the publisher's gate (`true`) so its runs wait, or
@@ -2054,6 +2581,9 @@ impl AgentPtyRegistry {
         let Some(payload) = press_paste(text) else {
             return TypeOutcome::NotTyped(WaitReason::CannotType);
         };
+        if generation.mode_read().await.is_err() {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        }
         let stall = self.pty_write_stall_bound();
         if within_real_time(stall, generation.physical.until_line())
             .await
@@ -2130,6 +2660,7 @@ impl AgentPtyRegistry {
             anchor,
             after_dialog,
             epoch: admitted_epoch,
+            redraw_waiting,
             nudge_in_flight,
             ..
         } = reads;
@@ -2143,7 +2674,10 @@ impl AgentPtyRegistry {
         if !(drained && marks.outstanding == 0) {
             return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
         }
-        if !frame.clean || frame.dialog.is_some() {
+        // Issue #2940: while the agent may still be blocked on a query its
+        // profile says it waits on after a size change, a press is held as a
+        // ring is (`txn::Admission::redraw_waiting`).
+        if !frame.clean || frame.dialog.is_some() || redraw_waiting {
             return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
         }
         // PR #2918: as the ring refuses (`doorbell_txn::admit`): a redraw
@@ -2186,7 +2720,7 @@ impl AgentPtyRegistry {
             }
         }
         let now_ns = crate::input_mode::monotonic_ns().unwrap_or(0);
-        if !generation.doorbell.wrapped() {
+        if generation.doorbell.settles_from_screen() {
             generation.doorbell.note_ready_frame(now_ns);
         }
         if generation.doorbell.settling(anchor, typing.settle, now_ns) || after_dialog {
@@ -2516,6 +3050,12 @@ impl AgentPtyRegistry {
                 .ok()
                 .map(|state| frame_of(&state, profile, None))
         };
+        // The admission read the input mode, and time has passed since: the
+        // agent may have gone back to line editing, or ended and left the
+        // pane to a shell. Read again for the paste, and for the Enter below.
+        if !mode_for_step(generation, deadline).await {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        }
         // Audit A2, the doorbell's rule (`doorbell_txn`'s final seam): before
         // the first byte, no person's operation may have been admitted since
         // the admission's reads (the watermark); after it, none may have
@@ -2585,10 +3125,13 @@ impl AgentPtyRegistry {
         real_sleep(txn::SUBMIT_DELAY.min(deadline.saturating_duration_since(Instant::now()))).await;
         // The re-check before the Enter: still admitted (review R4; review
         // R8: a contended read is asked again here, not on the writer
-        // thread), then, synchronously, still open, no dialog, and nobody
-        // else's bytes went in after the text.
+        // thread), the pane still reading single keys, then, synchronously,
+        // still open, no dialog, and nobody else's bytes went in after the
+        // text.
         let still_admitted = admission_now(admitted).await;
+        let still_single_keys = mode_for_step(generation, deadline).await;
         let fit = still_admitted
+            && still_single_keys
             && generation.open()
             && !written_since()
             && frame_now().is_some_and(|frame| {

@@ -17,11 +17,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::doorbell_activation::{Activation, AgentFacts, LatchedRelease, NoGo, activation};
 use crate::doorbell_switch::DoorbellSwitch;
-use crate::doorbell_txn::{AttemptCounter, AttemptRing, Latch, LatchCell, RingToken};
+use crate::doorbell_txn::{AttemptCounter, AttemptRing, Latch, LatchCell, Leftover, RingToken};
 use crate::event::AgentType;
 
 /// The verdict for a generation of `agent` whose header latched `latch`
@@ -138,6 +138,28 @@ impl DialogQuiet {
     }
 }
 
+/// How long after an attempt gave up the deck takes back what it left in the
+/// box, and how long after each time that did not work; the last for every
+/// later one.
+const TAKE_BACK_AFTER: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
+
+/// What the generation's last attempt left in the box, to be taken back.
+#[derive(Debug, Clone)]
+pub(crate) struct LeftInBox {
+    pub(crate) left: Leftover,
+    /// The box's input epoch at that attempt's admission, which the
+    /// reconcile after a withdrawal compares with.
+    pub(crate) admitted_epoch: u64,
+    tries: usize,
+    not_before: Instant,
+}
+
 /// One generation's doorbell state. See the module documentation.
 pub struct GenerationDoorbell {
     cell: LatchCell,
@@ -151,6 +173,10 @@ pub struct GenerationDoorbell {
     /// terminal, so the master's line discipline is the agent's.
     #[cfg(unix)]
     master: Option<std::os::fd::OwnedFd>,
+    /// Where the pane's input mode is read on Windows, once its program runs
+    /// (PRD #2828).
+    #[cfg(windows)]
+    mode_pane: OnceLock<crate::console_mode::Pane>,
     /// An unwrapped generation's settle anchor: when its first Clean frame
     /// showed the empty ready composer, `CLOCK_MONOTONIC` nanoseconds. Set
     /// once.
@@ -163,6 +189,8 @@ pub struct GenerationDoorbell {
     /// the next one may not: a second misrendered echo in a row stays
     /// suspended rather than withdrawing and ringing again.
     gap_withdrawn: AtomicBool,
+    /// Where a terminal's reports reach a ring that holds the writer.
+    pub(crate) reports: crate::agent_pty::ReportLane,
     /// The e2e build's stand-in editor's executable and the stand-in profile
     /// selected for this generation, when one was.
     #[cfg(feature = "e2e")]
@@ -179,6 +207,15 @@ pub struct GenerationDoorbell {
     switch: DoorbellSwitch,
     /// PRD #2905: the hold after a Codex dialog.
     dialog_quiet: Mutex<DialogQuiet>,
+    /// What the last attempt may have left in the agent's box.
+    left_in_box: Mutex<Option<LeftInBox>>,
+}
+
+impl LeftInBox {
+    /// Whether it is time to take it back.
+    pub(crate) fn due(&self, now: Instant) -> bool {
+        now >= self.not_before
+    }
 }
 
 impl std::fmt::Debug for GenerationDoorbell {
@@ -203,14 +240,18 @@ impl GenerationDoorbell {
             wrapped,
             #[cfg(unix)]
             master: master.and_then(duplicate),
+            #[cfg(windows)]
+            mode_pane: OnceLock::new(),
             unwrapped_anchor: OnceLock::new(),
             first_admitted: AtomicBool::new(false),
             gap_withdrawn: AtomicBool::new(false),
+            reports: crate::agent_pty::ReportLane::default(),
             #[cfg(feature = "e2e")]
             standin: None,
             on_moved: OnceLock::new(),
             switch: DoorbellSwitch::default(),
             dialog_quiet: Mutex::new(DialogQuiet::default()),
+            left_in_box: Mutex::new(None),
         }
     }
 
@@ -312,6 +353,40 @@ impl GenerationDoorbell {
         Some(self.cell.load())
     }
 
+    /// An attempt ended at `now` and left `left` in the box, or nothing. One
+    /// that leaves the same attempt's text again is tried later each time.
+    pub(crate) fn note_left_in_box(&self, left: Option<Leftover>, epoch: u64, now: Instant) {
+        let mut held = self.left_in_box.lock().unwrap_or_else(|e| e.into_inner());
+        *held = left.map(|left| {
+            let tries = held
+                .as_ref()
+                .filter(|before| before.left.attempt() == left.attempt())
+                .map_or(0, |before| before.tries + 1);
+            LeftInBox {
+                left,
+                admitted_epoch: epoch,
+                tries,
+                not_before: now + TAKE_BACK_AFTER[tries.min(TAKE_BACK_AFTER.len() - 1)],
+            }
+        });
+    }
+
+    /// What was left in the box is no longer the deck's to take back.
+    pub(crate) fn forget_left_in_box(&self) {
+        *self.left_in_box.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// What the attempt the doorbell is suspended on left in the box.
+    /// Forgotten once the suspension was lifted: by the user, or by evidence
+    /// that the line was submitted.
+    pub(crate) fn left_in_box(&self) -> Option<LeftInBox> {
+        let mut held = self.left_in_box.lock().unwrap_or_else(|e| e.into_inner());
+        held.take_if(
+            |held| !matches!(self.cell.load(), Latch::Suspended(a, _) if a == held.left.attempt()),
+        );
+        held.clone()
+    }
+
     /// The generation retired: its cell refuses every later move.
     pub fn retire(&self) {
         self.cell.retire();
@@ -326,11 +401,11 @@ impl GenerationDoorbell {
     /// `ECHO` clear on the deck's own PTY master, read now. A wrapped pane's
     /// evidence comes from its wrapper's reports instead.
     pub fn unwrapped_mode(&self) -> Result<(), &'static str> {
-        if self.wrapped {
-            return Err(crate::input_mode::ModeClause::Unverified.as_str());
-        }
         #[cfg(unix)]
         {
+            if self.wrapped {
+                return Err(crate::input_mode::ModeClause::Unverified.as_str());
+            }
             let Some(master) = &self.master else {
                 return Err(crate::input_mode::ModeClause::Unverified.as_str());
             };
@@ -347,10 +422,56 @@ impl GenerationDoorbell {
                 Ok(())
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            Err(crate::input_mode::ModeClause::Unverified.as_str())
+            self.newest_mode(crate::console_mode::WHILE_WAITING)
+                .unwrap_or(Err(crate::input_mode::ModeClause::Unverified.as_str()))
         }
+    }
+
+    /// Read the pane's input mode from `pane` from now on.
+    #[cfg(windows)]
+    pub fn read_mode_from(&self, pane: crate::console_mode::Pane) {
+        let _ = self.mode_pane.set(pane);
+    }
+
+    /// The newest reading of the pane's input mode, and another asked for when
+    /// it is older than `every`; `None` before the first. For what types
+    /// nothing: a card's reason, and whether to go on with a ring.
+    #[cfg(windows)]
+    pub fn newest_mode(&self, every: std::time::Duration) -> Option<Result<(), &'static str>> {
+        match self.mode_pane.get() {
+            Some(pane) => pane.newest(every),
+            None => Some(Err(crate::input_mode::ModeClause::Unverified.as_str())),
+        }
+    }
+
+    /// The input mode for one step that writes: `None` until a reading that
+    /// started after the step was first asked for is in
+    /// ([`crate::console_mode::Pane::for_step`], which says what `step` is).
+    #[cfg(windows)]
+    pub fn mode_for_step(
+        &self,
+        step: &mut Option<std::time::Instant>,
+    ) -> Option<Result<(), &'static str>> {
+        match self.mode_pane.get() {
+            Some(pane) => pane.for_step(step),
+            None => Some(Err(crate::input_mode::ModeClause::Unverified.as_str())),
+        }
+    }
+
+    /// Whether the first-ring window is counted from the agent's first empty
+    /// box on screen. Elsewhere than on Windows a wrapped agent's is counted
+    /// from its wrapper's input-mode report, and on Windows no wrapper sends
+    /// one.
+    pub fn settles_from_screen(&self) -> bool {
+        !self.wrapped || cfg!(windows)
+    }
+
+    /// The first empty box [`Self::note_ready_frame`] noted.
+    #[cfg(windows)]
+    pub fn screen_anchor(&self) -> Option<u64> {
+        self.unwrapped_anchor.get().copied()
     }
 
     /// PRD #1666 part 3 (Q160b, revact29 finding 1): whether the pane's

@@ -1092,6 +1092,99 @@ fn probe_card_updates(updates: &[(serde_json::Value, serde_json::Value)]) -> Vec
         .collect()
 }
 
+/// A card with one message waiting and its doorbell held because the agent
+/// cannot be woken (`needs_fetch`, what a Codex that does not trust the deck's
+/// hooks shows), rendered `width` columns wide at Normal density, as its lines
+/// with the borders trimmed.
+fn needs_fetch_card_rows(width: u16) -> Vec<String> {
+    let mut session = card_stats_session("/home/dev/api-svc");
+    session.status = SessionStatus::Idle;
+    let mut state = AppState::default();
+    state.register_pane("pane-card-stats".into());
+    state
+        .sessions
+        .insert(session.session_id.clone(), session.clone());
+    let record = serde_json::from_value(serde_json::json!({
+        "id": "agent-card-stats", "pane_id_env": "pane-card-stats",
+        "live": session.live_snapshot(),
+        "inbox": {"queued": 1, "fetched": 0, "undeliverable": 0,
+            "wake": "doorbell", "component": null,
+            "wake_stalled": true, "wake_hold": "needs_fetch"}
+    }))
+    .unwrap();
+    state.resync_after_event_gap(&[record]);
+    buffer_to_text(&render_card_to_buffer(
+        &state.sessions["sess-card-stats"],
+        Some("api-svc"),
+        Some(1),
+        CardDensityKind::Normal,
+        0,
+        render_now(),
+        false,
+        width,
+        CardDensityKind::Normal.rendered_height(),
+    ))
+    .lines()
+    .map(|line| line.trim_matches(['│', ' ']).to_string())
+    .collect()
+}
+
+/// Scenario: Render a card with one message waiting whose doorbell is held because the agent cannot be woken (`needs_fetch`, as for a Codex that does not trust the deck's hooks), as wide as a dashboard card and as a narrow one. On the dashboard card the hold line wraps over the card's empty rows, so both things to do, `inbox fetch` and reinstalling the deck integration, are on screen; on the narrow card it takes three rows and the last ends with `…` after a whole word.
+#[spec("inbox/status/046")]
+#[test]
+fn status_046_the_held_codex_hint_wraps_on_the_card() {
+    let words = inbox_display_words();
+    let glyph = words["glyph"].as_str().unwrap();
+    let line = format!(
+        "{glyph}1 {}",
+        words["wakeHolds"]["needs_fetch"].as_str().unwrap()
+    );
+    assert!(line.contains("reinstall the deck integration"), "{line}");
+
+    let card = needs_fetch_card_rows(59);
+    let first = card
+        .iter()
+        .position(|row| row.starts_with(&format!("{glyph}1 ")))
+        .unwrap_or_else(|| panic!("the card has a hold row:\n{}", card.join("\n")));
+    let rows: Vec<&str> = card[first..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|row| !row.is_empty() && !row.starts_with('└') && !row.starts_with("Prmt:"))
+        .collect();
+    assert_eq!(
+        rows.join(" "),
+        line,
+        "the whole hint is on the dashboard card:\n{}",
+        card.join("\n")
+    );
+    assert!(rows.len() > 1, "{}", card.join("\n"));
+    insta::assert_snapshot!("held_codex_hint_dashboard_card", card.join("\n"));
+
+    let narrow = needs_fetch_card_rows(34);
+    let first = narrow
+        .iter()
+        .position(|row| row.starts_with(&format!("{glyph}1 ")))
+        .unwrap_or_else(|| panic!("the narrow card has a hold row:\n{}", narrow.join("\n")));
+    let rows: Vec<&str> = narrow[first..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|row| !row.is_empty() && !row.starts_with('└') && !row.starts_with("Prmt:"))
+        .collect();
+    assert_eq!(rows.len(), 3, "{}", narrow.join("\n"));
+    let shown = rows.join(" ");
+    let kept = shown.strip_suffix('…').unwrap_or_else(|| {
+        panic!(
+            "the narrow card cuts the hint with …:\n{}",
+            narrow.join("\n")
+        )
+    });
+    assert!(
+        line.starts_with(&format!("{kept} ")),
+        "the narrow card cuts the hint after a whole word, not inside one: {shown:?}"
+    );
+    insta::assert_snapshot!("held_codex_hint_narrow_card", narrow.join("\n"));
+}
+
 /// Scenario: Hydrate each held-typing cause into an idle or thinking card with no pending mail, then clear it on that same card. Its shared explanation must appear while held and disappear on the next snapshot.
 #[spec("inbox/probe/017")]
 #[test]

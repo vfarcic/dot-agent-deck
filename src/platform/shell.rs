@@ -184,6 +184,52 @@ pub fn cmd_exe_path(path: &str) -> String {
     format!("\"{path}\"")
 }
 
+/// What keeps an argument from reaching the program a batch file starts as the
+/// one argument it was (audit N1, PRD #2828). Each place that hands arguments
+/// to a batch file asks [`batch_arg_risk`] and words its own refusal, so the
+/// rule is in one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchArgRisk {
+    /// A line break, at which `cmd.exe` would end the command.
+    LineBreak,
+    /// A `"` with a blank anywhere after it. A batch file hands on its `%*` as
+    /// it got it, and [`cmd_exe_batch_arg`] writes a quote inside an argument
+    /// as `""`. Microsoft's C runtime since 2008 reads that as a quote and stays
+    /// inside the quotes, but `CommandLineToArgvW` and older runtimes leave the
+    /// quotes there, so a blank after it ends the argument, and the text after
+    /// it could add a flag of its own.
+    QuoteThenBlank,
+}
+
+/// What of [`BatchArgRisk`] `arg` has, if anything.
+pub fn batch_arg_risk(arg: &str) -> Option<BatchArgRisk> {
+    if arg.contains(['\r', '\n']) {
+        Some(BatchArgRisk::LineBreak)
+    } else if arg
+        .find('"')
+        .is_some_and(|at| arg[at..].contains([' ', '\t']))
+    {
+        Some(BatchArgRisk::QuoteThenBlank)
+    } else {
+        None
+    }
+}
+
+/// Whether `line`, which starts a batch file, is longer than it can be given.
+///
+/// `cmd.exe` takes lines of 8,191 UTF-16 units. That is the line as it is
+/// started, where each `"`, `%` and `!` is the name of a variable
+/// ([`cmd_exe_batch_arg`]), so that text is counted and not the arguments'
+/// own. It holds for the batch file's own line too, in which the arguments,
+/// shorter by then, come after the path of what it starts: 600 units are left
+/// for that, and for `cmd.exe`'s own path and switches.
+pub fn batch_line_too_long(line: &CmdExeLine) -> bool {
+    const MOST: usize = 8_191 - 600;
+    line.args
+        .iter()
+        .any(|arg| arg.encode_utf16().count() > MOST)
+}
+
 /// `arg` as one argument a batch file reads in its `%*`, written as one word of a
 /// [`cmd_exe_line`], or why it cannot be (a line break, which `cmd.exe` would
 /// end the command at, or a NUL).
@@ -241,6 +287,46 @@ pub fn one_cmd_exe_line(command: &str) -> Result<&str, &'static str> {
     Ok(line)
 }
 
+/// Why nothing that needs `cmd.exe` is started in `folder`, a network path
+/// (PRD #2828): `cmd.exe` cannot have one as its working folder and carries on
+/// in `C:\Windows`. What to do comes first, as in a team's refusal.
+pub fn no_cmd_exe_on_the_network(folder: &str) -> String {
+    format!(
+        "connect the share to a drive letter, for example Z:, and start the agent there: {folder} \
+         is a network path, and Windows' `cmd.exe`, which this command needs, cannot run in one"
+    )
+}
+
+/// [`no_cmd_exe_on_the_network`] for the folder this process works in, for a
+/// program that is about to start `cmd.exe` in it.
+#[cfg(windows)]
+pub fn cmd_exe_refusal_here() -> Option<String> {
+    let here = std::env::current_dir().ok()?;
+    is_network_path(&here).then(|| no_cmd_exe_on_the_network(&shown_folder(&here)))
+}
+
+/// Whether `path` names a share (`\\server\share`), in which `cmd.exe` cannot
+/// work. A drive letter for a share is not one: `cmd.exe` works there.
+#[cfg(windows)]
+pub fn is_network_path(path: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        // `\\.\UNC\server\share`, and `\\?\unc\…`, which Windows reads alike.
+        Prefix::DeviceNS(name) | Prefix::Verbatim(name) => name.eq_ignore_ascii_case("UNC"),
+        _ => false,
+    }
+}
+
+/// `folder` as a message names it.
+#[cfg(windows)]
+pub fn shown_folder(folder: &std::path::Path) -> String {
+    super::paths::shown(&folder.to_string_lossy())
+}
+
 /// `shell`, ready to run the command line `command`: `<shell> -c <command>` on
 /// Unix, and `cmd.exe` with [`cmd_exe_line`] on Windows, which refuses a command
 /// of more than one line ([`one_cmd_exe_line`]).
@@ -252,6 +338,7 @@ pub fn shell_command(shell: &str, command: &str) -> std::io::Result<std::process
     } else {
         started.arg(shell_command_flag()).arg(command);
     }
+    super::helper::HelperCommand::as_helper(&mut started);
     skip_working_directory(&mut started);
     Ok(started)
 }
@@ -259,6 +346,60 @@ pub fn shell_command(shell: &str, command: &str) -> std::io::Result<std::process
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2828: a share is one however its path spells it.
+    #[cfg(windows)]
+    #[test]
+    fn every_spelling_of_a_share_is_a_network_path() {
+        for share in [
+            r"\\server\share\proj",
+            r"//server/share/proj",
+            r"\\?\UNC\server\share\proj",
+            r"\\?\unc\server\share\proj",
+            r"\\.\UNC\server\share\proj",
+            r"\\.\unc\server\share",
+        ] {
+            let share = std::path::Path::new(share);
+            assert!(is_network_path(share), "{}", share.display());
+            assert!(crate::platform::fsperm::is_on_network(share));
+        }
+        for local in [
+            r"C:\proj",
+            r"\\?\C:\proj",
+            r"\\.\C:\UNC",
+            r"UNC\server\share",
+        ] {
+            assert!(!is_network_path(std::path::Path::new(local)), "{local}");
+        }
+    }
+
+    /// Audit N1: what `CommandLineToArgvW` would split after a quote, wherever
+    /// the blank is, and a line break, are found; text without them is not.
+    #[test]
+    fn what_a_batch_file_would_not_hand_on_whole_is_found() {
+        for split in [
+            r#"x" --flag "y"#,
+            r#"x"y --flag z"#,
+            "x\"\t--flag",
+            r#"" a"#,
+        ] {
+            assert_eq!(
+                batch_arg_risk(split),
+                Some(BatchArgRisk::QuoteThenBlank),
+                "{split:?}"
+            );
+        }
+        for broken in ["one\ntwo", "one\rtwo", "a \"b\nc"] {
+            assert_eq!(
+                batch_arg_risk(broken),
+                Some(BatchArgRisk::LineBreak),
+                "{broken:?}"
+            );
+        }
+        for whole in ["fix the tests", r#"say "hi"&calc"#, "a b\"c", r#""""#, ""] {
+            assert_eq!(batch_arg_risk(whole), None, "{whole:?}");
+        }
+    }
 
     /// What `cmd.exe` is asked to run, and the variables it starts with.
     fn line(command: &str) -> (String, Vec<&'static str>) {

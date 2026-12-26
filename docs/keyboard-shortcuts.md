@@ -206,6 +206,10 @@ In each dialog, `Up` / `Down` (or `k` / `j`) choose, `Enter` confirms, and a but
 
 The Quit, Close, Stop and configuration confirmations discard keys typed ahead before they opened. A choice or button the terminal cannot show in full cannot be chosen: press `Esc` or make the terminal larger. The Schedules manager's delete confirmation, the star prompt and the directory picker lack that protection, so enlarge a tiny terminal before answering them.
 
+### Pasting into a text field
+
+In the TUI, your terminal's paste key puts text into the dashboard filter, the **Rename** field, the directory picker's filter, and the **Name** and **Command** of the New Agent form. Line breaks become spaces, and nothing is submitted until you press `Enter`. With no text field open, a paste does nothing. The desktop app's text fields take your platform's usual paste key.
+
 ## Customizing Keybindings
 
 Remap shortcuts in an optional file, `~/.config/dot-agent-deck/keybindings.toml`. `DOT_AGENT_DECK_KEYBINDINGS` overrides the path. The TUI reads it when it starts, so restart the TUI after editing; each TUI reads its own file.

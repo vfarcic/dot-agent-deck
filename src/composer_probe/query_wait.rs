@@ -19,7 +19,11 @@
 //! query notes. O1 (Q35-18b) reads it: the doorbell tick's evidence-refresh
 //! nudge waits for it through [`nudge_due`], which decides when a nudge is
 //! sent and nothing about safety. O5's admission hint (Q35-19) is to read
-//! [`QueryWaitEstimate::estimate`]. Reading it writes nothing.
+//! [`QueryWaitEstimate::estimate`]. The doorbell's ring admission reads it
+//! too (`txn::Admission::redraw_waiting`, issue #2940): a ring types nothing
+//! while it stands ahead, because a frame drawn between two of the agent's
+//! waits can be Clean while the next wait still holds its input back, and is
+//! asked again at the next ring. Reading it writes nothing.
 
 use std::time::{Duration, Instant};
 

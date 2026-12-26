@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { plainPath } from "./displayText";
+import { startRefusalWords } from "./startRefusal";
+import { isWindowsPath, windowsCommandWord } from "./windowsCommand";
 
 /**
  * PRD #1885 — the desktop half of the trust prompt, `Review project commands`.
@@ -338,9 +341,17 @@ export function reviewToken(review: Pick<ShownReview, "id" | "view">): string {
 export function reviewDeckChangedNotice(review: Pick<ShownReview, "busy" | "deckName"> & { view: Pick<ProjectTrustView, "project" | "orchestration"> }): { message: string; detail?: string } {
   if (!review.busy) return { message: REVIEW_DECK_CHANGED };
   const deck = review.deckName === undefined ? "the daemon it was sent to" : `daemon ${review.deckName}`;
+  const { project, orchestration } = review.view;
+  const word = isWindowsPath(project) ? windowsCommandWord : (text: string) => text;
+  const folder = word(plainPath(project));
+  const name = word(orchestration);
   return {
     message: `The project commands review was closed because the selected daemon changed. Nothing was started, but the approval already sent may still be recorded on ${deck}`,
-    detail: `to undo it, run dot-agent-deck trust revoke ${review.view.project} --orchestration ${review.view.orchestration} on that daemon's host`,
+    // Without the name the command would revoke the project's other approvals
+    // too, so there is none; a changed text voids this approval alone.
+    detail: folder === undefined || name === undefined
+      ? "to undo it, change a command or prompt of that orchestration in the project's .dot-agent-deck.toml on that daemon's host, and the daemon asks again before it starts it. No command is shown, because the project's folder or the orchestration's name is not safe to paste into a Windows terminal"
+      : `to undo it, run dot-agent-deck trust revoke ${folder} --orchestration ${name} on that daemon's host`,
   };
 }
 
@@ -397,7 +408,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
     try {
       answer = await runtime.projectTrustState(target);
     } catch (cause) {
-      return { kind: "refused", reason: `Nothing was started: the orchestration's approval could not be checked (${messageOf(cause)}).` };
+      return { kind: "refused", reason: `Nothing was started: the orchestration's approval could not be checked (${startRefusalWords(messageOf(cause))}).` };
     }
     if (answer.kind === "unsupported") return { kind: "refused", reason: answer.reason };
     const { kind: _kind, ...view } = answer;
@@ -454,7 +465,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
           // Said below, with the deck's own refusal.
         }
       }
-      update({ ...asked, busy: false, error: message });
+      update({ ...asked, busy: false, error: startRefusalWords(message) });
     }
   }, [runtime, show]);
 

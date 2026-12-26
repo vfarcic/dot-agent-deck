@@ -32,6 +32,7 @@
 
 use dot_agent_deck::agent_pty::is_valid_display_name;
 use dot_agent_deck::daemon_client::GatedQuery;
+use dot_agent_deck::platform::paths::{pasted_untrusted_folder, pasted_untrusted_word};
 use dot_agent_deck::trust_diff::{ReviewChange, shown_name};
 use dot_agent_deck::untrusted_text::escape_control_and_bidi;
 use serde::Serialize;
@@ -39,6 +40,9 @@ use tauri::{State, Webview};
 
 use crate::dto::{safe_message, validate_pasted_project_path};
 use crate::terminal::DesktopState;
+
+/// The command that approves an orchestration on the deck's host.
+const APPROVE_VERB: &str = "dot-agent-deck trust approve";
 
 /// The longest digest accepted from the webview. The daemon's is a SHA-256 in
 /// lowercase hex, 64 characters; anything longer is not one.
@@ -204,14 +208,46 @@ macro_rules! review_from_view {
 /// The refusal for a deck too old to answer trust requests. Names the command
 /// that approves the orchestration on the deck's host, as the daemon's own
 /// refusals do.
+///
+/// On a Windows host, which its path tells, a name or folder from the project
+/// that a shell there could take for something else is not in the command
+/// ([`pasted_untrusted_word`], PRD #2828), as in the daemon's own refusals: the
+/// command without the name covers every orchestration, and a folder like that
+/// is renamed first. Nobody is sent into the folder, where `cmd.exe` would run
+/// the project's own `dot-agent-deck.bat`.
 pub(crate) fn older_deck_refusal(path: &str, orchestration: &str) -> String {
+    let on_windows = path.starts_with(r"\\")
+        || matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic());
+    let from_the_tui = "and start the orchestration from the TUI there";
+    let how = if on_windows {
+        match (
+            pasted_untrusted_folder(path, true),
+            pasted_untrusted_word(orchestration, true),
+        ) {
+            (Ok(folder), Some(name)) => format!(
+                "review and approve them with `{APPROVE_VERB} {folder} --orchestration {name}` \
+                 {from_the_tui}"
+            ),
+            (Ok(folder), None) => format!(
+                "review and approve them with `{APPROVE_VERB} {folder}`, which covers every \
+                 orchestration of the project, {from_the_tui}"
+            ),
+            (Err(first), _) => format!(
+                "{first}, then choose the orchestration here again to see the command that \
+                 approves it"
+            ),
+        }
+    } else {
+        format!(
+            "review and approve them with `{APPROVE_VERB} {path} --orchestration {orchestration}` \
+             {from_the_tui}"
+        )
+    };
     safe_message(format!(
         "This deck's daemon is older than this app and cannot show the review of the \
          orchestration's commands and prompts, so nothing was started. Upgrade that deck's \
-         daemon, or on its host review and approve them with `dot-agent-deck trust approve \
-         {} --orchestration {}` and start the orchestration from the TUI there.",
-        escape_control_and_bidi(path),
-        escape_control_and_bidi(orchestration),
+         daemon, or on its host {}.",
+        escape_control_and_bidi(&how),
     ))
 }
 
@@ -641,6 +677,43 @@ mod tests {
         assert!(reason.contains("--orchestration review"), "{reason}");
         assert!(reason.contains("nothing was started"), "{reason}");
         assert!(!reason.contains('\u{1b}'), "{reason}");
+    }
+
+    /// PRD #2828: for a deck on Windows the command is quoted for both shells
+    /// there, and holds no name or folder one of them could take for something
+    /// else.
+    #[test]
+    fn the_older_deck_refusal_shows_no_hostile_windows_command() {
+        for (path, name, how) in [
+            (
+                r"C:\a b",
+                "my team",
+                r#"host review and approve them with `dot-agent-deck trust approve "C:\a b" --orchestration "my team"` and"#,
+            ),
+            (
+                r"C:\a",
+                "$ & calc & ",
+                r"host review and approve them with `dot-agent-deck trust approve C:\a`, which covers every orchestration of the project, and start the orchestration from the TUI there.",
+            ),
+            (
+                r"C:\$a",
+                "team",
+                r"host rename the folder C:\$a, whose name has a character a Windows terminal could misread ($), then choose the orchestration here again to see the command that approves it.",
+            ),
+            (
+                r"\\?\C:\proj",
+                "team",
+                r"host review and approve them with `dot-agent-deck trust approve C:\proj --orchestration team` and",
+            ),
+            (r"\\?\C:\$a", "team", r"host rename the folder C:\$a, whose"),
+        ] {
+            let reason = older_deck_refusal(path, name);
+            assert!(reason.contains(how), "{reason}");
+        }
+        assert!(
+            older_deck_refusal("/srv/a b", "my team")
+                .contains("`dot-agent-deck trust approve /srv/a b --orchestration my team`")
+        );
     }
 
     /// Issue #2330: a decline whose digest is not one is refused before any

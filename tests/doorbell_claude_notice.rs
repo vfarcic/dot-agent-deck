@@ -1146,3 +1146,201 @@ fn doorbell_036_a_long_notice_stands_under_a_full_screens_last_line() {
         wrong.join("\n")
     );
 }
+
+/// Scenario: Replay two recorded screens of Claude Code 2.1.353 after its first turn, 81 and 119 columns wide, where it draws a tip in two colours right above its empty input box: both read as ready, so the doorbell wakes the agent, and so does a longer tip that starts left of the middle. Then change the tip's row: one cell further left or right, cut short, with a column gap, with its colour changing elsewhere or twice, with a background, in bold part-way, under a row of a list, or starting where a list starts an entry. Each of those is refused.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_tip_in_two_colours_leaves_the_composer_ready() {
+    const TIP: &str = "talk with Claude out loud · /voice call";
+    let mut wrong = Vec::new();
+    for cols in [81, 119] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "tests/fixtures/claude-inbox/tip/claude-2.1.353-47x{cols}.bin"
+        ));
+        let real = Grid::parse(&std::fs::read(path).expect("the recording"), 47, cols);
+        let tip_row = usize::from(upper_rule(&real)) - 1;
+        let row = real.cells[tip_row].clone();
+        let first = row.iter().position(|c| !c.blank()).expect("the tip");
+        let shown: String = row[first..].iter().map(GridCell::shown).collect();
+        assert_eq!(shown.trim_end(), TIP, "{cols} columns");
+        assert_eq!(first, right_aligned(&real, TIP), "{cols} columns");
+        let command = first + TIP.chars().position(|c| c == '/').unwrap();
+        assert_ne!(row[first].fg, row[command].fg, "{cols}: two colours");
+
+        // The row changed by `change`, on the recorded screen.
+        let with = |change: &dyn Fn(&mut Vec<GridCell>)| {
+            let mut grid = real.clone();
+            change(&mut grid.cells[tip_row]);
+            grid
+        };
+        let mut cases: Vec<(&str, bool, Grid)> = vec![
+            ("the recorded tip", true, real.clone()),
+            (
+                "one cell further left",
+                false,
+                with(&|row| row.rotate_left(1)),
+            ),
+            (
+                "one cell further right",
+                false,
+                with(&|row| row.rotate_right(1)),
+            ),
+            (
+                "cut short",
+                false,
+                with(&|row| row.iter_mut().skip(command + 6).for_each(|c| *c = blank())),
+            ),
+            (
+                "a column gap",
+                false,
+                with(&|row| {
+                    row.remove(first - 1);
+                    row.insert(command - 1, blank());
+                }),
+            ),
+            (
+                "the colour changing inside a word",
+                false,
+                with(&|row| row[command].fg = row[first].fg),
+            ),
+            (
+                "the colour changing before the separator",
+                false,
+                with(&|row| row[command - 2].fg = row[command].fg),
+            ),
+            (
+                "a third colour",
+                false,
+                with(&|row| row[first].fg = vt100::Color::Idx(160)),
+            ),
+            (
+                "a background",
+                false,
+                with(&|row| row[command].bg = vt100::Color::Idx(237)),
+            ),
+            (
+                "a bold character",
+                false,
+                with(&|row| row[command].bold = true),
+            ),
+        ];
+        let mut under_a_list = real.clone();
+        under_a_list.cells[tip_row - 1][4] = GridCell {
+            text: "/".into(),
+            ..blank()
+        };
+        cases.push(("a row above it", false, under_a_list));
+        // The tip with more text in front of it, from column `start` on.
+        let longer = |start: usize| {
+            with(&|row| {
+                let letter = GridCell {
+                    text: "a".into(),
+                    ..row[first].clone()
+                };
+                row[start..first].fill(letter);
+            })
+        };
+        cases.push(("starting left of the middle", true, longer(5)));
+        cases.push(("starting at the list indent", false, longer(4)));
+
+        for (name, expected, grid) in cases {
+            let ready = (CLAUDE_PROFILE.ready)(&grid);
+            let empty_and_ready = CLAUDE_PROFILE.empty_and_ready(&grid);
+            if ready != expected || empty_and_ready != expected {
+                wrong.push(format!(
+                    "{cols} columns, {name}: ready={ready}, empty_and_ready={empty_and_ready}, expected {expected}: {:?}",
+                    grid.text_from(tip_row as u16, 0)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Scenario: Take the recorded screens of Claude Code 2.1.353 at 81 and 119 columns and draw, on the row right above its empty input box, the `/buddy` hint it shows there, each letter in its own colour, ending two cells short of the right edge with a blank row above: the box reads as ready, so the doorbell can check it and wake the agent. The same hint one cell further left or right, with a space inside, with two letters in one colour (one such pair is allowed in the terminal's own sixteen colours, as the dark-ansi theme draws it), with a background, or under a row of a list is refused.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_hint_in_a_colour_per_letter_leaves_the_composer_ready() {
+    let mut wrong = Vec::new();
+    for cols in [81, 119] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "tests/fixtures/claude-inbox/tip/claude-2.1.353-47x{cols}.bin"
+        ));
+        let real = Grid::parse(&std::fs::read(path).expect("the recording"), 47, cols);
+        let row = usize::from(upper_rule(&real)) - 1;
+        assert_eq!(
+            real.row_extent(row as u16 - 1),
+            0,
+            "{cols}: a blank row above"
+        );
+        // The hint drawn from column `start`, each letter in its colour,
+        // with `gap` blank cells after its third letter.
+        let hint = |start: usize, gap: usize| {
+            let mut grid = real.clone();
+            let cells = &mut grid.cells[row];
+            *cells = vec![blank(); usize::from(cols)];
+            for (i, (letter, [r, g, b])) in BUDDY.iter().enumerate() {
+                let at = start + i + if i >= 3 { gap } else { 0 };
+                cells[at] = GridCell {
+                    text: letter.to_string(),
+                    fg: vt100::Color::Rgb(*r, *g, *b),
+                    ..blank()
+                };
+            }
+            grid
+        };
+        let at = usize::from(cols) - 2 - BUDDY.len();
+        let recorded = hint(at, 0);
+        let mut cases: Vec<(&str, bool, Grid)> = vec![
+            ("the hint", true, recorded.clone()),
+            ("one cell further left", false, hint(at - 1, 0)),
+            ("one cell further right", false, hint(at + 1, 0)),
+            ("a space inside", false, hint(at - 1, 1)),
+        ];
+        let mut same = recorded.clone();
+        same.cells[row][at + 4].fg = same.cells[row][at + 3].fg;
+        cases.push(("two letters in one colour", false, same));
+        // The terminal's own sixteen colours, as 2.1.357's dark-ansi theme
+        // draws the hint (recorded 2026-12-24): one pair shares a colour.
+        let ansi = |colours: [u8; 6]| {
+            let mut grid = recorded.clone();
+            for (i, colour) in colours.into_iter().enumerate() {
+                grid.cells[row][at + i].fg = vt100::Color::Idx(colour);
+            }
+            grid
+        };
+        cases.push(("the dark-ansi hint", true, ansi([9, 9, 11, 10, 12, 13])));
+        cases.push((
+            "two pairs in one colour",
+            false,
+            ansi([9, 9, 11, 10, 10, 13]),
+        ));
+        cases.push(("a typed prefix marked", false, ansi([9, 9, 9, 12, 12, 12])));
+        cases.push((
+            "a pair in an indexed colour",
+            false,
+            ansi([99, 99, 11, 10, 12, 13]),
+        ));
+        let mut background = recorded.clone();
+        background.cells[row][at + 2].bg = vt100::Color::Idx(237);
+        cases.push(("a background", false, background));
+        let mut under_a_list = recorded.clone();
+        under_a_list.cells[row - 1][4] = GridCell {
+            text: "/".into(),
+            ..blank()
+        };
+        cases.push(("a row above it", false, under_a_list));
+
+        for (name, expected, grid) in cases {
+            let ready = (CLAUDE_PROFILE.ready)(&grid);
+            let empty_and_ready = CLAUDE_PROFILE.empty_and_ready(&grid);
+            if ready != expected || empty_and_ready != expected {
+                wrong.push(format!(
+                    "{cols} columns, {name}: ready={ready}, empty_and_ready={empty_and_ready}, expected {expected}: {:?}",
+                    grid.text_from(row as u16, 0)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

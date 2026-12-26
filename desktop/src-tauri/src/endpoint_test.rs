@@ -68,7 +68,7 @@ use serde::Serialize;
 use dot_agent_deck::daemon_client::Endpoint;
 use dot_agent_deck::daemon_protocol::PROTOCOL_VERSION;
 
-use crate::daemon_bridge::{HandshakeInfo, hello};
+use crate::daemon_bridge::{DECK_REPLY_TIMEOUT, HandshakeInfo, hello_or_failure};
 use crate::dto::{ConnectionStatus, safe_display_text};
 use crate::endpoint_tunnels::EndpointTunnels;
 use crate::settings::{
@@ -387,14 +387,21 @@ async fn test_local(tunnels: &EndpointTunnels) -> EndpointTestReport {
     // `disclosure_known` with empty lists is what the panel renders as "none".
     report.disclosure_known = true;
     match tunnels.acquire(&endpoint).await {
-        Ok(lease) => match hello(lease.address()).await {
+        Ok(lease) => match hello_or_failure(lease.address()).await {
             Ok((info, _)) => apply_handshake(&mut report, &info),
-            Err(error) => {
+            Err(failure) => {
                 report.state = EndpointTestState::DeckNotAnswering;
-                report.detail = Some(safe_display_text(error));
-                report.message = format!(
-                    "No daemon answered at {deck}. Start DOT Deck on this machine, then test again."
-                );
+                report.detail = Some(safe_display_text(failure.text));
+                report.message = if failure.timed_out {
+                    format!(
+                        "The daemon at {deck} did not answer within {} seconds. It may be stuck. Restart it on this machine, then test again.",
+                        DECK_REPLY_TIMEOUT.as_secs()
+                    )
+                } else {
+                    format!(
+                        "No daemon answered at {deck}. Start DOT Deck on this machine, then test again."
+                    )
+                };
             }
         },
         Err(error) => {
@@ -509,12 +516,16 @@ async fn test_remote(
         }
     };
 
-    match hello(lease.address()).await {
+    match hello_or_failure(lease.address()).await {
         Ok((info, _)) => apply_handshake(&mut report, &info),
-        Err(error) => {
+        Err(failure) => {
             report.state = EndpointTestState::DeckNotAnswering;
-            report.detail = Some(safe_display_text(error));
-            report.message = message_for(report.state, &deck, None);
+            report.detail = Some(safe_display_text(failure.text));
+            report.message = if failure.timed_out {
+                dot_agent_deck::remote_test::unanswered_message(&deck, DECK_REPLY_TIMEOUT)
+            } else {
+                message_for(report.state, &deck, None)
+            };
         }
     }
     report.discovered_socket = socket_to_report(discovered, report.state);
@@ -1221,6 +1232,33 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// Scenario: a daemon takes the connection and never answers. The report
+    /// says it did not answer in time and may be stuck, not that none is
+    /// there to start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_deck_that_never_answers_is_reported_as_stuck_rather_than_absent() {
+        let (dir, socket) = scratch_socket("stuck");
+        let listener = bind_trusted(&socket);
+        let (report, _held) = tokio::join!(against_local_socket(&socket), async {
+            let accepted = listener.accept().await.expect("accept the client");
+            // With nothing else to run, the paused clock jumps to the wait's
+            // own deadline.
+            tokio::time::pause();
+            accepted
+        });
+
+        assert_eq!(report.state, EndpointTestState::DeckNotAnswering);
+        assert!(
+            report.message.contains("did not answer within 15 seconds")
+                && !report.message.contains("No daemon answered"),
+            "{}",
+            report.message
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Both halves of teardown trigger 3, on one scripted socket.
     ///
     /// Testing a deck that is **not** the selection must leave nothing held —

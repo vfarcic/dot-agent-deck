@@ -43,9 +43,9 @@ The deck tells the orchestrator how the mode works, so you give it requests as y
 
 Each worker's report names its instance and says that it stays open until closed, with the commands to send it a follow-up or close it. An idle instance costs memory, not provider requests.
 
-On a deck that supports on-demand workers, a delegate waits up to 60 seconds for the deck's answer, since starting instances takes a moment; a delegate that starts nothing is answered as quickly as before. If no answer comes, it fails with a message that the delivery is unconfirmed and not to send the delegate again, since a resend would deliver the task twice or start more instances. `instance list` then shows what was started. When one of several roles in a delegate fails to start, the other targets still receive the task, and the reply names the role that did not start and why.
+Starting instances takes a moment, so a delegate can wait up to 60 seconds for the deck's answer. If none comes, it fails and says that the delivery is unconfirmed: do not send it again, since a resend would deliver the task twice or start more instances. `instance list` shows what was started. When one of several roles in a delegate fails to start, the other targets still receive the task, and the reply names the role that did not start and why.
 
-Within the orchestration, only the orchestrator closes instances: its workers cannot, the deck never closes one on its own (it [reminds the orchestrator](#reminders-about-idle-instances) instead), and `instance list` and `instance close` are refused from any pane but the orchestrator's. You can close one yourself ([Seeing and closing instances yourself](#seeing-and-closing-instances-yourself)). `instance` commands in an orchestration without `on_demand = true` are refused too, because its workers are addressed by role name.
+The deck never closes an instance on its own (it [reminds the orchestrator](#reminders-about-idle-instances) instead), and `instance list` and `instance close` are refused from any pane but the orchestrator's. You can close one yourself ([Seeing and closing instances yourself](#seeing-and-closing-instances-yourself)). `instance` commands in an orchestration without `on_demand = true` are refused too, because its workers are addressed by role name.
 
 ## Reminders about idle instances
 
@@ -54,8 +54,6 @@ When an instance has been idle for 30 minutes, the deck sends the orchestrator a
 - **When:** after 30 minutes idle, then 1 hour, 6 hours and 24 hours after each reminder before it, and then no more for that instance. When the instance gets new work, its schedule starts over.
 - **One reminder for the whole orchestration**, however many instances are idle, and no further one while the last still waits to be read.
 - **Not counted as idle:** an instance that still owes a report or has a message it has not read, is working, is waiting for you (**Needs Input**, or a card it published as `waiting`), is waiting for a command it started, stopped on an error, or is blocked by its provider. For an agent that reports no status to the deck, only a report it owes or a message it has not read counts.
-
-If your orchestrator keeps instances you want gone, ask it in its pane to close them, or close them yourself ([Seeing and closing instances yourself](#seeing-and-closing-instances-yourself)).
 
 ## Instances sharing one working tree
 
@@ -74,7 +72,7 @@ The orchestration shows what is running: its orchestrator and one card per open 
 - **In the TUI**, the orchestration's tab has a card for each instance. To close one, click its card or pane, press `Ctrl+d` if you are typing, then `Ctrl+w`. The confirmation reads `Close this instance only?`; choose **Close**, and only that instance stops. `Ctrl+w` on the orchestrator's card or pane still closes the whole tab, with `Close this tab and all its agents?`.
 - **From a shell**, `dot-agent-deck close --pane <PANE_ID>` closes one instance, without the `strands-orchestration` refusal a declared role of a running orchestration gets ([Closing Agents](closing-agents.md)). `dot-agent-deck instance list --json`, run by the orchestrator, gives each instance's pane id.
 
-You can also ask the orchestrator in its pane: for "list your instances" it runs `instance list`, and for "close reviewer-2" it runs `instance close`. A forgotten instance stays open, with [reminders to the orchestrator](#reminders-about-idle-instances), until one of these closes it, or until you close the whole orchestration.
+You can also ask the orchestrator in its pane to list or close instances. A forgotten instance stays open, with [reminders to the orchestrator](#reminders-about-idle-instances), until one of these closes it, or until you close the whole orchestration.
 
 ## After compaction and after a restart
 
@@ -82,20 +80,18 @@ When the orchestrator's conversation is compacted or cleared, the instructions t
 
 When the deck's daemon restarts, the orchestrator comes back, and so does each instance that still owed a report, was working, was waiting for you or had stopped on an error, under its name and as other agents come back ([Interrupted Work](interrupted-work.md)). **An idle instance does not come back**: the notice after the restart names it under `Not brought back`, and it stays in Interrupted work, where you can restore it with its conversation. The orchestrator is told how many of its idle instances were left; it delegates to the role for a new one.
 
-Until the others are back, `instance list` and `instance close` keep asking for up to a minute before they answer, the instructions sent after a compaction say the list may be incomplete and name the instances still coming back, and a new instance does not take the name of one coming back. Numbering continues across the restart: when you closed `reviewer-2` before it, the next instance of `reviewer` is `reviewer-3`, not a second `reviewer-2`.
+Until the others are back, `instance list` and `instance close` can take up to a minute to answer. Numbering continues across the restart: when you closed `reviewer-2` before it, the next instance of `reviewer` is `reviewer-3`, not a second `reviewer-2`.
 
-A follow-up that names an instance still coming back waits a moment for it. If the instance is not back by then, the delegate is refused with nothing sent, and the message says to send it again in a few seconds. This works the same whether you use the desktop app or the TUI.
+A follow-up that names an instance still coming back waits a moment for it. If the instance is not back by then, the delegate is refused with nothing sent, and the message says to send it again in a few seconds.
 
-If the deck cannot save an instance's number (a full disk, or a state folder it cannot write to), it does not start that instance. The delegate's answer names the file and the error, so a later restart never gives that name to a different worker.
-
-If the file that keeps those numbers is damaged or cannot be read, the deck starts no new instance until it can: the delegate's answer names the file. Instances already open keep working, and you can still list and close them. Delete the file to start new instances again; the deck then no longer knows which numbers closed instances had, so numbering can restart from 1.
+If the deck cannot save or read the file that keeps those numbers (a full disk, a state folder it cannot write to, a damaged file), it starts no new instance, and the delegate's answer names the file. Instances already open keep working, and you can still list and close them. If the file is damaged, delete it to start new instances again; numbering can then restart from 1.
 
 ## When the daemon is older than the mode
 
 An on-demand orchestration needs a daemon that supports it. With an older daemon:
 
 - **TUI and `dispatch`:** opening an orchestration with `on_demand = true` is refused with ``this orchestration sets `on_demand = true`, which the running daemon does not support (it would start every role at once). Nothing was started.`` Orchestrations without the flag open as before.
-- **Desktop app:** opening **any** orchestration is refused with `This daemon predates on-demand orchestrations, so this app opens no orchestration on it. Nothing was started.`, including one without `on_demand`, so that an on-demand orchestration never opens with every role started. This differs from the TUI, which refuses only orchestrations that set `on_demand = true`. Single agents open as before.
+- **Desktop app:** opening **any** orchestration is refused with `This daemon predates on-demand orchestrations, so this app opens no orchestration on it. Nothing was started.`, including one without `on_demand`, so that an on-demand orchestration never opens with every role started. Single agents open as before.
 - **`instance list` and `instance close`:** exit with status 2 and `the running deck daemon predates on-demand instances`.
 
 In each case, restart the daemon on the current release: **Upgrade** or **Replace daemon** in the desktop app ([Daemons](desktop/daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine)), or relaunch the TUI from the current release and press `S` at its version prompt ([After upgrading](upgrading.md#after-upgrading)). Until you can, the TUI still opens orchestrations without `on_demand` on the older daemon.

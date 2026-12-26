@@ -1067,7 +1067,7 @@ describe("New agent dialog — form (PRD #1223 M4)", () => {
 
     fireEvent.click(screen.getByTestId("new-agent-start"));
 
-    expect(await screen.findByTestId("new-agent-error")).toHaveTextContent("invalid-path: cwd must be absolute");
+    expect(await screen.findByTestId("new-agent-error")).toHaveTextContent(/^cwd must be absolute$/);
     expect(screen.getByTestId("new-agent-name")).toHaveValue("my-name");
     expect(screen.getByTestId("new-agent-command")).toHaveValue("claude --model haiku");
     expect(screen.getByTestId("new-agent-start")).toBeEnabled();

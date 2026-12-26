@@ -497,14 +497,9 @@ mod tests {
     #[cfg(windows)]
     const THIS: &str = r"C:\Users\u\.local\bin\dot-agent-deck.exe";
 
-    /// This copy's `hooks install` for Claude Code, as the platform's shell
-    /// is given it: PowerShell's call operator on Windows.
+    /// This copy's `hooks install` for Claude Code.
     fn install_claude() -> String {
-        if cfg!(windows) {
-            format!("& '{THIS}' hooks install --agent claude-code")
-        } else {
-            format!("{THIS} hooks install --agent claude-code")
-        }
+        format!("{THIS} hooks install --agent claude-code")
     }
 
     fn deck() -> DeckIdentity {

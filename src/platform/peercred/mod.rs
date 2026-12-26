@@ -30,6 +30,14 @@ pub use unix::{peer_is_same_user, peer_pid, peer_pid_raw, peer_uid_raw};
 #[cfg(windows)]
 pub use windows::{peer_is_same_user, peer_pid};
 
+/// Whether a client whose account reads as `client` runs as `own`, both as SID
+/// strings; `None` when the client's could not be read. Unix compares uids
+/// instead.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn same_user(own: &str, client: std::io::Result<String>) -> Option<bool> {
+    client.ok().map(|client| client == own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -457,6 +457,7 @@ fn strip_v(v: &str) -> &str {
 /// blocks, and a reader still running after the cancel's grace is abandoned, as
 /// [`crate::remote::run_local_bounded`] abandons one.
 pub(crate) fn run_version_bounded(target: &Path, timeout: Duration) -> Result<String, String> {
+    use crate::platform::helper::HelperCommand as _;
     use crate::remote::PipeReader;
     use std::process::{Command, Stdio};
     let deadline = Instant::now() + timeout;
@@ -469,6 +470,7 @@ pub(crate) fn run_version_bounded(target: &Path, timeout: Duration) -> Result<St
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            .as_helper()
             .spawn()
         {
             Ok(child) => break child,

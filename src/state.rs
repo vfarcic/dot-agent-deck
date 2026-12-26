@@ -2359,6 +2359,11 @@ pub struct AppState {
     /// successor's frames later reach, never speaks for that successor.
     /// Forgotten with the pane.
     pane_doorbell_ready: HashMap<String, Vec<GenerationReadiness>>,
+    /// The generation in each pane whose wrapper said that the deck's prompt
+    /// hook does not run in it
+    /// ([`AgentEvent::declares_prompt_reports_unavailable`]), for
+    /// [`Self::doorbell_hooks_off`]. Forgotten with the pane.
+    pane_hooks_off: HashMap<String, String>,
     /// Remembers started_at per pane so a `/clear` restart keeps its position.
     pane_started_at: HashMap<String, DateTime<Utc>>,
     /// Issue #1507: per pane, the daemon registry id its card-surfacing
@@ -9498,6 +9503,17 @@ impl AppState {
         }
     }
 
+    /// Whether generation `agent_id` in `pane_id` runs without the deck's
+    /// hooks: its wrapper said so, and no hook of its own has reported. The
+    /// wrapper then reports what the agent draws as activity, the deck's own
+    /// typed line included, which voids the ring.
+    pub fn doorbell_hooks_off(&self, agent_id: &str, pane_id: &str) -> bool {
+        self.pane_hooks_off
+            .get(pane_id)
+            .is_some_and(|agent| agent == agent_id)
+            && self.doorbell_readiness(agent_id, pane_id).0 == ReadinessLevel::Unproven
+    }
+
     /// PRD #1666 part 2: fold one generation's own report of readiness
     /// ([`readiness_report`]) into [`Self::pane_doorbell_ready`].
     fn note_generation_readiness(&mut self, report: ReadinessReport) {
@@ -9942,6 +9958,7 @@ impl AppState {
         self.pane_busy_epochs.remove(pane_id);
         self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
+        self.pane_hooks_off.remove(pane_id);
         self.prompt_turns.remove(pane_id);
     }
 
@@ -11020,6 +11037,7 @@ impl AppState {
         self.pane_busy_epochs.remove(pane_id);
         self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
+        self.pane_hooks_off.remove(pane_id);
         self.prompt_turns.remove(pane_id);
         if !self
             .sessions
@@ -13031,6 +13049,7 @@ impl AppState {
         self.pane_busy_epochs.remove(pane_id);
         self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
+        self.pane_hooks_off.remove(pane_id);
         self.prompt_turns.remove(pane_id);
         self.pane_role_map.remove(pane_id);
         self.pane_cwd_map.remove(pane_id);
@@ -17362,6 +17381,9 @@ impl AppState {
         // once the `session` borrow is done. An outside card's frames speak for
         // no deck generation.
         let readiness = (!unproven).then(|| readiness_report(&event)).flatten();
+        let hooks_off = (!unproven && event.declares_prompt_reports_unavailable())
+            .then(|| event.pane_id.clone().zip(event.agent_id.clone()))
+            .flatten();
 
         // Whether this frame ASSERTED a status, as opposed to leaving whatever
         // the session already had. Only an assertion may move the provenance
@@ -17494,6 +17516,9 @@ impl AppState {
         // on a status it did not write.
         if let Some(report) = readiness {
             self.note_generation_readiness(report);
+        }
+        if let Some((pane_id, agent_id)) = hooks_off {
+            self.pane_hooks_off.insert(pane_id, agent_id);
         }
         if asserted_status && let Some(pane_id) = provenance_pane {
             if provenance_untagged {
@@ -28473,6 +28498,25 @@ mod tests {
             .collect();
         assert_eq!(cards.len(), 1, "one Codex pane keeps one card: {cards:#?}");
         cards[0].clone()
+    }
+
+    /// Scenario: A Codex whose wrapper says the deck's hooks do not run in it counts as without them, until one of its own hooks reports; another agent in the pane, a Codex whose wrapper says nothing, and a pane that was closed do not.
+    #[spec("inbox/codex/028")]
+    #[test]
+    fn codex_028_a_wrapper_says_the_decks_hooks_are_off() {
+        let off = |state: &AppState| state.doorbell_hooks_off("agent-x", "pane-x");
+        let mut state = AppState::default();
+        state.register_pane("pane-x".to_string());
+        state.apply_event(codex_wrapper_frame(EventType::SessionStart, false, 0));
+        assert!(!off(&state), "the wrapper says nothing");
+        state.apply_event(codex_wrapper_frame(EventType::Thinking, true, 1));
+        assert!(off(&state));
+        assert!(!state.doorbell_hooks_off("agent-y", "pane-x"));
+        let mut hooked = state.clone();
+        hooked.apply_event(codex_status_frame(EventType::Idle, false, 2));
+        assert!(!off(&hooked), "its own hook reported");
+        state.unregister_pane("pane-x");
+        assert!(!off(&state), "the pane is gone");
     }
 
     /// Scenario: Give a live pane a bare placeholder or only its own SessionStart, then age its session and pane timestamps by five seconds, one day and to the oldest representable startup without another agent signal. Aging must not change doorbell admission; the paired PTY pins require silence without own readiness, and an own Idle here must admit the pane at each age.

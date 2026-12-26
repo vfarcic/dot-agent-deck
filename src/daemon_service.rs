@@ -751,9 +751,11 @@ pub fn systemd_loads(fragment_path: &str, written: &Path) -> bool {
 
 /// Run a service-manager tool, naming it when it cannot be started at all.
 fn run_tool(program: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    use crate::platform::helper::HelperCommand as _;
     std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
+        .as_helper()
         .output()
         .map_err(|e| format!("could not run `{program}`: {e}"))
 }
@@ -879,6 +881,10 @@ pub async fn run_install() -> Result<(), String> {
         crate::platform::paths::PinPurpose::Service,
     )
     .map_err(|e| format!("could not find an installed dot-agent-deck to run: {e}"))?;
+    let binary = match manager {
+        ServiceManager::TaskScheduler => logon_task_program(&binary),
+        ServiceManager::Systemd | ServiceManager::Launchd => binary,
+    };
     let home = crate::platform::paths::home_dir();
     let spec = ServiceSpec {
         binary,
@@ -1000,6 +1006,16 @@ fn refuse_foreign_task(name: &str) -> Result<(), String> {
             task_removal_advice(name)
         )),
     }
+}
+
+/// The program the logon task runs for an installed `binary`: the one behind
+/// Scoop's shim, when `binary` is one
+/// ([`crate::platform::paths::behind_scoop_shim`]). What the task really runs
+/// is what [`refuse_replaceable_binary`] judges.
+fn logon_task_program(binary: &str) -> String {
+    crate::platform::paths::behind_scoop_shim(Path::new(binary))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Refuse to have Windows run `binary` at every logon when another account
@@ -1719,6 +1735,51 @@ mod tests {
             assert_eq!(shim_target(&text), Some(PathBuf::from(target)));
         }
         assert_eq!(shim_target("args = x"), None);
+    }
+
+    /// PRD #2828: the task runs the program behind Scoop's shim, through the
+    /// folder an update keeps, and that program is the one whose owner and
+    /// folders are judged.
+    #[test]
+    fn the_logon_task_runs_the_program_behind_scoops_shim() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let exe = dir.path().join("shims").join("dot-agent-deck.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        let installed = exe.to_string_lossy().into_owned();
+        assert_eq!(logon_task_program(&installed), installed, "no shim");
+
+        let app = r"C:\Users\u\scoop\apps\dot-agent-deck";
+        let shim = exe.with_extension("shim");
+        let current = format!(r"{app}\current\dot-agent-deck.exe");
+        std::fs::write(&shim, format!("path = \"{current}\"\r\n")).unwrap();
+        assert_eq!(logon_task_program(&installed), current);
+        // A folder an update removes, and a shim that names nothing.
+        for text in [
+            format!("path = \"{app}\\0.60.0\\dot-agent-deck.exe\""),
+            "args = x".to_string(),
+        ] {
+            std::fs::write(&shim, text).unwrap();
+            assert_eq!(logon_task_program(&installed), installed);
+        }
+
+        std::fs::write(&shim, format!("path = \"{current}\"")).unwrap();
+        let program = logon_task_program(&installed);
+        let judged = std::cell::RefCell::new(Vec::new());
+        let refused = refuse_replaceable_binary(&program, |path| {
+            judged.borrow_mut().push(path.to_path_buf());
+            (path == Path::new(&current)).then(|| "because".to_string())
+        });
+        assert!(refused.unwrap_err().contains(&current));
+        assert_eq!(*judged.borrow(), [PathBuf::from(&current)]);
+
+        // Installing over a task that still runs the shim replaces it.
+        let spec = |binary: String| ServiceSpec {
+            binary,
+            ..windows_spec()
+        };
+        let xml = |binary| render_task_xml(&spec(binary), "S-1-5-21-1", Path::new("C:\\")).unwrap();
+        assert_ne!(xml(installed), xml(program));
+        assert!(schtasks_create(Path::new("t.xml"), "t").contains(&"/F".to_string()));
     }
 
     #[test]

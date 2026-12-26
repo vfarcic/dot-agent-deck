@@ -1579,8 +1579,8 @@ export interface AgentSession {
   /**
    * HONEST. PRD #1790 PR C — why this running agent will not come back after
    * a restart, as its daemon decided from how it was launched: the reason
-   * alone (today only "it was started outside the deck's launcher."). The
-   * tile shows it after `RESTORE_WARNING_LEAD`, the same sentence as the TUI
+   * alone ("it was started outside the deck's launcher.", or that the
+   * launcher could not be set up or was removed). The tile shows it after `RESTORE_WARNING_LEAD`, the same sentence as the TUI
    * card. Absent when the daemon did not say so. Never computed by this app.
    */
   restoreWarning?: string;

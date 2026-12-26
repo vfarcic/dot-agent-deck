@@ -128,18 +128,19 @@
 //! out ([`DismissOutcome::fit`]). The closes are written before the answer is
 //! fitted, so fitting changes what the answer names, never what was done.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::agent_pty::AgentPtyRegistry;
 use crate::interrupted_work::{
     CloseSets, DismissOutcome, DismissedItem, GIT_FACTS_RESERVE, GitFacts, InterruptedItem,
-    InterruptedList, InterruptedShow, ItemKind, MAX_REPLY_BYTES, MAX_SHOWN_REPORT_BYTES,
+    InterruptedList, InterruptedShow, ItemAgent, ItemKind, MAX_REPLY_BYTES, MAX_SHOWN_REPORT_BYTES,
     MAX_SHOWN_REPORTS, PrFact, REPORT_NOT_OF_ITEM, ReclaimOutcome, ReclaimVerdict, RefusalReason,
-    Resolved, ShownReport, derive, fit_list, fit_show_page, reclaim_sentence, resolve,
-    still_interrupted,
+    Resolved, RestoreReason, RestoreVerdict, ShownReport, derive, fit_list, fit_show_page,
+    reclaim_sentence, resolve, still_interrupted,
 };
 use crate::interrupted_work_probe::{self as probe, Deadline};
 use crate::launch_records::LaunchRead;
@@ -222,7 +223,7 @@ pub(crate) fn snapshot(
         ..LaunchRead::default()
     };
     let launches = match journal.state_dir() {
-        Some(dir) => crate::launch_records::read_all_with_stats(dir).unwrap_or(incomplete_launches),
+        Some(dir) => crate::launch_records::read_to_restore(dir).unwrap_or(incomplete_launches),
         None => incomplete_launches,
     };
     let kept = retained.map_or(
@@ -293,12 +294,121 @@ async fn list_with(
                 .retain(|outcome| !handled.contains(&outcome.attempt));
         }
     }
+    let agents = list.items.iter_mut().flat_map(|item| &mut item.agents);
+    say_nobody_restores_there(agents).await;
     let reserve = if git { GIT_FACTS_RESERVE } else { 0 };
     fit_list(&mut list, MAX_REPLY_BYTES, reserve);
     if git {
         add_git_facts(&mut list.items, gh, Deadline::after(LIST_ENRICHMENT_BUDGET)).await;
     }
     Ok(list)
+}
+
+/// PRD #2828: say of each of `agents` that has a restore or a start over to
+/// offer, and whose folder is on a disk where the deck brings no agent back for
+/// anybody ([`crate::agent_restore::folder_nobody_restores_in`]), that it cannot
+/// come back, and why. For what a client shows: a restore asks the folder
+/// itself. Only Windows has such folders. A folder that does not answer within
+/// [`GIT_FACT_TIMEOUT`] leaves its agents' verdicts as they were
+/// ([`ask_who_restores_in`]).
+async fn say_nobody_restores_there(agents: impl Iterator<Item = &mut ItemAgent>) {
+    say_nobody_restores_there_within(agents, GIT_FACT_TIMEOUT).await;
+}
+
+async fn say_nobody_restores_there_within(
+    agents: impl Iterator<Item = &mut ItemAgent>,
+    within: Duration,
+) {
+    if !cfg!(any(windows, test)) {
+        return;
+    }
+    let place = |agent: &ItemAgent| Some((agent.folder.clone()?, agent.orchestration_id.is_some()));
+    let offered: Vec<&mut ItemAgent> = agents
+        .filter(|agent| {
+            matches!(
+                agent.restore,
+                RestoreVerdict::Resume | RestoreVerdict::StartOver { .. }
+            )
+        })
+        .collect();
+    let places: HashSet<(String, bool)> = offered.iter().filter_map(|agent| place(agent)).collect();
+    if places.is_empty() {
+        return;
+    }
+    let asked: HashMap<_, _> = places
+        .into_iter()
+        .map(|place| (place.clone(), ask_who_restores_in(place, within)))
+        .collect();
+    let mut refused = HashMap::new();
+    for (place, mut asked) in asked {
+        let answer = tokio::time::timeout_at(asked.until, asked.answer.wait_for(Option::is_some));
+        if let Ok(Ok(answer)) = answer.await
+            && let Some(Some(reason)) = *answer
+        {
+            refused.insert(place, reason);
+        }
+    }
+    for agent in offered {
+        if let Some(reason) = place(agent).and_then(|place| refused.get(&place).copied()) {
+            agent.restore = RestoreVerdict::NotRestorable { reason };
+        }
+    }
+}
+
+/// A folder, and whether a team's agent ran in it.
+type Place = (String, bool);
+
+/// A question [`ask_who_restores_in`] put to a folder.
+#[derive(Clone)]
+struct Asked {
+    /// When its askers stop waiting for the answer.
+    until: tokio::time::Instant,
+    /// `None` until the folder answered; then why nobody restores in it, if so.
+    answer: tokio::sync::watch::Receiver<Option<Option<RestoreReason>>>,
+}
+
+/// How many folders are asked at once. As many that do not answer keep every
+/// other folder's verdict back until one of them does.
+const FOLDERS_ASKED_AT_ONCE: usize = 8;
+
+/// Ask `place`'s folder whether nobody restores in it, or join the question
+/// already put to it. So a folder that does not answer keeps one thread however
+/// often it is listed, or two when both a team's agent and another ran in it,
+/// and only those who ask within `within` of its first question wait for it.
+fn ask_who_restores_in(place: Place, within: Duration) -> Asked {
+    static ASKED: LazyLock<Mutex<HashMap<Place, Asked>>> = LazyLock::new(Mutex::default);
+    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FOLDERS_ASKED_AT_ONCE);
+    let lock = || ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut questions = lock();
+    // One whose sender is gone was cut off with the runtime that asked it.
+    if let Some(asked) = questions.get(&place)
+        && asked.answer.has_changed().is_ok()
+    {
+        return asked.clone();
+    }
+    let (tell, answer) = tokio::sync::watch::channel(None);
+    let until = tokio::time::Instant::now() + within;
+    let asked = Asked { until, answer };
+    questions.insert(place.clone(), asked.clone());
+    drop(questions);
+    tokio::spawn(async move {
+        if let Ok(Ok(turn)) = tokio::time::timeout_at(until, TURNS.acquire()).await {
+            let (folder, of_a_team) = place.clone();
+            let why = tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                #[cfg(test)]
+                let why = seams::nobody_restores_in(Path::new(&folder), of_a_team);
+                #[cfg(not(test))]
+                let why = None;
+                why.or_else(|| crate::agent_restore::folder_nobody_restores_in(&folder, of_a_team))
+            });
+            if let Ok(why) = why.await {
+                tell.send_replace(Some(why));
+            }
+        }
+        lock().remove(&place);
+    });
+    asked
 }
 
 /// One item and its kept reports' bodies, framed as untrusted text: the
@@ -323,7 +433,7 @@ pub async fn show_page(
     report: Option<String>,
     reports_from: Option<usize>,
 ) -> Result<InterruptedShow, String> {
-    blocking(registry, move |journal, retained| {
+    let (snap, mut item) = blocking(registry, move |journal, retained| {
         let snap = snapshot(&journal, retained.as_deref())
             .map_err(|e| format!("the deck could not read its work journal: {e}"))?;
         let item = match resolve(&snap.list, &id) {
@@ -335,6 +445,11 @@ pub async fn show_page(
                 return Err(crate::interrupted_work::REFUSED_AMBIGUOUS.to_string());
             }
         };
+        Ok::<_, String>((snap, item))
+    })
+    .await??;
+    say_nobody_restores_there(item.agents.iter_mut()).await;
+    blocking(registry, move |_, retained| {
         let bodies = shown_bodies_page(&item, report.as_deref(), reports_from)?;
         Ok(fit_show_page(
             item,
@@ -424,26 +539,14 @@ fn shown_report(
     shown
 }
 
-/// A directory's identity on disk: its device and inode. `None` off Unix,
-/// where only the canonical path is compared.
+/// A directory's identity on disk: its device and inode, or on Windows its
+/// volume and number there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DirIdentity(Option<(u64, u64)>);
+struct DirIdentity((u64, u64));
 
 impl DirIdentity {
     fn of(dir: &Path) -> Option<Self> {
-        let meta = std::fs::metadata(dir).ok()?;
-        if !meta.is_dir() {
-            return None;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Some(DirIdentity(Some((meta.dev(), meta.ino()))))
-        }
-        #[cfg(not(unix))]
-        {
-            Some(DirIdentity(None))
-        }
+        crate::launch_records::FolderIdentity::of_path(dir).map(|id| Self((id.dev, id.ino)))
     }
 }
 
@@ -813,7 +916,7 @@ async fn reclaim_with(
     // start agents in, this item's or (PR #2785 review) another's whose
     // folder is inside it.
     let bringing = registry.auto_restore().still_bringing_back();
-    if bringing.holds(&item) || bringing.holds_folder(&worktree, identity.0) {
+    if bringing.holds(&item) || bringing.holds_folder(&worktree, Some(identity.0)) {
         return refuse(RefusalReason::BeingRestored);
     }
 
@@ -861,13 +964,14 @@ async fn reclaim_with(
         tokio::spawn(async move {
             let worktree = checked.worktree.clone();
             let clone = checked.clone.clone();
-            let Some(_hold) = registry.hold_dir_for_removal(&worktree) else {
+            let Some(_hold) = crate::close_agents::hold_for_removal(&registry, &worktree).await
+            else {
                 return Removal::InUse;
             };
             let _raw_hold = if raw == worktree {
                 None
             } else {
-                match registry.hold_dir_for_removal(&raw) {
+                match crate::close_agents::hold_for_removal(&registry, &raw).await {
                     Some(hold) => Some(hold),
                     None => return Removal::InUse,
                 }
@@ -1261,6 +1365,49 @@ mod seams {
             .insert(worktree.to_path_buf(), Box::new(hook));
     }
 
+    static TEAM_FOLDERS: LazyLock<Mutex<Vec<PathBuf>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+    /// PRD #2828: `folder` is on a disk that suits no team, on any host.
+    #[cfg(unix)]
+    pub(super) fn arm_unsuitable_for_team(folder: &Path) {
+        TEAM_FOLDERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(folder.to_path_buf());
+    }
+
+    static SILENT: LazyLock<Mutex<HashMap<PathBuf, std::sync::mpsc::Receiver<()>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    /// PRD #2828: the next question about `folder` gets no answer until the
+    /// returned sender is dropped, as on a disk that stopped answering. A later
+    /// question is answered at once.
+    #[cfg(unix)]
+    pub(super) fn arm_silent(folder: &Path) -> std::sync::mpsc::Sender<()> {
+        let (release, released) = std::sync::mpsc::channel();
+        SILENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(folder.to_path_buf(), released);
+        release
+    }
+
+    pub(super) fn nobody_restores_in(
+        folder: &Path,
+        of_a_team: bool,
+    ) -> Option<crate::interrupted_work::RestoreReason> {
+        let silent = SILENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(folder);
+        if let Some(silent) = silent {
+            let _ = silent.recv();
+        }
+        let folders = TEAM_FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+        (of_a_team && folders.iter().any(|one| one == folder))
+            .then_some(crate::interrupted_work::RestoreReason::TeamFolder)
+    }
+
     static METADATA_STALL: LazyLock<Mutex<HashMap<PathBuf, std::time::Duration>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -1324,6 +1471,49 @@ mod seams {
         if let Some(hook) = take(&AFTER_REMOVAL, worktree) {
             hook();
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::interrupted_work::RestoreReason;
+
+    /// Scenario: two agents ran, one in a folder named by a share, one in the
+    /// same folder of this computer. What a client is shown says the first
+    /// cannot come back because its folder is on the network, whether it could
+    /// have been restored or started over, and leaves the second as it was.
+    #[tokio::test]
+    async fn an_agent_in_a_folder_on_the_network_is_not_said_to_come_back() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let local = std::fs::canonicalize(root.path()).unwrap();
+        let local = local.display().to_string();
+        let local = local.trim_start_matches(r"\\?\");
+        let (drive, rest) = local.split_once(':').unwrap();
+        let share = format!(r"\\localhost\{drive}${rest}");
+        let ran_in = |folder: &str, restore| ItemAgent {
+            attempt: crate::work_journal::AttemptId::parse("r1/1").unwrap(),
+            name: None,
+            agent_type: None,
+            role: None,
+            folder: Some(folder.to_string()),
+            orchestration_id: None,
+            restore,
+        };
+        let start_over = RestoreVerdict::StartOver {
+            reason: RestoreReason::NoSessionId,
+        };
+        let mut agents = [
+            ran_in(&share, RestoreVerdict::Resume),
+            ran_in(&share, start_over),
+            ran_in(local, RestoreVerdict::Resume),
+        ];
+        say_nobody_restores_there(agents.iter_mut()).await;
+        let network = RestoreVerdict::NotRestorable {
+            reason: RestoreReason::FolderOnNetwork,
+        };
+        let said = agents.map(|agent| agent.restore);
+        assert_eq!(said, [network, network, RestoreVerdict::Resume]);
     }
 }
 

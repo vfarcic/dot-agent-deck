@@ -443,30 +443,40 @@ fn read_regular_bounded(path: &Path, max: u64) -> RegularRead {
     }
 }
 
-/// [`read_regular_bounded`] off Unix, where there is no `O_NOFOLLOW`: the
-/// path itself must be a regular file (not followed), checked before it is
-/// opened, and the read is bounded the same way. The check and the open are
-/// two lookups, so a symlink put there in between is followed: a reader
-/// whose answer authorises a deletion ([`marked_launch_in`]) does not trust
-/// these bytes off Unix.
-#[cfg(not(unix))]
+/// [`read_regular_bounded`] on Windows: the path is opened once, a link as the
+/// link itself, and what was opened is checked and read.
+#[cfg(windows)]
 fn read_regular_bounded(path: &Path, max: u64) -> RegularRead {
     use std::io::Read as _;
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RegularRead::Absent,
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        // A folder opens too, so that it can be told from a refusal.
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return RegularRead::Absent;
+        }
         Err(_) => return RegularRead::Refused,
     };
-    if meta.file_type().is_symlink() {
-        return RegularRead::Refused;
-    }
-    if !meta.is_file() {
-        return RegularRead::NotRegular;
+    match file.metadata() {
+        Ok(meta) if meta.file_type().is_symlink() => return RegularRead::Refused,
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return RegularRead::NotRegular,
+        Err(_) => return RegularRead::Refused,
     }
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(path)
-        .and_then(|file| file.take(max.saturating_add(1)).read_to_end(&mut bytes));
-    match read {
+    match file.take(max.saturating_add(1)).read_to_end(&mut bytes) {
         Ok(_) if bytes.len() as u64 <= max => RegularRead::Bytes(bytes),
         _ => RegularRead::Refused,
     }
@@ -663,8 +673,8 @@ pub enum MarkedLaunch {
     /// trust: an older build's marker (written before the field existed),
     /// one written while the journal was disabled, a torn or unparsable
     /// document, one that is not UTF-8, an oversized one, one that could not
-    /// be opened or read, a SYMLINK (never followed, dangling or not, though
-    /// [`is_marked`] follows it), and, off Unix, every marker.
+    /// be opened or read, and a SYMLINK (never followed, dangling or not,
+    /// though [`is_marked`] follows it). On Windows a junction counts as one.
     Unnamed,
 }
 
@@ -686,9 +696,9 @@ pub enum MarkedLaunch {
 /// bytes read from that descriptor. A symlink answers `Unnamed` (the reclaim
 /// refuses as owner unconfirmed), and so does any other open or read
 /// failure; nothing at the path, or something that is not a regular file,
-/// answers `NotMarked` (refused as not owned). Off Unix, where no open
-/// refuses a symlink, a marker answers `Unnamed` rather than be trusted.
-/// Blocking, but never on a FIFO.
+/// answers `NotMarked` (refused as not owned). On Windows the open lands on
+/// a link itself rather than its target (`FILE_FLAG_OPEN_REPARSE_POINT`), and
+/// a link answers `Unnamed` there too. Blocking, but never on a FIFO.
 pub fn marked_launch_in(git_dir: &Path) -> MarkedLaunch {
     #[derive(serde::Deserialize)]
     struct Doc {
@@ -709,11 +719,6 @@ pub fn marked_launch_in(git_dir: &Path) -> MarkedLaunch {
         RegularRead::Bytes(body) if body.is_empty() => return MarkedLaunch::NotMarked,
         RegularRead::Bytes(body) => body,
     };
-    // Off Unix the read could have followed a symlink put there between its
-    // check and its open, so nothing it read authorises a removal.
-    if !cfg!(unix) {
-        return MarkedLaunch::Unnamed;
-    }
     serde_json::from_slice::<Doc>(&body)
         .ok()
         .and_then(|doc| doc.creator.launch)
@@ -1021,7 +1026,6 @@ mod tests {
     /// naming the launch is not that launch's marker. The reader does not
     /// follow it: it answers [`MarkedLaunch::Unnamed`] (owner unconfirmed),
     /// never `Names`. The presence gate is unchanged and still accepts it.
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_marker_names_no_launch() {
         let (scratch, repo) = git_dir_fixture();
@@ -1040,7 +1044,7 @@ mod tests {
         );
         let saved = scratch.path().join("saved-marker");
         std::fs::rename(&marker, &saved).unwrap();
-        std::os::unix::fs::symlink(&saved, &marker).unwrap();
+        crate::project_resolve::folder_links::link_file(&saved, &marker);
 
         assert_eq!(marked_launch_in(&git_dir), MarkedLaunch::Unnamed);
         assert!(is_marked(&repo), "the presence gate is left as it was");
@@ -1111,7 +1115,6 @@ mod tests {
     /// PR #2431 round 3: what is at the marker path and is not a regular
     /// file is not marked (a directory, a FIFO, both answered without
     /// blocking), and a regular marker that is not UTF-8 names no launch.
-    #[cfg(unix)]
     #[test]
     fn a_marker_that_is_not_a_regular_utf8_file_names_no_launch() {
         let (_scratch, repo) = git_dir_fixture();
@@ -1122,12 +1125,15 @@ mod tests {
         assert_eq!(marked_launch_in(&git_dir), MarkedLaunch::NotMarked);
         std::fs::remove_dir(&marker).unwrap();
 
-        mkfifo_at(&marker);
-        let read = marked_launch_within(&git_dir, std::time::Duration::from_secs(5), || {
-            super::tests_support::release_fifo_reader(&marker);
-        });
-        assert_eq!(read, Some(MarkedLaunch::NotMarked), "a FIFO, unblocked");
-        std::fs::remove_file(&marker).unwrap();
+        #[cfg(unix)]
+        {
+            mkfifo_at(&marker);
+            let read = marked_launch_within(&git_dir, std::time::Duration::from_secs(5), || {
+                super::tests_support::release_fifo_reader(&marker);
+            });
+            assert_eq!(read, Some(MarkedLaunch::NotMarked), "a FIFO, unblocked");
+            std::fs::remove_file(&marker).unwrap();
+        }
 
         std::fs::write(&marker, b"{\"creator\":{\"launch\":\"\xff\xfe\"}}").unwrap();
         assert!(is_marked(&repo), "the gate accepts any non-empty file");
@@ -1176,21 +1182,10 @@ mod tests {
             &Creator::dispatch("x").for_launch(Some(&launch)),
         )
         .unwrap();
-        // Off Unix no open refuses a symlink, so even a freshly written
-        // marker naming the launch is read as naming none: a reclaim there
-        // refuses as owner unconfirmed and never removes the tree.
-        if cfg!(unix) {
-            assert_eq!(
-                marked_launch_in(&git_dir),
-                MarkedLaunch::Names(launch.clone())
-            );
-        } else {
-            assert_eq!(
-                marked_launch_in(&git_dir),
-                MarkedLaunch::Unnamed,
-                "a non-Unix read never names a launch, so never authorises a removal"
-            );
-        }
+        assert_eq!(
+            marked_launch_in(&git_dir),
+            MarkedLaunch::Names(launch.clone())
+        );
 
         write_marker(&repo, "agent/x", &Creator::dispatch("x")).unwrap();
         let legacy = std::fs::read_to_string(&marker).unwrap();

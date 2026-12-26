@@ -1524,7 +1524,42 @@ fn connection_from_handshake(endpoint: &Endpoint, handshake: HandshakeInfo) -> D
 /// learn it on its own would spend a second `Hello` on a connection whose
 /// handshake reply is already in hand.
 pub(crate) async fn hello(socket_path: &Path) -> Result<(HandshakeInfo, AttachResponse), String> {
-    bounded_reply("the handshake", hello_exchange(socket_path)).await
+    hello_or_failure(socket_path)
+        .await
+        .map_err(|failure| failure.text)
+}
+
+/// Why a handshake produced no reply.
+pub(crate) struct HelloFailure {
+    /// The connection was made and [`DECK_REPLY_TIMEOUT`] ran out, as opposed
+    /// to the connection being refused or closed. Test connection words the
+    /// two differently.
+    pub(crate) timed_out: bool,
+    pub(crate) text: String,
+}
+
+/// [`hello`], saying which way it failed.
+pub(crate) async fn hello_or_failure(
+    socket_path: &Path,
+) -> Result<(HandshakeInfo, AttachResponse), HelloFailure> {
+    match tokio::time::timeout(DECK_REPLY_TIMEOUT, hello_exchange(socket_path)).await {
+        Ok(reply) => reply.map_err(|text| HelloFailure {
+            timed_out: false,
+            text,
+        }),
+        Err(_) => Err(HelloFailure {
+            timed_out: true,
+            text: unanswered("the handshake", DECK_REPLY_TIMEOUT),
+        }),
+    }
+}
+
+/// What a round trip that ran out of time says.
+fn unanswered(what: &str, timeout: Duration) -> String {
+    safe_message(format!(
+        "the daemon took the connection but did not answer {what} within {}s",
+        timeout.as_secs()
+    ))
 }
 
 /// How long the desktop waits for ONE daemon reply before calling the deck not
@@ -1597,10 +1632,7 @@ pub(crate) async fn bounded_reply_within<T, E: std::fmt::Display>(
     match tokio::time::timeout(timeout, reply).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(safe_message(error.to_string())),
-        Err(_) => Err(safe_message(format!(
-            "the daemon took the connection but did not answer {what} within {}s",
-            timeout.as_secs()
-        ))),
+        Err(_) => Err(unanswered(what, timeout)),
     }
 }
 
@@ -3018,14 +3050,10 @@ mod tests {
         let _guard = AllowanceGuard::acquire();
         // Built from `DESKTOP_PROJECT_CAPABILITIES` — the set this gate reads —
         // rather than from `AttachResponse::with_capabilities()`, which
-        // advertises whatever the LOCAL platform's daemon can do.
-        // `DAEMON_CAPABILITIES` is deliberately shorter on Windows (PRD #819
-        // strikes `prepare-orchestration` and `start-prepared-agent` there, for want
-        // of a DACL implementation), so "the full set" and "everything the
-        // desktop needs" are the same list on Unix and different lists on
-        // Windows — and this test is about the second one. It failed on
-        // `build-windows` for exactly that reason, and only became visible once
-        // the crate compiled there again.
+        // advertises whatever the LOCAL daemon can do. "The full set" and
+        // "everything the desktop needs" are different questions, and this test
+        // is about the second one. They were different lists on Windows until PRD
+        // #2828, and this test failed on `build-windows` for exactly that reason.
         let mut full = AttachResponse::hello(PROTOCOL_VERSION);
         full.capabilities = Some(
             DESKTOP_PROJECT_CAPABILITIES
@@ -6728,12 +6756,23 @@ mod tests {
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
 
+        let stopped = stopped.expect_err("the stop is refused");
+        let crate::dto::DesktopActionError::StopRefused(shown) = &stopped else {
+            panic!("it arrives as the dialog's data: {stopped:?}");
+        };
         assert_eq!(
-            stopped.expect_err("the stop is refused").message(),
+            (shown.summary.as_str(), shown.hint.as_deref()),
+            (
+                dot_agent_deck::daemon_stop::STOP_UNCHECKED,
+                Some(dot_agent_deck::daemon_stop::STOP_UNCHECKED_HINT)
+            )
+        );
+        assert_eq!(
+            stopped.message(),
             format!(
                 "{} {}",
                 dot_agent_deck::daemon_stop::STOP_UNCHECKED,
-                dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT
+                dot_agent_deck::daemon_stop::STOP_UNCHECKED_HINT
             )
         );
         let sent = sent.lock().unwrap();

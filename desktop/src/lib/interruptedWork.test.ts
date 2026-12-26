@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as words from "./interruptedWork";
-import type { InterruptedItem, ItemAgent, RestoreVerdict } from "./interruptedWork";
+import type { InterruptedItem, ItemAgent, RestoreVerdict, StartOverOutcome } from "./interruptedWork";
 
 /**
  * PRD #1790 stage 2 (decision D2, CLAUDE.md rule 22) — the desktop's copy of
@@ -178,6 +178,7 @@ describe("the interrupted work wording", () => {
     ["AmbiguousRecord", "ambiguous-record", "The deck's records do not say for certain how the agent was started."],
     ["FolderMoved", "folder-moved", "The agent's folder was moved, is gone, or others can write to it."],
     ["FolderUnknown", "folder-unknown", "The deck does not know which folder the agent ran in."],
+    ["FolderOnNetwork", "folder-on-network", "The agent's folder is on the network, and on Windows the deck does not bring an agent back there."],
     ["OrchestrationLater", "orchestration-later", "Orchestrations come back in a later version."],
     ["ClearWorker", "clear-worker", "This worker starts fresh for each task and was between tasks, so it comes back in its team without its conversation."],
     ["RoleSeatUnknown", "role-seat-unknown", "An older version of the deck started this team member without recording its role, so it cannot come back in its team."],
@@ -185,7 +186,7 @@ describe("the interrupted work wording", () => {
     ["IncompleteRead", "incomplete-read", "The deck could not read its whole work journal or all its records of how agents were started."],
     ["NotInterrupted", "not-interrupted", "The restart did not stop this agent."],
     ["NotResumed", "not-resumed", "The deck tried to restore the agent's conversation and could not."],
-    ["OldProcessUnknown", "old-process-unknown", "An older version of the deck started this agent, so the deck cannot tell whether its old process is gone."],
+    ["OldProcessUnknown", "old-process-unknown", "The deck cannot tell whether this agent's old process is gone, for example because an older version of the deck started it."],
     ["Restored", "restored", "The deck already brought this agent back."],
     ["IdleInstance", "idle-instance", "This on-demand worker was idle, and a restart brings back only the ones that were not."],
     ["Unknown", "unknown", "The agent cannot be restored."],
@@ -227,8 +228,9 @@ describe("the interrupted work wording", () => {
     // command-reopens, not-fresh, not-stopped, pr-open, directory-in-use,
     // note-refused, note-not-delivered) + not-recorded (round 3, audit B1)
     // + restore-busy (round 5) + task-not-delivered (PR #2497 review)
-    // + command-prompt (PRD #1790 review R1) + startup-question (issue #3023).
-    expect(arms).toHaveLength(41);
+    // + command-prompt (PRD #1790 review R1) + startup-question (issue #3023)
+    // + program-not-started, folder-on-network, team-folder and team-brief (PRD #2828).
+    expect(arms).toHaveLength(46);
     for (const [, variant, literal, constant] of arms) {
       const code = variant.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
       const sentence = literal === undefined ? rustStrings().get(constant) : JSON.parse(`"${literal}"`) as string;
@@ -236,5 +238,21 @@ describe("the interrupted work wording", () => {
       expect(words.restoreRefusalSentence(code), code).toBe(sentence);
     }
     expect(words.restoreRefusalSentence("a-newer-refusal")).toBe(words.REFUSED_UNKNOWN);
+  });
+
+  /** Scenario: Start over of a dispatched team's lead is refused because the team is not approved, or is gone from the project's configuration. The message is the daemon's own, whole, with the command that approves the team; a control character in it is escaped, and one without end is cut. */
+  it("journal/restore/302 shows why a team's lead was not started over", () => {
+    const opening = words.restoreRefusalSentence("team-brief");
+    const said = (message: string) => words.startOverMessage({ refused: { attempt: "runold/1", reason: "team-brief", message } } as StartOverOutcome);
+    const command = "dot-agent-deck trust approve /home/dev/code/shop-dispatch-login --orchestration team";
+    const unapproved = `${opening} Reason: orchestration 'team' of project /home/dev/code/shop was never approved, so nothing from it was started. Review and approve it from a terminal outside the deck with: ${command}`;
+    expect(said(unapproved)).toBe(unapproved);
+    expect(said(unapproved)).toContain(command);
+    const gone = `${opening} Reason: no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login`;
+    expect(said(gone)).toBe(gone);
+    const long = said(`why\u001b[2J${"x".repeat(5_000)}`);
+    expect(long).toContain("why\\u{1b}[2J");
+    expect([...long]).toHaveLength(Number(rust.match(/pub const MAX_MESSAGE_CHARS: usize = ([\d_]+);/)?.[1].replace("_", "")) + 1);
+    expect(long.endsWith("…")).toBe(true);
   });
 });

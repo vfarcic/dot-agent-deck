@@ -937,6 +937,7 @@ pub(crate) async fn run_gh(
     args: &[&str],
 ) -> Result<Vec<u8>, GhFailure> {
     let mut cmd = tokio::process::Command::new("gh");
+    crate::platform::helper::HelperCommand::as_helper(&mut cmd);
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }

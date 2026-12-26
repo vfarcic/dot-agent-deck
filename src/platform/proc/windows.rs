@@ -9,9 +9,9 @@
 //! is just a process, and terminating it leaves its descendants (the sub-shells
 //! and tool processes an agent like Claude Code spawns) orphaned and running.
 //!
-//! The faithful analogue is a **Job Object**: [`AgentProcessGroup::adopt`]
-//! creates one per agent at spawn and assigns the child to it, so every process
-//! the child later creates is in the job too, and one `TerminateJobObject` call
+//! The faithful analogue is a **Job Object**: [`AgentProcessGroup::ready`]
+//! creates one per agent and [`AgentProcessGroup::start`] starts the child in
+//! it, so every process the child creates is in the job too, and one `TerminateJobObject` call
 //! reaps the whole tree atomically. That is the unconditional backstop —
 //! the `killpg(SIGKILL)` equivalent — and it is what makes
 //! [`force_kill_child_and_wait`] and the last phase of
@@ -22,64 +22,59 @@
 //! live:
 //!
 //! - The job must be created and joined **at spawn**, not at teardown — see
-//!   [`AgentProcessGroup::adopt`], which also documents the residual
-//!   post-`CreateProcess` adoption race that `portable-pty`'s ConPTY spawn makes
-//!   unavoidable in v1.
+//!   [`AgentProcessGroup::start`], and [`AgentProcessGroup::adopt`] for what a
+//!   process that joins later may leave outside.
 //! - The **job handle**, never the direct child's exit status, decides the final
 //!   reap. A ConPTY child that exits while its own descendants keep running is
 //!   ordinary (a shell wrapper whose tool process outlives it), so a teardown that
 //!   short-circuits on "the direct child is gone" leaks exactly the tree the job
 //!   exists to reap — see phase 3 of [`terminate_child_with_grace_and_wait`].
 //!
-//! ## The graceful window is explicitly best-effort (v1 documented difference)
+//! ## An agent gets time to end, and no signal to do so
 //!
-//! PRD #163 (and #42 before it) locks this in: *"Graceful agent shutdown is
-//! best-effort on Windows (`CTRL_BREAK_EVENT` then hard `TerminateJobObject`) —
-//! a faithful SIGTERM-trap grace window is not reproducible for console apps.
-//! Documented difference."* Concretely, `GenerateConsoleCtrlEvent` is weaker than
-//! `killpg(SIGTERM)` in three independent ways, and all three are expected to
-//! bite in the daemon deployment:
+//! Unix starts a teardown with `killpg(SIGTERM)`. Windows has nothing to put in
+//! its place (PRD #163 records the difference). `CTRL_BREAK_EVENT`, which this
+//! backend used to send, never reached an agent, so none loses time to finish by
+//! its absence: `GenerateConsoleCtrlEvent` signals processes on the *caller's*
+//! console, and an agent's is its pane's. Measured on Windows (PRD #2828), the key
+//! sent for an agent in a pane also left the sender alone, while for a child that
+//! ran on the sender's console, leading no process group of its own, it ended the
+//! sender. The deck has no such child; tests have, and it ended whole CI runs.
 //!
-//! 1. **Console apps honour `CTRL_BREAK_EVENT` inconsistently** — many treat it
-//!    as an immediate abort, some ignore it, and there is no equivalent of a
-//!    SIGTERM handler contract that lets an agent flush state.
-//! 2. **The caller must share a console with the target.** The daemon is spawned
-//!    `DETACHED_PROCESS` (PRD #163 M2 — it must not die with the launching
-//!    console), so it has *no* console, and its agents live in ConPTY consoles of
-//!    their own. `GenerateConsoleCtrlEvent` from the daemon therefore usually
-//!    fails outright rather than reaching the agent.
-//! 3. **The target must be a process-group leader.** `portable-pty`'s ConPTY
-//!    backend spawns with `EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT`
-//!    and does *not* pass `CREATE_NEW_PROCESS_GROUP`, so the agent's pid is not a
-//!    process-group id and the call is rejected as such.
+//! So [`terminate_child_with_grace_and_wait`] polls `try_wait` for the same grace
+//! budget as on Unix, so that an agent that ends by itself is not cut off, and
+//! then `TerminateJobObject` guarantees the teardown. Where the caller has closed
+//! the pane's console first (a restart of the agent, the daemon's own end), that
+//! asks the agent to end; a closed pane keeps its console until after the wait.
 //!
-//! So the grace window in [`terminate_child_with_grace_and_wait`] is honest about
-//! what it is: we *ask* (cheap, occasionally effective — e.g. a console-hosted
-//! registry whose child did get its own group), then we poll `try_wait` for the
-//! same grace budget the Unix path uses so a self-exiting agent is never
-//! penalised, and then `TerminateJobObject` guarantees the teardown. A failed ask
-//! is logged at debug, not warn: in the detached-daemon deployment it is the
-//! *expected* outcome, and warning on every pane close would be pure noise.
-//!
-//! The stronger graceful path — writing `ETX` (Ctrl-C) into the ConPTY *input*
-//! stream, which the pseudoconsole turns into a real console control event for
-//! its attached processes — is deliberately out of scope here: it needs the
-//! agent's PTY writer, which this teardown seam does not own, and PRD #163 lists
-//! "faithful SIGTERM-trap graceful-shutdown parity" as out of scope for v1.
+//! Writing `ETX` (Ctrl-C) into the ConPTY *input* stream would be a real request,
+//! but it needs the agent's PTY writer, which this teardown seam does not own,
+//! and PRD #163 lists "faithful SIGTERM-trap graceful-shutdown parity" as out of
+//! scope for v1.
 //!
 //! ## Daemon stop — protocol first, `TerminateProcess` second
 //!
 //! There is no `SIGTERM` to send a detached daemon, and `CTRL_BREAK` cannot reach
-//! it (point 2 above). So the graceful half is the existing, cross-platform
+//! it, because it has no console. So the graceful half is the existing, cross-platform
 //! `KIND_SHUTDOWN`/ACK frame — declared via
 //! [`super::GRACEFUL_STOP_DELIVERY`] and sent by the shared caller — while
 //! [`terminate_pid`] only classifies liveness and [`force_kill_pid`] escalates
 //! with `TerminateProcess`. No wire format branches on the platform.
 
+mod agent_job;
+mod detached;
+
+pub use agent_job::{JobState, end_job, job_state};
+pub use detached::{Detached, spawn_detached};
+
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, HANDLE};
-use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_BAD_EXE_FORMAT, ERROR_DIRECTORY, ERROR_ELEVATION_REQUIRED,
+    ERROR_EXE_MACHINE_TYPE_MISMATCH, ERROR_FILE_NOT_FOUND, ERROR_FILENAME_EXCED_RANGE,
+    ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
+    ERROR_VIRUS_INFECTED, HANDLE,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
 };
@@ -120,18 +115,33 @@ impl Drop for OwnedHandle {
 /// The Windows counterpart of an agent's Unix process group: the **Job Object**
 /// the agent and every process it spawns belong to.
 ///
-/// Created and populated at spawn ([`Self::adopt`]) because job membership is
+/// Created and populated at spawn ([`Self::start`]) because job membership is
 /// only inherited *forward* — assigning a process to a job later would leave the
 /// descendants it had already spawned outside, so a retroactive
 /// `TerminateJobObject` would miss exactly the processes it exists to reap.
 /// Carried on [`crate::agent_pty::AgentPty`] / [`crate::agent_pty::RunningAgent`]
 /// for the agent's lifetime and handed to the teardown helpers.
 ///
-/// Deliberately **no** `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: dropping this guard
-/// closes the handle without killing anything, matching Unix, where dropping a
-/// `Child` leaves the agent running and only an explicit `killpg` tears it down.
-/// (It also means a daemon that is itself hard-killed leaves its agents alive —
-/// the same outcome as on Unix, where agents are in their own sessions.)
+/// **The agent's processes end with the last handle to the job**
+/// (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, PRD #2828), and this struct holds the
+/// only one: it is never duplicated or handed out, and it is not inheritable.
+/// So they end when this is dropped, and with the daemon however it ends, a
+/// crash or `taskkill /F` included. That is deliberate. A new daemon restores
+/// its agents by starting each one again with its conversation, and must be
+/// able to rely on nothing of the old one still running: two agents would
+/// otherwise write to one conversation and one checkout, and the old one,
+/// whose pane is gone, could be reached by nobody. On Unix the loss of the
+/// pane's terminal hangs the agent up; a Windows process with no console is
+/// told nothing.
+///
+/// So drop this only where the agent is to end. **The job permits no
+/// breakaway**: it sets neither limit for it, so a process started in it with
+/// `CREATE_BREAKAWAY_FROM_JOB` is refused. Git for Windows' runtime asks for
+/// breakaway for each program it starts wherever the job permits it, and Claude
+/// Code runs its commands through Git Bash, so permitting it would let what an
+/// agent starts outlive the daemon, the pane and `daemon stop --force`. A
+/// daemon started in a pane therefore ends with that pane. A short probe whose
+/// helpers may stay uses [`ProbeJob`], whose job has no such limit.
 ///
 /// [`Default`] is the *unassigned* group — no job, so teardown degrades to a
 /// single-process kill. It exists for one purpose: to leave behind as a
@@ -140,9 +150,12 @@ impl Drop for OwnedHandle {
 #[derive(Default)]
 pub struct AgentProcessGroup {
     /// The job every process in the agent's tree belongs to. `None` when the
-    /// grouping could not be established (see [`Self::adopt`]) — teardown then
+    /// grouping could not be established (see [`Self::start`]) — teardown then
     /// degrades to a single-process kill and says so.
     job: Option<OwnedHandle>,
+    /// The job's name ([`agent_job`]), when the agent's whole tree is in it and
+    /// ends with it.
+    name: Option<String>,
 }
 
 // SAFETY: unlike a mutex — whose ownership is thread-affine (see
@@ -157,7 +170,7 @@ unsafe impl Send for AgentProcessGroup {}
 unsafe impl Sync for AgentProcessGroup {}
 
 impl AgentProcessGroup {
-    /// Adopt a freshly spawned PTY child into a new Job Object so its whole
+    /// Adopt a freshly spawned child into a new Job Object so its whole
     /// descendant tree can later be reaped in one call.
     ///
     /// Infallible by design: every failure below degrades to "no job", which the
@@ -185,49 +198,124 @@ impl AgentProcessGroup {
     /// to the process object remains — so the pid cannot name a different process
     /// than the one we just spawned.
     ///
-    /// # Known v1 limitation: the post-spawn adoption race
+    /// # What a process that runs already may leave outside
     ///
-    /// Job membership is inherited *forward* only, and this call necessarily runs
-    /// **after** `CreateProcessW` has already returned a running child. Any
-    /// descendant the child manages to spawn in that window — between
-    /// `CreateProcessW` returning inside `portable-pty` and
-    /// `AssignProcessToJobObject` here — is **not** in the job, and neither are
-    /// that descendant's own descendants. `TerminateJobObject` cannot reap what
-    /// never joined, so such a process survives agent teardown. It is the one
-    /// descendant-leak path the Job Object does not close.
-    ///
-    /// The window is closable in principle and **not** closable in v1, for a
-    /// concrete reason rather than an ergonomic one. Both Win32 mechanisms need
-    /// control over the `CreateProcessW` call itself, which
-    /// `portable-pty`'s ConPTY backend does not delegate
-    /// (`portable-pty` 0.8.1, `src/win/psuedocon.rs`):
-    ///
-    /// - **`CREATE_SUSPENDED` + assign + `ResumeThread`** — the creation flags are
-    ///   hard-coded to `EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT`
-    ///   with no way to add a flag, and the primary-thread handle needed to resume
-    ///   is closed inside `spawn_command` before it returns.
-    /// - **`PROC_THREAD_ATTRIBUTE_JOB_LIST`** (the clean fix: the child is *born*
-    ///   in the job) — the `STARTUPINFOEX` attribute list is built internally with
-    ///   room for exactly one attribute, the pseudoconsole handle, and is never
-    ///   exposed.
-    ///
-    /// An *outer* job created before the spawn, which the child would inherit,
-    /// does not help either: to be inherited it would have to contain the daemon
-    /// itself, so terminating it would kill the daemon and every other agent —
-    /// and nesting a per-agent job inside it still leaves the escaped descendant
-    /// in the outer job only, i.e. outside the job we terminate.
-    ///
-    /// Closing this properly therefore means replacing `portable-pty`'s ConPTY
-    /// spawn (vendoring it, or upstreaming a "spawn into these jobs" option),
-    /// which PRD #163 scopes out of v1. Practically the exposure is small — the
-    /// window is the microseconds between `spawn_command` returning and the next
-    /// statement in [`crate::agent_pty::spawn`], while a real agent's first child
-    /// process is milliseconds-to-seconds into its startup — and it degrades the
-    /// same way the PRD's other Windows teardown gaps do: best-effort, logged, with
-    /// `TerminateJobObject` still reaping everything that *did* join the job.
+    /// Job membership is inherited *forward* only, so what the child started
+    /// before it joined did not join with it. That is put in the job too
+    /// ([`agent_job::take_in_children_of`]), except a process whose own parent
+    /// had ended by then, which nothing connects to the child any more. So an
+    /// agent is started inside its job instead ([`Self::start`]); this is for a
+    /// process somebody else started, such as a probe's.
     pub fn adopt(pid: Option<u32>) -> Self {
-        let unassigned = Self { job: None };
+        Self::ready().adopting(pid)
+    }
 
+    /// A group with nobody in it yet, made before the agent, which starts in it
+    /// ([`Self::start`]).
+    pub fn ready() -> Self {
+        Self::ready_with(Some(|job| end_with_last_handle(job, 0)))
+    }
+
+    /// Start `cmd` on `slave` inside this group's job, so that nothing it
+    /// starts, however early, is outside (review of PR #2945).
+    ///
+    /// A job that cannot be used does not keep the agent from starting: when
+    /// the start in the job fails, the agent is started without and then put in
+    /// ([`Self::adopting`]). The log says so, and the group gives no name
+    /// ([`Self::held_by`]), since the job may not hold all of it.
+    ///
+    /// There is no second try when the error is about the program or its folder
+    /// ([`is_about_the_program`]). Any other error may be the job's, "access
+    /// denied" included, which Windows gives for both. When the second try fails
+    /// too, its error is returned and the log has both.
+    pub fn start(
+        mut self,
+        slave: &dyn portable_pty::SlavePty,
+        cmd: portable_pty::CommandBuilder,
+    ) -> anyhow::Result<(Box<dyn portable_pty::Child + Send + Sync>, Self)> {
+        let Some(job) = self.job.as_ref() else {
+            // `ready` said why there is none.
+            return Ok((slave.spawn_command(cmd)?, self));
+        };
+        let mut inside = cmd.clone();
+        inside.start_in_job(job.0);
+        let refused = match slave.spawn_command(inside) {
+            Ok(child) => return Ok((child, self)),
+            Err(refused) if is_about_the_program(&refused) => return Err(refused),
+            Err(refused) => refused,
+        };
+        let child = slave.spawn_command(cmd).inspect_err(|error| {
+            tracing::warn!(
+                in_job = %refused,
+                without_job = %error,
+                "the agent started neither inside its job nor without it"
+            );
+        })?;
+        tracing::warn!(
+            error = %refused,
+            "the agent did not start inside its job, but did without it; it is put in now, but \
+             what it started before may survive teardown, and after a restart of the daemon the \
+             agent is not brought back by itself"
+        );
+        self.name = None;
+        let pid = child.process_id();
+        Ok((child, self.adopting(pid)))
+    }
+
+    /// [`Self::ready`], with what gives the job its limit, `None` for a job whose
+    /// processes may outlive its last handle. A job that cannot be given the
+    /// limit is used without it, says so and has no name ([`Self::held_by`]).
+    fn ready_with(limit: Option<fn(&OwnedHandle) -> std::io::Result<()>>) -> Self {
+        let named = limit
+            .map(|_| agent_job::create())
+            .and_then(|made| match made {
+                Ok(made) => Some(made),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "cannot give the agent's job a name; after a restart of the daemon the \
+                         agent is not brought back by itself"
+                    );
+                    None
+                }
+            });
+        let (job, mut name) = match named {
+            Some((job, name)) => (job, Some(name)),
+            None => {
+                // SAFETY: NULL attributes = default security descriptor (the job
+                // is unnamed, so it is reachable only through this handle); NULL
+                // name = an anonymous job. Returns a null handle on failure,
+                // checked below.
+                let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+                if job.is_null() {
+                    tracing::warn!(
+                        error = %std::io::Error::last_os_error(),
+                        "CreateJobObjectW failed; agent descendants may survive teardown"
+                    );
+                    return Self::default();
+                }
+                (OwnedHandle(job), None)
+            }
+        };
+        // Before the child joins, so that it is never in the job without it.
+        if let Some(limit) = limit
+            && let Err(error) = limit(&job)
+        {
+            tracing::warn!(
+                %error,
+                "cannot have the agent's processes end with the daemon; they may outlive it"
+            );
+            name = None;
+        }
+        Self {
+            job: Some(job),
+            name,
+        }
+    }
+
+    /// Put the freshly spawned child `pid` into this group.
+    pub fn adopting(self, pid: Option<u32>) -> Self {
+        let unassigned = Self::default();
         let Some(pid) = pid.and_then(|pid| checked_target_pid(pid).ok()) else {
             tracing::warn!(
                 ?pid,
@@ -236,20 +324,13 @@ impl AgentProcessGroup {
             );
             return unassigned;
         };
-
-        // SAFETY: NULL attributes = default security descriptor (the job is
-        // unnamed, so it is reachable only through this handle); NULL name = an
-        // anonymous job. Returns a null handle on failure, checked below.
-        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if job.is_null() {
-            tracing::warn!(
-                pid,
-                error = %std::io::Error::last_os_error(),
-                "CreateJobObjectW failed; agent descendants may survive teardown"
-            );
+        let Self {
+            job: Some(job),
+            mut name,
+        } = self
+        else {
             return unassigned;
-        }
-        let job = OwnedHandle(job);
+        };
 
         // PROCESS_SET_QUOTA + PROCESS_TERMINATE are exactly the rights
         // `AssignProcessToJobObject` documents as required.
@@ -280,7 +361,25 @@ impl AgentProcessGroup {
             return unassigned;
         }
 
-        Self { job: Some(job) }
+        if !agent_job::take_in_children_of(&job, pid) && name.is_some() {
+            tracing::warn!(
+                pid,
+                "what the agent started before it was in its job may be outside it; after a \
+                 restart of the daemon the agent is not brought back by itself"
+            );
+            name = None;
+        }
+        Self {
+            job: Some(job),
+            name,
+        }
+    }
+
+    /// The name of the job that holds the agent's whole tree and ends it with
+    /// the daemon, which a later daemon can ask ([`job_state`]). `None` when
+    /// the deck cannot promise that.
+    pub fn held_by(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     /// Reap the agent and every descendant in its job. Returns `false` when
@@ -311,6 +410,29 @@ impl AgentProcessGroup {
     }
 }
 
+/// Whether a failed start is certain to be about the program or its folder, not
+/// the job it was to start in. An error that could be either answers `false`.
+fn is_about_the_program(error: &anyhow::Error) -> bool {
+    let code = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::raw_os_error);
+    code.is_some_and(|code| {
+        matches!(
+            code as u32,
+            ERROR_FILE_NOT_FOUND
+                | ERROR_PATH_NOT_FOUND
+                | ERROR_SHARING_VIOLATION
+                | ERROR_INVALID_NAME
+                | ERROR_BAD_EXE_FORMAT
+                | ERROR_FILENAME_EXCED_RANGE
+                | ERROR_EXE_MACHINE_TYPE_MISMATCH
+                | ERROR_VIRUS_INFECTED
+                | ERROR_DIRECTORY
+                | ERROR_ELEVATION_REQUIRED
+        )
+    })
+}
+
 /// A short-lived probe's process tree, in a Job Object that is terminated when
 /// this is dropped, unless [`Self::release`] was called first. So each way a
 /// probe gives up, an early return included, stops the processes in the job:
@@ -330,7 +452,7 @@ impl ProbeJob {
     /// has the window this leaves and what a failed adoption means.
     pub(crate) fn adopt(child: &std::process::Child, phase: &'static str) -> Self {
         Self {
-            group: AgentProcessGroup::adopt(Some(child.id())),
+            group: AgentProcessGroup::ready_with(None).adopting(Some(child.id())),
             phase,
             released: false,
         }
@@ -375,37 +497,6 @@ fn reap_tree_or_fallback(
     false
 }
 
-/// Best-effort `CTRL_BREAK_EVENT` to the child's process group — the closest
-/// Windows has to `killpg(SIGTERM)`, and, per the module docs, expected to fail
-/// in the detached-daemon deployment. Never fatal: the caller always follows up
-/// with the `TerminateJobObject` backstop.
-fn best_effort_ctrl_break(child_pid: Option<u32>, phase: &'static str) {
-    let Some(pid) = child_pid.and_then(|pid| checked_target_pid(pid).ok()) else {
-        // A missing/zero pid means we cannot name a process group at all;
-        // `GenerateConsoleCtrlEvent(_, 0)` would broadcast to the caller's whole
-        // console, so it must never be attempted (see `checked_target_pid`).
-        tracing::debug!(
-            ?child_pid,
-            phase = %phase,
-            "skipping the CTRL_BREAK grace signal: no usable process-group id"
-        );
-        return;
-    };
-    // SAFETY: no pointers involved; `pid` is guarded non-zero so this can only
-    // ever address the child's own process group, never the caller's console.
-    if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) } == 0 {
-        // Debug, not warn: with a detached daemon and a ConPTY child that is not
-        // a process-group leader, failing here is the documented normal case.
-        tracing::debug!(
-            pid,
-            phase = %phase,
-            error = %std::io::Error::last_os_error(),
-            "CTRL_BREAK grace signal was not delivered (expected when the daemon shares no \
-             console with the agent); relying on the TerminateJobObject backstop"
-        );
-    }
-}
-
 /// Forcefully terminate the child *and every descendant in its Job Object* and
 /// reap it — the `killpg(SIGKILL)` equivalent. Callers should drop the
 /// master/writer/reader handles before invoking this so any I/O blocked on the
@@ -448,15 +539,14 @@ pub fn force_kill_child_group(
     reap_tree_or_fallback(child, group, "force-kill")
 }
 
-/// Best-effort-graceful-then-force teardown used by the single-pane Ctrl+W path:
-/// ask with `CTRL_BREAK_EVENT`, poll `try_wait` until the child exits or `grace`
-/// elapses, then `TerminateJobObject` as the unconditional backstop. The final
-/// reap is bounded by `reap_deadline` and never enters blocking `Child::wait`.
+/// Wait-then-force teardown used by the single-pane Ctrl+W path: poll `try_wait`
+/// until the child exits or `grace` elapses, then `TerminateJobObject` as the
+/// unconditional backstop. The final reap is bounded by `reap_deadline` and never
+/// enters blocking `Child::wait`.
 ///
 /// Structurally identical to the Unix `SIGTERM` → poll → `SIGKILL` sequence
 /// (same 50 ms poll cadence, same "an early exiter is not penalised by the
-/// deadline" property) — only the two signals differ, and the first one is
-/// best-effort. See the module docs for exactly how it is weaker.
+/// deadline" property), without its first signal; see the module docs.
 ///
 /// One deliberate structural difference from Unix, and the reason phase 3 is not
 /// simply skipped when the child exits inside the grace window (PRD #163 review):
@@ -474,8 +564,7 @@ pub fn terminate_child_with_grace_and_wait(
     group: &AgentProcessGroup,
     reap_deadline: Duration,
 ) -> super::ChildTermination {
-    // Phase 1: ask the agent's process group to stop.
-    best_effort_ctrl_break(child.process_id(), "graceful-close-ctrl-break");
+    // Phase 1, which signals on Unix, sends nothing (see the module docs).
 
     // Phase 2: poll `try_wait` until the child exits or the grace elapses.
     let deadline = std::time::Instant::now() + grace;
@@ -493,7 +582,7 @@ pub fn terminate_child_with_grace_and_wait(
     }
 
     // Phase 3: guaranteed backstop — reaches survivors *and* descendants
-    // regardless of whether anything honoured the CTRL_BREAK.
+    // whether or not the child ended by itself.
     if child_exited {
         // `try_wait` already reaped the direct child, so there is no process for
         // the single-process fallback to kill and no status left to collect —
@@ -511,8 +600,8 @@ pub fn terminate_child_with_grace_and_wait(
     }
 }
 
-/// The daemon-wide `shutdown_all_graceful` "SIGTERM phase" for one agent: ask
-/// with `CTRL_BREAK_EVENT` and return without waiting (the caller polls every
+/// The daemon-wide `shutdown_all_graceful` "SIGTERM phase" for one agent: sends
+/// nothing and returns without waiting (the caller polls every
 /// agent together, then force-kills survivors via
 /// [`force_kill_child_and_wait`], which is where the Job-Object backstop runs).
 /// `phase` tags the tracing payload, as on Unix.
@@ -520,7 +609,7 @@ pub fn send_sigterm_to_child_group(
     child: &mut Box<dyn portable_pty::Child + Send + Sync>,
     phase: &'static str,
 ) {
-    best_effort_ctrl_break(child.process_id(), phase);
+    tracing::debug!(pid = child.process_id(), phase = %phase, "no signal to send on Windows");
 }
 
 // ---------------------------------------------------------------------------
@@ -728,10 +817,256 @@ pub async fn process_table_async(_roots: &[i32]) -> Option<Vec<super::ProcessInf
 // Orphan watchdog (test-gated, OFF in production).
 // ---------------------------------------------------------------------------
 
-/// Audit F3: the executable process `pid` runs. Not implemented on Windows, so
-/// `None`: the caller falls back to not checking.
-pub fn executable_of(_pid: u32) -> Option<std::path::PathBuf> {
-    None
+/// Audit F3: the program file process `pid` runs, as a drive-letter path.
+/// `None` when the process is gone or this user may not query it.
+pub fn executable_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use windows_sys::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()??;
+    // The longest path Windows has, so one call is enough.
+    let mut path = vec![0u16; 32 * 1024];
+    let mut len = path.len() as u32;
+    // SAFETY: `process` is open with the right the call needs, and `len` is
+    // the buffer's true length, which the call replaces with the path's.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len)
+    };
+    (ok != 0).then(|| std::ffi::OsString::from_wide(&path[..len as usize]).into())
+}
+
+/// PRD #2828: whether no process has the number `pid`. Anything else reads as
+/// running: one this user may not query, and one that ended while somebody
+/// still holds it open.
+pub fn process_is_gone(pid: u32) -> bool {
+    matches!(
+        open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION),
+        Ok(None)
+    )
+}
+
+/// PRD #2828: whether process `pid` has ended: no process has the number, or
+/// the one that has it exited and somebody still holds it open. One this user
+/// may not query reads as running.
+pub fn process_has_ended(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    match open_process(pid, PROCESS_SYNCHRONIZE) {
+        Ok(None) => return true,
+        // A process that ended with the code `STILL_ACTIVE` (259) has ended
+        // all the same, which its code alone does not say.
+        // SAFETY: `process` is open with the right to wait on it.
+        Ok(Some(process)) => {
+            return unsafe { WaitForSingleObject(process.0, 0) } == WAIT_OBJECT_0;
+        }
+        Err(_) => {}
+    }
+    // One this user may query and not wait for.
+    match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+        Ok(None) => true,
+        Ok(Some(process)) => {
+            let mut code = 0;
+            // SAFETY: `process` is open with query rights, which
+            // `GetExitCodeProcess` needs, and `code` outlives the call.
+            (unsafe { GetExitCodeProcess(process.0, &mut code) }) != 0 && code != STILL_ACTIVE
+        }
+        Err(_) => false,
+    }
+}
+
+/// PRD #2828: the arguments process `pid` was started with, its program first,
+/// split as Windows programs split them. `None` when the process is gone, this
+/// user may not query it, or it has none.
+pub fn command_line_of(pid: u32) -> Option<Vec<String>> {
+    use windows_sys::Wdk::System::Threading::{
+        NtQueryInformationProcess, ProcessCommandLineInformation,
+    };
+    use windows_sys::Win32::Foundation::UNICODE_STRING;
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()??;
+    // The string's header and, behind it, at most the 64 KiB its length can say.
+    const HEADER: usize = std::mem::size_of::<UNICODE_STRING>();
+    let mut buffer = vec![0u64; (HEADER + 64 * 1024 + 16) / 8];
+    let size = u32::try_from(buffer.len() * 8).ok()?;
+    let mut written = 0u32;
+    // SAFETY: `process` is open with the right the call needs, and `size` is the
+    // true size of `buffer`, which is aligned for the header.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.0,
+            ProcessCommandLineInformation,
+            buffer.as_mut_ptr().cast(),
+            size,
+            &mut written,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded, so `buffer` begins with the header.
+    let header = unsafe { buffer.as_ptr().cast::<UNICODE_STRING>().read() };
+    let units = usize::from(header.Length) / 2;
+    if header.Buffer.is_null() || units == 0 {
+        return None;
+    }
+    // SAFETY: the string is `Length` bytes at `Buffer`, which the call points
+    // into `buffer`.
+    let line = unsafe { std::slice::from_raw_parts(header.Buffer, units) };
+    split_command_line(line)
+}
+
+/// `line`, a whole command line, as the arguments Windows reads in it.
+fn split_command_line(line: &[u16]) -> Option<Vec<String>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+    let line: Vec<u16> = line.iter().copied().chain([0]).collect();
+    let mut count = 0i32;
+    // SAFETY: `line` ends in a zero, and `count` is a stack value to write.
+    let found = unsafe { CommandLineToArgvW(line.as_ptr(), &mut count) };
+    if found.is_null() {
+        return None;
+    }
+    let words = (0..usize::try_from(count).unwrap_or(0))
+        .map(|n| {
+            // SAFETY: the call answered `count` pointers to strings that end in
+            // a zero, all in the one block freed below.
+            unsafe {
+                let word = *found.add(n);
+                let len = (0..).take_while(|&at| *word.add(at) != 0).count();
+                String::from_utf16_lossy(std::slice::from_raw_parts(word, len))
+            }
+        })
+        .collect();
+    // SAFETY: `found` is the block the call allocated, freed once.
+    unsafe { LocalFree(found.cast()) };
+    Some(words)
+}
+
+/// PRD #2828: every process of one snapshot with its parent, or `None` when no
+/// snapshot can be taken. The parent is 0 for a process whose recorded parent
+/// is gone or merely has its number, as in [`parent_pid_of`], or cannot be
+/// queried.
+pub fn process_parents() -> Option<Vec<(i32, i32)>> {
+    let mut recorded = Vec::new();
+    each_process(|entry| {
+        recorded.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        false
+    })?;
+    let started: std::collections::HashMap<u32, u64> = recorded
+        .iter()
+        .filter_map(|&(pid, _)| Some((pid, creation_time(pid)?)))
+        .collect();
+    Some(
+        recorded
+            .into_iter()
+            .filter_map(|(pid, parent)| {
+                let is_parent = matches!(
+                    (started.get(&parent), started.get(&pid)),
+                    (Some(parent), Some(child)) if parent <= child
+                );
+                let parent = if is_parent { parent } else { 0 };
+                Some((i32::try_from(pid).ok()?, i32::try_from(parent).ok()?))
+            })
+            .collect(),
+    )
+}
+
+/// PRD #2828: why process `pid`, which a pipe named as the deck's daemon, is
+/// not one this user's deck runs, or `None` when it is.
+///
+/// A pipe proves which user made it and nothing about the program, and an
+/// elevated `daemon stop --force` ends with administrator rights whatever it
+/// names. A process that cannot be looked at is refused too. The caller holds
+/// a [`PinnedProcess`] when it goes on to end the process.
+pub fn not_a_deck(pid: u32) -> Option<String> {
+    let Some(program) = executable_of(pid) else {
+        return Some(format!(
+            "Windows does not say which program process {pid} runs"
+        ));
+    };
+    let shown = program.display();
+    let own = crate::platform::paths::current_user_sid();
+    match (user_of(pid), own) {
+        (Ok(user), Ok(own)) if user == own => {}
+        (Ok(_), Ok(_)) => {
+            return Some(format!("process {pid}, {shown}, belongs to another user"));
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            return Some(format!(
+                "Windows does not say who runs process {pid}, {shown} ({error})"
+            ));
+        }
+    }
+    let this_program = std::env::current_exe().ok();
+    (!is_the_decks_program(&program, this_program.as_deref()))
+        .then(|| format!("process {pid} runs {shown}"))
+}
+
+/// Whether `program` is a deck's, by its file name: an installed one, a
+/// downloaded one (`dot-agent-deck-windows-amd64.exe`), one that an upgrade set
+/// aside under its running daemon (`dot-agent-deck.old-<id>.exe`), or whatever
+/// `this_program` is called.
+fn is_the_decks_program(program: &std::path::Path, this_program: Option<&std::path::Path>) -> bool {
+    let name = |path: &std::path::Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+    };
+    let Some(called) = name(program) else {
+        return false;
+    };
+    called.starts_with(crate::platform::paths::DEFAULT_BINARY_NAME)
+        || this_program.and_then(name) == Some(called)
+}
+
+/// The SID of the user process `pid` runs as.
+fn user_of(pid: u32) -> std::io::Result<String> {
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    let mut token = std::ptr::null_mut();
+    // SAFETY: `process` is open with the right the call needs, and `token` is a
+    // stack value the call writes.
+    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let token = OwnedHandle(token);
+    crate::platform::paths::user_sid_in_token(token.0)
+}
+
+/// The running processes `pid` started, each with when it started, or `None`
+/// when no snapshot can be taken. One that merely carries the number of an
+/// earlier process `pid` as its parent's is left out, as in
+/// [`parent_pid_of`].
+pub fn children_of(pid: u32) -> Option<Vec<(u32, u64)>> {
+    started_by(pid, named_as_children_of(pid)?)
+}
+
+/// The processes whose recorded parent is number `pid`.
+fn named_as_children_of(pid: u32) -> Option<Vec<u32>> {
+    let mut named = Vec::new();
+    each_process(|entry| {
+        if entry.th32ParentProcessID == pid && entry.th32ProcessID != pid {
+            named.push(entry.th32ProcessID);
+        }
+        false
+    })?;
+    Some(named)
+}
+
+/// Those of `listed` that `pid` started. One can end after it was listed and
+/// another program get its number, whose start is then read here, so it is
+/// asked again whose children they are.
+fn started_by(pid: u32, listed: Vec<u32>) -> Option<Vec<(u32, u64)>> {
+    let started = creation_time(pid)?;
+    let mut children: Vec<_> = listed
+        .into_iter()
+        .filter_map(|child| Some((child, creation_time(child)?)))
+        .filter(|(_, at)| *at >= started)
+        .collect();
+    if !children.is_empty() {
+        let still = named_as_children_of(pid)?;
+        children.retain(|(child, _)| still.contains(child));
+    }
+    Some(children)
 }
 
 /// PRD #1666 hardening M2 (PR #1735 review): the parent of process `pid`,
@@ -740,8 +1075,8 @@ pub fn executable_of(_pid: u32) -> Option<std::path::PathBuf> {
 ///
 /// Windows keeps a process's recorded parent pid after that parent exits, and
 /// reuses pids, so the recorded pid can name an unrelated process started
-/// later. A recorded parent that cannot be opened (it exited, or this user may
-/// not query it), or that started after `pid` did (its pid was reused), is
+/// later. A recorded parent that exited, held open by somebody or not, that
+/// cannot be opened (this user may not query it), or that started after `pid` did (its pid was reused), is
 /// answered as `Some(0)`: the walk in [`super::descends_from_with`] then ends
 /// as "not a descendant", as an orphan reparented to init does on Linux.
 /// [`placement_parent_of`] answers `None` there instead.
@@ -751,16 +1086,38 @@ pub fn parent_pid_of(pid: u32) -> Option<u32> {
 
 /// R2-fix4 (U2): [`parent_pid_of`] for a walk that must not read "cannot
 /// follow" as "outside": `None` where that answers `Some(0)` for a recorded
-/// parent that cannot be opened or started after `pid` did, so the walk ends
+/// parent that exited, cannot be opened or started after `pid` did, so the walk ends
 /// [`super::Ancestry::Unreadable`]. A recorded parent of 0 stays `Some(0)`.
 pub fn placement_parent_of(pid: u32) -> Option<u32> {
     followable_parent(pid).flatten()
 }
 
+/// [`parent_pid_of`] for a walk that looks for one process above `pid`, such as
+/// a pane's: a recorded parent that exited and is still held open is answered
+/// too. The deck holds a pane's process that way, so what it left behind is
+/// still found below it. The snapshot does not list such a parent, so the walk
+/// ends there; whether [`ended_and_held`] says it ended or vanished.
+pub fn parent_even_ended_of(pid: u32) -> Option<u32> {
+    named_parent(pid).map(|parent| parent.unwrap_or(0))
+}
+
+/// Whether process `pid` exited and somebody still holds it open, as
+/// PowerShell does for what `Start-Process -PassThru` started. Its number is
+/// no other process's until they let go.
+pub fn ended_and_held(pid: u32) -> bool {
+    process_has_ended(pid) && !process_is_gone(pid)
+}
+
 /// `pid`'s recorded parent, `Some(None)` when the walk cannot follow it (it
-/// cannot be opened, or started after `pid` did), and `None` when the
+/// exited, cannot be opened, or started after `pid` did), and `None` when the
 /// snapshot does not list `pid`.
 fn followable_parent(pid: u32) -> Option<Option<u32>> {
+    named_parent(pid).map(|parent| parent.filter(|p| *p == 0 || !process_has_ended(*p)))
+}
+
+/// [`followable_parent`], a parent that exited and is still held open
+/// included.
+fn named_parent(pid: u32) -> Option<Option<u32>> {
     let recorded = recorded_parent(pid)?;
     if recorded == 0 {
         return Some(Some(0));
@@ -772,9 +1129,75 @@ fn followable_parent(pid: u32) -> Option<Option<u32>> {
     }
 }
 
+/// End this process, quietly, once its parent is gone, or any of the first
+/// `generations` processes above it. Windows tells nobody that a parent ended,
+/// and may give its number to another process, so each is held open from now
+/// and waited on. One that is already gone is not waited for, nor is what was
+/// above it.
+pub fn exit_with_ancestors(generations: usize) {
+    use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        INFINITE, PROCESS_SYNCHRONIZE, WaitForMultipleObjects,
+    };
+    let mut held = Vec::new();
+    let mut pid = std::process::id();
+    for _ in 0..generations {
+        let Some(parent) = parent_pid_of(pid).filter(|parent| *parent != 0) else {
+            break;
+        };
+        let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let Ok(Some(handle)) = open_process(parent, access) else {
+            break;
+        };
+        // Asked again with the handle held, so it is the parent's and not
+        // that of a process that got its number meanwhile.
+        if parent_pid_of(pid) != Some(parent) {
+            break;
+        }
+        held.push(AncestorHandle(handle));
+        pid = parent;
+    }
+    if held.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let held = held;
+        let handles: Vec<HANDLE> = held.iter().map(|ancestor| ancestor.0.0).collect();
+        // SAFETY: `handles` are open process handles, each opened with the
+        // right to wait on it, and `held` keeps them open meanwhile.
+        let ended =
+            unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE) };
+        if ended != WAIT_FAILED && ended - WAIT_OBJECT_0 < handles.len() as u32 {
+            std::process::exit(0);
+        }
+    });
+}
+
+/// A process handle [`exit_with_ancestors`] waits on in another thread.
+struct AncestorHandle(OwnedHandle);
+
+// SAFETY: as for [`PinnedProcess`]: a process handle has no thread of its own,
+// and this one is closed exactly once.
+unsafe impl Send for AncestorHandle {}
+
 /// `pid`'s parent as a Toolhelp snapshot records it, or `None` when the
 /// snapshot cannot be taken or does not list `pid`.
 fn recorded_parent(pid: u32) -> Option<u32> {
+    let mut found = None;
+    each_process(|entry| {
+        if entry.th32ProcessID == pid {
+            found = Some(entry.th32ParentProcessID);
+        }
+        found.is_some()
+    })?;
+    found
+}
+
+/// Show `look` every process of a snapshot until it answers `true`, or answer
+/// `None` when no snapshot can be taken.
+fn each_process(
+    mut look: impl FnMut(&windows_sys::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W) -> bool,
+) -> Option<()> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -786,25 +1209,19 @@ fn recorded_parent(pid: u32) -> Option<u32> {
     if snapshot == INVALID_HANDLE_VALUE {
         return None;
     }
+    let snapshot = OwnedHandle(snapshot);
     let mut entry = PROCESSENTRY32W {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..PROCESSENTRY32W::default()
     };
-    let mut found = None;
     // SAFETY: `snapshot` is a valid snapshot handle and `entry` a stack value
     // whose `dwSize` is set as both calls require; they write only into it.
-    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
-    while more {
-        if entry.th32ProcessID == pid {
-            found = Some(entry.th32ParentProcessID);
-            break;
-        }
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
+    while more && !look(&entry) {
         // SAFETY: as above.
-        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
     }
-    // SAFETY: `snapshot` is a handle this function opened and closes once.
-    unsafe { CloseHandle(snapshot) };
-    found
+    Some(())
 }
 
 /// PR #1735 third review (F2): when process `pid` started, in `FILETIME`
@@ -853,38 +1270,48 @@ fn creation_time(pid: u32) -> Option<u64> {
 ///
 /// It sets `JOB_OBJECT_LIMIT_BREAKAWAY_OK` beside the kill-on-close limit, so a
 /// daemon the agent starts can leave it the way it leaves a Unix wrapper's
-/// process group ([`crate::platform::detach`] asks for the breakaway).
-pub struct WrapJob(#[allow(dead_code)] OwnedHandle);
+/// process group ([`crate::platform::detach`] asks for the breakaway). That
+/// takes it out of this job alone: in a deck pane the pane's own job is around
+/// it and lets nothing out ([`AgentProcessGroup`]).
+pub struct WrapJob(OwnedHandle);
+
+impl WrapJob {
+    /// Let what is left in the job run on when this process ends.
+    pub fn let_go(self) {
+        use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+
+        if let Err(error) = set_limits(&self.0, JOB_OBJECT_LIMIT_BREAKAWAY_OK) {
+            tracing::warn!(%error, "what the agent left running ends with it");
+        }
+    }
+}
 
 // SAFETY: as for `AgentProcessGroup`: a job handle has no thread affinity, and
 // this one is owned by the struct alone and closed once, on drop.
 unsafe impl Send for WrapJob {}
 unsafe impl Sync for WrapJob {}
 
-/// Create the [`WrapJob`] and put the calling process in it.
-pub fn join_wrap_job() -> std::io::Result<WrapJob> {
+/// Have the processes in `job` end when its last handle closes, with `more`
+/// limits (`JOB_OBJECT_LIMIT_*`) beside that one.
+fn end_with_last_handle(job: &OwnedHandle, more: u32) -> std::io::Result<()> {
+    use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+    set_limits(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | more)
+}
+
+/// Give `job` the limits `flags` (`JOB_OBJECT_LIMIT_*`) and no other.
+fn set_limits(job: &OwnedHandle, flags: u32) -> std::io::Result<()> {
     use windows_sys::Win32::System::JobObjects::{
-        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    // SAFETY: NULL attributes and name: an anonymous job with the default
-    // security descriptor, reachable only through this handle. A null return is
-    // failure, checked below.
-    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if job.is_null() {
-        return Err(std::io::Error::last_os_error());
-    }
-    let job = OwnedHandle(job);
     // SAFETY: a plain-old-data struct of integers and nested structs of
     // integers, for which all zeroes is a valid value.
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-    // SAFETY: `job.0` is the live handle created above; the struct and its true
-    // size are passed together, and the call copies it.
+    limits.BasicLimitInformation.LimitFlags = flags;
+    // SAFETY: `job.0` is a live job handle; the struct and its true size are
+    // passed together, and the call copies it.
     let set = unsafe {
         SetInformationJobObject(
             job.0,
@@ -896,6 +1323,23 @@ pub fn join_wrap_job() -> std::io::Result<WrapJob> {
     if set == 0 {
         return Err(std::io::Error::last_os_error());
     }
+    Ok(())
+}
+
+/// Create the [`WrapJob`] and put the calling process in it.
+pub fn join_wrap_job() -> std::io::Result<WrapJob> {
+    use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    // SAFETY: NULL attributes and name: an anonymous job with the default
+    // security descriptor, reachable only through this handle. A null return is
+    // failure, checked below.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let job = OwnedHandle(job);
+    end_with_last_handle(&job, JOB_OBJECT_LIMIT_BREAKAWAY_OK)?;
     // SAFETY: `GetCurrentProcess` returns a pseudo-handle that needs no
     // closing; `job.0` is live. The call records membership in the kernel and
     // keeps neither handle.
@@ -937,6 +1381,87 @@ mod tests {
             .expect("spawn the helper process tree")
     }
 
+    /// PRD #2828: a process that ended while somebody holds it open keeps its
+    /// number, and has ended all the same.
+    #[test]
+    fn a_process_held_open_after_it_ended_has_ended() {
+        let mut child = spawn_helper_tree();
+        assert!(!process_has_ended(child.id()), "it runs");
+        let held = open_process(child.id(), PROCESS_QUERY_LIMITED_INFORMATION)
+            .expect("open it")
+            .expect("it runs");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!process_is_gone(child.id()), "the handle keeps its number");
+        assert!(process_has_ended(child.id()));
+        drop(held);
+    }
+
+    /// PRD #2828: 259 is an exit code like any other, though Windows also
+    /// answers it for a process that runs.
+    #[test]
+    fn a_process_that_ended_with_code_259_has_ended() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "259"])
+            .spawn()
+            .expect("spawn it");
+        assert_eq!(child.wait().expect("it ends").code(), Some(259));
+        // `child` holds it open.
+        assert!(!process_is_gone(child.id()));
+        assert!(process_has_ended(child.id()));
+        assert!(ended_and_held(child.id()));
+    }
+
+    /// PRD #2828: a listed child can end and another program get its number
+    /// before the number is looked up. That program is nobody's child here,
+    /// though it started after the parent did.
+    #[test]
+    fn a_program_with_the_number_of_a_child_that_ended_is_not_a_child() {
+        let mut parent = spawn_helper_tree();
+        let mut other = spawn_helper_tree();
+        let started = creation_time(other.id()).expect("it runs");
+        let of_parent = started_by(parent.id(), vec![other.id()]);
+        let of_this = started_by(std::process::id(), vec![other.id()]);
+        for child in [&mut parent, &mut other] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(of_parent, Some(Vec::new()), "another process started it");
+        assert_eq!(of_this, Some(vec![(other.id(), started)]), "this one did");
+    }
+
+    /// PRD #2828: `daemon stop --force` ends a deck and nothing else, whatever
+    /// process the pipe names.
+    #[test]
+    fn only_a_deck_of_this_user_is_taken_for_one() {
+        assert_eq!(not_a_deck(std::process::id()), None, "this program");
+        let mut child = spawn_helper_tree();
+        let found = not_a_deck(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        let found = found.expect("cmd.exe is no deck");
+        assert!(found.to_lowercase().contains("cmd.exe"), "{found}");
+        // The kernel's own process, which an ordinary user cannot open.
+        assert!(not_a_deck(4).is_some());
+
+        for deck in [
+            r"C:\bin\dot-agent-deck.exe",
+            r"C:\bin\Dot-Agent-Deck-windows-amd64.exe",
+            r"C:\bin\dot-agent-deck.old-12ab.exe",
+            r"C:\bin\renamed.exe",
+        ] {
+            let this_program = std::path::Path::new(r"D:\Renamed.exe");
+            assert!(
+                is_the_decks_program(deck.as_ref(), Some(this_program)),
+                "{deck}"
+            );
+        }
+        assert!(!is_the_decks_program(
+            r"C:\dot-agent-deck\other.exe".as_ref(),
+            None
+        ));
+    }
+
     /// PR #1735 review: the inbox's process-tree check reads real ancestry
     /// here — a child descends from this test process, and this process does
     /// not descend from its child.
@@ -953,6 +1478,123 @@ mod tests {
         let _ = force_kill_pid(pid);
         let _ = child.wait();
         assert_eq!(read, (Some(me), Some(true), Some(false)));
+    }
+
+    /// PRD #2828: a program whose launcher exited while somebody still holds
+    /// the launcher open is a person's, as it is once the handle is let go. It
+    /// is an agent's when that launcher was a pane's process, which the deck
+    /// holds open after it ends, or when the launcher runs in a pane. A caller
+    /// that has itself exited is nobody's.
+    #[test]
+    fn what_a_launcher_that_exited_but_is_held_open_left_is_a_persons_unless_it_was_a_pane() {
+        use crate::request_origin::{Origin, PLATFORM, PaneProcesses, classify_with};
+        // `Child` holds the launcher open until it is dropped.
+        let mut launcher = std::process::Command::new("cmd")
+            .args(["/C", "start", "/B", "ping", "-n", "30", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the launcher");
+        launcher.wait().expect("the launcher exits");
+        let left = named_as_children_of(launcher.id())
+            .expect("a process list")
+            .into_iter()
+            .find(|pid| {
+                command_line_of(*pid)
+                    .is_some_and(|args| args.iter().any(|arg| arg.contains("127.0.0.1")))
+            })
+            .expect("what it started runs on");
+        let held = !process_is_gone(launcher.id());
+        let parent = parent_pid_of(left);
+        let placed = placement_parent_of(left);
+        let mut running = spawn_helper_tree();
+        let elsewhere = PaneProcesses::running([running.id()]);
+        let of_a_person = classify_with(Some(left), &elsewhere, &PLATFORM);
+        let of_a_pane = classify_with(
+            Some(left),
+            &PaneProcesses::running([launcher.id()]),
+            &PLATFORM,
+        );
+        let below_it =
+            [launcher.id(), running.id()].map(|root| super::super::descends_from(left, root));
+        let ended = classify_with(Some(launcher.id()), &elsewhere, &PLATFORM);
+        let _ = force_kill_pid(left);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let child = loop {
+            let found = named_as_children_of(running.id())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|pid| {
+                    command_line_of(*pid)
+                        .is_some_and(|args| args.iter().any(|arg| arg.contains("127.0.0.1")))
+                });
+            if found.is_some() || std::time::Instant::now() > deadline {
+                break found;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let below = child.map(|child| {
+            classify_with(
+                Some(child),
+                &PaneProcesses::running([running.id()]),
+                &PLATFORM,
+            )
+        });
+        if let Some(child) = child {
+            let _ = force_kill_pid(child);
+        }
+        let _ = running.kill();
+        let _ = running.wait();
+
+        assert!(held, "the exited launcher is still held open");
+        assert_eq!(parent, Some(0), "an exited parent is not one that runs");
+        assert_eq!(placed, None, "nor taken for a place outside");
+        assert_eq!(of_a_person, Origin::Person);
+        assert_eq!(of_a_pane, Origin::Pane, "the pane's own process ended");
+        assert_eq!(below_it, [Some(true), Some(false)]);
+        assert_eq!(ended, Origin::Unknown, "a caller that has exited");
+        assert_eq!(below, Some(Origin::Pane), "a live agent's child");
+    }
+
+    /// PRD #2828: the arguments read from outside are the ones a program was
+    /// started with, quotes and blanks included, and a whole process list gives
+    /// each process the parent [`parent_pid_of`] gives it. A process that runs
+    /// is not gone, and neither is one of the system's that may not be opened.
+    #[test]
+    fn another_processs_arguments_and_parent_are_read_from_outside() {
+        let mut child = spawn_helper_tree();
+        let pid = child.id();
+        let me = std::process::id();
+        let arguments = command_line_of(pid);
+        let listed = process_parents().expect("a snapshot");
+        let gone = [pid, me, 4].map(process_is_gone);
+        let _ = force_kill_pid(pid);
+        let _ = child.wait();
+        assert_eq!(
+            arguments.expect("the child's arguments"),
+            ["cmd", "/C", "ping", "-n", "30", "127.0.0.1"]
+        );
+        assert!(listed.contains(&(pid as i32, me as i32)), "{listed:?}");
+        assert_eq!(gone, [false; 3]);
+        assert!(process_is_gone(i32::MAX as u32));
+        assert_eq!(command_line_of(i32::MAX as u32), None);
+
+        let line: Vec<u16> = r#""C:\Program Files\opencode.exe" serve --stdio "a b" "" "\"q\"""#
+            .encode_utf16()
+            .collect();
+        assert_eq!(
+            split_command_line(&line).expect("a command line"),
+            [
+                r"C:\Program Files\opencode.exe",
+                "serve",
+                "--stdio",
+                "a b",
+                "",
+                "\"q\""
+            ]
+        );
     }
 
     /// The escalation state machine's platform input: a live process reads as
@@ -1091,6 +1733,36 @@ mod tests {
         assert_eq!(terminate_pid(pid).unwrap(), TerminateSignal::AlreadyGone);
     }
 
+    /// PRD #2828: the job's only handle is the one the group holds, and no
+    /// program the daemon starts inherits it, so closing it, which the daemon's
+    /// own end does too, ends every process in the job.
+    #[test]
+    fn dropping_an_agents_group_ends_its_whole_tree() {
+        use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+
+        let mut child = spawn_helper_tree();
+        let group = AgentProcessGroup::adopt(Some(child.id()));
+        let job = group.job.as_ref().expect("the child joins a job");
+        let mut flags = 0;
+        // SAFETY: the job handle is live and `flags` is a valid out-pointer.
+        assert_ne!(unsafe { GetHandleInformation(job.0, &mut flags) }, 0);
+        assert_eq!(flags & HANDLE_FLAG_INHERIT, 0, "the handle is inheritable");
+
+        assert!(child.try_wait().unwrap().is_none(), "precondition: it runs");
+        drop(group);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut ended = false;
+        while !ended && std::time::Instant::now() < deadline {
+            ended = child.try_wait().unwrap().is_some();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !ended {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(ended, "the tree outlived the last handle to its job");
+    }
+
     /// Assign an **additional** live process to `group`'s job. Test-only, and the
     /// point of it: it reproduces — deterministically, with a pid we know — the
     /// state a real agent reaches by inheritance, where the job holds the direct
@@ -1114,7 +1786,7 @@ mod tests {
     }
 
     /// PRD #163 review — the descendant leak this fix closes: when the agent's
-    /// **direct child exits inside the CTRL_BREAK grace window** but processes it
+    /// **direct child exits inside the grace window** but processes it
     /// spawned are still running, teardown must still `TerminateJobObject`. The job
     /// handle, not the direct child's exit, decides when the tree is gone.
     ///
@@ -1195,19 +1867,68 @@ mod tests {
         );
     }
 
-    /// The grace signal never throws: with no console to signal into (the daemon
-    /// is `DETACHED_PROCESS`) the call simply fails and is logged, and a
-    /// missing/zero pid is skipped rather than broadcast to the caller's console.
-    /// Callers rely on that — the `TerminateJobObject` backstop runs afterwards
-    /// either way.
+    /// Ending a child must not end the one who ends it. Each case runs in a
+    /// process with a console of its own, which a key sent for "child" ended when
+    /// the deck still sent one (see the module docs).
     #[test]
-    fn ctrl_break_grace_is_never_fatal() {
-        let mut child = spawn_helper_tree();
-        best_effort_ctrl_break(Some(child.id()), "test");
-        best_effort_ctrl_break(None, "test");
-        best_effort_ctrl_break(Some(0), "test");
-        force_kill_pid(child.id()).expect("clean up the helper");
-        child.wait().expect("wait for the terminated helper");
+    fn ending_an_agent_never_ends_the_sender() {
+        use std::os::windows::process::CommandExt as _;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        const CASE: &str = "DOT_AGENT_DECK_TEST_END_AN_AGENT";
+        const THIS: &str = "platform::proc::windows::tests::ending_an_agent_never_ends_the_sender";
+        if let Ok(case) = std::env::var(CASE) {
+            return end_an_agent(&case);
+        }
+        let sender_lives = |case: &str| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", THIS])
+                .env(CASE, case)
+                .envs(crate::test_isolation::unreachable_endpoints())
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let cases = ["pane", "child", "ending", "ended"];
+        let seen = cases.map(|case| (case, sender_lives(case)));
+        assert_eq!(seen, cases.map(|case| (case, true)));
+    }
+
+    /// One case of the test above.
+    fn end_an_agent(case: &str) {
+        let pane = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize::default())
+            .unwrap();
+        let mut child: Box<dyn portable_pty::Child + Send + Sync> = if case.ends_with("pane") {
+            let mut command = portable_pty::CommandBuilder::new("ping.exe");
+            command.args(["-n", "31", "127.0.0.1"]);
+            pane.slave.spawn_command(command).unwrap()
+        } else {
+            let mut child = if case.ends_with("child") {
+                spawn_helper_tree()
+            } else {
+                std::process::Command::new("cmd")
+                    .args(["/C", "exit", "0"])
+                    .spawn()
+                    .unwrap()
+            };
+            if case.ends_with("ended") {
+                child.wait().unwrap();
+            }
+            Box::new(crate::platform::proc::test_child::StdChild(child))
+        };
+        let group = AgentProcessGroup::adopt(child.process_id());
+        send_sigterm_to_child_group(&mut child, "test");
+        terminate_child_with_grace_and_wait(
+            &mut child,
+            Duration::from_millis(500),
+            &group,
+            Duration::from_secs(5),
+        );
+        // The key arrives on a thread of its own.
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 

@@ -71,6 +71,42 @@ pub fn home_dir_with_tmp_fallback() -> PathBuf {
     }
 }
 
+/// The folder an agent built on Node or Bun (Claude Code, Pi, OpenCode) takes
+/// `~` to be, in the environment `var` reads. It decides where the agent keeps
+/// its own files, so the deck has to look where the agent does.
+///
+/// Unix: `$HOME`. Windows: `%USERPROFILE%`, else this user's profile folder,
+/// which is what `os.homedir()` answers there. `HOME` is not read on Windows,
+/// because those agents do not read it either: Git Bash sets one, and it can
+/// name another folder.
+pub fn node_agent_home(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let set = |key: &str| var(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+    #[cfg(unix)]
+    {
+        set("HOME")
+    }
+    #[cfg(windows)]
+    {
+        set("USERPROFILE").or_else(dirs::home_dir)
+    }
+}
+
+/// The folder Codex takes `~` to be, in the environment `var` reads.
+///
+/// Unix: `$HOME`. Windows: this user's profile folder from the system, which
+/// no variable changes: Codex asks `dirs::home_dir`, as this does.
+pub fn codex_agent_home(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        var("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+    }
+    #[cfg(windows)]
+    {
+        let _ = var;
+        dirs::home_dir()
+    }
+}
+
 /// `path` without the `\\?\` prefix Windows' [`std::fs::canonicalize`] puts on
 /// every path, when what follows is a drive or a UNC share: the spelling a user
 /// knows, and one this module accepts in an agent's hook command, which a
@@ -87,6 +123,52 @@ pub fn without_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
         [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic() => rest.into(),
         _ => path.into(),
     }
+}
+
+/// `canonical`, the resolved form of `given`, under the drive letter `given`
+/// names it by, when that drive is connected to a share: `Z:\proj`, not the
+/// `\\?\UNC\server\share\proj` it resolves to (PRD #2828). `cmd.exe` works in the
+/// first and not in the second, so an agent is started in the first. `None` for
+/// any other folder, and for one a link leads to outside that drive.
+#[cfg(windows)]
+pub fn under_its_drive_letter(
+    given: &std::path::Path,
+    canonical: &std::path::Path,
+) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    if !super::shell::is_network_path(canonical) {
+        return None;
+    }
+    let given = super::held_dir::startable(&std::path::absolute(given).ok()?);
+    let Some(Component::Prefix(prefix)) = given.components().next() else {
+        return None;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return None;
+    };
+    let drive = PathBuf::from(format!("{}:\\", char::from(letter)));
+    let below = canonical
+        .strip_prefix(std::fs::canonicalize(&drive).ok()?)
+        .ok()?;
+    let spelled = drive.join(below);
+    std::fs::canonicalize(&spelled)
+        .is_ok_and(|again| again == canonical)
+        .then_some(spelled)
+}
+
+/// Only Windows has drive letters.
+#[cfg(not(windows))]
+pub fn under_its_drive_letter(
+    _given: &std::path::Path,
+    _canonical: &std::path::Path,
+) -> Option<PathBuf> {
+    None
+}
+
+/// `path` for a message to a person: without the `\\?\` prefix
+/// ([`without_verbatim_prefix`]), and with what a terminal would obey escaped.
+pub fn shown(path: &str) -> String {
+    crate::untrusted_text::escape_control_and_bidi(&without_verbatim_prefix(path))
 }
 
 /// Glue the remainder of a `~`-prefixed path onto the home directory, using the
@@ -418,9 +500,9 @@ fn token_sid_string(which: TokenSid) -> std::io::Result<String> {
     sid_in_token(token.0, which)
 }
 
-/// The user SID of the account whose `token` this is, for a test that needs
-/// another account's SID.
-#[cfg(all(windows, test))]
+/// The user SID of the account whose `token` this is: a pipe client's, or in a
+/// test another account's.
+#[cfg(windows)]
 pub(crate) fn user_sid_in_token(
     token: windows_sys::Win32::Foundation::HANDLE,
 ) -> std::io::Result<String> {
@@ -1976,6 +2058,29 @@ pub(crate) fn untrusted_program_writer(
     }
 }
 
+/// The program behind the Scoop shim at `path`, when it lies in the app's
+/// `current` folder, whose path stays the same across updates; `path` itself
+/// otherwise.
+///
+/// For a program that runs as long as the daemon does (PRD #2828): a shim
+/// waits for what it starts, holding a console window open the whole time, and
+/// closing that window ends what the shim started. A shim that names a
+/// version's folder (Scoop's `no_junction` setting) is kept, because that path
+/// is gone after an update.
+pub(crate) fn behind_scoop_shim(path: &Path) -> PathBuf {
+    std::fs::read_to_string(path.with_extension("shim"))
+        .ok()
+        .and_then(|shim| shim_target(&shim))
+        .filter(|target| {
+            // Split by hand: a Windows path is one component on Unix, where
+            // the tests run too.
+            let target = target.to_string_lossy();
+            let folder = target.rsplit(['\\', '/']).nth(1);
+            folder.is_some_and(|folder| folder.eq_ignore_ascii_case("current"))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 /// The program a Scoop shim starts: `path = "…"` in the `.shim` file beside it.
 pub(crate) fn shim_target(shim: &str) -> Option<PathBuf> {
     shim.trim_start_matches('\u{feff}')
@@ -2496,6 +2601,173 @@ pub(crate) fn native_shell_command_word(path: &str, windows_host: bool) -> Strin
     } else {
         shell_quote_if_needed(path)
     }
+}
+
+/// `word` as one argument of a command the deck prints for a person to paste
+/// into a terminal on this machine (PRD #2828). Elsewhere than on Windows,
+/// [`shell_quote_if_needed`]. On Windows the terminal is `cmd.exe` or
+/// PowerShell and the deck cannot tell which, so the word is one both read
+/// the same: bare, or in double quotes, as [`cmd_quote_if_needed`] writes it.
+///
+/// Two kinds of word have no such form:
+///
+/// - one with a `%`: `cmd.exe` replaces `%NAME%` inside double quotes too. It
+///   is quoted all the same, as [`cmd_quote_if_needed`] does.
+/// - one PowerShell would expand inside double quotes ([`powershell_expands`]).
+///   It is written for PowerShell alone, in single quotes, which `cmd.exe` does
+///   not understand.
+///
+/// So it is for the user's own text, such as a key's path. Text a project
+/// brings goes through [`pasted_untrusted_word`].
+///
+/// Not for a command an agent runs in Bash, nor for one another machine's
+/// shell reads.
+pub(crate) fn pasted_command_word(word: &str, windows_host: bool) -> String {
+    if !windows_host {
+        return shell_quote_if_needed(word);
+    }
+    if powershell_expands(word) {
+        return powershell_literal(word);
+    }
+    // Bare for `cmd.exe`, and not something PowerShell reads as more than a
+    // word: a list, a splat, a home folder, a parameter.
+    if cmd_quote_if_needed(word) == word
+        && !word.contains(',')
+        && !word.starts_with(['-', '@', '~', '=', '+'])
+    {
+        return word.to_string();
+    }
+    // A `\` before the closing quote would escape it for the program.
+    let trailing = word.len() - word.trim_end_matches('\\').len();
+    format!("\"{word}{}\"", "\\".repeat(trailing))
+}
+
+/// [`pasted_command_word`] for text the user did not write, such as a name from
+/// a project's config: `None` on Windows when `cmd.exe` or PowerShell could
+/// take part of it for something else, so that no command holding it is shown.
+///
+/// Inside double quotes that is `%` (`%CMDCMDLINE:~0,1%` can be a `"`), and `!`
+/// where delayed expansion is on, for `cmd.exe`; `$`, the backtick and the
+/// typographic double quotes for PowerShell; and `"` for both, since Windows
+/// PowerShell 5.1 hands it to a program unescaped. A line break ends the line,
+/// and another control or invisible direction character is shown escaped, which
+/// names something else. A single quote, a typographic one included, is only
+/// itself there.
+///
+/// Public for the desktop app, which quotes for a deck on Windows whatever
+/// system it runs on itself.
+pub fn pasted_untrusted_word(word: &str, windows_host: bool) -> Option<String> {
+    if windows_host && word.contains(misread_in_windows_terminal) {
+        return None;
+    }
+    Some(pasted_command_word(word, windows_host))
+}
+
+/// Whether a Windows terminal could take `c` for something else inside double
+/// quotes ([`pasted_untrusted_word`]).
+fn misread_in_windows_terminal(c: char) -> bool {
+    matches!(c, '%' | '!' | '\u{2028}' | '\u{2029}')
+        || POWERSHELL_EXPANDS.contains(&c)
+        || c.is_control()
+        || crate::untrusted_text::is_bidi_format_char(c)
+}
+
+/// [`pasted_untrusted_word`] for a project's folder, in the spelling the user
+/// knows ([`without_verbatim_prefix`]). For a folder no command can hold, the
+/// error is what the person does instead, as an instruction to continue a
+/// sentence with.
+pub fn pasted_untrusted_folder(path: &str, windows_host: bool) -> Result<String, String> {
+    let path = without_verbatim_prefix(path);
+    pasted_untrusted_word(&path, windows_host).ok_or_else(|| fix_folder_name(&path))
+}
+
+/// What a person does about the last folder in `path` whose name a Windows
+/// terminal could misread, saying which characters of it are the cause.
+fn fix_folder_name(path: &str) -> String {
+    let separator = ['\\', '/'];
+    let last = path.rfind(misread_in_windows_terminal).unwrap_or(0);
+    let end = path[last..]
+        .find(separator)
+        .map_or(path.len(), |at| last + at);
+    let folder = &path[..end];
+    let name = folder.rsplit(separator).next().unwrap_or(folder);
+    let mut found: Vec<String> = Vec::new();
+    for c in name.chars().filter(|c| misread_in_windows_terminal(*c)) {
+        let shown = if matches!(c, '\u{2028}' | '\u{2029}')
+            || c.is_control()
+            || crate::untrusted_text::is_bidi_format_char(c)
+        {
+            format!("the invisible {}", c.escape_unicode())
+        } else {
+            c.to_string()
+        };
+        if !found.contains(&shown) {
+            found.push(shown);
+        }
+    }
+    let (count, characters) = match &found[..] {
+        [init @ .., last] if !init.is_empty() => {
+            ("characters", format!("{} and {last}", init.join(", ")))
+        }
+        _ => ("a character", found.concat()),
+    };
+    // A server or a share, such as `\\wsl$`, is not the user's to rename.
+    let in_share = folder
+        .strip_prefix(r"\\")
+        .is_some_and(|rest| rest.matches(separator).count() < 2);
+    let act = if in_share {
+        "open the project by another path than"
+    } else {
+        "rename the folder"
+    };
+    format!(
+        "{act} {folder}, whose name has {count} a Windows terminal could misread ({characters})"
+    )
+}
+
+/// `path` as the program of a command a person pastes into `cmd.exe` or
+/// PowerShell, in the form both run, or `None` when there is none (PRD #2828).
+/// PowerShell runs a program named by a quoted string only through its `&`,
+/// which `cmd.exe` refuses; it does run a word that only *continues* in quotes,
+/// so the drive stays outside them: `C:\"Program Files\deck.exe"`.
+pub(crate) fn pasted_windows_program(path: &str) -> Option<String> {
+    if powershell_expands(path) {
+        return None;
+    }
+    let start = match path.as_bytes() {
+        [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic() => 3,
+        [b'\\', b'\\', ..] => 2,
+        _ => return None,
+    };
+    if pasted_command_word(path, true) == path {
+        return Some(path.to_string());
+    }
+    let (root, rest) = path.split_at(start);
+    Some(format!("{root}\"{rest}\""))
+}
+
+/// Whether PowerShell reads something in `word` inside double quotes as more
+/// than itself: a variable or `$(…)`, its escape character, or a character it
+/// takes for the closing quote, the typographic ones included.
+fn powershell_expands(word: &str) -> bool {
+    word.contains(POWERSHELL_EXPANDS)
+}
+
+/// The characters of [`powershell_expands`].
+const POWERSHELL_EXPANDS: [char; 6] = ['$', '`', '"', '\u{201C}', '\u{201D}', '\u{201E}'];
+
+/// `word` as a PowerShell string in which nothing is expanded: in single
+/// quotes, each one inside doubled. PowerShell reads the typographic single quotes as `'`.
+pub(crate) fn powershell_literal(word: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in word.chars() {
+        quoted.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// How [`resolve_socket_path`] and [`resolve_attach_socket_path`] arrived at
@@ -5571,6 +5843,172 @@ mod tests {
             ("/usr/bin/deck", "/usr/bin/deck"),
         ] {
             assert_eq!(without_verbatim_prefix(path), expected);
+        }
+    }
+
+    /// PRD #2828: a message names a folder as the user knows it: no `\\?\\`
+    /// prefix and no doubled backslash, and still nothing a terminal obeys.
+    #[test]
+    fn messages_show_plain_windows_paths() {
+        assert_eq!(shown(r"\\?\C:\Users\u\proj"), r"C:\Users\u\proj");
+        assert_eq!(shown("a\u{1b}[31mb"), "a\\u{1b}[31mb");
+        let gone = crate::agent_pty::AgentPtyError::CwdNotADirectory(r"\\?\C:\gone".into());
+        assert_eq!(
+            gone.to_string(),
+            r#"working directory "C:\gone" is not a directory"#
+        );
+        assert_eq!(
+            crate::project_trust::approve_command_for(
+                std::path::Path::new(r"\\?\C:\a b"),
+                "team",
+                true
+            )
+            .unwrap(),
+            r#"dot-agent-deck trust approve "C:\a b" --orchestration team"#
+        );
+    }
+
+    /// PRD #2828: a word of a command printed for a person on Windows is one
+    /// `cmd.exe` and PowerShell both read as that word; one PowerShell would
+    /// expand is written for PowerShell alone; and off Windows nothing moved.
+    /// `tests/windows_pasted_commands.rs` has both shells read the words.
+    #[test]
+    fn a_pasted_word_is_quoted_for_both_windows_shells() {
+        for (word, expected) in [
+            (r"C:\Users\u\proj", r"C:\Users\u\proj"),
+            (r"C:\Users\RUNNER~1\proj", r"C:\Users\RUNNER~1\proj"),
+            (r"\\server\share\proj", r"\\server\share\proj"),
+            ("u@h", "u@h"),
+            (r"C:\a b", r#""C:\a b""#),
+            (r"C:\a b\", r#""C:\a b\\""#),
+            (r"C:\o'brien & co", r#""C:\o'brien & co""#),
+            ("my team", r#""my team""#),
+            ("a,b", r#""a,b""#),
+            ("@team", r#""@team""#),
+            ("~team", r#""~team""#),
+            ("100%", r#""100%""#),
+            ("", r#""""#),
+            // The user's own path, for PowerShell alone.
+            (r"C:\$keys\id", r"'C:\$keys\id'"),
+            (r"C:\o'brien\`x", r"'C:\o''brien\`x'"),
+            ("C:\\a\u{2019}b\\$x", "'C:\\a\u{2019}\u{2019}b\\$x'"),
+        ] {
+            assert_eq!(pasted_command_word(word, true), expected, "{word}");
+            assert_eq!(
+                pasted_command_word(word, false),
+                shell_quote_if_needed(word),
+                "{word}"
+            );
+        }
+    }
+
+    /// PRD #2828: text from a project is in a pasted Windows command only when
+    /// neither shell can take part of it for something else; off Windows it is
+    /// quoted as before.
+    #[test]
+    fn a_pasted_untrusted_word_is_one_both_shells_take_whole() {
+        for word in [
+            "$ & calc & ",
+            "%CMDCMDLINE:~0,1% & calc & ",
+            "my team\" --yes",
+            "$(calc)",
+            "a`b",
+            "a\u{201C}; calc",
+            "a\u{201D}; calc",
+            "a\u{201E}; calc",
+            "x!CMDCMDLINE:~0,1! --yes",
+            "a\ncalc",
+            "a\rcalc",
+            "a\u{2028}calc",
+            "a\u{85}calc",
+            "a\tb",
+            "a\u{1b}[31m",
+            "a\u{202e}b",
+        ] {
+            assert_eq!(pasted_untrusted_word(word, true), None, "{word:?}");
+            assert!(pasted_untrusted_folder(word, true).is_err(), "{word:?}");
+            assert_eq!(
+                pasted_untrusted_word(word, false),
+                Some(shell_quote_if_needed(word)),
+                "{word:?}"
+            );
+        }
+        for word in [
+            "team",
+            "a & calc",
+            "a | b > c ^ (d)",
+            "it's",
+            "it\u{2019}s \u{2018}so\u{2019}",
+            "'; calc; '",
+            "@team; #x",
+            "C:\\caf\u{e9} et th\u{e9}",
+        ] {
+            assert_eq!(
+                pasted_untrusted_word(word, true),
+                Some(pasted_command_word(word, true)),
+                "{word:?}"
+            );
+        }
+    }
+
+    /// PRD #2828: for a folder no pasted command can hold, the person is told
+    /// which folder to rename and for which characters, never to go into it. A
+    /// share cannot be renamed, so there it is another path to the project.
+    #[test]
+    fn a_folder_no_command_can_hold_is_one_to_rename() {
+        for (path, expected) in [
+            (
+                r"\\?\C:\$x & calc",
+                r"rename the folder C:\$x & calc, whose name has a character a Windows terminal could misread ($)",
+            ),
+            (
+                r"C:\work\100% $a $b\sub",
+                r"rename the folder C:\work\100% $a $b, whose name has characters a Windows terminal could misread (% and $)",
+            ),
+            (
+                "C:\\a\u{202e}b`\u{201c}",
+                "rename the folder C:\\a\u{202e}b`\u{201c}, whose name has characters a Windows \
+                 terminal could misread (the invisible \\u{202e}, ` and \u{201c})",
+            ),
+            (
+                r"\\?\UNC\wsl$\Ubuntu\home\me\proj",
+                r"open the project by another path than \\wsl$, whose name has a character a Windows terminal could misread ($)",
+            ),
+            (
+                r"\\server\c$\proj",
+                r"open the project by another path than \\server\c$, whose name has a character a Windows terminal could misread ($)",
+            ),
+            (
+                r"\\server\share\$a",
+                r"rename the folder \\server\share\$a, whose name has a character a Windows terminal could misread ($)",
+            ),
+        ] {
+            assert_eq!(
+                pasted_untrusted_folder(path, true).unwrap_err(),
+                expected,
+                "{path:?}"
+            );
+            assert!(pasted_untrusted_folder(path, false).is_ok(), "{path:?}");
+        }
+        assert_eq!(
+            pasted_untrusted_folder(r"\\?\C:\a b", true).as_deref(),
+            Ok(r#""C:\a b""#)
+        );
+    }
+
+    #[test]
+    fn a_pasted_program_keeps_its_drive_outside_the_quotes() {
+        for (path, expected) in [
+            (r"C:\u\deck.exe", Some(r"C:\u\deck.exe")),
+            (
+                r"C:\Program Files\deck.exe",
+                Some(r#"C:\"Program Files\deck.exe""#),
+            ),
+            (r"\\srv\a b\deck.exe", Some(r#"\\"srv\a b\deck.exe""#)),
+            (r"C:\$x\deck.exe", None),
+            ("deck.exe", None),
+        ] {
+            assert_eq!(pasted_windows_program(path).as_deref(), expected, "{path}");
         }
     }
 

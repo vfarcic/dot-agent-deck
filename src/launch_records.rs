@@ -175,6 +175,25 @@ pub struct LaunchRecord {
     /// reads it, so a later process given the same pid is not taken for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid_start: Option<u64>,
+    /// PRD #2828: on Windows, the name of the job that holds the agent's whole
+    /// tree and ends it with the daemon
+    /// ([`crate::platform::proc::AgentProcessGroup::held_by`]), which is what
+    /// [`process_gone`] asks there. Absent when the tree was not held that
+    /// way, on Unix, and from every record written before it existed (still
+    /// schema v1: an older reader ignores it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    /// PRD #2828: on Windows, the start of the computer the agent was launched
+    /// in ([`crate::auto_restore::boot_id`]): none of its processes is left
+    /// after another one. Absent on Unix, and from every record written before
+    /// it existed (still schema v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
+    /// PRD #2828: on Windows, whether the deck that launched it ran as
+    /// administrator, and the agent with it ([`deck_is_elevated`]). Absent as
+    /// `boot` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevated: Option<bool>,
     /// PRD #1790 round 7: the launch nonce a restore drew for this start and
     /// handed the spawn as [`ENV_LAUNCH_NONCE`], so the fence it placed
     /// before the spawn can find this record, rather than an older launch's
@@ -239,7 +258,8 @@ pub struct FolderIdentity {
     pub dev: u64,
     pub ino: u64,
     /// The directory's birth time, as seconds and nanoseconds since the Unix
-    /// epoch (`statx`'s `stx_btime` on Linux, `st_birthtime` on macOS).
+    /// epoch (`statx`'s `stx_btime` on Linux, `st_birthtime` on macOS, the
+    /// creation time on Windows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub born: Option<(i64, u32)>,
     /// The directory's inode generation (`FS_IOC_GETVERSION`, Linux only),
@@ -370,16 +390,42 @@ impl FolderIdentity {
 
     /// The identity of the directory `file` holds open, `None` when it is no
     /// directory.
-    #[cfg(unix)]
     pub fn of_open_dir(file: &std::fs::File) -> Option<Self> {
         let meta = file.metadata().ok()?;
         if !meta.is_dir() {
             return None;
         }
-        Some(Self {
-            generation: generation_of(file),
-            ..Self::of_metadata(&meta)
-        })
+        #[cfg(unix)]
+        {
+            Some(Self {
+                generation: generation_of(file),
+                ..Self::of_metadata(&meta)
+            })
+        }
+        #[cfg(windows)]
+        {
+            let (dev, ino) = crate::platform::held_dir::file_identity(file)?;
+            Some(Self {
+                born: born_at(&meta),
+                ..Self::of_inode(dev, ino)
+            })
+        }
+    }
+
+    /// The identity of the directory `path` names, a link followed; `None`
+    /// when it names no directory.
+    #[cfg(windows)]
+    pub fn of_path(path: &std::path::Path) -> Option<Self> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        };
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .ok()?;
+        Self::of_open_dir(&file)
     }
 
     /// The identity of the directory `path` names, a final symlink followed
@@ -407,16 +453,21 @@ impl FolderIdentity {
     #[cfg(unix)]
     fn of_metadata(meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt as _;
-        let born = meta
-            .created()
-            .ok()
-            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|since| Some((i64::try_from(since.as_secs()).ok()?, since.subsec_nanos())));
         Self {
-            born,
+            born: born_at(meta),
             ..Self::of_inode(meta.dev(), meta.ino())
         }
     }
+}
+
+/// When the directory with `meta` was created, for [`FolderIdentity::born`].
+fn born_at(meta: &std::fs::Metadata) -> Option<(i64, u32)> {
+    let since = meta
+        .created()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some((i64::try_from(since.as_secs()).ok()?, since.subsec_nanos()))
 }
 
 /// The inode generation of the file `file` holds open, where the filesystem
@@ -542,9 +593,63 @@ impl std::fmt::Display for ProcessNotGone {
 /// platform that cannot read a start time.
 ///
 /// It checks the agent's own process only: a child of it still running in
-/// its session is the restore verb's to look for.
+/// its session is the restore verb's to look for. On Windows it answers for the
+/// whole tree, through the job the record names ([`LaunchRecord::job`]), and
+/// can wait there for processes that are ending: blocking.
 pub fn process_gone(record: &LaunchRecord) -> Result<(), ProcessNotGone> {
-    process_gone_with(record, crate::platform::proc::probe_process)
+    process_gone_within(record, ENDING_FOR)
+}
+
+/// How long a restore waits on Windows for processes that were told to end,
+/// before it calls them running. For an agent that does run, that is how long
+/// the answer takes, so whoever only asks in passing does not wait
+/// ([`process_gone_within`]).
+pub(crate) const ENDING_FOR: Duration = Duration::from_secs(3);
+
+/// [`process_gone`], waiting for at most `wait`.
+pub(crate) fn process_gone_within(
+    record: &LaunchRecord,
+    wait: Duration,
+) -> Result<(), ProcessNotGone> {
+    process_gone_by(record, crate::platform::proc::probe_process, wait)
+}
+
+/// What a launch record's `boot` is now.
+pub(crate) fn this_boot() -> Option<String> {
+    cfg!(windows).then(crate::auto_restore::boot_id).flatten()
+}
+
+/// Whether the computer was started again since `boot`
+/// ([`LaunchRecord::boot`]). `false` when that cannot be told.
+pub(crate) fn started_again_since(boot: Option<&str>) -> bool {
+    boot.zip(this_boot()).is_some_and(|(then, now)| then != now)
+}
+
+/// Whether this deck runs as administrator, `None` where the deck does not ask
+/// (off Windows) or Windows does not say.
+pub(crate) fn deck_is_elevated() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        crate::platform::fsperm::runs_elevated().ok()
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Whether nothing is left of the agent whose job is `job` and whose first
+/// process is `first`, its pid and start time. Blocks for up to `wait`.
+#[cfg(windows)]
+pub(crate) fn job_gone(
+    job: &str,
+    first: Option<(u32, u64)>,
+    wait: Duration,
+) -> Result<(), ProcessNotGone> {
+    use crate::platform::proc::{JobState, job_state};
+    match job_state(job, first, wait) {
+        JobState::Gone => Ok(()),
+        JobState::Running => Err(ProcessNotGone::StillRunning),
+        JobState::Unknown => Err(ProcessNotGone::OldProcessUnknown),
+    }
 }
 
 /// [`process_gone`] with the process probe injected, for a test.
@@ -552,10 +657,32 @@ pub fn process_gone_with(
     record: &LaunchRecord,
     probe: impl Fn(u32) -> crate::platform::proc::ProcessProbe,
 ) -> Result<(), ProcessNotGone> {
+    process_gone_by(record, probe, ENDING_FOR)
+}
+
+fn process_gone_by(
+    record: &LaunchRecord,
+    probe: impl Fn(u32) -> crate::platform::proc::ProcessProbe,
+    wait: Duration,
+) -> Result<(), ProcessNotGone> {
     use crate::platform::proc::ProcessProbe;
+    #[cfg(not(windows))]
+    let _ = wait;
+    // No process outlives a start of the computer, nor does a job, so a
+    // changed boot proves the agent gone, with a job or without one. Asked
+    // first, it does not depend on a process number or a job name that
+    // another process or account may have taken since (review A and audit N2,
+    // PRD #2828).
+    if started_again_since(record.boot.as_deref()) {
+        return Ok(());
+    }
     let (Some(pid), Some(started)) = (record.pid, record.pid_start) else {
         return Err(ProcessNotGone::OldProcessUnknown);
     };
+    #[cfg(windows)]
+    if let Some(job) = &record.job {
+        return job_gone(job, Some((pid, started)), wait);
+    }
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err(ProcessNotGone::OldProcessUnknown);
     }
@@ -735,6 +862,22 @@ pub fn read_attempt(state_dir: &Path, attempt: &AttemptId) -> io::Result<Option<
 /// when the listing was cut short ([`LaunchRead::truncated`]).
 pub fn read_all_with_stats(state_dir: &Path) -> io::Result<LaunchRead> {
     read_limited(state_dir, MAX_LISTED)
+}
+
+/// [`read_all_with_stats`], as the daemon judges which agents come back: a
+/// record that does not say how the agent's processes were held names no
+/// process on Windows, where its pid alone proves nothing
+/// ([`LaunchRecord::job`]). So each check that asks for the old process finds
+/// it unknown, before anybody is offered a restore that would be refused.
+pub fn read_to_restore(state_dir: &Path) -> io::Result<LaunchRead> {
+    let mut read = read_all_with_stats(state_dir)?;
+    if cfg!(windows) {
+        for record in read.records.iter_mut().filter(|r| r.job.is_none()) {
+            record.pid = None;
+            record.pid_start = None;
+        }
+    }
+    Ok(read)
 }
 
 /// [`read_all_with_stats`] with the listing's size passed in.
@@ -1062,10 +1205,58 @@ mod tests {
             ts_ms,
             pid: None,
             pid_start: None,
+            job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,
         }
+    }
+
+    /// Security audit: an agent whose job could not be made, or would not end
+    /// with the daemon, has a record without a job. It is never taken for gone,
+    /// neither while its process runs nor after, and a restore finds no process
+    /// in it to ask for.
+    #[cfg(windows)]
+    #[test]
+    fn an_agent_without_a_job_is_never_taken_for_gone() {
+        let state = crate::test_temp::tempdir().unwrap();
+        let mut held_by_nothing = record(&work(), 1, 1);
+        held_by_nothing.pid = Some(std::process::id());
+        held_by_nothing.pid_start = crate::platform::proc::process_start_of(std::process::id());
+        assert!(held_by_nothing.pid_start.is_some());
+        let unknown = Err(ProcessNotGone::OldProcessUnknown);
+        assert_eq!(process_gone(&held_by_nothing), unknown, "it runs");
+        // No process started then.
+        held_by_nothing.pid_start = Some(1);
+        assert_eq!(process_gone(&held_by_nothing), unknown, "it is gone");
+
+        write(state.path(), &held_by_nothing).unwrap();
+        let read = read_to_restore(state.path()).unwrap().records;
+        assert_eq!((read[0].pid, read[0].pid_start), (None, None));
+        assert_eq!(process_gone(&read[0]), unknown);
+    }
+
+    /// After the computer was started again nothing of the agent is left, with or
+    /// without a job. Only Windows' records say which start it was.
+    #[cfg(windows)]
+    #[test]
+    fn an_agent_from_before_the_computer_restarted_is_gone() {
+        let mut earlier = record(&work(), 1, 1);
+        earlier.boot = this_boot();
+        assert!(earlier.boot.is_some());
+        let unknown = Err(ProcessNotGone::OldProcessUnknown);
+        assert_eq!(process_gone(&earlier), unknown);
+        earlier.boot = Some("an earlier start".into());
+        assert_eq!(process_gone(&earlier), Ok(()));
+
+        // Review A: the agent's first process's number now belongs to a
+        // process of the system's, which an ordinary deck may not open as it
+        // opens its own, and its job's name is free. The boot alone answers.
+        earlier.job = Some(format!(r"Global\dot-agent-deck-agent-{}", "0".repeat(32)));
+        (earlier.pid, earlier.pid_start) = (Some(4), Some(1));
+        assert_eq!(process_gone(&earlier), Ok(()));
     }
 
     /// PR #2660 fix20: the folder's identity is an additive field. It is

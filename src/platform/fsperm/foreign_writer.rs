@@ -58,6 +58,7 @@ pub(crate) enum Role {
 
 const WRITE_DATA: u32 = 0x2; // FILE_WRITE_DATA, FILE_ADD_FILE
 const APPEND_DATA: u32 = 0x4; // FILE_APPEND_DATA, FILE_ADD_SUBDIRECTORY
+const WRITE_EXTENDED_ATTRIBUTES: u32 = 0x10;
 const DELETE_CHILD: u32 = 0x40;
 const WRITE_ATTRIBUTES: u32 = 0x100;
 const DELETE: u32 = 0x1_0000;
@@ -65,6 +66,8 @@ const WRITE_DAC: u32 = 0x4_0000;
 const WRITE_OWNER: u32 = 0x8_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const GENERIC_ALL: u32 = 0x1000_0000;
+const GENERIC_READ: u32 = 0x8000_0000;
+const GENERIC_EXECUTE: u32 = 0x2000_0000;
 
 impl Role {
     /// The rights that let their holder change what runs.
@@ -102,6 +105,30 @@ pub(crate) fn is_trusted(sid: &str, ours: &str) -> bool {
         && [ours, SYSTEM, ADMINISTRATORS, TRUSTED_INSTALLER]
             .iter()
             .any(|trusted| sid.eq_ignore_ascii_case(trusted))
+}
+
+/// Whether `sid` is the Administrators group.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_administrators(sid: &str) -> bool {
+    sid.eq_ignore_ascii_case(ADMINISTRATORS)
+}
+
+impl AclEntry {
+    /// The rights to leave this entry when its account is to change nothing
+    /// any more, or `None` when it may keep what it has: the account is
+    /// trusted, or the entry grants nothing.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn without_rights_to_change(&self, ours: &str) -> Option<u32> {
+        let grants = matches!(self.kind, super::ACE_ALLOWED | ACE_ALLOWED_CALLBACK);
+        if !grants || is_trusted(&self.sid, ours) || OWNER_STAND_INS.contains(&self.sid.as_str()) {
+            return None;
+        }
+        let mut mask = self.mask;
+        if mask & GENERIC_ALL != 0 {
+            mask |= GENERIC_READ | GENERIC_EXECUTE;
+        }
+        Some(mask & !(Role::Holder.dangerous() | WRITE_ATTRIBUTES | WRITE_EXTENDED_ATTRIBUTES))
+    }
 }
 
 /// Why an object is not only the user's to change.
@@ -284,6 +311,32 @@ mod tests {
         for deny in DENY_KINDS {
             assert_eq!(of_kind(deny), None);
         }
+    }
+
+    /// What is left of each entry once its account is to change nothing is
+    /// accepted for every kind of object, and still lets it read.
+    #[test]
+    fn rights_to_change_are_taken_and_the_others_stay() {
+        let left = |sid: &str, mask| allow(sid, mask).without_rights_to_change(ME);
+        assert_eq!(left(OTHER, FULL), Some(READ));
+        assert_eq!(left(USERS, MODIFY), Some(READ));
+        assert_eq!(left(USERS, READ), Some(READ));
+        assert_eq!(
+            left(USERS, GENERIC_ALL),
+            Some(GENERIC_READ | GENERIC_EXECUTE)
+        );
+        for role in ALL_ROLES {
+            for mask in [FULL, MODIFY, GENERIC_ALL, GENERIC_WRITE, DELETE] {
+                let entry = allow(OTHER, left(OTHER, mask).unwrap());
+                assert_eq!(foreign_writer(&mine(&[entry]), role, ME), None);
+            }
+        }
+        for sid in [ME, SYSTEM, ADMINISTRATORS, OWNER_STAND_INS[0]] {
+            assert_eq!(left(sid, FULL), None, "{sid}");
+        }
+        let mut deny = allow(OTHER, FULL);
+        deny.kind = super::super::ACE_DENIED;
+        assert_eq!(deny.without_rights_to_change(ME), None);
     }
 
     #[test]

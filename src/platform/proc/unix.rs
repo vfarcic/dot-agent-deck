@@ -33,6 +33,25 @@ impl AgentProcessGroup {
     pub fn adopt(_pid: Option<u32>) -> Self {
         Self
     }
+
+    /// As [`Self::adopt`], before the agent is started.
+    pub fn ready() -> Self {
+        Self
+    }
+
+    /// Start `cmd` on `slave`, which makes it the leader of its own group.
+    pub fn start(
+        self,
+        slave: &dyn portable_pty::SlavePty,
+        cmd: portable_pty::CommandBuilder,
+    ) -> anyhow::Result<(Box<dyn portable_pty::Child + Send + Sync>, Self)> {
+        Ok((slave.spawn_command(cmd)?, self))
+    }
+
+    /// `None`: a Unix agent is found by its session, not by a name.
+    pub fn held_by(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// PRD #92 F1 followup (defensive): convert a portable-pty `process_id()`
@@ -675,6 +694,13 @@ impl Drop for PinnedProcess {
 /// guards inside [`terminate_pid`] / [`force_kill_pid`] remain the only gate.
 pub fn pin_process(_pid: u32) -> std::io::Result<Option<PinnedProcess>> {
     Ok(Some(PinnedProcess))
+}
+
+/// Why the process at the other end of the daemon's connection is not a deck of
+/// this user. Always `None` here: the kernel names that process, and the
+/// connection was refused already when another user runs it.
+pub fn not_a_deck(_pid: u32) -> Option<String> {
+    None
 }
 
 /// Send `SIGKILL` to `pid` (the daemon-stop `--force` escalation). Same guards

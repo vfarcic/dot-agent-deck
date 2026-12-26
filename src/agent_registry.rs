@@ -556,19 +556,17 @@ impl StoreWitness {
 /// sessions tree costs a bounded walk.
 const MAX_CODEX_SESSION_ENTRIES: usize = 200_000;
 
-/// The Codex home Codex reads in `env`: its `CODEX_HOME`, else `.codex` in
-/// its home directory; `None` when that is not an absolute path.
-fn codex_home_in(env: &HashMap<String, String>) -> Option<std::path::PathBuf> {
-    let absolute = |key: &str| {
-        env.get(key)
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
+/// The Codex home Codex reads in `env`: its `CODEX_HOME`, else `.codex` in the
+/// folder it takes `~` to be ([`crate::platform::paths::codex_agent_home`],
+/// which on Windows no variable names); `None` when that is not an absolute
+/// path.
+pub(crate) fn codex_home_in(env: &HashMap<String, String>) -> Option<std::path::PathBuf> {
+    let home = match env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
+        Some(home) => home.into(),
+        None => crate::platform::paths::codex_agent_home(|key| env.get(key).map(Into::into))?
+            .join(".codex"),
     };
-    match env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
-        Some(_) => absolute("CODEX_HOME"),
-        None => Some(absolute("HOME")?.join(".codex")),
-    }
+    home.is_absolute().then_some(home)
 }
 
 /// #2492: the rollout file Codex keeps conversation `id` in, in the Codex
@@ -2215,8 +2213,14 @@ pub struct StatusOsc7501 {
     pub enable_env: Option<(&'static str, &'static str)>,
     /// The agent emits them once its terminal answers its support query, which
     /// the daemon then does for a pane started as it
-    /// ([`crate::status_osc::QUERY_REPLY`]).
+    /// ([`crate::status_osc::QueryReply`]).
     pub answers_query: bool,
+    /// What the agent writes just before that query, in one piece. On Windows
+    /// the daemon answers then, before it is asked: ConPTY answers the query
+    /// that ends the agent's list (`CSI c`) itself, after about 0.1 ms on
+    /// GitHub's Windows runner and 1.8 to 2.4 ms on a Windows Server 2025 VM,
+    /// and the agent takes no answer after that one (PRD #2828).
+    pub before_query: Option<&'static [u8]>,
     /// PRD #2905: the agent's hooks report its session, so its sequences are
     /// read only for a question it asks before the session starts
     /// ([`crate::status_osc`]), and only in a pane started as it: in a shell,
@@ -2810,6 +2814,13 @@ pub static CLAUDE_CODE: AgentSpec = AgentSpec {
         app: "claude-code",
         enable_env: None,
         answers_query: true,
+        // Measured on 2.1.358 on Linux: written once its console reads single
+        // keys, 1.85 to 3.8 ms before the query (56 starts without its debug
+        // log). An answer sent 0 or 1 ms after it was taken in 16 of 16 starts
+        // without that log, one 3 ms after it in 3 of 8; one sent as it was
+        // seen, with the log on, in 12 of 12. One sent before it was lost or
+        // shown.
+        before_query: Some(b"\x1b[?2004h\x1b[?2031h"),
         startup_only: true,
     }),
     resume: Some(&CLAUDE_RESUME),
@@ -3004,6 +3015,7 @@ pub static CODEX: AgentSpec = AgentSpec {
         app: "codex",
         enable_env: None,
         answers_query: false,
+        before_query: None,
         startup_only: true,
     }),
     // #2492: Codex sends its first hook only with its first prompt, resumed
@@ -3307,6 +3319,7 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
         app: "antigravity",
         enable_env: Some(("AGY_CLI_OSC7501", "on")),
         answers_query: false,
+        before_query: None,
         startup_only: false,
     }),
     // PRD #1790 stage 3 (#2629). Measured on `agy` 1.5.21: resumed, it
@@ -3971,6 +3984,19 @@ mod tests {
         assert_eq!(AGY_LOG_WITNESS.writer_lock(rollout, ID), None);
     }
 
+    /// PRD #2828: Windows normally sets no `HOME`. Codex's home is then
+    /// `.codex` in the user's profile folder, where the deck installs Codex's
+    /// hooks, and `HOME` does not move it when some shell sets one.
+    #[cfg(windows)]
+    #[test]
+    fn codexs_home_on_windows_is_in_the_profile_folder() {
+        let profile = crate::platform::paths::codex_agent_home(|_| None).expect("a profile folder");
+        let home = Some(profile.join(".codex"));
+        assert_eq!(codex_home_in(&HashMap::new()), home);
+        let by_home = HashMap::from([("HOME".to_string(), r"C:\elsewhere".to_string())]);
+        assert_eq!(codex_home_in(&by_home), home);
+    }
+
     /// #2492: Codex's restore witness finds the conversation's rollout file
     /// in the Codex home the environment names (`CODEX_HOME`, else
     /// `~/.codex`), only once, and accepts only a record naming that thread.
@@ -3996,7 +4022,12 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.display().to_string()))
                 .collect::<HashMap<_, _>>()
         };
+        // The home as Codex finds it: `HOME` on Unix. On Windows no variable
+        // names it (Codex takes the profile folder), so `CODEX_HOME` stands in.
+        #[cfg(unix)]
         let by_home = env(&[("HOME", home.path())]);
+        #[cfg(windows)]
+        let by_home = env(&[("CODEX_HOME", &home.path().join(".codex"))]);
         assert_eq!(witness.locate(&by_home, ID), Some(rollout.clone()));
         let codex_home = home.path().join(".codex");
         let by_codex_home = env(&[

@@ -25,6 +25,12 @@ Files beside `base` (argv[1]) steer it, each read on every loop:
   .extra          a transcript row to draw above the composer (dim `›`)
   .hidden         draw no composer (a screen that is not Codex's composer)
   .redraw         redraw once now (removed when done)
+  .late           seconds: what it reads is acted on and drawn only that
+                  much later, as on a fully loaded machine; an Enter is not
+                  late unless .late_enter is there too
+  .stall_on_head  seconds: stop part-way through the redraw that would show
+                  a token head, that long, reading nothing meanwhile, as a
+                  Codex on a fully loaded machine does (used once)
   .noheader       draw no start-up header box, as a resumed session's
                   screen does not show the one the deck reads
   .nohook         a submitted line runs no hook, as for a Codex whose deck
@@ -374,6 +380,9 @@ while True:
     capture.write(chunk)
     inputs.write(json.dumps({'t': time.clock_gettime_ns(time.CLOCK_MONOTONIC),
                              'bytes': chunk.decode('latin-1')}) + '\n')
+    late = text_of('.late')
+    if late and (b'\r' not in chunk or flag('.late_enter')):
+        time.sleep(float(late))
     if dialog_now():
         dialog_bytes.write(chunk)
         continue
@@ -407,6 +416,11 @@ while True:
         with open(base + '.dialog', 'w') as f:
             f.write('trust')
         seen = (dialog_now(), text_of('.extra'), flag('.hidden'))
+    stall = text_of('.stall_on_head')
+    if stall and is_head(bytes(composer)):
+        os.remove(base + '.stall_on_head')
+        os.write(1, MARKER + b'\x1b[?2026l')
+        time.sleep(float(stall))
     if submitted is not None:
         transcript.append(submitted)
         turns.write(json.dumps({'time': time.monotonic(), 'line': submitted.decode('utf-8', 'replace')}) + '\n')

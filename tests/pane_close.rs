@@ -19,7 +19,7 @@ mod test_temp;
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -919,22 +919,62 @@ fn stop_021_keep_rides_every_stop_of_a_chained_handover() {
     assert!(controller.pane_ids().is_empty());
 }
 
-struct DelayedCloseController {
-    delays: std::collections::HashMap<String, Duration>,
+/// How long a close of [`TogetherCloseController`] waits for the others before
+/// it fails. A tab that closes its panes one after another reaches it; it is no
+/// measure of how long a close takes.
+const TOGETHER_WAIT: Duration = Duration::from_secs(30);
+
+/// A controller whose closes finish only once all of `expected` have started,
+/// and then one at a time, the last pane's first.
+struct TogetherCloseController {
+    expected: Vec<String>,
+    closes: Mutex<Closes>,
+    changed: Condvar,
 }
 
-impl PaneController for DelayedCloseController {
+#[derive(Default)]
+struct Closes {
+    /// How many closes are waiting at once.
+    started: usize,
+    /// The panes whose close has finished, in that order.
+    finished: Vec<String>,
+    /// A close waited [`TOGETHER_WAIT`] for the others, so no later one waits.
+    gave_up: bool,
+}
+
+impl PaneController for TogetherCloseController {
     fn focus_pane(&self, _pane_id: &str) -> Result<(), PaneError> {
         Ok(())
     }
 
     fn close_pane(&self, pane_id: &str) -> Result<(), PaneError> {
-        let delay = self
-            .delays
-            .get(pane_id)
-            .copied()
-            .expect("every orchestration pane has a scripted close delay");
-        std::thread::sleep(delay);
+        let place = self
+            .expected
+            .iter()
+            .position(|expected| expected == pane_id)
+            .expect("a pane of this tab");
+        let mut closes = self.closes.lock().unwrap();
+        closes.started += 1;
+        self.changed.notify_all();
+        let (mut closes, waited) = self
+            .changed
+            .wait_timeout_while(closes, TOGETHER_WAIT, |closes| {
+                !closes.gave_up
+                    && (closes.started < self.expected.len()
+                        || closes.finished.len() != self.expected.len() - 1 - place)
+            })
+            .unwrap();
+        if waited.timed_out() || closes.gave_up {
+            closes.gave_up = true;
+            self.changed.notify_all();
+            return Err(PaneError::CommandFailed(format!(
+                "{} of {} closes had started",
+                closes.started,
+                self.expected.len()
+            )));
+        }
+        closes.finished.push(pane_id.to_string());
+        self.changed.notify_all();
         Ok(())
     }
 
@@ -964,7 +1004,7 @@ impl PaneController for DelayedCloseController {
     }
 
     fn name(&self) -> &str {
-        "delayed-close"
+        "together-close"
     }
 
     fn is_available(&self) -> bool {
@@ -995,21 +1035,17 @@ fn six_role_orchestration() -> OrchestrationConfig {
     }
 }
 
-/// Scenario: Close a hydrated six-role orchestration whose panes each sleep for a distinct known delay before succeeding. The whole tab must finish well below the sequential sum, and the returned closed ids must remain in role order rather than completion order.
+/// Scenario: Close a hydrated six-role orchestration whose panes each finish closing only once all six closes have started, the last pane first. Every close must succeed, which closing them one after another never does, and the returned closed ids must remain in role order rather than completion order.
 #[spec("lifecycle/stop/019")]
 #[test]
 fn stop_019_tab_close_is_concurrent_and_keeps_pane_order() {
     let pane_ids: Vec<String> = (0..6).map(|index| format!("pane-{index}")).collect();
-    let scripted_delays = [400, 350, 300, 250, 200, 150]
-        .into_iter()
-        .map(Duration::from_millis);
-    let delays = pane_ids
-        .iter()
-        .cloned()
-        .zip(scripted_delays)
-        .collect::<std::collections::HashMap<_, _>>();
-    let controller = Arc::new(DelayedCloseController { delays });
-    let mut tabs = TabManager::new(controller);
+    let controller = Arc::new(TogetherCloseController {
+        expected: pane_ids.clone(),
+        closes: Mutex::default(),
+        changed: Condvar::new(),
+    });
+    let mut tabs = TabManager::new(controller.clone());
     let (tab_index, _) = tabs
         .open_orchestration_tab_with_existing_role_panes(
             &six_role_orchestration(),
@@ -1020,19 +1056,22 @@ fn stop_019_tab_close_is_concurrent_and_keeps_pane_order() {
         )
         .expect("open hydrated six-role orchestration");
 
-    let started = Instant::now();
     let outcome = tabs.close_tab(tab_index).expect("close orchestration tab");
-    let elapsed = started.elapsed();
 
     assert!(
-        elapsed < Duration::from_secs(1),
-        "six closes totaling 1.65s sequentially must fan out concurrently under the 1.0s ceiling; elapsed {elapsed:?}"
+        outcome.failed.is_empty(),
+        "six closes that each wait for the other five must all be started together: {:?}",
+        outcome.failed
+    );
+    let last_first: Vec<String> = pane_ids.iter().rev().cloned().collect();
+    assert_eq!(
+        controller.closes.lock().unwrap().finished,
+        last_first,
+        "the panes finished closing in the opposite order"
     );
     assert_eq!(
         outcome.closed, pane_ids,
         "close results must retain role/pane input order despite staggered completion"
     );
-    assert!(outcome.failed.is_empty());
     assert_eq!(tabs.tab_count(), 1, "a clean close removes the whole tab");
-    eprintln!("six-pane concurrent tab close elapsed {elapsed:?} (ceiling 1s)");
 }

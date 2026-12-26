@@ -8,7 +8,9 @@
 //!
 //! The frames are real Codex 0.164.0 output (`tests/fixtures/codex-inbox/
 //! release-0.164.0/session-cwd/`, recorded by `tests/support/
-//! codex_editor_measure.py`'s `cwd` and `worktree` modes); the rest is pure.
+//! codex_editor_measure.py`'s `cwd` and `worktree` modes), and 0.178.0 output
+//! whose status line wraps (`release-0.178.0/status-line/`, its `title-*`
+//! modes); the rest is pure.
 
 use std::path::Path;
 #[cfg(unix)]
@@ -27,6 +29,7 @@ use spec::spec;
 mod test_temp;
 
 const FIXTURES: &str = "tests/fixtures/codex-inbox/release-0.164.0/session-cwd";
+const WRAPPED: &str = "tests/fixtures/codex-inbox/release-0.178.0/status-line";
 
 /// The recording's sandbox root, which every captured path starts with.
 #[cfg(unix)]
@@ -39,9 +42,11 @@ fn summary() -> serde_json::Value {
 
 /// The screen at the end of a fixture's bytes.
 fn frame(name: &str, rows: u16, cols: u16) -> Grid {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(FIXTURES)
-        .join(name);
+    frame_in(FIXTURES, name, rows, cols)
+}
+
+fn frame_in(dir: &str, name: &str, rows: u16, cols: u16) -> Grid {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir).join(name);
     Grid::parse(&std::fs::read(path).unwrap(), rows, cols)
 }
 
@@ -156,7 +161,263 @@ fn probe_103_the_status_line_on_codexs_measured_screens() {
     );
 }
 
-/// Scenario: A screen that isn't Codex's ready input box, a status line with its first two columns drawn, and one holding a character two columns wide each give the deck no status line to read.
+/// Scenario: Read Codex 0.178.0's real screens after a long first prompt became the session's title and wrapped its status line onto a second row: broken inside the title, right before and right after the ` · ` that follows the folder, inside a title of Japanese and emoji, and the screen a live run was refused on. The deck finds the folder Codex started in on each; after `/cd` it finds the move on the same wrapped line, and in a pane so narrow that the folder itself breaks across rows it holds.
+// Unix only, as the measured-screens test above.
+#[cfg(unix)]
+#[spec("inbox/probe/103")]
+#[test]
+fn probe_103_a_status_line_wrapped_by_the_sessions_title_still_names_the_folder() {
+    let summary: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(WRAPPED)
+                .join("summary.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let read = |launch: &str, name: &str, siblings: bool| {
+        let launch = &summary["launches"][launch];
+        let size = |i: usize| launch["size"][i].as_u64().unwrap() as u16;
+        let grid = frame_in(WRAPPED, name, size(0), size(1));
+        codex_session_cwd(
+            codex_status_line(&grid).as_deref(),
+            Path::new(launch["spawn_cwd"].as_str().unwrap()),
+            Some(Path::new(launch["home"].as_str().unwrap())),
+            siblings,
+        )
+    };
+    for (launch, name) in [
+        ("deck", "deck-50x110-titled.bin"),
+        ("before", "before-24x69-titled.bin"),
+        ("after", "after-24x70-titled.bin"),
+        ("wide", "wide-50x90-titled.bin"),
+    ] {
+        assert_eq!(read(launch, name, false), Ok(()), "{name}");
+        // A folder beside it that could draw the same rows.
+        assert_eq!(read(launch, name, true), Err(Hold::Footer), "{name}");
+    }
+    for (launch, name) in [
+        ("deck", "deck-50x110-cd.bin"),
+        ("wide", "wide-50x90-cd.bin"),
+    ] {
+        assert_eq!(read(launch, name, false), Err(Hold::Changed), "{name}");
+    }
+    assert_eq!(
+        read("path", "path-30x54-cd.bin", false),
+        Err(Hold::Footer),
+        "the folder broken across rows"
+    );
+
+    // The rows `probe_043_live_a_touched_box_with_a_client_attached…` was
+    // refused on, in its 140-column pane.
+    let rule = "─".repeat(140);
+    let cwd = "/var/tmp/dad-e2e-1000/dad-tests-2274250-CW3BH2/.tmpgZOpw6/project";
+    let refused = format!(
+        "\x1b[25;1H{rule}\x1b[26;1H\x1b[1m›\x1b[22m \x1b[2mAsk Codex to do anything\x1b[22m\x1b[27;1H{rule}\
+         \x1b[28;3HGPT-5.6-Luna low · {cwd} · (cwrvxm) dot-agent-deck: message m-dhm2jbtn-\
+         \x1b[29;3Hb86476ae9045753…\x1b[30;3H← for agents · ? for shortcuts\x1b[26;3H"
+    );
+    let grid = Grid::parse(refused.as_bytes(), 30, 140);
+    assert_eq!(
+        codex_session_cwd(
+            codex_status_line(&grid).as_deref(),
+            Path::new(cwd),
+            Some(Path::new("/home/me")),
+            false
+        ),
+        Ok(()),
+        "{grid:?}"
+    );
+}
+
+/// Scenario: Draw status lines holding characters two columns wide, or joined from several, under Codex's empty box. In the title, or in an item before the folder, they are read past and the start folder is found, with a second folder after them still refused; in the folder's own name, or as a mark on the character it starts with or on the separator before it, the line is refused, and so is a folder standing at the pane's right edge after a wide character, whose end may be cut off.
+#[spec("inbox/probe/103")]
+#[test]
+fn probe_103_wide_characters_are_read_past_everywhere_but_in_the_folder() {
+    let home = Path::new("/home/me");
+    let proj = Path::new("/home/me/code/proj");
+    let check = |cols: usize, rows: &[&str]| {
+        let rule = "─".repeat(cols);
+        let mut screen = format!(
+            "\x1b[5;1H{rule}\x1b[6;1H\x1b[1m›\x1b[22m \x1b[2mAsk Codex to do anything\x1b[22m\x1b[7;1H{rule}"
+        );
+        for (i, row) in rows.iter().enumerate() {
+            screen.push_str(&format!("\x1b[{};3H{row}", 8 + i));
+        }
+        screen.push_str(&format!(
+            "\x1b[{};3H? for shortcuts\x1b[6;3H",
+            8 + rows.len()
+        ));
+        let grid = Grid::parse(screen.as_bytes(), 24, cols as u16);
+        codex_session_cwd(codex_status_line(&grid).as_deref(), proj, Some(home), false)
+    };
+    for rows in [
+        &["m low · ~/code/proj · ログイン画面を修正"][..],
+        &["m low · ~/code/proj · ログイン", "画面を修正…"],
+        &["m low · ~/code/proj", "· 🎉 release"],
+        &["m low · ~/code/proj ·", "日本語"],
+        &["m low · ~/code/proj · 👩\u{200d}💻 cafe\u{301} ⚠\u{fe0f}"],
+        &["日本語 · ~/code/proj · 日本語"],
+        &["日本語 · ~/code/proj"],
+    ] {
+        assert_eq!(check(60, rows), Ok(()), "{rows:?}");
+    }
+    for rows in [
+        &["m low · ~/code/proj語"][..],
+        &["m low · ~/code/proj語 · a title"],
+        &["m low · ~/code/語 · 日本 · ~/code/proj"],
+        // Neither a wide character nor its second half hides or joins items.
+        &["m low · ~/code/proj · 日本 · ~/code/other"],
+        &["m low · ~/code/other · 日本 · ~/code/proj"],
+        &["m low · ~/code/other · 日本 ·", "~/code/proj"],
+        &["m low · 日本語"],
+        // A mark on what a folder starts with, or on what stands before it,
+        // hides neither the folder nor that it is a second one.
+        &["m low · /\u{301}q · ~/code/proj"],
+        &["m low · ~\u{301}/q · ~/code/proj"],
+        &["m low · \u{301}/srv/other · ~/code/proj"],
+        &["m low ·\u{301} /srv/other · ~/code/proj"],
+    ] {
+        assert_eq!(check(60, rows), Err(Hold::Footer), "{rows:?}");
+    }
+    assert_eq!(
+        check(60, &["m low · ~/code/other · 日本語"]),
+        Err(Hold::Changed)
+    );
+    // The folder drawn up to the last column, after a wide character this
+    // terminal may have taken for wider than Codex did.
+    let row = "日本語 · m low abcdefgh · ~/code/proj";
+    let width = 2 + 6 + 3 + "m low abcdefgh".len() + 3 + "~/code/proj".len();
+    assert_eq!(check(width, &[row]), Err(Hold::Footer), "at the edge");
+    assert_eq!(check(width + 2, &[row]), Ok(()), "room to spare");
+    // A separator there would hide the item after it.
+    assert_eq!(
+        check(30, &["日本 m low abcdefghijklmn ·", "~/x · ~/code/proj"]),
+        Err(Hold::Footer)
+    );
+}
+
+/// Scenario: Screens and wrapped status lines that nearly show the start folder, each still refused: a row drawn from the first column, more rows than Codex wraps to, a folder dialog, a folder that runs on into the next row (`~/code/proj` then `copy`), a folder broken at a slash or hyphen, a second folder on the second row, a title that names the start folder while Codex is in another one, and a folder beside the start folder that wrapping draws the same. Another folder on a wrapped line is a move.
+#[spec("inbox/probe/103")]
+#[test]
+fn probe_103_a_wrapped_line_that_nearly_shows_the_start_folder_is_refused() {
+    use dot_agent_deck::composer_probe::keymap::codex_separator_siblings;
+    let titled = frame_in(WRAPPED, "deck-50x110-titled.bin", 50, 110);
+    assert!(codex_status_line(&titled).is_some());
+    let last = titled.last_drawn_row().unwrap() as usize;
+    // Drawn from the first column: not a row of Codex's status line.
+    for row in [last - 1, last - 2] {
+        let mut drawn = titled.clone();
+        drawn.cells[row][0].text = "x".into();
+        assert_eq!(codex_status_line(&drawn), None, "row {row}");
+    }
+    // More rows than Codex was seen to wrap to.
+    let rule = "─".repeat(80);
+    let wrapped_over = |rows: usize| {
+        let mut screen = format!(
+            "\x1b[5;1H{rule}\x1b[6;1H\x1b[1m›\x1b[22m \x1b[2mAsk Codex to do anything\x1b[22m\x1b[7;1H{rule}\
+             \x1b[8;3Hm low · ~/code/proj · a title"
+        );
+        if rows == 0 {
+            screen.push_str("\x1b[2K");
+        }
+        for row in 1..rows {
+            screen.push_str(&format!("\x1b[{};3Hthat goes on", 8 + row));
+        }
+        screen.push_str(&format!("\x1b[{};3H? for shortcuts\x1b[6;3H", 8 + rows));
+        codex_status_line(&Grid::parse(screen.as_bytes(), 24, 80))
+    };
+    for rows in 1..=3 {
+        assert!(wrapped_over(rows).is_some(), "{rows} rows");
+    }
+    assert_eq!(wrapped_over(4), None, "four rows");
+    assert_eq!(wrapped_over(0), None, "no row");
+    // Codex's folder-trust dialog has no status line.
+    let trust = frame_in(
+        "tests/fixtures/codex-inbox/r5wake",
+        "codex-0.164.0-trust-50x200.bin",
+        50,
+        200,
+    );
+    assert_eq!(codex_status_line(&trust), None, "a dialog");
+
+    // `\n` is where Codex broke the line.
+    let home = Path::new("/home/me");
+    let proj = Path::new("/home/me/code/proj");
+    let check = |line: &str, beside: bool| codex_session_cwd(Some(line), proj, Some(home), beside);
+    for line in [
+        "m low · ~/code/proj · a long\ntitle that…",
+        "m low · ~/code/proj ·\na long title…",
+        "m low · ~/code/proj\n· a long title…",
+        "m\nlow · ~/code/proj · a long\ntitle that…",
+        "m low ·\n~/code/proj · a title",
+        // A path in the title isn't an item of its own.
+        "m low · ~/code/proj · look at\n/srv/other…",
+    ] {
+        assert_eq!(check(line, false), Ok(()), "{line:?}");
+        assert_eq!(check(line, true), Err(Hold::Footer), "{line:?} beside");
+    }
+    for line in [
+        // Codex in `~/code/proj copy`, or in `~/code/proj - copy`.
+        "m low · ~/code/proj\ncopy · a title",
+        "m low · ~/code/proj\n- copy · a title",
+        "m low · ~/code/proj\ncopy",
+        // Broken inside the folder: Codex drops blanks where it breaks, so
+        // these may be `~/code/ proj` as well.
+        "m low · ~/code/\nproj · a title",
+        "m low · ~/co\nde/proj · a title",
+        "m low · ~/code/proj-\ncopy · a title",
+        // A second folder, and none.
+        "m low · ~/code/proj · a title ·\n/srv/other",
+        "m low · a long\ntitle",
+        // The title names the start folder, the folder itself is another
+        // one or broken.
+        "m low · ~/code/other · see ·\n~/code/proj",
+        "m low · ~/code/\nother · see · ~/code/proj",
+        // Breaks Codex wasn't seen to make, which would hide the folder.
+        "m low\n·\n~/code/other · x · ~/code/proj",
+        "m low · ~\n/other · x · ~/code/proj",
+        "m low · ~/code/oth…\nmore",
+    ] {
+        assert_eq!(check(line, false), Err(Hold::Footer), "{line:?}");
+    }
+    for line in [
+        "m low · ~/code/other · a long\ntitle…",
+        "m low · ~/code/other\n· a long title…",
+        "m low · ~/code/other ·\na long title…",
+    ] {
+        assert_eq!(check(line, false), Err(Hold::Changed), "{line:?}");
+    }
+
+    // Folders beside it that a break beside the separator draws the same,
+    // because Codex drops the blanks there. (Windows allows no name that
+    // ends in a blank.)
+    let names: &[&str] = if cfg!(windows) {
+        &["proj ·", "proj  · copy", "proj· copy"]
+    } else {
+        &[
+            "proj ·",
+            "proj  · copy",
+            "proj· copy",
+            "proj ",
+            "proj\u{a0}",
+            "proj\u{2003}· copy",
+        ]
+    };
+    for name in names {
+        let dir = test_temp::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("proj")).unwrap();
+        assert!(!codex_separator_siblings(&dir.path().join("proj")));
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        assert!(
+            codex_separator_siblings(&dir.path().join("proj")),
+            "{name:?}"
+        );
+    }
+}
+
+/// Scenario: A screen that isn't Codex's ready input box, a status line with its first two columns drawn, and one holding a wide character whose second column something else is drawn in each give the deck no status line to read.
 #[spec("inbox/probe/103")]
 #[test]
 fn probe_103_no_status_line_is_read_off_codexs_ready_screen() {
@@ -170,7 +431,7 @@ fn probe_103_no_status_line_is_read_off_codexs_ready_screen() {
     let row = indented.last_drawn_row().unwrap() - 1;
     indented.cells[row as usize][0].text = "x".into();
     assert_eq!(codex_status_line(&indented), None);
-    // A wide character: its second cell reads as nothing.
+    // A wide character with something drawn over its second half.
     let mut wide = ready.clone();
     wide.cells[row as usize][10].text = "漢".into();
     assert_eq!(codex_status_line(&wide), None);
@@ -393,4 +654,12 @@ fn probe_103_a_moved_codex_session_holds_for_the_rest_of_the_generation() {
         "the folder beside it"
     );
     assert_eq!(reads.session(Some(&own)), Ok(()), "the folder alone");
+
+    // A folder named like it and a trailing blank draws the folder alone.
+    std::fs::create_dir(dir.path().join("work ")).unwrap();
+    assert_eq!(reads.check(ORDER), Ok(()));
+    assert_eq!(reads.session(Some(&own)), Err(Hold::Footer), "or `work `");
+    std::fs::remove_dir(dir.path().join("work ")).unwrap();
+    assert_eq!(reads.check(ORDER), Ok(()));
+    assert_eq!(reads.session(Some(&own)), Ok(()), "gone again");
 }

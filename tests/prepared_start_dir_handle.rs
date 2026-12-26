@@ -16,15 +16,9 @@
 //! reasoning as `tests/prep_binding.rs`: `#[path]`-include the self-contained
 //! `src/test_temp.rs` rather than pull the whole PTY harness into another binary.
 
-// The handle is a `cfg(unix)` type: the verbs that mint a prepared start are
-// refused on every other platform (`PROJECT_ERR_UNSUPPORTED_PLATFORM`).
-#![cfg(unix)]
-
-use std::os::fd::{AsFd as _, AsRawFd as _};
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
-use dot_agent_deck::prep_token::{InodeIdentity, PrepBinding};
+use dot_agent_deck::prep_token::PrepBinding;
 use dot_agent_deck::project_resolve::{
     PreparationStale, PreparedStartMembership, PreparedStartRefusal, PreparedStartRequest,
     prepare_orchestration_for_wire, verify_prepared_start_role,
@@ -100,8 +94,13 @@ fn matching_request(project: &Path) -> PreparedStartRequest {
 /// properties the Linux spawn path depends on: it is close-on-exec, so it never
 /// reaches the agent, and it is above 2, so the child's `dup2` of the PTY onto
 /// stdio cannot shadow it before the `chdir`.
+#[cfg(unix)] // It reads a file descriptor.
 #[test]
 fn verify_prepared_start_role_returns_a_handle_on_the_approved_directory() {
+    use dot_agent_deck::prep_token::InodeIdentity;
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+    use std::os::unix::fs::MetadataExt as _;
+
     let (_guard, project) = project();
     let binding = prepare(&project);
 

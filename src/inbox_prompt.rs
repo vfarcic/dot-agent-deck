@@ -33,13 +33,11 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-#[cfg(unix)]
 use crate::agent_pty::DOT_AGENT_DECK_AGENT_ID;
 use crate::agent_pty::DOT_AGENT_DECK_PANE_ID;
 use crate::event::{
     AgentEvent, InboxAttemptRef, InboxBudget, InboxFetchConsumer, InboxFetchRequest,
 };
-#[cfg(unix)]
 use crate::event::{DaemonMessage, InboxWaitReply};
 
 /// Event metadata, set by the hook: every deck message id the prompt carries,
@@ -271,7 +269,6 @@ fn hand_over_request(
 /// prompt, or, for Codex's `Stop`, as the turn ends, fetched on a connection
 /// of its own as a one-shot receiver ([`crate::inbox_hub::HOOK_INTEGRATION`]).
 /// Its caps never leave [`crate::inbox_oneshot::OneShotBatch`].
-#[cfg(unix)]
 pub struct OneShotInjection {
     connection: crate::inbox_oneshot::Connection,
     batch: crate::inbox_oneshot::OneShotBatch,
@@ -280,7 +277,6 @@ pub struct OneShotInjection {
     envelope: Envelope,
 }
 
-#[cfg(unix)]
 impl std::fmt::Debug for OneShotInjection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OneShotInjection")
@@ -351,7 +347,6 @@ pub fn sender_of(component: crate::event::InboxComponent) -> crate::event::Inbox
 /// integration ([`crate::inbox_oneshot::declared_hook_integration`]): writing
 /// the fetch and reading its answer, as [`crate::hook::request_from_socket`]
 /// waits. A hook on receipts fetches within [`prompt_receipts_wait`] instead.
-#[cfg(unix)]
 const HOOK_FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// R3a-fix2 (A03): the one socket-wait budget Claude's prompt hook shares
@@ -403,7 +398,6 @@ pub fn prompt_receipts_wait() -> std::time::Duration {
 /// with what `hand` says: the budget is the component's, and a hand-over
 /// printed inside JSON counted as the JSON carries it, the envelope and the
 /// framing taken off first ([`one_shot_request`]), so the whole output fits.
-#[cfg(unix)]
 pub fn one_shot_injection(
     hand: HookHandOver<'_>,
     receipts_by: std::time::Instant,
@@ -538,7 +532,6 @@ pub fn antigravity_envelopes() -> [Envelope; 2] {
 /// ([`crate::inbox_oneshot::report_foreign_socket`]). A fetch request already
 /// sent whose reply misses the deadline says nothing: the deck may have
 /// assigned the mail by then, so it is not said to be queued.
-#[cfg(unix)]
 pub fn fetch_with_receipts(
     path: &std::path::Path,
     request: InboxFetchRequest,
@@ -582,7 +575,6 @@ pub fn fetch_with_receipts(
 }
 
 /// The first reply on `connection` that is not a keepalive, by `deadline`.
-#[cfg(unix)]
 fn first_reply(
     connection: &mut crate::inbox_oneshot::Connection,
     deadline: std::time::Instant,
@@ -595,7 +587,6 @@ fn first_reply(
     }
 }
 
-#[cfg(unix)]
 impl OneShotInjection {
     /// The ids of the messages it carries.
     pub fn ids(&self) -> Vec<String> {
@@ -608,7 +599,7 @@ impl OneShotInjection {
     /// possibly handed, one refused at its fence or never started is not
     /// handed (part 2 §1.2). Answers what became of each block.
     pub fn print(self) -> crate::inbox_oneshot::Ran {
-        self.print_to(raw_stdout(), &pinned_spool())
+        self.print_to(crate::platform::stdio::raw_stdout(), &pinned_spool())
     }
 
     /// [`Self::print`] to `stdout`, this process's stdout if it could be
@@ -645,7 +636,6 @@ impl OneShotInjection {
 /// witness ([`crate::inbox_witness`]): where the transcript ended when the
 /// hook started, and the once-waiter attempts the prompt itself carries.
 /// Codex's prompt and `Stop` hooks leave the same (issue #2346).
-#[cfg(unix)]
 #[derive(Debug)]
 pub struct Witness {
     pub mark: crate::inbox_witness::TranscriptMark,
@@ -659,7 +649,6 @@ pub struct Witness {
     pub turn: Option<crate::inbox_witness::PromptTurn>,
 }
 
-#[cfg(unix)]
 impl Witness {
     /// Start a witness for the prompt's own attempts and its turn, with no
     /// doorbell batch of the hook's. If none could be started the attempts
@@ -685,12 +674,10 @@ impl Witness {
     }
 }
 
-#[cfg(unix)]
 fn duration_ms(duration: std::time::Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-#[cfg(unix)]
 impl OneShotInjection {
     /// Issue #2341: [`Self::print`] for Claude Code's prompt hook when the
     /// session transcript can witness what Claude took, and for Codex's
@@ -701,7 +688,11 @@ impl OneShotInjection {
     /// started, what was written whole is committed at once, as `print`
     /// commits it.
     pub fn print_witnessed(self, witness: Witness) -> crate::inbox_oneshot::Ran {
-        self.print_witnessed_to(raw_stdout(), &pinned_spool(), witness)
+        self.print_witnessed_to(
+            crate::platform::stdio::raw_stdout(),
+            &pinned_spool(),
+            witness,
+        )
     }
 
     fn print_witnessed_to(
@@ -756,18 +747,7 @@ impl OneShotInjection {
     }
 }
 
-/// This process's stdout as the descriptor itself, with no buffer between a
-/// write and the pipe.
-#[cfg(unix)]
-fn raw_stdout() -> std::io::Result<std::fs::File> {
-    use std::os::fd::AsFd;
-    Ok(std::fs::File::from(
-        std::io::stdout().as_fd().try_clone_to_owned()?,
-    ))
-}
-
 /// The spool the deck pinned for this pane's agent.
-#[cfg(unix)]
 fn pinned_spool() -> crate::inbox_oneshot::Pinned {
     let pane = std::env::var(DOT_AGENT_DECK_PANE_ID).unwrap_or_default();
     let agent = std::env::var(DOT_AGENT_DECK_AGENT_ID).unwrap_or_default();
@@ -898,19 +878,13 @@ pub fn commit_exact(
     sender: crate::event::InboxOneShotSender,
     receipts_by: std::time::Instant,
 ) {
-    #[cfg(unix)]
     report_committed(commit_exact_quietly(attempts, sender, receipts_by), sender);
-    // The one-shot receipt protocol is Unix only: no one-shot there wrote
-    // a block for a prompt to carry.
-    #[cfg(not(unix))]
-    let _ = (attempts, sender, receipts_by);
 }
 
 /// [`commit_exact`], answering what came of it instead of saying it on
 /// stderr: for the transcript witness, whose stderr reaches nobody
 /// (issue #2341). [`Committed::Nothing`] outside a deck pane or without a
 /// token.
-#[cfg(unix)]
 pub fn commit_exact_quietly(
     attempts: Vec<InboxAttemptRef>,
     sender: crate::event::InboxOneShotSender,
@@ -953,7 +927,6 @@ pub fn commit_exact_quietly(
 /// answer, timeout and lost connection each say their own notice, not the
 /// fetch's: the waiter already took the message the prompt carries, so none
 /// says no message was taken or promises it is queued.
-#[cfg(unix)]
 fn report_committed(committed: Committed, sender: crate::event::InboxOneShotSender) {
     match committed {
         Committed::Withheld => crate::inbox_oneshot::report_commit_unsupported(sender),
@@ -965,7 +938,6 @@ fn report_committed(committed: Committed, sender: crate::event::InboxOneShotSend
 }
 
 /// The notice [`report_committed`] says for `committed`, if any.
-#[cfg(unix)]
 pub fn committed_notice(committed: Committed) -> Option<&'static str> {
     match committed {
         Committed::Withheld => Some(crate::inbox_oneshot::RECEIPTS_COMMIT_UNSUPPORTED),
@@ -1027,7 +999,6 @@ pub enum Committed {
 /// that said, and the authenticated connection is the witness.
 ///
 /// [`commit_attempts_by`] with a budget of `wait` from now.
-#[cfg(unix)]
 pub fn commit_attempts(
     socket: &std::path::Path,
     who: CommitFor<'_>,
@@ -1056,7 +1027,6 @@ pub fn commit_attempts(
 /// interrupt: a stalled spool can run past it and publish its receipts late,
 /// which is valid evidence, and the line that would tell the deck is then not
 /// sent.
-#[cfg(unix)]
 pub fn commit_attempts_by(
     socket: &std::path::Path,
     who: CommitFor<'_>,

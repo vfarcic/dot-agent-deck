@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::agent_pty::{AgentRecord, TabMembership};
+use crate::agent_pty::{AgentPtyRegistry, AgentRecord, TabMembership};
 use crate::worktree_owner::Creator;
 
 // ---------------------------------------------------------------------------
@@ -102,13 +102,13 @@ pub fn worktree_of_record(record: &AgentRecord) -> Option<PathBuf> {
 /// tree's fate, and the entry is never put back.
 ///
 /// Two kinds of caller take it. An ORDINARY cleanup takes it to remove the
-/// tree, and only once nothing it can see still runs there:
-/// [`cleanup_after_stop`] after [`worktree_still_in_use`] finds no live agent
-/// rooted in it, `close_agents::cleanup_worktree` after it holds the
-/// directory against new spawns — so for a multi-role orchestration the entry
-/// survives every earlier ordinary sibling close — and a failed dispatch's
-/// rollback (`dispatch::rollback_dispatched_worktree`), which leaves a tree
-/// still on disk whose entry it could not take. An EXPLICIT keep
+/// tree, and only while it holds the directory against new spawns
+/// (`close_agents::hold_for_removal`), which it cannot while something runs
+/// there: [`cleanup_after_stop`], `close_agents::cleanup_worktree` — so for a
+/// multi-role orchestration the entry survives every earlier ordinary sibling
+/// close — and a failed dispatch's rollback
+/// (`dispatch::rollback_dispatched_worktree`), which leaves a tree still on
+/// disk whose entry it could not take. An EXPLICIT keep
 /// ([`keep_on_request`]) takes it before stopping anything, whatever siblings
 /// still run in the tree, so that no ordinary cleanup finds it afterwards.
 pub fn take_worktree(worktrees: &WorktreeRegistry, worktree_dir: &Path) -> Option<WorktreeEntry> {
@@ -120,25 +120,30 @@ pub fn take_worktree(worktrees: &WorktreeRegistry, worktree_dir: &Path) -> Optio
 
 /// S1: whether any live agent in `records` is still rooted in `worktree_dir` —
 /// its orchestration cwd (shared by EVERY role pane of a multi-role
-/// orchestration) or a single-agent card's cwd. The close watcher calls this
-/// AFTER `close_agent` has dropped the closing agent, so an empty result means
-/// the just-closed agent was the LAST one in the worktree and it is safe to
-/// remove. While a sibling role is still live the shared worktree must survive.
+/// orchestration) or a single-agent card's cwd. It answers for the moment
+/// `records` was copied, so no removal is decided by it: that takes
+/// `close_agents::hold_for_removal`.
 pub fn worktree_still_in_use(records: &[AgentRecord], worktree_dir: &Path) -> bool {
     agents_rooted_in_worktree(records, worktree_dir) > 0
 }
 
-/// How many live agents in `records` are rooted in `worktree_dir` — the counting
+/// How many live agents in `records` are rooted in `worktree_dir`, under this or
+/// another spelling of it (a link, or a drive letter for the share it is
+/// connected to); it resolves paths, so it blocks — the counting
 /// form of [`worktree_still_in_use`], which is defined in terms of it so the two
 /// can never disagree about what "rooted in" means.
-///
-/// Issue #575: the dispatch spawn-failure rollback reports the number back to the
-/// caller, because "2 agents are still running in it" tells the user what to close
-/// and a bare "still in use" does not.
 pub fn agents_rooted_in_worktree(records: &[AgentRecord], worktree_dir: &Path) -> usize {
+    let canonical = std::cell::OnceCell::new();
+    let canonical = || canonical.get_or_init(|| std::fs::canonicalize(worktree_dir).ok());
     records
         .iter()
-        .filter(|r| worktree_of_record(r).as_deref() == Some(worktree_dir))
+        .filter_map(worktree_of_record)
+        .filter(|rooted| {
+            rooted == worktree_dir
+                || canonical().as_ref().is_some_and(|worktree| {
+                    std::fs::canonicalize(rooted).is_ok_and(|rooted| rooted == *worktree)
+                })
+        })
         .count()
 }
 
@@ -483,20 +488,22 @@ pub fn keep_on_request(worktrees: &WorktreeRegistry, worktree: &Path) -> Option<
 }
 
 /// The worktree half of an ordinary `StopAgent` (PRD #220), run detached once
-/// the agent is stopped. Only when no agent in `live_records` is still rooted
-/// in `worktree` was this the last stop, and only then is the registry entry
-/// taken and the tree removed, unless it holds uncommitted work. A stop that
+/// the agent is stopped. Only when nothing `registry` runs or is starting is
+/// rooted in `worktree` was this the last stop, and only then is the entry
+/// taken and the tree removed, unless it holds uncommitted work. The hold that
+/// decides it refuses starts in the tree until the removal is done, as
+/// `close_agents::cleanup_worktree` does, and it asks no other agent's folder,
+/// which may be on a disk that does not answer (PRD #2828). A stop that
 /// keeps the tree took the entry before it stopped anything
 /// ([`keep_on_request`]), so this finds none. Answers what to broadcast as
 /// `WorktreeKept`: `None` when the tree was removed or nothing was done.
 pub async fn cleanup_after_stop(
-    live_records: &[AgentRecord],
+    registry: &Arc<AgentPtyRegistry>,
     worktrees: &WorktreeRegistry,
     worktree: &Path,
 ) -> Option<KeptWorktree> {
-    if worktree_still_in_use(live_records, worktree) {
-        return None;
-    }
+    let _removal_hold = crate::close_agents::hold_for_removal(registry, worktree).await?;
+    registry.pause_point("stop-worktree-checked").await;
     let entry = take_worktree(worktrees, worktree)?;
     remove_worktree(worktree, &entry.clone_dir, RemovalPolicy::KeepIfDirty).await
 }
@@ -1543,9 +1550,11 @@ async fn warm_project_environment_with(
     let program = program.to_string();
     let dir = worktree_dir.to_path_buf();
     let run = tokio::spawn(async move {
+        use crate::platform::helper::HelperCommand as _;
         tokio::process::Command::new(&program)
             .args(["run", "--", "true"])
             .current_dir(&dir)
+            .as_helper()
             .output()
             .await
     });
@@ -1611,7 +1620,9 @@ async fn warm_project_environment_with(
 /// `git` program literal in this module's production half, so that is enforced
 /// rather than asked for.
 pub async fn run_status(program: &str, args: &[&str]) -> Result<(), String> {
-    status_of(tokio::process::Command::new(program), program, args).await
+    let mut command = tokio::process::Command::new(program);
+    crate::platform::helper::HelperCommand::as_helper(&mut command);
+    status_of(command, program, args).await
 }
 
 /// [`run_status`] for `git`, built by [`crate::git_env::git_async`] so an
@@ -2522,9 +2533,10 @@ mod tests {
 
         // The registry primitive returns a recorded worktree's entry exactly
         // once, then drops it (a re-take finds nothing). The close watcher
-        // only calls `take_worktree` after `worktree_still_in_use` confirms the
-        // last rooted agent has closed, so this once-only take is correct even
-        // for a multi-role tab. The other worktree is untouched.
+        // only calls `take_worktree` while it holds the directory for removal
+        // (`close_agents::hold_for_removal`), which it cannot while another agent
+        // is rooted there, so this once-only take is correct even for a
+        // multi-role tab. The other worktree is untouched.
         let taken = take_worktree(&reg, &wt7).expect("the worktree was recorded");
         assert_eq!(taken.clone_dir, clone);
         assert_eq!(take_worktree(&reg, &wt7), None);
@@ -2658,7 +2670,8 @@ mod tests {
             !reg.lock().unwrap().contains_key(&wt),
             "the entry is taken, so no later close removes it"
         );
-        assert_eq!(cleanup_after_stop(&[], &reg, &wt).await, None);
+        let agents = Arc::new(AgentPtyRegistry::new());
+        assert_eq!(cleanup_after_stop(&agents, &reg, &wt).await, None);
         assert!(wt.exists(), "the clean tree is kept");
 
         // Dirty and kept on request: reported as on request, not as dirty.
@@ -2670,10 +2683,12 @@ mod tests {
         // Without a keep: a stop that is not the last leaves the entry, and
         // the last stop removes a clean tree.
         record_worktree(&reg, &wt, &repo);
-        let sibling = vec![pane_in("pane-2", &wt)];
-        assert_eq!(cleanup_after_stop(&sibling, &reg, &wt).await, None);
+        let sibling = agents.hold_dir_for_dispatch(&wt, &wt).ok();
+        assert!(sibling.is_some(), "something else is starting in the tree");
+        assert_eq!(cleanup_after_stop(&agents, &reg, &wt).await, None);
         assert!(reg.lock().unwrap().contains_key(&wt), "the entry stays");
-        assert_eq!(cleanup_after_stop(&[], &reg, &wt).await, None);
+        drop(sibling);
+        assert_eq!(cleanup_after_stop(&agents, &reg, &wt).await, None);
         assert!(!wt.exists());
     }
 
@@ -3616,6 +3631,25 @@ mod tests {
 
     // --- S1: shared-worktree last-close detection ---
 
+    /// Scenario: an agent is rooted in a worktree by a link to it, as one on
+    /// Windows can be by a drive letter where the worktree is recorded as the
+    /// share's path. The worktree is still in use, so the close of another agent
+    /// there does not remove it (PRD #2828).
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_an_agent_names_by_another_spelling_is_still_in_use() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (real, link) = (tmp.path().join("real"), tmp.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        for (rooted, worktree) in [(&link, &real), (&real, &link)] {
+            let agent = record(rooted.to_str(), None);
+            assert!(worktree_still_in_use(&[agent], worktree));
+        }
+        let elsewhere = record(tmp.path().to_str(), None);
+        assert!(!worktree_still_in_use(&[elsewhere], &real));
+    }
+
     #[test]
     fn worktree_still_in_use_tracks_live_siblings() {
         let wt = Path::new("/ws/task/.worktrees/issue-7");
@@ -4136,18 +4170,8 @@ mod tests {
         let launch_of = |dir: &Path| {
             marked_launch_in(&crate::worktree_owner::git_dir_of(dir).expect("git dir resolves"))
         };
-        // Off Unix a marker never names a launch: its read could have followed
-        // a symlink planted between the check and the open, so it authorises
-        // no removal (`marked_launch_in`).
-        let names = |launch: crate::work_journal::WorkId| {
-            if cfg!(unix) {
-                MarkedLaunch::Names(launch)
-            } else {
-                MarkedLaunch::Unnamed
-            }
-        };
         // What the marker on disk names, read directly rather than through the
-        // reader, so every platform checks that a creation writes its launch.
+        // reader.
         let stored = |dir: &Path| -> Option<String> {
             let git_dir = crate::worktree_owner::git_dir_of(dir).expect("git dir resolves");
             let marker = git_dir.join(crate::worktree_owner::OWNER_MARKER_FILENAME);
@@ -4166,7 +4190,7 @@ mod tests {
             .await,
             Ok(WorktreeCreation::Created)
         );
-        assert_eq!(launch_of(&worktree_dir), names(first.clone()));
+        assert_eq!(launch_of(&worktree_dir), MarkedLaunch::Names(first.clone()));
         assert_eq!(stored(&worktree_dir).as_deref(), Some(first.as_str()));
 
         remove_worktree(&worktree_dir, &repo, RemovalPolicy::Force).await;
@@ -4190,7 +4214,7 @@ mod tests {
         );
         assert_eq!(
             launch_of(&worktree_dir),
-            names(second),
+            MarkedLaunch::Names(second),
             "the recreated tree's marker names the latest launch"
         );
 

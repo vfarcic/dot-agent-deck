@@ -9,7 +9,7 @@ import {
   LABEL_AGENT, LABEL_ATTEMPT, LABEL_FOLDER, RESTORE_ACTION, RESTORE_AND_CONTINUE, RESTORE_AND_CONTINUE_EXPLANATION, RESTORE_ONLY, RESTORE_ONLY_EXPLANATION, RESTORE_UNSUPPORTED, START_OVER, NO_AGENT_TO_RESTORE,
   detailsItem, directoryLabel, dismissAllQuestion, dismissMessage, displayValue, formatTime, gitFactsLine, interruptedFooter, itemName, keptUntil, kindLabel, lastEntryLine, mayHaveInterrupted, omittedSentence, orderedItems, progressFact,
   progressLine, reclaimMessage, reportLines, reportRangeSentence, unpushedSentence, wouldRemove,
-  agentName, agentsOmittedSentence, autoOutcomeDetail, offersChoice, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
+  agentName, agentsOmittedSentence, autoOutcomeDetail, offersChoice, offersRestore, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
   type AutoOutcome, type InterruptedDialogControls, type InterruptedItem, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreVerdict,
 } from "../lib/interruptedWork";
 import { reportRefusal, type AppControls } from "../lib/appControls";
@@ -341,11 +341,11 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
      * PR #2497 review: every refusal is decided before anything changes, as
      * in `reclaim`, so a refused ask leaves the open view, its pending dry run
      * or report page, and the selection as they were. An item that lists no
-     * agent has nothing to ask about (the TUI's `s` does nothing for one); a
+     * agent to restore has nothing to ask about (the TUI's `s` does nothing for one); a
      * daemon that does not restore agents is only said, since a click has no
      * other place to hear it.
      */
-    if (!hasRestoreAgent(chosen)) return NO_AGENT_TO_RESTORE;
+    if (!offersRestore(chosen)) return NO_AGENT_TO_RESTORE;
     if (deck.restoreUnsupported) {
       setMessage(RESTORE_UNSUPPORTED);
       return RESTORE_UNSUPPORTED;
@@ -369,6 +369,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     const offered = view.kind === "restore" && (mode === undefined ? view.verdict.kind === "start_over" : view.verdict.kind === "resume");
     if (view.kind !== "restore" || !offered || view.attempt === undefined || busy) return "There is no restore to confirm.";
     const { id, attempt } = view;
+    const asked = item(id);
     let clean = false;
     const leave = () => {
       if (clean) runtime.closeDialog();
@@ -385,7 +386,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
       void mutation(runtime.restore(target, id, attempt, mode), (reply) => {
         if (reply.outcome === "unsupported") return RESTORE_UNSUPPORTED;
         clean = restoredCleanly(reply.answer.restored, reply.answer.refused.length > 0);
-        return restoreMessage(reply.answer);
+        return restoreMessage(reply.answer, asked);
       }, leave);
     }
     return undefined;
@@ -591,7 +592,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
         */
         case "s":
           if (view.kind !== "list" && view.kind !== "details") return false;
-          if (!hasRestoreAgent(view.kind === "list" ? selected : item(view.id))) return false;
+          if (!offersRestore(view.kind === "list" ? selected : item(view.id))) return false;
           void (controls.askRestore());
           return true;
         case "c": case "o": case "w": {
@@ -679,7 +680,7 @@ function ListView({ deck, ordered, selected, busy, controls, listRef }: { deck: 
       {selected && (
         <div className="interrupted-actions">
           <button type="button" className="button secondary compact" data-testid="interrupted-details" onClick={() => void (controls.openDetails(selected.id))}>Details</button>
-          {hasRestoreAgent(selected) && <RestoreButton busy={busy} controls={controls} />}
+          {offersRestore(selected) && <RestoreButton busy={busy} controls={controls} />}
           {selected.kind !== "agent" && <button type="button" className="button secondary compact" data-testid="interrupted-reclaim" disabled={busy} title={`${RECLAIM_ACTION}: ${RECLAIM_EXPLANATION}`} onClick={() => void (controls.reclaim())}>{RECLAIM_ACTION}</button>}
           <button type="button" className="button secondary compact" data-testid="interrupted-dismiss" disabled={busy} onClick={() => void controls.dismiss()}>{DISMISS_ACTION}</button>
           <button type="button" className="button secondary compact" data-testid="interrupted-dismiss-all-open" disabled={busy} onClick={() => void (controls.dismissAll())}>{DISMISS_ALL_ACTION}</button>
@@ -709,12 +710,7 @@ function ItemRow({ item, selected, controls }: { item: InterruptedItem; selected
   );
 }
 
-/** PR #2497 review — whether `item` lists an agent the restore question could ask about; Restore and `s` are offered only then, as in the TUI. */
-function hasRestoreAgent(item?: InterruptedItem): boolean {
-  return (item?.agents?.length ?? 0) > 0;
-}
-
-/** PRD #1790 stage 3 — Restore, in the list and in an item's details: opens the restore question, as `s` does. Shown only for an item with an agent. */
+/** PRD #1790 stage 3 — Restore, in the list and in an item's details: opens the restore question, as `s` does. Shown only for an item with an agent to ask about (`offersRestore`). */
 function RestoreButton({ busy, controls }: { busy: boolean; controls: InterruptedDialogControls }) {
   return <button type="button" className="button secondary compact" data-testid="interrupted-restore" disabled={busy} onClick={() => void (controls.askRestore())}>{RESTORE_ACTION}</button>;
 }
@@ -761,7 +757,7 @@ function DetailsView({ view, item, outcomes, busy, controls }: { view: Extract<V
       {view.failed && <p className="interrupted-message" role="status" data-testid="interrupted-report-failed">{view.failed}</p>}
       <div className="interrupted-actions">
         <button type="button" className="button secondary compact" data-testid="interrupted-back" onClick={() => controls.back()}>Back</button>
-        {hasRestoreAgent(item) && <RestoreButton busy={busy} controls={controls} />}
+        {offersRestore(item) && <RestoreButton busy={busy} controls={controls} />}
         {!view.asked && item.reports.length > 0 && <button type="button" className="button secondary compact" data-testid="interrupted-show-reports" onClick={() => void (controls.showReports())}>Show reports</button>}
         {show && from > 0 && <button type="button" className="button secondary compact" data-testid="interrupted-previous-reports" onClick={() => void (controls.previousReports())}>Previous reports</button>}
         {show && typeof show.next_reports_from === "number" && <button type="button" className="button secondary compact" data-testid="interrupted-next-reports" onClick={() => void (controls.nextReports())}>Next reports</button>}

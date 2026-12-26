@@ -78,13 +78,15 @@ use crate::interrupted_work::{
     AUTO_RESTORE_HELD_CONFIG, AUTO_RESTORE_HELD_CRASH, AUTO_RESTORE_HELD_STORE,
     AUTO_RESTORE_REASON_COMPUTER_RESTARTED, AutoRestoreHeld, AutoRestoreOutcome,
     AutoRestoreOutcomeKind, AutoRestorePhase, AutoRestoreStatus, ComesBack, ItemKind,
-    RestoreReason, RestoreRefusal, RestoreVerdict,
+    RestoreReason, RestoreRefusal, RestoreRefused, RestoreVerdict,
 };
 use crate::launch_records::{LaunchRead, LaunchRecord};
 use crate::platform::trusted_dir::{TrustedDir, valid_component};
 use crate::work_journal::{AttemptId, Event, JournalRead, WorkId};
 
-pub use crate::interrupted_work::{AUTO_RESTORE_ALREADY_BACK, AUTO_RESTORE_PENDING};
+pub use crate::interrupted_work::{
+    AUTO_RESTORE_ALREADY_BACK, AUTO_RESTORE_ALREADY_BACK_WAIT, AUTO_RESTORE_PENDING,
+};
 
 /// The environment switch; `off` (or `0`, `false`, `no`) turns automatic
 /// restore off and wins over `[daemon] restore_after_restart`.
@@ -861,15 +863,13 @@ pub enum Hold {
 }
 
 /// Each of `dirs` as a [`Hold::Path`], and the identity of it and of each
-/// of its ancestors as a [`Hold::Identity`] (Unix only). Blocking.
+/// of its ancestors as a [`Hold::Identity`]. Blocking.
 fn holds_of(dirs: Vec<PathBuf>) -> Vec<Hold> {
     let mut holds: Vec<Hold> = Vec::new();
     for dir in dirs {
-        #[cfg(unix)]
         for ancestor in dir.ancestors() {
-            use std::os::unix::fs::MetadataExt;
-            if let Ok(meta) = std::fs::metadata(ancestor) {
-                let hold = Hold::Identity(meta.dev(), meta.ino());
+            if let Some(folder) = crate::launch_records::FolderIdentity::of_path(ancestor) {
+                let hold = Hold::Identity(folder.dev, folder.ino);
                 if !holds.contains(&hold) {
                     holds.push(hold);
                 }
@@ -1062,7 +1062,8 @@ impl AutoRestore {
     ///   that is still running (`live`): refused [`AUTO_RESTORE_ALREADY_BACK`]
     ///   for that agent's life when it replays a saved workspace
     ///   (`from_snapshot`), and, for a client that does not say so (an older
-    ///   TUI), until the run is stable ([`STABLE_AFTER`]). A person's start
+    ///   TUI), until the run is stable ([`STABLE_AFTER`]), which
+    ///   [`AUTO_RESTORE_ALREADY_BACK_WAIT`] says. A person's start
     ///   without the flag after that goes through.
     async fn refusal(
         &self,
@@ -1092,8 +1093,8 @@ impl AutoRestore {
                     return Some(AUTO_RESTORE_PENDING);
                 };
                 let could_match =
-                    blocking(move || {
-                        match crate::launch_records::read_all_with_stats(&state_dir) {
+                    blocking(
+                        move || match crate::launch_records::read_to_restore(&state_dir) {
                             Ok(read) if !read.truncated && read.skipped == 0 => {
                                 read.records.iter().any(|record| {
                                     let cwd = record.cwd.clone().unwrap_or_default();
@@ -1101,8 +1102,8 @@ impl AutoRestore {
                                 })
                             }
                             _ => true,
-                        }
-                    })
+                        },
+                    )
                     .await;
                 could_match.then_some(AUTO_RESTORE_PENDING)
             }
@@ -1113,7 +1114,11 @@ impl AutoRestore {
             Some(AutoRestorePhase::Settled) if from_snapshot || !stable => successors
                 .iter()
                 .any(|(agent, target)| start.same_start(target) && live(agent))
-                .then_some(AUTO_RESTORE_ALREADY_BACK),
+                .then_some(if from_snapshot {
+                    AUTO_RESTORE_ALREADY_BACK
+                } else {
+                    AUTO_RESTORE_ALREADY_BACK_WAIT
+                }),
             _ => None,
         }
     }
@@ -1191,7 +1196,6 @@ impl AutoRestore {
     }
 
     /// Take agent `agent_id`'s held saved task, so it is sent once.
-    #[cfg(unix)]
     pub(crate) fn take_saved_task(&self, agent_id: &str) -> Option<HeldTask> {
         self.lock().held_tasks.remove(agent_id)
     }
@@ -1356,7 +1360,7 @@ pub async fn snapshot_refusal(
         };
         let launches = journal
             .state_dir()
-            .and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
+            .and_then(|dir| crate::launch_records::read_to_restore(dir).ok());
         let complete = !crate::work_tracking::launch_read_incomplete(&snap.read.stats)
             && launches
                 .as_ref()
@@ -1609,7 +1613,7 @@ pub enum Switch {
 /// Whether automatic restore is on: [`AUTO_RESTORE_ENV`] when it holds a
 /// value it understands, else `[daemon] restore_after_restart` (default on
 /// when there is no config file; held when the file exists and could not be
-/// read). Never on off Unix, where no agent can be restored.
+/// read).
 pub fn switch() -> Switch {
     if let Some(decided) = switch_from_environment() {
         return decided;
@@ -1618,12 +1622,8 @@ pub fn switch() -> Switch {
     switch_from(env.as_deref(), crate::config::restore_after_restart())
 }
 
-/// [`switch`] when it is decided without reading the config file: off Unix,
-/// or by a value of [`AUTO_RESTORE_ENV`] this build understands.
+/// [`switch`] when it is decided without reading the config file: by a value of [`AUTO_RESTORE_ENV`] this build understands.
 fn switch_from_environment() -> Option<Switch> {
-    if !cfg!(unix) {
-        return Some(Switch::Off);
-    }
     std::env::var(AUTO_RESTORE_ENV)
         .ok()
         .as_deref()
@@ -1666,8 +1666,9 @@ fn stable_after() -> Duration {
 }
 
 /// This computer's boot id (decision D1): Linux's
-/// `/proc/sys/kernel/random/boot_id`, macOS's `kern.bootsessionuuid`;
-/// `None` where neither can be read.
+/// `/proc/sys/kernel/random/boot_id`, macOS's `kern.bootsessionuuid`, on
+/// Windows the start's own time (`platform::boot`); `None` where it cannot be
+/// read.
 pub fn boot_id() -> Option<String> {
     #[cfg(feature = "e2e")]
     if let Some(boot) = std::env::var(BOOT_ID_ENV)
@@ -1706,15 +1707,19 @@ pub fn boot_id() -> Option<String> {
         let text = text.trim_end_matches('\0').trim().to_string();
         (!text.is_empty()).then_some(text)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        crate::platform::boot::Boot::current().map(|boot| boot.id.to_string())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         None
     }
 }
 
 /// When this computer booted, in milliseconds since the Unix epoch (review
-/// R9): Linux's `btime` in `/proc/stat`, macOS's `kern.boottime`; `None`
-/// where neither can be read.
+/// R9): Linux's `btime` in `/proc/stat`, macOS's `kern.boottime`, Windows'
+/// own note of it (`platform::boot`); `None` where it cannot be read.
 pub fn boot_time_ms() -> Option<u64> {
     #[cfg(feature = "e2e")]
     if let Ok(value) = std::env::var(BOOT_TIME_MS_ENV) {
@@ -1762,7 +1767,11 @@ pub fn boot_time_ms() -> Option<u64> {
             .checked_mul(1000)?
             .checked_add(u64::try_from(tv.tv_usec).ok()? / 1000)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        crate::platform::boot::Boot::current().map(|boot| boot.at_ms)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         None
     }
@@ -1980,7 +1989,6 @@ fn idle_attempts<'s>(
 /// Issue #2951: how many on-demand instances of the orchestration `record`
 /// started the restart left stopped for being idle, for its restart note.
 /// Blocking.
-#[cfg(unix)]
 pub(crate) fn idle_teammates_left(
     state_dir: &Path,
     lines: &[crate::work_journal::Line],
@@ -2229,7 +2237,7 @@ fn plan(
         .collect();
     candidates.retain(|run| !rebooted.contains(run));
     // An incomplete read brings nothing back; its agents are named, with why.
-    let launch_read = crate::launch_records::read_all_with_stats(state_dir);
+    let launch_read = crate::launch_records::read_to_restore(state_dir);
     let launches: Vec<LaunchRecord> = match &launch_read {
         Ok(read) if !snap.list.incomplete && !read.truncated && read.skipped == 0 => {
             read.records.clone()
@@ -2554,7 +2562,8 @@ async fn run(
             if free {
                 ready.push(agent);
             } else {
-                let left = not_restored(&agent, Some(RestoreRefusal::DirectoryInUse));
+                let in_use = RestoreRefused::new(None, RestoreRefusal::DirectoryInUse);
+                let left = not_restored(&agent, Some(&in_use));
                 auto.update_status(|status| status.outcomes.push(left));
             }
         }
@@ -2592,8 +2601,7 @@ async fn run(
                         .refused
                         .iter()
                         .find(|r| r.attempt.as_ref() == Some(&agent.attempt))
-                        .or_else(|| outcome.refused.iter().find(|r| r.attempt.is_none()))
-                        .map(|r| r.reason);
+                        .or_else(|| outcome.refused.iter().find(|r| r.attempt.is_none()));
                     // Not begun when the stop was recorded, whatever a retry
                     // after it answered: the next start brings it back, so
                     // this run names no outcome for it.
@@ -2657,7 +2665,7 @@ async fn run(
                     result.saved_task_held = held;
                     result
                 }
-                None => not_restored(agent, outcome.refused.map(|r| r.reason)),
+                None => not_restored(agent, outcome.refused.as_ref()),
             };
             auto.update_status(|status| status.outcomes.push(result));
             auto.end_starts(&attempts);
@@ -2720,28 +2728,30 @@ fn restored(agent: &Planned, successor: String) -> AutoRestoreOutcome {
     }
 }
 
-fn not_restored(agent: &Planned, refusal: Option<RestoreRefusal>) -> AutoRestoreOutcome {
-    let refusal = refusal.unwrap_or(RestoreRefusal::Unknown);
+fn not_restored(agent: &Planned, refused: Option<&RestoreRefused>) -> AutoRestoreOutcome {
+    let refusal = refused.map_or(RestoreRefusal::Unknown, |refused| refused.reason);
     // Issue #2780: `not-listed` answers a person's restore that named no
     // listed item; for the deck's own restore it means the item left the
     // list after the plan claimed it, which its own code says.
     let (reason, message) = if refusal == RestoreRefusal::NotListed {
         (
             crate::interrupted_work::AUTO_RESTORE_REASON_NO_LONGER_LISTED.to_string(),
-            crate::interrupted_work::AUTO_RESTORE_NO_LONGER_LISTED,
+            crate::interrupted_work::AUTO_RESTORE_NO_LONGER_LISTED.to_string(),
         )
     } else {
-        (
-            code(refusal),
-            crate::interrupted_work::restore_refusal_sentence(refusal),
-        )
+        // As refused: it can name the folder.
+        let message = refused.map_or_else(
+            || crate::interrupted_work::restore_refusal_sentence(refusal).to_string(),
+            |refused| refused.message.clone(),
+        );
+        (code(refusal), message)
     };
     AutoRestoreOutcome {
         attempt: agent.attempt.to_string(),
         name: agent.name.clone(),
         outcome: AutoRestoreOutcomeKind::NotRestored,
         reason: Some(reason),
-        message: Some(message.to_string()),
+        message: Some(message),
         successor_agent: None,
         saved_task_held: false,
     }
@@ -2844,6 +2854,9 @@ pub fn forecast(
     // Review N3/K1: the same check the plan makes.
     if crate::agent_registry::command_prompts(agent, record.command.as_deref()) {
         return ComesBack::none(RestoreReason::CommandPrompt);
+    }
+    if would_be_raised(record, this_deck_is_elevated()) {
+        return ComesBack::none(RestoreReason::AutoElevated);
     }
     match crate::agent_registry::spec(agent).resume {
         Some(resume) => match session {
@@ -3171,6 +3184,8 @@ fn takes_plan_slot(agent: &crate::interrupted_work::ItemAgent, launches: &[Launc
 /// would otherwise restore it, or `None`:
 /// - review N3/K1: its command gives it a task, the same check the forecast
 ///   makes;
+/// - PRD #2828: it would run as administrator and did not
+///   ([`would_be_raised`]);
 /// - PRD #1790 PR C (decisions S4, D3): it was started outside the deck's
 ///   launcher, so its recorded command would run past the shim and start it
 ///   blank rather than in its conversation. It stays listed, as its card and
@@ -3187,8 +3202,30 @@ fn left_out_of_plan(
     }) {
         return Some(RestoreReason::CommandPrompt);
     }
+    if would_be_raised(record, this_deck_is_elevated()) {
+        return Some(RestoreReason::AutoElevated);
+    }
     (record.outside_launcher && agent.restore == crate::interrupted_work::RestoreVerdict::Resume)
         .then_some(RestoreReason::OutsideLauncher)
+}
+
+/// Whether a deck that is `elevated` would bring the agent of `record` back with
+/// rights it is not known to have had: the two decks of one user share their
+/// records, and a deck started over ssh by an administrator is an elevated one.
+/// The other way round an agent comes back with fewer rights, which takes
+/// nothing from anybody.
+fn would_be_raised(record: &LaunchRecord, elevated: Option<bool>) -> bool {
+    elevated == Some(true) && record.elevated != Some(true)
+}
+
+/// [`crate::launch_records::deck_is_elevated`]. A forecast takes the next deck to
+/// run as this one does. Unit tests plan from records that name no deck, and
+/// run elevated on the build machines.
+fn this_deck_is_elevated() -> Option<bool> {
+    if cfg!(test) {
+        return None;
+    }
+    crate::launch_records::deck_is_elevated()
 }
 
 /// The daemon's forecast for each of its agents, by agent id. Blocking.
@@ -3210,8 +3247,7 @@ pub fn forecast_agents(
     journal.flush();
     let read = journal.read().ok();
     let state_dir = journal.state_dir();
-    let mut launches =
-        state_dir.and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
+    let mut launches = state_dir.and_then(|dir| crate::launch_records::read_to_restore(dir).ok());
     if let Some(launches) = launches.as_mut() {
         for (id, outside) in decided {
             let Some(attempt) = id.parse().ok().and_then(|agent| journal.attempt_id(agent)) else {
@@ -3390,7 +3426,7 @@ pub struct LocalForecast {
 pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
     let switch = switch();
     let read = crate::work_journal::read_journal(state_dir)?;
-    let launches = crate::launch_records::read_all_with_stats(state_dir).ok();
+    let launches = crate::launch_records::read_to_restore(state_dir).ok();
     let mut ended: HashSet<&AttemptId> = HashSet::new();
     let mut started: Vec<(&AttemptId, u64)> = Vec::new();
     for line in &read.lines {
@@ -3483,6 +3519,33 @@ mod tests {
             reason: None,
             decided_runs: None,
             dismissed: false,
+        }
+    }
+
+    /// PRD #2828: a deck that runs as administrator brings back by itself what ran
+    /// as administrator, and says why it leaves the others. An ordinary one
+    /// brings back both.
+    #[test]
+    fn only_an_agent_that_ran_as_administrator_comes_back_as_one() {
+        let record = |elevated: Option<bool>| -> LaunchRecord {
+            let mut record = serde_json::json!({
+                "v": crate::launch_records::SCHEMA_VERSION,
+                "work": "w-abcdefgh-0000000000000001",
+                "attempt": "r-raised/1",
+                "command": "claude", "shell": null, "agent_type": null,
+                "cwd": "/w", "name": null, "role": null,
+                "orchestration": null, "orchestration_id": null, "ts_ms": 1,
+            });
+            if let Some(elevated) = elevated {
+                record["elevated"] = elevated.into();
+            }
+            serde_json::from_value(record).unwrap()
+        };
+        for (elevated, raised) in [(Some(true), false), (Some(false), true), (None, true)] {
+            let record = record(elevated);
+            assert_eq!(would_be_raised(&record, Some(true)), raised, "{elevated:?}");
+            assert!(!would_be_raised(&record, Some(false)), "{elevated:?}");
+            assert!(!would_be_raised(&record, None), "{elevated:?}");
         }
     }
 
@@ -4049,12 +4112,25 @@ mod tests {
                     ts_ms: 1,
                     pid: Some(1),
                     pid_start: Some(1),
+                    job: None,
+                    boot: None,
+                    elevated: None,
                     launch_nonce: None,
                     outside_launcher: false,
                     seat: None,
                 })
                 .collect(),
             ..LaunchRead::default()
+        }
+    }
+
+    /// Make `record`, one of [`launches_of`], prove that nothing of its agent
+    /// is left. Its pid and start time do on Unix; Windows takes a job that
+    /// ended.
+    fn names_an_ended_agent(record: &mut LaunchRecord) {
+        if cfg!(windows) {
+            let name = format!(r"Global\dot-agent-deck-agent-{}", "0".repeat(32));
+            record.job = Some(name);
         }
     }
 
@@ -4579,7 +4655,6 @@ mod tests {
         assert!(!plain_shell_for(Some("nu"), ""));
     }
 
-    #[cfg(unix)]
     fn running(dir: &Path) -> AutoRestore {
         let auto = AutoRestore::default();
         {
@@ -4592,7 +4667,6 @@ mod tests {
 
     /// A graceful stop whose marker cannot be written is not claimed later:
     /// the run still trips the guard.
-    #[cfg(unix)]
     #[test]
     fn an_unrecorded_stop_still_trips_the_guard() {
         let state = tempfile::tempdir().unwrap();
@@ -4602,7 +4676,8 @@ mod tests {
 
         let state = tempfile::tempdir().unwrap();
         let lost = running(state.path());
-        std::fs::remove_dir_all(state.path().join(STORE_DIR)).unwrap();
+        // A folder at the run file's name, which the file cannot replace.
+        std::fs::create_dir(state.path().join(STORE_DIR).join(file_name("r"))).unwrap();
         assert!(!lost.record_stopped(), "the write fails and says so");
         assert!(lost.lock().file.as_ref().unwrap().tripped());
         assert!(
@@ -4712,7 +4787,6 @@ mod tests {
     /// PR #2646 audit A6: an agent this daemon stops comes back into its
     /// conversation only while no agent of a run that stays live is in it;
     /// an agent of the run being stopped does not count.
-    #[cfg(unix)]
     #[test]
     fn a_conversation_another_live_run_keeps_is_forecast_in_use() {
         let state = tempfile::tempdir().unwrap();
@@ -4782,7 +4856,6 @@ mod tests {
     /// launch record) still holds that conversation, as the next restore
     /// finds; so agent 1, the one being stopped, is forecast not to come back
     /// into it.
-    #[cfg(unix)]
     #[test]
     fn an_ended_restored_agent_of_the_stopping_run_keeps_its_fence() {
         use crate::work_journal::{EndHow, RestoredHow};
@@ -4858,7 +4931,6 @@ mod tests {
     /// reported another, and its launch cannot be proven gone. Its fence
     /// still holds agent 1's conversation, as the next restore finds; so
     /// agent 1 is forecast not to come back into it.
-    #[cfg(unix)]
     #[test]
     fn a_stopped_id_whose_attempt_already_ended_keeps_its_fence() {
         use crate::work_journal::{EndHow, RestoredHow};
@@ -4958,7 +5030,6 @@ mod tests {
     }
 
     /// Scenario: A dead daemon run left one dispatched unit with seventeen agent attempts: sixteen finished, and the newest interrupted by the shutdown with its Claude conversation recorded. The stop gate forecasts that agent back with its conversation, and the next start's plan claims it to resume, though a reply of the item lists only sixteen agents (issue #2751).
-    #[cfg(unix)]
     #[spec("journal/restore/286")]
     #[test]
     fn journal_restore_286_an_interrupted_agent_past_the_lists_cut_is_planned_as_forecast() {
@@ -5017,6 +5088,7 @@ mod tests {
             record.work = unit.clone();
             record.attempt = attempt;
             record.cwd = Some(folder.to_string_lossy().into_owned());
+            names_an_ended_agent(&mut record);
             crate::launch_records::write(state.path(), &record).unwrap();
         }
         old.flush();
@@ -5063,7 +5135,6 @@ mod tests {
     }
 
     /// Scenario: A daemon stops with three on-demand workers: one idle, one its run file calls idle but which still owes a delegated task, and one that was not idle. The stop gate says the idle one stays stopped and holds the stop up for none of them, and the next start's plan brings back the other two and reports the idle one as left for being idle.
-    #[cfg(unix)]
     #[spec("orchestration/on-demand/024")]
     #[test]
     fn on_demand_024_a_restart_leaves_idle_instances_and_brings_back_the_rest() {
@@ -5124,6 +5195,7 @@ mod tests {
             record.work = work;
             record.attempt = attempt.clone();
             record.cwd = Some(folder.to_string_lossy().into_owned());
+            names_an_ended_agent(&mut record);
             crate::launch_records::write(state.path(), &record).unwrap();
         }
         old.flush();
@@ -5203,7 +5275,6 @@ mod tests {
     /// Issue #2951: once a stop is recorded, the agents it ends do not change
     /// what the file says was idle; and a write that failed is tried again
     /// rather than taken as written.
-    #[cfg(unix)]
     #[test]
     fn the_idle_set_is_frozen_by_a_stop_and_kept_owed_after_a_failed_write() {
         let dir = crate::test_temp::tempdir().unwrap();
@@ -5230,7 +5301,6 @@ mod tests {
     /// Issue #2951: a stop writes what is idle at that moment, not at the
     /// last look, so an instance given work in between comes back; when it
     /// cannot tell, the last look stands.
-    #[cfg(unix)]
     #[test]
     fn a_stop_records_what_is_idle_then() {
         for (now, expected) in [
@@ -5251,13 +5321,12 @@ mod tests {
     /// plan was published is seen by the restore of the same agent until its
     /// agent is published, under any spelling of the folder; a refused start,
     /// and one of another command, is not waited for.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_start_let_through_before_the_plan_holds_its_agents_restore() {
         let dir = crate::test_temp::tempdir().unwrap();
         let (real, link) = (dir.path().join("real"), dir.path().join("link"));
         std::fs::create_dir(&real).unwrap();
-        std::os::unix::fs::symlink(&real, &link).unwrap();
+        crate::project_resolve::folder_links::link_folder(&real, &link);
         let agent =
             |command: &str| Guarded::of(Some(command.into()), real.to_string_lossy().into_owned());
         let auto = AutoRestore::default();
@@ -5309,12 +5378,58 @@ mod tests {
         );
     }
 
+    /// PRD #2828: a person's start of an agent the restore brought back is
+    /// refused with how long that lasts, and let through after it; a saved
+    /// workspace's start is refused for as long as the agent runs, so its
+    /// sentence names no time.
+    #[tokio::test]
+    async fn a_start_beside_a_restored_agent_is_told_how_long_it_waits() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let folder = dir.path().to_string_lossy().into_owned();
+        let auto = AutoRestore::default();
+        {
+            let mut inner = auto.lock();
+            inner.successors = vec![(
+                "agent-2".into(),
+                Guarded::of(Some("claude".into()), folder.clone()),
+            )];
+            inner.status = Some(AutoRestoreStatus {
+                process: "p".into(),
+                phase: AutoRestorePhase::Settled,
+                claimed: Vec::new(),
+                outcomes: Vec::new(),
+                starting: Vec::new(),
+                held: None,
+                reason: None,
+                decided_runs: None,
+                dismissed: false,
+            });
+        }
+        let start = |from_snapshot: bool| {
+            let (auto, folder) = (&auto, folder.clone());
+            async move {
+                auto.admit(Some("claude"), Some(&folder), &[], from_snapshot, |_| true)
+                    .await
+                    .err()
+            }
+        };
+        assert_eq!(start(false).await, Some(AUTO_RESTORE_ALREADY_BACK_WAIT));
+        assert_eq!(start(true).await, Some(AUTO_RESTORE_ALREADY_BACK));
+        assert_eq!(
+            STABLE_AFTER,
+            Duration::from_secs(5 * 60),
+            "the sentence and docs/interrupted-work.md say five minutes"
+        );
+        auto.lock().stable = true;
+        assert_eq!(start(false).await, None);
+        assert_eq!(start(true).await, Some(AUTO_RESTORE_ALREADY_BACK));
+    }
+
     /// PR #2646 audit A3/A4: a start that names no folder is held in the one
-    /// its child's `HOME` names; one whose folder cannot be told is held in
-    /// every folder; and a start that published its agent keeps the restore
-    /// of the same agent away while that agent runs and the restore has not
-    /// settled, whatever its launch record says.
-    #[cfg(unix)]
+    /// its child's `HOME` names (`USERPROFILE` on Windows); one whose folder
+    /// cannot be told is held in every folder; and a start that published its
+    /// agent keeps the restore of the same agent away while that agent runs
+    /// and the restore has not settled, whatever its launch record says.
     #[tokio::test]
     async fn the_effective_start_is_held_and_its_agent_kept_until_settled() {
         let dir = crate::test_temp::tempdir().unwrap();
@@ -5322,7 +5437,8 @@ mod tests {
         let agent = Guarded::of(Some("claude".into()), real.clone());
         let auto = AutoRestore::default();
         let moment = Duration::from_millis(20);
-        let home = [("HOME".to_string(), real.clone())];
+        let home_name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let home = [(home_name.to_string(), real.clone())];
         let missing = dir.path().join("missing").to_string_lossy().into_owned();
         for cwd in [None, Some(missing.as_str())] {
             let admission = auto

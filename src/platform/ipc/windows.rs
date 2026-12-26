@@ -73,6 +73,10 @@ use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, ResetEvent};
 
 use crate::platform::fsperm::{pipe_security_descriptor, verify_object_owner_is_current_user};
 
+mod duplex;
+
+pub use duplex::Duplex;
+
 /// Owned read half of an [`IpcStream`] — [`tokio::io::ReadHalf`] over the
 /// stream, identical in shape to the Unix backend's alias.
 pub type IpcReadHalf = tokio::io::ReadHalf<IpcStream>;
@@ -402,6 +406,58 @@ fn instances_created()
     CREATED.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// `err`, from opening the pipe at `endpoint` as a client, in words for the
+/// user. Windows refuses with "Access is denied" alone, for a pipe of another
+/// account and for one of an elevated deck of ours (`own_sddl` in
+/// `platform/fsperm/windows.rs`), and does not say which; so this names what
+/// the user can do about each. Any other error is returned as it is.
+pub fn explain_refusal(err: io::Error, endpoint: &Path) -> io::Error {
+    if err.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
+        return err;
+    }
+    let elevated = crate::platform::fsperm::runs_elevated().unwrap_or(false);
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        refusal_message(endpoint, elevated),
+    )
+}
+
+/// [`explain_refusal`]'s words, for a program that is `elevated` or not.
+fn refusal_message(endpoint: &Path, elevated: bool) -> String {
+    let pipe = endpoint.display();
+    if elevated {
+        format!(
+            "Windows refused access to the deck at {pipe}: it belongs to another user. Start \
+             this program as the user the deck runs as"
+        )
+    } else {
+        format!(
+            "Windows refused access to the deck at {pipe}: it runs as administrator, or belongs \
+             to another user. If it is yours, either start this program as administrator too, or \
+             stop the deck from an administrator terminal with `dot-agent-deck daemon stop` and \
+             start it again without administrator rights"
+        )
+    }
+}
+
+/// A pipe at `endpoint` that is there and refuses every client.
+#[cfg(test)]
+pub(crate) fn pipe_nobody_may_open(endpoint: &Path) -> io::Result<NamedPipeServer> {
+    let descriptor = crate::platform::fsperm::security_descriptor_from_sddl("D:P(D;;GA;;;WD)")?;
+    let mut attrs = descriptor.security_attributes();
+    // SAFETY: as in `create_secured_instance`: `attrs` points at `descriptor`,
+    // which outlives the call, and neither is retained.
+    unsafe {
+        ServerOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .first_pipe_instance(true)
+            .create_with_security_attributes_raw(
+                endpoint,
+                (&raw mut attrs).cast::<std::ffi::c_void>(),
+            )
+    }
+}
+
 /// Run the client-side owner-SID check on a freshly-opened pipe handle, turning a
 /// failure into a `PermissionDenied` error that names the endpoint.
 fn verify_server_owner(handle: RawHandle, endpoint: &Path) -> io::Result<()> {
@@ -543,6 +599,12 @@ impl IpcClient {
     /// and the reason this can remain honest about doing nothing.
     pub fn shutdown_write(&self) -> io::Result<()> {
         Ok(())
+    }
+
+    /// This connection as a stream read on one thread while another writes
+    /// it (PRD #2828), with no deadline set.
+    pub fn into_duplex(self) -> io::Result<Duplex> {
+        Duplex::from_handle(self.handle)
     }
 
     fn raw(&self) -> HANDLE {
@@ -904,6 +966,24 @@ mod tests {
                     (&raw mut attrs).cast::<std::ffi::c_void>(),
                 )
         }
+    }
+
+    /// PRD #2828: an ordinary program is told that the deck may run as
+    /// administrator and how to stop it; one that runs as administrator is
+    /// not sent to an administrator terminal.
+    #[test]
+    fn a_refused_program_is_told_what_to_do() {
+        let pipe = Path::new(r"\\.\pipe\some-deck");
+        let ordinary = refusal_message(pipe, false);
+        for part in [
+            "it runs as administrator",
+            "from an administrator terminal with `dot-agent-deck daemon stop`",
+        ] {
+            assert!(ordinary.contains(part), "{ordinary}");
+        }
+        let elevated = refusal_message(pipe, true);
+        assert!(!elevated.contains("administrator"), "{elevated}");
+        assert!(elevated.contains("another user"), "{elevated}");
     }
 
     fn assert_access_denied<T>(what: &str, result: io::Result<T>) {

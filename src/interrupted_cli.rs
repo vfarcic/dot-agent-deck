@@ -765,12 +765,13 @@ fn restore_unsupported() -> CliOutput {
 }
 
 /// The refusal's sentence, from the shared wording, or the daemon's own for a
-/// code this build does not know.
+/// code this build does not know and for a team's lead, whose message ends
+/// with the reason and what to do about it (PRD #2828).
 fn restore_refusal_text(refused: &words::RestoreRefused) -> String {
-    if refused.reason == words::RestoreRefusal::Unknown {
-        shown(&refused.message)
-    } else {
-        words::restore_refusal_sentence(refused.reason).to_string()
+    match refused.reason {
+        words::RestoreRefusal::Unknown => shown(&refused.message),
+        words::RestoreRefusal::TeamBrief => words::display_message(&refused.message),
+        reason => words::restore_refusal_sentence(reason).to_string(),
     }
 }
 
@@ -907,6 +908,15 @@ struct Bound {
 /// [`run_restore`]'s text and exit code: 0 when something was (or, in a dry
 /// run, would be) restored and nothing was refused.
 pub fn render_restore(outcome: &words::RestoreOutcome) -> CliOutput {
+    render_restore_naming(outcome, |_| None)
+}
+
+/// [`render_restore`], with the name `name_of` gives a refused agent in place
+/// of its attempt's id, which only the command line takes.
+pub(crate) fn render_restore_naming(
+    outcome: &words::RestoreOutcome,
+    name_of: impl Fn(&crate::work_journal::AttemptId) -> Option<String>,
+) -> CliOutput {
     let mut stdout = String::new();
     let mut stderr = String::new();
     for attempt in &outcome.would_restore {
@@ -933,7 +943,8 @@ pub fn render_restore(outcome: &words::RestoreOutcome) -> CliOutput {
     for refused in &outcome.refused {
         match &refused.attempt {
             Some(attempt) => {
-                stderr.push_str(&format!("{attempt}: {}\n", restore_refusal_text(refused)))
+                let who = name_of(attempt).unwrap_or_else(|| attempt.to_string());
+                stderr.push_str(&format!("{who}: {}\n", restore_refusal_text(refused)))
             }
             None => stderr.push_str(&format!("{}\n", restore_refusal_text(refused))),
         }

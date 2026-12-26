@@ -451,7 +451,7 @@ fn under_a_volumes_deleted_dir(path: &Path) -> bool {
 /// those prefixes is therefore not retried, and the containment check judges
 /// the path as resolved. `Prefix` is a plain enum, so a test on any platform
 /// covers this.
-fn names_a_local_volume(prefix: Prefix<'_>) -> bool {
+pub(crate) fn names_a_local_volume(prefix: Prefix<'_>) -> bool {
     match prefix {
         Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
         Prefix::Verbatim(name) => name.to_str().is_some_and(|name| {

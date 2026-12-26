@@ -131,24 +131,18 @@ fn resolve_agent_dir_inner(
 
 /// The Pi agent dir the EXPLICIT `orchestrator setup` path targets, resolved from
 /// the process env: `$PI_CODING_AGENT_DIR` if set & non-empty, else
-/// `<HOME>/.pi/agent`. `None` only when neither yields a non-empty value — the
+/// `<home>/.pi/agent`. `None` only when neither yields a non-empty value — the
 /// CLI then errors rather than guess a location pi will never load.
 ///
-/// **Windows: deliberately still a raw `$HOME` read (PRD #163 M1, reconfirmed in
-/// review), not a missed platform-seam site.** `$HOME` is normally unset on
-/// Windows, so this returns `None` and the caller reports "nowhere to install"
-/// instead of materializing the extension somewhere. Resolving `%USERPROFILE%`
-/// here would be *worse* than failing: the directory pi actually scans on Windows
-/// is pi's decision, and the two named above are the only inputs pi itself reads
-/// (`getAgentDir()`), which is the invariant this function exists to mirror. An
-/// extension written to a path pi never scans is indistinguishable from success
-/// and silently does nothing. `$PI_CODING_AGENT_DIR` is honoured on every
-/// platform, so a Windows user has an explicit, correct way in.
+/// The home folder is the one Pi takes `~` to be
+/// ([`crate::platform::paths::node_agent_home`]): `$HOME` on Unix,
+/// `%USERPROFILE%` on Windows. Until PRD #2828 this read `$HOME` on Windows too,
+/// which is normally unset there, and so wrote nothing: which folder Pi scans
+/// on Windows was not known, and an extension written elsewhere would look
+/// installed and do nothing. Pi's `getAgentDir()` asks `os.homedir()`, which is
+/// what the lookup above answers.
 fn agent_dir_strict() -> Option<PathBuf> {
-    resolve_agent_dir_inner(
-        std::env::var(ENV_PI_AGENT_DIR).ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
-    )
+    resolve_agent_dir_from_env(&[])
 }
 
 /// The Pi extensions dir the bundled extension is materialized into by the
@@ -268,13 +262,16 @@ fn lookup_env(env: &[(String, String)], key: &str) -> Option<String> {
 /// Resolve the Pi agent dir the daemon should materialize the extension into,
 /// mirroring pi's `getAgentDir()`: `$PI_CODING_AGENT_DIR` (tilde-expanded) if set
 /// & non-empty, else `<HOME>/.pi/agent`. `None` only when neither the override
-/// nor HOME yields a non-empty value (then auto-materialize SKIPs rather than
-/// guess). Consults the env overlay before the process env for both keys so a
+/// nor the home folder ([`crate::platform::paths::node_agent_home`]) yields a
+/// non-empty value (then auto-materialize SKIPs rather than guess). Consults the env overlay before the process env for both keys so a
 /// daemon/test that overrides them is judged on the effective environment.
 fn resolve_agent_dir_from_env(env: &[(String, String)]) -> Option<PathBuf> {
+    let home = crate::platform::paths::node_agent_home(|key| {
+        lookup_env(env, key).map(std::ffi::OsString::from)
+    });
     resolve_agent_dir_inner(
         lookup_env(env, ENV_PI_AGENT_DIR).as_deref(),
-        lookup_env(env, "HOME").as_deref(),
+        home.as_deref().and_then(Path::to_str),
     )
 }
 
@@ -1562,7 +1559,37 @@ mod tests {
             return;
         };
         assert!(dir.ends_with("dot-agent-deck"));
-        assert!(dir.to_string_lossy().contains(".pi/agent/extensions"));
+        assert!(
+            dir.parent()
+                .is_some_and(|dir| dir.ends_with(".pi/agent/extensions"))
+        );
+    }
+
+    /// PRD #2828: Pi's folder is found from the home folder Pi itself uses,
+    /// which is `HOME` on Unix and `USERPROFILE` on Windows, where a `HOME`
+    /// that Git Bash set is not read. `PI_CODING_AGENT_DIR` wins on both.
+    #[test]
+    fn the_agent_dir_follows_the_home_pi_uses() {
+        let entry = |key: &str, value: &str| (key.to_string(), value.to_string());
+        let mut env = vec![
+            entry(ENV_PI_AGENT_DIR, ""),
+            entry("HOME", "/unix-home"),
+            entry("USERPROFILE", "/windows-home"),
+        ];
+        let home = if cfg!(windows) {
+            "/windows-home"
+        } else {
+            "/unix-home"
+        };
+        assert_eq!(
+            resolve_agent_dir_from_env(&env),
+            Some(agent_dir_under_home(Path::new(home)))
+        );
+        env.push(entry(ENV_PI_AGENT_DIR, "/elsewhere"));
+        assert_eq!(
+            resolve_agent_dir_from_env(&env),
+            Some(PathBuf::from("/elsewhere"))
+        );
     }
 
     /// The EXPLICIT setup path refuses (yields no target dir) when NEITHER

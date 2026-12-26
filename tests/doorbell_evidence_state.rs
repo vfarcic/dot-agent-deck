@@ -221,6 +221,31 @@ fn codex_turn_parts(cols: u16) -> Frame {
     )
 }
 
+/// A Codex 0.178.0 redraw for a terminal `cols` wide: the rule above its
+/// input box, `─` across the width in one run as the recorded frames draw it
+/// (`tests/fixtures/codex-inbox/nudged`), then the box's row.
+fn codex_rule_parts(cols: u16) -> Frame {
+    (
+        format!("{CODEX_REDRAW}\x1b[42;1H\x1b[38;2;128;128;128;49m"),
+        "─".repeat(cols as usize),
+        "\x1b[39m\x1b[43;1H› \x1b[2mAsk Codex to do anything\x1b[0m".to_string(),
+    )
+}
+
+/// A Codex redraw for a terminal `cols` wide in a pane 50 rows tall: its last
+/// row, `⚠ 1 warning · f2 to view` aligned right and one written blank short
+/// of the edge, then the cursor back in the input box.
+fn codex_notice_parts(cols: u16) -> Frame {
+    let notice = "⚠ 1 warning · f2 to view ";
+    let left = "  ← for agents";
+    let gap = cols as usize - left.chars().count() - notice.chars().count();
+    (
+        format!("{CODEX_REDRAW}\x1b[50;1H"),
+        format!("{left}{}{notice}", " ".repeat(gap)),
+        "\x1b[43;3H".to_string(),
+    )
+}
+
 fn whole((head, row, tail): Frame) -> Vec<u8> {
     format!("{head}{row}{tail}").into_bytes()
 }
@@ -547,6 +572,22 @@ fn stale_frames() -> Vec<(&'static str, &'static ScreenProfile, u16, u16, Frame,
             codex_turn_parts(old),
             codex_turn_parts(new),
         ));
+        out.push((
+            "codex rule",
+            codex_witness_only(),
+            old,
+            new,
+            codex_rule_parts(old),
+            codex_rule_parts(new),
+        ));
+        out.push((
+            "codex notice",
+            codex_witness_only(),
+            old,
+            new,
+            codex_notice_parts(old),
+            codex_notice_parts(new),
+        ));
     }
     out
 }
@@ -584,7 +625,7 @@ fn never_clean<'a>(
     }
 }
 
-/// Scenario: Shrink a Claude Code terminal and a Codex terminal (read on Codex's witnesses alone), then push each agent's redraw drawn for the old, wider width with the PTY read cut right after the last cell that fits the new width: Claude Code's rule, and Codex's padded choice and turn rows, one column and twenty columns too wide. At the cut the row looks exactly like the one drawn for the new width, but the state stays pending there, after the rest of the stale redraw arrives, and when the redraw is pushed one byte at a time or cut at any other single place. The redraw drawn for the width in force, pushed whole, one byte at a time or cut anywhere, turns it Clean.
+/// Scenario: Shrink a Claude Code terminal and a Codex terminal (read on Codex's witnesses alone), then push each agent's redraw drawn for the old, wider width with the PTY read cut right after the last cell that fits the new width: Claude Code's rule, and Codex's padded choice and turn rows, its rule above the input box and its notice at the end of the last row, one column and twenty columns too wide. At the cut the row looks exactly like the one drawn for the new width, but the state stays pending there, after the rest of the stale redraw arrives, and when the redraw is pushed one byte at a time or cut at any other single place. The redraw drawn for the width in force, pushed whole, one byte at a time or cut anywhere, turns it Clean.
 #[spec("inbox/doorbell/044")]
 #[test]
 fn doorbell_044_a_wider_row_cut_at_the_new_edge_is_never_clean() {
@@ -652,13 +693,15 @@ fn doorbell_044_a_wider_row_cut_at_the_new_edge_is_never_clean() {
     }
 }
 
-/// Scenario: Push a Codex choice row (read on Codex's witnesses alone) and a Claude Code rule drawn for the width in force, ending the push right after the row's last cell. The state stays pending until the next byte moves the cursor off the row, and turns Clean then.
+/// Scenario: Push a Codex choice row, turn row, rule and notice (read on Codex's witnesses alone) and a Claude Code rule drawn for the width in force, ending the push right after the row's last cell. The state stays pending until the next byte moves the cursor off the row, and turns Clean then.
 #[spec("inbox/doorbell/044")]
 #[test]
 fn doorbell_044_a_witness_row_counts_once_the_row_has_ended() {
     for (profile, (head, row, tail), cols) in [
         (codex_witness_only(), codex_choice_parts(180), 180),
         (codex_witness_only(), codex_turn_parts(180), 180),
+        (codex_witness_only(), codex_rule_parts(180), 180),
+        (codex_witness_only(), codex_notice_parts(180), 180),
         (&CLAUDE_PROFILE, claude_frame_parts(80), 80),
     ] {
         let mut state = EvidenceState::new(Some(profile), 50, cols);
@@ -799,6 +842,546 @@ fn doorbell_044_claude_2_1_310_edges_end_clean_however_cut() {
         "claude-2.1.310-layout-50x200",
         &CLAUDE_PROFILE,
     );
+}
+
+/// What ConPTY sent for a whole launch on Windows Server 2025, in a pane of 30
+/// rows by 110 columns (`tests/fixtures/claude-inbox/conpty/README.md`).
+fn conpty(stem: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{stem}.bin"));
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+}
+
+const CONPTY_CLAUDE: [&str; 2] = [
+    "claude-inbox/conpty/claude-term",
+    "claude-inbox/conpty/claude-wt",
+];
+
+/// Scenario: Read what ConPTY passed on when Claude Code 2.1.353 started in a Windows pane of 110 columns, where no line break follows a row that fills the pane. The deck takes the screen as drawn for the pane's size, and it shows the ready, empty input box a message can be typed into.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_claude_drawn_through_conpty_is_clean() {
+    for stem in CONPTY_CLAUDE {
+        let mut state = EvidenceState::new(Some(&CLAUDE_PROFILE), 30, 110);
+        state.push(&conpty(stem), |_| Vec::new());
+        let frame = state.clean_frame().unwrap_or_else(|| {
+            panic!(
+                "{stem}: the deck does not take the screen as drawn for this size: {:?}",
+                state.status()
+            )
+        });
+        assert!(CLAUDE_PROFILE.empty_and_ready(&frame), "{stem}");
+    }
+}
+
+/// Scenario: Feed the same Windows screens, drawn for 110 columns, to panes one and ten columns narrower, whole and one byte at a time. The deck never takes them as drawn for the narrower pane.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_claude_drawn_through_conpty_for_a_wider_pane_is_never_clean() {
+    for stem in CONPTY_CLAUDE {
+        let bytes = conpty(stem);
+        for cols in [109, 100] {
+            for size in [bytes.len(), 1] {
+                let mut state = EvidenceState::new(Some(&CLAUDE_PROFILE), 30, cols);
+                for part in bytes.chunks(size) {
+                    state.push(part, |_| Vec::new());
+                    assert!(
+                        state.clean_frame().is_none(),
+                        "{stem} at {cols} columns, {size} bytes at a time"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Scenario: Read what ConPTY passed on when Codex 0.179.0 started in a Windows pane, up to its sign-in page. The deck takes the screen as drawn for the pane's size, and it shows the ready, empty input box.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_codex_drawn_through_conpty_is_clean() {
+    let bytes = conpty("codex-inbox/conpty/codex-signin");
+    let page = b"\x1b[1;3HWelcome";
+    let end = bytes.windows(page.len()).position(|w| w == page).unwrap();
+    let mut state = EvidenceState::new(Some(&CODEX_PROFILE), 30, 110);
+    state.push(&bytes[..end], |_| Vec::new());
+    let frame = state.clean_frame().expect("a frame drawn for this size");
+    assert!(CODEX_PROFILE.empty_and_ready(&frame));
+}
+
+/// A pane on Windows Server 2025 through eight size changes or more, as ConPTY drew
+/// it: its bytes, the stretches between the changes, and where each read
+/// ended.
+struct Resized {
+    stem: &'static str,
+    bytes: Vec<u8>,
+    stretches: Vec<Stretch>,
+    read_ends: Vec<usize>,
+    /// Where a prompt was typed and where it was sent, if one was.
+    prompt: Option<(usize, usize)>,
+    /// Where Ctrl-U cleared the line that had been in the box, if it did.
+    cleared: Option<usize>,
+}
+
+/// What a pane drew from one size change (or its start) to the next.
+struct Stretch {
+    /// `None` for the pane's start.
+    reason: Option<EdgeReason>,
+    from: usize,
+    to: usize,
+    rows: u16,
+    cols: u16,
+}
+
+impl Resized {
+    /// `tests/fixtures/<agent>-inbox/conpty/resize/<stem>`.
+    fn read(stem: &'static str) -> Self {
+        let agent = stem.split('-').next().unwrap();
+        let base = format!("{agent}-inbox/conpty/resize/{stem}");
+        let bytes = conpty(&base);
+        let index = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(format!("{base}.json"));
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(index).unwrap()).unwrap();
+        let number = |value: &serde_json::Value| usize::try_from(value.as_u64().unwrap()).unwrap();
+        let size = |value: &serde_json::Value| u16::try_from(number(value)).unwrap();
+        let mut stretches = vec![Stretch {
+            reason: None,
+            from: 0,
+            to: 0,
+            rows: size(&index["rows"]),
+            cols: size(&index["cols"]),
+        }];
+        let changes = index["changes"].as_array().unwrap();
+        for (i, change) in changes.iter().enumerate() {
+            let from = number(&change[0]);
+            stretches.last_mut().unwrap().to = from;
+            stretches.push(Stretch {
+                // Each recording ends on the deck's own nudge.
+                reason: Some(match changes.len() - i {
+                    2 => EdgeReason::NudgeShrink,
+                    1 => EdgeReason::NudgeRestore,
+                    _ => EdgeReason::Resize,
+                }),
+                from,
+                to: bytes.len(),
+                rows: size(&change[1]),
+                cols: size(&change[2]),
+            });
+        }
+        let mut end = 0;
+        let read_ends = index["reads"].as_array().unwrap().iter().map(|length| {
+            end += number(length);
+            end
+        });
+        let read_ends = read_ends.collect();
+        assert_eq!(end, bytes.len(), "{stem}");
+        Self {
+            stem,
+            bytes,
+            stretches,
+            read_ends,
+            prompt: index["prompt"]
+                .as_array()
+                .map(|at| (number(&at[0]), number(&at[1]))),
+            cleared: index.get("cleared").map(number),
+        }
+    }
+
+    /// Push the bytes `from..to` at once. A parser that starts at a redraw in
+    /// them is told whether the agent had hidden the cursor by then, as the
+    /// daemon's is: Claude Code hides it once, at its start, and paints its own.
+    fn push(&self, state: &mut EvidenceState, from: usize, to: usize) {
+        state.push(&self.bytes[from..to], |at| {
+            let before = &self.bytes[..from + at];
+            let last = |pattern: &[u8]| before.windows(pattern.len()).rposition(|w| w == pattern);
+            match last(b"\x1b[?25l") > last(b"\x1b[?25h") {
+                true => b"\x1b[?25l".to_vec(),
+                false => Vec::new(),
+            }
+        });
+    }
+
+    fn profile(&self) -> &'static ScreenProfile {
+        match self.stem.starts_with("claude") {
+            true => &CLAUDE_PROFILE,
+            false => &CODEX_PROFILE,
+        }
+    }
+
+    /// The state at the end of stretch `last`, or at the pane's start.
+    fn state_after(&self, last: Option<usize>) -> EvidenceState {
+        let start = &self.stretches[0];
+        let mut state = EvidenceState::new(Some(self.profile()), start.rows, start.cols);
+        for stretch in &self.stretches[..last.map_or(0, |last| last + 1)] {
+            stretch.enter(&mut state);
+            state.push(&self.bytes[stretch.from..stretch.to], |_| Vec::new());
+        }
+        state
+    }
+}
+
+impl Stretch {
+    fn enter(&self, state: &mut EvidenceState) {
+        if let Some(reason) = self.reason {
+            state.edge(reason, self.rows, self.cols);
+        }
+    }
+
+    fn name(&self) -> String {
+        format!("{}x{} from byte {}", self.rows, self.cols, self.from)
+    }
+}
+
+/// Where each push of a stretch ends.
+type Cut<'a> = dyn Fn(&Stretch) -> Vec<usize> + 'a;
+
+/// Whether the deck takes the screen as drawn for the size in force.
+fn taken(state: &EvidenceState) -> bool {
+    matches!(state.status(), EvidenceStatus::Clean { .. })
+}
+
+/// Where the first `pattern` at or after `from` starts in `bytes`.
+fn find(bytes: &[u8], pattern: &[u8], from: usize) -> usize {
+    let found = bytes[from..]
+        .windows(pattern.len())
+        .position(|window| window == pattern);
+    from + found.unwrap_or_else(|| panic!("no {:?} from {from}", pattern.escape_ascii()))
+}
+
+/// Scenario: Replay Claude Code and Codex in Windows panes through eight size changes, by one byte, seven bytes, the recorded reads and whole stretches. After each change the deck takes the screen once the agent has drawn it for the new size, at the same byte however the stream is cut, and keeps it until the next change. A Codex pane that got shorter is taken only after the deck's own nudge, and Codex's sign-in page, which has no input box, after no change at all.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_windows_pane_is_taken_once_redrawn_for_each_new_size() {
+    const NEVER: usize = usize::MAX;
+    let expected = [
+        (
+            "claude-empty",
+            [2070, 7074, 11145, NEVER, 17629, 21866, 25425, 29425, 33423],
+        ),
+        (
+            "claude-half",
+            [1945, 6940, 11210, NEVER, 19587, 23808, 27153, 31121, 35103],
+        ),
+        (
+            "codex-box",
+            [1, 3096, 4550, NEVER, 5513, 7037, NEVER, 9462, 10757],
+        ),
+        (
+            "codex-box-again",
+            [1, 3080, 4534, NEVER, 5497, 7016, NEVER, 9223, 10682],
+        ),
+        (
+            "codex-signin",
+            [1, NEVER, NEVER, NEVER, NEVER, NEVER, NEVER, NEVER, NEVER],
+        ),
+    ];
+    for (stem, expected) in expected {
+        let pane = Resized::read(stem);
+        assert_eq!(pane.stretches.len(), expected.len(), "{stem}");
+        let fixed = |size: usize| {
+            move |stretch: &Stretch| {
+                (stretch.from..stretch.to)
+                    .step_by(size)
+                    .map(|at| (at + size).min(stretch.to))
+                    .collect::<Vec<_>>()
+            }
+        };
+        let reads = |stretch: &Stretch| {
+            let mut ends = pane.read_ends.clone();
+            ends.retain(|&end| end > stretch.from && end < stretch.to);
+            if stretch.to > stretch.from {
+                ends.push(stretch.to);
+            }
+            ends
+        };
+        let cuts: [(&str, &Cut); 4] = [
+            ("one byte", &fixed(1)),
+            ("seven bytes", &fixed(7)),
+            ("a read", &reads),
+            ("a stretch", &fixed(usize::MAX / 2)),
+        ];
+        for (cut, ends) in cuts {
+            let mut state = pane.state_after(None);
+            for (stretch, expected) in pane.stretches.iter().zip(expected) {
+                let at = format!("{stem}, {cut} at a time, {}", stretch.name());
+                stretch.enter(&mut state);
+                let mut first = NEVER;
+                let mut from = stretch.from;
+                let ends = ends(stretch);
+                for &end in &ends {
+                    state.push(&pane.bytes[from..end], |_| Vec::new());
+                    from = end;
+                    if taken(&state) {
+                        first = first.min(end);
+                    } else {
+                        assert_eq!(first, NEVER, "{at}: not taken any more at {end}");
+                    }
+                }
+                let expected = ends.into_iter().find(|&end| end >= expected);
+                assert_eq!(first, expected.unwrap_or(NEVER), "{at}");
+                assert_eq!(state.clean_frame().is_some(), first != NEVER, "{at}");
+                if let Some(frame) = state.clean_frame()
+                    && stem.starts_with("codex-box")
+                {
+                    assert!(CODEX_PROFILE.empty_and_ready(&frame), "{at}");
+                }
+            }
+        }
+    }
+}
+
+const RESIZED: [&str; 5] = [
+    "claude-empty",
+    "claude-half",
+    "codex-box",
+    "codex-box-again",
+    "codex-signin",
+];
+
+/// Scenario: Change the width of a Windows pane while what the agent drew for the old width is still on its way, at many places of the recorded stream. The deck takes no screen until everything drawn for the old width is through.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_windows_screen_on_its_way_through_a_width_change_is_not_taken() {
+    for stem in RESIZED {
+        let pane = Resized::read(stem);
+        let mut tried = 0;
+        for (i, pair) in pane.stretches.windows(2).enumerate() {
+            let [before, after] = pair else {
+                unreachable!()
+            };
+            if before.cols == after.cols {
+                continue;
+            }
+            for place in (before.from..before.to).step_by(61) {
+                tried += 1;
+                let mut state = pane.state_after(i.checked_sub(1));
+                before.enter(&mut state);
+                state.push(&pane.bytes[before.from..place], |_| Vec::new());
+                after.enter(&mut state);
+                for at in place..before.to {
+                    state.push(&pane.bytes[at..=at], |_| Vec::new());
+                    assert!(
+                        !taken(&state),
+                        "{stem}: changed to {} at byte {place}, the old screen is taken at {at}",
+                        after.name()
+                    );
+                }
+            }
+        }
+        assert!(tried > 100, "{stem}: {tried} places");
+    }
+}
+
+/// Scenario: Change the size of a Windows pane and read only the first thing Windows then draws, which is the agent's old screen cut or padded to the new size. The deck does not take it, for a change of width or of height, after any byte of it.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_the_old_screen_windows_redraws_by_itself_is_not_taken() {
+    for stem in RESIZED {
+        let pane = Resized::read(stem);
+        let mut tried = 0;
+        for (i, stretch) in pane.stretches.iter().enumerate().skip(1) {
+            if stretch.from == stretch.to {
+                continue;
+            }
+            tried += 1;
+            let end = if stem.starts_with("claude") {
+                find(&pane.bytes, b"\x1b[2J", stretch.from)
+            } else {
+                let first = find(&pane.bytes, b"\x1b[H", stretch.from);
+                find(&pane.bytes, b"\x1b[H", first + 1)
+            };
+            assert!(end < stretch.to, "{stem}: {}", stretch.name());
+            let mut state = pane.state_after(Some(i - 1));
+            stretch.enter(&mut state);
+            for at in stretch.from..end {
+                state.push(&pane.bytes[at..=at], |_| Vec::new());
+                assert!(
+                    !taken(&state),
+                    "{stem}: {}: the old screen is taken at byte {at}",
+                    stretch.name()
+                );
+            }
+        }
+        assert_eq!(tried, 7, "{stem}");
+    }
+}
+
+/// Scenario: Make a Windows pane narrower and clear its screen, then read Windows' redraw of Claude Code's old screen, whose lines fill the new width. The deck does not take it; it takes the screen Claude Code draws next.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_windows_redraw_of_the_old_screen_after_a_clear_is_not_taken() {
+    let pane = Resized::read("claude-empty");
+    let repaint = &pane.bytes[7160..9166];
+    let rule = "─".repeat(110);
+    assert!(String::from_utf8_lossy(repaint).contains(&rule));
+
+    let mut state = EvidenceState::new(Some(&CLAUDE_PROFILE), 30, 120);
+    state.edge(EdgeReason::Resize, 30, 110);
+    state.push(b"\x1b[2J\x1b[H", |_| Vec::new());
+    for at in 0..repaint.len() {
+        state.push(&repaint[at..=at], |_| Vec::new());
+        assert!(!taken(&state), "the old screen is taken at byte {at}");
+    }
+    state.push(&pane.bytes[9201..11228], |_| Vec::new());
+    assert!(
+        state.clean_frame().is_some(),
+        "Claude Code's own redraw is not taken: {:?}",
+        state.status()
+    );
+}
+
+/// Scenario: Replay Claude Code in Windows panes through their size changes: with nothing typed, with a line typed that Ctrl-U clears at the end, and with a prompt sent and answered between two rounds of changes. Once each change has settled, the deck reads the box as Claude Code draws it: ready and empty, or the typed line with the cursor right after it.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_claude_codes_box_in_a_windows_pane_is_read_after_each_size_change() {
+    for (stem, stretches) in [("claude-empty", 9), ("claude-half", 9), ("claude-turn", 17)] {
+        let pane = Resized::read(stem);
+        assert_eq!(pane.stretches.len(), stretches, "{stem}");
+        let start = &pane.stretches[0];
+        let mut state = EvidenceState::new(Some(&CLAUDE_PROFILE), start.rows, start.cols);
+        let mut prompts = 0;
+        for stretch in &pane.stretches {
+            stretch.enter(&mut state);
+            if stretch.from == stretch.to {
+                continue; // The next change follows at once.
+            }
+            let shown = |state: &EvidenceState, typed: Option<&str>| {
+                let at = format!("{stem}, {}, typed {typed:?}", stretch.name());
+                let frame = state
+                    .clean_frame()
+                    .unwrap_or_else(|| panic!("{at}: not taken: {:?}", state.status()));
+                match typed {
+                    None => assert!(CLAUDE_PROFILE.empty_and_ready(&frame), "{at}"),
+                    Some(line) => assert_eq!(
+                        CLAUDE_PROFILE.holds(&frame, line),
+                        Some(ComposerText::Exact),
+                        "{at}"
+                    ),
+                }
+            };
+            let mut from = stretch.from;
+            if let Some((typed, sent)) = pane.prompt
+                && (stretch.from..stretch.to).contains(&typed)
+            {
+                prompts += 1;
+                pane.push(&mut state, from, typed);
+                shown(&state, None);
+                pane.push(&mut state, typed, sent);
+                shown(&state, Some("hello there"));
+                from = sent;
+            }
+            if let Some(cleared) = pane.cleared {
+                let end = cleared.min(stretch.to);
+                pane.push(&mut state, from, end);
+                shown(&state, Some("half a line"));
+                from = end;
+            }
+            if from < stretch.to {
+                pane.push(&mut state, from, stretch.to);
+                shown(&state, None);
+            }
+        }
+        assert_eq!(prompts, usize::from(pane.prompt.is_some()), "{stem}");
+    }
+}
+
+/// Scenario: Replay Codex without its notice in the last row, in a Windows pane through eight size changes, a prompt sent and answered, and eight more changes. The deck takes its screen at the start and never again after the first change, also not after the finished turn: without the notice nothing on the screen tells a new drawing from Windows' redraw of the old one, so a message waits.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_codex_without_its_notice_in_a_windows_pane_is_not_taken_after_a_size_change() {
+    let pane = Resized::read("codex-quiet");
+    assert_eq!(pane.stretches.len(), 17);
+    let (_, sent) = pane.prompt.expect("a finished turn");
+    let turn = find(&pane.bytes, "Worked for".as_bytes(), sent);
+    assert!(turn < pane.stretches[9].from, "a turn finished in between");
+
+    let mut state = pane.state_after(None);
+    pane.push(&mut state, 0, pane.stretches[0].to);
+    let frame = state.clean_frame().expect("the start is taken");
+    assert!(CODEX_PROFILE.empty_and_ready(&frame));
+    for stretch in &pane.stretches[1..] {
+        stretch.enter(&mut state);
+        for at in stretch.from..stretch.to {
+            pane.push(&mut state, at, at + 1);
+            assert!(!taken(&state), "{}: taken at byte {at}", stretch.name());
+        }
+    }
+}
+
+/// Codex's screen for `size`, cut or padded to `shown`, as Windows repaints it.
+/// `from_top` says which rows a shorter pane loses.
+fn codex_repainted(size: (u16, u16), shown: (u16, u16), from_top: bool) -> Vec<u8> {
+    let (rows, cols) = (usize::from(size.0), usize::from(size.1));
+    let notice = "⚠ 1 warning · f2 to view ";
+    let mut screen = vec![String::new(); rows];
+    screen[1] = "  >_ OpenAI Codex (v0.179.0)".into();
+    screen[rows - 4] = "› Ask Codex to do anything".into();
+    screen[rows - 1] = "  ? for shortcuts".into();
+    let gap = cols - screen[rows - 1].chars().count() - notice.chars().count();
+    screen[rows - 1] += &format!("{}{notice}", " ".repeat(gap));
+
+    let (rows, cols) = (usize::from(shown.0), usize::from(shown.1));
+    let lost = screen.len().saturating_sub(rows);
+    if from_top {
+        screen.drain(..lost);
+    } else {
+        screen.truncate(rows);
+    }
+    screen.resize(rows, String::new());
+    let rows: Vec<String> = screen
+        .into_iter()
+        .map(|row| {
+            let mut row: String = row.chars().take(cols).collect();
+            if row.chars().count() < cols {
+                row += "\x1b[K";
+            }
+            row
+        })
+        .collect();
+    format!("\x1b[H{}\x1b[2;3H", rows.join("\r\n")).into_bytes()
+}
+
+/// Scenario: Give the deck a Windows redraw of Codex's screen with its notice at the right end of the last row, drawn for six sizes and shown in panes of six sizes, the rows a shorter pane loses taken from either end. The deck takes it only where the pane has the size the screen was drawn for.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_codexs_notice_is_a_sign_only_at_the_size_it_was_drawn_for() {
+    let drawn = [
+        (30, 120),
+        (30, 110),
+        (30, 109),
+        (35, 110),
+        (30, 160),
+        (30, 220),
+    ];
+    let panes = [
+        (30, 120),
+        (30, 110),
+        (30, 109),
+        (35, 110),
+        (30, 80),
+        (60, 110),
+    ];
+    let mut agreed = 0;
+    for size in drawn {
+        for pane in panes {
+            for from_top in [false, true] {
+                // A pane whose size is the screen's had another one before.
+                let before = if size == pane { (30, 100) } else { size };
+                let mut state = EvidenceState::new(Some(&CODEX_PROFILE), before.0, before.1);
+                state.edge(EdgeReason::Resize, pane.0, pane.1);
+                state.push(&codex_repainted(size, pane, from_top), |_| Vec::new());
+                assert_eq!(
+                    state.clean_frame().is_some(),
+                    size == pane,
+                    "drawn for {size:?}, shown at {pane:?}, rows lost from the top: {from_top}"
+                );
+                agreed += usize::from(size == pane);
+            }
+        }
+    }
+    assert_eq!(agreed, 8);
 }
 
 /// Scenario: Start a Codex generation's evidence state at 180 columns and resize its pane to 117, then 116, then 117 again, as an orchestration's split can (the revcxact review's MEDIUM-2). The widths the state reports for a diagnosis line are the current 117 and every width it has had, 116 and 117 among them, which is what makes Codex's logo the pair witness rather than a width witness.
@@ -1000,6 +1583,175 @@ fn doorbell_044_agreement_needs_one_row_count_and_few_enough_widths() {
     state.push(&codex_logo(200), |_| Vec::new());
     assert_eq!(state.clean_basis(), Some(CleanBasis::Agreement));
     assert!(!state.pair_held());
+}
+
+/// The recorded Codex 0.178.0 that answered the doorbell's nudge one size
+/// change at a time (`tests/fixtures/codex-inbox/nudged`), and the offset
+/// `point` names in it.
+fn nudged_codex() -> (Run, impl Fn(&str) -> usize) {
+    let run = run_at("codex-inbox/nudged", "codex-0.178.0-nudged-46x117");
+    let points = run.index["points"].clone();
+    (run, move |point: &str| {
+        points[point].as_u64().unwrap() as usize
+    })
+}
+
+/// Scenario: Replay real Codex 0.178.0 in a pane the deck resized to 46 × 117 before Codex wrote anything, as the PTY read it in a lane-2 run of `orchestration/remit/015` (issue #2940): that first resize from the spawn size, then the doorbell's nudge to 116 columns and back, which Codex answers one size change at a time, two seconds apart, with a redraw for 116 columns and then one for 117. The deck takes the first on what reads the same at both widths, agreement or Codex's logo; that ends when the second reads differently at 116, and the deck then takes the second on its width witness, the rules across the whole width and the notice at the right edge, however the stream is cut. The frame it takes last is Codex's empty input box.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_codex_answering_a_nudge_is_taken_on_its_rule_and_notice() {
+    let (run, at) = nudged_codex();
+    let reasons = [
+        EdgeReason::Resize,
+        EdgeReason::NudgeShrink,
+        EdgeReason::NudgeRestore,
+    ];
+    let reads = run.read_ends.clone();
+    let every = |size: usize| {
+        (size..run.bytes.len())
+            .step_by(size)
+            .chain([run.bytes.len()])
+            .collect::<Vec<_>>()
+    };
+    for (cut, ends) in [
+        ("a read", reads),
+        ("a byte", every(1)),
+        ("seven bytes", every(7)),
+    ] {
+        let mut state = EvidenceState::new(Some(&CODEX_PROFILE), run.rows, run.cols);
+        let mut edges = run.edges.iter().zip(reasons).peekable();
+        let mut from = 0;
+        let mut basis_at_second_query = None;
+        for end in ends {
+            // Every edge at or before this read's end goes in at its offset.
+            let mut pos = from;
+            while let Some(&(&(off, rows, cols), reason)) = edges.peek() {
+                if off > end {
+                    break;
+                }
+                state.push(&run.bytes[pos..off], |_| Vec::new());
+                state.edge(reason, rows, cols);
+                pos = off;
+                edges.next();
+            }
+            state.push(&run.bytes[pos..end], |_| Vec::new());
+            from = end;
+            if (at("second_query")..at("wide_redraw")).contains(&end) || end == at("wide_redraw") {
+                basis_at_second_query = state.clean_basis();
+            }
+        }
+        // The logo, which reads the same at both widths, or agreement.
+        assert!(
+            matches!(
+                basis_at_second_query,
+                Some(CleanBasis::Agreement | CleanBasis::Pair)
+            ),
+            "{cut}: the redraw for 116 columns, read at 117: {basis_at_second_query:?}"
+        );
+        assert_eq!(
+            state.clean_basis(),
+            Some(CleanBasis::Witness),
+            "{cut}: {:?}",
+            state.status()
+        );
+        assert_eq!(state.widths(), (117, vec![116, 117]));
+        let frame = state.clean_frame().unwrap();
+        assert!(
+            CODEX_PROFILE.empty_and_ready(&frame),
+            "{cut}: Codex's empty input box"
+        );
+    }
+}
+
+/// Scenario: Feed the redraw real Codex 0.178.0 drew for 117 columns, and the one it drew for 116 (`tests/fixtures/codex-inbox/nudged`), into terminals of other widths a byte at a time. Codex's width witness, its rules and its notice among it, shows after no byte at any width but the one each was drawn for; the 117-column redraw shows it at 117 once it is all in.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_codex_s_rule_and_notice_drawn_for_another_width_are_no_witness() {
+    use dot_agent_deck::doorbell_screen::WidthsSeen;
+    let (run, at) = nudged_codex();
+    let wide = &run.bytes[at("wide_redraw")..];
+    let narrow = &run.bytes[at("narrow_redraw")..at("second_query")];
+    for (what, bytes, drawn) in [("117 columns", wide, 117u16), ("116 columns", narrow, 116)] {
+        for cols in [100, 115, 116, 117, 118, 130] {
+            // With both widths of the pair seen, the logo is no width witness.
+            let seen = WidthsSeen::of([cols, cols ^ 1]);
+            let size = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+            let mut parser = vt100::Parser::new(size(run.rows), size(cols), 0);
+            for (i, &byte) in bytes.iter().enumerate() {
+                parser.process(&[byte]);
+                let shown = (CODEX_PROFILE.width_witness)(parser.screen(), &seen);
+                assert!(
+                    !shown || cols == drawn,
+                    "drawn for {what}, read at {cols}: a witness after byte {i}"
+                );
+            }
+            if cols == drawn && drawn == 117 {
+                assert!(
+                    (CODEX_PROFILE.width_witness)(parser.screen(), &seen),
+                    "drawn for {what}, read at {cols}"
+                );
+            }
+        }
+    }
+}
+
+/// Scenario: Replay Claude Code in a Windows pane through its first size change, from 110 to 120 columns, with its redraw reaching Windows in two writes, the clear and then the screen, as tester-1's stand-in wrote it in `windows_restore_007` (PRD #2828). Windows draws the empty screen between them and then the screen from its top row by row, the shape of its own redraw of an old screen. After that change, which made the pane wider, the deck takes the screen, the same screen as when the redraw comes in one write. After a change to 109 columns, which made it narrower, the same two writes are not taken, since Windows' redraw of an old screen there can look drawn for the new width.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_windows_redraw_in_two_writes_is_taken_after_a_wider_change() {
+    let pane = Resized::read("claude-empty");
+    let mut wider_seen = false;
+    let mut narrower_seen = false;
+    for (i, stretch) in pane.stretches.iter().enumerate().skip(1) {
+        let before = &pane.stretches[i - 1];
+        if stretch.rows != before.rows || stretch.cols == before.cols {
+            continue;
+        }
+        let wider = stretch.cols > before.cols;
+        if (wider && wider_seen) || (!wider && narrower_seen) {
+            continue;
+        }
+        let clear = find(&pane.bytes, b"\x1b[2J\x1b[H", stretch.from) + 7;
+        assert!(clear < stretch.to, "{}", stretch.name());
+        // Windows draws the empty screen, then the second write from its top.
+        let blank = format!(
+            "\x1b[H{}\x1b[K",
+            "\x1b[K\r\n".repeat(usize::from(stretch.rows) - 1)
+        );
+        let mut split = pane.bytes[stretch.from..clear].to_vec();
+        split.extend_from_slice(blank.as_bytes());
+        split.extend_from_slice(b"\x1b[H");
+        split.extend_from_slice(&pane.bytes[clear..stretch.to]);
+        for read in [1, 7, split.len()] {
+            let mut state = pane.state_after(Some(i - 1));
+            stretch.enter(&mut state);
+            for part in split.chunks(read) {
+                state.push(part, |_| Vec::new());
+            }
+            assert_eq!(
+                taken(&state),
+                wider,
+                "{}, reads of {read}: {:?}",
+                stretch.name(),
+                state.status()
+            );
+            if wider {
+                // The screen the redraw in one write leaves.
+                let mut whole = pane.state_after(Some(i - 1));
+                stretch.enter(&mut whole);
+                whole.push(&pane.bytes[stretch.from..stretch.to], |_| Vec::new());
+                let (frame, one) = (state.clean_frame().unwrap(), whole.clean_frame().unwrap());
+                assert!(
+                    frame.cells == one.cells && frame.cursor == one.cursor,
+                    "{}: not the screen the redraw in one write leaves",
+                    stretch.name()
+                );
+            }
+        }
+        wider_seen |= wider;
+        narrower_seen |= !wider;
+    }
+    assert!(wider_seen && narrower_seen);
 }
 
 /// The starts of Claude Code 2.1.353's classic renderer, which draws no
@@ -1385,6 +2137,45 @@ fn doorbell_044_a_whole_classic_redraw_after_an_unfinished_one_is_read() {
 #[test]
 fn doorbell_044_a_whole_redraw_filling_its_terminal_after_an_unfinished_one_is_read() {
     read_after_an_unfinished_redraw(CLEARS[1]);
+}
+
+/// Scenario: In a Windows pane that has just been resized, Claude Code begins a redraw, and Windows then repaints the old screen over it. Push the classic renderer's recorded redraw for that size, in each of the two ways it clears the terminal and with no further resize: the deck reads the empty box again, however the PTY reads cut it. A clear that leaves out a single row, or that erases one row alone, does not count, since the old screen can still show there.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_classic_redraw_after_a_windows_repaint_is_read() {
+    for (stem, screen, clear) in CLEARS {
+        let run = renderer_start(stem);
+        let all = changes(stem, &run);
+        let name = format!("{screen}-restored");
+        let whole = all.iter().find(|c| c.name == name).unwrap();
+        let (before, redraw) = at_the_clear(whole, clear);
+        let drawn = &redraw[clear(whole.rows).len()..];
+        for at_most in [usize::MAX, 1, 7] {
+            let what = format!("{stem}, pushes of at most {at_most}");
+            // One column narrower than before, so the repaint counts.
+            let repainted = || {
+                let mut state = just_resized(whole.rows, whole.cols);
+                let rows = vec!["the old screen\x1b[K"; whole.rows as usize].join("\r\n");
+                let bytes = format!("\x1b[2J\x1b[H\x1b[H{rows}\x1b[1;1H");
+                push_in(&mut state, bytes.as_bytes(), at_most);
+                assert!(!clean(&state), "{what}: the repaint");
+                state
+            };
+            for short in [
+                clear(whole.rows - 1),
+                "\x1b[H\x1b[2K\x1b[1B\x1b[H".to_string(),
+            ] {
+                never_clean(
+                    &mut repainted(),
+                    [before, short.as_bytes(), drawn].concat().chunks(at_most),
+                    &format!("{what}: {short:?}"),
+                );
+            }
+            let mut state = repainted();
+            push_in(&mut state, whole.bytes, at_most);
+            assert!(whole.read(&state), "{what}: {:?}", state.status());
+        }
+    }
 }
 
 /// Asserts that a whole recorded redraw is read after each of

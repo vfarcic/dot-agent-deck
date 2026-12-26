@@ -27,10 +27,14 @@
 //! Written and `cargo check`'d against `x86_64-pc-windows-msvc`; validated at
 //! runtime on a Windows runner per PRD #42's testability split.
 
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 
 use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
+use windows_sys::Win32::Security::{RevertToSelf, TOKEN_QUERY};
+use windows_sys::Win32::System::Pipes::{
+    GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
 use crate::platform::ipc::IpcStream;
 
@@ -57,12 +61,67 @@ pub(super) fn peer_query_for(stream: &IpcStream) -> PeerQuery {
     }
 }
 
-/// PRD #1666 part 3 (R-1): whether the client on the other end of `stream`
-/// runs as this process's user. Always `None` here: this backend does not read
-/// the client's account yet, so the daemon's inbox admission on Windows still
-/// rests on the process tree alone.
-pub fn peer_is_same_user(_stream: &IpcStream) -> Option<bool> {
-    None
+/// PRD #1666 part 3 (R-1), PRD #2828: whether the client on the other end of
+/// `stream`, which must be this process's server end, runs as this process's
+/// user; `None` when that cannot be read. The daemon's inbox admits a holder of
+/// a pane's capability on this, as on Unix.
+///
+/// The account is the one the kernel recorded for the pipe's client, which the
+/// client cannot choose. It is the account only: an elevated and an ordinary
+/// process of one user are the same here.
+pub fn peer_is_same_user(stream: &IpcStream) -> Option<bool> {
+    if peer_query_for(stream) != PeerQuery::ClientProcessId {
+        return None;
+    }
+    // Read before anything is impersonated, so it is certainly this process's.
+    let own = crate::platform::paths::current_user_sid().ok()?;
+    let client = client_sid(stream.as_raw_handle() as HANDLE);
+    if let Err(error) = &client {
+        tracing::debug!(%error, "cannot read which account a pipe client runs as");
+    }
+    super::same_user(&own, client)
+}
+
+/// The SID of the account at the client end of `pipe`, a server end.
+///
+/// The thread takes the client's identity for as long as it takes to open the
+/// token that comes with it. Meanwhile it opens no file, logs nothing and
+/// awaits nothing: any of those would run as the client.
+fn client_sid(pipe: HANDLE) -> std::io::Result<String> {
+    struct AsClient;
+    impl Drop for AsClient {
+        fn drop(&mut self) {
+            // SAFETY: takes nothing, and acts on this thread.
+            if unsafe { RevertToSelf() } == 0 {
+                // Everything this thread did next would run as the client.
+                std::process::abort();
+            }
+        }
+    }
+    let mut token: HANDLE = std::ptr::null_mut();
+    let opened = {
+        // SAFETY: `pipe` is an open server end for the call.
+        if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
+            // The thread is still itself. A token read now would be the
+            // daemon's own, which would pass for the client's.
+            return Err(std::io::Error::last_os_error());
+        }
+        let _as_client = AsClient;
+        // `1`: checked against the process's own rights, because the client
+        // lets this end identify it and nothing more. The process's token is
+        // never looked at instead.
+        // SAFETY: the pseudo-handle needs no closing; `token` is a stack value
+        // the call writes.
+        let ok = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) };
+        (ok != 0)
+            .then_some(())
+            // An error number, with nothing allocated.
+            .ok_or_else(std::io::Error::last_os_error)
+    };
+    opened?;
+    // SAFETY: the call above opened it for this function, which owns it once.
+    let token = unsafe { OwnedHandle::from_raw_handle(token as RawHandle) };
+    crate::platform::paths::user_sid_in_token(token.as_raw_handle() as HANDLE)
 }
 
 /// Return the PID of the process holding the *other* end of `stream`.
@@ -82,3 +141,7 @@ pub fn peer_pid(stream: &IpcStream) -> std::io::Result<u32> {
     }
     Ok(pid)
 }
+
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+mod tests;

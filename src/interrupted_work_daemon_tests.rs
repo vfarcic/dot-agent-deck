@@ -1973,6 +1973,9 @@ fn a_dismissal_of_items_with_oversized_names_fits_its_reply() {
                     ts_ms: 1,
                     pid: None,
                     pid_start: None,
+                    job: None,
+                    boot: None,
+                    elevated: None,
                     launch_nonce: None,
                     outside_launcher: false,
                     seat: None,
@@ -2000,6 +2003,146 @@ fn a_dismissal_of_items_with_oversized_names_fits_its_reply() {
         assert_eq!(outcome.dismissed.len() + outcome.dismissed_omitted, items);
         assert_eq!(closes(&registry).len(), items);
         assert!(listed(&registry).await.items.is_empty());
+    });
+}
+
+/// Scenario: list and show the interrupted Claude Code of a team, and a single
+/// one beside it, whose folder is on a disk that suits no team. The team's agent
+/// is said not to come back there, with the reason that names the move, in both
+/// answers; the single one can still be restored with its conversation, and so
+/// can a team's agent in a folder on another disk.
+#[test]
+fn a_teams_agent_on_a_disk_that_suits_no_team_is_not_said_to_come_back() {
+    use crate::interrupted_work::RestoreReason;
+    use crate::launch_records::{LaunchRecord, SCHEMA_VERSION};
+    rt().block_on(async {
+        let state = crate::test_temp::tempdir().unwrap();
+        let registry = registry_with_journal(state.path(), JournalOptions::default());
+        let folder = |name: &str| {
+            let path = state.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            path
+        };
+        let (fat, ntfs) = (folder("fat"), folder("ntfs"));
+        seams::arm_unsuitable_for_team(&fat);
+        let interrupted = |agent: u64, cwd: &Path, of_a_team: bool| {
+            let work = interrupted_work(&registry, agent, Launch::Pane, None, None, None);
+            let attempt = AttemptId::new(RUN, agent).unwrap();
+            record(
+                &registry,
+                Event::AttemptSession {
+                    work: work.clone(),
+                    attempt: attempt.clone(),
+                    session: format!("00000000-0000-4000-8000-{agent:012}"),
+                    agent: crate::event::AgentType::ClaudeCode,
+                    own: true,
+                },
+            );
+            let team = of_a_team.then(|| "team".to_string());
+            crate::launch_records::write(
+                state.path(),
+                &LaunchRecord {
+                    pane_kind: None,
+                    authoring_kind: None,
+                    v: SCHEMA_VERSION,
+                    work: work.clone(),
+                    attempt,
+                    command: Some("claude".into()),
+                    shell: None,
+                    agent_type: Some(crate::event::AgentType::ClaudeCode),
+                    cwd: Some(cwd.display().to_string()),
+                    cwd_moved_from: None,
+                    cwd_identity: None,
+                    name: None,
+                    role: team.clone(),
+                    orchestration: team.clone(),
+                    orchestration_id: team.clone(),
+                    ts_ms: 1,
+                    pid: Some(1),
+                    pid_start: Some(1),
+                    job: None,
+                    boot: None,
+                    elevated: None,
+                    launch_nonce: None,
+                    outside_launcher: false,
+                    seat: of_a_team.then(|| crate::launch_records::RoleSeat {
+                        role_index: 0,
+                        is_start_role: true,
+                        orchestration_cwd: Some(cwd.display().to_string()),
+                        display_title: None,
+                    }),
+                },
+            )
+            .expect("write a launch record");
+            work
+        };
+        let refused = RestoreVerdict::NotRestorable {
+            reason: RestoreReason::TeamFolder,
+        };
+        let expected = [
+            (interrupted(1, &fat, true), refused),
+            (interrupted(2, &fat, false), RestoreVerdict::Resume),
+            (interrupted(3, &ntfs, true), RestoreVerdict::Resume),
+        ];
+        let list = listed(&registry).await;
+        for (work, verdict) in expected {
+            let item = list.items.iter().find(|item| item.id == work).unwrap();
+            assert_eq!(item.agents[0].restore, verdict, "listed");
+            let shown = show(&registry, work.to_string(), None).await.unwrap();
+            assert_eq!(shown.item.agents[0].restore, verdict, "shown");
+        }
+    });
+}
+
+/// Scenario: list a team's three agents, in folders on disks that suit no team,
+/// while one of the disks does not answer. The other two are said not to come
+/// back, and the silent one's row stays as it was. A second list does not wait
+/// for the silent disk again, nor asks it again, and once the disk answers a
+/// list says it of all three.
+#[test]
+fn a_silent_folder_costs_only_its_own_row_the_verdict() {
+    use crate::interrupted_work::RestoreReason;
+    rt().block_on(async {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let folders = ["a", "silent", "z"].map(|name| dir.path().join(name));
+        for folder in &folders {
+            std::fs::create_dir(folder).unwrap();
+            seams::arm_unsuitable_for_team(folder);
+        }
+        let disk_answers = seams::arm_silent(&folders[1]);
+        let verdicts = async |within| {
+            let mut agents = folders.each_ref().map(|folder| ItemAgent {
+                attempt: AttemptId::new(RUN, 1).unwrap(),
+                name: None,
+                agent_type: None,
+                role: None,
+                folder: Some(folder.display().to_string()),
+                orchestration_id: Some("team".to_string()),
+                restore: RestoreVerdict::Resume,
+            });
+            say_nobody_restores_there_within(agents.iter_mut(), within).await;
+            agents.map(|agent| agent.restore)
+        };
+        let refused = RestoreVerdict::NotRestorable {
+            reason: RestoreReason::TeamFolder,
+        };
+        let but_the_silent = [refused, RestoreVerdict::Resume, refused];
+
+        assert_eq!(verdicts(Duration::from_secs(2)).await, but_the_silent);
+        let again =
+            tokio::time::timeout(Duration::from_secs(30), verdicts(Duration::from_secs(600)))
+                .await
+                .expect("a later list does not wait for the silent folder");
+        assert_eq!(again, but_the_silent);
+
+        drop(disk_answers);
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while verdicts(Duration::from_secs(2)).await != [refused; 3] {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a folder that answers again gets its verdict");
     });
 }
 

@@ -14,6 +14,8 @@
  * backend passes through as the daemon sent them, snake_case and all.
  */
 
+import { plainPath } from "./displayText";
+
 // ---------------------------------------------------------------------------
 // The daemon's answers.
 // ---------------------------------------------------------------------------
@@ -447,6 +449,8 @@ export const NOTHING_RESTORED = "Nothing was restored.";
 export const RESTORE_UNSUPPORTED = "The running deck daemon does not support restoring agents. Stop it with `dot-agent-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
 export const NO_AGENT_TO_RESTORE = "This item lists no agent to restore.";
 export const MAX_SHOWN_CHARS = 300;
+/** `MAX_MESSAGE_CHARS`: the most characters of a whole message shown. */
+const MAX_MESSAGE_CHARS = 1000;
 /** `MAX_SHOWN_REPORTS`: the most reports one page shows; Previous reports falls back on it with no page to go back to. */
 export const MAX_SHOWN_REPORTS = 16;
 
@@ -650,6 +654,12 @@ export const AUTO_RESTORE_COMPUTER_RESTARTED = "The computer restarted since thi
 export const AUTO_RESTORE_COMMAND_PROMPT = "The agent's command gives it a task or runs it without you, so the deck did not bring it back on its own: that would run the task again. Restore it yourself if you want it to.";
 /** An agent the deck would start over without knowing its old process is gone (audit A4). */
 export const AUTO_RESTORE_OLD_PROCESS_UNKNOWN = "The deck cannot tell whether this agent's old process is gone, so it did not start the agent over on its own. Start it over yourself once you know it has stopped.";
+/** PRD #2828: an agent whose folder another account can change. Its outcome's message names the folder. */
+export const AUTO_RESTORE_FOLDER_OPEN = "Another account on this computer can change the agent's folder, so the deck does not bring the agent back on its own. Restore it yourself, or close the folder to other accounts first.";
+/** PRD #2828: a team's agent whose folder is on a disk where no team starts. Its outcome's message names the folder. */
+export const RESTORE_TEAM_FOLDER = "The agent belongs to a team, and the deck starts no team on a disk that keeps no file permissions, such as FAT or exFAT. Move the project to a disk formatted with NTFS and start the team there.";
+/** PRD #2828: an agent that did not run as administrator, left by a deck that does. */
+export const AUTO_RESTORE_ELEVATED = "The deck runs as administrator, and as far as it knows this agent did not, so the deck does not bring it back on its own: it would run as administrator too. Restore it yourself if you want that.";
 /** Issue #2780: an agent whose item was no longer listed when the automatic restore came to it. */
 export const AUTO_RESTORE_NO_LONGER_LISTED = "It was no longer listed in Interrupted work when the deck came to bring it back, for example because it was dismissed in the meantime. If it is not running, start it again yourself in its folder.";
 /**
@@ -680,7 +690,7 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   "incomplete-read": "The deck could not read its whole work journal or all its records of how agents were started.",
   "not-interrupted": "The restart did not stop this agent.",
   "not-resumed": "The deck tried to restore the agent's conversation and could not.",
-  "old-process-unknown": "An older version of the deck started this agent, so the deck cannot tell whether its old process is gone.",
+  "old-process-unknown": "The deck cannot tell whether this agent's old process is gone, for example because an older version of the deck started it.",
   restored: "The deck already brought this agent back.",
   "auto-held": AUTO_RESTORE_HELD,
   "auto-off": AUTO_RESTORE_OFF,
@@ -692,7 +702,11 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   "folder-unsafe": "Another account could change the agent's folder, or the path to it.",
   "session-in-use": "Another agent is, or may be, in the agent's conversation.",
   // PRD #1790 PR C: a forecast for an agent its card warns about.
-  "outside-launcher": "It was started outside the deck's launcher.",
+  "outside-launcher": "It was not started through the deck's launcher.",
+  "folder-open": AUTO_RESTORE_FOLDER_OPEN,
+  "team-folder": RESTORE_TEAM_FOLDER,
+  "folder-on-network": "The agent's folder is on the network, and on Windows the deck does not bring an agent back there.",
+  "auto-elevated": AUTO_RESTORE_ELEVATED,
   "idle-instance": "This on-demand worker was idle, and a restart brings back only the ones that were not.",
 };
 const RESTORE_REASON_UNKNOWN = "The agent cannot be restored.";
@@ -708,6 +722,8 @@ export interface AutoOutcome { attempt: string; name?: string; outcome: string; 
 export function autoOutcomeReason(outcome: AutoOutcome): string | undefined {
   if (outcome.outcome === "restored") return undefined;
   const code = outcome.reason;
+  // The daemon's own words name the folder.
+  if ((code === "folder-open" || code === "team-folder") && outcome.message !== undefined) return displayValue(outcome.message);
   let known: string | undefined;
   if (code === "computer-restarted") known = AUTO_RESTORE_COMPUTER_RESTARTED;
   else if (code === "old-process-unknown") known = AUTO_RESTORE_OLD_PROCESS_UNKNOWN;
@@ -758,6 +774,9 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "folder-unknown": "Refused: the deck does not know which folder the agent ran in.",
   "folder-missing": "Refused: the agent's folder is not on disk.",
   "folder-unsafe": "Refused: another account could change the agent's folder, or the path to it.",
+  "folder-open": AUTO_RESTORE_FOLDER_OPEN,
+  "team-folder": RESTORE_TEAM_FOLDER,
+  "folder-on-network": "Refused: the agent's folder is on the network, and on Windows the deck does not bring an agent back there. Start the agent again yourself in that folder, or move the project to a disk of this computer.",
   "no-session-id": "Refused: the deck does not know which conversation the agent was in.",
   "session-id-invalid": "Refused: the conversation id the deck holds for the agent is not one it can resume.",
   "still-running": "Refused: the agent's old process, or a process it started, is still running. Stop it first, so two agents do not write to one conversation.",
@@ -769,11 +788,13 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "startup-question": "The agent stopped to ask you something as it started, such as whether to trust its folder, and did not get past it in time, so the deck stopped it before sending it anything. Start the agent yourself in that folder, answer the question, exit the agent, then try again.",
   "task-unsafe": "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large).",
   "no-saved-task": "Refused: the unit's saved task is not there.",
+  "team-brief": "Refused: the team's lead was not started.",
   "session-in-use": "Refused: another agent the deck runs is in this conversation now, or is being restored into it, or an agent the deck could not confirm it stopped may be in it, so two agents would write to one conversation.",
   "too-many-pending": "Refused: too many restores are waiting for their agents to start. Try again in a minute.",
   "bad-selection": "Refused: the request named an agent twice, named too many agents, or used an id that is too long.",
   "command-prompt": "Refused: the agent's command gives it a task or runs it without you, so the deck does not bring it back on its own. Restore it yourself if you want that task run again.",
   "command-reopens": "Refused: the agent's command reopens an earlier conversation, so starting it over would not start fresh. Start it yourself without that option.",
+  "program-not-started": "The deck could not start the agent's program: it may be missing, moved or blocked. The agent's conversation is kept. Once the program starts in a terminal again, try again here.",
   "not-fresh": "The deck could not confirm that the agent started a new conversation rather than its old one, so it stopped the agent before sending it anything.",
   "not-stopped": "The deck stopped the agent it had just started, but could not confirm that all of it stopped. Make sure it is not running before you try again.",
   "pr-open": "Refused: its branch has an open pull request, and starting the agent over would repeat its task beside it. Restore it with its conversation instead, or close the pull request first.",
@@ -800,6 +821,20 @@ export function offersChoice(verdict: RestoreVerdict): boolean {
   return verdict.kind === "resume" || verdict.kind === "start_over";
 }
 
+/** PRD #2828 — whether nobody can bring the agent back in its folder: a team's on a FAT disk, or any on the network. */
+const refusedForAll = (verdict: RestoreVerdict): boolean => verdict.kind === "none" && (verdict.reason === "team-folder" || verdict.reason === "folder-on-network");
+
+/**
+ * `offers_restore`: whether Restore is offered for `item`. It lists an agent,
+ * and not one nobody can bring back in its folder with no other agent to bring
+ * back or start over. For any other agent that cannot come back, the question
+ * says why.
+ */
+export function offersRestore(item: InterruptedItem | undefined): boolean {
+  const verdicts = item?.agents?.map((agent) => agent.restore) ?? [];
+  return verdicts.length > 0 && (verdicts.some(offersChoice) || !verdicts.some(refusedForAll));
+}
+
 /**
  * The agent the restore question asks about, as the TUI picks it: the item's
  * first agent that is offered a choice, else its first agent; `undefined`
@@ -809,8 +844,9 @@ export function restoreAgent(item: InterruptedItem): ItemAgent | undefined {
   return item.agents?.find((agent) => offersChoice(agent.restore)) ?? item.agents?.[0];
 }
 
-/** `restore_refusal_text`: the shared sentence for the refusal's code, or for a code this app does not know, the daemon's own words, escaped. */
+/** `restore_refusal_text`: the shared sentence for the refusal's code, or the daemon's own words, escaped, for a code this app does not know and for a team's lead, whose message ends with the reason and what to do about it (PRD #2828). */
 function restoreRefusalText(refused: RestoreRefused): string {
+  if (refused.reason === "team-brief") return displayCut(refused.message, MAX_MESSAGE_CHARS);
   return Object.hasOwn(RESTORE_REFUSAL_SENTENCES, refused.reason) ? RESTORE_REFUSAL_SENTENCES[refused.reason] : displayValue(refused.message);
 }
 
@@ -821,9 +857,10 @@ export function restoreGitNote(git: InterruptedGitFacts | null | undefined): str
 
 /**
  * The TUI's sentence for a restore's answer: `interrupted_cli::render_restore`'s
- * lines, what it prints and then what it warns, on one line.
+ * lines, what it prints and then what it warns, on one line. `item` is the item
+ * restored: a refused agent is named as its question named it, not by its id.
  */
-export function restoreMessage(outcome: RestoreOutcome): string {
+export function restoreMessage(outcome: RestoreOutcome, item?: InterruptedItem): string {
   const said: string[] = [];
   const warned: string[] = [];
   for (const attempt of outcome.would_restore ?? []) said.push(`${RESTORE_WOULD} ${displayValue(attempt)}`);
@@ -835,7 +872,9 @@ export function restoreMessage(outcome: RestoreOutcome): string {
     if (!agent.recorded) warned.push(RESTORE_NOT_RECORDED);
   }
   for (const refused of outcome.refused) {
-    warned.push(typeof refused.attempt === "string" ? `${displayValue(refused.attempt)}: ${restoreRefusalText(refused)}` : restoreRefusalText(refused));
+    const agent = item?.agents?.find(({ attempt }) => attempt === refused.attempt);
+    const who = item && agent ? agentName(agent, item) : typeof refused.attempt === "string" ? displayValue(refused.attempt) : undefined;
+    warned.push(who === undefined ? restoreRefusalText(refused) : `${who}: ${restoreRefusalText(refused)}`);
   }
   const acted = outcome.restored.length > 0 || (outcome.would_restore?.length ?? 0) > 0;
   if (!acted && outcome.refused.length === 0) warned.push(NOTHING_RESTORED);
@@ -901,10 +940,14 @@ export function escapeControlAndBidi(value: string): string {
   return out;
 }
 
-/** `display_value`: escaped, and cut to {@link MAX_SHOWN_CHARS} characters, ending in `…` when it was. */
+/** `display_value`: a Windows path in its ordinary spelling, escaped, and cut to {@link MAX_SHOWN_CHARS} characters, ending in `…` when it was. */
 export function displayValue(value: string | null | undefined): string {
-  const chars = [...escapeControlAndBidi(value ?? "")];
-  return chars.length > MAX_SHOWN_CHARS ? `${chars.slice(0, MAX_SHOWN_CHARS).join("")}…` : chars.join("");
+  return displayCut(value, MAX_SHOWN_CHARS);
+}
+
+function displayCut(value: string | null | undefined, max: number): string {
+  const chars = [...escapeControlAndBidi(plainPath(value ?? ""))];
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : chars.join("");
 }
 
 /**

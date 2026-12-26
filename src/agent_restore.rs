@@ -56,7 +56,10 @@
 //!    (`directory-in-use`, review R#3, audit S1);
 //! 8. for a start over of a dispatched unit, the saved task is read through
 //!    the held folder without following a symlink, a regular owner-only file
-//!    of bounded size ([`crate::dispatch_task::read_saved_in`]);
+//!    of bounded size ([`crate::dispatch_task::read_saved_in`]). For the lead
+//!    of a dispatched team it is the unit's ([`task_work`]), and the team's
+//!    configuration in that folder must be there and approved (`team-brief`,
+//!    [`lead_config`]);
 //! 9. the request came from the person: one carrying a pane claim
 //!    ([`CallerClaim`](crate::daemon_protocol::CallerClaim)) is refused, as reclaim's is,
 //!    and so is one whose sending process runs in one of the daemon's panes
@@ -153,7 +156,9 @@
 //! either stops the agent before anything is posted to it
 //! ([`confirm_fresh`], audit B3). Antigravity and a plain shell carry no request and are not
 //! checked. A dispatched unit's saved task is posted as its first inbox
-//! message (reason `saved task`), and no restart note: the agent is new and
+//! message (reason `saved task`; for a team's lead, the line naming the file
+//! that holds its role, its team and the task, [`LeadBrief`]), and no restart
+//! note: the agent is new and
 //! has no conversation to be told about; one that cannot be posted stops the
 //! agent again and leaves the item listed (`task-not-delivered`). Then
 //! `attempt_restored{how: started_over}` and, on the same terms as a
@@ -197,44 +202,38 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
-#[cfg(any(unix, feature = "e2e"))]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 
 use crate::agent_pty::AgentPtyRegistry;
 #[cfg(unix)]
-use crate::agent_pty::{DOT_AGENT_DECK_PANE_ID, SignalAuthority, SpawnOptions};
+use crate::agent_pty::SignalAuthority;
+use crate::agent_pty::{DOT_AGENT_DECK_PANE_ID, SpawnOptions};
 use crate::event::{AgentType, BroadcastMsg};
 use crate::interrupted_work::{
     CloseSets, GitFacts, InterruptedItem, ItemKind, MAX_ITEM_AGENTS, PrFact, Resolved, RestoreMode,
     RestoreOutcome, RestoreReason, RestoreRefusal, RestoreRefused, RestoreVerdict, RestoredAgent,
     StartOverOutcome, resolve, still_interrupted,
 };
-use crate::launch_records::{LaunchRecord, ProcessNotGone};
-#[cfg(any(unix, test))]
-use crate::work_journal::RestoreFailure;
-#[cfg(unix)]
-use crate::work_journal::ShimOutcome;
-use crate::work_journal::{AttemptId, CloseHow, Event, RestoredHow, WorkId, WorkJournal};
+use crate::launch_records::{ENDING_FOR, LaunchRecord, ProcessNotGone};
+use crate::work_journal::{
+    AttemptId, CloseHow, Event, RestoreFailure, RestoredHow, ShimOutcome, WorkId, WorkJournal,
+};
 
 /// How long a restore waits for the restored agent to confirm its
 /// conversation.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How often the confirmation looks, and the e2e test barrier with it.
-#[cfg(any(unix, feature = "e2e"))]
 const CONFIRM_POLL: Duration = Duration::from_millis(50);
 
 /// How long [`stop_proven`] keeps killing what is left in a stopped agent's
 /// session before it answers that it could not confirm the stop.
-#[cfg(unix)]
 const STOP_PROOF_BOUND: Duration = Duration::from_secs(5);
 
 /// How long past the confirmation's bound a restore's resume token stays
 /// usable: room for the agent's launch script to reach the shim.
-#[cfg(unix)]
 const TOKEN_SLACK_SECS: u64 = 60;
 
 /// The inbox reason the restart note is posted under.
@@ -253,7 +252,6 @@ pub const MAX_ITEM_ID_BYTES: usize = 512;
 
 /// The bound on a restore's confirmation: [`CONFIRM_TIMEOUT`], or in an e2e
 /// build the seconds `DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS` names.
-#[cfg(unix)]
 fn confirm_timeout() -> Duration {
     #[cfg(feature = "e2e")]
     if let Some(secs) = std::env::var("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS")
@@ -270,7 +268,6 @@ fn confirm_timeout() -> Duration {
 /// and a start over's saved task's when
 /// `DOT_AGENT_DECK_TEST_RESTORE_REFUSE_TASK` is `1`, so lane 1 can reach the
 /// path a full inbox takes after the agent started (review R#4, Qodo #2).
-#[cfg(unix)]
 fn seed_post_refused_for_test(reason: &str) -> bool {
     #[cfg(feature = "e2e")]
     {
@@ -322,13 +319,11 @@ static REQUESTS: LazyLock<tokio::sync::Semaphore> =
 /// What the running restores and start-overs hold: each one's attempt, and
 /// for a restore the conversation it resumes into.
 #[derive(Default)]
-#[cfg_attr(not(unix), allow(dead_code))]
 struct Held {
     attempts: HashSet<AttemptId>,
     sessions: HashSet<String>,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 static IN_FLIGHT: LazyLock<Mutex<Held>> = LazyLock::new(|| Mutex::new(Held::default()));
 
 /// One attempt, and the conversation a restore of it resumes into, held
@@ -339,13 +334,11 @@ static IN_FLIGHT: LazyLock<Mutex<Held>> = LazyLock::new(|| Mutex::new(Held::defa
 /// the same against another daemon on the state directory. A dry run takes
 /// these too, so it answers `already-restoring` while one acts; what keeps
 /// two restores that act from interleaving is [`claim::restore_lock`].
-#[cfg_attr(not(unix), allow(dead_code))]
 struct InFlight {
     attempt: AttemptId,
     session: Option<String>,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 impl InFlight {
     fn take(attempt: &AttemptId, session: Option<&str>) -> Result<Self, RestoreRefusal> {
         let mut held = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
@@ -393,7 +386,6 @@ impl Drop for InFlight {
 /// before its claims to its answer ([`restore_lock`]), and the durable
 /// [`Marker`]s of the agents restores and start overs start (round 6:
 /// placed before each spawn, [`super::fenced_spawn`]).
-#[cfg(unix)]
 pub(crate) mod claim {
     use std::io::{Read as _, Write as _};
     use std::path::Path;
@@ -466,7 +458,6 @@ pub(crate) mod claim {
     /// descriptor holds it, or the name was removed or replaced after it was
     /// opened (a claim being released then).
     fn lock(dir: &TrustedDir, name: &str) -> std::io::Result<Option<One>> {
-        use std::os::unix::fs::MetadataExt as _;
         let file = match dir.create_new_owner_only(name) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -481,9 +472,9 @@ pub(crate) mod claim {
         if !crate::platform::lock::try_lock_file(&file)? {
             return Ok(None);
         }
-        let meta = file.metadata()?;
+        let opened = crate::platform::trusted_dir::identity_of(&file)?;
         match dir.identity(name) {
-            Ok(named) if named == (meta.dev(), meta.ino()) => {}
+            Ok(named) if named == opened => {}
             Ok(_) => return Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
@@ -583,6 +574,17 @@ pub(crate) mod claim {
         pub(crate) pid: Option<u32>,
         #[serde(default)]
         pub(crate) pid_start: Option<u64>,
+        /// PRD #2828: on Windows the job that holds the agent, when its spawn
+        /// failed and left no launch record to find it by.
+        #[cfg(windows)]
+        #[serde(default)]
+        pub(crate) job: Option<String>,
+        /// PRD #2828: the start of the computer the agent was started in
+        /// ([`crate::launch_records::LaunchRecord::boot`]): nothing of it is
+        /// left after another one, whatever else is not known of it.
+        #[cfg(windows)]
+        #[serde(default)]
+        pub(crate) boot: Option<String>,
         /// The conversations it may be writing to.
         #[serde(default)]
         pub(crate) sessions: Vec<String>,
@@ -668,7 +670,7 @@ pub(crate) mod claim {
     /// One marker as read: what it says, or that it could not be read.
     #[derive(Debug)]
     enum Read {
-        Marker(String, Marker),
+        Marker(String, Box<Marker>),
         /// A marker that cannot be read, or a claims directory that cannot
         /// be listed: it fences every conversation (it fails closed).
         Unreadable,
@@ -733,7 +735,9 @@ pub(crate) mod claim {
                     serde_json::from_slice::<Marker>(&body).map_err(std::io::Error::other)
                 });
                 match parsed {
-                    Ok(marker) => out.read.push(Read::Marker(name.to_string(), marker)),
+                    Ok(marker) => out
+                        .read
+                        .push(Read::Marker(name.to_string(), Box::new(marker))),
                     // Lifted between the listing and the open.
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => {
@@ -813,39 +817,6 @@ pub(crate) mod claim {
     }
 }
 
-/// Off Unix nothing is restored ([`restore`] refuses `unsupported`): what
-/// the shared checks name of [`claim`], and nothing more.
-#[cfg(not(unix))]
-pub(crate) mod claim {
-    use crate::event::AgentType;
-    use crate::work_journal::AttemptId;
-
-    pub(crate) struct Marker;
-
-    #[derive(Default)]
-    pub(crate) struct Markers;
-
-    impl Markers {
-        pub(crate) fn read(_: &std::path::Path) -> Self {
-            Markers
-        }
-        pub(crate) fn unreadable(&self) -> bool {
-            false
-        }
-        pub(crate) fn fenced(
-            &self,
-            _: &str,
-            _: Option<&AgentType>,
-            _: &dyn Fn(&Marker) -> bool,
-        ) -> bool {
-            false
-        }
-        pub(crate) fn left_by(&self, _: &AttemptId, _: &dyn Fn(&Marker) -> bool) -> bool {
-            false
-        }
-    }
-}
-
 /// What was asked of an agent.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Want {
@@ -854,7 +825,6 @@ enum Want {
 }
 
 /// One agent the checks passed, ready to start.
-#[cfg_attr(not(unix), allow(dead_code))]
 struct Target {
     attempt: AttemptId,
     record: LaunchRecord,
@@ -879,7 +849,6 @@ struct Target {
 }
 
 /// What the journal checks found for a request.
-#[cfg_attr(not(unix), allow(dead_code))]
 struct Prepared {
     journal: WorkJournal,
     /// The item, as this request's own read found it.
@@ -914,6 +883,8 @@ struct Sessions<'a> {
     /// ([`Sessions::origin`]), does not count as newer work in that folder
     /// ([`Sessions::folder_in_use`]).
     restored_from: HashMap<&'a AttemptId, &'a AttemptId>,
+    /// How long to wait for another agent that may be ending ([`launch_gone`]).
+    wait: Duration,
 }
 
 impl<'a> Sessions<'a> {
@@ -969,6 +940,15 @@ impl<'a> Sessions<'a> {
             edges,
             fences,
             restored_from,
+            wait: ENDING_FOR,
+        }
+    }
+
+    /// For who does not restore anything now.
+    fn without_waiting(self) -> Self {
+        Self {
+            wait: Duration::ZERO,
+            ..self
         }
     }
 
@@ -1012,7 +992,7 @@ impl<'a> Sessions<'a> {
             }
             let mut records = launches.iter().filter(|r| r.attempt == *to);
             match (records.next(), records.next()) {
-                (Some(record), None) => launch_gone(record).is_err(),
+                (Some(record), None) => launch_gone(record, self.wait).is_err(),
                 _ => true,
             }
         };
@@ -1052,7 +1032,7 @@ impl<'a> Sessions<'a> {
                 _ => true,
             };
             (sessions.iter().any(|fenced| fenced == session) || (*unknown && same_kind))
-                && record.is_none_or(|record| launch_gone(record).is_err())
+                && record.is_none_or(|record| launch_gone(record, self.wait).is_err())
         })
     }
 
@@ -1185,7 +1165,7 @@ impl<'a> Sessions<'a> {
                 },
             };
             // Issue #2880: and still running, unless that cannot be told.
-            in_folder && launch_gone(other).is_err()
+            in_folder && launch_gone(other, self.wait).is_err()
         })
     }
 }
@@ -1279,7 +1259,7 @@ fn team_of(launch: &LaunchRecord) -> Option<(&str, &str)> {
 const MAX_RESTORE_CHAIN: usize = 256;
 
 /// Audit S1/F7: what a directory is, for telling whether two spellings name
-/// one: its canonical path and, on Unix, its device and inode.
+/// one: its canonical path and its identity on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DirKey {
     canonical: std::path::PathBuf,
@@ -1301,10 +1281,8 @@ impl DirKey {
             Some((meta.dev(), meta.ino()))
         };
         #[cfg(not(unix))]
-        let inode = {
-            let _ = meta;
-            None
-        };
+        let inode = crate::launch_records::FolderIdentity::of_path(&canonical)
+            .map(|folder| (folder.dev, folder.ino));
         Some(DirKey { canonical, inode })
     }
 
@@ -1357,7 +1335,7 @@ fn prepare(
     };
     // Audit suggestion: this read is the authoritative one, so a record it
     // skipped refuses, as the snapshot's does.
-    let launches = match crate::launch_records::read_all_with_stats(state_dir) {
+    let launches = match crate::launch_records::read_to_restore(state_dir) {
         Ok(read) if !read.truncated && read.skipped == 0 => read.records,
         _ => return Err(refuse(RestoreRefusal::IncompleteRead)),
     };
@@ -1438,9 +1416,13 @@ fn offers(verdict: RestoreVerdict, want: Want) -> bool {
 
 /// Whether the process a launch `record` names, and every process left in
 /// its session, is gone ([`crate::launch_records::process_gone`],
-/// [`old_session_left`]).
-fn launch_gone(record: &LaunchRecord) -> Result<(), ProcessNotGone> {
-    crate::launch_records::process_gone(record).and_then(|()| match record.pid {
+/// [`old_session_left`]). On Windows the first answers for the whole tree.
+/// Blocking, there for up to `wait`: a restore waits for processes that are
+/// ending ([`ENDING_FOR`]), and who asks for another reason does not, since an
+/// agent that runs takes all of it.
+fn launch_gone(record: &LaunchRecord, wait: Duration) -> Result<(), ProcessNotGone> {
+    crate::launch_records::process_gone_within(record, wait).and_then(|()| match record.pid {
+        _ if cfg!(windows) => Ok(()),
         Some(pid) => old_session_left(pid),
         None => Err(ProcessNotGone::OldProcessUnknown),
     })
@@ -1454,47 +1436,56 @@ fn launch_gone(record: &LaunchRecord) -> Result<(), ProcessNotGone> {
 /// skips a record, an attempt without exactly one record, or a process that
 /// cannot be checked answers no. Blocking.
 pub(crate) fn successor_gone_check(state_dir: &Path) -> impl Fn(&AttemptId) -> bool + use<> {
-    let records = match crate::launch_records::read_all_with_stats(state_dir) {
+    let records = match crate::launch_records::read_to_restore(state_dir) {
         Ok(read) if !read.truncated && read.skipped == 0 => read.records,
         _ => Vec::new(),
     };
     move |attempt: &AttemptId| {
         let mut found = records.iter().filter(|r| r.attempt == *attempt);
         match (found.next(), found.next()) {
-            (Some(record), None) => launch_gone(record).is_ok(),
+            (Some(record), None) => launch_gone(record, Duration::ZERO).is_ok(),
             _ => false,
         }
     }
 }
 
 /// Round 5, round 6 (B1), round 7: whether the agent a fence `marker` names
-/// is proven gone ([`launch_gone`]): by the session leader it names, or else
-/// by its launch record in `launches`: the one record of its attempt when
+/// is proven gone ([`launch_gone`]): by the session leader it names (on
+/// Windows by the job it names), or else by its launch record in `launches`: the one record of its attempt when
 /// the marker names one, and otherwise the one record carrying its launch
 /// nonce. A pane id does not identify the record: one can repeat across
 /// daemons. None of these known, or no single such record: never.
 fn marker_gone(marker: &claim::Marker, launches: &[LaunchRecord]) -> bool {
+    marker_gone_within(marker, launches, ENDING_FOR)
+}
+
+/// [`marker_gone`], with how long to wait as in [`launch_gone`].
+fn marker_gone_within(marker: &claim::Marker, launches: &[LaunchRecord], wait: Duration) -> bool {
     #[cfg(unix)]
-    {
-        if let (Some(pid), Some(start)) = (marker.pid, marker.pid_start) {
-            return leader_gone(pid, start).is_ok();
-        }
-        let mut records = launches
-            .iter()
-            .filter(|r| match (&marker.to, &marker.launch_nonce) {
-                (Some(to), _) => r.attempt == *to,
-                (None, Some(nonce)) => r.launch_nonce.as_ref() == Some(nonce),
-                (None, None) => false,
-            });
-        match (records.next(), records.next()) {
-            (Some(record), None) => launch_gone(record).is_ok(),
-            _ => false,
-        }
+    if let (Some(pid), Some(start)) = (marker.pid, marker.pid_start) {
+        return leader_gone(pid, start).is_ok();
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (marker, launches);
-        false
+    // A changed boot proves the agent gone, with a job or without one, as in
+    // `launch_records::process_gone`.
+    #[cfg(windows)]
+    if crate::launch_records::started_again_since(marker.boot.as_deref()) {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Some(job) = &marker.job {
+        let first = marker.pid.zip(marker.pid_start);
+        return crate::launch_records::job_gone(job, first, wait).is_ok();
+    }
+    let mut records = launches
+        .iter()
+        .filter(|r| match (&marker.to, &marker.launch_nonce) {
+            (Some(to), _) => r.attempt == *to,
+            (None, Some(nonce)) => r.launch_nonce.as_ref() == Some(nonce),
+            (None, None) => false,
+        });
+    match (records.next(), records.next()) {
+        (Some(record), None) => launch_gone(record, wait).is_ok(),
+        _ => false,
     }
 }
 
@@ -1615,7 +1606,7 @@ fn check_agent(
     if sessions.folder_in_use(&agent.attempt, &cwd, launches, live) {
         return Err(RestoreRefusal::DirectoryInUse);
     }
-    match launch_gone(&record) {
+    match launch_gone(&record, ENDING_FOR) {
         Ok(()) => {}
         Err(ProcessNotGone::StillRunning) => return Err(RestoreRefusal::StillRunning),
         // A start over writes to no old conversation; a resume would.
@@ -1637,7 +1628,7 @@ fn check_agent(
         let Some(started) = records.next() else {
             return Err(RestoreRefusal::OldProcessUnknown);
         };
-        match launch_gone(started) {
+        match launch_gone(started, ENDING_FOR) {
             Ok(()) => {}
             Err(ProcessNotGone::StillRunning) => return Err(RestoreRefusal::StillRunning),
             Err(ProcessNotGone::OldProcessUnknown) => {
@@ -1693,18 +1684,15 @@ fn old_session_left(pid: u32) -> Result<(), ProcessNotGone> {
 /// An absent or empty `current` gives `shim` alone, never `<shim>:`, whose
 /// trailing empty entry would make the current directory searched (audit
 /// "later slices" 5).
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 fn restore_path(shim: &str, current: Option<&std::ffi::OsStr>) -> Option<String> {
-    let current = current.unwrap_or_default();
-    if current.is_empty() {
-        return Some(shim.to_string());
-    }
-    let current = current.to_str()?;
-    let rest: Vec<&str> = current.split(':').filter(|entry| *entry != shim).collect();
-    if rest.is_empty() {
-        return Some(shim.to_string());
-    }
-    Some(format!("{shim}:{}", rest.join(":")))
+    crate::telemetry::shim::path_behind(shim, current, ':')
+}
+
+/// The same with Windows' separator.
+#[cfg(all(windows, not(test)))]
+fn restore_path(shim: &str, current: Option<&std::ffi::OsStr>) -> Option<String> {
+    crate::telemetry::shim::path_behind(shim, current, ';')
 }
 
 /// The folder check of the module docs' item 5, answering the held directory
@@ -1793,6 +1781,182 @@ fn verified_folder(
     Ok(dir)
 }
 
+/// The Windows half. Who may change the project is not judged here, as it is not
+/// when a person starts a team ([`crate::orchestrator_context`]): a folder under
+/// `C:\\` is open to every user of the computer until somebody closes it. A start
+/// nobody asked for does judge it ([`folder_open_to_others`]). The folder and
+/// those above it stay where they are for as long as the answer lives.
+#[cfg(windows)]
+fn verified_folder(
+    cwd: &str,
+    expected: Option<crate::launch_records::FolderIdentity>,
+) -> Result<crate::project_resolve::VerifiedProjectDir, RestoreRefusal> {
+    let path = Path::new(cwd);
+    if !path.is_absolute() {
+        return Err(RestoreRefusal::FolderUnknown);
+    }
+    let failed = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => RestoreRefusal::FolderMissing,
+        _ => RestoreRefusal::FolderUnsafe,
+    };
+    let resolved = std::fs::canonicalize(path).map_err(failed)?;
+    if crate::platform::fsperm::is_on_network(&resolved) {
+        return Err(RestoreRefusal::FolderOnNetwork);
+    }
+    if let Some(why) = crate::orchestrator_context::unsuitable_project(&resolved) {
+        tracing::warn!(?why, "restore: no agent can be started in the folder");
+        return Err(RestoreRefusal::FolderUnsafe);
+    }
+    let dir = crate::project_resolve::VerifiedProjectDir::open(&resolved).map_err(failed)?;
+    if expected
+        .is_some_and(|expected| !expected.same_directory_across_boots(&dir.folder_identity()))
+    {
+        return Err(RestoreRefusal::FolderMoved);
+    }
+    Ok(dir)
+}
+
+/// Why the deck does not bring an agent back in the folder `dir` on its own
+/// when somebody besides this user could change what the agent reads and runs
+/// there, as the sentence a client shows, which names the folder; `None` when
+/// nobody could.
+/// What is started there without anybody asking would do what they wrote, such
+/// as the hooks of the project. On Unix [`verified_folder`] refuses such a
+/// folder for everybody. Blocking.
+fn folder_open_to_others(dir: &crate::project_resolve::VerifiedProjectDir) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let path = dir.path().to_string_lossy();
+        let path = crate::platform::paths::without_verbatim_prefix(&path);
+        if matches!(dir.keeps_permissions(), Ok(false)) {
+            return Some(crate::interrupted_work::folder_unprotected_sentence(&path));
+        }
+        crate::platform::fsperm::untrusted_folder_writer(Path::new(&*path))
+            .map(|who| crate::interrupted_work::folder_open_sentence(&who))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// `work`'s saved task in the verified folder `dir`
+/// ([`crate::dispatch_task::read_saved`]). Blocking.
+fn saved_task(
+    dir: &crate::project_resolve::VerifiedProjectDir,
+    work: &WorkId,
+) -> Result<String, crate::dispatch_task::SavedTaskError> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        crate::dispatch_task::read_saved_in(dir.as_fd(), work)
+    }
+    #[cfg(windows)]
+    {
+        crate::dispatch_task::read_saved(dir.path(), work)
+    }
+}
+
+/// The work whose saved task the agent of `record` is started over with, in the
+/// unit `item`. A dispatch saves the task under the unit's own work. A single
+/// agent runs under that work; the lead of a dispatched team runs under its
+/// team's, which the unit's launched. A worker is given its own work, under
+/// which no task is saved, so the unit's task never goes to it.
+fn task_work<'a>(record: &'a LaunchRecord, item: &'a WorkId) -> &'a WorkId {
+    if leads_a_team(record) {
+        item
+    } else {
+        &record.work
+    }
+}
+
+fn leads_a_team(record: &LaunchRecord) -> bool {
+    matches!(
+        record.tab_membership(),
+        Some(crate::agent_pty::TabMembership::Orchestration {
+            is_start_role: true,
+            ..
+        })
+    )
+}
+
+/// The configuration of the team `record`'s agent leads, as its folder `dir`
+/// has it now, for [`LeadBrief`]; or why it cannot be used. It has to be
+/// approved, as for every team the deck starts (PRD #1885): its text is what
+/// the lead is told. Blocking.
+fn lead_config(
+    record: &LaunchRecord,
+    dir: &Path,
+) -> Result<crate::project_config::OrchestrationConfig, String> {
+    let name = record.orchestration.as_deref().unwrap_or_default();
+    let config = crate::project_config::load_project_config(dir)
+        .map_err(|error| error.to_string())?
+        .and_then(|mut config| {
+            let at = config.orchestration_index_named(name, dir)?;
+            Some(config.orchestrations.swap_remove(at))
+        })
+        .ok_or_else(|| {
+            format!(
+                "no orchestration '{name}' is in the .dot-agent-deck.toml of {}",
+                crate::project_trust::plain(dir)
+            )
+        })?;
+    let store = crate::project_trust::TrustStore::default_location();
+    match crate::project_trust::check_blocking(&store, dir, &config).refusal() {
+        Some(refusal) => Err(refusal),
+        None => Ok(config),
+    }
+}
+
+/// The file a started-over lead reads its role, its team and its task from,
+/// written as a dispatch writes it: the task alone would leave it working by
+/// itself, with no word of the team it leads (issue #1065). Withdrawn when it
+/// is dropped, unless the start succeeded ([`Self::keep`]).
+struct LeadBrief(Option<crate::orchestrator_context::PublishedContext>);
+
+impl LeadBrief {
+    /// Write it into the folder `dir`, answering with the message that names it.
+    /// The lead is started in `held`, so the file has to be in that folder: a
+    /// link on the way to `dir` can lead elsewhere since it was opened (Qodo on
+    /// PR #2945). Blocking.
+    fn write(
+        config: &crate::project_config::OrchestrationConfig,
+        dir: &Path,
+        held: &crate::project_resolve::VerifiedProjectDir,
+        task: &str,
+    ) -> Result<(Self, String), String> {
+        let prepared = crate::orchestrator_context::prepare_orchestrator_context(
+            config,
+            dir,
+            Some(task),
+            crate::orchestrator_context::Attendance::Unattended,
+        )
+        .map_err(|error| error.detail())?;
+        let published = prepared.published();
+        let name = published.path.file_name().and_then(|name| name.to_str());
+        let there = published.identity.is_some()
+            && name.and_then(|name| held.coordination_file(name)) == published.identity;
+        let brief = Self(Some(published));
+        if !there {
+            return Err("the agent's folder was replaced while it was being started".to_string());
+        }
+        Ok((brief, prepared.prompt))
+    }
+
+    fn keep(mut self) -> Option<std::path::PathBuf> {
+        self.0.take().map(|published| published.path)
+    }
+}
+
+impl Drop for LeadBrief {
+    fn drop(&mut self) {
+        if let Some(published) = &self.0 {
+            crate::orchestrator_context::withdraw_published_context(published);
+        }
+    }
+}
+
 /// PR #2646 review G1: of the running agents a forecast says come back
 /// (`back`, each with its place in the forecast), the ones a restore after a
 /// restart would refuse for what can be seen now, and why: a fence marker that
@@ -1808,7 +1972,7 @@ pub(crate) fn forecast_refusals(
     staying: &Staying<'_>,
 ) -> Vec<(usize, RestoreReason)> {
     let markers = claim::Markers::read(state_dir);
-    let sessions = Sessions::of(read);
+    let sessions = Sessions::of(read).without_waiting();
     let record_of = |attempt: &AttemptId| launches.iter().find(|r| r.attempt == *attempt);
     let resumed = |attempt: &AttemptId| {
         let record = record_of(attempt)?;
@@ -1831,8 +1995,9 @@ pub(crate) fn forecast_refusals(
     for (at, attempt) in back {
         // Its own agent is stopped by the restart, so what it left is not
         // judged here.
-        let gone =
-            |marker: &claim::Marker| marker_names(marker, attempt) || marker_gone(marker, launches);
+        let gone = |marker: &claim::Marker| {
+            marker_names(marker, attempt) || marker_gone_within(marker, launches, Duration::ZERO)
+        };
         let in_use = resumed(attempt).is_some_and(|(session, agent)| {
             agents_in.get(session).is_some_and(|n| *n > 1)
                 // Audit A6: an agent another live run keeps in it.
@@ -1845,9 +2010,10 @@ pub(crate) fn forecast_refusals(
             refused.push((*at, RestoreReason::IncompleteRead));
         } else if in_use {
             refused.push((*at, RestoreReason::SessionInUse));
-        } else if let Some(reason) = record_of(attempt)
-            .and_then(|record| folder_refusal(record.cwd.as_deref()?, record.cwd_identity))
-        {
+        } else if let Some(reason) = record_of(attempt).and_then(|record| {
+            let of_a_team = record.orchestration.is_some();
+            folder_refusal(record.cwd.as_deref()?, record.cwd_identity, of_a_team)
+        }) {
             refused.push((*at, reason));
         }
     }
@@ -1862,38 +2028,67 @@ pub(crate) struct Staying<'a> {
     pub going: &'a dyn Fn(&AttemptId) -> bool,
 }
 
-#[cfg(unix)]
 fn marker_names(marker: &claim::Marker, attempt: &AttemptId) -> bool {
     marker.to.as_ref() == Some(attempt)
 }
 
-#[cfg(not(unix))]
-fn marker_names(_marker: &claim::Marker, _attempt: &AttemptId) -> bool {
-    false
-}
-
-/// Why [`verified_folder`] refuses the folder `cwd`, as the forecast says it.
-#[cfg(unix)]
-fn folder_refusal(
+/// The folder `cwd` an agent is started in, held open, or why it is not, with
+/// the sentence that names the folder where there is one: [`verified_folder`],
+/// for an agent `of_a_team` also what every start of a team asks (PRD #2828),
+/// and for the deck's own restore (`auto`) [`folder_open_to_others`]. Blocking.
+fn folder_to_start_in(
     cwd: &str,
     expected: Option<crate::launch_records::FolderIdentity>,
-) -> Option<RestoreReason> {
-    match verified_folder(cwd, expected) {
-        Ok(_) => None,
-        Err(RestoreRefusal::FolderMoved) => Some(RestoreReason::FolderMoved),
-        Err(RestoreRefusal::FolderMissing) => Some(RestoreReason::FolderMissing),
-        Err(RestoreRefusal::FolderUnknown) => Some(RestoreReason::FolderUnknown),
-        Err(_) => Some(RestoreReason::FolderUnsafe),
+    of_a_team: bool,
+    auto: bool,
+) -> Result<crate::project_resolve::VerifiedProjectDir, (RestoreRefusal, Option<String>)> {
+    let dir = verified_folder(cwd, expected).map_err(|reason| (reason, None))?;
+    if let Some(why) = of_a_team
+        .then(|| crate::orchestrator_context::team_folder_refusal(Path::new(cwd)))
+        .flatten()
+    {
+        return Err((RestoreRefusal::TeamFolder, Some(format!("Refused: {why}"))));
+    }
+    if let Some(why) = auto.then(|| folder_open_to_others(&dir)).flatten() {
+        return Err((RestoreRefusal::FolderOpen, Some(why)));
+    }
+    Ok(dir)
+}
+
+/// PRD #2828: why nobody brings an agent back in the folder `cwd`, neither with
+/// its conversation nor started over, where the folder's disk is the reason:
+/// what a person's restore ([`folder_to_start_in`]) refuses it for. `None` for a
+/// folder refused for another reason, which may be gone when it is asked.
+/// Blocking, though a path that names the network is told without asking it.
+pub(crate) fn folder_nobody_restores_in(cwd: &str, of_a_team: bool) -> Option<RestoreReason> {
+    #[cfg(windows)]
+    if crate::platform::fsperm::is_on_network(Path::new(cwd)) {
+        return Some(RestoreReason::FolderOnNetwork);
+    }
+    match folder_to_start_in(cwd, None, of_a_team, false) {
+        Err((RestoreRefusal::TeamFolder, _)) => Some(RestoreReason::TeamFolder),
+        Err((RestoreRefusal::FolderOnNetwork, _)) => Some(RestoreReason::FolderOnNetwork),
+        _ => None,
     }
 }
 
-/// Off Unix no agent is restored, and the forecast says so before this.
-#[cfg(not(unix))]
+/// Why the deck's own restore would refuse the folder `cwd`
+/// ([`folder_to_start_in`]), as the forecast says it.
 fn folder_refusal(
-    _cwd: &str,
-    _expected: Option<crate::launch_records::FolderIdentity>,
+    cwd: &str,
+    expected: Option<crate::launch_records::FolderIdentity>,
+    of_a_team: bool,
 ) -> Option<RestoreReason> {
-    None
+    match folder_to_start_in(cwd, expected, of_a_team, true).map_err(|(reason, _)| reason) {
+        Ok(_) => None,
+        Err(RestoreRefusal::FolderOpen) => Some(RestoreReason::FolderOpen),
+        Err(RestoreRefusal::TeamFolder) => Some(RestoreReason::TeamFolder),
+        Err(RestoreRefusal::FolderMoved) => Some(RestoreReason::FolderMoved),
+        Err(RestoreRefusal::FolderMissing) => Some(RestoreReason::FolderMissing),
+        Err(RestoreRefusal::FolderUnknown) => Some(RestoreReason::FolderUnknown),
+        Err(RestoreRefusal::FolderOnNetwork) => Some(RestoreReason::FolderOnNetwork),
+        Err(_) => Some(RestoreReason::FolderUnsafe),
+    }
 }
 
 /// The pane id a restored or started-over agent runs in: `restored-`, its
@@ -1903,7 +2098,6 @@ fn folder_refusal(
 /// each daemon, so without the random part a restore would reuse the pane id
 /// the agent it brings back had under the daemon before. A pane id names no
 /// launch for a fence: the launch nonce does ([`launch_nonce`]).
-#[cfg_attr(not(unix), allow(dead_code))]
 fn restored_pane_id(name: Option<&str>) -> String {
     let mut bytes = [0u8; 3];
     let _ = getrandom::fill(&mut bytes);
@@ -1920,7 +2114,6 @@ fn restored_pane_id(name: Option<&str>) -> String {
 /// carry ([`crate::launch_records::LaunchRecord::launch_nonce`]). `None` when
 /// no randomness could be had: the fence then lifts only by the leader or
 /// attempt it is narrowed to.
-#[cfg(unix)]
 fn launch_nonce() -> Option<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).ok()?;
@@ -1952,7 +2145,6 @@ async fn prepared(
 /// Audit F1: every check of [`prepare`] again for one agent, from a fresh
 /// read, with its claims held: the answer a start acts on. A conversation
 /// that is no longer the one claimed refuses (`session-in-use`).
-#[cfg(unix)]
 async fn revalidate(
     registry: &AgentPtyRegistry,
     item: &WorkId,
@@ -2054,9 +2246,6 @@ async fn restore_as(
         outcome.refused.push(RestoreRefused::new(None, reason));
         outcome
     };
-    if !cfg!(unix) {
-        return whole(outcome, RestoreRefusal::Unsupported);
-    }
     // Issue #2751: the daemon's own restore brings an item's agents back in
     // one request, as many as its plan claims ([`MAX_AUTO_RESTORE`]); a
     // client names at most the agents a reply of the item lists.
@@ -2184,7 +2373,6 @@ async fn restore_as(
     }
     // PRD #1790 Stage 4: the restored agents' tasks and units are theirs
     // again, with whichever of their team is already back.
-    #[cfg(unix)]
     if !outcome.restored.is_empty() {
         crate::team_restore::relink(&daemon, &journal).await;
     }
@@ -2238,9 +2426,6 @@ async fn start_over_as(
         ..StartOverOutcome::default()
     };
     let whole = |reason| refused(RestoreRefused::new(None, reason), None);
-    if !cfg!(unix) {
-        return whole(RestoreRefusal::Unsupported);
-    }
     if attempt.is_empty() {
         return whole(RestoreRefusal::BadRequest);
     }
@@ -2283,7 +2468,7 @@ async fn start_over_as(
     // (`old-process-unknown` accepted) is a person's, for the manual action.
     if auto
         && matches!(
-            launch_gone(&target.record),
+            launch_gone(&target.record, ENDING_FOR),
             Err(ProcessNotGone::OldProcessUnknown)
         )
     {
@@ -2317,7 +2502,6 @@ async fn start_over_as(
     let role = target.record.is_role();
     let started = start(&daemon, &journal, &item.id, target, None, dry_run, auto).await;
     // PRD #1790 Stage 4: as after a restore.
-    #[cfg(unix)]
     if matches!(started, Started::Done(..)) {
         crate::team_restore::relink(&daemon, &journal).await;
     }
@@ -2365,12 +2549,10 @@ async fn start_over_as(
 /// automatic restore did not start over, is refused. So is an agent that
 /// exited, whose task is no longer offered: the unit is listed in Interrupted
 /// work again, to be started over with it. Sending closes the unit's work.
-#[cfg(unix)]
 pub(crate) async fn send_saved_task(
     registry: &Arc<AgentPtyRegistry>,
     agent_id: &str,
 ) -> Result<&'static str, &'static str> {
-    use std::os::fd::AsFd as _;
     registry.auto_restore().drop_exited_offers(registry);
     let Some(held) = registry.auto_restore().take_saved_task(agent_id) else {
         return Err(crate::interrupted_work::SAVED_TASK_NONE);
@@ -2380,7 +2562,7 @@ pub(crate) async fn send_saved_task(
     let work = held.work.clone();
     let task = tokio::task::spawn_blocking(move || {
         let dir = verified_folder(&cwd, expected).ok()?;
-        crate::dispatch_task::read_saved_in(dir.as_fd(), &work).ok()
+        saved_task(&dir, &work).ok()
     })
     .await
     .ok()
@@ -2420,7 +2602,6 @@ pub(crate) async fn send_saved_task(
 /// [`crate::interrupted_work::SAVED_TASK_NOT_REOPENED`]. A crash between the
 /// record and the post leaves the task not sent and the unit closed: its
 /// saved task file stays.
-#[cfg(unix)]
 async fn deliver_saved_task(
     journal: Option<&WorkJournal>,
     item: &WorkId,
@@ -2464,7 +2645,6 @@ async fn deliver_saved_task(
 
 /// Write `closed` with `how` on each of `works`, answering the ones written,
 /// in order. Blocking on the journal.
-#[cfg(unix)]
 async fn record_each(journal: &WorkJournal, works: &[WorkId], how: CloseHow) -> Vec<WorkId> {
     let (journal, works) = (journal.clone(), works.to_vec());
     tokio::task::spawn_blocking(move || {
@@ -2488,7 +2668,6 @@ async fn record_each(journal: &WorkJournal, works: &[WorkId], how: CloseHow) -> 
 /// The works a send of the saved task of the unit `item` closes
 /// ([`crate::interrupted_work::works_under`]); `item` alone when the
 /// journal cannot be read.
-#[cfg(unix)]
 async fn unit_works(journal: &WorkJournal, item: &WorkId) -> Vec<WorkId> {
     let (reader, root) = (journal.clone(), item.clone());
     tokio::task::spawn_blocking(move || {
@@ -2501,33 +2680,24 @@ async fn unit_works(journal: &WorkJournal, item: &WorkId) -> Vec<WorkId> {
     .unwrap_or_else(|| vec![item.clone()])
 }
 
-/// Off Unix nothing is started over automatically, so nothing is held.
-#[cfg(not(unix))]
-pub(crate) async fn send_saved_task(
-    _registry: &Arc<AgentPtyRegistry>,
-    _agent_id: &str,
-) -> Result<&'static str, &'static str> {
-    Err(crate::interrupted_work::SAVED_TASK_NONE)
-}
-
 /// Round 5 (R1, R2): the state directory's restore lock for a request that
 /// acts ([`claim::restore_lock`]), taken without waiting; once it is held,
 /// the fence markers whose agent is proven gone are lifted. Refused
 /// `restore-busy` while another request, in this daemon or another one on
 /// the state directory, holds it.
-#[cfg(unix)]
 async fn acting_lock(journal: &WorkJournal) -> Result<claim::RestoreLock, RestoreRefusal> {
     let Some(state_dir) = journal.state_dir().map(Path::to_path_buf) else {
         return Err(RestoreRefusal::IncompleteRead);
     };
     let lock = tokio::task::spawn_blocking(move || {
         let lock = claim::restore_lock(&state_dir)?;
-        let launches = match crate::launch_records::read_all_with_stats(&state_dir) {
+        let launches = match crate::launch_records::read_to_restore(&state_dir) {
             Ok(read) if !read.truncated && read.skipped == 0 => read.records,
             _ => Vec::new(),
         };
-        let lifted = claim::Markers::read(&state_dir)
-            .lift_gone(&state_dir, &|marker| marker_gone(marker, &launches));
+        let lifted = claim::Markers::read(&state_dir).lift_gone(&state_dir, &|marker| {
+            marker_gone_within(marker, &launches, Duration::ZERO)
+        });
         if lifted > 0 {
             tracing::info!(
                 lifted,
@@ -2543,37 +2713,11 @@ async fn acting_lock(journal: &WorkJournal) -> Result<claim::RestoreLock, Restor
     Ok(lock)
 }
 
-/// Off Unix nothing acts ([`restore`] refuses `unsupported` first).
-#[cfg(not(unix))]
-async fn acting_lock(_journal: &WorkJournal) -> Result<(), RestoreRefusal> {
-    Err(RestoreRefusal::Unsupported)
-}
-
 /// What starting one agent came to.
-#[cfg_attr(not(unix), allow(dead_code))]
 enum Started {
     Would(AttemptId),
     Done(RestoredAgent, Closing),
     Refused(RestoreRefused),
-}
-
-/// Start `target`: resumed when `mode` is set, started over otherwise. The
-/// folder is checked here, last before the spawn, and a dispatched unit's
-/// saved task is read through the held folder.
-#[cfg(not(unix))]
-async fn start(
-    _daemon: &Daemon<'_>,
-    _journal: &WorkJournal,
-    _item: &WorkId,
-    target: Target,
-    _mode: Option<RestoreMode>,
-    _dry_run: bool,
-    _auto: bool,
-) -> Started {
-    Started::Refused(RestoreRefused::new(
-        Some(target.attempt),
-        RestoreRefusal::Unsupported,
-    ))
 }
 
 /// Start `target`, an agent of the item `item`: resumed when `mode` is set,
@@ -2583,7 +2727,6 @@ async fn start(
 /// among them for a start that acts (audit S5); the folder is checked here,
 /// last before the spawn, and a dispatched unit's saved task is read through
 /// the held folder.
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn start(
     daemon: &Daemon<'_>,
@@ -2594,7 +2737,6 @@ async fn start(
     dry_run: bool,
     auto: bool,
 ) -> Started {
-    use std::os::fd::AsFd as _;
     let want = if mode.is_some() {
         Want::Resume
     } else {
@@ -2623,7 +2765,7 @@ async fn start(
     // read an earlier one.
     if auto
         && want == Want::StartOver
-        && let Err(gone) = launch_gone(&target.record)
+        && let Err(gone) = launch_gone(&target.record, ENDING_FOR)
     {
         return refuse(match gone {
             ProcessNotGone::OldProcessUnknown => RestoreRefusal::OldProcessUnknown,
@@ -2659,11 +2801,17 @@ async fn start(
     }
     let cwd = target.record.cwd.clone().unwrap_or_default();
     let expected = target.record.cwd_identity;
-    let work = target.record.work.clone();
+    let work = task_work(&target.record, &fresh_item.id).clone();
+    let of_a_team = target.record.orchestration.is_some();
+    let lead = (wants_task && leads_a_team(&target.record)).then(|| target.record.clone());
     let folder = tokio::task::spawn_blocking(move || {
-        let dir = verified_folder(&cwd, expected)?;
+        let dir = match folder_to_start_in(&cwd, expected, of_a_team, auto) {
+            Ok(dir) => dir,
+            Err((reason, Some(why))) => return Ok(Err((reason, why))),
+            Err((reason, None)) => return Err(reason),
+        };
         let task = if wants_task {
-            match crate::dispatch_task::read_saved_in(dir.as_fd(), &work) {
+            match saved_task(&dir, &work) {
                 Ok(task) => Some(task),
                 Err(crate::dispatch_task::SavedTaskError::NotSaved) => {
                     return Err(RestoreRefusal::NoSavedTask);
@@ -2675,15 +2823,27 @@ async fn start(
         } else {
             None
         };
-        Ok((dir, task))
+        let lead = lead.map(|record| lead_config(&record, Path::new(&cwd)));
+        Ok(Ok((dir, task, lead)))
     })
     .await;
-    let (dir, task) = match folder {
-        Ok(Ok(found)) => found,
+    let (mut dir, task, lead) = match folder {
+        Ok(Ok(Ok(found))) => found,
+        Ok(Ok(Err((reason, message)))) => {
+            return Started::Refused(RestoreRefused {
+                message,
+                ..RestoreRefused::new(Some(attempt), reason)
+            });
+        }
         Ok(Err(reason)) => return refuse(reason),
         Err(_) => return refuse(RestoreRefusal::FolderUnsafe),
     };
+    let lead = match lead.transpose() {
+        Ok(lead) => lead,
+        Err(why) => return Started::Refused(RestoreRefused::team_brief(Some(attempt), &why)),
+    };
     if let Some(task) = task.as_deref()
+        && lead.is_none()
         && crate::spawn::admit_seed(daemon.registry, SAVED_TASK_REASON, task).is_err()
     {
         return refuse(RestoreRefusal::TaskUnsafe);
@@ -2736,7 +2896,11 @@ async fn start(
             let Some(shim_dir) = crate::telemetry::shim::installed_dir() else {
                 return refuse(RestoreRefusal::Unsupported);
             };
-            if !shim_dir.join(program).is_file() || shim_dir.to_str().is_none() {
+            if !shim_dir
+                .join(crate::telemetry::shim::file_name(program))
+                .is_file()
+                || shim_dir.to_str().is_none()
+            {
                 return refuse(RestoreRefusal::Unsupported);
             }
             let Ok(acks) = crate::telemetry::shim::open_acks(&shim_dir, true) else {
@@ -2760,6 +2924,39 @@ async fn start(
     }
 
     let record = &target.record;
+    let mut brief = None;
+    let task = match (task, lead) {
+        (Some(task), Some(config)) => {
+            let cwd = record.cwd.clone().unwrap_or_default();
+            let written = tokio::task::spawn_blocking(move || {
+                let written = LeadBrief::write(&config, Path::new(&cwd), &dir, &task);
+                (written, dir)
+            })
+            .await;
+            let (written, held) = match written {
+                Ok(done) => done,
+                Err(why) => {
+                    return Started::Refused(RestoreRefused::team_brief(
+                        Some(attempt),
+                        &why.to_string(),
+                    ));
+                }
+            };
+            dir = held;
+            let (written, told) = match written {
+                Ok(written) => written,
+                Err(why) => {
+                    return Started::Refused(RestoreRefused::team_brief(Some(attempt), &why));
+                }
+            };
+            brief = Some(written);
+            if crate::spawn::admit_seed(daemon.registry, SAVED_TASK_REASON, &told).is_err() {
+                return refuse(RestoreRefusal::TaskUnsafe);
+            }
+            Some(told)
+        }
+        (task, _) => task,
+    };
     let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id.clone())];
     // Round 7: the launch this start makes, named before it exists, in the
     // fence below and in the agent's launch record (the daemon takes it out
@@ -2902,6 +3099,10 @@ async fn start(
         launch_nonce: nonce,
         pid: None,
         pid_start: None,
+        #[cfg(windows)]
+        job: None,
+        #[cfg(windows)]
+        boot: crate::launch_records::this_boot(),
         sessions: planned.sessions,
         unknown: planned.unknown,
         kind: kind.clone(),
@@ -2933,13 +3134,22 @@ async fn start(
             // group: the fence lifts only when no child was started, or when
             // the session the child led is seen empty; otherwise it stays,
             // narrowed to that leader so it lifts once the session is gone.
-            if failed_spawn_left_nothing(forked).await {
+            if failed_spawn_left_nothing(forked.clone()).await {
                 lift_marker(placed, state_dir, &target.attempt);
                 return refuse(RestoreRefusal::SpawnFailed);
             }
+            #[cfg(unix)]
             if let crate::agent_pty::Forked::Child(Some(leader)) = forked {
                 marker.pid = Some(leader.pid);
                 marker.pid_start = Some(leader.start);
+                narrow_marker(&placed, state_dir, &marker);
+            }
+            #[cfg(windows)]
+            if let crate::agent_pty::Forked::Held { job, first } = forked {
+                marker.job = Some(job);
+                // The job's name goes when its processes are told to end, which
+                // this one may not have done yet.
+                (marker.pid, marker.pid_start) = (Some(first.0), Some(first.1));
                 narrow_marker(&placed, state_dir, &marker);
             }
             return refuse(RestoreRefusal::NotStopped);
@@ -2977,13 +3187,9 @@ async fn start(
     // and no stop can be proven. Round 6 (B2): in the same read, every
     // numeric signal the registry sends that child goes under an authority
     // the stop holds across its sweep and then retires ([`stop_proven`]).
-    let (leader, authority) = match daemon.registry.put_signals_under_authority(&agent_id) {
-        Some((pid, start, authority)) => (
-            start.map(|start| crate::platform::proc::SessionMember { pid, start }),
-            Some(authority),
-        ),
-        None => (None, None),
-    };
+    // On Windows the job that holds the agent and all it starts
+    // ([`Stoppable`]).
+    let stoppable = Stoppable::of(daemon.registry, &agent_id);
     let new_attempt = agent_id
         .parse::<u64>()
         .ok()
@@ -2992,10 +3198,10 @@ async fn start(
     // as they are known, so it lifts once that leader is gone. One that
     // cannot be rewritten stays as placed, and its agent is found by the
     // launch nonce it carries (round 7, B1), never by its pane.
-    marker.pid = leader.map(|leader| leader.pid);
-    marker.pid_start = leader.map(|leader| leader.start);
+    // On Windows the record of that launch says which job holds it.
     marker.to = new_attempt.clone();
-    if leader.is_some() || new_attempt.is_some() {
+    let named = stoppable.name_in(&mut marker);
+    if named || new_attempt.is_some() {
         narrow_marker(&placed, state_dir, &marker);
     }
     // Every attached client is told of the new dashboard pane, titled with
@@ -3032,9 +3238,9 @@ async fn start(
         let placed = &placed;
         let kind = kind.clone();
         let marker = marker.clone();
-        let authority = authority.clone();
+        let stoppable = stoppable.clone();
         async move {
-            let stopped = stop_proven(daemon, started, leader, authority).await;
+            let stopped = stop_proven(daemon, started, stoppable).await;
             let fence = fence.of(kind.as_ref());
             let failure = match (failure, stopped) {
                 (Some(failure), _) => Some(failure),
@@ -3134,10 +3340,11 @@ async fn start(
                 // Review R1: the shim refused an automatic restore's request,
                 // and ran nothing, because the agent's command gives it a
                 // task.
-                let refusal = if shim_outcome == Some(ShimOutcome::CommandPrompt) {
-                    RestoreRefusal::CommandPrompt
-                } else {
-                    RestoreRefusal::NotResumed
+                let refusal = match shim_outcome {
+                    Some(ShimOutcome::CommandPrompt) => RestoreRefusal::CommandPrompt,
+                    // PRD #2828: its program never ran.
+                    Some(ShimOutcome::ProgramNotStarted) => RestoreRefusal::ProgramNotStarted,
+                    _ => RestoreRefusal::NotResumed,
                 };
                 return fail(Some((failure, shim_outcome)), fence, refusal).await;
             }
@@ -3232,13 +3439,27 @@ async fn start(
         let fence = Fence::new(confirmed_session).unknown_unless(known);
         return fail(None, fence, refusal).await;
     }
+    // The new agent's own record of that conversation, for the restart after
+    // this one: Codex and Antigravity report none before their first prompt.
+    // On disk before the link: one that cannot be written would be lost at
+    // the next restart, so it is a failure of the restore as a link that
+    // cannot be written is.
+    let session_kept = match (&confirmed_session, &target.agent_type) {
+        (Some(session), Some(agent)) => {
+            daemon
+                .registry
+                .session_confirmed(&agent_id, session, agent, SESSION_HANDOFF)
+                .await
+        }
+        _ => true,
+    };
     // Audit B1: the successor link, with the conversation it was confirmed
     // in, is written and waited for before the closing events and before
     // the claims are released: every later check, in any daemon, finds the
     // new agent in that conversation from it. One that cannot be written is
     // a safety failure, not a handoff: the agent is stopped again.
     let edge_written = match &new_attempt {
-        Some(to) if !edge_refused_for_test() => {
+        Some(to) if session_kept && !edge_refused_for_test() => {
             record_blocking(
                 journal,
                 vec![Event::AttemptRestored {
@@ -3257,7 +3478,9 @@ async fn start(
     if !edge_written {
         tracing::warn!(
             attempt = %target.attempt,
-            "restore: the restored agent's successor link could not be recorded; stopping it"
+            session_kept,
+            "restore: the restored agent's conversation or successor link could not be \
+             recorded; stopping it"
         );
         let known = confirmed_session.is_some();
         let fence = Fence::new(confirmed_session).unknown_unless(known);
@@ -3334,6 +3557,9 @@ async fn start(
                 identity.clone(),
                 record.cwd.as_deref(),
             );
+            if let Some(path) = brief.take().and_then(LeadBrief::keep) {
+                state.record_orchestration_context(&identity, path);
+            }
             if let Some(names) = instance_names {
                 state.adopt_restored_instances(&identity, &names);
             }
@@ -3364,7 +3590,6 @@ async fn start(
 /// dispatcher ([`crate::team_restore::kept_reports_for`]), and a restored
 /// role's or unit's place ([`crate::team_restore::restart_facts`]). Nothing
 /// when the journal cannot be read; no count when the store cannot be.
-#[cfg(unix)]
 async fn note_extras(
     daemon: &Daemon<'_>,
     journal: &WorkJournal,
@@ -3470,13 +3695,11 @@ async fn close_item(journal: &WorkJournal, works: &[WorkId], how: CloseHow) -> b
 /// it reported or was confirmed in, when it did; and whether the one it is
 /// in is not known.
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(not(unix), allow(dead_code))]
 struct Fence {
     sessions: Vec<String>,
     unknown: bool,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 impl Fence {
     fn new(sessions: impl IntoIterator<Item = String>) -> Self {
         let mut out: Vec<String> = Vec::new();
@@ -3513,11 +3736,22 @@ impl Fence {
 /// running: it started no child (`forked`), or the session the child it
 /// started led is seen empty ([`sweep_session`], which signals nothing once
 /// that leader is gone, as it is after a refused spawn reaped it). A child
-/// whose pid or start time was not read proves nothing.
-#[cfg(unix)]
+/// whose pid or start time was not read proves nothing. On Windows the job the
+/// child was put in says it.
 async fn failed_spawn_left_nothing(forked: crate::agent_pty::Forked) -> bool {
     tokio::task::spawn_blocking(move || {
-        spawn_left_nothing(&OsView, forked, STOP_PROOF_BOUND, CONFIRM_POLL)
+        #[cfg(unix)]
+        {
+            spawn_left_nothing(&OsView, forked, STOP_PROOF_BOUND, CONFIRM_POLL)
+        }
+        #[cfg(windows)]
+        match forked {
+            crate::agent_pty::Forked::Nothing => true,
+            crate::agent_pty::Forked::Child(_) => false,
+            crate::agent_pty::Forked::Held { job, first } => {
+                crate::platform::proc::end_job(&job, Some(first), STOP_PROOF_BOUND)
+            }
+        }
     })
     .await
     .unwrap_or(false)
@@ -3542,7 +3776,6 @@ fn spawn_left_nothing<V: ProcessView>(
 /// durably, and only then `spawn`. A marker that cannot be placed starts
 /// nothing: refused `spawn-failed`, so no restore or start over starts an
 /// agent without its fence on disk.
-#[cfg(unix)]
 fn fenced_spawn<T>(
     state_dir: &Path,
     marker: &claim::Marker,
@@ -3564,7 +3797,6 @@ fn fenced_spawn<T>(
 
 /// Round 6 (B1): narrow a placed fence marker to `marker`; one that cannot
 /// be rewritten stays as it was, which fences no less.
-#[cfg(unix)]
 fn narrow_marker(placed: &claim::Placed, state_dir: &Path, marker: &claim::Marker) {
     let narrowed = if narrow_refused_for_test() {
         Err(std::io::Error::other("refused for a test"))
@@ -3584,7 +3816,6 @@ fn narrow_marker(placed: &claim::Placed, state_dir: &Path, marker: &claim::Marke
 /// Round 6 (B1): lift a placed fence marker once its start left no agent
 /// behind. One that cannot be removed stays until the agent it names is
 /// proven gone, and is logged.
-#[cfg(unix)]
 fn lift_marker(placed: claim::Placed, state_dir: &Path, attempt: &AttemptId) {
     if let Err(error) = placed.lift(state_dir) {
         tracing::warn!(
@@ -3599,7 +3830,6 @@ fn lift_marker(placed: claim::Placed, state_dir: &Path, attempt: &AttemptId) {
 /// build only, when `DOT_AGENT_DECK_TEST_RESTORE_REFUSE_NARROW` is `1`, so
 /// lane 1 can reach a fence that only its pre-spawn marker holds (round 6,
 /// B1).
-#[cfg(unix)]
 fn narrow_refused_for_test() -> bool {
     #[cfg(feature = "e2e")]
     if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_NARROW").as_deref() == Ok("1") {
@@ -3612,7 +3842,6 @@ fn narrow_refused_for_test() -> bool {
 /// only, when `DOT_AGENT_DECK_TEST_RESTORE_REFUSE_FAILURE` is `1`, so lane 1
 /// can reach the path an unproven stop whose `restore_failed` cannot be
 /// written takes (round-4 B2).
-#[cfg(unix)]
 fn failure_refused_for_test() -> bool {
     #[cfg(feature = "e2e")]
     if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_FAILURE").as_deref() == Ok("1") {
@@ -3624,7 +3853,6 @@ fn failure_refused_for_test() -> bool {
 /// Whether the successor link's write fails on purpose: in an e2e build
 /// only, when `DOT_AGENT_DECK_TEST_RESTORE_REFUSE_EDGE` is `1`, so lane 1
 /// can reach the path a journal that cannot take it takes (audit B1).
-#[cfg(unix)]
 fn edge_refused_for_test() -> bool {
     #[cfg(feature = "e2e")]
     if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_EDGE").as_deref() == Ok("1") {
@@ -3636,7 +3864,6 @@ fn edge_refused_for_test() -> bool {
 /// A new conversation id for a start over that names one (audit B3): a
 /// random version-4 UUID in canonical lowercase form, `None` without OS
 /// randomness.
-#[cfg(unix)]
 fn new_conversation_id() -> Option<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).ok()?;
@@ -3651,6 +3878,58 @@ fn new_conversation_id() -> Option<String> {
         &hex[16..20],
         &hex[20..32]
     ))
+}
+
+/// What the stop of an agent a restore or start over just started can be proven
+/// by ([`stop_proven`]): its session's leader and the authority over the
+/// signals sent to it, or on Windows the job that holds it.
+#[derive(Clone)]
+struct Stoppable {
+    #[cfg(unix)]
+    by: Option<(crate::platform::proc::SessionMember, Arc<SignalAuthority>)>,
+    /// The job, and the agent's first process by pid and start time.
+    #[cfg(windows)]
+    by: Option<(String, (u32, u64))>,
+}
+
+impl Stoppable {
+    #[cfg(unix)]
+    fn of(registry: &AgentPtyRegistry, agent_id: &str) -> Self {
+        let by =
+            registry
+                .put_signals_under_authority(agent_id)
+                .and_then(|(pid, start, authority)| {
+                    let start = start?;
+                    Some((
+                        crate::platform::proc::SessionMember { pid, start },
+                        authority,
+                    ))
+                });
+        Self { by }
+    }
+
+    #[cfg(windows)]
+    fn of(registry: &AgentPtyRegistry, agent_id: &str) -> Self {
+        Self {
+            by: registry.job_of(agent_id),
+        }
+    }
+
+    /// Name the agent in `marker`, where that says more than its attempt does.
+    fn name_in(&self, marker: &mut claim::Marker) -> bool {
+        #[cfg(unix)]
+        {
+            let leader = self.by.as_ref().map(|(leader, _)| *leader);
+            marker.pid = leader.map(|leader| leader.pid);
+            marker.pid_start = leader.map(|leader| leader.start);
+            leader.is_some()
+        }
+        #[cfg(windows)]
+        {
+            let _ = marker;
+            false
+        }
+    }
 }
 
 /// Audit F4, round-4 F5: stop an agent a restore or start over just
@@ -3672,12 +3951,13 @@ fn new_conversation_id() -> Option<String> {
 /// signalled or attributed to the launch, or one stayed in it past
 /// [`STOP_PROOF_BOUND`]. Without a known leader there is no sweep, and the
 /// close is the stop.
-#[cfg(unix)]
+///
+/// On Windows every process of the job that holds the agent is ended, and the
+/// answer is whether none of them runs any more.
 async fn stop_proven(
     daemon: &Daemon<'_>,
     started: &crate::spawn::SpawnedAgent,
-    leader: Option<crate::platform::proc::SessionMember>,
-    authority: Option<Arc<SignalAuthority>>,
+    stoppable: Stoppable,
 ) -> bool {
     let close = || {
         crate::spawn::close_started_agents(
@@ -3687,7 +3967,7 @@ async fn stop_proven(
             std::slice::from_ref(started),
         )
     };
-    let Some((leader, authority)) = leader.zip(authority) else {
+    let Some(by) = stoppable.by else {
         close().await;
         return false;
     };
@@ -3699,15 +3979,29 @@ async fn stop_proven(
         close().await;
         return false;
     }
-    let held = Arc::clone(&authority);
-    let swept = tokio::task::spawn_blocking(move || {
-        sweep_then_retire(&OsView, leader, STOP_PROOF_BOUND, CONFIRM_POLL, &held)
-    })
-    .await
-    .unwrap_or(false);
-    // A sweep task that panicked retired nothing: nothing is signalled after
-    // it either.
-    authority.retire_after(|| ());
+    #[cfg(unix)]
+    let swept = {
+        let (leader, authority) = by;
+        let held = Arc::clone(&authority);
+        let swept = tokio::task::spawn_blocking(move || {
+            sweep_then_retire(&OsView, leader, STOP_PROOF_BOUND, CONFIRM_POLL, &held)
+        })
+        .await
+        .unwrap_or(false);
+        // A sweep task that panicked retired nothing: nothing is signalled after
+        // it either.
+        authority.retire_after(|| ());
+        swept
+    };
+    #[cfg(windows)]
+    let swept = {
+        let (job, first) = by;
+        tokio::task::spawn_blocking(move || {
+            crate::platform::proc::end_job(&job, Some(first), STOP_PROOF_BOUND)
+        })
+        .await
+        .unwrap_or(false)
+    };
     close().await;
     swept
 }
@@ -3944,7 +4238,6 @@ async fn record_blocking(journal: &WorkJournal, events: Vec<Event>) -> bool {
 /// had done with the request then ([`crate::telemetry::shim::ack_outcome`],
 /// `None` without a request), and for a different conversation the one the
 /// agent reported.
-#[cfg(unix)]
 #[derive(Debug)]
 struct Unconfirmed {
     failure: RestoreFailure,
@@ -3960,7 +4253,6 @@ struct Unconfirmed {
 /// it asks before its session starts, such as whether to trust its folder
 /// (PRD #2905). Kept once seen: one answered just before the time ran out
 /// took that time too.
-#[cfg(unix)]
 struct StartupQuestionSeen<'a> {
     state: &'a crate::state::SharedState,
     pane: &'a str,
@@ -3968,7 +4260,6 @@ struct StartupQuestionSeen<'a> {
     seen: bool,
 }
 
-#[cfg(unix)]
 impl<'a> StartupQuestionSeen<'a> {
     fn new(state: &'a crate::state::SharedState, pane: &'a str, agent_id: &'a str) -> Self {
         Self {
@@ -4017,7 +4308,6 @@ impl<'a> StartupQuestionSeen<'a> {
 ///
 /// Issue #3023: running out of time at a question the agent asks before its
 /// session starts is told apart ([`Unconfirmed::at_question`]).
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn confirm(
     registry: &AgentPtyRegistry,
@@ -4147,9 +4437,20 @@ async fn confirm(
     }
 }
 
+/// How long a restore waits for room in the journal's queue for the
+/// conversation it confirmed.
+const SESSION_HANDOFF: Duration = Duration::from_secs(10);
+
+/// How long after an applied request the shim may still say that the system
+/// refused to start the program. It says so right after the failed start.
+///
+/// The limit: Windows can take longer than this to refuse, for example while an
+/// antivirus program scans the file. The start over is then reported as done
+/// although nothing runs.
+const START_REFUSED_WITHIN: Duration = Duration::from_secs(1);
+
 /// Why [`confirm_fresh`] gave up: the refusal to answer, and the
 /// conversation the agent reported, when it reported one.
-#[cfg(unix)]
 #[derive(Debug)]
 struct Unfresh {
     reason: RestoreRefusal,
@@ -4177,7 +4478,10 @@ struct Unfresh {
 /// naming another conversation is the one confirmed. When none comes in
 /// time, the shim's acknowledgement settles it, as it does without
 /// `old_session`.
-#[cfg(unix)]
+///
+/// PRD #2828: with nothing else to wait for, the acknowledgement is believed
+/// only once it has stood for [`START_REFUSED_WITHIN`]: the shim writes it
+/// before it starts the program, and takes it back when the system refuses.
 #[allow(clippy::too_many_arguments)]
 async fn confirm_fresh(
     registry: &AgentPtyRegistry,
@@ -4196,6 +4500,7 @@ async fn confirm_fresh(
         reason: RestoreRefusal::NotFresh,
         seen,
     };
+    let mut applied_at: Option<Instant> = None;
     let mut question = StartupQuestionSeen::new(state, pane, agent_id);
     loop {
         let state = ack_state(acks, token);
@@ -4209,6 +4514,7 @@ async fn confirm_fresh(
             let reason = match ack_outcome(acks, token) {
                 ShimOutcome::SessionIdInvalid => RestoreRefusal::NotFresh,
                 ShimOutcome::CommandPrompt => RestoreRefusal::CommandPrompt,
+                ShimOutcome::ProgramNotStarted => RestoreRefusal::ProgramNotStarted,
                 _ => RestoreRefusal::CommandReopens,
             };
             return Err(Unfresh { reason, seen });
@@ -4223,7 +4529,12 @@ async fn confirm_fresh(
             }
             // Nothing to tell it from the old conversation by: the
             // acknowledgement is the check.
-            (AckState::Resumed, None, None) if old_session.is_none() => return Ok(None),
+            (AckState::Resumed, None, None) if old_session.is_none() => {
+                let applied = *applied_at.get_or_insert_with(Instant::now);
+                if applied.elapsed() >= START_REFUSED_WITHIN {
+                    return Ok(None);
+                }
+            }
             (AckState::Resumed, Some(new), Some(seen)) => {
                 return if seen == new {
                     Ok(Some(seen))
@@ -4240,6 +4551,18 @@ async fn confirm_fresh(
         }
         if registry.agent_record_any(agent_id).is_none() || registry.pane_occupant_has_exited(pane)
         {
+            // Read again: the shim says that the program did not start right
+            // before it ends, which can be after `state` was read.
+            if ack_outcome(acks, token) == ShimOutcome::ProgramNotStarted {
+                return Err(Unfresh {
+                    reason: RestoreRefusal::ProgramNotStarted,
+                    seen: None,
+                });
+            }
+            // It did start, and has ended since: a fresh start all the same.
+            if applied_at.is_some() {
+                return Ok(None);
+            }
             return Err(not_fresh(None));
         }
         let asked = question.look().await;
@@ -4267,7 +4590,6 @@ async fn confirm_fresh(
 }
 
 /// Seconds since the Unix epoch, now.
-#[cfg(unix)]
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4282,7 +4604,6 @@ fn now_secs() -> u64 {
 /// agents; only a client's own plain start can be a person's shell, and only
 /// when neither its agent type nor its command names an agent (review
 /// finding R6).
-#[cfg_attr(not(unix), allow(dead_code))]
 fn migrated_pane_kind(
     record: &LaunchRecord,
     tab_membership: Option<&crate::agent_pty::TabMembership>,
@@ -4302,9 +4623,57 @@ fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
     crate::agent_registry::spec(agent).resume.map(|r| r.program)
 }
 
+#[cfg(all(test, windows))]
+#[path = "agent_restore_windows_tests.rs"]
+mod windows_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project_resolve::folder_links::{link_folder, unlink_folder};
+
+    /// Scenario: a team lead's folder was opened through a link, and the link
+    /// leads to another folder by the time the lead's instructions are written.
+    /// They are refused and left in neither folder; with the link back, they are
+    /// written where the lead starts, and removed again unless they are kept.
+    #[test]
+    fn a_leads_instructions_are_only_written_where_it_starts() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (own, other) = (tmp.path().join("own"), tmp.path().join("other"));
+        for folder in [&own, &other] {
+            std::fs::create_dir_all(folder.join(".dot-agent-deck")).unwrap();
+        }
+        std::fs::write(
+            own.join(".dot-agent-deck.toml"),
+            "[[orchestrations]]\nname = \"t\"\n[[orchestrations.roles]]\nname = \"lead\"\n\
+             command = \"cat\"\nstart = true\n",
+        )
+        .unwrap();
+        let config = crate::project_config::load_project_config(&own)
+            .unwrap()
+            .unwrap()
+            .orchestrations
+            .remove(0);
+        let held =
+            crate::project_resolve::VerifiedProjectDir::open(&own.canonicalize().unwrap()).unwrap();
+        let written = |folder: &Path| {
+            std::fs::read_dir(folder.join(".dot-agent-deck"))
+                .unwrap()
+                .count()
+        };
+        let link = tmp.path().join("link");
+        link_folder(&other, &link);
+        assert!(LeadBrief::write(&config, &link, &held, "task").is_err());
+        assert_eq!((written(&own), written(&other)), (0, 0));
+
+        unlink_folder(&link);
+        link_folder(&own, &link);
+        let (brief, told) = LeadBrief::write(&config, &link, &held, "task").unwrap();
+        assert!(told.starts_with("Read .dot-agent-deck/"), "{told}");
+        assert_eq!((written(&own), written(&other)), (1, 0));
+        drop(brief);
+        assert_eq!(written(&own), 0);
+    }
 
     /// R6: a kindless record of a scheduled fire's pane (a plain agent item
     /// with a launcher) comes back as an agent's pane, even when its command
@@ -4343,17 +4712,37 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     mod folder_recovery {
         use super::*;
         use crate::launch_records::FolderIdentity;
-        use std::os::unix::fs::PermissionsExt;
+
+        /// Make `path` a folder of this account alone, as a restore asks.
+        fn create_own(path: &Path) {
+            std::fs::create_dir(path).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+
+        /// The folder `path`, held open.
+        fn open(path: &Path) -> std::fs::File {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+                options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            options.open(path).unwrap()
+        }
 
         fn project() -> (tempfile::TempDir, std::path::PathBuf) {
             let root = crate::test_temp::tempdir().unwrap();
             let path = root.path().join("project");
-            std::fs::create_dir(&path).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            create_own(&path);
             (root, path.canonicalize().unwrap())
         }
 
@@ -4391,11 +4780,10 @@ mod tests {
 
         fn recreate(path: &Path) -> std::fs::File {
             // Hold the deleted inode so the filesystem cannot immediately reuse it.
-            let original = std::fs::File::open(path).unwrap();
+            let original = open(path);
             let before = FolderIdentity::of_open_dir(&original).unwrap();
             std::fs::remove_dir(path).unwrap();
-            std::fs::create_dir(path).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            create_own(path);
             assert_ne!(before.ino, FolderIdentity::of_path(path).unwrap().ino);
             original
         }
@@ -4544,14 +4932,13 @@ mod tests {
         fn a_retargeted_symlink_still_refuses_restore() {
             let (root, path) = project();
             let other = root.path().join("other-project");
-            std::fs::create_dir(&other).unwrap();
-            std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
+            create_own(&other);
             let alias = root.path().join("alias");
-            std::os::unix::fs::symlink(&path, &alias).unwrap();
+            link_folder(&path, &alias);
             let launch = record(&alias);
             assert_eq!(forecast(root.path(), &launch), vec![]);
-            std::fs::remove_file(&alias).unwrap();
-            std::os::unix::fs::symlink(&other, &alias).unwrap();
+            unlink_folder(&alias);
+            link_folder(&other, &alias);
             assert_eq!(
                 forecast(root.path(), &launch),
                 vec![(0, RestoreReason::FolderMoved)]
@@ -4570,6 +4957,49 @@ mod tests {
                 forecast(root.path(), &launch),
                 vec![(0, RestoreReason::FolderMissing)]
             );
+        }
+
+        /// Scenario: an agent of a team and an agent on its own ran in a folder on a disk that suits no team. The forecast says of the team's agent that it does not come back there, and a restore of it is refused with the disk's own reason, for the deck and for a person. The other agent comes back.
+        #[test]
+        fn a_teams_agent_on_a_disk_that_suits_no_team_is_refused() {
+            use crate::orchestrator_context::TEAM_FOLDER_REFUSAL;
+            let (root, path) = project();
+            let single = record(&path);
+            let mut of_a_team = single.clone();
+            of_a_team.orchestration = Some("team".into());
+            let start = |record: &LaunchRecord, auto: bool| {
+                folder_to_start_in(
+                    record.cwd.as_deref().unwrap(),
+                    record.cwd_identity,
+                    record.orchestration.is_some(),
+                    auto,
+                )
+                .map(|_| ())
+            };
+            assert_eq!(forecast(root.path(), &of_a_team), vec![]);
+            assert_eq!(start(&of_a_team, true), Ok(()));
+
+            let why = "move the project to an NTFS disk: it is on a FAT one";
+            TEAM_FOLDER_REFUSAL.with(|refusal| *refusal.borrow_mut() = Some(why.into()));
+            assert_eq!(
+                forecast(root.path(), &of_a_team),
+                vec![(0, RestoreReason::TeamFolder)]
+            );
+            for auto in [true, false] {
+                assert_eq!(
+                    start(&of_a_team, auto),
+                    Err((RestoreRefusal::TeamFolder, Some(format!("Refused: {why}"))))
+                );
+                assert_eq!(start(&single, auto), Ok(()));
+            }
+            assert_eq!(forecast(root.path(), &single), vec![]);
+            let cwd = single.cwd.as_deref().unwrap();
+            assert_eq!(
+                folder_nobody_restores_in(cwd, true),
+                Some(RestoreReason::TeamFolder)
+            );
+            assert_eq!(folder_nobody_restores_in(cwd, false), None);
+            TEAM_FOLDER_REFUSAL.with(|refusal| *refusal.borrow_mut() = None);
         }
 
         /// Scenario: Give an agent's launch record a different device number and a different birth time while its project keeps its inode, as another directory with the same inode number on another device would look after a reboot. The stop forecast must refuse it as folder-moved, and the record must not share a folder with one taken now.
@@ -4893,7 +5323,6 @@ mod tests {
     /// PRD #1790 stage 3 (audit F2): an attempt, and a conversation, are
     /// claimed once across every claimer of one state directory, and a
     /// released claim leaves no file behind and can be taken again.
-    #[cfg(unix)]
     #[test]
     fn a_claim_holds_its_attempt_and_conversation_against_a_second_claimer() {
         const SESSION: &str = "fedcba98-7654-4321-8fab-0123456789ab";
@@ -4919,17 +5348,21 @@ mod tests {
             "a released claim leaves nothing behind"
         );
         assert!(claim::take(state.path(), &two, Some(SESSION)).is_ok());
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        #[cfg(windows)]
+        crate::project_resolve::folder_links::windows_folders::assert_owner_only(&dir);
     }
 
     /// PRD #1790 stage 3 (audit F2): a claim file opened before its holder
     /// released it, and locked after, is not the claim any more: the name
     /// was removed, so locking the old file claims nothing.
-    #[cfg(unix)]
     #[test]
     fn a_claim_file_released_after_it_was_opened_claims_nothing() {
         let state = crate::test_temp::tempdir().unwrap();
@@ -5507,6 +5940,9 @@ mod tests {
             ts_ms: 1,
             pid,
             pid_start,
+            job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,
@@ -5649,6 +6085,9 @@ mod tests {
             ts_ms: 1,
             pid,
             pid_start,
+            job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,
@@ -5725,6 +6164,9 @@ mod tests {
             ts_ms: 1,
             pid: None,
             pid_start: None,
+            job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,
@@ -5784,19 +6226,96 @@ mod tests {
         );
     }
 
-    /// A fence marker of a survivor that cannot be proven gone: a leader
-    /// pid no process holds would be, so the test's own process stands in
-    /// for the survivor.
-    #[cfg(unix)]
-    fn survivor_marker(from: &AttemptId, sessions: &[&str], unknown: bool) -> claim::Marker {
-        let me = std::process::id();
+    /// What a fence marker or a launch record names an agent by: its first
+    /// process and, on Windows, the job that holds whatever it started.
+    #[derive(Clone)]
+    struct Named {
+        pid: u32,
+        start: Option<u64>,
+        job: Option<String>,
+    }
+
+    /// An agent of which nothing is left: no process holds this pid, and no
+    /// job has this name.
+    fn gone_agent() -> Named {
+        Named {
+            pid: i32::MAX as u32,
+            start: Some(1),
+            job: cfg!(windows).then(|| format!(r"Global\dot-agent-deck-agent-{}", "0".repeat(32))),
+        }
+    }
+
+    /// An agent that runs until this is dropped: the test's own process, and
+    /// on Windows, where the job has to hold it, one of its own.
+    struct RunningAgent {
+        named: Named,
+        #[cfg(windows)]
+        child: std::process::Child,
+        #[cfg(windows)]
+        _job: crate::platform::proc::AgentProcessGroup,
+    }
+
+    impl RunningAgent {
+        #[cfg(unix)]
+        fn start() -> Self {
+            let pid = std::process::id();
+            let start = crate::platform::proc::process_start_of(pid);
+            Self {
+                named: Named {
+                    pid,
+                    start,
+                    job: None,
+                },
+            }
+        }
+
+        #[cfg(windows)]
+        fn start() -> Self {
+            let child = std::process::Command::new("ping.exe")
+                .args(["-n", "61", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("start ping");
+            let pid = child.id();
+            let job = crate::platform::proc::AgentProcessGroup::adopt(Some(pid));
+            Self {
+                named: Named {
+                    pid,
+                    start: crate::platform::proc::process_start_of(pid),
+                    job: Some(job.held_by().expect("the job has a name").to_string()),
+                },
+                child,
+                _job: job,
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for RunningAgent {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// A fence marker that names `agent`, or no agent.
+    fn fence_marker(
+        from: &AttemptId,
+        sessions: &[&str],
+        unknown: bool,
+        agent: Option<&Named>,
+    ) -> claim::Marker {
         claim::Marker {
             from: from.clone(),
             to: None,
             pane: None,
             launch_nonce: None,
-            pid: Some(me),
-            pid_start: crate::platform::proc::process_start_of(me),
+            pid: agent.map(|agent| agent.pid),
+            pid_start: agent.and_then(|agent| agent.start),
+            #[cfg(windows)]
+            job: agent.and_then(|agent| agent.job.clone()),
+            #[cfg(windows)]
+            boot: None,
             sessions: sessions.iter().map(|s| s.to_string()).collect(),
             unknown,
             kind: Some(AgentType::Pi),
@@ -5807,7 +6326,6 @@ mod tests {
     /// lock is held by one request at a time, from this daemon or another
     /// (a second descriptor stands in for the other daemon), and is free
     /// again once dropped; its file stays.
-    #[cfg(unix)]
     #[test]
     fn one_restore_acts_at_a_time_per_state_directory() {
         let state = crate::test_temp::tempdir().unwrap();
@@ -5840,7 +6358,6 @@ mod tests {
     /// that conversation, and, for a survivor whose conversation is not
     /// known, every conversation of its kind; the claim being released does
     /// not lift it, nor does a claim on the conversation being free.
-    #[cfg(unix)]
     #[test]
     fn a_fence_marker_is_written_while_another_request_holds_its_conversation() {
         const U: &str = "a7000000-89ab-4cde-8fab-0123456789ab";
@@ -5849,8 +6366,9 @@ mod tests {
         let dry_run = AttemptId::parse("r-fence/2").unwrap();
         // The other request's claim on U, held across the failure.
         let held = claim::take(state.path(), &dry_run, Some(U)).expect("free");
-        claim::place_marker(state.path(), &survivor_marker(&from, &[U], true))
-            .expect("placed beside the claim");
+        let survivor = RunningAgent::start();
+        let marker = fence_marker(&from, &[U], true, Some(&survivor.named));
+        claim::place_marker(state.path(), &marker).expect("placed beside the claim");
         let running = |_: &claim::Marker| false;
         let markers = claim::Markers::read(state.path());
         assert!(!markers.unreadable());
@@ -5869,7 +6387,7 @@ mod tests {
             markers.fenced(U, Some(&AgentType::Codex), &running),
             "the claim's release does not lift it"
         );
-        // A marker on the survivor this test is: not gone.
+        // The survivor still runs: not gone.
         let read = claim::Markers::read(state.path());
         assert!(read.fenced(U, None, &|m| marker_gone(m, &[])));
         assert_eq!(read.lift_gone(state.path(), &|m| marker_gone(m, &[])), 0);
@@ -5878,23 +6396,14 @@ mod tests {
     /// PRD #1790 stage 3 (round 5, R1): a marker outlives the daemon that
     /// wrote it, and is lifted only once the agent it names is proven gone;
     /// one that cannot be read fails closed.
-    #[cfg(unix)]
     #[test]
     fn a_fence_marker_lifts_only_once_its_agent_is_gone_and_an_unreadable_one_fences() {
         const U: &str = "a8000000-89ab-4cde-8fab-0123456789ab";
         let state = crate::test_temp::tempdir().unwrap();
         let from = AttemptId::parse("r-lift/1").unwrap();
-        let mut gone = survivor_marker(&from, &[U], false);
-        // No process holds this pid.
-        gone.pid = Some(i32::MAX as u32);
-        gone.pid_start = Some(1);
+        let gone = fence_marker(&from, &[U], false, Some(&gone_agent()));
         claim::place_marker(state.path(), &gone).unwrap();
-        let unknown = claim::Marker {
-            pid: None,
-            pid_start: None,
-            to: None,
-            ..survivor_marker(&from, &[U], false)
-        };
+        let unknown = fence_marker(&from, &[U], false, None);
         claim::place_marker(state.path(), &unknown).unwrap();
         let read = claim::Markers::read(state.path());
         let check = |m: &claim::Marker| marker_gone(m, &[]);
@@ -5926,12 +6435,11 @@ mod tests {
     /// conversation a marker fences (`session-in-use`) and a restore or
     /// start over of the attempt whose failure the marker holds
     /// (`still-running`), as they do for the journal's own fence.
-    #[cfg(unix)]
     #[test]
     fn a_fence_marker_refuses_like_a_recorded_failure() {
         let from = AttemptId::parse("r-mark/1").unwrap();
         let state = crate::test_temp::tempdir().unwrap();
-        claim::place_marker(state.path(), &survivor_marker(&from, &["u"], false)).unwrap();
+        claim::place_marker(state.path(), &fence_marker(&from, &["u"], false, None)).unwrap();
         let markers = claim::Markers::read(state.path());
         let running = |_: &claim::Marker| false;
         let proven = |_: &claim::Marker| true;
@@ -5945,15 +6453,12 @@ mod tests {
     /// PRD #1790 stage 3 (round 6, B1): a start's fence is on disk before
     /// its spawn runs, and a fence that cannot be written starts nothing:
     /// the request is refused `spawn-failed` and the spawn is never called.
-    #[cfg(unix)]
     #[test]
     fn a_fence_that_cannot_be_written_before_the_spawn_starts_nothing() {
         let from = AttemptId::parse("r-pre/1").unwrap();
         let marker = claim::Marker {
-            pid: None,
-            pid_start: None,
             pane: Some("restored-pre-1".to_string()),
-            ..survivor_marker(&from, &["u"], true)
+            ..fence_marker(&from, &["u"], true, None)
         };
         // A state directory that is a file: nothing can be written in it.
         let root = crate::test_temp::tempdir().unwrap();
@@ -5974,15 +6479,9 @@ mod tests {
         assert!(!claim::Markers::read(state.path()).fenced("u", None, &|_| false));
     }
 
-    /// A launch record for the marker tests: attempt `attempt`, process
-    /// `pid` started at `start`, carrying the launch nonce `nonce`.
-    #[cfg(unix)]
-    fn nonce_record(
-        attempt: &str,
-        nonce: Option<&str>,
-        pid: u32,
-        start: Option<u64>,
-    ) -> LaunchRecord {
+    /// A launch record for the marker tests: attempt `attempt` of `agent`,
+    /// carrying the launch nonce `nonce`.
+    fn nonce_record(attempt: &str, nonce: Option<&str>, agent: &Named) -> LaunchRecord {
         LaunchRecord {
             pane_kind: None,
             authoring_kind: None,
@@ -6000,8 +6499,11 @@ mod tests {
             orchestration: None,
             orchestration_id: None,
             ts_ms: 0,
-            pid: Some(pid),
-            pid_start: start,
+            pid: Some(agent.pid),
+            pid_start: agent.start,
+            job: agent.job.clone(),
+            boot: None,
+            elevated: None,
             launch_nonce: nonce.map(str::to_string),
             outside_launcher: false,
             seat: None,
@@ -6014,18 +6516,15 @@ mod tests {
     /// record: the one record carrying the nonce, proven gone. A record
     /// still running, no record, a record of another nonce, or two records
     /// of the nonce keep it.
-    #[cfg(unix)]
     #[test]
     fn a_pre_spawn_marker_narrows_in_place_and_lifts_by_its_launch_nonce() {
         const NONCE: &str = "00112233445566778899aabbccddeeff";
         let state = crate::test_temp::tempdir().unwrap();
         let from = AttemptId::parse("r-pane/1").unwrap();
         let wide = claim::Marker {
-            pid: None,
-            pid_start: None,
             pane: Some("restored-pane-1".to_string()),
             launch_nonce: Some(NONCE.to_string()),
-            ..survivor_marker(&from, &["u"], true)
+            ..fence_marker(&from, &["u"], true, None)
         };
         let placed = claim::place_marker(state.path(), &wide).unwrap();
         let narrow = claim::Marker {
@@ -6047,11 +6546,10 @@ mod tests {
             .count();
         assert_eq!(files, 1, "narrowed in place");
 
-        let me = std::process::id();
-        let mine = crate::platform::proc::process_start_of(me);
-        let gone = nonce_record("r-later/7", Some(NONCE), i32::MAX as u32, Some(1));
-        let alive = nonce_record("r-later/7", Some(NONCE), me, mine);
-        let other = nonce_record("r-later/7", Some("ff"), i32::MAX as u32, Some(1));
+        let running_agent = RunningAgent::start();
+        let gone = nonce_record("r-later/7", Some(NONCE), &gone_agent());
+        let alive = nonce_record("r-later/7", Some(NONCE), &running_agent.named);
+        let other = nonce_record("r-later/7", Some("ff"), &gone_agent());
         assert!(marker_gone(&narrow, std::slice::from_ref(&gone)));
         assert!(!marker_gone(&narrow, std::slice::from_ref(&alive)));
         assert!(!marker_gone(&narrow, std::slice::from_ref(&other)));
@@ -6082,30 +6580,26 @@ mod tests {
     /// its attempt, the lookup is by that attempt alone, and a gone record
     /// sharing the pane or the nonce makes it neither ambiguous nor lifts
     /// it.
-    #[cfg(unix)]
     #[test]
     fn an_older_launch_in_the_same_pane_does_not_lift_a_new_marker() {
         const PANE: &str = "sched-restored-a-long-name-0";
         const NEW: &str = "0123456789abcdef0123456789abcdef";
         let from = AttemptId::parse("r-old/3").unwrap();
         let marker = claim::Marker {
-            pid: None,
-            pid_start: None,
             pane: Some(PANE.to_string()),
             launch_nonce: Some(NEW.to_string()),
-            ..survivor_marker(&from, &["u"], true)
+            ..fence_marker(&from, &["u"], true, None)
         };
-        let me = std::process::id();
-        let mine = crate::platform::proc::process_start_of(me);
+        let running_agent = RunningAgent::start();
         // The older launch in this pane: written before nonces, finished.
-        let older = nonce_record("r-old/3", None, i32::MAX as u32, Some(1));
+        let older = nonce_record("r-old/3", None, &gone_agent());
         assert!(
             !marker_gone(&marker, std::slice::from_ref(&older)),
             "an older launch in the same pane proves nothing"
         );
         // The new launch's record: running keeps it, gone lifts it.
-        let new_running = nonce_record("r-new/1", Some(NEW), me, mine);
-        let new_gone = nonce_record("r-new/1", Some(NEW), i32::MAX as u32, Some(1));
+        let new_running = nonce_record("r-new/1", Some(NEW), &running_agent.named);
+        let new_gone = nonce_record("r-new/1", Some(NEW), &gone_agent());
         assert!(!marker_gone(&marker, &[older.clone(), new_running.clone()]));
         assert!(marker_gone(&marker, &[older.clone(), new_gone.clone()]));
         // Narrowed to its attempt: that attempt's record alone decides.
@@ -6115,7 +6609,7 @@ mod tests {
         };
         assert!(!marker_gone(&to, &[older.clone(), new_running.clone()]));
         assert!(marker_gone(&to, &[older.clone(), new_gone.clone()]));
-        let unrelated = nonce_record("r-other/2", Some(NEW), i32::MAX as u32, Some(1));
+        let unrelated = nonce_record("r-other/2", Some(NEW), &gone_agent());
         assert!(
             !marker_gone(&to, &[unrelated.clone(), new_running]),
             "a gone record of another attempt does not lift it"
@@ -6140,33 +6634,98 @@ mod tests {
         }
     }
 
+    /// PRD #2828: a start over with no conversation to compare believes the
+    /// shim's acknowledgement only once it has stood for a moment: the system
+    /// can still refuse the program, and the shim then takes it back. One that
+    /// stands is a fresh start.
+    #[tokio::test]
+    async fn a_start_over_is_not_confirmed_when_its_program_is_then_refused() {
+        use crate::telemetry::shim::{REFUSED_PROGRAM_NOT_STARTED, REFUSED_SUFFIX, open_acks};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let waits = if cfg!(windows) {
+            "ping -n 31 127.0.0.1"
+        } else {
+            "sleep 30"
+        };
+        let agent = registry
+            .spawn_agent(SpawnOptions {
+                command: Some(waits),
+                ..SpawnOptions::default()
+            })
+            .unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
+        let acks = open_acks(&dir.path().join("bin"), true).unwrap();
+        let write = |name: String, body: &str| {
+            use std::io::Write as _;
+            let mut file = acks.create_new_owner_only(&name).unwrap();
+            file.write_all(body.as_bytes()).unwrap();
+        };
+        let state: crate::state::SharedState = Default::default();
+        let confirm = |token: &'static str| {
+            confirm_fresh(
+                &registry,
+                &state,
+                "no-pane",
+                &agent,
+                (&acks, token),
+                None,
+                None,
+                Duration::from_secs(10),
+            )
+        };
+
+        write("refused-token".into(), "codex");
+        let (refused, ()) = tokio::join!(confirm("refused-token"), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            write(
+                format!("refused-token{REFUSED_SUFFIX}"),
+                REFUSED_PROGRAM_NOT_STARTED,
+            );
+        });
+        assert_eq!(
+            refused.expect_err("nothing was started").reason,
+            RestoreRefusal::ProgramNotStarted
+        );
+
+        write("applied-token".into(), "codex");
+        assert_eq!(confirm("applied-token").await.unwrap(), None);
+        registry.shutdown_all();
+    }
+
     /// PRD #1790 stage 3 (round 7, B2): a spawn refused after its fork (the
     /// race a shutdown or an admission freeze wins, injected here) returns
     /// an error, and the fork watch armed around it reports the child it
     /// started, by pid and start time. A spawn that fails before its fork
     /// reports nothing started.
-    #[cfg(unix)]
     #[test]
     fn a_spawn_refused_after_its_fork_reports_the_child_it_started() {
         use crate::agent_pty::{FAULT_SPAWN_BEFORE_PUBLISH, ForkWatch, Forked, TestFault};
         let registry = Arc::new(AgentPtyRegistry::new());
         registry.inject_fault_for_test(FAULT_SPAWN_BEFORE_PUBLISH, TestFault::Fail);
         let watch = ForkWatch::arm();
+        let waits = if cfg!(windows) {
+            "ping -n 31 127.0.0.1"
+        } else {
+            "sleep 30"
+        };
         let spawned = registry.spawn_agent(SpawnOptions {
-            command: Some("sleep 30"),
+            command: Some(waits),
             ..SpawnOptions::default()
         });
         let forked = watch.forked();
         assert!(spawned.is_err(), "refused after its fork");
-        let Forked::Child(Some(leader)) = forked else {
-            panic!("the child it started is reported: {forked:?}");
+        let pid = match &forked {
+            Forked::Child(Some(leader)) if cfg!(unix) => leader.pid,
+            #[cfg(windows)]
+            Forked::Held { first, .. } => first.0,
+            _ => panic!("the child it started is reported: {forked:?}"),
         };
-        assert!(leader.pid > 0);
+        assert!(pid > 0);
         assert!(registry.agent_ids().is_empty(), "nothing published");
 
         let watch = ForkWatch::arm();
         let spawned = registry.spawn_agent(SpawnOptions {
-            command: Some("sleep 30"),
+            command: Some(waits),
             cwd: Some("/nonexistent/dot-agent-deck-round-7"),
             ..SpawnOptions::default()
         });
@@ -6210,6 +6769,37 @@ mod tests {
             !survivor.signalled(),
             "nothing signalled once the leader is gone"
         );
+    }
+
+    /// PRD #2828: on Windows a failed spawn's fence lifts once the job its
+    /// child was put in is empty, and what still runs in it is ended first. A
+    /// child that was put in none, or in one the deck did not name, keeps it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_failed_spawn_lifts_its_marker_only_once_its_job_is_empty() {
+        use crate::agent_pty::Forked;
+        use crate::platform::proc::SessionMember;
+        assert!(failed_spawn_left_nothing(Forked::Nothing).await);
+        assert!(!failed_spawn_left_nothing(Forked::Child(None)).await);
+
+        let mut agent = RunningAgent::start();
+        let pid = agent.named.pid;
+        let start = agent.named.start.expect("it runs");
+        let alone = Forked::Child(Some(SessionMember { pid, start }));
+        assert!(!failed_spawn_left_nothing(alone).await);
+        let held = |job: &str| Forked::Held {
+            job: job.to_string(),
+            first: (pid, start),
+        };
+        assert!(!failed_spawn_left_nothing(held("some-other-job")).await);
+        assert!(
+            agent.child.try_wait().unwrap().is_none(),
+            "ended without its job"
+        );
+
+        let job = agent.named.job.clone().expect("it has one");
+        assert!(failed_spawn_left_nothing(held(&job)).await);
+        assert!(agent.child.try_wait().unwrap().is_some(), "still running");
     }
 
     /// PRD #1790 stage 3 (round-4 F1): journal retention keeps a restore's
@@ -6405,6 +6995,9 @@ mod tests {
             ts_ms: 1,
             pid: None,
             pid_start: None,
+            job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: Some(crate::launch_records::RoleSeat {
@@ -6643,7 +7236,6 @@ mod tests {
     }
 
     /// Scenario: Two plain agents start in one daemon run, A in `a/repo` and B through `alias/repo` while `alias` points to `b`; the run stops, `alias` is retargeted to `a`, and B is brought back. Restoring A is refused `directory-in-use` beside live B, because B's predecessor recorded its folder in another spelling; one that recorded the same string is still a sibling, and one without exactly one launch record is not.
-    #[cfg(unix)]
     #[spec("journal/restore/255")]
     #[test]
     fn journal_restore_255_a_same_run_sibling_must_have_recorded_the_same_folder() {
@@ -6652,7 +7244,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("a/repo")).unwrap();
         std::fs::create_dir_all(root.path().join("b/repo")).unwrap();
         let alias = root.path().join("alias");
-        std::os::unix::fs::symlink(root.path().join("b"), &alias).unwrap();
+        link_folder(&root.path().join("b"), &alias);
         let (a_cwd, b_cwd) = (path("a/repo"), path("alias/repo"));
         let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
         let plain = |attempt: &AttemptId, cwd: &str| {
@@ -6672,8 +7264,8 @@ mod tests {
                 .same(&DirKey::of(Path::new(&b_cwd)).unwrap()),
             "premise: B's folder was another before the retarget"
         );
-        std::fs::remove_file(&alias).unwrap();
-        std::os::unix::fs::symlink(root.path().join("a"), &alias).unwrap();
+        unlink_folder(&alias);
+        link_folder(&root.path().join("a"), &alias);
         let read = restored(&[("r-two/1", "r-one/2")]);
         let sessions = Sessions::of(&read);
         let live = |run: &str| run == "r-two";
@@ -6729,7 +7321,6 @@ mod tests {
     }
 
     /// Scenario: Two members of one team start in one daemon run, A in `a/repo` and B through `alias/repo` while `alias` points to `b`; the run stops, `alias` is retargeted to `a`, and B is brought back. Restoring A is refused `directory-in-use` beside live B, because B's record spells its folder differently from A's, although both first ran in that run as members of one team; a member that recorded the same string is still a sibling, whether it shares A's run or only its first run, and a target record without a folder grants nothing.
-    #[cfg(unix)]
     #[spec("journal/restore/256")]
     #[test]
     fn journal_restore_256_a_team_sibling_must_have_recorded_the_same_folder() {
@@ -6738,7 +7329,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("a/repo")).unwrap();
         std::fs::create_dir_all(root.path().join("b/repo")).unwrap();
         let alias = root.path().join("alias");
-        std::os::unix::fs::symlink(root.path().join("b"), &alias).unwrap();
+        link_folder(&root.path().join("b"), &alias);
         let (a_cwd, b_cwd) = (path("a/repo"), path("alias/repo"));
         let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
         let member =
@@ -6749,8 +7340,8 @@ mod tests {
                 .same(&DirKey::of(Path::new(&b_cwd)).unwrap()),
             "premise: B's folder was another before the retarget"
         );
-        std::fs::remove_file(&alias).unwrap();
-        std::os::unix::fs::symlink(root.path().join("a"), &alias).unwrap();
+        unlink_folder(&alias);
+        link_folder(&root.path().join("a"), &alias);
         let live = |run: &str| run == "r-two";
 
         // The auditor's case: A = r-one/1 (target) and B = r-one/2 of one
@@ -6852,6 +7443,9 @@ mod tests {
             ts_ms: 1,
             pid: None,
             pid_start: None,
+            job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,
@@ -6889,15 +7483,12 @@ mod tests {
             sessions.folder_in_use(&target, &w, &with(&dotted), &live),
             "a `..` spelling"
         );
-        #[cfg(unix)]
-        {
-            let link = root.path().join("link");
-            std::os::unix::fs::symlink(&dir, &link).unwrap();
-            assert!(
-                sessions.folder_in_use(&target, &w, &with(link.to_str().unwrap()), &live),
-                "a symlink to the folder"
-            );
-        }
+        let link = root.path().join("link");
+        link_folder(&dir, &link);
+        assert!(
+            sessions.folder_in_use(&target, &w, &with(link.to_str().unwrap()), &live),
+            "a link to the folder"
+        );
         let gone = root.path().join("gone");
         assert!(
             sessions.folder_in_use(&target, &w, &with(gone.to_str().unwrap()), &live),
@@ -6938,13 +7529,11 @@ mod tests {
     /// PR #2646 audit N2: a journal holding a dispatched unit the daemon
     /// started over on its own (attempt `r-old/1` as `r-now/2`), its saved
     /// task not sent yet, and the unit's work.
-    #[cfg(unix)]
     fn saved_task_journal(state: &Path) -> (WorkJournal, WorkId) {
         saved_task_journal_with(state, crate::work_journal::JournalOptions::default())
     }
 
     /// [`saved_task_journal`], its journal opened with `options`.
-    #[cfg(unix)]
     fn saved_task_journal_with(
         state: &Path,
         options: crate::work_journal::JournalOptions,
@@ -7012,7 +7601,6 @@ mod tests {
     /// The works the interrupted work list shows from `journal` once no run
     /// is live: what a person sees after the daemon crashed, its successor
     /// agent with it.
-    #[cfg(unix)]
     fn listed_after_a_crash(journal: &WorkJournal) -> Vec<WorkId> {
         let read = journal.read().expect("read");
         crate::interrupted_work::derive(
@@ -7029,7 +7617,6 @@ mod tests {
 
     /// PR #2646 audit N2: a send whose record cannot be written posts
     /// nothing, and says why.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_saved_task_whose_send_cannot_be_recorded_is_not_posted() {
         use crate::deck_identity::DeckId;
@@ -7055,7 +7642,6 @@ mod tests {
     /// a daemon that crashes after posting it, before anything else is
     /// written, does not list the unit again to be sent its task a second
     /// time. Nor does a send that completed.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_saved_task_posted_before_a_crash_is_not_listed_again() {
         let state = crate::test_temp::tempdir().unwrap();
@@ -7082,7 +7668,6 @@ mod tests {
 
     /// PR #2646 audit N2: a post that fails after the send was recorded
     /// reopens the unit, so it is listed again once no agent holds its task.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_saved_task_whose_post_fails_is_listed_again() {
         let state = crate::test_temp::tempdir().unwrap();
@@ -7096,7 +7681,6 @@ mod tests {
     /// either says so, and a later send whose post fails too reopens the
     /// unit, the first send's close included, so it is listed again although
     /// no post ever succeeded.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_reopen_is_said_and_repaired_by_a_later_one() {
         use std::sync::Arc;

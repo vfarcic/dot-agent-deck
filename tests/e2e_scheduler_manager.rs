@@ -437,6 +437,96 @@ fn manager_004_run_now_fires_selected_task() {
     drop(scratch);
 }
 
+/// The daemon a deck started, halted so that it answers nothing until this is
+/// dropped.
+#[cfg(unix)]
+struct HaltedDaemon(libc::pid_t);
+
+#[cfg(unix)]
+impl HaltedDaemon {
+    fn of(deck: &TuiDeck) -> Self {
+        let stream = std::os::unix::net::UnixStream::connect(deck.attach_socket_path())
+            .expect("the deck's daemon is serving");
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&stream);
+        let pid = dot_agent_deck::platform::peercred::peer_pid_raw(fd).expect("its pid");
+        assert_ne!(pid, std::process::id());
+        let pid = pid as libc::pid_t;
+        // SAFETY: signals only the daemon that serves this deck's own socket.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        Self(pid)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HaltedDaemon {
+    fn drop(&mut self) {
+        // SAFETY: as in `of`; a halted daemon keeps its pid.
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
+    }
+}
+
+/// Scenario: Open the Schedules manager on two schedules, the first of which
+/// cannot start because a file is in the place of its folder's parent. Halt the
+/// daemon and press `r`: the status line says the schedule is starting, and `j`
+/// still moves the selection. Let the daemon go on: the status line says that
+/// the schedule was not started, and why.
+#[cfg(unix)]
+#[spec("scheduler/manager/019")]
+#[test]
+fn manager_019_run_now_keeps_the_manager_usable_and_shows_the_answer() {
+    let (scratch, sched_path) = scratch_with_schedules("");
+    let file = scratch.path().join("a-file");
+    std::fs::write(&file, b"in the way").unwrap();
+    let task = |name: &str, dir: &std::path::Path| {
+        format!(
+            "[[scheduled_tasks]]\nname = \"{name}\"\ncron = \"0 0 1 1 *\"\n\
+             working_dir = \"{}\"\ncommand = \"cat\"\nprompt = \"hello\"\nenabled = true\n\n",
+            dir.display()
+        )
+    };
+    std::fs::write(
+        &sched_path,
+        task("alpha", &file.join("below")) + &task("bravo", scratch.path()),
+    )
+    .unwrap();
+
+    let deck = TuiDeck::builder()
+        .with_env("DOT_AGENT_DECK_SCHEDULES", sched_path.to_string_lossy())
+        .with_pty_size(200, 40)
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    deck.send_keys(MANAGER_KEY);
+    deck.wait_for_string("▶ alpha");
+
+    let halted = HaltedDaemon::of(&deck);
+    deck.send_keys(b"r");
+    deck.wait_for_string("Starting schedule 'alpha'…");
+    deck.send_keys(b"j");
+    deck.wait_for_string("▶ bravo");
+    // On a starved machine the halt can outlast the request's own limit (5 s a
+    // step), and the answer is then that failure.
+    let gave_up = "Run-now failed:";
+    let grid = deck.snapshot_grid();
+    assert!(
+        grid.contains("Starting schedule 'alpha'…") || grid.contains(gave_up),
+        "the manager moved on while the daemon had not answered.\nGrid:\n{grid}"
+    );
+    drop(halted);
+    let answered = "Schedule 'alpha' not started: failed to create working_dir";
+    deck.wait_until_grid("the schedule's answer", |grid| {
+        grid.contains(answered) || grid.contains(gave_up)
+    });
+    if deck.snapshot_grid().contains(gave_up) {
+        // The daemon answers now, so the schedule is run once more.
+        eprintln!("manager_019: the request gave up while the daemon was halted; running it again");
+        deck.send_keys(b"k");
+        deck.wait_for_string("▶ alpha");
+        deck.send_keys(b"r");
+        deck.wait_for_string(answered);
+    }
+    drop(scratch);
+}
+
 /// Scenario: With a fixture global `schedules.toml` holding TWO enabled tasks
 /// (`alpha` then `bravo`), press `S` to open the manager. `alpha` (the first
 /// row) is auto-selected, so the `▶` selection marker sits on it. Left-click

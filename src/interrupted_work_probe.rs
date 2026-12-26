@@ -104,7 +104,7 @@ pub async fn run(
             name.to_string_lossy().into_owned(),
         ),
     };
-    cmd.current_dir(dir);
+    crate::platform::helper::HelperCommand::as_helper(cmd.current_dir(dir));
     let output = crate::worktree::output_bounded(
         cmd,
         &name,

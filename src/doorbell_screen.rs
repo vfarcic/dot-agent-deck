@@ -236,6 +236,22 @@ pub struct Composer {
     pub hidden: bool,
 }
 
+/// How an agent's redraw after a size change reads through ConPTY, which
+/// first repaints the old screen at the new size (PRD #2828,
+/// [`crate::evidence_state`]).
+#[derive(Clone, Copy)]
+pub enum ConptyRedraw {
+    /// Not measured: only the rules for a Unix PTY apply.
+    Unmeasured,
+    /// The profile's redraw marker comes through. A repaint after it is
+    /// ConPTY's and ends what the marker allowed.
+    Marker,
+    /// The marker does not come through: after a whole repaint, whether the
+    /// screen shows it was drawn for exactly this size. It must refuse every
+    /// screen drawn for another size and cut or padded to this one.
+    Repaint(fn(&vt100::Screen) -> bool),
+}
+
 /// The measured screen of one agent, across the releases its record lists.
 #[derive(Clone, Copy)]
 pub struct ScreenProfile {
@@ -263,6 +279,8 @@ pub struct ScreenProfile {
     /// Whether a frame, read straight off the parser's screen, ties itself to
     /// the terminal's width, given every width the terminal has had.
     pub width_witness: fn(&vt100::Screen, &WidthsSeen) -> bool,
+    /// What its redraw looks like through ConPTY.
+    pub conpty: ConptyRedraw,
     /// Whether a frame, read straight off the parser's screen, ties itself
     /// to the two widths of the current width's pair (the even width `2k`
     /// and `2k + 1`) without telling them apart. The evidence state counts
@@ -575,39 +593,102 @@ fn codex_ready(grid: &Grid) -> bool {
         && (footer_text.starts_with("? for shortcuts") || footer_text.contains("· ? for shortcuts"))
 }
 
-/// Codex's status line on its ready screen (issue #2130): the row just above
-/// the `? for shortcuts` row, below the composer, read from Codex's indent
-/// with its trailing blanks removed (`<model> <reasoning> · <directory>` by
-/// default, measured on 0.164.0 at 50 × 200 and 24 × 80, with and without a
-/// `/cd` or `/worktree`). `None` when the screen isn't [`codex_ready`], the
-/// row is blank or isn't below the composer, something is drawn in the
-/// indent, or a cell holds anything but one printable character one column
-/// wide: a wide character's second cell reads as nothing, which would
-/// misspell the line, so a line holding one isn't read at all.
+/// The most rows [`codex_status_line`] reads: Codex 0.178.0 wrapped its
+/// status line over at most three, and cut a longer one with `…` on the
+/// third (measured in panes 40 to 60 columns wide, PRD #2828).
+const CODEX_STATUS_ROWS: usize = 3;
+
+/// Codex's status line on its ready screen (issue #2130): the rows just above
+/// the `? for shortcuts` row, up to the blank row or the rule below the
+/// composer, each read from Codex's indent with its trailing blanks removed
+/// and joined with a `\n` (`<model> <reasoning> · <directory>` by default).
+/// 0.164.0 drew it on one row (measured at 50 × 200 and 24 × 80, with and
+/// without a `/cd` or `/worktree`); 0.178.0 wraps it once the thread's name
+/// makes it wider than the pane (PRD #2828). No row holds a `\n` of its own,
+/// so each one is where Codex broke the line, and what stood there (a blank,
+/// several, or nothing after a hyphen or a slash) isn't known. A wide
+/// character, or one joined from several, reads as
+/// [`crate::composer_probe::keymap::CODEX_UNREADABLE`]
+/// ([`codex_status_row`]).
+///
+/// `None` when the screen isn't [`codex_ready`], there is no such row or more
+/// than [`CODEX_STATUS_ROWS`], or a row can't be read.
 pub fn codex_status_line(grid: &Grid) -> Option<String> {
-    use unicode_width::UnicodeWidthChar;
     if !codex_ready(grid) {
         return None;
     }
     let composer = codex_composer(grid)?;
-    let row = grid.last_drawn_row()?.checked_sub(1)?;
-    if row <= composer.last_row
-        || (0..CODEX_INDENT).any(|c| grid.cell(row, c).is_none_or(|cell| !cell.blank()))
-    {
+    let footer = grid.last_drawn_row()?;
+    let mut lines = Vec::new();
+    for row in (composer.last_row + 1..footer).rev() {
+        let text = grid.row_text(row);
+        let text = text.trim();
+        if text.is_empty() || text.chars().all(|c| c == '─') {
+            break;
+        }
+        if lines.len() == CODEX_STATUS_ROWS {
+            return None;
+        }
+        lines.push(codex_status_row(grid, row)?);
+    }
+    lines.reverse();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// One row of [`codex_status_line`]. `None` when something is drawn in its
+/// indent, a cell holds a control character, a wide character isn't followed
+/// by the empty cell that is its second half, or a mark joined a `/`, `~`, `·`
+/// or blank: reading that as unreadable would hide that a folder starts
+/// there.
+///
+/// A cell that isn't one printable character one column wide reads as
+/// [`CODEX_UNREADABLE`], and a wide one's second half as nothing, so the text
+/// around it stands as Codex drew it: Codex moves the cursor after each wide
+/// character (measured on 0.178.0, PRD #2828). It doesn't after one it takes
+/// for narrow, so if this parser takes that one for wide, the rest of the row
+/// stands further right and its end may be gone. A row holding such a cell
+/// and drawn to its last column therefore ends with a [`CODEX_UNREADABLE`],
+/// and isn't read when it ends in a `·`, which that would hide.
+fn codex_status_row(grid: &Grid, row: u16) -> Option<String> {
+    use crate::composer_probe::keymap::CODEX_UNREADABLE;
+    use unicode_width::UnicodeWidthChar;
+    if (0..CODEX_INDENT).any(|c| grid.cell(row, c).is_none_or(|cell| !cell.blank())) {
         return None;
     }
     let cells = grid.cells.get(row as usize)?;
     let mut line = String::new();
-    for cell in cells.iter().skip(CODEX_INDENT as usize) {
-        let mut chars = cell.text.chars();
-        match (chars.next(), chars.next()) {
-            (None, _) => line.push(' '),
-            (Some(c), None) if !c.is_control() && c.width() == Some(1) => line.push(c),
-            _ => return None,
+    let mut unreadable = false;
+    let mut cells_left = cells.iter().skip(CODEX_INDENT as usize);
+    while let Some(cell) = cells_left.next() {
+        let Some(first) = cell.text.chars().next() else {
+            line.push(' ');
+            continue;
+        };
+        let joined = cell.text.chars().nth(1).is_some();
+        if cell.text.chars().any(char::is_control)
+            || (joined && (matches!(first, '/' | '~' | '·') || first.is_whitespace()))
+        {
+            return None;
+        }
+        let wide = first.width() == Some(2);
+        if wide && !cells_left.next().is_some_and(|half| half.text.is_empty()) {
+            return None;
+        }
+        if wide || first.width() != Some(1) || joined {
+            unreadable = true;
+            line.push(CODEX_UNREADABLE);
+        } else {
+            line.push(first);
         }
     }
-    let line = line.trim_end();
-    (!line.is_empty()).then(|| line.to_string())
+    let mut line = line.trim_end().to_string();
+    if unreadable && grid.row_extent(row) + 1 >= grid.cols {
+        if line.ends_with('·') {
+            return None;
+        }
+        line.push(CODEX_UNREADABLE);
+    }
+    Some(line)
 }
 
 /// Issue #2385: how far above the composer's prompt row [`turn_running`]
@@ -734,10 +815,18 @@ fn codex_transcript_user_line(grid: &Grid, line: &str) -> bool {
 /// width the generation's terminal has had). Either a padded edge row
 /// ([`padded_edge_row`]) of a shape Codex pads to the edge: a dialog's
 /// highlighted choice (`›` bold and inverse, then `N.`), or the dim
-/// `Worked for …` row under a finished turn, every cell dim. Or Codex's
-/// start-up logo ([`codex_logo`]) while the terminal has never had the other
-/// width of the pair that draws it in the same place; once it has, the logo
-/// is the profile's pair witness instead.
+/// `Worked for …` row under a finished turn, every cell dim. Or a rule of `─`
+/// from edge to edge that ended there ([`ended_rule_row`]), as 0.178.0 draws
+/// above and below its input box. Or the notice at the right edge of the last
+/// row ([`codex_notice_at_edge`]). Or Codex's start-up logo ([`codex_logo`])
+/// while the terminal has never had the other width of the pair that draws it
+/// in the same place; once it has, the logo is the profile's pair witness
+/// instead.
+///
+/// The rule and the notice are what a just-started 0.178.0 shows after a
+/// size change (issue #2940): it has no choice row and no finished turn, and
+/// once the terminal has had two widths its rule reads differently at each,
+/// so nothing else made such a frame Clean.
 fn codex_width_witness(screen: &vt100::Screen, seen: &WidthsSeen) -> bool {
     let (rows, cols) = crate::vt_grid::size(screen);
     let edge_row = (0..rows).any(|r| {
@@ -750,10 +839,47 @@ fn codex_width_witness(screen: &vt100::Screen, seen: &WidthsSeen) -> bool {
             choice || turn
         }
     });
-    if edge_row {
+    if edge_row || (0..rows).any(|r| ended_rule_row(screen, r)) || codex_notice_at_edge(screen) {
         return true;
     }
     codex_logo(screen) && !seen.had(cols ^ 1)
+}
+
+/// The notice Codex aligns right on the terminal's last row, `⚠ 1 warning ·
+/// f2 to view`, whole and one written blank short of the right edge: where
+/// 0.160.0, 0.164.0 and 0.169.0 drew it in every recorded frame that has one,
+/// and 0.179.0 through ConPTY (measured 2026-12-20 at 109, 110 and 120
+/// columns). It ties a screen ConPTY repainted to the size Codex drew for:
+/// shown in a wider pane the old notice ends further left, in a narrower one
+/// its end is cut off, and in a taller one it is not on the last row. A row
+/// that runs on from the one above is the end of a wider one, so it is no
+/// sign either.
+///
+/// **The deck relies on it, and Codex may stop drawing it**: it shows the
+/// notice only while it has a warning the user has not dismissed. In a deck's
+/// pane 0.179.0 has one because `wrap` starts it with `-c`. In the
+/// recordings of a Windows pane no other sign followed a size change, so
+/// without the notice the doorbell did not become ready there again.
+fn codex_notice_at_edge(screen: &vt100::Screen) -> bool {
+    let (rows, cols) = crate::vt_grid::size(screen);
+    let row = rows - 1;
+    let padded = screen
+        .cell(row, cols - 1)
+        .is_some_and(|c| c.contents() == " ");
+    if !padded || !row_ended(screen, row) || (row > 0 && screen.row_wrapped(row - 1)) {
+        return false;
+    }
+    let text: String = (0..cols - 1)
+        .filter_map(|c| screen.cell(row, c))
+        .map(|c| if c.has_contents() { c.contents() } else { " " })
+        .collect();
+    text.strip_suffix(" · f2 to view")
+        .and_then(|t| {
+            t.strip_suffix(" warnings")
+                .or_else(|| t.strip_suffix(" warning"))
+        })
+        .map(|t| t.trim_end_matches(|c: char| c.is_ascii_digit()))
+        .is_some_and(|t| t.ends_with("  ⚠ "))
 }
 
 /// Codex's logo before the first prompt, centred with its top row starting
@@ -799,6 +925,7 @@ pub static CODEX_PROFILE: ScreenProfile = ScreenProfile {
     redraw_marker: b"\x1b[?2026h\x1b[1;1H\x1b[J",
     rows_redraw_markers: &[],
     width_witness: codex_width_witness,
+    conpty: ConptyRedraw::Repaint(codex_notice_at_edge),
     pair_witness: codex_logo,
     agreement: true,
     min_cols: 80,
@@ -893,7 +1020,9 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
             }
         }
     }
-    let at_start = grid.cursor == (prompt_row, CLAUDE_INDENT);
+    let start = (prompt_row, CLAUDE_INDENT);
+    let painted = claude_painted_cursor(grid, prompt_row, close);
+    let at_start = grid.cursor == start || painted == Some(start);
     // Claude Code 2.1.353's light theme draws the placeholder in colour 240
     // and not dim (recorded 2026-12-20, `claude-2.1.353-menus-light-50x200`);
     // its dark theme and every earlier recording draw it dim.
@@ -904,11 +1033,12 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
     } else {
         grid.text_from(last_row, 0).chars().count() as u16
     };
-    let cursor_at_end = if text.is_empty() || placeholder_style {
-        at_start
+    let end = if text.is_empty() || placeholder_style {
+        start
     } else {
-        grid.cursor == (last_row, end_col)
+        (last_row, end_col)
     };
+    let cursor_at_end = grid.cursor == end || painted == Some(end);
     Some(Composer {
         prompt_row,
         last_row,
@@ -917,6 +1047,52 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
         cursor_at_end,
         hidden: blank_line,
     })
+}
+
+/// Whether `row`, where the terminal's cursor is, is one a shell left it on:
+/// a prompt, which starts in the first column, or an empty row. Claude Code
+/// indents its status row by two blanks in the Windows recordings.
+fn shell_row(grid: &Grid, row: u16) -> bool {
+    grid.row_extent(row) == 0
+        || (0..2).any(|col| grid.cell(row, col).is_some_and(|cell| !cell.blank()))
+}
+
+/// Where Claude Code paints a cursor of its own in the box, from `prompt_row`
+/// to the rule at `close`, while it hides the terminal's: 2.1.353 did so in
+/// each settled state recorded in a Windows pane (PRD #2828). It is one blank
+/// cell in inverse video. `None` for anything else: the terminal's cursor is
+/// shown, another cell in the box is inverse too, or the one that is holds a
+/// character. No Claude Code recording made on a Unix PTY holds an inverse
+/// cell.
+///
+/// `None` too when a shell has written under the box, which a killed Claude
+/// Code leaves on the screen with its cursor still hidden (PR #2945). Claude
+/// Code parks the terminal's cursor nowhere: it stays where the last draw
+/// ended, in the recordings in the status row, often halfway along it, at the
+/// right edge of a row, or in the header. A status line of the user's own
+/// moves the status row further down, so below the first row under the box
+/// what stands on the cursor's row decides ([`shell_row`]). A prompt with no
+/// line break before it, or written above the box, is not told from Claude
+/// Code's own drawing here; such a frame is typed into only where a shell
+/// that reads single keys outlives Claude Code in the pane
+/// (`docs/develop/doorbell-admission.md`).
+fn claude_painted_cursor(grid: &Grid, prompt_row: u16, close: u16) -> Option<(u16, u16)> {
+    let (row, col) = grid.cursor;
+    let shells = row > close + 1 && col + 1 < grid.cols && shell_row(grid, row);
+    if !grid.cursor_hidden || shells {
+        return None;
+    }
+    let mut inverse = (prompt_row..close).flat_map(|r| {
+        let cells = grid.cells.get(r as usize).into_iter().flatten();
+        (0u16..)
+            .zip(cells)
+            .filter(|(_, cell)| cell.inverse)
+            .map(move |(c, cell)| (r, c, cell.text.trim().is_empty()))
+    });
+    match (inverse.next(), inverse.next()) {
+        (Some((row, col, true)), None) => Some((row, col)),
+        _ => None,
+    }
 }
 
 /// Whether `cells`, the composer's visible text, are drawn in one colour that
@@ -1136,10 +1312,14 @@ fn claude_list_entry(cells: &[GridCell]) -> bool {
 /// colour, when its colour changes only as a notice naming a command does
 /// (recorded on Claude Code 2.1.353 from 80 to 145 columns, 2026-12-19 and
 /// 2026-12-20): where a word starting with `/` begins (the idle tip, its
-/// words grey and the command after them lavender), or anywhere when such a
-/// word is the whole notice (the start-up `/buddy`, a colour for each
-/// letter). `None` for a change at any other place, the one back after the
-/// command's words included: none was recorded.
+/// words grey and the command after them lavender), or at every letter when
+/// such a word is the whole notice (the start-up `/buddy`, a colour for each
+/// letter; two letters next to each other in one colour are refused, except
+/// one pair in a colour of the terminal's own sixteen: the `dark-ansi` theme
+/// has fewer colours, and 2.1.357 draws `/` and `b` in the same bright red
+/// there, recorded 2026-12-24). `None`
+/// for a change at any other place, the one back after the command's words
+/// included: none was recorded.
 ///
 /// Only [`claude_clear_above_frame`] asks this, which judges where the
 /// notice stands.
@@ -1152,7 +1332,10 @@ fn claude_command_notice(notice: &[GridCell]) -> Option<usize> {
                 .is_some_and(|c| c.text.starts_with(|ch: char| ch.is_ascii_alphabetic()))
     };
     if command_at(0) && notice.iter().all(|c| !c.blank()) {
-        return Some(0);
+        let ansi = |c: &GridCell| matches!(c.fg, vt100::Color::Idx(0..=15));
+        let same: Vec<_> = notice.windows(2).filter(|p| p[0].fg == p[1].fg).collect();
+        let every_letter = same.is_empty() || (same.len() == 1 && ansi(&same[0][0]));
+        return every_letter.then_some(0);
     }
     let mut colour = notice[0].fg;
     let mut command = None;
@@ -1328,13 +1511,49 @@ fn claude_transcript_user_line(grid: &Grid, line: &str) -> bool {
 /// run, as every measured redraw drew it ([`padded_edge_row`] says what a
 /// rule drawn in two pieces does).
 fn claude_width_witness(screen: &vt100::Screen, _seen: &WidthsSeen) -> bool {
-    let (rows, cols) = crate::vt_grid::size(screen);
-    (0..rows).any(|r| {
-        (0..cols).all(|c| screen.cell(r, c).is_some_and(|cell| cell.contents() == "─"))
-            && !screen.row_wrapped(r)
-            && (r == 0 || !screen.row_wrapped(r - 1))
-            && row_ended(screen, r)
-    })
+    let (rows, _) = crate::vt_grid::size(screen);
+    (0..rows).any(|r| ended_rule_row(screen, r)) || claude_conpty_box(screen)
+}
+
+/// Whether row `r` is a rule drawn for this width: `─` from edge to edge
+/// ([`claude_rule_row`]), not running on to the next row, and ended there
+/// ([`row_ended`]). A rule drawn for a narrower terminal stops short of the
+/// edge, and one drawn for a wider terminal runs on.
+fn ended_rule_row(screen: &vt100::Screen, r: u16) -> bool {
+    claude_rule_row(screen, r) && !screen.row_wrapped(r) && row_ended(screen, r)
+}
+
+/// Whether row `r` is `─` from edge to edge and not the run-on of the row
+/// above.
+fn claude_rule_row(screen: &vt100::Screen, r: u16) -> bool {
+    let (_, cols) = crate::vt_grid::size(screen);
+    (0..cols).all(|c| screen.cell(r, c).is_some_and(|cell| cell.contents() == "─"))
+        && (r == 0 || !screen.row_wrapped(r - 1))
+}
+
+/// The input box as ConPTY draws it (PRD #2828): after a row that fills the
+/// pane it writes the next one with no line break, so both rules read as
+/// running on. Where the run of `─` ended then shows in the next row: a rule
+/// drawn for a wider terminal spills at least one `─` into that row's first
+/// cell. So both rules count together, each followed by the row that belongs
+/// there: the upper one by the box's `❯`, the lower one by a drawn cell that
+/// is not `─`. Asking for both matters: an update of the box's own row can
+/// cover what the upper rule spilled, and the lower rule's spill still shows.
+fn claude_conpty_box(screen: &vt100::Screen) -> bool {
+    let (rows, _) = crate::vt_grid::size(screen);
+    let first = |r: u16| screen.cell(r, 0);
+    let Some(prompt) = (1..rows).rev().find(|&r| {
+        first(r).is_some_and(|c| c.contents() == "❯" && c.bgcolor() == vt100::Color::Default)
+            && claude_rule_row(screen, r - 1)
+    }) else {
+        return false;
+    };
+    let Some(close) = (prompt + 1..rows).find(|&r| claude_rule_row(screen, r)) else {
+        return false;
+    };
+    screen.row_wrapped(prompt - 1)
+        && screen.row_wrapped(close)
+        && first(close + 1).is_some_and(|c| c.has_contents() && c.contents() != "─")
 }
 
 /// The suggestion Claude Code shows in an empty composer: `Try "…"`, with a
@@ -1394,6 +1613,7 @@ pub static CLAUDE_PROFILE: ScreenProfile = ScreenProfile {
         claude_classic_tall_redraw_marker,
     ],
     width_witness: claude_width_witness,
+    conpty: ConptyRedraw::Marker,
     pair_witness: no_pair_witness,
     agreement: false,
     min_cols: 80,
@@ -1639,6 +1859,7 @@ pub static ANTIGRAVITY_PROFILE: ScreenProfile = ScreenProfile {
     redraw_marker: b"\x1b[2J",
     rows_redraw_markers: &[],
     width_witness: claude_width_witness,
+    conpty: ConptyRedraw::Unmeasured,
     pair_witness: no_pair_witness,
     agreement: false,
     min_cols: 80,
@@ -1787,6 +2008,7 @@ pub static STANDIN_PROFILE: ScreenProfile = ScreenProfile {
     redraw_marker: b"\x1b[2J\x1b[H",
     rows_redraw_markers: &[],
     width_witness: standin_width_witness,
+    conpty: ConptyRedraw::Unmeasured,
     pair_witness: no_pair_witness,
     agreement: false,
     min_cols: 40,
@@ -1818,6 +2040,7 @@ pub static STANDIN_CPR_PROFILE: ScreenProfile = ScreenProfile {
     redraw_marker: b"\x1b[2J\x1b[H",
     rows_redraw_markers: &[],
     width_witness: standin_width_witness,
+    conpty: ConptyRedraw::Unmeasured,
     pair_witness: no_pair_witness,
     agreement: false,
     min_cols: 40,
@@ -2854,6 +3077,111 @@ pub(crate) mod antigravity_tests {
         assert_eq!(
             paced.composer, read.composer,
             "the frame paced deletes leave"
+        );
+    }
+}
+
+#[cfg(test)]
+mod painted_cursor_tests {
+    //! PRD #2828: Claude Code's own cursor in a Windows pane, one blank cell
+    //! in inverse video while the terminal's is hidden.
+    use super::*;
+
+    const HIDDEN: &str = "\x1b[?25l";
+    const SHOWN: &str = "\x1b[?25h";
+    const PAINTED: &str = "\x1b[7m \x1b[27m";
+
+    /// Claude Code's input box holding `row`, at 80 columns, the terminal's
+    /// cursor parked at the end of the screen.
+    fn boxed(row: &str, visibility: &str) -> Grid {
+        let rule = "─".repeat(80);
+        let bytes = format!(
+            "{visibility}\x1b[7;1H{rule}\x1b[8;1H❯\u{a0}{row}\x1b[9;1H{rule}\x1b[10;3H? for shortcuts\x1b[10;80H"
+        );
+        Grid::parse(bytes.as_bytes(), 10, 80)
+    }
+
+    fn at_end(row: &str, visibility: &str) -> bool {
+        claude_composer(&boxed(row, visibility))
+            .expect("the box is drawn")
+            .cursor_at_end
+    }
+
+    #[test]
+    fn one_painted_blank_after_the_text_is_the_cursor() {
+        assert!(at_end(PAINTED, HIDDEN), "in an empty box");
+        assert!(at_end(&format!("hello there{PAINTED}"), HIDDEN));
+        assert!(CLAUDE_PROFILE.empty_and_ready(&boxed(PAINTED, HIDDEN)));
+    }
+
+    #[test]
+    fn a_painted_blank_is_no_cursor_while_the_terminals_is_shown() {
+        assert!(!at_end(PAINTED, SHOWN));
+        assert!(!at_end(&format!("hello there{PAINTED}"), SHOWN));
+    }
+
+    /// A status line of the user's own adds a row under the box, and the last
+    /// draw can end halfway along the row below it, as it does in the
+    /// recordings with one row. A shell's prompt there starts at the edge.
+    #[test]
+    fn a_cursor_under_two_status_rows_is_claudes_until_a_shell_writes() {
+        let rule = "─".repeat(80);
+        let ready = |after: &str| {
+            let bytes = format!(
+                "{HIDDEN}\x1b[4;1H{rule}\x1b[5;1H❯\u{a0}{PAINTED}\x1b[6;1H{rule}\x1b[7;3Hmy status\x1b[8;3H? for shortcuts{after}"
+            );
+            CLAUDE_PROFILE.empty_and_ready(&Grid::parse(bytes.as_bytes(), 10, 80))
+        };
+        assert!(ready(""), "the draw ended after the last word");
+        assert!(ready("\x1b[8;80H"), "at the right edge");
+        for shell in ["\r\n", "\r\n$ ", "\r\n~\r\n$ ", "\r\nPS C:\\work> "] {
+            assert!(!ready(shell), "after {shell:?}");
+        }
+    }
+
+    #[test]
+    fn two_inverse_cells_are_no_cursor() {
+        assert!(
+            !at_end(&format!("{PAINTED}{PAINTED}"), HIDDEN),
+            "side by side"
+        );
+        assert!(
+            !at_end(&format!("{PAINTED}     {PAINTED}"), HIDDEN),
+            "apart"
+        );
+        assert!(!at_end(&format!("\x1b[7mh\x1b[27mello{PAINTED}"), HIDDEN));
+    }
+
+    #[test]
+    fn a_painted_blank_elsewhere_in_the_box_is_no_cursor() {
+        assert!(!at_end(&format!(" {PAINTED}"), HIDDEN), "past the start");
+        assert!(
+            !at_end(&format!("hello{PAINTED}there"), HIDDEN),
+            "inside the text"
+        );
+        assert!(
+            !at_end(&format!("hello there {PAINTED}"), HIDDEN),
+            "after a blank"
+        );
+        // Below the first row of a box two rows high.
+        let rule = "─".repeat(80);
+        let below = format!(
+            "{HIDDEN}\x1b[6;1H{rule}\x1b[7;1H❯\x1b[8;3H{PAINTED}\x1b[9;1H{rule}\x1b[10;3H? for shortcuts"
+        );
+        let composer = claude_composer(&Grid::parse(below.as_bytes(), 10, 80)).unwrap();
+        assert!(!composer.cursor_at_end);
+    }
+
+    #[test]
+    fn inverse_text_the_user_put_there_is_no_cursor() {
+        assert!(!at_end("\x1b[7mx\x1b[27m", HIDDEN), "one character");
+        assert!(
+            !at_end("\x1b[7mhello there\x1b[27m", HIDDEN),
+            "a pasted line"
+        );
+        assert!(
+            !at_end("hello\x1b[7m \x1b[27mthere\x1b[7m \x1b[27m", HIDDEN),
+            "its blanks"
         );
     }
 }

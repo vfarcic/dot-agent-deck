@@ -243,7 +243,6 @@ fn work_done_057_spawn_reservation_drop_survives_an_unwind() {
             SpawnReservation {
                 registry: Arc::as_ref(registry),
                 id: Some("unwind-agent".into()),
-                #[cfg(unix)]
                 prior_binding: None,
             }
         },
@@ -302,8 +301,8 @@ fn work_done_057_removal_and_cleanup_holds_drop_survives_an_unwind() {
             drop(inner);
             (
                 DirRemovalHold {
-                    registry: Arc::as_ref(registry),
-                    dir: PathBuf::from("/unwind/dir"),
+                    registry: Arc::clone(registry),
+                    dirs: vec![PathBuf::from("/unwind/dir")],
                 },
                 PaneCleanupHold {
                     registry: Arc::clone(registry),

@@ -1,10 +1,10 @@
 {
-  "description": "PRD #1258: the words and formats both clients use for a deck's host (CLAUDE.md rule 22). Read by the TUI's `dashboard_host_metrics_008_*` (tests/render_host_metrics_copy.rs), which renders the host overlay, and by the desktop's HostMetricsPanel.copy.test.tsx, which renders the deck card's host panel, so a word or format changed on one side fails the other. Each sample is the daemon's wire shape (snake_case); `rows` is every label/value row the client draws for it, in order. `notAvailable` is the text for a deck that does not report host metrics. Samples three to six hold the cases the two clients' number formatters once disagreed on (PR #1672 review): exact rounding ties (0.125 per core; 1.25, 2.75, 0.25, 1.75 and 3.25 GiB), which both round to the even neighbour as Rust's `format!` does; negative zero; a load of 1e21, which JS `toFixed` writes in exponent form; and a u64::MAX disk. The samples carry the daemon's `sample_age_ms`, which neither client draws. The last sample carries the daemon's health levels: a non-ok value is followed by its level's word, `(warning)` or `(critical)`, an `ok` value by none, and a level a client does not recognise (`dire`) reads as no level at all. Its `levels` names the level each row is coloured by, `null` for a row with none.",
+  "description": "PRD #1258: the words and formats both clients use for a deck's host (CLAUDE.md rule 22). Read by the TUI's `dashboard_host_metrics_008_*` (tests/render_host_metrics_copy.rs), which renders the host overlay, and by the desktop's HostMetricsPanel.copy.test.tsx, which renders the deck card's host panel, so a word or format changed on one side fails the other. Each sample is the daemon's wire shape (snake_case); `rows` is every label/value row the client draws for it, in order. `notAvailable` is the text for a deck that does not report host metrics. Samples four to seven hold the cases the two clients' number formatters once disagreed on (PR #1672 review): exact rounding ties (0.125 per core; 1.25, 2.75, 0.25, 1.75 and 3.25 GiB), which both round to the even neighbour as Rust's `format!` does; negative zero; a load of 1e21, which JS `toFixed` writes in exponent form; and a u64::MAX disk. The samples carry the daemon's `sample_age_ms`, which neither client draws. The last sample carries the daemon's health levels: a non-ok value is followed by its level's word, `(warning)` or `(critical)`, an `ok` value by none, and a level a client does not recognise (`dire`) reads as no level at all. Its `levels` names the level each row is coloured by, `null` for a row with none. The second sample is a Windows deck's, which has every figure but the load.",
   "title": "Host of this deck",
   "subtitle": "The machine this deck's daemon runs on",
   "notAvailable": [
     "Host metrics are not available from this deck.",
-    "Its daemon is an older version, or runs on Windows."
+    "Its daemon is an older version."
   ],
   "samples": [
     {
@@ -30,6 +30,26 @@
         ["Memory used", "unknown"],
         ["Memory available", "20 GiB"]
       ]
+    },
+    {
+      "sample": {
+        "disks": [
+          { "role": "working_root", "free_bytes": 137438953472, "total_bytes": 549755813888, "level": "ok" }
+        ],
+        "cpu_count": 8,
+        "memory_used_bytes": 8589934592,
+        "memory_available_bytes": 8589934592,
+        "memory_level": "ok",
+        "sampled_at_ms": 1700000000000,
+        "sample_age_ms": 0
+      },
+      "rows": [
+        ["Working root", "128 GiB free of 512 GiB total"],
+        ["Load per core", "unknown across 8 cores"],
+        ["Memory used", "8 GiB"],
+        ["Memory available", "8 GiB"]
+      ],
+      "levels": ["ok", null, null, "ok"]
     },
     {
       "sample": {

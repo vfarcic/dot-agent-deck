@@ -454,6 +454,12 @@ fn item_name(item: &InterruptedItem) -> String {
     )
 }
 
+/// What the restore question and its answer call an agent: its own name, or
+/// its item's.
+fn agent_name(agent: &words::ItemAgent, item: &InterruptedItem) -> String {
+    agent.name.as_deref().map_or_else(|| item_name(item), clean)
+}
+
 fn directory_label(item: &InterruptedItem) -> &'static str {
     if item.kind == ItemKind::Agent {
         words::LABEL_FOLDER
@@ -1132,10 +1138,16 @@ fn apply_answer(ui: &mut UiState, answer: Answer) {
             request_list(iw, false);
         }
         Answer::Restored { id, result, .. } => {
+            let item = ui.interrupted.item(&id);
+            let name_of = |attempt: &crate::work_journal::AttemptId| {
+                let item = item?;
+                let agent = item.agents.iter().find(|a| a.attempt == *attempt)?;
+                Some(agent_name(agent, item))
+            };
             let outcome = result.map(|answer| {
                 answer.map(|outcome| {
                     let clean = restored_cleanly(&outcome.restored, !outcome.refused.is_empty());
-                    let said = crate::interrupted_cli::render_restore(&outcome);
+                    let said = crate::interrupted_cli::render_restore_naming(&outcome, name_of);
                     (clean, restore_message(said))
                 })
             });
@@ -1610,9 +1622,10 @@ fn ask_restore(ui: &mut UiState) {
         View::Details { id, .. } => iw.item(id),
         _ => None,
     };
-    // PR #2497 review: an item that lists no agent has nothing to ask about,
+    // PR #2497 review: an item that lists no agent has nothing to ask about
+    // (nor has one whose agents nobody can bring back, PRD #2828),
     // so `s` does nothing for it, as its hints offer no `s`.
-    let Some(item) = item.filter(|item| !item.agents.is_empty()) else {
+    let Some(item) = item.filter(|item| words::offers_restore(item)) else {
         return;
     };
     if iw.restore_capable == Some(false) {
@@ -1625,10 +1638,7 @@ fn ask_restore(ui: &mut UiState) {
     let view = View::Restore {
         id: item.id.as_str().to_string(),
         attempt: target.map(|agent| agent.attempt.as_str().to_string()),
-        name: target
-            .and_then(|agent| agent.name.as_deref())
-            .map(clean)
-            .unwrap_or_else(|| item_name(item)),
+        name: target.map_or_else(|| item_name(item), |agent| agent_name(agent, item)),
         verdict: target.map_or(RestoreVerdict::Unknown, |agent| agent.restore),
         scroll: 0,
     };
@@ -2356,7 +2366,7 @@ fn hints(iw: &InterruptedWork, overflow: bool) -> String {
                 if item.kind != ItemKind::Agent {
                     parts.push(format!("r {}", lower(words::RECLAIM_ACTION)));
                 }
-                if !item.agents.is_empty() {
+                if words::offers_restore(item) {
                     parts.push(format!("s {}", lower(words::RESTORE_ACTION)));
                 }
                 parts.push(format!("d {}", lower(words::DISMISS_ACTION)));
@@ -2372,7 +2382,7 @@ fn hints(iw: &InterruptedWork, overflow: bool) -> String {
             if !asked && iw.item(id).is_some_and(|item| !item.reports.is_empty()) {
                 parts.push("Enter show reports".to_string());
             }
-            if iw.item(id).is_some_and(|item| !item.agents.is_empty()) {
+            if iw.item(id).is_some_and(words::offers_restore) {
                 parts.push(format!("s {}", lower(words::RESTORE_ACTION)));
             }
             if let Some(show) = show.as_deref().filter(|_| *asked) {
@@ -2406,6 +2416,32 @@ fn hints(iw: &InterruptedWork, overflow: bool) -> String {
         View::Reclaim { .. } | View::DismissAll { .. } | View::Restore { .. } => {
             format!("  Esc back{scroll}")
         }
+    }
+}
+
+/// Where the list, and the open details or confirmation, are scrolled to.
+pub(super) fn scroll(ui: &UiState) -> (usize, usize) {
+    let iw = &ui.interrupted;
+    let view = match &iw.view {
+        View::List => 0,
+        View::Details { scroll, .. }
+        | View::Reclaim { scroll, .. }
+        | View::DismissAll { scroll, .. }
+        | View::Restore { scroll, .. } => *scroll,
+    };
+    (iw.scroll, view)
+}
+
+/// Put back what [`scroll`] answered, for a draw that was only measured.
+pub(super) fn set_scroll(ui: &mut UiState, (list, view): (usize, usize)) {
+    let iw = &mut ui.interrupted;
+    iw.scroll = list;
+    match &mut iw.view {
+        View::List => {}
+        View::Details { scroll, .. }
+        | View::Reclaim { scroll, .. }
+        | View::DismissAll { scroll, .. }
+        | View::Restore { scroll, .. } => *scroll = view,
     }
 }
 
@@ -2457,9 +2493,12 @@ pub(super) fn render_overlay(
             (body, None, question)
         }
     };
-    // Every message is drawn escaped, whichever path it took here.
+    // Every message is drawn escaped, whichever path it took here, and whole
+    // up to a message's limit: a refusal can end with the command to run.
     let message: Vec<Line<'static>> = match (&iw.view, &iw.message) {
-        (View::List, Some(message)) => wrapped(&clean(message), width, "  ", notice()),
+        (View::List, Some(message)) => {
+            wrapped(&words::display_message(message), width, "  ", notice())
+        }
         (
             View::Details {
                 failed: Some(why), ..

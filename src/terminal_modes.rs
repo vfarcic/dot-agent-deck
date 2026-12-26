@@ -304,6 +304,9 @@ pub(crate) struct ReplayModes {
     scanner: PrivateModeScanner,
     alternate_screen: bool,
     mouse: MouseModes,
+    /// The terminal's cursor is hidden (`25`). Only in
+    /// [`Self::screen_preamble`], not in what a client is replayed.
+    cursor_hidden: bool,
 }
 
 impl ReplayModes {
@@ -313,17 +316,20 @@ impl ReplayModes {
             scanner,
             alternate_screen,
             mouse,
+            cursor_hidden,
         } = self;
         scanner.scan(data, |directive| match directive {
             ModeDirective::Mode {
                 mode: 47 | 1049,
                 set,
             } => *alternate_screen = set,
+            ModeDirective::Mode { mode: 25, set } => *cursor_hidden = !set,
             ModeDirective::Mode { mode, set } => {
                 mouse.apply(mode, set);
             }
             ModeDirective::FullReset => {
                 *alternate_screen = false;
+                *cursor_hidden = false;
                 *mouse = MouseModes::default();
             }
         });
@@ -340,7 +346,23 @@ impl ReplayModes {
     /// Emitting it last puts those bytes back in front of the ring's first one,
     /// so a fresh parser reads the original stream.
     pub(crate) fn preamble(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        self.preamble_after(Vec::new())
+    }
+
+    /// [`Self::preamble`] for the parser the deck itself reads the agent's
+    /// screen with, which also has to know that the cursor is hidden: Claude
+    /// Code hides it once, at its start, where it paints one of its own
+    /// (PRD #2828).
+    pub(crate) fn screen_preamble(&self) -> Vec<u8> {
+        let cursor: &[u8] = if self.cursor_hidden {
+            b"\x1b[?25l"
+        } else {
+            b""
+        };
+        self.preamble_after(cursor.to_vec())
+    }
+
+    fn preamble_after(&self, mut out: Vec<u8>) -> Vec<u8> {
         if self.alternate_screen {
             out.extend_from_slice(b"\x1b[?1049h");
         }
@@ -427,6 +449,17 @@ mod tests {
     fn a_full_reset_returns_every_tracked_mode_to_its_default() {
         let modes = modes_after(&[b"\x1b[?1049h\x1b[?1000;1006h", b"\x1b", b"c"]);
         assert!(modes.preamble().is_empty());
+    }
+
+    #[test]
+    fn a_hidden_cursor_is_restored_for_the_decks_own_parser_only() {
+        let hidden = modes_after(&[b"\x1b[?25l\x1b[?1049h text"]);
+        let parser = parsed(&hidden.screen_preamble());
+        assert!(parser.screen().hide_cursor() && parser.screen().alternate_screen());
+        assert!(!parsed(&hidden.preamble()).screen().hide_cursor());
+        for shown in [&b"\x1b[?25l\x1b[?25h"[..], b"\x1b[?25l\x1bc", b"text"] {
+            assert!(modes_after(&[shown]).screen_preamble().is_empty());
+        }
     }
 
     #[test]

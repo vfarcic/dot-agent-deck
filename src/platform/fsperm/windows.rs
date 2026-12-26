@@ -33,12 +33,13 @@
 
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    LocalFree,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -48,17 +49,20 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
     DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, LookupAccountSidW,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetSidSubAuthority,
+    GetSidSubAuthorityCount, GetTokenInformation, LookupAccountSidW, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    SECURITY_ATTRIBUTES, TOKEN_MANDATORY_LABEL, TokenIntegrityLevel,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, GetDriveTypeW, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
+    CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetDriveTypeW, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
 
 use super::foreign_writer::{
-    ACE_ALLOWED_CALLBACK, AclEntry, Role, Security, foreign_writer, is_trusted,
+    ACE_ALLOWED_CALLBACK, AclEntry, Foreign, Role, Security, foreign_writer, is_administrators,
+    is_trusted,
 };
 
 /// Security-descriptor string for a **named pipe** instance: we are the owner and
@@ -83,7 +87,83 @@ fn pipe_sddl(sid: &str) -> String {
     format!("O:{sid}D:P(A;;GA;;;{sid})")
 }
 
-/// Security-descriptor string for a **file or directory** DACL. Only the `D:`
+/// [`pipe_sddl`] for a deck that runs `elevated`, which an agent's job gets too
+/// (`platform::proc::windows::agent_job`): with a high integrity label,
+/// which keeps the same user's programs that are not elevated from reading or
+/// writing the pipe. The DACL cannot: an elevated and an ordinary program of
+/// one user have the same SID, and the attach pipe starts commands for whoever
+/// may connect to it.
+pub(crate) fn own_sddl(sid: &str, elevated: bool) -> String {
+    let mut sddl = pipe_sddl(sid);
+    if elevated {
+        sddl.push_str("S:(ML;;NWNRNX;;;HI)");
+    }
+    sddl
+}
+
+/// The integrity level of an elevated process, `SECURITY_MANDATORY_HIGH_RID`.
+const HIGH_INTEGRITY: u32 = 0x3000;
+
+/// Whether this process runs as administrator: its integrity level is high or
+/// above. Resolved once, as a process keeps its token; a level that cannot be
+/// read is an error, which keeps a daemon from opening its pipes without the
+/// label it may need.
+pub(crate) fn runs_elevated() -> io::Result<bool> {
+    static ELEVATED: std::sync::OnceLock<Result<bool, String>> = std::sync::OnceLock::new();
+    ELEVATED
+        .get_or_init(|| {
+            integrity_level(PROCESS_TOKEN)
+                .map(|level| level >= HIGH_INTEGRITY)
+                .map_err(|err| format!("cannot read this process's integrity level: {err}"))
+        })
+        .clone()
+        .map_err(io::Error::other)
+}
+
+/// `GetCurrentProcessToken()`, a macro in the SDK: a handle that stands for this
+/// process's token, needs no release and is not subject to an access check, so
+/// it also answers on a thread that impersonates another account.
+const PROCESS_TOKEN: HANDLE = -4isize as HANDLE;
+
+/// `GetCurrentThreadEffectiveToken()`, another: the token of the account this
+/// thread acts for, which is the process's unless it impersonates one.
+const EFFECTIVE_TOKEN: HANDLE = -6isize as HANDLE;
+
+/// The integrity level in `token`, the last part of its label's SID.
+fn integrity_level(token: HANDLE) -> io::Result<u32> {
+    // A label is a fixed part and a SID of one sub-authority; `u64` keeps the
+    // structure aligned.
+    let mut buf = [0u64; 16];
+    let mut needed = 0u32;
+    // SAFETY: `buf` is writable for the length given, and `needed` is a valid
+    // out-pointer.
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buf) as u32,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: on success `buf` holds a `TOKEN_MANDATORY_LABEL` whose SID points
+    // into `buf`; a valid SID's sub-authority count and the last sub-authority
+    // are readable.
+    unsafe {
+        let sid = (*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return Err(io::Error::other("the integrity label names no level"));
+        }
+        Ok(*GetSidSubAuthority(sid, u32::from(count) - 1))
+    }
+}
+
+/// Security-descriptor string for a **file** DACL; [`dir_sddl`] is a
+/// directory's. Only the `D:`
 /// clause is used — [`SetSecurityInfo`] / [`SetNamedSecurityInfoW`] are called
 /// with `DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION`, so the
 /// owner stays whatever the creating token made it and only the DACL is replaced.
@@ -93,6 +173,21 @@ fn pipe_sddl(sid: &str) -> String {
 /// what an inherited-ACE diff is readable against.
 fn file_sddl(sid: &str) -> String {
     format!("D:P(A;;FA;;;{sid})")
+}
+
+/// Security-descriptor string for a **directory** DACL: [`file_sddl`]'s one
+/// entry, which the files and folders in it inherit (`OICI`).
+///
+/// Without the inheritance, putting this DACL on a folder took the entries its
+/// files had inherited away and gave them nothing instead, so nobody could
+/// open them, the owner included: a second `daemon install` failed with
+/// "Access is denied" on the logon task's copy (PRD #2828). Windows passes an
+/// inherited entry on to what is already in the folder too, so locking a
+/// folder again repairs the files an earlier version shut. The entry names the
+/// owner alone, and a file with a protected DACL of its own takes none of it,
+/// so this lets nobody else in.
+fn dir_sddl(sid: &str) -> String {
+    format!("D:P(A;OICI;FA;;;{sid})")
 }
 
 /// Create `dir` (recursively) **and unconditionally re-apply** a protected
@@ -212,8 +307,6 @@ pub fn set_create_mode_owner_only_readable(opts: &mut std::fs::OpenOptions) {
 /// granted mask can never satisfy this call, and gets a hard
 /// `PermissionDenied` naming the cause rather than a silently unprotected file.
 pub fn set_file_owner_only(file: &std::fs::File) -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-
     let dacl = owner_only_dacl(&file_sddl(&current_user_sid()?))?;
     let handle = file.as_raw_handle() as HANDLE;
     // SAFETY: `handle` is the live handle owned by `file` for the duration of this
@@ -289,7 +382,8 @@ pub fn verify_endpoint_trusted(path: &Path) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 /// Build the security descriptor every pipe instance is created with: owner =
-/// the current user, protected DACL granting the current user and nobody else.
+/// the current user, protected DACL granting the current user and nobody else,
+/// and for an elevated deck the label of [`own_sddl`].
 ///
 /// Returned as an owning handle because `CreateNamedPipeW` reads the descriptor
 /// *during* the call — the caller must keep this alive across it (see
@@ -299,7 +393,10 @@ pub fn verify_endpoint_trusted(path: &Path) -> Result<(), String> {
 /// a fallback to the default descriptor (whose DACL grants `Everyone` read access
 /// — the pipe-squat hole this closes).
 pub fn pipe_security_descriptor() -> io::Result<OwnedSecurityDescriptor> {
-    security_descriptor_from_sddl(&pipe_sddl(&current_user_sid()?))
+    // Nobody can give an object a higher level than their own, so it is the
+    // level of whoever makes the pipe that counts.
+    let elevated = integrity_level(EFFECTIVE_TOKEN)? >= HIGH_INTEGRITY;
+    security_descriptor_from_sddl(&own_sddl(&current_user_sid()?, elevated))
 }
 
 /// Verify that the kernel object behind `handle` was created by the current user,
@@ -351,7 +448,83 @@ pub fn verify_file_owner_is_current_user(handle: HANDLE) -> Result<(), String> {
         current_user_sid().map_err(|err| format!("cannot read the current user's SID: {err}"))?;
     let default_owner = crate::platform::paths::token_default_owner_sid()
         .map_err(|err| format!("cannot read the token's default owner SID: {err}"))?;
-    super::file_owner_is_trusted(&owner, &ours, &default_owner)
+    super::file_owner_is_trusted(&owner, &ours, &default_owner).or_else(|reason| {
+        // Git Bash, which runs Claude Code's hooks, makes the user the default
+        // owner in the token of what it starts. An elevated deck's files still
+        // belong to the Administrators group, which this process is in too.
+        if is_administrators(&owner) && runs_elevated().unwrap_or(false) {
+            Ok(())
+        } else {
+            Err(reason)
+        }
+    })
+}
+
+/// Verify that the file or folder behind `handle` belongs to this user, or to
+/// the system or the computer's administrators ([`is_trusted`]), who can change
+/// any file on it anyway.
+///
+/// Wider than [`verify_file_owner_is_current_user`], for a file another program
+/// of this user's wrote: one that ran elevated leaves files the Administrators
+/// group owns, and a daemon that is not elevated has to accept them. The handle
+/// needs `READ_CONTROL`, which a file opened for reading holds.
+pub(crate) fn verify_owner_is_user_or_administrators(handle: HANDLE) -> Result<(), String> {
+    let owner = object_owner_sid_of(handle, SE_FILE_OBJECT)
+        .map_err(|err| format!("cannot read the owner SID: {err}"))?;
+    let ours =
+        current_user_sid().map_err(|err| format!("cannot read the current user's SID: {err}"))?;
+    if is_trusted(&owner, &ours) {
+        Ok(())
+    } else {
+        Err(format!("owned by {owner}, another user"))
+    }
+}
+
+/// The integrity label of the kernel object behind `handle`, as Windows writes
+/// it, or `None` for one without a label.
+#[cfg(test)]
+pub(crate) fn object_label(handle: HANDLE) -> io::Result<Option<String>> {
+    use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+    use windows_sys::Win32::Security::LABEL_SECURITY_INFORMATION;
+
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `handle` is live for the call, `sd` is a stack local, and the nulls
+    // are the documented "do not report this component" form.
+    let rc = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    win32_error_to_result(rc, "GetSecurityInfo (label)")?;
+    let mut text: *mut u16 = ptr::null_mut();
+    // SAFETY: `sd` is the descriptor the call above allocated; the text is
+    // NUL-terminated, and both are freed once after they were read.
+    let label = unsafe {
+        let written = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            1,
+            LABEL_SECURITY_INFORMATION,
+            &mut text,
+            ptr::null_mut(),
+        );
+        let error = io::Error::last_os_error();
+        LocalFree(sd as _);
+        if written == 0 {
+            return Err(error);
+        }
+        let len = (0..).take_while(|&at| *text.add(at) != 0).count();
+        let label = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        LocalFree(text as _);
+        label
+    };
+    Ok(label.contains("(ML;").then_some(label))
 }
 
 /// Owner SID of the kernel object behind `handle`, in canonical string form.
@@ -364,7 +537,7 @@ pub fn verify_file_owner_is_current_user(handle: HANDLE) -> Result<(), String> {
 /// Reading the owner needs `READ_CONTROL`, which every caller holds:
 /// `GENERIC_READ` expands to `STANDARD_RIGHTS_READ | …`, `STANDARD_RIGHTS_READ`
 /// *is* `READ_CONTROL`, and `MUTEX_ALL_ACCESS` includes it too.
-fn object_owner_sid(handle: HANDLE) -> io::Result<String> {
+pub(crate) fn object_owner_sid(handle: HANDLE) -> io::Result<String> {
     object_owner_sid_of(handle, SE_KERNEL_OBJECT)
 }
 
@@ -412,7 +585,7 @@ fn object_owner_sid_of(handle: HANDLE, object_type: SE_OBJECT_TYPE) -> io::Resul
 /// exists: an existing directory is left as it is, to be verified, never
 /// repaired.
 pub(crate) fn create_dir_owner_only(path: &Path) -> io::Result<bool> {
-    let sd = security_descriptor_from_sddl(&file_sddl(&current_user_sid()?))?;
+    let sd = security_descriptor_from_sddl(&dir_sddl(&current_user_sid()?))?;
     let attrs = sd.security_attributes();
     let wide: Vec<u16> = path
         .as_os_str()
@@ -430,6 +603,179 @@ pub(crate) fn create_dir_owner_only(path: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     Err(err)
+}
+
+/// Create the file `path` with a protected current-user-only DACL in the same
+/// call, so it never exists under an inherited one. Refused with
+/// `AlreadyExists` when anything is there, a link included, which is not
+/// followed. The handle can be written, and what it wrote can be read by others
+/// this user starts.
+pub(crate) fn create_file_owner_only(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::io::FromRawHandle as _;
+
+    let sd = security_descriptor_from_sddl(&file_sddl(&current_user_sid()?))?;
+    let attrs = sd.security_attributes();
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is a NUL-terminated path and `attrs` points at `sd`'s
+    // descriptor; both outlive the call, which retains neither.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE | READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            &attrs,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call above just made this handle, and nothing else owns it.
+    Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+}
+
+/// Why an account that is not trusted ([`is_trusted`]) could change the folder
+/// `dir` holds open or what is in it, or `None` when none could.
+pub(crate) fn others_can_change(dir: &std::fs::File) -> Option<String> {
+    let judged = current_user_sid().and_then(|ours| {
+        let security = file_security(dir.as_raw_handle() as HANDLE)?;
+        Ok(foreign_writer(&security, Role::Holder, &ours))
+    });
+    match judged {
+        Ok(foreign) => foreign.map(|foreign| foreign.describe("it", account_label)),
+        Err(e) => Some(format!("its permissions cannot be read ({e})")),
+    }
+}
+
+/// Whether `file` is a regular file of this user's that no account which is not
+/// trusted ([`is_trusted`]) can write.
+pub(crate) fn only_this_user_writes(file: &std::fs::File) -> bool {
+    let handle = file.as_raw_handle() as HANDLE;
+    file.metadata().is_ok_and(|meta| meta.is_file())
+        && verify_file_owner_is_current_user(handle).is_ok()
+        && current_user_sid()
+            .and_then(|ours| Ok(foreign_writer(&file_security(handle)?, Role::File, &ours)))
+            .is_ok_and(|foreign| foreign.is_none())
+}
+
+/// Why an account other than this one could read or change `file`, or `None`
+/// when none could. Administrators can give themselves the right to, as root
+/// can on Unix.
+pub(crate) fn others_can_open(file: &std::fs::File) -> Option<String> {
+    let handle = file.as_raw_handle() as HANDLE;
+    verify_file_owner_is_current_user(handle)
+        .and_then(|()| verify_dacl_owner_only(handle))
+        .err()
+}
+
+/// Take from every account that is not trusted ([`is_trusted`]) the right to
+/// change the folder `dir` holds open and what is in it, and leave them what
+/// else they may do, such as reading it: `chmod go-w`. A folder nobody else may
+/// change stays as it is. An error says why others can still change it: one of
+/// another account is not repaired, since its owner can take any right back.
+pub(crate) fn keep_others_from_changing(dir: &std::fs::File) -> Result<(), String> {
+    let ours =
+        current_user_sid().map_err(|e| format!("the current user's SID cannot be read ({e})"))?;
+    let judge = |dir: &std::fs::File| {
+        let security = file_security(dir.as_raw_handle() as HANDLE)
+            .map_err(|e| format!("its permissions cannot be read ({e})"))?;
+        Ok::<_, String>(foreign_writer(&security, Role::Holder, &ours))
+    };
+    let refused = |foreign: Foreign| foreign.describe("it", account_label);
+    match judge(dir)? {
+        None => return Ok(()),
+        Some(foreign @ (Foreign::Owner(_) | Foreign::UnknownAce(_))) => {
+            return Err(refused(foreign));
+        }
+        Some(Foreign::Writer(_) | Foreign::NoDacl) => {}
+    }
+    let repair = || {
+        let path = crate::platform::held_dir::final_path(dir)?;
+        let writable = open_itself(&path, WRITE_DAC)?;
+        let identity = crate::platform::held_dir::file_identity;
+        if identity(dir).is_none() || identity(&writable) != identity(dir) {
+            return Err(io::Error::other("it was replaced"));
+        }
+        take_rights_to_change(&writable, &ours)
+    };
+    repair().map_err(|e| format!("its permissions cannot be changed ({e})"))?;
+    match judge(dir)? {
+        None => Ok(()),
+        Some(foreign) => Err(refused(foreign)),
+    }
+}
+
+/// Store `file`'s own DACL on it again without the rights by which an account
+/// that is not trusted could change it, and cut off from what the folder above
+/// would hand down.
+fn take_rights_to_change(file: &std::fs::File, ours: &str) -> io::Result<()> {
+    let handle = file.as_raw_handle() as HANDLE;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: as in `read_dacl`.
+    let rc = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut dacl,
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    win32_error_to_result(rc, "GetSecurityInfo (the folder's DACL)")?;
+    let _sd = OwnedSecurityDescriptor(sd);
+    if dacl.is_null() {
+        // Everyone may do everything, and there is no entry to change.
+        let own = owner_only_dacl(&dir_sddl(ours))?;
+        return store_protected_dacl(handle, own.acl);
+    }
+    // SAFETY: `dacl` points into the descriptor `_sd` keeps alive.
+    let entries = unsafe { acl_entries(dacl) }?.unwrap_or_default();
+    for (index, entry) in (0u32..).zip(&entries) {
+        let mut ace: *mut core::ffi::c_void = ptr::null_mut();
+        // SAFETY: an index below the count, and a valid out-pointer.
+        if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the entry lies in the descriptor's own memory, which is ours
+        // to write until it is freed, and starts with a header; the kinds whose
+        // mask is written share `ACCESS_ALLOWED_ACE`'s layout.
+        unsafe {
+            (*ace.cast::<ACE_HEADER>()).AceFlags &= !INHERITED_ACE;
+            if let Some(mask) = entry.without_rights_to_change(ours) {
+                (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask = mask;
+            }
+        }
+    }
+    store_protected_dacl(handle, dacl)
+}
+
+/// `INHERITED_ACE`: the entry came from the folder above. One that stays when
+/// that folder no longer hands anything down is the object's own.
+const INHERITED_ACE: u8 = 0x10;
+
+/// Store `dacl`, protected, on the file or folder behind `handle`, which needs
+/// `WRITE_DAC`.
+fn store_protected_dacl(handle: HANDLE, dacl: *const ACL) -> io::Result<()> {
+    // SAFETY: the caller's handle and DACL are live for the call, which copies
+    // what it needs; the nulls mean "leave the owner and the group".
+    let rc = unsafe {
+        SetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl,
+            ptr::null(),
+        )
+    };
+    win32_error_to_result(rc, "SetSecurityInfo (the folder's DACL)")
 }
 
 /// The DACL stored on the object behind `handle`, as data. The handle needs
@@ -702,25 +1048,47 @@ const FILE_PERSISTENT_ACLS: u32 = 8;
 /// files can pass [`foreign_writer`] while that server's administrators change
 /// them. A FAT or exFAT disk keeps no permissions at all.
 fn not_a_judged_disk(root: &Path, opened: &std::fs::File) -> Option<String> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::AsRawHandle;
-    use std::path::{Component, Prefix};
-
-    let network = matches!(
-        root.components().next(),
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
-    ) || {
-        let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: `wide` is NUL-terminated and outlives the call.
-        unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
-    };
-    if network {
+    if is_on_network(root) {
         return Some(format!(
             "`{}` is on the network, where this computer does not decide who can change files",
             root.display()
         ));
     }
+    match keeps_permissions(opened) {
+        Ok(true) => None,
+        Ok(false) => Some(format!(
+            "the disk `{}` keeps no file permissions, so anyone who can use it can change files",
+            root.display()
+        )),
+        Err(e) => Some(format!(
+            "the file system of `{}` cannot be read ({e})",
+            root.display()
+        )),
+    }
+}
+
+/// Whether `path`, an absolute one, is on another computer: a share, or a drive
+/// connected to one.
+pub(crate) fn is_on_network(path: &Path) -> bool {
+    use std::path::{Component, PathBuf};
+
+    if crate::platform::shell::is_network_path(path) {
+        return true;
+    }
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let root: PathBuf = [Component::Prefix(prefix), Component::RootDir]
+        .into_iter()
+        .collect();
+    let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
+}
+
+/// Whether the disk the file or folder `opened` is on keeps permissions, as
+/// NTFS does and FAT does not.
+pub(crate) fn keeps_permissions(opened: &std::fs::File) -> io::Result<bool> {
     let mut flags = 0u32;
     // SAFETY: the handle is open for as long as `opened`, `flags` is a stack
     // local, and the nulls are the documented "do not report this" form.
@@ -737,18 +1105,9 @@ fn not_a_judged_disk(root: &Path, opened: &std::fs::File) -> Option<String> {
         )
     } != 0;
     if !read {
-        let e = io::Error::last_os_error();
-        return Some(format!(
-            "the file system of `{}` cannot be read ({e})",
-            root.display()
-        ));
+        return Err(io::Error::last_os_error());
     }
-    (flags & FILE_PERSISTENT_ACLS == 0).then(|| {
-        format!(
-            "the disk `{}` keeps no file permissions, so anyone who can use it can change files",
-            root.display()
-        )
-    })
+    Ok(flags & FILE_PERSISTENT_ACLS != 0)
 }
 
 /// Why someone besides the user, SYSTEM, Administrators and TrustedInstaller
@@ -765,9 +1124,19 @@ fn not_a_judged_disk(root: &Path, opened: &std::fs::File) -> Option<String> {
 /// It describes the path at the time of the call: nothing holds it in place
 /// afterwards.
 pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
+    untrusted_writer_on_the_way(path, false)
+}
+
+/// [`untrusted_path_writer`] for a project: why someone who is not trusted
+/// could change the folder `path` or what is in it, or put another one in its
+/// place.
+pub(crate) fn untrusted_folder_writer(path: &Path) -> Option<String> {
+    untrusted_writer_on_the_way(path, true)
+}
+
+fn untrusted_writer_on_the_way(path: &Path, folder: bool) -> Option<String> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
-    use std::os::windows::io::AsRawHandle;
     use std::path::{Component, PathBuf};
 
     const MAX_LINKS: usize = 40;
@@ -818,7 +1187,7 @@ pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
             }
             continue;
         }
-        let role = if pending.is_empty() {
+        let role = if pending.is_empty() && !folder {
             Role::Holder
         } else {
             Role::Ancestor
@@ -876,7 +1245,13 @@ pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
         }
         return judge(&entry, &file, Role::File);
     }
-    Some(format!("`{}` does not name a file", path.display()))
+    if !folder {
+        return Some(format!("`{}` does not name a file", path.display()));
+    }
+    match open_itself(&current, 0) {
+        Ok(dir) => not_a_judged_disk(&root, &dir).or_else(|| judge(&current, &dir, Role::Holder)),
+        Err(e) => unreadable(&current, e),
+    }
 }
 
 /// Make the existing directory `path` private to the user, refusing one that
@@ -891,8 +1266,6 @@ pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
 /// All of it goes through one handle, opened without following a link, so the
 /// directory checked is the one changed.
 pub(crate) fn make_own_dir_private(path: &Path) -> Result<(), String> {
-    use std::os::windows::io::AsRawHandle;
-
     let dir = open_itself(path, WRITE_DAC)
         .map_err(|e| format!("its permissions cannot be changed: {e}"))?;
     let meta = dir
@@ -1027,7 +1400,11 @@ fn owner_only_dacl(sddl: &str) -> io::Result<OwnedDacl> {
 /// Path-based because directories are created through `std::fs` and we never hold
 /// a handle to them. `SE_FILE_OBJECT` covers both files and directories.
 fn apply_owner_only_dacl_to_path(path: &Path) -> io::Result<()> {
-    let dacl = owner_only_dacl(&file_sddl(&current_user_sid()?))?;
+    apply_dacl_to_path(path, &owner_only_dacl(&dir_sddl(&current_user_sid()?))?)
+}
+
+/// Store `dacl`, protected, on the file or directory at `path`.
+fn apply_dacl_to_path(path: &Path, dacl: &OwnedDacl) -> io::Result<()> {
     let wide: Vec<u16> = path
         .as_os_str()
         .encode_wide()
@@ -1145,6 +1522,44 @@ mod tests {
         owner_only_dacl(&file_sddl(&sid)).expect("extract the owner-only file DACL");
     }
 
+    /// An elevated deck's pipes refuse the same user's ordinary programs, and
+    /// an ordinary deck's do not name a level at all.
+    #[test]
+    fn only_an_elevated_decks_pipe_has_a_high_integrity_label() {
+        let sid = current_user_sid().expect("read the current user SID");
+        assert_eq!(own_sddl(&sid, false), pipe_sddl(&sid));
+        let elevated = own_sddl(&sid, true);
+        let label = elevated.strip_prefix(&pipe_sddl(&sid));
+        // Reading, writing and executing from below are all refused.
+        assert_eq!(label, Some("S:(ML;;NWNRNX;;;HI)"));
+        security_descriptor_from_sddl(&elevated).expect("Windows reads the description");
+    }
+
+    /// The pipe this process really makes, labelled or not as it runs elevated
+    /// or not, still serves this process.
+    #[tokio::test]
+    async fn a_pipe_made_for_this_processs_level_can_be_connected_to() {
+        use crate::platform::ipc::{IpcListener, IpcStream};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let elevated = runs_elevated().expect("read this process's level");
+        let pipe = std::path::PathBuf::from(format!(
+            r"\\.\pipe\dot-agent-deck-test-label-{}",
+            std::process::id()
+        ));
+        let listener = IpcListener::bind(&pipe).expect("bind");
+        let connecting = tokio::spawn(async move { IpcStream::connect(&pipe).await });
+        let mut server = listener.accept().await.expect("accept");
+        let mut client = connecting
+            .await
+            .unwrap()
+            .unwrap_or_else(|error| panic!("elevated: {elevated}: {error}"));
+        client.write_all(b"ask").await.expect("write");
+        let mut asked = [0; 3];
+        server.read_exact(&mut asked).await.expect("read");
+        assert_eq!(&asked, b"ask");
+    }
+
     /// Run a program of Windows' own, requiring success.
     fn system_run(name: &str, args: &[&str]) {
         let program = crate::platform::exe_lookup::system_program(name).expect("System32");
@@ -1225,6 +1640,29 @@ mod tests {
             untrusted_path_writer(exe.parent().unwrap()).is_some(),
             "no file"
         );
+    }
+
+    /// PRD #2828: where the deck starts an agent nobody asked for.
+    #[test]
+    fn a_project_is_refused_when_users_can_change_it_or_put_another_in_its_place() {
+        let fresh = || {
+            let dir = crate::test_temp::tempdir().expect("tempdir");
+            let project = dir.path().join("project");
+            std::fs::create_dir(&project).unwrap();
+            assert_eq!(untrusted_folder_writer(&project), None, "in the profile");
+            (dir, project)
+        };
+        let (_dir, project) = fresh();
+        grant_users(&project, "(WD)");
+        let reason = untrusted_folder_writer(&project).expect("a file could be added");
+        assert!(reason.contains("project` can be changed by"), "{reason}");
+
+        let (dir, project) = fresh();
+        grant_users(dir.path(), "(WD,AD)");
+        assert_eq!(untrusted_folder_writer(&project), None, "as `C:\\` is");
+        grant_users(dir.path(), "(DC)");
+        assert!(untrusted_folder_writer(&project).is_some());
+        assert!(untrusted_folder_writer(&project.join("missing")).is_some());
     }
 
     /// Scoop's layout: `apps\<app>\current` is a junction to the version.
@@ -1348,7 +1786,6 @@ mod tests {
         grant_users(&own, "(M)");
         make_own_dir_private(&own).expect("the user's own folder");
         let handle = open_itself(&own, 0).unwrap();
-        use std::os::windows::io::AsRawHandle;
         verify_dacl_owner_only(handle.as_raw_handle() as HANDLE).expect("now private");
         make_own_dir_private(&own).expect("and again");
 
@@ -1459,8 +1896,6 @@ mod tests {
     /// consistent with a DACL that kept its inherited ACEs, and "inherited ACEs
     /// survived" is precisely the hole this milestone exists to close.
     fn stored_dacl_sddl(file: &std::fs::File) -> String {
-        use std::os::windows::io::AsRawHandle;
-
         let mut dacl: *mut ACL = ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: the handle is live and owned by `file`; `dacl`/`sd` are valid
@@ -1540,6 +1975,90 @@ mod tests {
             ace_of(&render_dacl_sddl(intended.0)),
             "the stored ACE must be the owner-only ACE we asked for: {stored}"
         );
+    }
+
+    /// The accounts `path`'s stored DACL allows anything, whoever may open it.
+    fn allowed_on(path: &Path) -> Vec<String> {
+        let file = open_itself(path, READ_CONTROL).expect("open to read the permissions");
+        let dacl = read_dacl(file.as_raw_handle() as HANDLE).expect("read the DACL");
+        assert!(dacl.present, "no DACL, which lets everyone in");
+        dacl.aces
+            .into_iter()
+            .filter(|ace| ace.kind != super::super::ACE_DENIED)
+            .map(|ace| ace.sid)
+            .collect()
+    }
+
+    /// PRD #2828: a file that was in the folder before it was locked, such as
+    /// the copy of the logon task `daemon install` writes, can still be read
+    /// and written afterwards, and so can a file put there later; each lets in
+    /// the owner alone, although other users could read the folder before.
+    #[test]
+    fn locking_a_folder_keeps_its_files_usable_by_the_owner_alone() {
+        let root = crate::test_temp::tempdir().expect("tempdir");
+        let dir = root.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        grant_users(&dir, "(OI)(CI)(M)");
+        let sub = dir.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let (before, below) = (dir.join("daemon-task.xml"), sub.join("note"));
+        std::fs::write(&before, "one").unwrap();
+        std::fs::write(&below, "one").unwrap();
+        assert!(
+            allowed_on(&before).contains(&"S-1-5-32-545".to_string()),
+            "precondition: other users could read it"
+        );
+
+        let ours = current_user_sid().unwrap();
+        for text in ["two", "three"] {
+            ensure_owner_only_dir(&dir).unwrap();
+            let after = dir.join(format!("later-{text}"));
+            for file in [&before, &below, &after] {
+                std::fs::write(file, text)
+                    .unwrap_or_else(|e| panic!("write {} ({text}): {e}", file.display()));
+                assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+                assert_eq!(
+                    allowed_on(file),
+                    std::slice::from_ref(&ours),
+                    "{}",
+                    file.display()
+                );
+            }
+            assert_eq!(allowed_on(&dir), std::slice::from_ref(&ours));
+        }
+    }
+
+    /// PRD #2828: a version before this one locked the folder with an entry its
+    /// files did not inherit, which left the files in it letting nobody in.
+    /// Locking the folder again gives them back to the owner, and to nobody
+    /// else; a file with protected permissions of its own keeps them.
+    #[test]
+    fn locking_a_folder_gives_back_the_files_an_earlier_version_shut() {
+        let root = crate::test_temp::tempdir().expect("tempdir");
+        let dir = root.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let shut = dir.join("daemon.log");
+        std::fs::write(&shut, "log").unwrap();
+        let secret = dir.join("secrets.toml");
+        set_file_owner_only(&open_like_a_config_writer(&secret)).unwrap();
+
+        let ours = current_user_sid().unwrap();
+        apply_dacl_to_path(
+            &dir,
+            &owner_only_dacl(&format!("D:P(A;;FA;;;{ours})")).unwrap(),
+        )
+        .unwrap();
+        let refused = std::fs::read(&shut).expect_err("precondition: the file is shut");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        let protected = allowed_on(&secret);
+
+        ensure_owner_only_dir(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&shut).expect("read it again"),
+            "log"
+        );
+        assert_eq!(allowed_on(&shut), [ours]);
+        assert_eq!(allowed_on(&secret), protected);
     }
 
     /// The other half of the create-mode contract: the seam asks for `WRITE_DAC`

@@ -133,6 +133,22 @@ fn roll_back_create(error: io::Error, remove: impl FnOnce() -> io::Result<()>) -
     }
 }
 
+/// What tells the open `file` from another one given its name meanwhile, as
+/// [`TrustedDir::identity`] answers it for a name.
+pub(crate) fn identity_of(file: &std::fs::File) -> io::Result<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = file.metadata()?;
+        Ok((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        crate::platform::held_dir::file_identity(file)
+            .ok_or_else(|| io::Error::other("Windows does not say which file this is"))
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use std::ffi::{CStr, CString, OsStr, OsString};
@@ -889,6 +905,23 @@ mod windows {
                 kind,
                 len: meta.len(),
             })
+        }
+
+        /// The volume and file number `name` names now, without following a
+        /// link ([`super::identity_of`]).
+        pub(crate) fn identity(&self, name: impl AsRef<OsStr>) -> io::Result<(u64, u64)> {
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+            };
+            plain(name.as_ref())?;
+            let file = self.guarded(|dir| {
+                OpenOptions::new()
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(dir.join(name.as_ref()))
+            })?;
+            super::identity_of(&file)
         }
 
         pub(crate) fn open_regular(&self, name: impl AsRef<OsStr>) -> io::Result<File> {

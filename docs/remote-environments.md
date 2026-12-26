@@ -131,7 +131,7 @@ To come back, run `dot-agent-deck connect my-vm` again, from any laptop. The TUI
 
 A `connect` session recovers from your laptop sleeping or the network dropping. ssh notices a dead connection about 45 seconds after you wake (three missed 15-second probes); `connect` then prints `connection to 'my-vm' lost — reconnecting… (attempt 2/5)`, checks the host, and starts a new session attached to the same agents. After 5 sessions it prints `… could not be re-established after 5 attempts — giving up.` and exits with status 255. A first connect to a host not reachable yet retries the same way (`'my-vm' not reachable yet — retrying…`).
 
-Only a transport failure (ssh exit status 255) is retried; a Detach, a TUI crash, a missing binary, a failed handshake or a forward that could not bind ends `connect`. A host that sleeps suspends its agents; on a Mac host, prevent it with `pmset` ([macOS as a remote host](remote-requirements.md#macos-as-a-remote-host)).
+Only a transport failure (ssh exit status 255) is retried; a Detach, a TUI crash, a missing or broken binary, a failed handshake or a forward that could not bind ends `connect`. A host that sleeps suspends its agents; on a Mac host, prevent it with `pmset` ([macOS as a remote host](remote-requirements.md#macos-as-a-remote-host)).
 
 ## Upgrade a remote
 
@@ -155,6 +155,7 @@ The first line is `remote test my-vm: <result>`, followed by what it means, a co
 |---|---|---|
 | `Reachable` | The daemon answered and works with your laptop's deck. The remote is on the desktop app's Dashboard and in **Settings → Daemons**. | Nothing. |
 | `DeckNotAnswering` | ssh works, but no daemon is listening on the host. | Run the daemon there as a service ([Run the Daemon as a Service](daemon-service.md)), or start agents under it with `dot-agent-deck connect my-vm` and detach. Then test again. |
+| `DeckNotAnswering`, saying the daemon `did not answer within 15 seconds` | A daemon is running on the host and is stuck. | On the host, run `dot-agent-deck daemon stop --force`. It does not stop a stuck daemon, but prints the command that does, such as `kill 1234`: run that too. Its agents end with it. Start the daemon again, then test again. |
 | `NoRemoteSocket` | The host did not say where its daemon listens. | Check the deck is installed there (`remote doctor my-vm`), start its daemon, and test again. |
 | `HostKeyUnverified` | Your laptop has not accepted the host's key. | Run the command it prints once in a terminal and accept the key. |
 | `AuthFailed` | ssh reached the host and the login was refused. | Check the user and the key. |
@@ -209,6 +210,10 @@ ssh could not set up a `RemoteForward` from your `~/.ssh/config` with `ExitOnFor
 ### Remote binary missing
 
 ``Remote 'my-vm' is reachable but `dot-agent-deck` was not found at ~/.local/bin/dot-agent-deck.`` Run `dot-agent-deck remote upgrade my-vm`.
+
+### Remote binary does not run
+
+``Remote 'my-vm' is reachable but `~/.local/bin/dot-agent-deck --version` failed there: <error>`` means ssh works and the deck on the host is broken, for example a binary for another platform. Run `dot-agent-deck remote upgrade my-vm`.
 
 ### Handshake failed
 

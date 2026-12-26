@@ -31,6 +31,7 @@ use std::process::Command;
 use serde::Serialize;
 
 use crate::git_env::git_at;
+use crate::platform::helper::HelperCommand as _;
 use crate::worktree_owner::{is_marked, path_from_bytes};
 
 /// Version of the `--json` document shape. Bump on a field removal or a
@@ -463,6 +464,7 @@ pub(crate) fn resolve_pr_state(repo_dir: &Path, branch: &str) -> PrState {
         }
     };
     let out = Command::new("gh")
+        .as_helper()
         .current_dir(repo_dir)
         .args(crate::pull_request::gh_pr_list_args(
             branch,

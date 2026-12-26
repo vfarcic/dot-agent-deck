@@ -2401,7 +2401,11 @@ impl RetainedStore {
                 return;
             }
         }
-        if theirs.is_some()
+        // PRD #2828: closed first, because Windows does not remove a folder
+        // that is open, this process's own handle included.
+        let has_files = theirs.is_some();
+        drop(theirs);
+        if has_files
             && let Err(error) = dirs.files.remove_dir(run)
             && error.kind() != io::ErrorKind::NotFound
         {
@@ -2839,3 +2843,7 @@ mod seams {
 #[cfg(test)]
 #[path = "retained_store_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "retained_store_windows_tests.rs"]
+mod windows_tests;

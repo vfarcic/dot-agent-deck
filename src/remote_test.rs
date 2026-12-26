@@ -194,6 +194,17 @@ pub fn message_for(
     }
 }
 
+/// [`message_for`]'s sentence for [`EndpointTestState::DeckNotAnswering`] when
+/// the connection was made and the wait for an answer ran out: something is
+/// listening there, so "nothing is listening" would send the user to start a
+/// daemon that is already running and stuck.
+pub fn unanswered_message(deck: &str, waited: std::time::Duration) -> String {
+    format!(
+        "ssh reached {deck}, but the daemon there did not answer within {} seconds. It may be stuck. Restart it on that machine, then test again.",
+        waited.as_secs()
+    )
+}
+
 /// Classify a `Hello` reply the way the desktop's handshake classifier
 /// (`classify_handshake` and `contract_refusal`) does, minus its
 /// build-mismatch override, which a CLI has no use for: a refused `Hello` is
@@ -527,6 +538,9 @@ struct Probe {
     state: Option<EndpointTestState>,
     remedy: Option<String>,
     detail: Option<String>,
+    /// How long the run waited for the daemon's answer, when it connected and
+    /// that wait ran out ([`unanswered_message`]).
+    unanswered: Option<std::time::Duration>,
     /// The socket discovery learned this run, when the row had none.
     discovered: Option<crate::remote_tunnel::RemoteSocketPath>,
     /// The deck was reached, or tried, as a Windows host.
@@ -657,6 +671,8 @@ fn report(
         format!(
             "The deck's daemon on {deck} could not be reached through `dot-agent-deck daemon proxy-stdio` over ssh."
         )
+    } else if let Some(waited) = probe.unanswered {
+        unanswered_message(deck, waited)
     } else {
         message_for(state, deck, None, Speaker::Cli)
     };
@@ -954,6 +970,7 @@ fn tunnel_probe(
         }
         Err(_) => {
             probe.state = Some(EndpointTestState::DeckNotAnswering);
+            probe.unanswered = Some(hello_timeout);
             probe.detail = Some(format!(
                 "the daemon did not answer within {} seconds",
                 hello_timeout.as_secs()
@@ -1440,6 +1457,7 @@ fn proxy_probe_with(
     }
     if run.timed_out && run.status.is_none() {
         probe.state = Some(EndpointTestState::DeckNotAnswering);
+        probe.unanswered = Some(hello_timeout);
         probe.detail = Some(format!(
             "the daemon did not answer within {} seconds",
             hello_timeout.as_secs()
@@ -2125,7 +2143,7 @@ mod tests {
 
     /// PRD #164, re-check 2, on real cmd.exe: the proxy line for a row with
     /// no binary, run as an OpenSSH server runs a command (`cmd.exe /c
-    /// <line>`), with `USERPROFILE` pointing at a folder with no Scoop and
+    /// "<line>"`), with `USERPROFILE` pointing at a folder with no Scoop and
     /// then at one whose `scoop\shims` holds no deck. This pins the answers
     /// the lane-1 Windows-host stand-in gives, exit 1 with each (run
     /// 50396065261 measured 1, not 9009, for "is not recognized" too), and
@@ -2133,17 +2151,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn real_cmd_answers_a_missing_deck_as_the_stand_in_does() {
-        use std::os::windows::process::CommandExt;
         let line = proxy_stdio_command(crate::remote::HostPlatform::Windows, &entry("box", None));
         let dir = crate::test_temp::tempdir().unwrap();
         let run = |profile: &std::path::Path| {
-            let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-            let cmd = std::path::Path::new(&system_root).join(r"System32\cmd.exe");
-            let output = std::process::Command::new(cmd)
-                .raw_arg("/d /c")
-                .raw_arg(&line)
+            let output = crate::remote::as_windows_sshd_runs(&line)
                 .env("USERPROFILE", profile)
-                .stdin(std::process::Stdio::null())
                 .output()
                 .unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -2194,7 +2206,7 @@ mod tests {
         let plain = entry("box", None);
         assert_eq!(
             proxy_stdio_command(HostPlatform::Windows, &plain),
-            r#"""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio""#
+            r#""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio"#
         );
         // A row `remote add` registered runs its recorded binary, in
         // `cmd.exe` form.
@@ -2207,7 +2219,7 @@ mod tests {
         );
         assert_eq!(
             proxy_stdio_command(HostPlatform::Windows, &registered),
-            r#"""C:\Users\deck\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio""#
+            r#""C:\Users\deck\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio"#
         );
         assert_eq!(
             proxy_stdio_command(HostPlatform::Unix, &plain),

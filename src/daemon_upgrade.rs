@@ -1619,6 +1619,16 @@ impl DaemonPort for WireDaemonPort {
         &self,
         req: &RestartDaemonRequest,
     ) -> Result<GatedQuery<RestartDaemonReply>, PortError> {
+        // PRD #2828: asked before anything stops.
+        if req.successor == RestartSuccessor::ClientSpawns
+            && let Some(local) = &self.local
+            && let Some(why) = self
+                .handle
+                .block_on(crate::daemon_stop::serving_pid(local))
+                .and_then(crate::daemon_stop::would_end_with_daemon)
+        {
+            return Err(PortError::Other(why.to_string()));
+        }
         self.handle
             .block_on(self.client.restart_daemon(req.clone()))
             .map_err(|e| match e {

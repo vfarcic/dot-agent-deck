@@ -4,6 +4,9 @@
 
 use std::path::Path;
 
+/// Nothing to undo on Unix: a detached daemon's children keep their `SIGINT`.
+pub fn accept_ctrl_c() {}
+
 /// Spawn `exe daemon serve` as a detached background process that survives the
 /// parent's exit, returning the spawned daemon's pid.
 ///

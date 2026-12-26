@@ -1,9 +1,29 @@
-import fs from "node:fs";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { expect, type FrameLocator, type Locator, type Page } from "@playwright/test";
 
 import type { WhatsNewNotes } from "../src/lib/whatsNew";
 import { desktopScenario, SHOT_OPTIONS } from "./support";
+
+/** The string constant `name` of a Rust file, so an image cannot show words the deck no longer says. */
+function rustString(file: string, name: string): string {
+  const match = readFileSync(resolve("..", file), "utf8").match(new RegExp(`pub const ${name}: &str =\\s*"([^"\\\\]*)";`));
+  if (match === null) throw new Error(`${file} has no ${name}`);
+  return match[1];
+}
+const LAUNCHER_MISSING_REASON = rustString("src/launch_mark.rs", "LAUNCHER_MISSING_REASON");
+const FORECAST_OUTSIDE_LAUNCHER = rustString("src/interrupted_work.rs", "FORECAST_OUTSIDE_LAUNCHER");
+
+/** The one string literal of a Rust file that starts with `opening`, its `{…}` filled in from `values` in order. */
+function rustFormat(file: string, opening: string, values: string[]): string {
+  const literals = [...readFileSync(resolve("..", file), "utf8").matchAll(/"([^"\\\n]*)"/g)].map((match) => match[1]).filter((text) => text.startsWith(opening));
+  if (literals.length !== 1) throw new Error(`${file} has ${literals.length} strings that start with ${opening}`);
+  const left = [...values];
+  const text = literals[0].replace(/\{[^}]*\}/g, () => left.shift() ?? "");
+  if (left.length > 0 || (literals[0].match(/\{[^}]*\}/g)?.length ?? 0) !== values.length) throw new Error(`${literals[0]} does not take ${values.length} values`);
+  return text;
+}
 
 /**
  * The desktop half of the docs screenshots (issue #1322): the production web
@@ -706,6 +726,36 @@ desktopScenario("interrupted-work", async (page) => {
   await expect(dialog.getByTestId("interrupted-other-agents")).toHaveText("Other agents");
 });
 
+// PRD #2828 — Interrupted work's Restore on `Plan / architecture`
+// (`interrupted=restore-docs`): the question, and the two answers in which the
+// agent stays listed, its program missing and its restore not recorded
+// (`restore-refusal=`).
+async function restoreQuestion(page: Page, refusal?: string): Promise<Locator> {
+  await overview(page, "docs", `&interrupted=restore-docs${refusal ? `&restore-refusal=${refusal}` : ""}`);
+  await page.getByTestId("interrupted-banner-show").click();
+  const dialog = page.getByTestId("interrupted-dialog");
+  await dialog.getByTestId("interrupted-row").click();
+  await dialog.getByTestId("interrupted-restore").click();
+  await expect(dialog.getByTestId("interrupted-restore-continue")).toBeEnabled();
+  return dialog;
+}
+async function refusedRestore(page: Page, refusal: string, opening: string): Promise<void> {
+  const dialog = await restoreQuestion(page, refusal);
+  await dialog.getByTestId("interrupted-restore-continue").click();
+  await expect(dialog.getByTestId("interrupted-message")).toContainText(rustFormat("src/interrupted_work.rs", opening, []));
+  await expect(dialog.getByTestId("interrupted-row")).toHaveCount(1);
+  await expect(dialog.getByTestId("interrupted-restore")).toBeEnabled();
+}
+desktopScenario("restore-question", async (page) => {
+  await restoreQuestion(page);
+});
+desktopScenario("restore-program-missing", async (page) => {
+  await refusedRestore(page, "program-not-started", "The deck could not start the agent's program: it may be missing");
+});
+desktopScenario("restore-not-recorded", async (page) => {
+  await refusedRestore(page, "not-recorded", "The agent started, but the deck could not record it");
+});
+
 // PRD #1790 — the daemon brought the `docs` agents back on its own after a
 // restart (`interrupted=auto-docs`): the two Claude Code agents and the Codex
 // with their conversations, the Devin unit started over, its saved task held. The corner notice says so, as the TUI's footer does.
@@ -750,6 +800,17 @@ desktopScenario("launcher-warning", async (page) => {
   const warning = page.getByTestId("overview-restore-warning");
   await expect(warning).toHaveCount(1);
   await expect(warning).toHaveText("Won't come back after a restart: it was started outside the deck's launcher.");
+  await expect(page.locator(".overview-row").filter({ has: warning })).toContainText("Contract review");
+});
+
+// PRD #2828 — an agent started while the deck's launcher was gone
+// (`launcher=missing`): its row says so, and what to do.
+desktopScenario("launcher-missing", async (page) => {
+  await overview(page, "docs", "&launcher=missing");
+  await expect(page.locator(".overview-row")).toHaveCount(2);
+  const warning = page.getByTestId("overview-restore-warning");
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toHaveText(`Won't come back after a restart: ${LAUNCHER_MISSING_REASON}`);
   await expect(page.locator(".overview-row").filter({ has: warning })).toContainText("Contract review");
 });
 
@@ -824,7 +885,7 @@ desktopScenario("restart-forecast-launcher", async (page) => {
   await page.getByTestId("upgrade-start").click();
   await expect(page.getByTestId("upgrade-decision")).toBeVisible();
   await expect(page.getByTestId("upgrade-at-stake")).toContainText("Plan / architecture (in /home/dev/code/dot-agent-deck) — back with its conversation, waiting for you");
-  await expect(page.getByTestId("upgrade-at-stake")).toContainText("Contract review (in /home/dev/code/scratch) — will not come back. It was started outside the deck's launcher.");
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText(`Contract review (in /home/dev/code/scratch) — will not come back. ${FORECAST_OUTSIDE_LAUNCHER}`);
 });
 
 // PRD #1790 PR C — the step before `restart-forecast-launcher`'s question:
@@ -860,26 +921,13 @@ desktopScenario("restart-forecast-launcher-upgrade-confirm", async (page) => {
 });
 
 /**
- * A live remote deck with Tauri's IPC mocked, whose daemon refuses Stop daemon
- * with the agents in `heldBy`, then Stop daemon pressed and confirmed: the
- * `Stop refused` dialog, returned once its heading is drawn. The rejection is
- * the object `DesktopActionError::StopRefused` serialises to. The fixture
- * preview offers no Stop daemon, which is why these are live.
+ * Load the live app on `snapshot`, its one deck, with Tauri's IPC mocked:
+ * Stop daemon is rejected with `refusedStop`, and Test connection reports
+ * `test`. `endpoints` is the settings' daemon list. The fixture preview has
+ * neither answer to give, which is why the scenes that need one are live.
  */
-async function refusedStop(page: Page, agents: Record<string, unknown>[], heldBy: string[]): Promise<Locator> {
-  const deck = "deck-0000000000001790";
-  const summary = `daemon has ${heldBy.length} managed agent(s) running; pass --force to terminate them`;
-  const snapshot = {
-    connection: {
-      status: "connected", deckKind: "remote", deckId: deck, socketPath: "deploy@build-box",
-      clientProtocolVersion: 10, serverProtocolVersion: 10, clientBuildVersion: "0.51.0", daemonBuildVersion: "0.51.0",
-      daemonDetected: true, runningAgentCount: agents.length,
-    },
-    agents: agents.map((agent) => ({ ...agent, paneId: `pane-${agent.id}`, toolCount: 0, rows: 32, cols: 120, incarnation: `refusal-${agent.id}`, tab: { kind: "dashboard" } })),
-    protocolVersion: 10, source: "daemon", fleet: [deck],
-  };
-  const refusal = { message: [summary, ...heldBy, "To stop anyway, run: dot-agent-deck daemon stop --force"].join("\n"), summary, stopHeldBy: heldBy };
-  await page.addInitScript(([initial, refused]) => {
+async function liveDeck(page: Page, snapshot: unknown, answers: { refusedStop?: unknown; test?: unknown; endpoints?: unknown }): Promise<void> {
+  await page.addInitScript(([initial, { refusedStop, test, endpoints }]) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     let next = 0;
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {
@@ -892,18 +940,42 @@ async function refusedStop(page: Page, agents: Record<string, unknown>[], heldBy
         if (command === "desktop_features") return {};
         if (command === "desktop_get_settings") {
           const mode = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-          return { settings: { version: 1, appearance: { mode }, zoom: { level: 1 } } };
+          return { settings: { version: 1, appearance: { mode }, zoom: { level: 1 }, ...(endpoints ? { endpoints } : {}) }, path: "/home/dev/.config/dot-agent-deck/desktop.toml" };
         }
         if (command === "desktop_set_zoom") return args.level;
-        if (command === "desktop_run_action" && (args.action as { type?: string } | undefined)?.type === "stop_daemon") throw refused;
+        if (command === "desktop_test_endpoint" && test) return test;
+        if (command === "desktop_run_action" && refusedStop && (args.action as { type?: string } | undefined)?.type === "stop_daemon") throw refusedStop;
         return { ok: true };
       },
     } });
     Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
       value: { unregisterListener: (_event: string, id: number) => callbacks.delete(id) },
     });
-  }, [snapshot, refusal] as const);
+  }, [snapshot, answers] as const);
   await page.goto("/?live=1");
+}
+
+/**
+ * A live remote deck with Tauri's IPC mocked, whose daemon refuses Stop daemon
+ * with the agents in `heldBy`, then Stop daemon pressed and confirmed: the
+ * `Stop refused` dialog, returned once its heading is drawn. The rejection is
+ * the object `DesktopActionError::StopRefused` serialises to. `stuck` is this
+ * machine's daemon not answering whether a stop is safe.
+ */
+async function refusedStop(page: Page, agents: Record<string, unknown>[], heldBy: string[], stuck?: { summary: string; hint: string }): Promise<Locator> {
+  const deck = "deck-0000000000001790";
+  const summary = stuck?.summary ?? `daemon has ${heldBy.length} managed agent(s) running; pass --force to terminate them`;
+  const snapshot = {
+    connection: {
+      status: "connected", deckKind: stuck ? "local" : "remote", deckId: deck, socketPath: stuck ? "/run/user/1000/dot-agent-deck-attach.sock" : "deploy@build-box",
+      clientProtocolVersion: 10, serverProtocolVersion: 10, clientBuildVersion: "0.51.0", daemonBuildVersion: "0.51.0",
+      daemonDetected: true, runningAgentCount: agents.length,
+    },
+    agents: agents.map((agent) => ({ ...agent, paneId: `pane-${agent.id}`, toolCount: 0, rows: 32, cols: 120, incarnation: `refusal-${agent.id}`, tab: { kind: "dashboard" } })),
+    protocolVersion: 10, source: "daemon", fleet: [deck],
+  };
+  const refusal = { message: [summary, ...heldBy, "To stop anyway, run: dot-agent-deck daemon stop --force"].join("\n"), summary, stopHeldBy: heldBy, ...(stuck ? { message: `${stuck.summary} ${stuck.hint}`, hint: stuck.hint } : {}) };
+  await liveDeck(page, snapshot, { refusedStop: refusal });
   const card = page.locator(`[data-testid="daemon-group"][data-daemon-id="${deck}"]`);
   await expect(card).toHaveAttribute("data-deck-connected", "yes");
   await card.getByTestId("daemon-stop").click();
@@ -936,11 +1008,23 @@ desktopScenario("stop-refusal-launcher", async (page) => {
     { id: "1", displayName: "Plan / architecture", agentType: "claude_code", status: "idle" },
     { id: "2", displayName: "Contract review", agentType: "claude_code", status: "idle", restoreWarning: "it was started outside the deck's launcher." },
   ], [
-    "Contract review — will not come back. It was started outside the deck's launcher.",
+    `Contract review — will not come back. ${FORECAST_OUTSIDE_LAUNCHER}`,
   ]);
   await expect(refused.getByRole("listitem")).toHaveCount(1);
-  await expect(refused.getByRole("listitem")).toHaveText("Contract review — will not come back. It was started outside the deck's launcher.");
+  await expect(refused.getByRole("listitem")).toHaveText(`Contract review — will not come back. ${FORECAST_OUTSIDE_LAUNCHER}`);
   await expect(refused).toContainText("dot-agent-deck daemon stop --force");
+});
+
+// PRD #2828 — Stop daemon on this machine's daemon, which does not answer: the
+// dialog says how to end it, in the TUI's words.
+desktopScenario("stop-stuck-daemon", async (page) => {
+  const stuck = { summary: rustString("src/daemon_stop.rs", "STOP_UNCHECKED"), hint: rustString("src/daemon_stop.rs", "STOP_UNCHECKED_HINT") };
+  const refused = await refusedStop(page, [
+    { id: "1", displayName: "Plan / architecture", agentType: "claude_code", status: "idle" },
+  ], [], stuck);
+  await expect(refused.getByText(stuck.summary)).toBeVisible();
+  await expect(refused.getByText(stuck.hint)).toBeVisible();
+  await expect(refused.getByRole("listitem")).toHaveCount(0);
 });
 
 /** Select the fixture project's directory in the shared New agent form. */
@@ -961,6 +1045,53 @@ desktopScenario("new-agent", async (page) => {
   await expect(page.getByTestId("new-agent-dialog")).toBeVisible();
   await expect(page.getByTestId("new-agent-name")).toHaveValue("demo-project");
   await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
+});
+
+// PRD #2828 — a team the deck cannot start because a file is in the place of
+// the project's `.dot-agent-deck` folder (`start-refusal=`): the form before
+// it is submitted, then the refusal with the form as it was typed.
+// The dialog shows the refusal without the code in front of it.
+const TEAM_CODE = rustString("src/daemon_protocol.rs", "PROJECT_ERR_PUBLISH_FAILED");
+const TEAM_REFUSAL = rustFormat("src/orchestrator_context.rs", "{dir} could not be created or opened", ["/home/dev/demo-project/.dot-agent-deck"]);
+async function teamStartForm(page: Page, query = ""): Promise<void> {
+  await projectInNewAgent(page, query);
+  await page.getByTestId("new-agent-mode-orch:demo-loop").click();
+  await page.getByTestId("new-agent-name").fill("Checkout retry");
+  await expect(page.getByTestId("new-agent-start")).toBeEnabled();
+}
+desktopScenario("team-start-form", async (page) => {
+  await teamStartForm(page);
+  await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
+});
+desktopScenario("team-start-refused", async (page) => {
+  await teamStartForm(page, `&start-refusal=${encodeURIComponent(`${TEAM_CODE}: ${TEAM_REFUSAL}`)}`);
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("new-agent-error")).toHaveText(TEAM_REFUSAL);
+  await expect(page.getByTestId("new-agent-name")).toHaveValue("Checkout retry");
+  await page.getByTestId("new-agent-error").scrollIntoViewIfNeeded();
+});
+
+// PRD #2828 — a second start of the agent the deck just brought back, with the
+// same command in the same folder: the form, then the refusal that says how
+// long to wait.
+const ALREADY_BACK = rustString("src/interrupted_work.rs", "AUTO_RESTORE_ALREADY_BACK_WAIT");
+async function secondStartForm(page: Page, query = ""): Promise<void> {
+  await projectInNewAgent(page, query);
+  await page.getByTestId("new-agent-mode-none").click();
+  await page.getByTestId("new-agent-name").fill("Second opinion");
+  await page.getByTestId("new-agent-command").fill("claude --model opus");
+  await expect(page.getByTestId("new-agent-start")).toBeEnabled();
+}
+desktopScenario("already-back-form", async (page) => {
+  await secondStartForm(page);
+  await page.getByTestId("new-agent-command").evaluate((input) => (input as HTMLInputElement).blur());
+});
+desktopScenario("already-back-refused", async (page) => {
+  await secondStartForm(page, `&start-refusal=${encodeURIComponent(`start-agent: ${ALREADY_BACK}`)}`);
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("new-agent-error")).toHaveText(ALREADY_BACK);
+  await expect(page.getByTestId("new-agent-command")).toHaveValue("claude --model opus");
+  await page.getByTestId("new-agent-error").scrollIntoViewIfNeeded();
 });
 
 desktopScenario("new-agent-schedule", async (page) => {
@@ -1114,7 +1245,7 @@ desktopScenario("startup-notice", async (page) => {
  * the scenes are the docs' images.
  */
 const WHATS_NEW_PREVIEW = process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES
-  ? JSON.parse(fs.readFileSync(process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES, "utf8")) as WhatsNewNotes
+  ? JSON.parse(readFileSync(process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES, "utf8")) as WhatsNewNotes
   : undefined;
 
 async function useWhatsNewPreview(page: Page): Promise<void> {
@@ -1309,6 +1440,16 @@ desktopScenario("inbox-attention", async (page) => {
   await expect(pane.getByTestId("inbox-attention-tui-1")).toBeVisible();
 });
 
+// PRD #2828 — a Codex that does not trust the deck's hooks, with a message
+// waiting: its pane's header says how to get it the message.
+desktopScenario("codex-untrusted-hooks", async (page) => {
+  await overview(page, "docs", "&messaging=codex-untrusted");
+  await page.getByRole("row", { name: "Open builder agent" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByTestId("inbox-notice-1")).toContainText("waiting: ask the agent to run dot-agent-deck inbox fetch; reinstall the deck integration");
+});
+
 desktopScenario("settings-daemons", async (page) => {
   await page.addInitScript(() => {
     window.localStorage.setItem("dot-agent-deck.desktop-settings", JSON.stringify({
@@ -1326,6 +1467,38 @@ desktopScenario("settings-daemons", async (page) => {
   await expect(page.getByTestId("settings-panel-decks")).toBeVisible();
   await expect(page.getByTestId("deck-choice-deck0000000000aa")).toContainText("build-box");
   await expect(page.getByLabel("Daemon name")).toHaveValue("build");
+});
+
+// PRD #2828 — Test connection on a remote daemon that takes the connection and
+// never answers, in the words the app gives it. Desktop-only: the TUI has no
+// daemon list, and `dot-agent-deck remote test` is a command.
+desktopScenario("test-connection-stuck-daemon", async (page) => {
+  const [id, deck] = ["deck0000000000aa", "dev@build-box"];
+  const message = rustFormat("src/remote_test.rs", "ssh reached {deck}, but the daemon there did not answer", [deck, "15"]);
+  const detail = rustFormat("desktop/src-tauri/src/daemon_bridge.rs", "the daemon took the connection but did not answer {what}", ["the handshake", "15"]);
+  await liveDeck(page, {
+    connection: {
+      status: "disconnected", deckKind: "remote", deckId: deck, socketPath: deck, message: detail,
+      clientProtocolVersion: 10, clientBuildVersion: "0.51.0", daemonDetected: false,
+    },
+    agents: [], protocolVersion: 10, source: "daemon", fleet: [deck],
+  }, {
+    endpoints: { remote: [{ id, name: "build", host: "build-box", user: "dev", port: 22, socket: "/run/user/1000/dot-agent-deck-attach.sock" }], selection: id },
+    test: {
+      endpointId: id, deck, state: "deck_not_answering", ok: false, message, detail,
+      disclosureKnown: true, forwards: [], knownHosts: ["~/.ssh/known_hosts"],
+      clientProtocolVersion: 10, clientBuildVersion: "0.51.0",
+    },
+  });
+  await page.getByTestId("open-settings").click();
+  await page.getByTestId("settings-section-decks").click();
+  await expect(page.getByTestId(`deck-choice-${id}`)).toContainText("build-box");
+  await page.getByTestId("test-connection").click();
+  const result = page.getByTestId("deck-result");
+  await expect(result).toHaveAttribute("data-state", "deck_not_answering");
+  await expect(result.getByTestId("deck-result-message")).toHaveText(message);
+  await result.scrollIntoViewIfNeeded();
+  await expect(result.getByTestId("deck-result-detail")).toBeInViewport();
 });
 
 // Issue #2663 — desktop-only: the TUI attaches to one daemon at a time, so a

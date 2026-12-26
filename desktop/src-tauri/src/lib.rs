@@ -182,16 +182,13 @@ async fn prepare_orchestration_launch<D: OrchestrationDaemon + Sync>(
 /// `DaemonCapabilities::prepare_orchestration_spelling`'s uniform withhold
 /// sentence.
 ///
-/// The daemon strikes both spellings of the prepare verb (`prepare-orchestration`
+/// A daemon strikes both spellings of the prepare verb (`prepare-orchestration`
 /// and its legacy `prepare-workflow`, issue #1045) from `DAEMON_CAPABILITIES`
-/// where the
-/// publish cannot deliver the owner-only guarantee it documents — the mode
-/// bits, the `O_NOFOLLOW | O_DIRECTORY` open and the group/other-write refusal
-/// are all Unix, and the constant is `#[cfg(not(unix))]`-narrowed to the two
-/// read-only verbs. It also refuses the verb outright there, with
-/// `unsupported-platform`; but a client that gates on the capability never
-/// reaches that refusal, so without this the *only* thing the user would see is
-/// a sentence about capability advertisement.
+/// where the publish cannot deliver the owner-only guarantee it documents. A
+/// Windows daemon from before PRD #2828 does. It also refuses the verb outright
+/// there, with `unsupported-platform`; but a client that gates on the capability
+/// never reaches that refusal, so without this the *only* thing the user would
+/// see is a sentence about capability advertisement.
 ///
 /// The inference is narrow on purpose, and each clause is load-bearing:
 ///
@@ -224,9 +221,8 @@ fn ensure_daemon_can_prepare(
     Err(format!(
         "{PROJECT_ERR_UNSUPPORTED_PLATFORM}: this daemon offers the project verbs but cannot \
          prepare an orchestration, which is what a daemon does when its platform cannot give the \
-         published orchestrator context an owner-only guarantee. Nothing was started. Activate this \
-         orchestration from the TUI on that daemon's own host, or point the app at a daemon on a Unix \
-         host."
+         published orchestrator context an owner-only guarantee. Nothing was started. Update the \
+         deck on that machine and restart its daemon, or point the app at another deck."
     ))
 }
 
@@ -970,7 +966,12 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
                     failure.indeterminate,
                 )
                 .await;
-                (safe_message(failure.message), uncertain)
+                // PRD #2828: the deck's sentence alone, as the TUI shows it
+                // (CLAUDE.md rule 22). The dialog strips a label only at the
+                // front of a message, and this one goes into the middle.
+                let message = dot_agent_deck::daemon_client::start_refusal_words(&failure.message)
+                    .unwrap_or(&failure.message);
+                (safe_message(message), uncertain)
             }
         };
         let rollback = rollback_orchestration_agents(daemon, &started).await;
@@ -4414,6 +4415,9 @@ pub(crate) async fn stop_daemon_action(
                     .collect();
                 return Err(stop_refusal_error(&error, &names));
             }
+            Err(error @ StopError::Unchecked(_)) => {
+                return Err(stop_refusal_error(&error, &HashMap::new()));
+            }
             outcome => wire_stop_message(outcome)?,
         },
         (None, Some(local)) => match run_daemon_stop(local, force).await {
@@ -4475,9 +4479,18 @@ pub(crate) fn wire_stop_message(
 /// it, and the CLI's `--force` as the way to stop anyway (CLAUDE.md rule 22).
 /// The agents are named from the daemon's `names`, and what would become of
 /// each is the daemon's own forecast in its refusal: the desktop reads no
-/// state directory of its own (linkage-check rule 12). Every other error is the
-/// daemon's or the transport's own sentence.
+/// state directory of its own (linkage-check rule 12). A stop that was not sent
+/// because the daemon did not answer is shown the same way, with how to end such
+/// a daemon (PRD #2828). Every other error is the daemon's or the transport's
+/// own sentence.
 fn stop_refusal_error(error: &StopError, names: &HashMap<String, String>) -> DesktopActionError {
+    if matches!(error, StopError::Unchecked(_)) {
+        let view = dot_agent_deck::daemon_stop::StopRefusalView::unchecked();
+        return DesktopActionError::StopRefused(crate::dto::DesktopStopRefusal {
+            message: error.to_string(),
+            ..(&view).into()
+        });
+    }
     match dot_agent_deck::daemon_stop::StopRefusalView::from_error(error, None, names) {
         Some(view) => DesktopActionError::StopRefused((&view).into()),
         None => safe_message(error.to_string()).into(),
@@ -7976,7 +7989,8 @@ command = "configured-planner"
             })
         }
 
-        // The platform-narrowed set: exactly what a non-Unix daemon advertises.
+        // The platform-narrowed set: the project verbs a Windows daemon offered
+        // before PRD #2828.
         let error = ensure_daemon_can_prepare(Some(&advertising(&[
             CAP_LIST_PROJECTS,
             CAP_RESOLVE_PROJECT,
@@ -8353,6 +8367,34 @@ command = "configured-planner"
                 })
             )),
             "an empty Name sends no title, so the tab falls back to the orchestration's name"
+        );
+    }
+
+    /// Scenario: the deck refuses a team's second role with a request's name
+    /// and a code in front of its sentence. The error the dialog shows names the
+    /// role and has the sentence alone, as the TUI does (PRD #2828).
+    #[tokio::test]
+    async fn a_refused_role_is_told_in_the_decks_sentence() {
+        let daemon = FakeOrchestrationDaemon::new([], Ok(()));
+        daemon.start_results.lock().unwrap().extend([
+            Ok("agent-0".to_string()),
+            refused("daemon returned error: start-prepared-agent: busy: No room for it."),
+        ]);
+        let failure = launch_configured_orchestration(
+            &daemon,
+            "loop",
+            Some("run"),
+            &prepared_orchestration(),
+            32,
+            120,
+            "orchestration-refused",
+        )
+        .await
+        .expect_err("a refused role fails the launch");
+        assert_eq!(
+            failure.message,
+            "failed to start orchestration role builder: No room for it.; roles already started: \
+             planner; stopped 1 already-started role(s)"
         );
     }
 

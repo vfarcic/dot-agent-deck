@@ -107,8 +107,12 @@ export type AppendResult = "appended" | "unsafe" | "failed";
  * skipped, and the run's usage is then not recorded. `O_NONBLOCK` keeps a
  * FIFO from holding up the open; the calls are synchronous, so a slow file
  * system still holds Pi up for as long as the open, stat and write take.
+ *
+ * On Windows (`platform`, a `process.platform` value) who else can read the
+ * file is not checked here: it has no mode bits, and Node reports a writable
+ * file's as 0666. The deck's folder there lets in this user alone.
  */
-export function appendUsageLine(path: string, line: string): AppendResult {
+export function appendUsageLine(path: string, line: string, platform: string = process.platform): AppendResult {
 	const flags =
 		constants.O_WRONLY | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 	let fd: number;
@@ -120,7 +124,8 @@ export function appendUsageLine(path: string, line: string): AppendResult {
 	try {
 		const stat = fstatSync(fd);
 		const own = typeof process.getuid !== "function" || stat.uid === process.getuid();
-		if (!stat.isFile() || !own || (stat.mode & 0o077) !== 0) {
+		const shared = platform !== "win32" && (stat.mode & 0o077) !== 0;
+		if (!stat.isFile() || !own || shared) {
 			return "unsafe";
 		}
 		writeSync(fd, `${line}\n`);

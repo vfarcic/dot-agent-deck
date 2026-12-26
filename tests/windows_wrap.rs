@@ -16,6 +16,8 @@
 
 #[path = "common/child_lifetime_bound.rs"]
 mod child_lifetime_bound;
+#[path = "support/process_identity.rs"]
+mod process_identity;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,7 @@ use std::time::{Duration, Instant};
 use dot_agent_deck::agent_pty::{AgentPtyRegistry, SpawnOptions};
 use dot_agent_deck::event::{AgentEvent, AgentType, EventType, WRAPPER_CHILD_EXIT_METADATA_KEY};
 use dot_agent_deck::platform::ipc::IpcListener;
+use process_identity::{Process, Reaper};
 use spec::spec;
 use tokio::io::AsyncReadExt as _;
 
@@ -230,47 +233,16 @@ fn wrap(dir: &Path, child: &[&str], stdin: &[u8], hook: Option<&HookEndpoint>) -
     run_bounded(command, stdin, RUN_LIMIT)
 }
 
-/// Whether process `pid` is running: not exited, whoever holds a handle to it.
-fn alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-    };
-    // SAFETY: `OpenProcess` takes no pointer; a null handle is checked below.
-    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-    if handle.is_null() {
-        return false;
-    }
-    // SAFETY: `handle` was opened above with the right to wait on it.
-    let waited = unsafe { WaitForSingleObject(handle, 0) };
-    // SAFETY: `handle` is a handle this function opened and closes once.
-    unsafe { CloseHandle(handle) };
-    waited == WAIT_TIMEOUT
-}
-
-/// Wait up to `limit` for every pid in `pids` to be gone, and answer the ones
-/// still running.
-fn still_running_after(pids: &[u32], limit: Duration) -> Vec<u32> {
+/// Wait up to `limit` for every one of `processes` to be gone, and answer the
+/// ones still running.
+fn still_running_after(processes: &[Process], limit: Duration) -> Vec<Process> {
     let deadline = Instant::now() + limit;
     loop {
-        let running: Vec<u32> = pids.iter().copied().filter(|pid| alive(*pid)).collect();
+        let running: Vec<Process> = processes.iter().copied().filter(|p| p.runs()).collect();
         if running.is_empty() || Instant::now() >= deadline {
             return running;
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// Ends, when dropped, every process it was given that is still running, so a
-/// failed test leaves nothing behind on the runner.
-#[derive(Default)]
-struct Reaper(Vec<u32>);
-
-impl Drop for Reaper {
-    fn drop(&mut self) {
-        for pid in self.0.iter().copied().filter(|pid| alive(*pid)) {
-            let _ = dot_agent_deck::platform::proc::force_kill_pid(pid);
-        }
     }
 }
 
@@ -604,19 +576,27 @@ const TREE_CHILD_JS: &str = "const { spawn } = require('child_process');\n\
      console.log('W7:ready');\n\
      setInterval(() => {}, 1000);\n";
 
-/// The pids a [`TREE_CHILD_JS`] or [`STANDALONE_CHILD_JS`] script wrote to
-/// `path`, once it has.
-fn pids_in(path: &Path, limit: Duration) -> Option<Vec<u32>> {
+/// The processes whose pids a [`TREE_CHILD_JS`] or [`STANDALONE_CHILD_JS`]
+/// script wrote to `path`, once it has. Asked while they run: the scripts stay.
+/// The error says what went wrong and names the file.
+fn processes_in(path: &Path, limit: Duration) -> Result<Vec<Process>, String> {
     let deadline = Instant::now() + limit;
     loop {
         if let Some(pids) = std::fs::read_to_string(path)
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|text| serde_json::from_str::<Vec<u32>>(&text).ok())
         {
-            return Some(pids);
+            let running = |pid| {
+                Process::of(pid)
+                    .ok_or_else(|| format!("{pid}, written to {}, has ended", path.display()))
+            };
+            return pids.into_iter().map(running).collect();
         }
         if Instant::now() >= deadline {
-            return None;
+            return Err(format!(
+                "the script wrote no pids to {} within {limit:?}",
+                path.display()
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -639,18 +619,20 @@ fn codex_wrap_014_closing_a_codex_pane_ends_codex_and_what_it_started() {
     );
     let mut reaper = Reaper::default();
     pane.wait_for("W7:ready", SCREEN_LIMIT).unwrap();
-    let mut pids = pids_in(&pids_file, SCREEN_LIMIT).expect("the script wrote its pids");
-    pids.extend(pane.registry.child_pid(&pane.id));
-    reaper.0.extend(&pids);
+    let mut processes =
+        processes_in(&pids_file, SCREEN_LIMIT).unwrap_or_else(|why| panic!("{why}"));
+    let child = pane.registry.child_pid(&pane.id);
+    processes.extend(child.map(|pid| Process::of(pid).expect("the pane's process")));
+    reaper.0.extend(&processes);
     assert!(
-        pids.iter().all(|pid| alive(*pid)),
-        "precondition: {pids:?} all run"
+        processes.iter().all(|process| process.runs()),
+        "precondition: {processes:?} all run"
     );
     pane.registry.close_agent(&pane.id).expect("close the pane");
-    let left = still_running_after(&pids, Duration::from_secs(15));
+    let left = still_running_after(&processes, Duration::from_secs(15));
     assert!(
         left.is_empty(),
-        "still running after the pane closed: {left:?} of {pids:?}"
+        "still running after the pane closed: {left:?} of {processes:?}"
     );
 }
 
@@ -684,24 +666,27 @@ fn codex_wrap_015_codex_does_not_outlive_a_standalone_wrapper() {
         .spawn()
         .expect("start the wrapper");
     let stderr = drain(wrapper.stderr.take().unwrap());
-    let mut reaper = Reaper(vec![wrapper.id()]);
-    let Some(pids) = pids_in(&pids_file, SCREEN_LIMIT) else {
-        let _ = wrapper.kill();
-        let status: Option<ExitStatus> = wrapper.wait().ok();
-        panic!(
-            "the script never ran; the wrapper ended {status:?} with stderr {:?}",
-            String::from_utf8_lossy(
-                &stderr
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap_or_default()
-            )
-        );
+    let mut reaper = Reaper(vec![Process::of(wrapper.id()).expect("the wrapper")]);
+    let processes = match processes_in(&pids_file, SCREEN_LIMIT) {
+        Ok(processes) => processes,
+        Err(why) => {
+            let _ = wrapper.kill();
+            let status: Option<ExitStatus> = wrapper.wait().ok();
+            panic!(
+                "{why}; the wrapper ended {status:?} with stderr {:?}",
+                String::from_utf8_lossy(
+                    &stderr
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap_or_default()
+                )
+            );
+        }
     };
-    reaper.0.extend(&pids);
-    assert!(alive(pids[0]), "precondition: the script runs");
+    reaper.0.extend(&processes);
+    assert!(processes[0].runs(), "precondition: the script runs");
     wrapper.kill().expect("terminate the wrapper");
     let _ = wrapper.wait();
-    let left = still_running_after(&pids, Duration::from_secs(10));
+    let left = still_running_after(&processes, Duration::from_secs(10));
     assert!(left.is_empty(), "the script outlived its wrapper: {left:?}");
 }
 

@@ -1880,7 +1880,7 @@ function fixtureAcceptsPath(path: string): boolean {
 export const FIXTURE_NO_LISTING_REASON = "This daemon is too old to let this app browse its folders, so new agents cannot be started on it from here. Start them from a terminal on its machine, or update the daemon.";
 
 /** What a fixture deck says about a path that names no directory it has, in the daemon's own `unresolved` wording. */
-/** The live crate's `CONFIGURED_ROLE_COMMAND_UNSUPPORTED`, repeated by the fixture's older and non-Unix decks (PRD #1223 M6). */
+/** The live crate's `CONFIGURED_ROLE_COMMAND_UNSUPPORTED`, repeated by the fixture's older decks and its `?nonunix=` ones (PRD #1223 M6). */
 const FIXTURE_CONFIGURED_ROLES_UNSUPPORTED = "This daemon cannot start orchestration roles with their configured commands, so its orchestrations are not offered here. Nothing was started. Activate them from the TUI on that daemon's host, or upgrade the daemon.";
 
 const FIXTURE_UNRESOLVED_REFUSAL = "daemon returned error: unresolved: that path did not resolve to a readable directory on this daemon";
@@ -2763,7 +2763,9 @@ class FixtureDeckBridge implements DeckBridge {
     /* PRD #1790 — `interrupted=auto-held` (the deck held its automatic restore after a crash loop) and `interrupted=auto-started-over` (it started a unit over and holds its saved task). */
     /* `interrupted=auto-docs` is the same over the `docs` state's agents, and `interrupted=auto-team` over a team brought back in its seats, and `interrupted=auto-idle` over an on-demand team whose idle worker stayed stopped, for the docs screenshots. */
     const automatic = asked === "auto-held" ? "held" : asked === "auto-started-over" ? "started-over" : asked === "auto-docs" ? "docs" : asked === "auto-team" ? "team" : asked === "auto-idle" ? "idle" : undefined;
-    return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable || automatic !== undefined, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long", automatic);
+    /* PRD #2828 — `interrupted=restore-docs`: one agent to restore, whose restore the deck refuses with the code `restore-refusal=` names, when it names one. */
+    const docsRestore = asked === "restore-docs" ? { refusal: new URLSearchParams(window.location.search).get("restore-refusal") ?? undefined } : undefined;
+    return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable || docsRestore !== undefined || automatic !== undefined, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long", automatic, docsRestore);
   })();
   async interruptedWorkList(target: InterruptedTarget): Promise<InterruptedReply<InterruptedList>> {
     return this.interrupted.list(target);
@@ -2880,8 +2882,8 @@ class FixtureDeckBridge implements DeckBridge {
    */
   private olderDecks: "all" | ReadonlySet<string> = new Set();
   /**
-   * PRD #1223 M6 — the decks this preview plays as built for a non-Unix
-   * platform: they list directories and answer the options query, but do not
+   * PRD #1223 M6 — the decks this preview plays as a Windows deck from before
+   * PRD #2828: they list directories and answer the options query, but do not
    * advertise `prepared-role-command`, so they cannot launch an orchestration
    * from this flow. Chosen by `?nonunix=`, a comma-separated list of fixture
    * deck ids. Empty by default.
@@ -2942,7 +2944,7 @@ class FixtureDeckBridge implements DeckBridge {
     return this.olderDecks === "all" || this.olderDecks.has(deckId);
   }
 
-  /** Whether `deckId` cannot launch an orchestration from the New agent flow: an older deck, or a non-Unix one. */
+  /** Whether `deckId` cannot launch an orchestration from the New agent flow: an older deck, or one `?nonunix=` names. */
   private withholdsConfiguredRoles(deckId: string): boolean {
     return this.isOlderDeck(deckId) || this.nonUnixDecks.has(deckId);
   }
@@ -3015,6 +3017,9 @@ class FixtureDeckBridge implements DeckBridge {
   }
 
   async runAction(action: DeckAction): Promise<DeckActionResult> {
+    // PRD #2828 — `start-refusal=`: the deck refuses every start with this sentence, for the docs screenshots.
+    const refusal = action.type === "start_agent" || action.type === "start_orchestration" ? new URLSearchParams(window.location.search).get("start-refusal") : null;
+    if (refusal) throw new Error(`daemon returned error: ${refusal}`);
     if (action.type === "start_agent") {
       // PRD #1223 M3 — the one fixture action that is NOT the selected deck's:
       // it names its deck, like the live one, so a start from the overview
@@ -3525,8 +3530,8 @@ class FixtureDeckBridge implements DeckBridge {
    * PRD #1223 M6 — the named fixture deck's answer for `path`: `demo-project`'s
    * orchestration ({@link fixtureProjectOrchestrations}), `not_project` for any
    * other path — the live deck's generic `unresolved` refusal, read the same
-   * way — and `unsupported` for a deck this preview plays as older or as
-   * non-Unix.
+   * way — and `unsupported` for a deck this preview plays as older or that
+   * `?nonunix=` names.
    */
   /**
    * PRD #1885 — the browser preview has no approval store: every fixture

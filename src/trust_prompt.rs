@@ -28,7 +28,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use crate::daemon_client::GatedQuery;
+use crate::daemon_client::{GatedQuery, without_refusal_labels};
 use crate::project_config::OrchestrationConfig;
 use crate::project_trust::{ApprovedRole, ProjectTrustView, RoleChange, TrustCheck};
 use crate::trust_diff::{DiffRow, Part, ReviewChange, RowKind, shown_name};
@@ -295,7 +295,8 @@ pub fn decide(
             }
         }
         Err(e) => Gate::Refuse(escape_control_and_bidi(&format!(
-            "Orchestration not started: its approval could not be checked ({e})."
+            "Orchestration not started: its approval could not be checked ({}).",
+            without_refusal_labels(&e)
         ))),
     }
 }
@@ -394,9 +395,9 @@ pub fn decide_rearm(
                 "was never approved"
             };
             refuse_rearm(format!(
-                "{lead}, because its config {state}. Review and approve it from a terminal \
-                 outside the deck with: {}",
-                crate::project_trust::approve_command(
+                "{lead}, because its config {state}. {}",
+                crate::project_trust::how_to_approve(
+                    crate::project_trust::ApproveAfter::Refused,
                     Path::new(&view.config_dir),
                     &view.orchestration
                 )
@@ -406,7 +407,10 @@ pub fn decide_rearm(
             None => Rearm::Publish,
             Some(refusal) => refuse_rearm(format!("{lead}. {OLDER_DAEMON_NOTE} {refusal}")),
         },
-        Err(e) => refuse_rearm(format!("{lead}: its approval could not be checked ({e}).")),
+        Err(e) => refuse_rearm(format!(
+            "{lead}: its approval could not be checked ({}).",
+            without_refusal_labels(&e)
+        )),
     }
 }
 
@@ -1218,6 +1222,36 @@ mod tests {
             unused_check,
         );
         assert!(matches!(gate, Gate::Refuse(m) if m.contains("could not be checked")));
+    }
+
+    /// PRD #2828: a refused check is told in the daemon's sentence, without
+    /// the code in front of it, as in the desktop app (CLAUDE.md rule 22).
+    #[test]
+    fn a_refused_check_is_told_in_the_daemons_sentence() {
+        let refused = || {
+            Err(format!(
+                "{}: that path is not a project directory",
+                crate::daemon_protocol::PROJECT_ERR_UNRESOLVED
+            ))
+        };
+        let chosen = orchestration("cat");
+        match decide(refused(), &chosen, || None, unused_check) {
+            Gate::Refuse(message) => assert_eq!(
+                message,
+                "Orchestration not started: its approval could not be checked (that path is not \
+                 a project directory)."
+            ),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        match decide_rearm(refused(), &chosen, || None, unused_check) {
+            Rearm::Refuse(message) => assert!(
+                message.ends_with(
+                    ": its approval could not be checked (that path is not a project directory)."
+                ),
+                "{message}"
+            ),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 
     /// Text a terminal would obey: ESC, BEL and RIGHT-TO-LEFT OVERRIDE.

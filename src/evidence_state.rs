@@ -19,9 +19,9 @@
 //! counts only once the stream has moved the cursor off it, so a PTY read
 //! that ends inside a row drawn for a wider terminal is never taken for one
 //! drawn for this width. The tested scope (`inbox/doorbell/044`): Claude
-//! Code's rule and Codex's padded choice and turn rows drawn one or twenty
-//! columns too wide stay pending whole, cut at any byte and pushed a byte at a
-//! time. A row drawn in pieces with a cursor move at the
+//! Code's rule, and Codex's padded choice and turn rows, its rule and its
+//! notice at the end of the last row, drawn one or twenty columns too wide
+//! stay pending whole, cut at any byte and pushed a byte at a time. A row drawn in pieces with a cursor move at the
 //! new edge (off the row, or back along it) is not always refused
 //! (`src/doorbell_screen.rs`, on the padded row, says when); every measured
 //! redraw drew its rows in one run. A generation starts the same way from its first byte at the spawn geometry,
@@ -69,6 +69,34 @@
 //! Clean on it returns to the Pending it came from; a width witness makes it
 //! Clean on that witness and drops the twins.
 //!
+//! **A pane drawn through ConPTY** (PRD #2828). On Windows the bytes come from
+//! the pseudo console, which after a size change first repaints the old
+//! screen at the new size ([`sweep`] says how the two are told apart). That
+//! screen can look drawn for the new width: a rule cut at the new edge still
+//! fills its row. [`ScreenProfile::conpty`] says what counts instead:
+//!
+//! - **Claude Code**'s redraw marker does come through, so the state waits for
+//!   it as above. A repaint that arrives after the marker, as one can when the
+//!   marker was still on its way when the size changed, ends what the marker
+//!   allowed until the next one, unless the last edge made the pane wider.
+//!   Every Claude Code witness is a row that reaches the right edge, and after
+//!   a wider edge ConPTY pads each old row, cut at most to the old width, so
+//!   its repaint of the old screen shows none. A redraw that reaches ConPTY in
+//!   two writes, the clear and then the screen, is drawn like such a repaint,
+//!   from `ESC[H` row by row (PRD #2828): after a wider edge it is read, and
+//!   after any other it waits for the next marker. Where
+//!   the pane's cursor is visible, the marker has ConPTY's `ESC[?25l` in it
+//!   ([`CLEARED_CURSOR_VISIBLE`]).
+//! - **Codex**'s marker never comes through. While Dirty, a second parser
+//!   reads from the first `ESC[H` after the edge, and the state turns Clean
+//!   only once a whole repaint has been read and the screen shows the
+//!   profile's own sign that it was drawn for this size. No other rule turns
+//!   that parser's screen Clean: the pair witness and agreement compare
+//!   readings of the agent's bytes, and text ConPTY cut off is in none of
+//!   them. After an edge that made the pane shorter that sign is not enough,
+//!   since ConPTY drops rows at the top and can leave the old last row last,
+//!   so it counts again after a nudge or once the pane grew.
+//!
 //! Nothing turns Dirty into Clean because time passed. An agent that redraws
 //! nothing after an edge stays Dirty.
 //!
@@ -85,7 +113,15 @@
 //! [`EvidenceStatus::WorkOverBudget`], which recognises nothing, until the
 //! next layout edge starts the evidence over.
 
-use crate::doorbell_screen::{Grid, ScreenProfile, WidthsSeen, find_marker};
+use crate::doorbell_screen::{ConptyRedraw, Grid, ScreenProfile, WidthsSeen, find_marker};
+
+mod sweep;
+use sweep::{SweepEvent, SweepScanner};
+
+/// Claude Code's redraw marker `ESC[2J ESC[H` as ConPTY writes it in a pane
+/// whose cursor is visible. ConPTY passes `ESC[2J` on at once and writes
+/// `ESC[H` itself when it draws next, and it hides a visible cursor first.
+const CLEARED_CURSOR_VISIBLE: &[u8] = b"\x1b[2J\x1b[?25l\x1b[H";
 
 /// The most cells (rows × cols) the evidence parser's grid may hold: the
 /// release scanner's bound ([`crate::release_scanner::SCANNER_CELLS_MAX`]).
@@ -251,6 +287,10 @@ pub struct EvidenceState {
     rows: u16,
     cols: u16,
     layout_epoch: u64,
+    /// The layout edges no repaint nudge made: a real resize or a profile
+    /// learned. The doorbell's evidence-refresh nudge, once per episode, may
+    /// fire again after one of these (issue #2940), never after its own.
+    outside_edges: u64,
     out_seq: u64,
     status: EvidenceStatus,
     parser: Option<crate::vt_work::MeteredParser>,
@@ -285,7 +325,31 @@ pub struct EvidenceState {
     rows_changed: bool,
     /// While Dirty: the last bytes pushed, one fewer than the longest of the
     /// profile's markers, so a marker split across pushes is still found.
+    /// While `repainted`: the last bytes since the repaint, for the same.
     tail: Vec<u8>,
+    /// ConPTY's repaints in the stream since the last edge.
+    sweeps: SweepScanner,
+    /// Pending after a marker, and a ConPTY repaint has come since: no frame
+    /// counts until the next marker.
+    repainted: bool,
+    /// While Dirty with a profile whose marker ConPTY does not pass on: the
+    /// parser reading its repaints since the last edge.
+    conpty: Option<ConptyParser>,
+    /// The last size change made the pane shorter, with no nudge since.
+    shorter: bool,
+    /// The last edge made the pane wider: a ConPTY repaint of the old screen
+    /// after it shows no width witness, so it does not end what a marker
+    /// allowed.
+    wider: bool,
+}
+
+/// What [`EvidenceState`] reads of ConPTY's repaints while Dirty.
+struct ConptyParser {
+    parser: crate::vt_work::MeteredParser,
+    /// The stream offset just past the `ESC[H` it started at.
+    since_seq: u64,
+    /// A repaint reached the last row, so every row has been drawn.
+    whole: bool,
 }
 
 impl std::fmt::Debug for EvidenceState {
@@ -321,6 +385,7 @@ impl EvidenceState {
             rows,
             cols,
             layout_epoch: 0,
+            outside_edges: 0,
             out_seq: 0,
             status,
             parser,
@@ -331,6 +396,11 @@ impl EvidenceState {
             held: None,
             rows_changed: false,
             tail: Vec::new(),
+            sweeps: SweepScanner::default(),
+            repainted: false,
+            conpty: None,
+            shorter: false,
+            wider: false,
         };
         if state.parser.is_some() {
             state.start_twins();
@@ -374,6 +444,12 @@ impl EvidenceState {
 
     pub fn layout_epoch(&self) -> u64 {
         self.layout_epoch
+    }
+
+    /// How many layout edges no repaint nudge made ([`EdgeReason::Resize`],
+    /// [`EdgeReason::ProfileLearned`]).
+    pub fn outside_edges(&self) -> u64 {
+        self.outside_edges
     }
 
     pub fn out_seq(&self) -> u64 {
@@ -455,7 +531,14 @@ impl EvidenceState {
                 self.out_seq += bytes.len() as u64;
                 None
             }
-            EvidenceStatus::Pending { since_seq, .. } => {
+            EvidenceStatus::Pending {
+                since_seq,
+                after_edge,
+            } => {
+                if after_edge.is_some() && matches!(profile.conpty, ConptyRedraw::Marker) {
+                    let limit = self.push_limit();
+                    return self.push_after_marker(profile, since_seq, None, bytes, limit);
+                }
                 if let Some(over) = self.feed(bytes) {
                     return over;
                 }
@@ -475,33 +558,45 @@ impl EvidenceState {
                 // the one for the rows in force, so a redraw for another
                 // height is not it, nor is the rest of one that had begun
                 // before the edge.
-                let of_rows: Vec<Vec<u8>> = profile
-                    .rows_redraw_markers
-                    .iter()
-                    .map(|of| of(self.rows))
-                    .collect();
-                let markers =
-                    std::iter::once(profile.redraw_marker).chain(of_rows.iter().map(Vec::as_slice));
-                let Some(at) = markers
+                let of_rows = self.rows_markers(profile);
+                // While the pane's cursor is visible, ConPTY hides it before it
+                // draws, which lands inside the marker.
+                let hidden = matches!(profile.conpty, ConptyRedraw::Marker)
+                    .then_some(CLEARED_CURSOR_VISIBLE);
+                let markers = std::iter::once(profile.redraw_marker)
+                    .chain(hidden)
+                    .chain(of_rows.iter().map(Vec::as_slice));
+                let Some((at, marker)) = markers
                     .clone()
-                    .filter_map(|marker| find_marker(&window, marker))
-                    .min()
+                    .filter_map(|marker| find_marker(&window, marker).map(|at| (at, marker)))
+                    .min_by_key(|&(at, _)| at)
                 else {
                     let longest = markers.map(<[u8]>::len).max().unwrap_or(0);
                     let keep = longest.saturating_sub(1).min(window.len());
                     self.tail = window[window.len() - keep..].to_vec();
+                    if let ConptyRedraw::Repaint(drawn_for) = profile.conpty {
+                        return self.push_repaint(drawn_for, bytes, modes_at);
+                    }
                     self.out_seq += bytes.len() as u64;
                     return None;
                 };
+                self.conpty = None;
                 // The marker can begin in the carried tail; the parser starts
                 // at its first byte either way.
                 let base = self.out_seq;
                 let marker_seq = base - carried as u64 + at as u64;
                 let mut parser = crate::vt_work::MeteredParser::new(self.rows, self.cols, 0);
                 let modes = modes_at(at.saturating_sub(carried));
+                // Where a ConPTY repaint can follow the marker, the bytes
+                // after it are read one by one below.
+                let end = if matches!(profile.conpty, ConptyRedraw::Marker) {
+                    at + marker.len()
+                } else {
+                    window.len()
+                };
                 let fed = modes
                     .iter()
-                    .chain(&window[at..])
+                    .chain(&window[at..end])
                     .position(|&b| !parser.feed_byte(b, EVIDENCE_WORK_PER_PUSH));
                 if let Some(refused) = fed {
                     // The refused byte's place in the stream: the preamble
@@ -518,8 +613,8 @@ impl EvidenceState {
                 }
                 self.parser = Some(parser);
                 self.start_twins();
-                self.feed_twins(&[&modes, &window[at..]]);
-                self.out_seq = base + bytes.len() as u64;
+                self.feed_twins(&[&modes, &window[at..end]]);
+                self.out_seq = base - carried as u64 + end as u64;
                 let edge_seq = match self.status {
                     EvidenceStatus::Dirty { edge_seq, .. } => edge_seq,
                     _ => base,
@@ -531,10 +626,185 @@ impl EvidenceState {
                     },
                     Some(marker_seq),
                 );
-                let second = self.check_witness(profile, marker_seq, Some(marker_seq));
-                second.or(first)
+                let second = if matches!(profile.conpty, ConptyRedraw::Marker) {
+                    self.forget_repaints();
+                    self.push_after_marker(
+                        profile,
+                        marker_seq,
+                        Some(marker_seq),
+                        &window[end..],
+                        EVIDENCE_WORK_PER_PUSH,
+                    )
+                } else {
+                    self.check_witness(profile, marker_seq, Some(marker_seq))
+                };
+                let out_seq = self.out_seq;
+                match (first, second) {
+                    // Over budget in the push that held the marker is one
+                    // step from Dirty.
+                    (Some(first), Some(second))
+                        if matches!(second.to, EvidenceStatus::WorkOverBudget { .. }) =>
+                    {
+                        Some(Transition {
+                            from: first.from,
+                            marker_seq: first.marker_seq,
+                            ..second
+                        })
+                    }
+                    (first, second) => second.or(first.map(|t| Transition { out_seq, ..t })),
+                }
             }
         }
+    }
+
+    /// The profile's redraw markers that name the terminal's rows, for the
+    /// rows in force.
+    fn rows_markers(&self, profile: &ScreenProfile) -> Vec<Vec<u8>> {
+        profile
+            .rows_redraw_markers
+            .iter()
+            .map(|of| of(self.rows))
+            .collect()
+    }
+
+    /// Whether `byte`, read while `repainted`, ends one of `of_rows`, a marker
+    /// that erases every row in force. A home after fewer erased rows is not
+    /// one: the rows it left still show the old screen.
+    fn ends_rows_marker(&mut self, of_rows: &[Vec<u8>], byte: u8) -> bool {
+        let longest = of_rows.iter().map(Vec::len).max().unwrap_or(0);
+        self.tail.push(byte);
+        if of_rows.iter().any(|marker| self.tail.ends_with(marker)) {
+            return true;
+        }
+        if self.tail.len() >= 2 * longest {
+            self.tail.drain(..self.tail.len() - longest);
+        }
+        false
+    }
+
+    /// Bytes after a redraw marker whose profile's marker ConPTY passes on
+    /// ([`ConptyRedraw::Marker`]): a witness counts unless a ConPTY repaint
+    /// has come since the marker and the last edge did not make the pane
+    /// wider. One that was there before a repaint in the same push counts
+    /// too, as it would had the push ended there. `limit` is the parser's
+    /// work bound for the whole push.
+    fn push_after_marker(
+        &mut self,
+        profile: &ScreenProfile,
+        since_seq: u64,
+        marker_seq: Option<u64>,
+        bytes: &[u8],
+        limit: u64,
+    ) -> Option<Transition> {
+        let of_rows = self.rows_markers(profile);
+        let mut fed = 0;
+        for (i, &byte) in bytes.iter().enumerate() {
+            match self.sweeps.feed(byte) {
+                Some(SweepEvent::Sweeping) if !self.repainted && !self.wider => {
+                    // The repaint has drawn its first row only.
+                    if let Some(over) = self.feed_within(&bytes[fed..i], limit) {
+                        self.out_seq += (bytes.len() - i) as u64;
+                        return over;
+                    }
+                    fed = i;
+                    if let Some(clean) = self.check_witness(profile, since_seq, marker_seq) {
+                        return self
+                            .feed_within(&bytes[fed..], limit)
+                            .unwrap_or(Some(clean));
+                    }
+                    self.repainted = true;
+                    self.tail.clear();
+                }
+                // The next marker: it clears the running parser's screen, and
+                // the modes in force stay with the parser.
+                Some(SweepEvent::Cleared) => self.repainted = false,
+                // So does one that erases the terminal row by row.
+                _ if self.repainted && self.ends_rows_marker(&of_rows, byte) => {
+                    self.repainted = false;
+                }
+                _ => {}
+            }
+        }
+        if let Some(over) = self.feed_within(&bytes[fed..], limit) {
+            return over;
+        }
+        if self.repainted {
+            return None;
+        }
+        self.check_witness(profile, since_seq, marker_seq)
+    }
+
+    /// Bytes pushed while Dirty, with no marker in them, for a profile whose
+    /// marker ConPTY does not pass on ([`ConptyRedraw::Repaint`]).
+    fn push_repaint(
+        &mut self,
+        drawn_for: fn(&vt100::Screen) -> bool,
+        bytes: &[u8],
+        modes_at: impl FnOnce(usize) -> Vec<u8>,
+    ) -> Option<Transition> {
+        let base = self.out_seq;
+        self.out_seq += bytes.len() as u64;
+        let last_row = self.rows.saturating_sub(1);
+        let mut modes_at = Some(modes_at);
+        let mut limit =
+            self.conpty.as_ref().map_or(0, |c| c.parser.spent()) + EVIDENCE_WORK_PER_PUSH;
+        for (i, &byte) in bytes.iter().enumerate() {
+            let sweeping = self.sweeps.sweeping();
+            let event = self.sweeps.feed(byte);
+            let Some(conpty) = &mut self.conpty else {
+                if event != Some(SweepEvent::Home) {
+                    continue;
+                }
+                // A fresh parser stands where `ESC[H` leaves the cursor.
+                let mut parser = crate::vt_work::MeteredParser::new(self.rows, self.cols, 0);
+                let modes = modes_at.take().map(|f| f(i + 1)).unwrap_or_default();
+                limit = EVIDENCE_WORK_PER_PUSH;
+                if !modes.iter().all(|&b| parser.feed_byte(b, limit)) {
+                    return self.over_budget(base + i as u64);
+                }
+                self.conpty = Some(ConptyParser {
+                    parser,
+                    since_seq: base + i as u64 + 1,
+                    whole: false,
+                });
+                continue;
+            };
+            // The parser has not seen the byte that ended the sweep, so its
+            // cursor still stands on the last row swept.
+            if sweeping
+                && (event == Some(SweepEvent::Home) || !self.sweeps.sweeping())
+                && conpty.parser.screen().cursor_position().0 == last_row
+            {
+                conpty.whole = true;
+            }
+            if !conpty.parser.feed_byte(byte, limit) {
+                return self.over_budget(base + i as u64);
+            }
+        }
+        let shown = |c: &ConptyParser| c.whole && drawn_for(c.parser.screen());
+        if self.shorter || !self.conpty.as_ref().is_some_and(shown) {
+            return None;
+        }
+        let ConptyParser {
+            parser, since_seq, ..
+        } = self.conpty.take()?;
+        self.parser = Some(parser);
+        self.transition(EvidenceStatus::Clean { since_seq }, None)
+    }
+
+    /// The byte at `since_seq` would have taken this push past
+    /// [`EVIDENCE_WORK_PER_PUSH`].
+    fn over_budget(&mut self, since_seq: u64) -> Option<Transition> {
+        self.conpty = None;
+        self.transition(EvidenceStatus::WorkOverBudget { since_seq }, None)
+    }
+
+    /// Drop what was read of ConPTY's output: a layout edge, or a width no
+    /// longer known.
+    fn forget_repaints(&mut self) {
+        self.sweeps = SweepScanner::default();
+        self.repainted = false;
+        self.conpty = None;
     }
 
     /// Feed one push to the running parser. `Some` when a byte would have
@@ -542,10 +812,23 @@ impl EvidenceState {
     /// and the state has moved to [`EvidenceStatus::WorkOverBudget`], with
     /// the transition if there was one.
     fn feed(&mut self, bytes: &[u8]) -> Option<Option<Transition>> {
+        self.feed_within(bytes, self.push_limit())
+    }
+
+    /// What the running parser may have spent once this push is read.
+    fn push_limit(&self) -> u64 {
+        self.parser
+            .as_ref()
+            .map_or(0, |p| p.spent())
+            .saturating_add(EVIDENCE_WORK_PER_PUSH)
+    }
+
+    /// [`Self::feed`] for a part of a push, all of which may spend up to
+    /// `limit`.
+    fn feed_within(&mut self, bytes: &[u8], limit: u64) -> Option<Option<Transition>> {
         let base = self.out_seq;
         self.out_seq += bytes.len() as u64;
         let parser = self.parser.as_mut()?;
-        let limit = parser.spent().saturating_add(EVIDENCE_WORK_PER_PUSH);
         let Some(refused) = bytes.iter().position(|&b| !parser.feed_byte(b, limit)) else {
             self.feed_twins(&[bytes]);
             return None;
@@ -705,14 +988,31 @@ impl EvidenceState {
     /// stream.
     pub fn edge(&mut self, reason: EdgeReason, rows: u16, cols: u16) -> Option<Transition> {
         self.rows_changed |= rows != self.rows;
+        self.wider = cols > self.cols;
+        self.shorter = match rows.cmp(&self.rows) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            // A nudge asks for a redraw: the old drawing does not fit its
+            // narrower width, and it restores the width 300 ms later
+            // (`REPAINT_NUDGE_GAP`), twice the slowest redraw measured
+            // through ConPTY (144 ms).
+            std::cmp::Ordering::Equal => {
+                self.shorter
+                    && !matches!(reason, EdgeReason::NudgeShrink | EdgeReason::NudgeRestore)
+            }
+        };
         self.rows = rows;
         self.cols = cols;
         self.layout_epoch += 1;
+        if !matches!(reason, EdgeReason::NudgeShrink | EdgeReason::NudgeRestore) {
+            self.outside_edges += 1;
+        }
         self.widths.record(cols);
         self.profile?;
         self.parser = None;
         self.drop_twins();
         self.tail.clear();
+        self.forget_repaints();
         let to = if within_budget(rows, cols) {
             EvidenceStatus::Dirty {
                 edge_seq: self.out_seq,
@@ -736,9 +1036,12 @@ impl EvidenceState {
         }
         self.profile = Some(profile);
         self.layout_epoch += 1;
+        self.outside_edges += 1;
+        self.wider = false;
         self.parser = None;
         self.drop_twins();
         self.tail.clear();
+        self.forget_repaints();
         let to = if within_budget(self.rows, self.cols) {
             EvidenceStatus::Dirty {
                 edge_seq: self.out_seq,
@@ -761,10 +1064,12 @@ impl EvidenceState {
     /// successful one.
     pub fn geometry_unknown(&mut self) -> Option<Transition> {
         self.layout_epoch += 1;
+        self.wider = false;
         self.profile?;
         self.parser = None;
         self.drop_twins();
         self.tail.clear();
+        self.forget_repaints();
         self.transition(
             EvidenceStatus::GeometryUnknown {
                 since_seq: self.out_seq,

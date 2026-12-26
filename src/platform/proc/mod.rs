@@ -10,9 +10,8 @@
 //! - **Agent teardown** — each agent is adopted into a **Job Object** at spawn
 //!   ([`AgentProcessGroup`]) and the whole descendant tree is reaped with
 //!   `TerminateJobObject`, the unconditional backstop that stands in for
-//!   `killpg(SIGKILL)`. The SIGTERM grace window maps to a best-effort
-//!   `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, …)` — **explicitly best-effort**
-//!   per the PRD, see the windows backend for why.
+//!   `killpg(SIGKILL)`. In the SIGTERM grace window nothing is sent: the agent has
+//!   that long to end by itself, see the windows backend for why.
 //! - **Daemon stop** — the graceful half is not a signal at all but the existing,
 //!   cross-platform `KIND_SHUTDOWN`/ACK protocol frame; only the force escalation
 //!   is platform code (`TerminateProcess`). Which of the two a platform uses is
@@ -234,8 +233,8 @@ pub use unix::LinuxProcView;
 #[cfg(unix)]
 pub use unix::{
     AgentProcessGroup, PinnedProcess, current_ppid, executable_of, force_kill_child_and_wait,
-    force_kill_child_group, force_kill_pid, foreground_pgid, parent_pid_of, pin_process,
-    process_start_of, process_table, process_table_async, send_sigterm_to_child_group,
+    force_kill_child_group, force_kill_pid, foreground_pgid, not_a_deck, parent_pid_of,
+    pin_process, process_start_of, process_table, process_table_async, send_sigterm_to_child_group,
     terminate_child_with_grace_and_wait, terminate_pid,
 };
 #[cfg(unix)]
@@ -248,11 +247,28 @@ pub(crate) use windows::join_wrap_job;
 pub(crate) use windows::lingering_launcher;
 #[cfg(windows)]
 pub use windows::{
-    AgentProcessGroup, PinnedProcess, current_ppid, executable_of, force_kill_child_and_wait,
-    force_kill_child_group, force_kill_pid, foreground_pgid, parent_pid_of, pin_process,
-    process_start_of, process_table, process_table_async, send_sigterm_to_child_group,
-    terminate_child_with_grace_and_wait, terminate_pid,
+    AgentProcessGroup, Detached, JobState, PinnedProcess, children_of, command_line_of,
+    current_ppid, end_job, ended_and_held, executable_of, exit_with_ancestors,
+    force_kill_child_and_wait, force_kill_child_group, force_kill_pid, foreground_pgid, job_state,
+    not_a_deck, parent_even_ended_of, parent_pid_of, pin_process, process_has_ended,
+    process_is_gone, process_parents, process_start_of, process_table, process_table_async,
+    send_sigterm_to_child_group, spawn_detached, terminate_child_with_grace_and_wait,
+    terminate_pid,
 };
+
+/// The process that started this one, or `None` when it is gone on a system
+/// where its number may name another process by now (Windows; on Unix an
+/// orphan answers its adoptive parent).
+pub fn parent_process_id() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        Some(std::os::unix::process::parent_id())
+    }
+    #[cfg(windows)]
+    {
+        parent_pid_of(std::process::id()).filter(|parent| *parent != 0)
+    }
+}
 
 /// PRD #1666 part 3, round 5-wake (plan §1.3): the session process `pid`
 /// belongs to (`getsid(2)`), or `None` when it cannot be read (no such
@@ -773,6 +789,20 @@ pub fn placement_parent_of(pid: u32) -> Option<u32> {
 #[cfg(windows)]
 pub use windows::placement_parent_of;
 
+/// [`parent_pid_of`], for a walk that looks for one process above another. The
+/// Windows variant also answers a parent that exited and is still held open.
+#[cfg(unix)]
+pub fn parent_even_ended_of(pid: u32) -> Option<u32> {
+    parent_pid_of(pid)
+}
+
+/// Whether process `pid` exited and only a handle somebody holds keeps its
+/// number: Windows alone has that.
+#[cfg(unix)]
+pub fn ended_and_held(_pid: u32) -> bool {
+    false
+}
+
 /// PR #1735 second review: whether [`parent_pid_of`] reads parents on this
 /// platform: Linux (`/proc`), macOS (`proc_pidinfo`) and Windows (a Toolhelp
 /// snapshot). Elsewhere it always answers `None`, so [`descends_from`] can
@@ -781,11 +811,16 @@ pub use windows::placement_parent_of;
 pub const ANCESTRY_LOOKUP: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
 
 /// PRD #1666 hardening M2: whether process `pid` is `root` or descends from
-/// it, walking parents with [`parent_pid_of`]. `None` when the walk cannot be
-/// completed — the platform cannot read a parent, or a process on the way
-/// exited — so the caller can tell "no" from "cannot say".
+/// it, walking parents with [`parent_even_ended_of`]. `None` when the walk
+/// cannot be completed — the platform cannot read a parent, or a process on the
+/// way exited — so the caller can tell "no" from "cannot say". A process above
+/// `pid` that exited and is still held open ([`ended_and_held`]) is compared
+/// with `root` too, and has none above it.
 pub fn descends_from(pid: u32, root: u32) -> Option<bool> {
-    descends_from_with(pid, root, parent_pid_of)
+    descends_from_with(pid, root, |current| {
+        parent_even_ended_of(current)
+            .or_else(|| (current != pid && ended_and_held(current)).then_some(0))
+    })
 }
 
 /// [`descends_from`] over any parent lookup. A walk that runs out of steps

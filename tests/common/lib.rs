@@ -12723,7 +12723,11 @@ impl DaemonProc {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             let out = self.run_schedule_cli(&["run-now", "--name", name]);
-            if out.status.success() {
+            // A run that starts nothing fails too, and says so: its schedule is
+            // registered all the same.
+            if out.status.success()
+                || String::from_utf8_lossy(&out.stderr).starts_with("not started ")
+            {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(100));

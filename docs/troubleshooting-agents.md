@@ -34,7 +34,6 @@ Hooks are how an agent tells the deck what it is doing: prompts, tool use, waiti
 - **The startup install is silent.** Problems go to the log; run [the manual install](#manual-management) to see them.
 - **A daemon already running** has not installed hooks for an agent you installed since: restart it ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)) or install by hand.
 - **A path with a backslash gets no hooks.** On macOS and Linux, a `dot-agent-deck` installed at a path containing `\` gets no Claude Code, Codex, Devin or Antigravity hooks; install it elsewhere and reinstall the hooks.
-- **On Windows**, Codex hooks are installed only when `CODEX_HOME` is set.
 
 ### Checking that hooks are installed
 
@@ -139,7 +138,7 @@ While the notice stands, the agent's messages wait.
 - `the deck could not update this agent's Pi extension: run dot-agent-deck orchestrator setup with the same HOME and PI_CODING_AGENT_DIR as the agent to see why, then restart the agent` — run it with the agent's `HOME` and `PI_CODING_AGENT_DIR`; it names the unwritable directory or symlinked file.
 - `the dot-agent-deck command this agent runs does not support this deck's integration: upgrade dot-agent-deck, then restart the agent` — upgrade it, or point `DOT_AGENT_DECK_BIN` at the current one.
 - `this agent's deck hooks run a dot-agent-deck too old for its messages: run <command>, then restart the agent` — usually `dot-agent-deck hooks install --agent claude-code` or `--agent codex`. Restarting alone does not change the hooks. Hooks from a release before 0.47 still get messages through the doorbell's `inbox fetch`; hooks older still show no notice: run `dot-agent-deck hooks refresh`.
-- `this agent's deck integration has not connected yet; its messages wait until it does` — the agent is starting; it clears itself. If it stays, restart the agent, or run `dot-agent-deck hooks install --agent opencode` (OpenCode) or `dot-agent-deck orchestrator setup` (Pi).
+- `this agent's deck integration has not connected yet; its messages wait until it does` — the agent is starting; it clears itself. If it stays, restart the agent, or run `dot-agent-deck hooks install --agent opencode` (OpenCode) or `dot-agent-deck orchestrator setup` (Pi). What went wrong is in `plugin-errors.log` in the deck's state directory (`~/.local/state/dot-agent-deck/` by default).
 
 **A restart does not hand the agent the messages that were waiting**: they show as not delivered and an orchestrator is told about its tasks ([Restarting an agent ends delivery to it](orchestration-delivery.md#restarting-an-agent-ends-delivery-to-it)). After an upgrade, restart running agents so they load the new hooks ([Your agents' hooks after an upgrade](upgrading.md#your-agents-hooks-after-an-upgrade)).
 
@@ -165,7 +164,7 @@ Codex runs only hooks it trusts; the deck records trust for its own hooks in the
 3. **Run `dot-agent-deck hooks install --agent codex`** to see errors, then check with [the listing command](#checking-that-hooks-are-installed).
 4. **Approve the hooks** in Codex's `/hooks` review as a fallback.
 
-A deck hook you turned off in Codex's `/hooks` list stays off, and the install names it (`Note: the deck's Codex hook for PreToolUse is turned off in Codex's /hooks list, …`); turn it on to get the detail back. While the hooks are untrusted, or `UserPromptSubmit` is off, Codex takes messages only by running `dot-agent-deck inbox fetch`, which needs [sandbox network access](#codex-as-a-role-or-worker-allow-sandbox-network-access).
+A deck hook you turned off in Codex's `/hooks` list stays off, and the install names it (`Note: the deck's Codex hook for PreToolUse is turned off in Codex's /hooks list, …`); turn it on to get the detail back. While the hooks are untrusted, or `UserPromptSubmit` is off, the card says `waiting: ask the agent to run dot-agent-deck inbox fetch; …` when a message arrives, and Codex takes messages only that way, which needs [sandbox network access](#codex-as-a-role-or-worker-allow-sandbox-network-access).
 
 ### Two Codex panes report as one
 

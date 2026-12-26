@@ -3,8 +3,8 @@
 //! Drives the production `render_quit_confirm` through
 //! `render_quit_confirm_forecast_to_buffer` at terminal sizes where the
 //! forecast's sentences are wider or taller than the dialog's usual 64×10 box.
-//! Catalog IDs `prompt/quit/007`, and `prompt/quit/008` for the Stop
-//! dialog's refusal view (review R10).
+//! Catalog IDs `prompt/quit/007`, and `prompt/quit/008` and `prompt/quit/009`
+//! for the Stop dialog's refusal view (review R10).
 
 use dot_agent_deck::interrupted_work::{
     ComesBack, FORECAST_CONVERSATION, FORECAST_NONE, FORECAST_START_OVER, RestoreReason,
@@ -236,6 +236,31 @@ fn quit_008_a_refused_stop_names_the_agent_and_the_force_route() {
         "thirty refused agents must leave OK and its hint visible on a short terminal:\n{}",
         rows.join("\n")
     );
+}
+
+/// Scenario: The daemon is stuck and does not say whether a stop is safe, so
+/// nothing is sent to it. The Stop dialog, drawn on 180×40, 80×24 and 44×20
+/// terminals, shows that sentence and, to its last word, how to end such a
+/// daemon with `daemon stop --force`, over as many rows as it needs, with OK
+/// and an intact border.
+#[spec("prompt/quit/009")]
+#[test]
+fn quit_009_a_stuck_daemon_shows_whole_how_to_end_it() {
+    use dot_agent_deck::daemon_stop::{STOP_UNCHECKED, STOP_UNCHECKED_HINT};
+    use dot_agent_deck::ui::{StopRefusalView, render_stop_refusal_to_buffer};
+    for (width, height) in [(180, 40), (80, 24), (44, 20)] {
+        let view = StopRefusalView::unchecked();
+        let rows = popup_rows(&render_stop_refusal_to_buffer(&view, width, height));
+        assert_border_intact(&rows);
+        let inside = squeezed_inside(&rows);
+        for words in [STOP_UNCHECKED, STOP_UNCHECKED_HINT, "> OK"] {
+            assert!(
+                inside.contains(&squeezed(words)),
+                "{width}x{height}: the dialog must show {words:?}:\n{}",
+                rows.join("\n")
+            );
+        }
+    }
 }
 
 /// Scenario: Open Quit on an 80×14 terminal before its restart forecast arrives, then render the forecast. Neither Stop nor Cancel may occupy a cell of the Detach button the person was aiming at before the dialog widened.

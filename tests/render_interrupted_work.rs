@@ -2721,7 +2721,7 @@ fn journal_restore_007_the_question_offers_only_the_selected_agents_choices() {
         at(question, &start_over_question("restore-legacy"));
         // The sentence wraps at the dialog's width; both halves are shown.
         let sentence = restore_reason_sentence(RestoreReason::OldProcessUnknown);
-        let (head, tail) = sentence.split_at(sentence.find(" process is gone").unwrap());
+        let (head, tail) = sentence.split_at(sentence.find(" version of the deck").unwrap());
         at(question, head);
         at(question, tail.trim_start());
         at(question, START_OVER);
@@ -2907,6 +2907,44 @@ fn journal_restore_008_confirmations_target_one_attempt_once_and_honour_capabili
     }
 }
 
+/// Scenario: Open the interrupted list, answer the second agent's restore question with c, and have the daemon refuse because it could not record the agent. The list says why after the agent's name, not after its id.
+#[spec("journal/restore/300")]
+#[test]
+fn journal_restore_300_a_refused_restore_names_the_agent() {
+    use dot_agent_deck::interrupted_work::{
+        RestoreOutcome, RestoreRefusal, RestoreRefused, restore_refusal_sentence,
+    };
+    let attempt = dot_agent_deck::work_journal::AttemptId::parse(RESTORE_ATTEMPT_A).unwrap();
+    let refused = RestoreOutcome {
+        refused: vec![RestoreRefused::new(
+            Some(attempt),
+            RestoreRefusal::NotRecorded,
+        )],
+        ..Default::default()
+    };
+    let (shown, sent) = run(
+        &only(restore_fixture(
+            AGENT_ID,
+            RESTORE_ATTEMPT_A,
+            "restore-me",
+            true,
+        )),
+        &[
+            InterruptedSeamStep::RestoreCapability(true),
+            ch('I'),
+            ch('s'),
+            ch('c'),
+            InterruptedSeamStep::Restored(refused),
+        ],
+    );
+    assert_eq!(restore_actions(&sent).len(), 1, "{sent:?}");
+    let screen = shown.last().unwrap();
+    let why = restore_refusal_sentence(RestoreRefusal::NotRecorded);
+    let start: String = why.chars().take(30).collect();
+    at(screen, &format!("restore-me: {start}"));
+    assert!(!screen.contains(RESTORE_ATTEMPT_A), "{screen}");
+}
+
 /// Scenario: Open the interrupted list on an item whose first agent the deck already brought back and whose second is still interrupted, then open its details and press s, then c. The details show the first agent as brought back and the second as restorable; the question names the second agent only, and c sends a restore of that one attempt.
 #[spec("journal/restore/043")]
 #[test]
@@ -2958,6 +2996,48 @@ fn journal_restore_043_a_partly_restored_item_offers_only_the_agent_still_interr
     );
 }
 
+/// Scenario: Open the interrupted list on a team whose one agent ran on a FAT disk or on the network, where nobody can bring it back, and press s in the list and in its details. The details say why and never that it can be restored, neither hint offers s, and s changes nothing and sends nothing. With a second agent that can come back, s is offered and asks about that one.
+#[spec("journal/restore/301")]
+#[test]
+fn journal_restore_301_an_agent_nobody_can_bring_back_is_not_offered_restore() {
+    for reason in [RestoreReason::TeamFolder, RestoreReason::FolderOnNetwork] {
+        let mut listed = restore_fixture(AGENT_ID, RESTORE_ATTEMPT_A, "lead", true);
+        listed.agents[0].restore = RestoreVerdict::NotRestorable { reason };
+        for details in [false, true] {
+            let mut steps = vec![InterruptedSeamStep::RestoreCapability(true), ch('I')];
+            if details {
+                steps.push(key(KeyCode::Enter));
+            }
+            let (before, _) = run(&only(listed.clone()), &steps);
+            let before = before.last().unwrap().clone();
+            assert!(!before.contains("s restore"), "{reason:?}:\n{before}");
+            assert!(!before.contains("Can be restored"), "{before}");
+            if details {
+                let said = squeezed(&popup_text(&before));
+                let why = squeezed(restore_reason_sentence(reason));
+                assert!(said.contains(&why), "{why}:\n{before}");
+            }
+            steps.push(ch('s'));
+            let (after, sent) = run(&only(listed.clone()), &steps);
+            assert_eq!(after.last().unwrap(), &before, "s does nothing");
+            assert!(restore_actions(&sent).is_empty(), "{sent:?}");
+        }
+
+        let worker = restore_fixture(AGENT_ID, RESTORE_ATTEMPT_B, "worker", true);
+        listed.agents.extend(worker.agents);
+        let steps = [
+            InterruptedSeamStep::RestoreCapability(true),
+            ch('I'),
+            ch('s'),
+        ];
+        let (frames, _) = run(&only(listed), &steps);
+        let shown = &frames[frames.len() - 2];
+        assert!(shown.contains("s restore"), "{shown}");
+        let asked = frames.last().unwrap();
+        assert!(asked.contains(&restore_question("worker")), "{asked}");
+    }
+}
+
 /// Scenario: Open the interrupted list on an item that lists no agent, from a daemon that restores agents and from one that does not, and press s in the list and in its details. Neither hint offers s, the frame after s is the frame before it, and nothing is sent, as the desktop app hides Restore for such an item.
 #[spec("journal/restore/044")]
 #[test]
@@ -2988,5 +3068,47 @@ fn journal_restore_044_an_item_with_no_agent_offers_no_restore() {
                 "s sends nothing: {sent:?}"
             );
         }
+    }
+}
+
+/// Scenario: On an 80x24 terminal, answer the start-over question of a dispatched team's lead with w, and have the daemon refuse because the team is not approved, then because the team is gone from the project's configuration. The list says why, with every word of the approval command on the screen.
+#[spec("journal/restore/302")]
+#[test]
+fn journal_restore_302_a_refused_start_over_of_a_teams_lead_shows_the_reason() {
+    use dot_agent_deck::interrupted_work::{RestoreRefused, StartOverOutcome};
+    use dot_agent_deck::project_trust::{TrustVerdict, refusal_text};
+    use std::path::Path;
+    let unapproved = refusal_text(
+        Path::new("/home/dev/code/shop"),
+        Path::new("/home/dev/code/shop-dispatch-login"),
+        "team",
+        &TrustVerdict::NeverApproved,
+    );
+    let command =
+        "dot-agent-deck trust approve /home/dev/code/shop-dispatch-login --orchestration team";
+    assert!(unapproved.ends_with(command), "{unapproved}");
+    let gone = "no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login";
+    for why in [unapproved.as_str(), gone] {
+        let attempt = dot_agent_deck::work_journal::AttemptId::parse(RESTORE_ATTEMPT_A);
+        let (shown, _) = run_with(
+            &only(restore_fixture(AGENT_ID, RESTORE_ATTEMPT_A, "lead", false)),
+            &KeybindingConfig::default(),
+            &[
+                InterruptedSeamStep::RestoreCapability(true),
+                ch('I'),
+                ch('s'),
+                ch('w'),
+                InterruptedSeamStep::StartedOver(StartOverOutcome {
+                    refused: Some(RestoreRefused::team_brief(attempt, why)),
+                    ..Default::default()
+                }),
+            ],
+            80,
+            24,
+        );
+        let screen = shown.last().unwrap();
+        let said = squeezed(&popup_text(screen));
+        assert!(said.contains(&squeezed(why)), "{why}:\n{screen}");
+        assert!(screen.contains("j/k select"), "the keys stay:\n{screen}");
     }
 }

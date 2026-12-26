@@ -1,6 +1,7 @@
 /** Tests the generated inbox receiver module the Pi extension imports (PRD #1666). */
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
@@ -235,4 +236,27 @@ test("pi_031 a spawn Node fails after returning is tried again", { skip: process
 	const outcome = await run(() => path);
 	assert.ok(outcome.resolutions > 1, `no retry after a spawn that failed late (${outcome.resolutions})`);
 	assert.equal(outcome.rx, undefined);
+});
+
+// PRD #2828: what the watcher complains about was drawn over the agent's screen.
+test("the watcher's errors go to the log it is named and not to the agent's screen", { skip: process.platform === "win32" }, () => {
+	const deck = join(dir, "dot-agent-deck");
+	const named = join(dir, "named");
+	writeFileSync(deck, `#!/bin/sh\necho complaint >&2\necho "$DOT_AGENT_DECK_STDERR_LOG" > '${named}'\n`);
+	chmodSync(deck, 0o755);
+	const agent = spawnSync(
+		process.execPath,
+		[
+			"--input-type=module",
+			"-e",
+			`import { inboxBinary, inboxReceiver } from ${JSON.stringify(new URL("../src/inbox-receiver.js", import.meta.url).href)};
+			inboxBinary(() => ${JSON.stringify(deck)});
+			let on = true;
+			inboxReceiver({ agent: "pi", active: () => on, exited: () => { on = false; } }).start();`,
+		],
+		{ encoding: "utf8", timeout: 20_000 },
+	);
+	assert.equal(agent.status, 0, agent.stderr);
+	assert.equal(agent.stderr, "");
+	assert.equal(readFileSync(named, "utf8"), "plugin-errors.log\n");
 });

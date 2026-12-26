@@ -13,9 +13,9 @@ members = [
     # Issue #2083: the shared integration-test harness (`tests/common`).
     "tests/common",
 ]
-# The patched crossterm below is a path dependency inside the workspace root,
-# which cargo would otherwise make a member and lint as our own code.
-exclude = ["vendor/crossterm"]
+# The patched crates below are path dependencies inside the workspace root,
+# which cargo would otherwise make members and lint as our own code.
+exclude = ["vendor/crossterm", "vendor/portable-pty"]
 
 # Issue #451 — the minimum supported Rust toolchain, inherited by every member
 # through `rust-version.workspace = true`. Without it, a build on an older
@@ -67,7 +67,7 @@ ratatui = "0.30"
 # `ratatui-crossterm`. Both requirements resolve to the one patched copy that
 # `[patch.crates-io]` below supplies, so a bump also means re-applying or
 # dropping that patch: a version the patch does not supply makes cargo use the
-# registry crate with only a warning, which `tests/vendored_crossterm.rs`
+# registry crate with only a warning, which `tests/vendored_crates.rs`
 # turns into a failure.
 crossterm = "=0.29.0"
 clap = { version = "4", features = ["derive"] }
@@ -105,6 +105,9 @@ semver = "1"
 # a trade worth making for a platform that is not a release target (WSL2 runs the
 # Unix paths natively). Revisit together with native-Windows support; until then
 # 0.8.1 keeps the flag, and the whole problem, out of the tree.
+#
+# The deck builds against the patched copy in `vendor/portable-pty`
+# (`[patch.crates-io]` below), so a bump also means re-applying that patch.
 portable-pty = "=0.8.1"
 vt100 = "0.18"
 # PRD #1666 part 3, round 5-wake (Q25): `src/vt_work.rs` prices each byte with
@@ -268,11 +271,26 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Diagnostics_ToolHelp",
     # PRD #164: `GetSystemDirectoryW`, where `schtasks.exe` is started from.
     "Win32_System_SystemInformation",
+    # PRD #2828: `JOB_OBJECT_QUERY`, with which a later daemon asks for an
+    # agent's job.
+    "Win32_System_SystemServices",
+    # PRD #2828: the command line the launch shim got (`telemetry::shim`).
+    "Win32_System_Environment",
+    # PRD #2828: whether a started process has opened its working folder
+    # (`platform::held_dir`).
+    "Wdk_System_Threading",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    # PRD #2828: which start of the computer is running (`platform::boot`).
+    "Wdk_System_SystemInformation",
+    # PRD #2828: `CommandLineToArgvW`, for another process's arguments
+    # (`platform::proc::command_line_of`).
+    "Win32_UI_Shell",
 ] }
 # PRD #164: the Task Scheduler's COM interface, which is what reports a task's
 # owner and permissions (`platform::task_scheduler`); `schtasks` does not, and
 # `windows-sys` has no COM methods.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_Ole",
@@ -392,6 +410,11 @@ opt-level = 3
 # next keystroke. Replaces the registry crate for every dependent, ratatui's
 # included. vendor/crossterm/VENDORED.md has the change, why no release or
 # feature avoids it, when to drop it, and what keeps it applied and audited
-# (`tests/vendored_crossterm.rs`, `scripts/audit-vendored-upstream.sh`).
+# (`tests/vendored_crates.rs`, `scripts/audit-vendored-upstream.sh`).
 [patch.crates-io]
 crossterm = { path = "vendor/crossterm" }
+# portable-pty 0.8.1 with an option to start a Windows pane's program inside a
+# job (PRD #2828): put in the job after it started, a program could have left a
+# helper outside it, which then outlived the agent.
+# vendor/portable-pty/VENDORED.md has the change and when to drop it.
+portable-pty = { path = "vendor/portable-pty" }

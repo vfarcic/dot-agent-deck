@@ -91,9 +91,10 @@
 //!   is aborted.
 //! * **Path safety**, checked every time a path is (re)opened
 //!   ([`open_rollout`]): absolute, no `..`, canonicalizes, the canonical file
-//!   name is `rollout-*.jsonl`, opened read-only (Unix: non-blocking and without
-//!   following a final symlink), and the opened file is a regular file (Unix:
-//!   owned by the daemon's uid). The file handle is then held and reused for
+//!   name is `rollout-*.jsonl`, opened read-only without following a final
+//!   symlink (Unix: and non-blocking), and the opened file is a regular file
+//!   owned by the daemon's user (Windows: or by the system or the
+//!   administrators, as an elevated Codex leaves it). The file handle is then held and reused for
 //!   the armed turn, so a swap of the path during it has nothing to race. A
 //!   refused path is logged at `debug` and never retried.
 
@@ -941,6 +942,12 @@ pub fn open_rollout(path: &str) -> Result<File, &'static str> {
     if !(name.starts_with("rollout-") && name.ends_with(".jsonl")) {
         return Err("not a rollout-*.jsonl file");
     }
+    open_canonical(&canonical)
+}
+
+/// Open the file at `canonical`, a path that named no link when it was
+/// resolved: one put there since is refused, not followed.
+fn open_canonical(canonical: &Path) -> Result<File, &'static str> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -948,7 +955,14 @@ pub fn open_rollout(path: &str) -> Result<File, &'static str> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
-    let file = options.open(&canonical).map_err(|_| "cannot open")?;
+    // Opens a link itself, which is then no regular file.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(canonical).map_err(|_| "cannot open")?;
     let meta = file.metadata().map_err(|_| "cannot stat")?;
     if !meta.is_file() {
         return Err("not a regular file");
@@ -961,6 +975,12 @@ pub fn open_rollout(path: &str) -> Result<File, &'static str> {
             return Err("not owned by the daemon's user");
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+        crate::platform::fsperm::verify_owner_is_user_or_administrators(file.as_raw_handle())
+            .map_err(|_| "not owned by the daemon's user")?;
+    }
     Ok(file)
 }
 
@@ -972,6 +992,44 @@ mod tests {
     use std::io::Write as _;
 
     const TURN: &str = "turn-714";
+
+    /// With a real second account: a rollout another user owns is refused,
+    /// although this user can read it.
+    #[cfg(windows)]
+    #[test]
+    fn another_users_rollout_is_refused_second_account() {
+        let Some(other) = crate::platform::second_account::SecondAccount::create() else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(std::env::var_os("ProgramData").unwrap());
+        let name = |who: &str| dir.join(format!("dad-rollout-{who}-{}.jsonl", std::process::id()));
+        let (theirs, ours) = (name("theirs"), name("ours"));
+        other
+            .run(|| std::fs::write(&theirs, "{}\n"))
+            .expect("the other account writes its file");
+        std::fs::write(&ours, "{}\n").unwrap();
+        let readable = std::fs::read_to_string(&theirs);
+        let opened = [&theirs, &ours].map(|p| open_canonical(p).is_ok());
+        for file in [&theirs, &ours] {
+            let _ = std::fs::remove_file(file);
+        }
+        assert_eq!(readable.unwrap(), "{}\n", "this user can read it");
+        assert_eq!(opened, [false, true]);
+    }
+
+    /// A rollout swapped for a link after its path was resolved is refused,
+    /// though the link leads to a rollout that opens by its own name.
+    #[test]
+    fn a_link_put_in_a_resolved_rollouts_place_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let rollout = dir.path().join("rollout-real.jsonl");
+        std::fs::write(&rollout, "{}\n").unwrap();
+        assert!(open_canonical(&rollout).is_ok());
+        let link = dir.path().join("rollout-link.jsonl");
+        if crate::test_links::symlink_file(&rollout, &link) {
+            assert!(open_canonical(&link).is_err());
+        }
+    }
 
     fn arm(agent: &str, path: &Path, turn: Option<&str>) -> ArmCommand {
         ArmCommand::Arm(ArmRequest {

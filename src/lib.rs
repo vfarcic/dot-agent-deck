@@ -53,6 +53,8 @@ pub mod clipboard;
 pub mod copy_mode;
 // PRD #1589: the daemon side of `close` — resolve, authorize, refuse or close.
 pub mod close_agents;
+// PRD #2828: the daemon's reader of a Windows pane's input mode.
+pub mod console_mode;
 pub mod control_plane;
 // PRD #1589: the `close` command's request building and report rendering.
 pub mod claude_interrupt;
@@ -215,6 +217,7 @@ pub mod pane;
 pub mod pane_input;
 pub mod pane_screen_text;
 pub mod platform;
+pub mod plugin_errors;
 // PRD #819 M4: the short-lived preparation token that bridges the gap between
 // the launch verb and the `StartAgent` sequence that actually spawns.
 pub mod prep_token;
@@ -284,6 +287,8 @@ pub mod work_done_text;
 // PRD #1741: agent-run telemetry over OTLP, off unless an endpoint is set.
 pub mod telemetry;
 pub mod terminal_hangup;
+// PRD #2828: the TUI's events, with a Windows paste put back together.
+pub mod terminal_input;
 // Issue #1537: the DEC private-mode parser shared by the TUI's mouse-mode scan
 // and the daemon's output ring, which restores those modes on replay.
 pub(crate) mod terminal_modes;
@@ -293,6 +298,9 @@ pub mod terminal_widget;
 // space in the OS temp dir — the RAM-backed `/tmp` the issue is about.
 #[cfg(test)]
 mod test_temp;
+// Test-only, like `test_temp`.
+#[cfg(test)]
+mod test_links;
 // Issue #666 follow-up: test-only, for the same reason as `test_temp` above.
 // Unit tests do not link `tests/common/`, so `init_test_env`'s scrub of the deck
 // endpoint variables never ran for them and a fixture that spawned an emitter
