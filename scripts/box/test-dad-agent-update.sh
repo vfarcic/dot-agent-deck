@@ -138,6 +138,39 @@ fake 103 /nonexistent sa-codex /tmp sa-codex
 OUT=$("$U" --dry-run); check running-name "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 103:"
 unfake 103
 
+# Codex's own app-server daemon (issue #3006): the supervisor and its server,
+# run from a release under CODEX_HOME that no npm install touches, are not the
+# agent, although both carry its name.
+DAEMON="$W/home/.codex/packages/app-server-daemon/releases/0.180.0-x86_64-unknown-linux-musl/bin/codex"
+fake 140 "$DAEMON" sa-codex /tmp "$DAEMON" app-server daemon pid-update-loop
+fake 141 "$DAEMON" sa-codex /tmp "$DAEMON" app-server --listen unix:// --analytics-default-enabled --managed-daemon
+OUT=$("$U" --dry-run); check codex-daemon "sa-codex: would upgrade 0.169.0 -> 0.177.4"
+# A real session beside it is still busy, and is the one pid named: the native
+# binary in the package, whether interactive or `exec`.
+for c in "142|" "143|exec"; do
+  fake "${c%%|*}" "$W/sa-codex/lib/node_modules/@standin/codex/bin/codex" sa-codex /tmp codex ${c#*|}
+  OUT=$("$U" --dry-run); check codex-daemon-session "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid ${c%%|*}:"
+  unfake "${c%%|*}"
+done
+unfake 140; unfake 141
+# Each half of the daemon's mark is needed: its executable without its
+# arguments (a session, or a prompt quoting them), its arguments with another
+# executable, and its arguments with an executable link that cannot be read.
+fake 144 "$DAEMON" sa-codex /tmp codex exec "app-server daemon pid-update-loop --managed-daemon"
+OUT=$("$U" --dry-run); check codex-daemon-exe-only "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 144:"
+unfake 144
+fake 145 /opt/codex sa-codex /tmp codex app-server daemon pid-update-loop
+OUT=$("$U" --dry-run); check codex-daemon-args-only "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 145:"
+unfake 145
+fake 146 x sa-codex /tmp codex app-server --managed-daemon; rm "$W/proc/146/exe"
+OUT=$("$U" --dry-run); check codex-daemon-no-exe "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 146:"
+unfake 146
+# An agent known only by the title it gives itself, run by a readable `node`
+# outside its package, is still busy.
+fake 147 /usr/bin/node sa-pi /tmp sa-pi
+OUT=$("$U" --dry-run); check running-title "sa-pi: 1.8.0 -> 1.10.0 skipped, busy (pid 147:"
+unfake 147
+
 # Another install into the same prefix, and bootstrap.sh running.
 fake 104 /usr/bin/node node /tmp npm install --prefix "$W/sa-oc" x
 OUT=$("$U" --dry-run); check prefix-install "sa-oc: 2.2.7 -> 2.5.1 skipped, busy (pid 104:"
