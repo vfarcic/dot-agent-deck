@@ -859,12 +859,13 @@ fn kind_050_certificate_grants_warn_by_name_and_agents_still_start() {
     rt.block_on(client.stop_agent(&id)).unwrap();
 }
 
-/// Scenario: On the KinD cluster, install a deck with the values `cluster-deck prepare` wrote for a credential of each kind, two git hosts among them, each a dummy value of its own, and allow one ordinary site. An OpenCode and a Claude Code stand-in each send the stub a request under every one of those hosts: each provider and git host receives the dummy value listed for it and no other, and the allowed site only what the agent itself sent. The deck is then upgraded with a shorter list that names another Anthropic Secret, and a site is allowed for the OpenCode agent, which never stopped: every host still receives what it did before, while an OpenCode agent started after the upgrade gets the new list alone.
+/// Scenario: On the KinD cluster, install a deck with the values `cluster-deck prepare` wrote for a credential of each kind, two git hosts and a custom host with its own header and prefix among them, each a dummy value of its own, and allow one ordinary site. An OpenCode and a Claude Code stand-in each send the stub a request under every one of those hosts: each provider and git host receives the dummy value listed for it and no other, and the allowed site only what the agent itself sent. The deck is then upgraded with a shorter list that names another Anthropic Secret, and a site is allowed for the OpenCode agent, which never stopped: every host still receives what it did before, while an OpenCode agent started after the upgrade gets the new list alone.
 #[spec("substrate/kind/045")]
 #[test]
 fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
     const GITLAB: &str = "RFVNTVktR0lUTEFCLUlOSkVDVEVE";
     const ROTATED: &str = "DUMMY-ANTHROPIC-AFTER-UPGRADE";
+    const MODELS: &str = "DUMMY-MODELS-INJECTED";
     let Some(install) = Install::with_credentials("kind045", None, |install| {
         vec![
             format!("anthropic={}/anthropic", install.secret),
@@ -872,6 +873,10 @@ fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
             format!("openai={}/openai", install.secret),
             format!("git:github.com={}", install.secret),
             format!("git:gitlab.example.com={}/own", install.namespace),
+            format!(
+                "custom:models.example.com={}/own/models,header=Api-Key,prefix=Key ,env=MODELS_KEY",
+                install.namespace
+            ),
         ]
     }) else {
         return;
@@ -887,6 +892,7 @@ fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
         "own",
         &format!("--from-literal=basic={GITLAB}"),
         &format!("--from-literal=anthropic={ROTATED}"),
+        &format!("--from-literal=models={MODELS}"),
     ]);
     register(&install);
     let rt = repository::runtime();
@@ -904,14 +910,15 @@ fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
     }
 
     let client = DaemonClient::new(address.clone());
-    const HOSTS: &str = "api-anthropic-com api-openai-com api-github-com github-com gitlab-example-com docs-example-com";
+    const HOSTS: &str = "api-anthropic-com api-openai-com api-github-com github-com gitlab-example-com models-example-com docs-example-com";
     let own = |name: &str| format!("the-agents-own-{name}");
     // The agent sends every host a request for each line it reads, whose
     // path is that line.
     let start = |agent_type: &str, pane: &str| {
         let script = format!(
-            "stty -echo; while read -r ask; do for h in {HOSTS}; do curl -s -m 20 -o /dev/null -w \"$ask-$h-%{{http_code}}\\n\" -H 'x-api-key: {}' -H 'authorization: {}' \"http://$h.{}/$ask\"; done; printf 'ASKED-%s\\n' \"$ask\"; done",
+            "stty -echo; while read -r ask; do printf '%s-env-%s-%s\\n' \"$ask\" \"$(env | grep -c DUMM[Y])\" \"$MODELS_KEY\"; for h in {HOSTS}; do curl -s -m 20 -o /dev/null -w \"$ask-$h-%{{http_code}}\\n\" -H 'x-api-key: {}' -H 'api-key: {}' -H 'authorization: {}' \"http://$h.{}/$ask\"; done; printf 'ASKED-%s\\n' \"$ask\"; done",
             own("x-api-key"),
+            own("api-key"),
             own("authorization"),
             install.stub,
         );
@@ -922,8 +929,8 @@ fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
         reply["id"].as_str().unwrap().to_string()
     };
     // What each host received of the agent `id`'s requests named `ask`: the
-    // host, its `x-api-key` and its `authorization`.
-    type Received = Vec<(String, String, String)>;
+    // host, its `x-api-key`, its `api-key` and its `authorization`.
+    type Received = Vec<(String, String, String, String)>;
     let ask = |id: &str, ask: &str| -> Received {
         let ask = format!("{}-{ask}", install.namespace);
         let mut pane = rt.block_on(client.attach(id)).unwrap();
@@ -944,11 +951,22 @@ fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
             .map(|line| {
                 let of = |key: &str| line[key].as_str().unwrap_or_default().to_string();
                 let host = of("host").split('.').next().unwrap().to_string();
-                (host, of("x-api-key"), of("authorization"))
+                (host, of("x-api-key"), of("api-key"), of("authorization"))
             })
             .collect();
         received.sort();
-        for (host, _, _) in &received {
+        // The agent holds no key, and a placeholder for the custom one.
+        let custom = received.iter().any(|row| row.0 == "models-example-com");
+        let placeholder = if custom {
+            "dad-custom-placeholder-"
+        } else {
+            ""
+        };
+        assert!(
+            seen.contains(&format!("{ask}-env-0-{placeholder}")),
+            "{seen}"
+        );
+        for (host, ..) in &received {
             assert!(
                 seen.contains(&format!("{ask}-{host}-401")),
                 "{host}: {seen}"
@@ -969,7 +987,12 @@ fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
                         own(name)
                     }
                 };
-                (host.to_string(), sent("x-api-key"), sent("authorization"))
+                (
+                    host.to_string(),
+                    sent("x-api-key"),
+                    sent("api-key"),
+                    sent("authorization"),
+                )
             })
             .collect();
         expected.sort();
@@ -983,6 +1006,8 @@ fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
         "Basic RFVNTVktR0lULUlOSkVDVEVE",
     );
     let gitlab = ("gitlab-example-com", "authorization", gitlab.as_str());
+    let models = format!("Key {MODELS}");
+    let models = ("models-example-com", "api-key", models.as_str());
     let opencode_had = expected(&[
         ("api-anthropic-com", "x-api-key", "DUMMY-ANTHROPIC-INJECTED"),
         (
@@ -993,6 +1018,7 @@ fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
         gh,
         github,
         gitlab,
+        models,
     ]);
 
     let opencode = start("open_code", "opencode");
@@ -1009,6 +1035,7 @@ fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
             gh,
             github,
             gitlab,
+            models,
         ])
     );
     rt.block_on(client.stop_agent(&claude)).unwrap();

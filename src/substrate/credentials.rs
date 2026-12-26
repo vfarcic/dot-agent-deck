@@ -14,6 +14,7 @@
 //! | `openai` | `api.openai.com` | `authorization: Bearer` | Codex: `CODEX_API_KEY`; OpenCode: `OPENAI_API_KEY` |
 //! | `git:<host>` (key `basic`) | `<host>` | `authorization: Basic` | every agent, through `GIT_CONFIG_*` |
 //! | `git:github.com` (key `token`) | `api.github.com` | `authorization: token` | every agent: `GH_TOKEN` |
+//! | `custom:<host>` | `<host>` | the row's, `authorization: Bearer` by default | every agent: the row's variable |
 //!
 //! Claude Code is given exactly one of its two credentials (PRD #2662 MD1):
 //! given both variables it sends the API key and not the token, measured on
@@ -21,7 +22,8 @@
 //! key is left to OpenCode.
 //!
 //! Each placeholder starts with its kind's prefix ([`ANTHROPIC_PLACEHOLDER`],
-//! [`CLAUDE_TOKEN_PLACEHOLDER`], [`OPENAI_PLACEHOLDER`], [`GIT_PLACEHOLDER`]),
+//! [`CLAUDE_TOKEN_PLACEHOLDER`], [`OPENAI_PLACEHOLDER`], [`GIT_PLACEHOLDER`],
+//! [`CUSTOM_PLACEHOLDER`]),
 //! which is how
 //! [`strip_placeholders`] takes them out of an environment again when a
 //! restarted agent signs in with something else (design finding 8: a fresh random value never
@@ -29,7 +31,7 @@
 //!
 //! Pure: nothing here reads a Secret, the cluster or the process.
 
-use super::credential_list::{CredentialFor, CredentialList};
+use super::credential_list::{CredentialFor, CredentialList, Custom};
 use crate::event::AgentType;
 
 /// The prefix of every placeholder Anthropic key.
@@ -42,6 +44,9 @@ pub const CLAUDE_TOKEN_PLACEHOLDER: &str = "sk-ant-oat-dad-placeholder-";
 pub const OPENAI_PLACEHOLDER: &str = "sk-dad-placeholder-";
 /// The prefix of every placeholder git or `gh` token.
 pub const GIT_PLACEHOLDER: &str = "dad-placeholder-";
+/// The prefix of every custom row's placeholder. Its variable can have any
+/// name, so the prefix alone says a value is one ([`holds_placeholder`]).
+pub const CUSTOM_PLACEHOLDER: &str = "dad-custom-placeholder-";
 
 /// Anthropic's API, where the Anthropic key is injected.
 pub const ANTHROPIC_HOST: &str = "api.anthropic.com";
@@ -59,8 +64,8 @@ pub const GIT_BASIC_KEY: &str = "basic";
 /// sends.
 pub const GIT_TOKEN_KEY: &str = "token";
 
-/// The variables a placeholder may sit in, for [`strip_placeholders`].
-pub const PLACEHOLDER_VARS: &[&str] = &[
+/// The variables the kinds other than a custom row put a placeholder in.
+const PLACEHOLDER_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "OPENAI_API_KEY",
@@ -70,7 +75,7 @@ pub const PLACEHOLDER_VARS: &[&str] = &[
 
 /// A credential the deck can give an agent through the gateway.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Credential {
@@ -84,12 +89,15 @@ pub enum Credential {
     GitBasic,
     /// `gh`'s token ([`GIT_TOKEN_KEY`]).
     GitToken,
+    /// Any other key, sent as its row says.
+    Custom(Custom),
 }
 
 impl Credential {
     /// The header the gateway replaces, lowercase.
-    pub fn header(self) -> &'static str {
+    pub fn header(&self) -> &str {
         match self {
+            Credential::Custom(sent) => &sent.header,
             Credential::AnthropicKey => "x-api-key",
             Credential::ClaudeToken
             | Credential::OpenAiKey
@@ -99,8 +107,9 @@ impl Credential {
     }
 
     /// What the gateway writes before the Secret's value.
-    pub fn prefix(self) -> &'static str {
+    pub fn prefix(&self) -> &str {
         match self {
+            Credential::Custom(sent) => &sent.prefix,
             Credential::AnthropicKey => "",
             Credential::ClaudeToken | Credential::OpenAiKey => "Bearer ",
             Credential::GitBasic => "Basic ",
@@ -109,8 +118,9 @@ impl Credential {
     }
 
     /// Its placeholders' prefix.
-    pub fn placeholder_prefix(self) -> &'static str {
+    pub fn placeholder_prefix(&self) -> &'static str {
         match self {
+            Credential::Custom(_) => CUSTOM_PLACEHOLDER,
             Credential::AnthropicKey => ANTHROPIC_PLACEHOLDER,
             Credential::ClaudeToken => CLAUDE_TOKEN_PLACEHOLDER,
             Credential::OpenAiKey => OPENAI_PLACEHOLDER,
@@ -121,16 +131,19 @@ impl Credential {
     /// The variables `agent` reads this credential from; empty when the
     /// agent does not use it (git's goes through `GIT_CONFIG_*`, written by
     /// [`placeholders`]).
-    pub fn vars(self, agent: Option<&AgentType>) -> &'static [&'static str] {
+    pub fn vars(&self, agent: Option<&AgentType>) -> Vec<&str> {
         match (self, agent) {
+            (Credential::Custom(sent), _) => vec![&sent.env],
             (Credential::AnthropicKey, Some(AgentType::ClaudeCode | AgentType::OpenCode)) => {
-                &["ANTHROPIC_API_KEY"]
+                vec!["ANTHROPIC_API_KEY"]
             }
-            (Credential::ClaudeToken, Some(AgentType::ClaudeCode)) => &["CLAUDE_CODE_OAUTH_TOKEN"],
-            (Credential::OpenAiKey, Some(AgentType::Codex)) => &["CODEX_API_KEY"],
-            (Credential::OpenAiKey, Some(AgentType::OpenCode)) => &["OPENAI_API_KEY"],
-            (Credential::GitToken, _) => &["GH_TOKEN"],
-            _ => &[],
+            (Credential::ClaudeToken, Some(AgentType::ClaudeCode)) => {
+                vec!["CLAUDE_CODE_OAUTH_TOKEN"]
+            }
+            (Credential::OpenAiKey, Some(AgentType::Codex)) => vec!["CODEX_API_KEY"],
+            (Credential::OpenAiKey, Some(AgentType::OpenCode)) => vec!["OPENAI_API_KEY"],
+            (Credential::GitToken, _) => vec!["GH_TOKEN"],
+            _ => Vec::new(),
         }
     }
 }
@@ -156,11 +169,14 @@ impl Grant {
     /// as the deck already.
     pub fn is_sound(&self) -> bool {
         let host = self.host.as_str();
-        let own_host = match self.credential {
+        let own_host = match &self.credential {
             Credential::AnthropicKey | Credential::ClaudeToken => host == ANTHROPIC_HOST,
             Credential::OpenAiKey => host == OPENAI_HOST,
             Credential::GitToken => host == GITHUB_API_HOST,
             Credential::GitBasic => super::credential_list::git_host(host).is_ok(),
+            Credential::Custom(sent) => {
+                super::credential_list::one_host("", host).is_ok() && sent.check().is_ok()
+            }
         };
         own_host && super::settings::validate_secret_ref(&self.secret).is_ok()
     }
@@ -171,45 +187,50 @@ impl Grant {
 /// two change together (Qodo 4896924938).
 pub type Access = Vec<Grant>;
 
+/// What a row for `purpose` sends: each credential, on the one host it goes
+/// to. `gh` speaks to GitHub alone, so only github.com's row sends a token.
+pub(super) fn sent(purpose: &CredentialFor) -> Vec<(Credential, String)> {
+    let one = |credential, host: &str| (credential, host.to_string());
+    match purpose {
+        CredentialFor::Anthropic => vec![one(Credential::AnthropicKey, ANTHROPIC_HOST)],
+        CredentialFor::ClaudeSubscription => vec![one(Credential::ClaudeToken, ANTHROPIC_HOST)],
+        CredentialFor::OpenAi => vec![one(Credential::OpenAiKey, OPENAI_HOST)],
+        CredentialFor::Git(host) if host == GITHUB_HOST => vec![
+            one(Credential::GitToken, GITHUB_API_HOST),
+            one(Credential::GitBasic, host),
+        ],
+        CredentialFor::Git(host) => vec![one(Credential::GitBasic, host)],
+        CredentialFor::Custom(host, sent) => vec![one(Credential::Custom(sent.clone()), host)],
+    }
+}
+
+/// Every variable some agent reads `credential` from.
+pub(super) fn all_vars(credential: &Credential) -> Vec<&str> {
+    crate::agent_registry::ALL
+        .iter()
+        .flat_map(|spec| credential.vars(Some(&spec.agent_type)))
+        .collect()
+}
+
 /// What `list` gives `agent`: the rows it reads, each on its own host. Claude
 /// Code gets one of its two, the subscription when that row is listed.
 pub fn granted(agent: Option<&AgentType>, list: &CredentialList) -> Access {
-    let subscription = list.secret(&CredentialFor::ClaudeSubscription).is_some();
-    let anthropic = if subscription && agent == Some(&AgentType::ClaudeCode) {
-        (Credential::ClaudeToken, CredentialFor::ClaudeSubscription)
-    } else {
-        (Credential::AnthropicKey, CredentialFor::Anthropic)
-    };
+    let subscription = agent == Some(&AgentType::ClaudeCode)
+        && list.secret(&CredentialFor::ClaudeSubscription).is_some();
     let mut grants = Access::new();
-    for ((credential, purpose), host) in [
-        (anthropic, ANTHROPIC_HOST),
-        ((Credential::OpenAiKey, CredentialFor::OpenAi), OPENAI_HOST),
-    ] {
-        if !credential.vars(agent).is_empty()
-            && let Some(secret) = list.secret(&purpose)
-        {
+    for row in list.rows() {
+        for (credential, host) in sent(&row.purpose) {
+            let secret = match &credential {
+                Credential::GitBasic => format!("{}/{GIT_BASIC_KEY}", row.secret),
+                Credential::GitToken => format!("{}/{GIT_TOKEN_KEY}", row.secret),
+                Credential::AnthropicKey if subscription => continue,
+                other if other.vars(agent).is_empty() => continue,
+                _ => row.secret.clone(),
+            };
             grants.push(Grant {
                 credential,
-                host: host.into(),
-                secret: secret.into(),
-            });
-        }
-    }
-    // git's are every agent's. `gh` speaks to GitHub alone, so the raw token
-    // of any other host's row is not used.
-    if let Some(secret) = list.secret(&CredentialFor::Git(GITHUB_HOST.into())) {
-        grants.push(Grant {
-            credential: Credential::GitToken,
-            host: GITHUB_API_HOST.into(),
-            secret: format!("{secret}/{GIT_TOKEN_KEY}"),
-        });
-    }
-    for row in list.rows() {
-        if let CredentialFor::Git(host) = &row.purpose {
-            grants.push(Grant {
-                credential: Credential::GitBasic,
-                host: host.clone(),
-                secret: format!("{}/{GIT_BASIC_KEY}", row.secret),
+                host,
+                secret,
             });
         }
     }
@@ -217,7 +238,7 @@ pub fn granted(agent: Option<&AgentType>, list: &CredentialList) -> Access {
 }
 
 /// A fresh placeholder of `credential`'s kind. Not a secret.
-pub fn placeholder(credential: Credential) -> String {
+pub fn placeholder(credential: &Credential) -> String {
     format!("{}{}", credential.placeholder_prefix(), random_suffix(16))
 }
 
@@ -258,13 +279,13 @@ pub fn placeholders(
     } in granted(agent, list)
     {
         for var in credential.vars(agent) {
-            env.push((var.to_string(), placeholder(credential)));
+            env.push((var.to_string(), placeholder(&credential)));
         }
         if credential == Credential::GitBasic {
             env.push((format!("GIT_CONFIG_KEY_{n}"), git_header_key(&host)));
             env.push((
                 format!("GIT_CONFIG_VALUE_{n}"),
-                format!("{GIT_HEADER_VALUE_PREFIX}{}", placeholder(credential)),
+                format!("{GIT_HEADER_VALUE_PREFIX}{}", placeholder(&credential)),
             ));
             n += 1;
         }
@@ -317,9 +338,17 @@ pub fn is_placeholder(value: &str) -> bool {
         CLAUDE_TOKEN_PLACEHOLDER,
         OPENAI_PLACEHOLDER,
         GIT_PLACEHOLDER,
+        CUSTOM_PLACEHOLDER,
     ]
     .iter()
     .any(|prefix| value.starts_with(prefix))
+}
+
+/// Whether the deck put a placeholder in the variable `name`, which holds
+/// `value`.
+pub fn holds_placeholder(name: &str, value: &str) -> bool {
+    value.starts_with(CUSTOM_PLACEHOLDER)
+        || (PLACEHOLDER_VARS.contains(&name) && is_placeholder(value))
 }
 
 /// Take every placeholder [`add_placeholders`] wrote out of `env`, by its
@@ -349,7 +378,7 @@ pub fn strip_placeholders(env: &mut Vec<(String, String)>) {
             set_git_config_count(env, &count.to_string());
         }
     }
-    env.retain(|(k, v)| !(PLACEHOLDER_VARS.contains(&k.as_str()) && is_placeholder(v)));
+    env.retain(|(k, v)| !holds_placeholder(k, v));
 }
 
 /// Whether the placeholders in `env` are under the variables `agent` reads
@@ -364,12 +393,13 @@ pub fn placeholders_are_for(
 ) -> bool {
     let mut held: Vec<&str> = env
         .iter()
-        .filter(|(k, v)| PLACEHOLDER_VARS.contains(&k.as_str()) && is_placeholder(v))
+        .filter(|(k, v)| holds_placeholder(k, v))
         .map(|(k, _)| k.as_str())
         .collect();
-    let mut reads: Vec<&str> = granted(agent, list)
-        .into_iter()
-        .flat_map(|grant| grant.credential.vars(agent).iter().copied())
+    let grants = granted(agent, list);
+    let mut reads: Vec<&str> = grants
+        .iter()
+        .flat_map(|grant| grant.credential.vars(agent))
         .collect();
     held.sort_unstable();
     held.dedup();
@@ -423,7 +453,10 @@ mod tests {
 
     /// The credentials `list` gives `agent`.
     fn kinds(agent: Option<&AgentType>, list: &CredentialList) -> Vec<Credential> {
-        granted(agent, list).iter().map(|g| g.credential).collect()
+        granted(agent, list)
+            .iter()
+            .map(|g| g.credential.clone())
+            .collect()
     }
 
     fn get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -589,12 +622,12 @@ mod tests {
         );
 
         // Placeholders are fresh each time and say what they are.
-        let a = placeholder(Credential::AnthropicKey);
+        let a = placeholder(&Credential::AnthropicKey);
         assert!(a.starts_with(ANTHROPIC_PLACEHOLDER) && a.len() > ANTHROPIC_PLACEHOLDER.len());
-        assert_ne!(a, placeholder(Credential::AnthropicKey));
+        assert_ne!(a, placeholder(&Credential::AnthropicKey));
         assert!(is_placeholder(&a));
-        assert!(is_placeholder(&placeholder(Credential::OpenAiKey)));
-        assert!(is_placeholder(&placeholder(Credential::GitToken)));
+        assert!(is_placeholder(&placeholder(&Credential::OpenAiKey)));
+        assert!(is_placeholder(&placeholder(&Credential::GitToken)));
         assert!(!is_placeholder("sk-ant-api03-real"));
         assert!(!is_placeholder("sk-proj-real"));
     }
@@ -634,10 +667,10 @@ mod tests {
 
         // Codex's and gh's variables, each on its own.
         for (key, value) in [
-            ("CODEX_API_KEY", placeholder(Credential::OpenAiKey)),
-            ("OPENAI_API_KEY", placeholder(Credential::OpenAiKey)),
-            ("GH_TOKEN", placeholder(Credential::GitToken)),
-            ("ANTHROPIC_API_KEY", placeholder(Credential::AnthropicKey)),
+            ("CODEX_API_KEY", placeholder(&Credential::OpenAiKey)),
+            ("OPENAI_API_KEY", placeholder(&Credential::OpenAiKey)),
+            ("GH_TOKEN", placeholder(&Credential::GitToken)),
+            ("ANTHROPIC_API_KEY", placeholder(&Credential::AnthropicKey)),
         ] {
             let mut env = vec![(key.to_string(), value)];
             strip_placeholders(&mut env);
@@ -698,7 +731,7 @@ mod tests {
 
         // The placeholder says what it is, is not an issued token's shape,
         // and is stripped by its prefix; a person's own token stays.
-        let p = placeholder(sent);
+        let p = placeholder(&sent);
         assert!(is_placeholder(&p) && !p.starts_with("sk-ant-oat01-"), "{p}");
         assert!(!is_placeholder("sk-ant-oat01-mine"));
         let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
@@ -721,5 +754,72 @@ mod tests {
             claude,
             &subscription
         ));
+    }
+
+    /// Scenario: A list holds two custom rows, one with the default header and one with its own and no prefix, and every kind of agent, a shell included, starts with it. Each variable holds a placeholder, the only thing about the key that reaches the sandbox; the agent may reach both hosts, whose policy rules carry the row's header, prefix and Secret; and a restart takes the placeholders out again and leaves a person's own value.
+    #[spec("substrate/creds/024")]
+    #[test]
+    fn creds_024_a_custom_credential_is_a_placeholder_and_the_header_its_row_names() {
+        use super::super::{actor_env, egress};
+        let list = listed(&[
+            (
+                "custom:openrouter.ai",
+                "s/openrouter/key,env=OPENROUTER_API_KEY",
+            ),
+            (
+                "custom:me.openai.azure.com",
+                "s/azure/key,header=Api-Key,prefix=,env=AZURE_OPENAI_API_KEY",
+            ),
+        ]);
+        for agent in [
+            Some(&AgentType::ClaudeCode),
+            Some(&AgentType::OpenCode),
+            Some(&AgentType::Pi),
+            None,
+        ] {
+            let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
+            add_placeholders(&mut env, agent, &list);
+            assert!(placeholders_are_for(&env, agent, &list), "{agent:?}");
+            let sent = actor_env::for_actor(&env);
+            let names: Vec<&str> = sent.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, ["OPENROUTER_API_KEY", "AZURE_OPENAI_API_KEY"]);
+            assert!(sent.iter().all(|(_, v)| v.starts_with(CUSTOM_PLACEHOLDER)));
+            strip_placeholders(&mut env);
+            assert_eq!(env, [("PATH".to_string(), "/usr/bin".to_string())]);
+
+            let credentials = granted(agent, &list);
+            assert!(credentials.iter().all(Grant::is_sound));
+            let settings = super::super::settings::SubstrateSettings::default();
+            let policy = egress::policy(
+                "deck-1",
+                egress::Inputs {
+                    settings: &settings,
+                    credentials: &credentials,
+                    agent: &[],
+                },
+            )
+            .unwrap();
+            let headers = |host: &str| -> Vec<(String, String, String)> {
+                let rules = policy.rules.iter().filter_map(|rule| rule.https.as_ref());
+                rules
+                    .filter(|https| https.hostnames == [host])
+                    .flat_map(|https| https.effects.iter())
+                    .flat_map(|effects| effects.replace_headers.iter())
+                    .map(|h| (h.header.clone(), h.prefix.clone(), h.credential_uri.clone()))
+                    .collect()
+            };
+            let sent = |header: &str, prefix: &str, name: &str| {
+                let uri = format!("ate-secret://k8s.io/default/s/{name}/key");
+                vec![(header.to_string(), prefix.to_string(), uri)]
+            };
+            assert_eq!(
+                headers("openrouter.ai"),
+                sent("authorization", "Bearer ", "openrouter")
+            );
+            assert_eq!(headers("me.openai.azure.com"), sent("api-key", "", "azure"));
+        }
+        let mut own = vec![("OPENROUTER_API_KEY".to_string(), "my-own".to_string())];
+        strip_placeholders(&mut own);
+        assert_eq!(own.len(), 1);
     }
 }

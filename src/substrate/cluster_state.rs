@@ -955,13 +955,23 @@ mod tests {
             ("openai", "s/openai/api-key"),
             ("git:github.com", "s/github"),
             ("git:gitlab.example.com", "s/gitlab"),
+            ("custom:x.example.com", "s/own/key,env=MODELS_KEY"),
         ]);
         let token = format!("sk-ant-{}", "fake0token1".repeat(10));
+        let custom = |env: &str| {
+            Credential::Custom(super::super::credential_list::Custom {
+                env: env.into(),
+                header: "authorization".into(),
+                prefix: "Bearer ".into(),
+            })
+        };
         let never = [
             (Credential::AnthropicKey, "evil.example.com", "s/a/b"),
             (Credential::GitToken, "github.com", "s/github/token"),
             (Credential::GitBasic, "*.example.com", "s/github/basic"),
             (Credential::OpenAiKey, "api.openai.com", token.as_str()),
+            (custom("MODELS_KEY"), "*.example.com", "s/own/key"),
+            (custom("PATH"), "x.example.com", "s/own/key"),
         ]
         .map(|(credential, host, secret)| Grant {
             credential,

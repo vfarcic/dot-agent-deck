@@ -85,14 +85,17 @@ impl Field {
 /// One row of the credentials list as typed: what it is for and its Secret.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialInput {
-    /// `anthropic`, `claude-subscription`, `openai` or `git:<host>`.
+    /// `anthropic`, `claude-subscription`, `openai`, `git:<host>` or
+    /// `custom:<host>`.
     pub purpose: String,
-    /// `namespace/name/key`, or `namespace/name` for a git host.
+    /// `namespace/name/key`, or `namespace/name` for a git host; a custom
+    /// row's other fields follow it, as `--credential` takes them.
     pub secret: String,
 }
 
 /// What a new credential row may be for, in the order a client offers them;
-/// a git host other than github.com is typed after `git:`.
+/// a git host other than github.com is typed after `git:`, and any other
+/// key's after `custom:`.
 pub const CREDENTIAL_PURPOSES: [&str; 4] = [
     "anthropic",
     "claude-subscription",

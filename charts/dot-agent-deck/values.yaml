@@ -36,6 +36,11 @@ defaultSize:
 #     secret: deck-secrets/openai/api-key
 #   - for: git:github.com         # git:<host>, one row for each host
 #     secret: deck-secrets/github                # namespace/secret
+#   - for: custom:openrouter.ai   # custom:<host>, any other key sent in a header
+#     secret: deck-secrets/openrouter/api-key
+#     env: OPENROUTER_API_KEY     # the variable the agent reads
+#     header: authorization       # the default
+#     prefix: "Bearer "           # the default; "" for none
 credentials: []
 
 # Both images, pinned by digest. A release fills them with its own; a

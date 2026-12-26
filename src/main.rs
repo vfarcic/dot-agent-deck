@@ -877,9 +877,14 @@ enum ClusterDeckAction {
         storage_class: Option<String>,
         /// A credential the deck gives its agents, as FOR=REF; repeat for
         /// each, or leave it out for none. FOR is anthropic,
-        /// claude-subscription, openai or git:<host>. REF names the
-        /// Kubernetes Secret that holds it, never the value:
-        /// namespace/secret/key, or namespace/secret for git:<host>.
+        /// claude-subscription, openai, git:<host> or custom:<host>. REF
+        /// names the Kubernetes Secret that holds it, never the value:
+        /// namespace/secret/key, or namespace/secret for git:<host>. For
+        /// custom:<host>, any other key sent in a header, add the variable
+        /// the agent reads after it, as in
+        /// custom:openrouter.ai=ns/secret/key,env=OPENROUTER_API_KEY, and
+        /// header=NAME or prefix=TEXT when they are not authorization and
+        /// "Bearer ".
         #[arg(long = "credential", value_name = "FOR=REF")]
         credentials: Vec<String>,
         /// Where to write the chart's values for this deck.
@@ -6737,22 +6742,17 @@ fn confirm_on_terminal(text: &str, question: &str) -> bool {
 /// refused.
 const CLUSTER_UPGRADE_NO_JSON: &str = "a deck in a cluster is upgraded through Helm after a question, and --json neither asks nor reports it: run `dot-agent-deck remote upgrade` with its name and without --json.";
 
-/// PRD #2662 M9e review E1: what an agent in a deck pane is told when it
-/// asks to remove, upgrade or change a deck in a cluster, which is the
-/// person's to do. Nothing has been done when it is printed.
-fn refuse_an_agent_caller() -> Option<ExitCode> {
-    refuse_if_agent(dot_agent_deck::cluster_setup::manage::caller_is_agent())
-}
-
-/// [`refuse_an_agent_caller`] for a caller already known.
-fn refuse_if_agent(agent: bool) -> Option<ExitCode> {
-    if !agent {
-        return None;
-    }
-    eprintln!(
-        "Error: {}",
-        dot_agent_deck::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT
-    );
+/// Why a deck in a cluster is not removed, upgraded or changed, said before
+/// anything is asked or done: `agent`, an agent in a deck pane asked for what
+/// is the person's to do (PRD #2662 M9e review E1), or `HELM_DRIVER` hides
+/// the deck's release.
+fn refuse_cluster_change(agent: bool) -> Option<ExitCode> {
+    let why = if agent {
+        dot_agent_deck::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT.to_string()
+    } else {
+        dot_agent_deck::cluster_setup::manage::helm_driver_refused().err()?
+    };
+    eprintln!("Error: {why}");
     Some(ExitCode::FAILURE)
 }
 
@@ -6768,7 +6768,7 @@ fn run_cluster_remove(name: &str, yes: bool) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let agent = manage::caller_is_agent();
-    if let Some(refused) = refuse_if_agent(agent) {
+    if let Some(refused) = refuse_cluster_change(agent) {
         return refused;
     }
     let text = manage::remove_confirmation(&entry.name, manage::agent_count(&entry));
@@ -6824,7 +6824,7 @@ fn run_cluster_upgrade(
     chart: Option<String>,
 ) -> ExitCode {
     use dot_agent_deck::cluster_setup::manage;
-    if let Some(refused) = refuse_an_agent_caller() {
+    if let Some(refused) = refuse_cluster_change(manage::caller_is_agent()) {
         return refused;
     }
     let names: Vec<String> = entries
@@ -6885,7 +6885,7 @@ fn run_cluster_credentials(
 ) -> ExitCode {
     use dot_agent_deck::cluster_setup::manage;
     use dot_agent_deck::substrate::credential_list::CredentialList;
-    if let Some(refused) = refuse_an_agent_caller() {
+    if let Some(refused) = refuse_cluster_change(manage::caller_is_agent()) {
         return refused;
     }
     let fail = |why: String| {

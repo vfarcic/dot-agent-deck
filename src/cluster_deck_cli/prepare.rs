@@ -27,7 +27,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::cluster_setup::manage::{NameInHelm, Programs, name_in_helm};
+use crate::cluster_setup::manage::{NameInHelm, Programs, helm_driver_refused, name_in_helm};
 use crate::substrate::credential_list::CredentialList;
 
 use super::keys::{LinkKeys, refusal};
@@ -110,6 +110,7 @@ fn chart_version() -> String {
 
 /// Run `prepare`. An error says what failed and what was already done.
 pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
+    helm_driver_refused()?;
     let target = options.target.clone().validated()?;
     let size =
         |key: &str, value: &str| crate::substrate::settings::validate_value(key, value).map(|_| ());
@@ -381,11 +382,10 @@ pub fn values_yaml(
     if !credentials.rows().is_empty() {
         text.push_str("credentials:\n");
         for row in credentials.rows() {
-            text.push_str(&format!(
-                "  - for: {}\n    secret: {}\n",
-                q(&row.purpose.to_string()),
-                q(&row.secret)
-            ));
+            for (i, (key, value)) in row.fields().iter().enumerate() {
+                let start = if i == 0 { "  - " } else { "    " };
+                text.push_str(&format!("{start}{key}: {}\n", q(value)));
+            }
         }
     }
     text

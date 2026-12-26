@@ -8,7 +8,7 @@
 //! variables are named one by one, with the value the deck gives them where it
 //! is fixed.
 
-use super::credentials::{self, PLACEHOLDER_VARS};
+use super::credentials;
 
 /// The environment variables the agent's TLS clients read a CA bundle from:
 /// in a sandbox, the gateway's ([`TRUST_BUNDLE_FILE`]).
@@ -47,8 +47,18 @@ fn launch_settings() -> impl Iterator<Item = (&'static str, &'static str)> {
 fn decks_own(name: &str, value: &str) -> bool {
     CONTROL.contains(&name)
         || (TRUST_ENV.contains(&name) && value == TRUST_BUNDLE_FILE)
-        || (PLACEHOLDER_VARS.contains(&name) && credentials::is_placeholder(value))
+        || credentials::holds_placeholder(name, value)
         || launch_settings().any(|own| own == (name, value))
+}
+
+/// Whether the deck or its agent host sets `name` in a sandbox, so that no
+/// credential can be given there.
+pub(super) fn is_decks_own(name: &str) -> bool {
+    name.starts_with("DOT_AGENT_DECK_")
+        || name.starts_with("GIT_CONFIG_")
+        || TRUST_ENV.contains(&name)
+        || ["HOME", "PATH", "SHELL", "TERM"].contains(&name)
+        || launch_settings().any(|(own, _)| own == name)
 }
 
 /// What of `env`, a pane's environment, its agent is started with in a

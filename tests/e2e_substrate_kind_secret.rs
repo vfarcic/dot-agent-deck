@@ -824,6 +824,7 @@ fn stub_002_only_its_own_objects_are_changed_or_deleted() {
         "service/docs-example-com",
         "service/github-com",
         "service/gitlab-example-com",
+        "service/models-example-com",
     ];
     let cluster = Cluster::new();
     cluster.with_image();

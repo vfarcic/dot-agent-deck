@@ -936,7 +936,7 @@ mod tests {
     /// Scenario: Open the credentials list from Change install settings.
     /// Add a row with `n`, type what it is for and its Secret, delete
     /// another with `d`, and press `a`: the confirmation lists the new rows
-    /// and warns about GitOps. A row whose purpose is refused stays on the
+    /// and warns about GitOps, with the custom row as it was. A row whose purpose is refused stays on the
     /// list with the reason, and nothing is applied.
     #[spec("cluster/setup/084")]
     #[test]
@@ -947,6 +947,10 @@ mod tests {
                 rows: vec![
                     ("anthropic".into(), "agent-secrets/anthropic/api-key".into()),
                     ("openai".into(), "agent-secrets/openai/api-key".into()),
+                    (
+                        "custom:openrouter.ai".into(),
+                        "agent-secrets/openrouter/api-key,env=OPENROUTER_API_KEY".into(),
+                    ),
                 ],
                 row: 0,
                 editing: None,
@@ -974,15 +978,15 @@ mod tests {
         let (text, _) = drawn(&ui, 100, 24);
         let flat = flattened(&text);
         assert!(
-            flat.contains("anthropic from agent-secrets/anthropic/api-key; git:gitlab.example.com from team-a/gitlab")
-                && !flat.contains("openai")
+            flat.contains("anthropic from agent-secrets/anthropic/api-key; custom:openrouter.ai from agent-secrets/openrouter/api-key,env=OPENROUTER_API_KEY; git:gitlab.example.com from team-a/gitlab")
+                && !flat.contains("openai/")
                 && flat.contains("change it through that tool instead"),
             "{text}"
         );
         key(&mut ui, KeyCode::Esc);
         key(&mut ui, KeyCode::Up);
         key(&mut ui, KeyCode::Char('p'));
-        for _ in 0.."anthropic".len() {
+        for _ in 0.."custom:openrouter.ai".len() {
             key(&mut ui, KeyCode::Backspace);
         }
         for c in "nobody".chars() {

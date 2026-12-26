@@ -98,7 +98,12 @@ impl Cluster {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        std::process::Command::new(common::contained_deck_binary())
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut command = std::process::Command::new(common::contained_deck_binary());
+        command
             .arg("cluster-deck")
             .args(args)
             .env_clear()
@@ -108,9 +113,8 @@ impl Cluster {
                 format!("{}:/usr/bin:/bin", self.root.join("bin").display()),
             )
             .env("DOT_AGENT_DECK_KUBECTL", self.root.join("bin/kubectl"))
-            .env("DOT_AGENT_DECK_STATE_DIR", self.root.join("state"))
-            .output()
-            .unwrap()
+            .env("DOT_AGENT_DECK_STATE_DIR", self.root.join("state"));
+        command
     }
 
     fn prepare(&self, extra: &[&str]) -> Output {
@@ -727,6 +731,8 @@ fn creds_017_prepare_writes_the_credentials_it_is_given() {
         "openai=dad-secrets/openai/api-key",
         "--credential",
         "git:GitHub.com=dad-secrets/github",
+        "--credential",
+        "custom:me.openai.azure.com=dad-secrets/azure/key,env=AZURE_OPENAI_API_KEY,header=Api-Key,prefix=",
     ]);
     assert!(out.status.success(), "{}", text(&out));
     let values = std::fs::read_to_string(cluster.values()).unwrap();
@@ -737,6 +743,8 @@ fn creds_017_prepare_writes_the_credentials_it_is_given() {
             "  - for: \"anthropic\"\n    secret: \"dad-secrets/anthropic/api-key\"\n",
             "  - for: \"openai\"\n    secret: \"dad-secrets/openai/api-key\"\n",
             "  - for: \"git:github.com\"\n    secret: \"dad-secrets/github\"\n",
+            "  - for: \"custom:me.openai.azure.com\"\n    secret: \"dad-secrets/azure/key\"\n",
+            "    header: \"api-key\"\n    prefix: \"\"\n    env: \"AZURE_OPENAI_API_KEY\"\n",
         )),
         "{values}"
     );
@@ -754,6 +762,11 @@ fn creds_017_prepare_writes_the_credentials_it_is_given() {
         (&["openai=a/b"], "namespace/secret/key"),
         (&["git:github.com=a/b/c"], "namespace/secret"),
         (&["openai=a/b/c", "openai=a/b/d"], "openai is listed twice"),
+        (&["custom:x.example.com=a/b/c"], "give env"),
+        (
+            &["openai=a/b/c", "custom:api.openai.com=a/b/d,env=K"],
+            "openai already sets the header authorization for api.openai.com",
+        ),
     ] {
         let args: Vec<&str> = flags.iter().flat_map(|f| ["--credential", f]).collect();
         let out = refusing.prepare(&args);
@@ -768,6 +781,61 @@ fn creds_017_prepare_writes_the_credentials_it_is_given() {
         assert!(refusing.calls().is_empty(), "{flags:?}: kubectl ran");
         assert!(!refusing.values().exists(), "{flags:?}: a values file");
     }
+}
+
+/// With `HELM_DRIVER` keeping Helm's releases outside Secrets, `check`,
+/// `prepare` and `credentials` each say to unset it and run nothing.
+#[test]
+fn another_helm_driver_is_refused_before_anything_runs() {
+    let cluster = Cluster::new();
+    let target = [
+        "--context",
+        "kind-dev",
+        "--namespace",
+        "team-a",
+        "--name",
+        "team-deck",
+    ];
+    let values = cluster.values();
+    let size = [
+        "--cpu",
+        "2",
+        "--memory",
+        "8Gi",
+        "--values-file",
+        values.to_str().unwrap(),
+    ];
+    for (command, more) in [
+        ("check", &[][..]),
+        ("prepare", &size[..]),
+        ("credentials", &["--none", "--yes"][..]),
+    ] {
+        let args: Vec<&str> = [command]
+            .iter()
+            .chain(&target)
+            .chain(more)
+            .copied()
+            .collect();
+        let out = cluster
+            .command(&args)
+            .env("HELM_DRIVER", "configmap")
+            .output()
+            .unwrap();
+        let said = text(&out);
+        assert!(!out.status.success(), "{command}: {said}");
+        assert!(said.contains("Unset HELM_DRIVER"), "{command}: {said}");
+        assert!(cluster.calls().is_empty(), "{command}: kubectl ran");
+    }
+    assert!(!cluster.values().exists());
+    let mut args = vec!["prepare"];
+    args.extend(target);
+    args.extend(size);
+    let out = cluster
+        .command(&args)
+        .env("HELM_DRIVER", "secret")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
 }
 
 /// `prepare` creates nothing and shows no install command when Helm holds the

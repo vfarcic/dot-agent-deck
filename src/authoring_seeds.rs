@@ -241,7 +241,7 @@ You are helping the user add a deck in a Kubernetes cluster that runs Agent Subs
 Ask the user, in conversation, for:
 - the kubeconfig and the context of the cluster (`kubectl config get-contexts` lists them);
 - the namespace for the deck (default `dot-agent-deck`, created if missing) and a name for it: 1 to 40 lowercase letters, digits or `-`, starting and ending with a letter or digit;
-- which model providers and git hosts its agents need credentials for, and which Kubernetes Secret holds or will hold each one: `anthropic`, `claude-subscription` or `openai` as `<namespace>/<secret>/<key>`, and `git:<host>` as `<namespace>/<secret>`. `{bin} docs substrate-credentials` says what each one serves and what the Secret holds;
+- which model providers and git hosts its agents need credentials for, and which Kubernetes Secret holds or will hold each one: `anthropic`, `claude-subscription` or `openai` as `<namespace>/<secret>/<key>`, `git:<host>` as `<namespace>/<secret>`, and any other provider or gateway that takes a key in a header as `custom:<host>`, whose `<secret>` is `<namespace>/<secret>/<key>,env=<variable the agent reads>`, with `,header=<name>` and `,prefix=<text>` when it is not `authorization` with `Bearer `. `{bin} docs substrate-credentials` says what each one serves and what the Secret holds;
 - how they install things in this cluster: the `helm` command run from here (the default), or a GitOps tool such as Argo CD or Flux reading a repository.
 Every command below names the context with `--context`, and the kubeconfig with `--kubeconfig` when it is not kubectl's default, so nothing lands in whatever context happens to be current.
 

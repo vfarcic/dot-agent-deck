@@ -362,11 +362,12 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
         assert_eq!(got, want, "{name} is not what the daemon answers");
     }
 
-    // PRD #2662 M5a: the Anthropic key and the git token listed, with their
+    // PRD #2662 M5a: an Anthropic key, a git token and a custom key listed, with their
     // namespace granted to the deck's atespace and not.
     let listed = credentials(&[
         "anthropic=agent-secrets/anthropic/api-key",
         "git:github.com=agent-secrets/github",
+        "custom:openrouter.ai=agent-secrets/openrouter/api-key,env=OPENROUTER_API_KEY",
     ]);
     for (name, granted, ok) in [
         (

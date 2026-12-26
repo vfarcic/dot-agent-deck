@@ -2884,10 +2884,10 @@ desktopScenario("substrate-network-note", async (page) => {
 desktopScenario("substrate-credentials", async (page) => {
   const panel = await openSubstrateSettings(page);
   await setSubstrate(panel, "network.allow", "docs.example.com,*.example.org");
-  for (const key of ["credentials.anthropic", "credentials.git:github.com"]) {
+  for (const key of ["credentials.anthropic", "credentials.git:github.com", "credentials.custom:openrouter.ai"]) {
     const row = panel.getByTestId(`substrate-row-${key}`);
     await expect(row).toContainText("set at install");
-    await expect(row.getByRole("button")).toHaveCount(0);
+    await expect(row.getByRole("button", { name: /^Edit / })).toHaveCount(0);
   }
   await panel.getByTestId("substrate-row-network.defaults").scrollIntoViewIfNeeded();
 });

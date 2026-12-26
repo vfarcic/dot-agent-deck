@@ -6640,8 +6640,7 @@ fn docs_screenshot_substrate_network_note() {
 
 /// What the Substrate scenes' deck was installed with, each as `FOR=REF`:
 /// the credentials the reports `credentials-granted` and `-refused` name.
-const SUBSTRATE_CREDENTIALS: &str =
-    "anthropic=agent-secrets/anthropic/api-key,git:github.com=agent-secrets/github";
+const SUBSTRATE_CREDENTIALS: &str = "anthropic=agent-secrets/anthropic/api-key;git:github.com=agent-secrets/github;custom:openrouter.ai=agent-secrets/openrouter/api-key,env=OPENROUTER_API_KEY";
 
 /// Scenario: Launch the deck, press `,`, set network.allow and select the
 /// Anthropic credential. Capture the form listing the credentials the deck
@@ -6667,6 +6666,7 @@ fn docs_screenshot_substrate_credentials() {
             "agent-secrets/anthropic/api-key",
             "credentials.git:github.com",
             "agent-secrets/github",
+            "credentials.custom:openrouter.ai",
             "set at install",
             "network.defaults",
             "Saved network.allow.",

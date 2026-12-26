@@ -143,6 +143,20 @@ pub struct Doubt {
     pub another: bool,
 }
 
+/// Refuse to go on when `HELM_DRIVER` has Helm keep its releases anywhere but
+/// in Secrets, where this module looks for them: a deck's own release would
+/// not be found.
+pub fn helm_driver_refused() -> Result<(), String> {
+    helm_driver_checked(std::env::var_os("HELM_DRIVER").as_deref())
+}
+
+fn helm_driver_checked(driver: Option<&std::ffi::OsStr>) -> Result<(), String> {
+    if driver.is_none_or(|driver| ["", "secret", "secrets"].iter().any(|ok| driver == *ok)) {
+        return Ok(());
+    }
+    Err("HELM_DRIVER is set to something other than secret, and DOT Deck finds a deck's Helm release only in Secrets. Unset HELM_DRIVER, then try again. Nothing was run.".into())
+}
+
 /// What Helm has under the name a deck would be installed with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NameInHelm {
@@ -638,6 +652,7 @@ pub fn remove(
     progress: &mut dyn FnMut(RemoveProgress),
 ) -> Result<RemoveOutcome, String> {
     let target = target_of(entry);
+    helm_driver_refused()?;
     let failed = |progress: &mut dyn FnMut(RemoveProgress), step: RemoveStep, why: String| {
         progress(RemoveProgress {
             step,
@@ -1233,6 +1248,7 @@ fn change_within(
     timeout: std::time::Duration,
     note: &mut dyn FnMut(String),
 ) -> Result<String, String> {
+    helm_driver_refused()?;
     let entry = &request.entry;
     let name = shown_field(&entry.name);
     let unchanged = |why: &str, next: &str| {
@@ -1454,14 +1470,14 @@ fn rollout_waiting(statefulset: &serde_json::Value) -> Option<String> {
 /// The `--set-json` value that replaces the credentials list: names of
 /// Secrets, never a value.
 fn credential_values(list: &CredentialList) -> Vec<String> {
-    let rows: Vec<serde_json::Value> = list
+    let rows: Vec<std::collections::BTreeMap<_, _>> = list
         .rows()
         .iter()
-        .map(|row| serde_json::json!({"for": row.purpose.to_string(), "secret": row.secret}))
+        .map(|row| row.fields().into_iter().collect())
         .collect();
     vec![
         "--set-json".into(),
-        format!("credentials={}", serde_json::Value::Array(rows)),
+        format!("credentials={}", serde_json::json!(rows)),
     ]
 }
 
@@ -1496,6 +1512,18 @@ pub fn registry_path(remotes: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `HELM_DRIVER` is refused unless Helm keeps its releases in Secrets.
+    #[test]
+    fn only_a_helm_that_keeps_releases_in_secrets_is_used() {
+        for ok in [None, Some(""), Some("secret"), Some("secrets")] {
+            assert_eq!(helm_driver_checked(ok.map(std::ffi::OsStr::new)), Ok(()));
+        }
+        for other in ["configmap", "configmaps", "sql", "memory", "Secret", " "] {
+            let why = helm_driver_checked(Some(std::ffi::OsStr::new(other))).unwrap_err();
+            assert!(why.contains("Unset HELM_DRIVER"), "{why}");
+        }
+    }
     use serde_json::json;
 
     fn statefulset(labels: serde_json::Value, annotations: serde_json::Value) -> serde_json::Value {
@@ -1746,12 +1774,16 @@ mod tests {
         let list = crate::substrate::credential_list::listed(&[
             ("anthropic", "dad-secrets/anthropic/api-key"),
             ("git:github.com", "team-a/github"),
+            (
+                "custom:me.openai.azure.com",
+                "team-a/azure/key,header=api-key,prefix=,env=AZURE_OPENAI_API_KEY",
+            ),
         ]);
         let values = credential_values(&list);
         assert_eq!(values[0], "--set-json");
         assert_eq!(
             values[1],
-            r#"credentials=[{"for":"anthropic","secret":"dad-secrets/anthropic/api-key"},{"for":"git:github.com","secret":"team-a/github"}]"#
+            r#"credentials=[{"for":"anthropic","secret":"dad-secrets/anthropic/api-key"},{"for":"git:github.com","secret":"team-a/github"},{"env":"AZURE_OPENAI_API_KEY","for":"custom:me.openai.azure.com","header":"api-key","prefix":"","secret":"team-a/azure/key"}]"#
         );
         let none = credential_values(&CredentialList::default());
         assert_eq!(none[1], "credentials=[]");

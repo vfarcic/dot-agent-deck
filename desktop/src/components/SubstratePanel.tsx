@@ -285,8 +285,8 @@ export function SubstratePanel(_props: SettingsPanelProps) {
           <p className="settings-hint">{WORDS.installSettingsLead}</p>
           <table className="substrate-settings" data-testid="substrate-install-fixed">
             <tbody>
-              {loaded.view.entries.filter((entry) => entry.source === "installed").map((entry) => (
-                <tr key={entry.key} data-testid={`substrate-install-row-${entry.key}`}>
+              {loaded.view.entries.filter((entry) => entry.source === "installed").map((entry, index) => (
+                <tr key={`${entry.key}-${index}`} data-testid={`substrate-install-row-${entry.key}`}>
                   <th scope="row" title={entry.description}><code>{entry.key}</code></th>
                   <td><span className="substrate-value is-muted">{entry.value ?? "—"}</span></td>
                   <td><span className="substrate-source is-installed">{sourceWord(entry.source)}</span></td>
@@ -397,11 +397,11 @@ export function SubstratePanel(_props: SettingsPanelProps) {
               </tr>
             </thead>
             <tbody>
-              {loaded.view.entries.map((entry) => {
+              {loaded.view.entries.map((entry, index) => {
                 const editing = edit?.key === entry.key ? edit : undefined;
                 const source = <span className={`substrate-source is-${entry.source}`}>{sourceWord(entry.source)}</span>;
                 return (
-                  <tr key={entry.key} data-testid={`substrate-row-${entry.key}`} className={editing ? "is-editing" : undefined}>
+                  <tr key={`${entry.key}-${index}`} data-testid={`substrate-row-${entry.key}`} className={editing ? "is-editing" : undefined}>
                     <th scope="row" title={entry.description}>
                       <code>{entry.key}</code>
                       <span id={`substrate-description-${entry.key}`} className="overview-sr-only">{entry.description}</span>

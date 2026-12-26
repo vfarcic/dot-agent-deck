@@ -771,6 +771,20 @@ fn installed_list(rendered: &str) -> CredentialList {
     CredentialList::from_install_file(str_at(map, "data:install.toml")).unwrap()
 }
 
+/// A row's fields as the values file and the install file name them; a custom
+/// row's follow its Secret in `reference`, as `--credential` takes them.
+fn row_fields(purpose: &str, reference: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut parts = reference.split(',');
+    let mut fields = serde_json::Map::new();
+    fields.insert("for".into(), purpose.into());
+    fields.insert("secret".into(), parts.next().unwrap().into());
+    for part in parts {
+        let (key, value) = part.split_once('=').unwrap();
+        fields.insert(key.into(), value.into());
+    }
+    fields
+}
+
 /// Scenario: Give the same credentials to `cluster-deck prepare`, to the chart and to the daemon: none, one, and many at once, then each wrong row, and a made-up token of every kind the deck knows in each place of a row. What one accepts all three accept, the rendered install file holds exactly the rows given, in order, and a new row changes the pod's checksum; what one refuses all three refuse, and no reason holds the token.
 #[spec("substrate/creds/018")]
 #[test]
@@ -783,7 +797,7 @@ fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
     let render_rows = |rows: &[(&str, &str)]| {
         let rows: Vec<serde_json::Value> = rows
             .iter()
-            .map(|(purpose, secret)| serde_json::json!({"for": purpose, "secret": secret}))
+            .map(|(purpose, reference)| serde_json::Value::Object(row_fields(purpose, reference)))
             .collect();
         let text = serde_json::json!({ "credentials": rows }).to_string();
         std::fs::write(&file, text).unwrap();
@@ -799,12 +813,12 @@ fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
     let in_file = |rows: &[(&str, &str)]| {
         let rows: Vec<String> = rows
             .iter()
-            .map(|(f, s)| {
-                format!(
-                    "{{ for = {}, secret = {} }}",
-                    serde_json::json!(f),
-                    serde_json::json!(s)
-                )
+            .map(|(purpose, reference)| {
+                let fields: Vec<String> = row_fields(purpose, reference)
+                    .iter()
+                    .map(|(key, value)| format!("{key} = {value}"))
+                    .collect();
+                format!("{{ {} }}", fields.join(", "))
             })
             .collect();
         CredentialList::from_install_file(&format!("credentials = [{}]", rows.join(", ")))
@@ -828,6 +842,18 @@ fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
         ("openai", "1ns/open.ai/api.key-1"),
         ("git:github.com", "sk-prod/sk-team"),
         ("git:sk-git.internal.example.com", "dad-secrets/git.lab"),
+        (
+            "custom:openrouter.ai",
+            "dad-secrets/openrouter/key,env=OPENROUTER_API_KEY",
+        ),
+        (
+            "custom:models.example.com",
+            "dad-secrets/own/key,prefix=Token ,env=MODELS_KEY",
+        ),
+        (
+            "custom:models.example.com",
+            "dad-secrets/own/tenant,header=x-tenant,prefix=,env=TENANT_KEY",
+        ),
     ];
     let mut sums = Vec::new();
     for rows in [&[][..], &[key], &many] {
@@ -838,7 +864,7 @@ fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
         let given: Vec<(String, String)> = list
             .rows()
             .iter()
-            .map(|row| (row.purpose.to_string(), row.secret.clone()))
+            .map(|row| (row.purpose.to_string(), row.reference()))
             .collect();
         let wanted: Vec<(String, String)> = rows
             .iter()
@@ -864,6 +890,8 @@ fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
     let long_ns = format!("{}/openai/api-key", "n".repeat(64));
     let long_secret = format!("ns/{}/api-key", "n".repeat(254));
     let long_key = format!("ns/openai/{}", "k".repeat(254));
+    let long_prefix = format!("a/b/c,prefix={},env=K", "p".repeat(65));
+    const X: &str = "custom:x.example.com";
     let refused: Vec<Vec<(&str, &str)>> = vec![
         vec![("gemini", "a/b/c")],
         vec![("", "a/b/c")],
@@ -898,7 +926,92 @@ fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
         vec![("openai", &long_key)],
         vec![("openai", "a/b/c"), ("openai", "a/b/d")],
         vec![("git:github.com", "a/b"), ("git:github.com", "a/b")],
+        vec![("openai", "a/b/c,env=K")],
+        vec![("custom:", "a/b/c,env=K")],
+        vec![("custom:gateway", "a/b/c,env=K")],
+        vec![("custom:10.0.0.1", "a/b/c,env=K")],
+        vec![("custom:*.example.com", "a/b/c,env=K")],
+        vec![("custom:x.example.com:443", "a/b/c,env=K")],
+        vec![(X, "a/b,env=K")],
+        vec![(X, "a/b/c")],
+        vec![(X, "a/b/c,env=")],
+        vec![(X, "a/b/c,env=1K")],
+        vec![(X, "a/b/c,env=MY-KEY")],
+        vec![(X, "a/b/c,env=K,port=1")],
+        vec![(X, "a/b/c,env=K,header=")],
+        vec![(X, "a/b/c,env=K,header=x key")],
+        vec![(X, "a/b/c,env=K,prefix= x")],
+        vec![(X, "a/b/c,env=K,prefix=\"x")],
+        vec![(X, &long_prefix)],
+        vec![(X, "a/b/c,env=K"), (X, "a/b/d,header=Authorization,env=L")],
+        vec![(X, "a/b/c,env=K"), ("custom:y.example.com", "a/b/c,env=K")],
+        vec![
+            ("custom:api.anthropic.com", "a/b/c,header=X-Api-Key,env=K"),
+            key,
+        ],
+        vec![
+            ("claude-subscription", "a/b/c"),
+            ("custom:api.anthropic.com", "a/b/c,env=K"),
+        ],
+        vec![
+            ("openai", "a/b/c"),
+            ("custom:api.openai.com", "a/b/c,env=K"),
+        ],
+        vec![
+            ("git:github.com", "a/b"),
+            ("custom:api.github.com", "a/b/c,env=K"),
+        ],
+        vec![("git:x.example.com", "a/b"), (X, "a/b/c,env=K")],
+        vec![key, (X, "a/b/c,env=ANTHROPIC_API_KEY")],
+        vec![
+            ("claude-subscription", "a/b/c"),
+            (X, "a/b/c,env=CLAUDE_CODE_OAUTH_TOKEN"),
+        ],
+        vec![("openai", "a/b/c"), (X, "a/b/c,env=OPENAI_API_KEY")],
+        vec![("openai", "a/b/c"), (X, "a/b/c,env=CODEX_API_KEY")],
+        vec![("git:github.com", "a/b"), (X, "a/b/c,env=GH_TOKEN")],
     ];
+    // Each name the deck or HTTP keeps for itself.
+    let kept: Vec<String> = [
+        "DOT_AGENT_DECK_PANE_ID",
+        "GIT_CONFIG_COUNT",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "GIT_SSL_CAINFO",
+        "HOME",
+        "PATH",
+        "SHELL",
+        "TERM",
+        "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION",
+        "AGY_CLI_OSC7501",
+    ]
+    .map(|name| format!("a/b/c,env={name}"))
+    .into_iter()
+    .chain(
+        [
+            "Host",
+            "connection",
+            "content-encoding",
+            "content-length",
+            "content-type",
+            "expect",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "proxy-connection",
+            "te",
+            "trailer",
+            "Transfer-Encoding",
+            "upgrade",
+            "via",
+        ]
+        .map(|name| format!("a/b/c,header={name},env=K")),
+    )
+    .collect();
+    let refused = refused
+        .into_iter()
+        .chain(kept.iter().map(|reference| vec![(X, reference.as_str())]))
+        .collect::<Vec<_>>();
     for rows in &refused {
         assert!(flags(rows).is_err(), "prepare took {rows:?}");
         assert!(in_file(rows).is_err(), "the daemon took {rows:?}");
@@ -916,6 +1029,14 @@ fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
             ("openai".into(), format!("ns/{token}/key")),
             ("claude-subscription".into(), format!("ns/secret/{token}")),
             ("git:github.com".into(), format!("ns/{token}")),
+            (format!("custom:{token}.example.com"), "a/b/c,env=K".into()),
+            (X.into(), format!("ns/secret/{token},env=K")),
+            (X.into(), format!("ns/secret/key,env={token}")),
+            (X.into(), format!("ns/secret/key,header={token},env=K")),
+            (
+                X.into(),
+                format!("ns/secret/key,prefix=Bearer {token},env=K"),
+            ),
         ] {
             let rows = [(purpose.as_str(), secret.as_str())];
             for why in [

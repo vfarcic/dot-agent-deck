@@ -51,7 +51,7 @@
       }
     },
     "credentials": {
-      "description": "The credentials the deck gives its agents: any number of rows, none included, each for something else. The chart refuses a row that is listed twice.",
+      "description": "The credentials the deck gives its agents: any number of rows, none included, each for something else. The chart refuses a row that is listed twice, and two rows that set the same header for one host or give the agent the same variable.",
       "type": "array",
       "items": { "$ref": "#/definitions/credential" }
     },
@@ -96,23 +96,56 @@
   },
   "definitions": {
     "credential": {
-      "description": "What a credential is for, and the Kubernetes Secret that holds it: namespace/secret/key, or namespace/secret for a git host. Never the credential itself. The deck and cluster-deck prepare check the same form. Each pattern stands inside two nots, so that an error does not quote the value, which may be a credential pasted by mistake.",
+      "description": "What a credential is for, and the Kubernetes Secret that holds it: namespace/secret/key, or namespace/secret for a git host. A row for custom:<host> also names the variable the agent reads (env), and may name the header and the prefix its key is sent with. Never the credential itself. The deck and cluster-deck prepare check the same form. Each pattern stands inside two nots, so that an error does not quote the value, which may be a credential pasted by mistake.",
       "type": "object",
       "required": ["for", "secret"],
-      "maxProperties": 2,
       "properties": {
         "for": {
-          "description": "anthropic, claude-subscription, openai, or git:<host> with a lowercase host name.",
+          "description": "anthropic, claude-subscription, openai, git:<host> or custom:<host>, with a lowercase host name.",
           "type": "string",
           "allOf": [
-          {"not": {"not": {"pattern": "^(anthropic|claude-subscription|openai|git:[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)$"}}},
-          {"not": {"not": {"pattern": "^.{1,257}$"}}},
-          {"not": {"pattern": "^git:([0-9.]+|api\\.github\\.com|api\\.anthropic\\.com|api\\.openai\\.com)$"}},
+          {"not": {"not": {"pattern": "^(anthropic|claude-subscription|openai|(git|custom):[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)$"}}},
+          {"not": {"not": {"pattern": "^((git|custom):)?.{1,253}$"}}},
+          {"not": {"pattern": "^(git|custom):[0-9.]+$"}},
+          {"not": {"pattern": "^git:(api\\.github\\.com|api\\.anthropic\\.com|api\\.openai\\.com)$"}},
           {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
           ]
         },
-        "secret": { "type": "string", "allOf": [{"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}] }
+        "secret": { "type": "string", "allOf": [{"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}] },
+        "env": {
+          "description": "The variable the agent reads the key from; it holds a placeholder. Not one the deck itself sets.",
+          "type": "string",
+          "allOf": [
+          {"not": {"not": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"}}},
+          {"not": {"pattern": "^(DOT_AGENT_DECK_.*|GIT_CONFIG_.*|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|GIT_SSL_CAINFO|HOME|PATH|SHELL|TERM|CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION|AGY_CLI_OSC7501)$"}},
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
+          ]
+        },
+        "header": {
+          "description": "The header the key is sent in; authorization when left out. Not one HTTP needs for itself.",
+          "type": "string",
+          "allOf": [
+          {"not": {"not": {"pattern": "^[A-Za-z0-9_-]{1,128}$"}}},
+          {"not": {"pattern": "^(?i)(host|connection|content-encoding|content-length|content-type|expect|keep-alive|proxy-authenticate|proxy-authorization|proxy-connection|te|trailer|transfer-encoding|upgrade|via)$"}},
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
+          ]
+        },
+        "prefix": {
+          "description": "What goes before the key in the header; Bearer and a space when left out, and it may be empty.",
+          "type": "string",
+          "allOf": [
+          {"not": {"not": {"pattern": "^([A-Za-z0-9._=:/-][A-Za-z0-9 ._=:/-]{0,63})?$"}}},
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[^A-Za-z0-9_-])"}}
+          ]
+        }
       },
+      "allOf": [
+        {
+          "if": { "properties": { "for": { "pattern": "^custom:" } } },
+          "then": { "required": ["env"], "maxProperties": 5 },
+          "else": { "maxProperties": 2 }
+        }
+      ],
       "if": { "properties": { "for": { "pattern": "^git:" } } },
       "then": {
         "properties": {

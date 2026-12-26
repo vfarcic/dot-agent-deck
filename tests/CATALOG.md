@@ -23048,9 +23048,9 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** Linux with KinD.
 
 ##### substrate/kind/045 — In an installed deck, each provider and git host receives its own credential, and an allowed site none.
-- **Layer:** L2, lane 1 (`tests/e2e_substrate_kind_install.rs`); installs a deck as `substrate/kind/031` does, with the values `cluster-deck prepare` wrote for five credentials, and skips or fails without the cluster's fixtures as it does.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_kind_install.rs`); installs a deck as `substrate/kind/031` does, with the values `cluster-deck prepare` wrote for six credentials, and skips or fails without the cluster's fixtures as it does.
 - **Agent:** shell stand-ins started as OpenCode and as Claude Code, running curl; dummy Secrets only, each a different value.
-- **Asserts:** with `anthropic`, `claude-subscription`, `openai`, `git:github.com` and `git:gitlab.example.com` rows, the registries off and `docs.example.com` allowed, each stand-in sends the stub a request under every one of those hosts with headers of its own: each host receives that row's dummy value in that row's header and the agent's own value in the other; OpenCode reaches both model providers with the API keys, Claude Code only Anthropic's with the subscription token; `docs.example.com` receives only what the agent sent. `prepare` and its `helm` command, run again with a list that names another Anthropic Secret and drops three rows, replace the deck's pod; a site is then allowed for the OpenCode agent, which never stopped, and every host receives from it what it did before, while an OpenCode agent started after the upgrade gets the new list's two rows alone (`substrate/creds/022`).
+- **Asserts:** with `anthropic`, `claude-subscription`, `openai`, `git:github.com`, `git:gitlab.example.com` and `custom:models.example.com` (its own header and prefix) rows, the registries off and `docs.example.com` allowed, each stand-in sends the stub a request under every one of those hosts with headers of its own: each host receives that row's dummy value in that row's header, after its prefix, and the agent's own value in the others; no agent's environment holds a dummy value, and the custom row's variable holds a placeholder; OpenCode reaches both model providers with the API keys, Claude Code only Anthropic's with the subscription token; `docs.example.com` receives only what the agent sent. `prepare` and its `helm` command, run again with a list that names another Anthropic Secret and drops four rows, replace the deck's pod; a site is then allowed for the OpenCode agent, which never stopped, and every host receives from it what it did before, while an OpenCode agent started after the upgrade gets the new list's two rows alone (`substrate/creds/022`).
 - **Does not assert:** a real provider or git host, TLS to the upstream, Codex, or a pane restart after the upgrade (`substrate/creds/022`).
 - **Platform coverage:** Linux with KinD.
 
@@ -23294,14 +23294,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/017 — `cluster-deck prepare` writes the credentials it is given.
 - **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
 - **Agent:** none.
-- **Asserts:** a `--credential` of each kind lands in the values file in the order given, the git host in lowercase; with none the file holds no list; a value with no `=`, an unknown purpose, a git host that is an address, a reference with too few or too many parts and a purpose given twice each exit 1 naming `--credential` and what to give, run no kubectl and write no file.
+- **Asserts:** a `--credential` of each kind lands in the values file in the order given, the git host in lowercase; with none the file holds no list; a value with no `=`, an unknown purpose, a git host that is an address, a reference with too few or too many parts, a purpose given twice, a custom row without `env` and one that sets another row's header each exit 1 naming `--credential` and what to give, run no kubectl and write no file.
 - **Does not assert:** tokens (`substrate/install/010`), or the chart taking the file (`substrate/creds/018`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/creds/018 — The chart, `prepare` and the deck accept the same credentials and repeat no token.
 - **Layer:** fast integration: the built `prepare`, the pinned `helm` and the deck's own parser (`tests/chart_render.rs`), the helm part skipping as `substrate/install/007` does.
 - **Agent:** none.
-- **Asserts:** none, one and many rows are accepted by all three, the rendered install file holds exactly the rows given, in order, and a new row changes the pod template's checksum; each wrong row, and a fabricated token of every kind the deck knows in each place of a row, is refused by all three, and no reason holds the token.
+- **Asserts:** none, one and many rows are accepted by all three, the rendered install file holds exactly the rows given, in order, a custom row's header and prefix with it, and a new row changes the pod template's checksum; each wrong row, two rows for one header of a host or one variable, a variable the deck sets, a header HTTP needs, and a fabricated token of every kind the deck knows in each place of a row, is refused by all three, and no reason holds the token.
 - **Does not assert:** an installed deck (`substrate/kind/045`).
 - **Platform coverage:** mac+linux.
 
@@ -23332,6 +23332,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** an agent started with an Anthropic key and a git token is taken back by a daemon whose list names a subscription and an OpenAI key and no git token: it is granted exactly what it was started with, an allow for it writes the same credentials, and the map still holds them; a restart of its pane writes the new list's, and the daemon after that takes it back with those. A grant in the map that names another host than its credential's, or no Secret, is dropped when the map is read.
 - **Does not assert:** a real actor or a real Helm upgrade (`substrate/kind/045`).
 - **Platform coverage:** mac+linux.
+
+##### substrate/creds/023 — A custom row is checked, and reads back the same.
+- **Layer:** fast unit (`src/substrate/credential_list.rs`).
+- **Agent:** none.
+- **Asserts:** `custom:<host>` rows take `authorization` and `Bearer ` when no header or prefix is given, and an empty prefix; what a client holds of a row, and the install file's fields, make the same row again; refused, saying why, are a wrong host, variable, header or prefix, a variable the deck sets, a header HTTP needs, a missing `env`, a field given twice or unknown, two rows (a built-in one among them, in either order) with one header for one host or one variable, and a fabricated token in any place, which no reason repeats.
+- **Does not assert:** the chart (`substrate/creds/018`), or what the gateway does with the row (`substrate/kind/045`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/024 — A custom credential is a placeholder for the agent and the header its row names for the gateway.
+- **Layer:** fast unit (`src/substrate/credentials.rs`).
+- **Agent:** none.
+- **Asserts:** for Claude Code, OpenCode, Pi and a shell, each custom row's variable holds a placeholder and is the only thing about it sent to the sandbox; the egress policy lets the agent reach each row's host and carries its header, prefix and Secret; a restart removes the placeholders and keeps a person's own value.
+- **Does not assert:** a real gateway (`substrate/kind/045`).
+- **Platform coverage:** mac+linux+windows.
 
 #### substrate/net
 
@@ -24352,7 +24366,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### cluster/setup/084 — The credentials list is edited, then applied behind a warning.
 - **Layer:** L1 + insta (`src/ui_manage_deck.rs`).
 - **Agent:** none.
-- **Asserts:** rows are added, edited and deleted; Apply asks with the new list and the GitOps warning; a purpose the list refuses keeps the list open with the reason and applies nothing.
+- **Asserts:** rows are added, edited and deleted, a custom row staying as it was; Apply asks with the new list and the GitOps warning; a purpose the list refuses keeps the list open with the reason and applies nothing.
 - **Does not assert:** the change through Helm (`substrate/kind/055`).
 - **Platform coverage:** mac+linux.
 

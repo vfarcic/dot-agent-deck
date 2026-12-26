@@ -111,22 +111,23 @@ describe("Remove deck, Upgrade and Change credentials (PRD #2662 M9e)", () => {
     expect(screen.queryByTestId("cluster-manage-too-small")).not.toBeInTheDocument();
   });
 
-  /// Scenario: Open Change credentials with the deck's list, change a Secret and press Apply. The confirmation shows the GitOps warning and the new list, Back returns to the list as edited, and Apply again and confirm sends it.
+  /// Scenario: Open Change credentials with the deck's list, change a Secret and press Apply. The confirmation shows the GitOps warning and the new list, Back returns to the list as edited, and Apply again and confirm sends it, with a custom credential's header, prefix and variable as they were.
   it("desktop/cluster-setup/015: Change credentials edits the list, confirms it and applies it", async () => {
+    const CUSTOM = { purpose: "custom:models.example.com", secret: "agent-secrets/own/key,header=x-key,prefix=Key ,env=MODELS_KEY" };
     const onDone = vi.fn();
-    const { api } = open({ request: { kind: "credentials", selection: DECK, rows: [{ purpose: "anthropic", secret: "agent-secrets/anthropic/api-key" }] }, onDone });
+    const { api } = open({ request: { kind: "credentials", selection: DECK, rows: [{ purpose: "anthropic", secret: "agent-secrets/anthropic/api-key" }, CUSTOM] }, onDone });
     const run = vi.spyOn(api, "manage");
     expect(dialog()).toHaveTextContent(WORDS.credentialsLead);
     await act(async () => { fireEvent.change(screen.getByLabelText("Secret of credential 1"), { target: { value: "other/anthropic/api-key" } }); });
     fireEvent.click(screen.getByTestId("cluster-manage-apply"));
     await confirm();
     expect(screen.getByTestId("cluster-manage-warning")).toHaveTextContent(WORDS.changeWarning);
-    expect(screen.getByTestId("cluster-manage-detail")).toHaveTextContent("anthropic from other/anthropic/api-key");
+    expect(screen.getByTestId("cluster-manage-detail")).toHaveTextContent(`anthropic from other/anthropic/api-key; ${CUSTOM.purpose} from ${CUSTOM.secret.trim()}`);
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect((screen.getByLabelText("Secret of credential 1") as HTMLInputElement).value).toBe("other/anthropic/api-key");
     fireEvent.click(screen.getByTestId("cluster-manage-apply"));
     fireEvent.click(await confirm());
-    expect(run).toHaveBeenCalledWith({ kind: "credentials", selection: DECK, rows: [{ purpose: "anthropic", secret: "other/anthropic/api-key" }] }, expect.any(Function));
+    expect(run).toHaveBeenCalledWith({ kind: "credentials", selection: DECK, rows: [{ purpose: "anthropic", secret: "other/anthropic/api-key" }, CUSTOM] }, expect.any(Function));
     await screen.findByTestId("cluster-manage-result");
     expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
   });

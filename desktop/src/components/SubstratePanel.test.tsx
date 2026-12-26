@@ -67,6 +67,7 @@ describe("Settings → Substrate (PRD #2662)", () => {
     for (const [key, secret, sentTo] of [
       ["credentials.anthropic", "agent-secrets/anthropic/api-key", "sent only to api.anthropic.com"],
       ["credentials.git:github.com", "agent-secrets/github", "its key basic is sent only to github.com"],
+      ["credentials.custom:openrouter.ai", "agent-secrets/openrouter/api-key,env=OPENROUTER_API_KEY", "sent only to openrouter.ai in the header authorization"],
     ] as const) {
       expect(row(key)).toHaveTextContent(secret);
       expect(row(key)).toHaveTextContent("set at install");
@@ -74,7 +75,7 @@ describe("Settings → Substrate (PRD #2662)", () => {
       expect(within(row(key)).queryByRole("button", { name: /^Edit / })).not.toBeInTheDocument();
       expect(within(row(key)).getByRole("button", { name: `Change install settings: ${key}` })).toBeEnabled();
     }
-    for (const key of ["credentials", "credentials.anthropic", "credentials.git:github.com"]) {
+    for (const key of ["credentials", "credentials.anthropic", "credentials.git:github.com", "credentials.custom:openrouter.ai"]) {
       await expect(api.set("deck-local", key, "other/anthropic/api-key")).rejects.toThrow(key);
     }
   });
@@ -476,7 +477,7 @@ describe("Settings → Substrate (PRD #2662)", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Change install settings: router" }));
     fireEvent.click(screen.getByRole("button", { name: CLUSTER_SETUP_WORDS.changeCredentials }));
-    const rows = [{ purpose: "anthropic", secret: "agent-secrets/anthropic/api-key" }, { purpose: "git:github.com", secret: "agent-secrets/github" }];
+    const rows = [{ purpose: "anthropic", secret: "agent-secrets/anthropic/api-key" }, { purpose: "git:github.com", secret: "agent-secrets/github" }, { purpose: "custom:openrouter.ai", secret: "agent-secrets/openrouter/api-key,env=OPENROUTER_API_KEY" }];
     expect(opener.mock.calls[0][0].request).toEqual({ kind: "credentials", selection: "deck-local", rows });
     fireEvent.keyDown(screen.getByTestId("substrate-install-back"), { key: "c" });
     expect(opener).toHaveBeenCalledTimes(2);

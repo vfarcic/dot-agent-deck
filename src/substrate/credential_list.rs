@@ -10,6 +10,7 @@
 //! credentials = [
 //!   { for = "anthropic", secret = "deck-secrets/anthropic/api-key" },
 //!   { for = "git:github.com", secret = "deck-secrets/github" },
+//!   { for = "custom:openrouter.ai", secret = "deck-secrets/openrouter/api-key", env = "OPENROUTER_API_KEY" },
 //! ]
 //! ```
 //!
@@ -21,7 +22,8 @@
 use serde::Deserialize as _;
 
 use super::credentials::{ANTHROPIC_HOST, GIT_BASIC_KEY, GIT_TOKEN_KEY, GITHUB_API_HOST};
-use super::credentials::{GITHUB_HOST, OPENAI_HOST};
+use super::credentials::{GITHUB_HOST, OPENAI_HOST, all_vars, sent};
+use super::repository::holds_credential;
 use super::settings::{hidden_characters_refused, validate_secret_ref};
 use super::settings::{is_host_name, validate_secret_name};
 
@@ -34,6 +36,15 @@ const ANTHROPIC: &str = "anthropic";
 const CLAUDE_SUBSCRIPTION: &str = "claude-subscription";
 const OPENAI: &str = "openai";
 const GIT_PREFIX: &str = "git:";
+const CUSTOM_PREFIX: &str = "custom:";
+
+/// The header and the text before the key a custom row sends unless it names
+/// others.
+const DEFAULT_HEADER: &str = "authorization";
+const DEFAULT_PREFIX: &str = "Bearer ";
+
+/// The longest prefix a custom row takes.
+const MAX_PREFIX: usize = 64;
 
 /// What a credential is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,11 +57,17 @@ pub enum CredentialFor {
     OpenAi,
     /// A git token for this host, a lowercase DNS name.
     Git(String),
+    /// Any other key sent to this host, a lowercase DNS name.
+    Custom(String, Custom),
 }
 
 impl CredentialFor {
     /// `value` as a row's `for`, or why it is refused, without repeating it.
-    fn parse(value: &str) -> Result<Self, String> {
+    /// A custom row's `sent` is not checked here.
+    fn parse(value: &str, sent: Custom) -> Result<Self, String> {
+        if let Some(host) = value.strip_prefix(CUSTOM_PREFIX) {
+            return Ok(Self::Custom(one_host(CUSTOM_PREFIX, host)?, sent));
+        }
         Ok(match value {
             ANTHROPIC => Self::Anthropic,
             CLAUDE_SUBSCRIPTION => Self::ClaudeSubscription,
@@ -58,7 +75,7 @@ impl CredentialFor {
             _ => {
                 let host = value.strip_prefix(GIT_PREFIX).ok_or_else(|| {
                     format!(
-                        "it is for {ANTHROPIC}, {CLAUDE_SUBSCRIPTION}, {OPENAI} or {GIT_PREFIX}<host>, such as {GIT_PREFIX}{GITHUB_HOST}"
+                        "it is for {ANTHROPIC}, {CLAUDE_SUBSCRIPTION}, {OPENAI}, {GIT_PREFIX}<host> or {CUSTOM_PREFIX}<host>, such as {GIT_PREFIX}{GITHUB_HOST}"
                     )
                 })?;
                 Self::Git(git_host(host)?)
@@ -74,12 +91,113 @@ impl std::fmt::Display for CredentialFor {
             Self::ClaudeSubscription => f.write_str(CLAUDE_SUBSCRIPTION),
             Self::OpenAi => f.write_str(OPENAI),
             Self::Git(host) => write!(f, "{GIT_PREFIX}{host}"),
+            Self::Custom(host, _) => write!(f, "{CUSTOM_PREFIX}{host}"),
         }
     }
 }
 
-/// `host` as a git row's, or why it is refused.
-pub(super) fn git_host(host: &str) -> Result<String, String> {
+/// How a custom row's key is sent.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct Custom {
+    /// The variable the agent reads, which holds a placeholder.
+    pub env: String,
+    /// The header the gateway replaces, lowercase.
+    pub header: String,
+    /// What the gateway writes before the Secret's value.
+    pub prefix: String,
+}
+
+impl Custom {
+    /// The fields a row gives, with the defaults for those it leaves out. The
+    /// header is kept in lowercase.
+    fn given(env: Option<&str>, header: Option<&str>, prefix: Option<&str>) -> Self {
+        Self {
+            env: env.unwrap_or_default().into(),
+            header: header.unwrap_or(DEFAULT_HEADER).to_ascii_lowercase(),
+            prefix: prefix.unwrap_or(DEFAULT_PREFIX).into(),
+        }
+    }
+
+    /// Why a field cannot be used, without repeating it.
+    pub(super) fn check(&self) -> Result<(), String> {
+        let Self {
+            env,
+            header,
+            prefix,
+        } = self;
+        if [env, header, prefix]
+            .into_iter()
+            .any(|v| holds_credential(v))
+        {
+            return Err(
+                "env, header or prefix looks like a key: the key goes in the Secret".into(),
+            );
+        }
+        if env.is_empty() {
+            return Err(
+                "give env, the variable the agent reads the key from, such as OPENROUTER_API_KEY"
+                    .into(),
+            );
+        }
+        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        if env.len() > 128 || !env.bytes().all(word) || env.as_bytes()[0].is_ascii_digit() {
+            return Err(
+                "env is not a variable name: use letters, digits and _, not starting with a digit"
+                    .into(),
+            );
+        }
+        if super::actor_env::is_decks_own(env) {
+            return Err(format!(
+                "env is {env}, which the deck itself sets: name the variable your agent reads the key from"
+            ));
+        }
+        if header.is_empty() || header.len() > 128 || !header.bytes().all(|b| word(b) || b == b'-')
+        {
+            return Err("header is not a header name: use letters, digits, - and _".into());
+        }
+        if RESERVED_HEADERS.contains(&header.as_str()) {
+            return Err(format!(
+                "header is {header}, which HTTP needs for itself: name the header the key is sent in"
+            ));
+        }
+        if prefix.len() > MAX_PREFIX
+            || prefix.starts_with(' ')
+            || !prefix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" ._=:/-".contains(&b))
+        {
+            return Err(format!(
+                "prefix has a character it cannot hold: use up to {MAX_PREFIX} letters, digits, spaces and . _ = : / -, not starting with a space"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The headers no key goes in: the gateway refuses to change `host`, and the
+/// others say how the request itself is carried.
+const RESERVED_HEADERS: [&str; 15] = [
+    "host",
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "expect",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "via",
+];
+
+/// `host` as the one a row starting `kind` names, or why it is refused.
+pub(super) fn one_host(kind: &str, host: &str) -> Result<String, String> {
     // Each host becomes a rule of the agent's egress policy, which matches
     // DNS names with at least one dot and no address.
     if !is_host_name(host)
@@ -88,12 +206,18 @@ pub(super) fn git_host(host: &str) -> Result<String, String> {
         || host
             .split('.')
             .all(|l| l.bytes().all(|b| b.is_ascii_digit()))
-        || super::repository::holds_credential(host)
+        || holds_credential(host)
     {
         return Err(format!(
-            "after {GIT_PREFIX} give a host name in lowercase, such as {GITHUB_HOST} or gitlab.example.com, without a scheme, port, path, wildcard or address"
+            "after {kind} give a host name in lowercase, such as {GITHUB_HOST} or gitlab.example.com, without a scheme, port, path, wildcard or address"
         ));
     }
+    Ok(host.to_string())
+}
+
+/// `host` as a git row's, or why it is refused.
+pub(super) fn git_host(host: &str) -> Result<String, String> {
+    let host = one_host(GIT_PREFIX, host)?;
     // These take another row's credential in the header git's would go in.
     if host == GITHUB_API_HOST {
         return Err(format!(
@@ -103,7 +227,7 @@ pub(super) fn git_host(host: &str) -> Result<String, String> {
     if host == ANTHROPIC_HOST || host == OPENAI_HOST {
         return Err("that host is a model provider's, not a git host".into());
     }
-    Ok(host.to_string())
+    Ok(host)
 }
 
 /// One row of the list.
@@ -118,10 +242,13 @@ pub struct CredentialRow {
 impl CredentialRow {
     /// The row for `purpose` and `secret`, or why it is refused: a reason
     /// that names the row once it is known what it is for.
-    fn parse(purpose: &str, secret: &str) -> Result<Self, String> {
-        let purpose = CredentialFor::parse(purpose)?;
+    fn parse(purpose: &str, secret: &str, sent: Custom) -> Result<Self, String> {
+        let purpose = CredentialFor::parse(purpose, sent)?;
         let checked = hidden_characters_refused(secret).and_then(|()| match &purpose {
             CredentialFor::Git(_) => validate_secret_name(secret),
+            CredentialFor::Custom(_, sent) => {
+                validate_secret_ref(secret).and_then(|()| sent.check())
+            }
             _ => validate_secret_ref(secret),
         });
         match checked {
@@ -131,6 +258,45 @@ impl CredentialRow {
             }),
             Err(why) => Err(format!("{purpose}: {why}")),
         }
+    }
+
+    /// The row's fields and their values, as the chart's values and the
+    /// install file name them; a custom row's defaults are left out.
+    pub fn fields(&self) -> Vec<(&'static str, String)> {
+        let mut fields = vec![
+            ("for", self.purpose.to_string()),
+            ("secret", self.secret.clone()),
+        ];
+        fields.extend(self.options());
+        fields
+    }
+
+    /// The fields only a custom row has. `env` is last, so that the row
+    /// written as one text never ends in a prefix's space.
+    fn options(&self) -> Vec<(&'static str, String)> {
+        let CredentialFor::Custom(_, sent) = &self.purpose else {
+            return Vec::new();
+        };
+        let mut options = Vec::new();
+        if sent.header != DEFAULT_HEADER {
+            options.push(("header", sent.header.clone()));
+        }
+        if sent.prefix != DEFAULT_PREFIX {
+            options.push(("prefix", sent.prefix.clone()));
+        }
+        options.push(("env", sent.env.clone()));
+        options
+    }
+
+    /// The row's REF in `--credential FOR=REF`: its Secret, and a custom
+    /// row's other fields after it. [`CredentialList::from_flags`] reads it
+    /// back as the same row.
+    pub fn reference(&self) -> String {
+        let options = self.options();
+        let options = options.iter().map(|(key, value)| format!(",{key}={value}"));
+        std::iter::once(self.secret.clone())
+            .chain(options)
+            .collect()
     }
 
     /// The namespace of the row's Secret.
@@ -153,17 +319,40 @@ impl CredentialRow {
     }
 }
 
-/// The deck's credentials: any number of rows, at most one for each purpose.
+/// `reference`, a custom row's REF, as its Secret and how its key is sent. A
+/// refusal repeats nothing of it.
+fn custom_reference(reference: &str) -> Result<(&str, Custom), String> {
+    let mut parts = reference.split(',');
+    let secret = parts.next().unwrap_or_default();
+    let (mut env, mut header, mut prefix) = (None, None, None);
+    for part in parts {
+        let known = part.split_once('=').and_then(|(key, value)| {
+            let field = match key.trim() {
+                "env" => &mut env,
+                "header" => &mut header,
+                "prefix" => &mut prefix,
+                _ => return None,
+            };
+            field.replace(value).is_none().then_some(())
+        });
+        known.ok_or(
+            "after the Secret give env=NAME, and header=NAME or prefix=TEXT when they are not the defaults, each once, separated by commas",
+        )?;
+    }
+    Ok((secret, Custom::given(env, header, prefix)))
+}
+
+/// The deck's credentials: any number of rows, at most one for each purpose,
+/// for each header of a host and for each variable.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CredentialList(Vec<CredentialRow>);
 
 impl CredentialList {
-    /// The list of `rows`, each what it is for and its Secret.
-    fn parse<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, String> {
+    /// The list of `rows`, each checked on its own or why it was refused.
+    fn of(rows: impl IntoIterator<Item = Result<CredentialRow, String>>) -> Result<Self, String> {
         let mut list = Self::default();
-        for (i, (purpose, secret)) in rows.into_iter().enumerate() {
-            let row = CredentialRow::parse(purpose, secret)
-                .map_err(|why| format!("credential {}: {why}", i + 1))?;
+        for (i, row) in rows.into_iter().enumerate() {
+            let row = row.map_err(|why| format!("credential {}: {why}", i + 1))?;
             if list.secret(&row.purpose).is_some() {
                 return Err(format!(
                     "credential {}: {} is listed twice: give it one Secret",
@@ -171,9 +360,25 @@ impl CredentialList {
                     row.purpose
                 ));
             }
+            if let Some(why) = list.0.iter().find_map(|other| clash(&row, other)) {
+                return Err(format!("credential {}: {}: {why}", i + 1, row.purpose));
+            }
             list.0.push(row);
         }
         Ok(list)
+    }
+
+    /// The list of `rows`, each a FOR and its REF as `--credential` takes
+    /// them.
+    fn parse<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, String> {
+        Self::of(rows.into_iter().map(|(purpose, reference)| {
+            let (secret, sent) = if purpose.starts_with(CUSTOM_PREFIX) {
+                custom_reference(reference)?
+            } else {
+                (reference, Custom::given(None, None, None))
+            };
+            CredentialRow::parse(purpose, secret, sent)
+        }))
     }
 
     /// The list `cluster-deck prepare` is given, each row as `FOR=REF`, with
@@ -248,6 +453,7 @@ impl CredentialList {
             CredentialFor::OpenAi => "Codex and OpenCode",
             CredentialFor::Git(host) if host == GITHUB_HOST => "every agent's git and gh",
             CredentialFor::Git(_) => "every agent's git",
+            CredentialFor::Custom(..) => "every agent",
         }
     }
 
@@ -261,8 +467,9 @@ impl CredentialList {
         )
     }
 
-    /// The list as a client shows it: for each row a key, its Secret and what
-    /// the row does; one line that says so when there is none.
+    /// The list as a client shows it: for each row a key, its REF
+    /// ([`CredentialRow::reference`]) and what the row does; one line that
+    /// says so when there is none.
     pub fn entries(&self) -> Vec<(String, String, String)> {
         if self.0.is_empty() {
             return vec![(
@@ -290,10 +497,14 @@ impl CredentialList {
                     CredentialFor::Git(host) => {
                         format!("a git token: its key {GIT_BASIC_KEY} is sent only to {host}")
                     }
+                    CredentialFor::Custom(host, sent) => format!(
+                        "a key that agents read from {}, sent only to {host} in the header {}",
+                        sent.env, sent.header
+                    ),
                 };
                 (
                     format!("{CREDENTIALS_KEY}.{}", row.purpose),
-                    row.secret.clone(),
+                    row.reference(),
                     format!(
                         "The Kubernetes Secret {} holds {what}, for {}. Substrate's gateway adds it to the agent's requests; the agent itself never holds it.",
                         row.secret,
@@ -317,21 +528,52 @@ fn from_value(value: &toml::Value) -> Result<CredentialList, String> {
     let rows = value
         .as_array()
         .ok_or_else(|| format!("{CREDENTIALS_KEY} is not a list"))?;
-    let rows = rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let row = row.as_table().filter(|row| row.len() == 2);
-            let text = |key: &str| row.and_then(|row| row.get(key)?.as_str());
-            text("for").zip(text("secret")).ok_or_else(|| {
-                format!(
-                    "credential {}: it holds what it is for and its Secret, and nothing else",
-                    i + 1
-                )
+    CredentialList::of(rows.iter().map(|row| {
+        let text = |key: &str| row.get(key).and_then(toml::Value::as_str);
+        let purpose = text("for").unwrap_or_default();
+        let (known, holds): (&[&str], &str) = if purpose.starts_with(CUSTOM_PREFIX) {
+            let known = &["for", "secret", "env", "header", "prefix"];
+            (known, "what it is for, its Secret, env, header and prefix")
+        } else {
+            (&["for", "secret"], "what it is for and its Secret")
+        };
+        let secret = text("secret")
+            .filter(|_| text("for").is_some())
+            .filter(|_| {
+                row.as_table().is_some_and(|row| {
+                    row.iter()
+                        .all(|(key, value)| known.contains(&key.as_str()) && value.is_str())
+                })
             })
+            .ok_or_else(|| format!("it holds {holds}, and nothing else"))?;
+        let sent = Custom::given(text("env"), text("header"), text("prefix"));
+        CredentialRow::parse(purpose, secret, sent)
+    }))
+}
+
+/// Why `row` cannot stand beside `other`: both set one header of a host, so
+/// the gateway could send one key only, or both give the agent one variable.
+fn clash(row: &CredentialRow, other: &CredentialRow) -> Option<String> {
+    let others = sent(&other.purpose);
+    sent(&row.purpose).iter().find_map(|(credential, host)| {
+        others.iter().find_map(|(taken, at)| {
+            if host == at && credential.header() == taken.header() {
+                return Some(format!(
+                    "{} already sets the header {} for {host}: list one of them",
+                    other.purpose,
+                    credential.header()
+                ));
+            }
+            let vars = all_vars(taken);
+            let var = all_vars(credential)
+                .into_iter()
+                .find(|v| vars.contains(v))?;
+            Some(format!(
+                "{} already gives the agent {var}: name another variable",
+                other.purpose
+            ))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    CredentialList::parse(rows)
+    })
 }
 
 /// The list of `rows`, for tests: what each is for and its Secret.
@@ -446,9 +688,12 @@ mod tests {
         for (purpose, says) in [
             (
                 "gemini",
-                "anthropic, claude-subscription, openai or git:<host>",
+                "anthropic, claude-subscription, openai, git:<host> or custom:<host>",
             ),
-            ("", "anthropic, claude-subscription, openai or git:<host>"),
+            (
+                "",
+                "anthropic, claude-subscription, openai, git:<host> or custom:<host>",
+            ),
             ("git:", "give a host name"),
             ("git:github", "give a host name"),
             ("git:1.2.3.4", "give a host name"),
@@ -509,6 +754,225 @@ mod tests {
             CredentialList::from_flags(&["git:github.com=a/b".into(), "git:GITHUB.com=a/c".into()]);
         let why = twice.unwrap_err();
         assert!(why.contains("git:github.com is listed twice"), "{why}");
+    }
+
+    /// Scenario: Give custom rows as a `prepare --credential`: with only a host, a Secret and a variable, and with a header and a prefix of its own, an empty one among them. The first gets `authorization` and `Bearer `, each row written out again is the same row, and the install file's fields make the same list. Wrong hosts, variables, headers and prefixes, fields given twice or unknown, a made-up token in any of them, and rows that take another's header or variable are each refused, saying why.
+    #[spec("substrate/creds/023")]
+    #[test]
+    fn creds_023_a_custom_row_is_checked_and_reads_back_the_same() {
+        let flags = [
+            "Custom:OpenRouter.ai=s/openrouter/key,env=OPENROUTER_API_KEY",
+            "custom:me.openai.azure.com=s/azure/key,header=Api-Key,prefix=,env=AZURE_OPENAI_API_KEY",
+            "custom:models.example.com=s/own/key,env=MODELS_KEY,prefix=Token ",
+            "custom:models.example.com=s/own/tenant,header=x-tenant,prefix=,env=TENANT_KEY",
+        ]
+        .map(String::from);
+        let list = CredentialList::from_flags(&flags).unwrap();
+        let sent: Vec<&Custom> = list
+            .rows()
+            .iter()
+            .map(|row| match &row.purpose {
+                CredentialFor::Custom(_, sent) => sent,
+                other => panic!("{other}"),
+            })
+            .collect();
+        let custom = |env: &str, header: &str, prefix: &str| Custom {
+            env: env.into(),
+            header: header.into(),
+            prefix: prefix.into(),
+        };
+        assert_eq!(
+            sent,
+            [
+                &custom("OPENROUTER_API_KEY", "authorization", "Bearer "),
+                &custom("AZURE_OPENAI_API_KEY", "api-key", ""),
+                &custom("MODELS_KEY", "authorization", "Token "),
+                &custom("TENANT_KEY", "x-tenant", ""),
+            ]
+        );
+        // What a client holds of each row, trimmed as an edit trims it, is
+        // the row again, and so are the fields of the install file.
+        let again: Vec<String> = list
+            .entries()
+            .iter()
+            .map(|(key, value, _)| format!("{}={}", &key["credentials.".len()..], value.trim()))
+            .collect();
+        assert_eq!(CredentialList::from_flags(&again).unwrap(), list);
+        assert_eq!(
+            again[2],
+            "custom:models.example.com=s/own/key,prefix=Token ,env=MODELS_KEY"
+        );
+        let rows: Vec<String> = list
+            .rows()
+            .iter()
+            .map(|row| {
+                let fields: Vec<String> = row
+                    .fields()
+                    .iter()
+                    .map(|(key, value)| format!("{key} = {value:?}"))
+                    .collect();
+                format!("{{ {} }}", fields.join(", "))
+            })
+            .collect();
+        let file = format!("credentials = [{}]", rows.join(", "));
+        assert_eq!(CredentialList::from_install_file(&file).unwrap(), list);
+        let (_, _, what) = &list.entries()[1];
+        assert!(
+            what.contains("only to me.openai.azure.com in the header api-key")
+                && what.contains("AZURE_OPENAI_API_KEY")
+                && what.contains("for every agent."),
+            "{what}"
+        );
+
+        let long = "P".repeat(MAX_PREFIX + 1);
+        for (row, says) in [
+            ("custom:=a/b/c,env=K", "after custom: give a host name"),
+            ("custom:gateway=a/b/c,env=K", "give a host name"),
+            ("custom:*.example.com=a/b/c,env=K", "give a host name"),
+            ("custom:10.0.0.1=a/b/c,env=K", "give a host name"),
+            (
+                "custom:https://x.example.com=a/b/c,env=K",
+                "give a host name",
+            ),
+            ("custom:x.example.com:8443=a/b/c,env=K", "give a host name"),
+            ("custom:x.example.com=a/b,env=K", "namespace/secret/key"),
+            ("custom:x.example.com=a/b/c", "give env"),
+            ("custom:x.example.com=a/b/c,env=", "give env"),
+            ("custom:x.example.com=a/b/c,env=1K", "not a variable name"),
+            (
+                "custom:x.example.com=a/b/c,env=MY-KEY",
+                "not a variable name",
+            ),
+            (
+                "custom:x.example.com=a/b/c,env=PATH",
+                "the deck itself sets",
+            ),
+            (
+                "custom:x.example.com=a/b/c,env=DOT_AGENT_DECK_PANE_ID",
+                "the deck itself sets",
+            ),
+            (
+                "custom:x.example.com=a/b/c,env=GIT_CONFIG_COUNT",
+                "the deck itself sets",
+            ),
+            (
+                "custom:x.example.com=a/b/c,env=K,header=",
+                "not a header name",
+            ),
+            (
+                "custom:x.example.com=a/b/c,env=K,header=x key",
+                "not a header name",
+            ),
+            ("custom:x.example.com=a/b/c,env=K,header=Host", "HTTP needs"),
+            (
+                "custom:x.example.com=a/b/c,env=K,header=content-length",
+                "HTTP needs",
+            ),
+            (
+                "custom:x.example.com=a/b/c,env=K,prefix= x",
+                "prefix has a character",
+            ),
+            (
+                "custom:x.example.com=a/b/c,env=K,prefix=\"x",
+                "prefix has a character",
+            ),
+            (
+                &format!("custom:x.example.com=a/b/c,env=K,prefix={long}"),
+                "prefix has a character",
+            ),
+            ("custom:x.example.com=a/b/c,env=K,env=L", "each once"),
+            ("custom:x.example.com=a/b/c,env=K,port=1", "each once"),
+            ("custom:x.example.com=a/b/c,env=K,", "each once"),
+            ("openai=a/b/c,env=K", "namespace/secret/key"),
+        ] {
+            let why = CredentialList::from_flags(&[row.to_string()]).expect_err(row);
+            assert!(why.contains(says), "{row}: {why}");
+        }
+        for file in [
+            "{ for = \"custom:x.example.com\", secret = \"a/b/c\", env = \"K\", port = \"1\" }",
+            "{ for = \"custom:x.example.com\", secret = \"a/b/c\", env = 1 }",
+            "{ for = \"openai\", secret = \"a/b/c\", env = \"K\" }",
+        ] {
+            let why = CredentialList::from_install_file(&format!("credentials = [{file}]"));
+            assert!(why.unwrap_err().contains("and nothing else"), "{file}");
+        }
+
+        for token in tokens() {
+            for row in [
+                format!("custom:{token}.example.com=a/b/c,env=K"),
+                format!("custom:x.example.com={token}"),
+                format!("custom:x.example.com=a/b/{token},env=K"),
+                format!("custom:x.example.com=a/b/c,env={token}"),
+                format!("custom:x.example.com=a/b/c,env=K,header={token}"),
+                format!("custom:x.example.com=a/b/c,env=K,prefix=Bearer {token}"),
+                format!("custom:x.example.com=a/b/c,env=K,{token}"),
+            ] {
+                let why = CredentialList::from_flags(&[row]).expect_err("refused");
+                assert!(!why.contains("fake0token1"), "{why}");
+            }
+            let why = CredentialList::from_flags(&[format!("custom:x.example.com={token}")]);
+            assert!(why.unwrap_err().contains("never the key itself"));
+        }
+
+        // One header of a host and one variable belong to one row, whichever
+        // is listed first and however the header is written.
+        for (one, other, says) in [
+            (
+                "anthropic=a/b/c",
+                "custom:api.anthropic.com=a/b/d,header=X-API-Key,prefix=,env=K",
+                "header x-api-key for api.anthropic.com",
+            ),
+            (
+                "claude-subscription=a/b/c",
+                "custom:api.anthropic.com=a/b/d,env=K",
+                "header authorization for api.anthropic.com",
+            ),
+            (
+                "openai=a/b/c",
+                "custom:API.openai.com=a/b/d,header=Authorization,env=K",
+                "header authorization for api.openai.com",
+            ),
+            (
+                "git:github.com=a/b",
+                "custom:api.github.com=a/b/d,env=K",
+                "header authorization for api.github.com",
+            ),
+            (
+                "git:gitlab.example.com=a/b",
+                "custom:gitlab.example.com=a/b/d,env=K",
+                "header authorization for gitlab.example.com",
+            ),
+            (
+                "custom:x.example.com=a/b/c,env=K",
+                "custom:x.example.com=a/b/d,env=L,prefix=",
+                "header authorization for x.example.com",
+            ),
+            (
+                "openai=a/b/c",
+                "custom:x.example.com=a/b/d,env=CODEX_API_KEY",
+                "already gives the agent CODEX_API_KEY",
+            ),
+            (
+                "git:github.com=a/b",
+                "custom:x.example.com=a/b/d,env=GH_TOKEN",
+                "already gives the agent GH_TOKEN",
+            ),
+            (
+                "custom:x.example.com=a/b/c,env=K",
+                "custom:y.example.com=a/b/d,env=K",
+                "already gives the agent K",
+            ),
+        ] {
+            for rows in [[one, other], [other, one]] {
+                let why = CredentialList::from_flags(&rows.map(String::from)).expect_err(other);
+                assert!(
+                    why.starts_with("credential 2: ") && why.contains(says),
+                    "{rows:?}: {why}"
+                );
+            }
+        }
+        CredentialList::from_flags(&["anthropic=a/b/c".into(), "claude-subscription=a/b/d".into()])
+            .expect("both Anthropic kinds are still one list");
     }
 
     /// Scenario: Show the list of a deck with no credentials, and of one with a row of each kind. The first is one line saying `none`; the second is one line per row, with the Secret's name, which agents it serves and the only hosts it is sent to, and with both Claude rows the key serves OpenCode alone.

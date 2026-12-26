@@ -208,6 +208,7 @@ const FIXTURE_INSTALL: ReadonlyArray<[string, string, string]> = [
   ["agent_image", FIXTURE_AGENT_IMAGE, "The container image this deck's agents run in unless image names another, pinned by digest: the one the deck was installed with."],
   ["credentials.anthropic", "agent-secrets/anthropic/api-key", "The Kubernetes Secret agent-secrets/anthropic/api-key holds an Anthropic API key, sent only to api.anthropic.com, for Claude Code and OpenCode. Substrate's gateway adds it to the agent's requests; the agent itself never holds it."],
   ["credentials.git:github.com", "agent-secrets/github", "The Kubernetes Secret agent-secrets/github holds a git token: its key basic is sent only to github.com, and its key token only to api.github.com, for every agent's git and gh. Substrate's gateway adds it to the agent's requests; the agent itself never holds it."],
+  ["credentials.custom:openrouter.ai", "agent-secrets/openrouter/api-key,env=OPENROUTER_API_KEY", "The Kubernetes Secret agent-secrets/openrouter/api-key holds a key that agents read from OPENROUTER_API_KEY, sent only to openrouter.ai in the header authorization, for every agent. Substrate's gateway adds it to the agent's requests; the agent itself never holds it."],
 ];
 
 /** The keys in the order the daemon answers them, with the default each takes when unset and the fixture's descriptions. */
@@ -317,13 +318,13 @@ const FIXTURE_SNAPSHOTS: DaemonPiece = {
 const FIXTURE_CREDENTIALS_GRANTED: DaemonPiece = {
   id: "credentials",
   state: "pass",
-  message: `anthropic (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git:github.com (agent-secrets/github) serves every agent's git and gh. Whether a provider accepts them is not checked. Atespace ${FIXTURE_ATESPACE} may use Secrets in agent-secrets.`,
+  message: `anthropic (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git:github.com (agent-secrets/github) serves every agent's git and gh; custom:openrouter.ai (agent-secrets/openrouter/api-key) serves every agent. Whether a provider accepts them is not checked. Atespace ${FIXTURE_ATESPACE} may use Secrets in agent-secrets.`,
 };
 /** The same piece when the namespace is not granted. */
 const FIXTURE_CREDENTIALS_REFUSED: DaemonPiece = {
   id: "credentials",
   state: "fail",
-  message: `anthropic (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git:github.com (agent-secrets/github) serves every agent's git and gh. Whether a provider accepts them is not checked. Atespace ${FIXTURE_ATESPACE} may not use Secrets in agent-secrets, so the credentials kept there are not given to its agents.`,
+  message: `anthropic (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git:github.com (agent-secrets/github) serves every agent's git and gh; custom:openrouter.ai (agent-secrets/openrouter/api-key) serves every agent. Whether a provider accepts them is not checked. Atespace ${FIXTURE_ATESPACE} may not use Secrets in agent-secrets, so the credentials kept there are not given to its agents.`,
   remedy: `Ask the cluster's admin to list agent-secrets under atespace ${FIXTURE_ATESPACE}'s allowedNamespaces in the namespace-policy.yaml of ConfigMap ate-system/k8s-credential-provider-namespace-policy, then restart deployment/k8s-credential-provider there.`,
 };
 /** Every piece before the router, passing: the daemon's words for the docs' cluster. */

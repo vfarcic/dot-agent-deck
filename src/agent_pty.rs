@@ -45646,7 +45646,8 @@ mod deck_network_tests {
 
         registry.inner.lock().cleanup_holds.remove(pane);
         let id = as_codex().await.expect("the restart goes ahead");
-        let signs_in_with: Vec<Credential> = written().iter().map(|g| g.credential).collect();
+        let signs_in_with: Vec<Credential> =
+            written().iter().map(|g| g.credential.clone()).collect();
         assert_eq!(signs_in_with, [Credential::OpenAiKey]);
         let env = registry.inner.lock().agents[&id].spawn_env.clone();
         let placeholders: Vec<&str> = env

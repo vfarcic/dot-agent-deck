@@ -72,6 +72,7 @@ pub enum Substrate {
 
 /// Run `check`. An error is an option that was refused before anything ran.
 pub fn run(options: &CheckOptions) -> Result<Report, String> {
+    crate::cluster_setup::manage::helm_driver_refused()?;
     let target = options.target.clone().validated()?;
     if let Some(class) = &options.storage_class {
         field("--storage-class", class, |v| storage_class(v, &target))?;

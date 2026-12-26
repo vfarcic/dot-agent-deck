@@ -34,9 +34,7 @@ If your command is refused, type the agent's own command, such as `claude`, for 
 
 **It must be one plain command.** A command that runs more than one command (with `;`, `&&`, `||`, `|`, `&` or a second line), or whose words the shell fills in (a variable such as `$FLAGS`, a `$(…)` or backquoted substitution, a pattern such as `*`, or a redirection), is refused, because DOT Deck cannot tell what it starts. Put such characters inside single quotes when they are part of a prompt. On Windows the same rule applies, and because the command runs through `cmd`, `%`, `!`, `^` and `'` are refused as well; use double quotes there.
 
-The text you give an option such as Claude Code's `--append-system-prompt` or `--model` is read as that option's value, not as an option or a program. For Devin, the `DEVIN_PERMISSION_MODE` that counts is the one in effect when Devin starts: a value set in the command, or removed with `env -u`, wins over the one the agent would inherit.
-
-What is read is the command you start, including one wrapped in `sh -c` or `env`: a launcher such as `devbox run claude` that adds an option from its own configuration, a shell alias, or an agent's own settings file that allows commands, is not inspected. **Pi** has no option or setting that holds a command until you approve it: its brief asks it to check with you in the conversation first, but nothing in Pi enforces that, so choose another agent if you want each command held for your approval.
+What is read is the command you start, including one wrapped in `sh -c` or `env`: a launcher such as `devbox run claude` that adds an option from its own configuration, a shell alias, or an agent's own settings file that allows commands, is not inspected. **Pi** cannot hold a command until you approve it: its brief asks it to check with you first, but nothing enforces that, so choose another agent if you want each command held.
 
 ### Set it up by hand
 
@@ -49,7 +47,7 @@ Open **Add a deck**, keep **Kubernetes cluster (Substrate)** selected and choose
 | **Namespace** | `dot-agent-deck`, created if missing |
 | **Deck name** | none: 1 to 40 lowercase letters, digits or `-` |
 | **Agent CPU**, **Agent memory** | none; the check suggests a size that lets two agents share a worker |
-| **Advanced**: **Storage class**, **Credentials** | the cluster's default class; any number of credentials, each a purpose (`anthropic`, `claude-subscription`, `openai`, `git:<host>`) and its Secret |
+| **Advanced**: **Storage class**, **Credentials** | the cluster's default class; any number of credentials, each a purpose (`anthropic`, `claude-subscription`, `openai`, `git:<host>`, `custom:<host>`) and its Secret |
 
 In the TUI, `Up` / `Down` choose a row, `Enter` edits it and `Enter` again keeps it, `Left` / `Right` change the cluster or a credential's purpose, `p` types a purpose such as `git:gitlab.example.com`, and `d` removes a credential. In the desktop app you type into the fields, open **Advanced** to see the storage class and the credentials, and use **Add a credential** and the bin beside a row; a purpose is typed or chosen from the list. In both, a value that looks like a key is refused and not shown: the desktop app's field empties and reads `(hidden: it looks like a credential)`.
 
@@ -69,7 +67,7 @@ A deck in a cluster that is not ready yet says so, and is checked again every mi
 
 Open **Change install settings** from a setting marked **set at install** in the deck's Substrate settings: in the TUI, press `,` and `Enter` on that setting; in the desktop app, open **Settings** → **Substrate** and press the button beside it. It lists what the install fixed, read-only, and the agents' default size under **Agent size**: edit the CPU or the memory (`Enter`, then `Enter` again in the TUI; **Edit**, then **Save** in the desktop app) and it is saved to the deck at once, for agents started afterwards.
 
-**Ask an agent** (`a` in the TUI) is for the rest, which changes only with the deck's install. The desktop app opens **Add a deck** on **Kubernetes cluster (Substrate)**, saying what to tell the agent, and starts it on this computer when you press **Start the agent**. The TUI shows the command that starts the same agent on this computer instead, `dot-agent-deck remote setup --cluster`: it is attached to the deck in the cluster and cannot start an agent on this computer. The agent changes a deck's size with `dot-agent-deck substrate set --deck <name>`. `Escape` or **Back** goes back. In the TUI, `c` (**Change credentials**) opens the deck's credentials list to change: see [Change a deck's credentials](#change-a-decks-credentials).
+**Ask an agent** (`a` in the TUI) is for the rest, which changes only with the deck's install. The desktop app opens **Add a deck** on **Kubernetes cluster (Substrate)**, saying what to tell the agent; press **Start the agent**. The TUI shows the command to run on this computer instead, `dot-agent-deck remote setup --cluster`. The agent changes a deck's size with `dot-agent-deck substrate set --deck <name>`. `Escape` or **Back** goes back. In the TUI, `c` (**Change credentials**) opens the deck's credentials list to change: see [Change a deck's credentials](#change-a-decks-credentials).
 
 ## Check a cluster before you install
 
@@ -107,7 +105,7 @@ This lists the decks installed in the cluster, whoever installed them, with each
 dot-agent-deck remote add team-deck --kubernetes --context prod --namespace agent-decks
 ```
 
-DOT Deck finds the deck installed under that name in the namespace, opens a connection to it once to check that it answers as a deck in a cluster, and records it in `cluster-decks.toml` in DOT Deck's configuration directory, beside the `remotes.toml` that lists ssh remotes. The name must be unique across both lists: neither `remote add` nor the desktop app gives an ssh remote a name a deck in a cluster has, or the other way round. A value shaped like a known kind of API token, typed into any of these options by mistake, is refused without being repeated.
+DOT Deck finds the deck installed under that name in the namespace, opens a connection to it once to check that it answers as a deck in a cluster, and records it in `cluster-decks.toml` in DOT Deck's configuration directory, beside the `remotes.toml` that lists ssh remotes. The name must be unique across both lists. A value shaped like a known kind of API token, typed into any of these options by mistake, is refused without being repeated.
 
 | Option | What it is |
 | --- | --- |
@@ -130,7 +128,7 @@ dot-agent-deck connect team-deck
 
 The TUI opens on the deck in the cluster, with its agents, as it does on a deck on your computer.
 
-**Ctrl+C offers Detach and Cancel, and no Stop.** The cluster keeps the deck running, so no client stops or restarts it: Detach closes the TUI and leaves the deck and its agents running in the cluster.
+**Ctrl+C offers Detach and Cancel, and no Stop.** Detach closes the TUI and leaves the deck and its agents running in the cluster.
 
 ## Open the deck from the desktop app
 
@@ -144,7 +142,7 @@ The deck's menu offers no **Stop daemon** and no **Replace daemon**: its cluster
 dot-agent-deck cluster-deck verify --context prod --namespace agent-decks --name team-deck
 ```
 
-Run it after the install, after an upgrade, and when the deck does not answer. It writes nothing, and works the same for a deck installed with `helm` and for one a GitOps tool such as Argo CD or Flux applies. It prints a line for each of these and exits with 1 when one fails:
+Run it after the install, after an upgrade, and when the deck does not answer. It writes nothing, and works for a deck installed with `helm` or by a GitOps tool. It prints a line for each of these and exits with 1 when one fails:
 
 - **Deck** and **Pod**: the deck is installed and its pod runs. When it does not, the line says why, such as an image that cannot be pulled, no room in the cluster, or the last thing the deck said before it stopped.
 - **Containers**, **Security context** and **Mounts**: the pod has the one container, the security context, the volumes and the mounts DOT Deck's chart gives it.

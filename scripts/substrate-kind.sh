@@ -653,7 +653,7 @@ DUMMY=0
 STUB_NAMESPACE="dad-stub"
 # A Service for each host a test's agent asks for: those the credentials are
 # for, and docs.example.com, a site a test allows.
-STUB_HOSTS=(api-anthropic-com api-openai-com github-com api-github-com gitlab-example-com docs-example-com)
+STUB_HOSTS=(api-anthropic-com api-openai-com github-com api-github-com gitlab-example-com models-example-com docs-example-com)
 POLICY_CONFIGMAP="k8s-credential-provider-namespace-policy"
 
 # Set NAME=VALUE in the env file, replacing an earlier line of that name.
@@ -1199,7 +1199,7 @@ http.createServer((q, r) => {
   q.on("end", () => {
     const h = q.headers;
     console.log(JSON.stringify({ method: q.method, host: h.host, url: q.url,
-      "x-api-key": h["x-api-key"], authorization: h["authorization"], "anthropic-beta": h["anthropic-beta"] }));
+      "x-api-key": h["x-api-key"], "api-key": h["api-key"], authorization: h["authorization"], "anthropic-beta": h["anthropic-beta"] }));
     r.writeHead(401, { "content-type": "application/json" });
     r.end(JSON.stringify({ error: { type: "authentication_error", message: "dot-agent-deck stub: not a provider" } }));
   });

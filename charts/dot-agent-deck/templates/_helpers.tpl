@@ -36,16 +36,56 @@ YAML may hand over as a float) without an exponent.
 
 {{/*
 The credentials list as TOML, one inline table per row. The schema checks
-each row and quotes none it refuses; it cannot see that a row is there twice,
-so that is refused here, by what the row is for.
+each row and quotes none it refuses; it cannot compare rows, so two for the
+same thing, for the same header of a host or for the same variable are refused
+here, as the deck refuses them. Two custom rows may name one host when their
+headers differ.
 */}}
 {{- define "deck.credentials" -}}
 {{- $seen := dict -}}
+{{- $headers := dict -}}
+{{- $vars := dict -}}
 [
 {{- range .Values.credentials }}
-{{- if hasKey $seen .for }}{{ fail (printf "credentials: %s is listed twice: give it one Secret" .for) }}{{ end }}
+{{- if and (hasKey $seen .for) (not (hasPrefix "custom:" .for)) }}{{ fail (printf "credentials: %s is listed twice: give it one Secret" .for) }}{{ end }}
 {{- $_ := set $seen .for true }}
-  { for = {{ .for | quote }}, secret = {{ .secret | quote }} },
+{{- $for := .for }}
+{{- $sent := list }}
+{{- $given := list }}
+{{- if eq $for "anthropic" }}
+{{- $sent = list "api.anthropic.com x-api-key" }}
+{{- $given = list "ANTHROPIC_API_KEY" }}
+{{- else if eq $for "claude-subscription" }}
+{{- $sent = list "api.anthropic.com authorization" }}
+{{- $given = list "CLAUDE_CODE_OAUTH_TOKEN" }}
+{{- else if eq $for "openai" }}
+{{- $sent = list "api.openai.com authorization" }}
+{{- $given = list "CODEX_API_KEY" "OPENAI_API_KEY" }}
+{{- else if hasPrefix "git:" $for }}
+{{- $sent = list (printf "%s authorization" (trimPrefix "git:" $for)) }}
+{{- if eq $for "git:github.com" }}
+{{- $sent = append $sent "api.github.com authorization" }}
+{{- $given = list "GH_TOKEN" }}
+{{- end }}
+{{- else }}
+{{- range $key, $_ := . }}
+{{- if not (has $key (list "for" "secret" "env" "header" "prefix")) }}{{ fail (printf "credentials: %s holds a field other than for, secret, env, header and prefix" $for) }}{{ end }}
+{{- end }}
+{{- $sent = list (printf "%s %s" (trimPrefix "custom:" $for) (lower (default "authorization" .header))) }}
+{{- $given = list .env }}
+{{- end }}
+{{- range $sent }}
+{{- if hasKey $headers . }}{{ fail (printf "credentials: %s and %s set the same header for one host: list one of them" (get $headers .) $for) }}{{ end }}
+{{- $_ := set $headers . $for }}
+{{- end }}
+{{- range $given }}
+{{- if hasKey $vars . }}{{ fail (printf "credentials: %s and %s give the agent the same variable %s: name another" (get $vars .) $for .) }}{{ end }}
+{{- $_ := set $vars . $for }}
+{{- end }}
+  { for = {{ .for | quote }}, secret = {{ .secret | quote }}
+{{- if hasKey . "env" }}, env = {{ .env | quote }}{{ end }}
+{{- if hasKey . "header" }}, header = {{ .header | quote }}{{ end }}
+{{- if hasKey . "prefix" }}, prefix = {{ .prefix | quote }}{{ end }} },
 {{- end }}
 ]
 {{- end -}}
