@@ -232,7 +232,7 @@ fn accepted(test: &FleetDeck, pane: &Pane, messages: &Value, revision: u64) {
     assert_eq!(out.status.code(), Some(0), "fleet send: {}", describe(&out));
     assert!(
         String::from_utf8_lossy(&out.stdout)
-            .contains(&format!("Fleet view accepted (revision {revision})")),
+            .contains(&format!("Brief accepted (revision {revision})")),
         "fleet send must acknowledge its revision: {}",
         describe(&out)
     );
@@ -602,10 +602,10 @@ fn fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon() {
     );
 }
 
-/// Scenario: Print catalog three as text and as JSON with no daemon running. Its page guidance names every way a dispatcher keeps its page current and every page attribute the app draws (section updates, reading the page back, replies, review, decision names, deck targets and deck-checked badges), says how to name a decision (every button that answers a question, one name per question, kept while the question stays and never reused, since a press that lands during a page change needs the same text and name) and to keep the name on a pressed button it sends again, and no longer promises without qualification that a new page keeps the user's place.
+/// Scenario: Print catalog three as text and as JSON with no daemon running. Its page guidance names every way a dispatcher keeps its page current and every page attribute the app draws (section updates, reading the page back, review, decision names, deck targets and deck-checked badges), says how to name a decision (every button that answers a question, one name per question, kept while the question stays and never reused, since a press that lands during a page change needs the same text and name) and to keep the name on a pressed button it sends again, and no longer promises without qualification that a new page keeps the user's place.
 #[test]
 #[spec("fleet-view/cli/004")]
-fn fleet_view_cli_004_page_catalog_names_updates_reads_replies_and_attributes() {
+fn fleet_view_cli_004_page_catalog_names_updates_reads_and_attributes() {
     let dir = common::harness_tempdir().unwrap();
     let hook = dir.path().join("absent-hook.sock");
     let attach = dir.path().join("absent-attach.sock");
@@ -633,13 +633,14 @@ fn fleet_view_cli_004_page_catalog_names_updates_reads_replies_and_attributes() 
     let guidance = machine["guidance"].as_str().unwrap().to_owned();
     let mut missing = Vec::new();
     for (format, body) in [("text", &text), ("JSON guidance", &guidance)] {
+        assert!(
+            !body.contains("--reply"),
+            "{format} must not teach retired replies: {body}"
+        );
         for keyword in [
-            // The section-update form of fleet send (the coder may rename the
-            // flag; then this keyword follows it).
-            "fleet send --sections",
-            "fleet get",
-            // The reply form (see fleet-view/send/009).
-            "--reply",
+            // The supported page update and read commands.
+            "brief send --sections",
+            "brief get",
             "data-fleet-review",
             "data-fleet-decision",
             "data-fleet-ref",
@@ -807,7 +808,7 @@ fn fleet_view_send_008_a_section_update_replaces_only_its_section() {
         describe(&updated)
     );
     assert!(
-        String::from_utf8_lossy(&updated.stdout).contains("Fleet view accepted (revision 2)"),
+        String::from_utf8_lossy(&updated.stdout).contains("Brief accepted (revision 2)"),
         "a section update is stored as a new revision: {}",
         describe(&updated)
     );
@@ -875,7 +876,7 @@ fn fleet_view_send_008_a_section_update_replaces_only_its_section() {
     );
 }
 
-/// Scenario: A dispatcher that has sent nothing yet, and one whose view has no page, each run fleet send --sections with a file holding a whole view, part of one, a section of HTML, plain text or an HTML element with no id. Every time the deck answers that it holds no page and to send the whole view with fleet send --file, and what it holds is unchanged.
+/// Scenario: A dispatcher that has sent nothing yet, and one whose view has no page, each run fleet send --sections with a file holding a whole view, part of one, a section of HTML, plain text or an HTML element with no id. Every time the deck answers that it holds no page and to send the whole view with brief send --file, and what it holds is unchanged.
 #[test]
 #[spec("fleet-view/send/011")]
 fn fleet_view_send_011_sections_without_a_page_name_the_command_that_works() {
@@ -905,7 +906,7 @@ fn fleet_view_send_011_sections_without_a_page_name_the_command_that_works() {
             let told = [
                 "[no_view]",
                 "the deck holds no page",
-                "send the whole view with `fleet send --file`",
+                "send the whole view with `brief send --file`",
             ]
             .iter()
             .all(|part| said.contains(part));
@@ -2149,7 +2150,7 @@ fn fleet_view_request_004_catalog_version_is_named_and_lowered_while_pending() {
             .collect();
         assert_eq!(added.len(), 1, "one compose request: {added:?}");
         let text = message_body(&added[0]);
-        let command = format!("fleet catalog --catalog-version {}", version.unwrap_or(1));
+        let command = format!("brief catalog --catalog-version {}", version.unwrap_or(1));
         assert!(
             text.contains(&command),
             "request must name {command}: {text}"
@@ -2206,7 +2207,7 @@ fn fleet_view_request_005_v3_asks_for_free_design_by_default() {
     assert_eq!(added.len(), 1, "one compose request: {added:?}");
     let text = message_body(&added[0]);
     assert!(
-        text.contains("fleet catalog --catalog-version 3"),
+        text.contains("brief catalog --catalog-version 3"),
         "offers version three: {text}"
     );
     assert!(
@@ -2226,7 +2227,7 @@ fn fleet_view_request_005_v3_asks_for_free_design_by_default() {
     );
 }
 
-/// Scenario: Open Fleet on a catalog-three dispatcher with no page, answer, press Refresh and answer again, then let the small configured maximum age pass and open Fleet again. The first open and Refresh ask for a whole page, while the open of the aged page asks for a short catch-up: read the page with fleet get and send section updates of only what changed.
+/// Scenario: Open Fleet on a catalog-three dispatcher with no page, answer, press Refresh and answer again, then let the small configured maximum age pass and open Fleet again. The first open and Refresh ask for a whole page, while the open of the aged page asks for a short catch-up: read the page with brief get and send section updates of only what changed.
 #[test]
 #[spec("fleet-view/request/006")]
 fn fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild() {
@@ -2248,15 +2249,15 @@ fn fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild() {
     };
     let compose = asked(false);
     assert!(
-        compose.contains("fleet send --file") && !compose.contains("fleet get"),
+        compose.contains("brief send --file") && !compose.contains("brief get"),
         "with no page the first open asks for a whole page: {compose}"
     );
     accepted(&test, &dispatcher, &html_view(HTML_PAGE), 1);
     let rebuild = asked(true);
     assert!(
-        rebuild.contains("fleet send --file")
-            && rebuild.contains("fleet catalog --catalog-version 3")
-            && !rebuild.contains("fleet get"),
+        rebuild.contains("brief send --file")
+            && rebuild.contains("brief catalog --catalog-version 3")
+            && !rebuild.contains("brief get"),
         "Refresh still asks for a full rebuild: {rebuild}"
     );
     accepted(&test, &dispatcher, &html_view(HTML_PAGE), 2);
@@ -2269,7 +2270,7 @@ fn fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild() {
     );
     let catch_up = asked(false);
     let mut missing = Vec::new();
-    for keyword in ["fleet get", "fleet send --sections", "changed"] {
+    for keyword in ["brief get", "brief send --sections", "changed"] {
         if !catch_up.contains(keyword) {
             missing.push(keyword);
         }
@@ -2290,7 +2291,7 @@ fn fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild() {
     );
 }
 
-/// Scenario: A catalog-three dispatcher publishes pages the deck accepts but holds no element a section update could replace (no id, a shared id, an element never closed). Once the small configured maximum age passes, opening Fleet again asks for the whole page with fleet send --file, not for a catch-up by sections with fleet get.
+/// Scenario: A catalog-three dispatcher publishes pages the deck accepts but holds no element a section update could replace (no id, a shared id, an element never closed). Once the small configured maximum age passes, opening Fleet again asks for the whole page with brief send --file, not for a catch-up by sections with brief get.
 #[test]
 #[spec("fleet-view/request/006")]
 fn fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole() {
@@ -2322,8 +2323,8 @@ fn fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole() {
             .collect();
         assert_eq!(added.len(), 1, "{page}: one request: {added:?}");
         let text = message_body(&added[0]);
-        if !text.contains("fleet send --file")
-            || text.contains("fleet get")
+        if !text.contains("brief send --file")
+            || text.contains("brief get")
             || text.contains("--sections")
         {
             wrong.push(format!("{page}: {text}"));
@@ -2379,7 +2380,7 @@ fn fleet_view_request_006_the_catch_up_names_a_section_the_deck_can_replace() {
             .collect();
         assert_eq!(added.len(), 1, "{first}: one request: {added:?}");
         let text = message_body(&added[0]);
-        if !text.contains("fleet send --sections")
+        if !text.contains("brief send --sections")
             || !text.contains("id \"release-train\"")
             || text.contains(&format!("\"{first}\""))
             || text.contains("first section")

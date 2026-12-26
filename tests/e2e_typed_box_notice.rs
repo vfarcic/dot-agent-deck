@@ -115,7 +115,7 @@ fn send(f: &Fixture, text: &str) {
 
 /// Whether the press became a turn of its own.
 fn typed(f: &Fixture, text: &str) -> bool {
-    turns(f).iter().any(|t| t.starts_with(&format!("{text}\n")))
+    turns(f).iter().any(|t| t == text)
 }
 
 /// Nothing of the press reached the agent: not as a turn, not as keys.

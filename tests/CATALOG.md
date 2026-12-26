@@ -20023,10 +20023,10 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop rendering or a real agent designing a page.
 - **Platform coverage:** mac+linux.
 
-##### fleet-view/cli/004 — Catalog three names section updates, reading the page, replies and every page attribute.
-- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_004_page_catalog_names_updates_reads_replies_and_attributes`).
+##### fleet-view/cli/004 — Catalog three names section updates, reading the page and every page attribute.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_004_page_catalog_names_updates_reads_and_attributes`).
 - **Agent:** none.
-- **Asserts:** with no daemon, both the text catalog and the JSON guidance of version three name fleet send --sections, fleet get, --reply, data-fleet-review, data-fleet-decision, data-fleet-ref, data-fleet-open and the agent: and pr: deck targets; both say to name the decision on every button that answers a question, the same name on all its buttons even if there is only one, to keep it while the question stays the same and never reuse it, that a press landing during a page change needs the same text and name, that the others are held until the next view or section sent, to name the question rather than its subject in at most 256 characters, to say in the text what it is about, and to keep the name on a pressed button sent again; neither keeps the unqualified sentence that the next page changes a part without the user losing their place.
+- **Asserts:** with no daemon, both the text catalog and the JSON guidance of version three name brief send --sections, brief get, data-fleet-review, data-fleet-decision, data-fleet-ref, data-fleet-open and the agent: and pr: deck targets; neither teaches --reply; both say to name the decision on every button that answers a question, the same name on all its buttons even if there is only one, to keep it while the question stays the same and never reuse it, that a press landing during a page change needs the same text and name, that the others are held until the next view or section sent, to name the question rather than its subject in at most 256 characters, to say in the text what it is about, and to keep the name on a pressed button sent again; neither keeps the unqualified sentence that the next page changes a part without the user losing their place.
 - **Does not assert:** the guidance's wording beyond those keywords and the naming rule, desktop rendering or a real agent following it.
 - **Platform coverage:** mac+linux.
 
@@ -20035,7 +20035,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/send/001 — A dispatcher's round-three composition is stored with its author and time.
 - **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
-- **Asserts:** fleet send --file exits 0 with revision 1; ListFleetViews returns the unchanged fixture, dispatcher identity and a parseable composition time; daemon functionality works with experimental off.
+- **Asserts:** fleet send --file exits 0 with Brief accepted and revision 1; ListFleetViews returns the unchanged fixture, dispatcher identity and a parseable composition time; daemon functionality works with experimental off.
 - **Does not assert:** deck-checked reference facts or desktop drawing.
 - **Platform coverage:** mac+linux.
 
@@ -20105,7 +20105,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/send/011 — Sections sent where there is no page name the command that works.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_011_sections_without_a_page_name_the_command_that_works`).
 - **Agent:** two recording stand-in dispatchers, one that has sent nothing and one whose view has no page.
-- **Asserts:** fleet send --sections with a file holding a whole view, one message of a view, a section of HTML, plain text or an element with no `id` exits non-zero each time with `[no_view]`, "the deck holds no page" and "send the whole view with `fleet send --file`", and leaves what the deck holds unchanged.
+- **Asserts:** fleet send --sections with a file holding a whole view, one message of a view, a section of HTML, plain text or an element with no `id` exits non-zero each time with `[no_view]`, "the deck holds no page" and "send the whole view with `brief send --file`", and leaves what the deck holds unchanged.
 - **Does not assert:** a file over the 128 KiB section limit or one that cannot be read, which the CLI refuses before it asks the deck, or the refusals for a dispatcher that has a page (`fleet-view/send/008`, `010`).
 - **Platform coverage:** mac+linux.
 
@@ -20174,21 +20174,21 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/request/004 — Requests name a catalog version and pending negotiation takes the lower version.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** two recording stand-in dispatchers.
-- **Asserts:** a version-two request names fleet catalog --catalog-version 2; an omitted version names version one; both requests stay below 1024 bytes and omit the repository-guidance sentinel; lowering a pending request sends no second message and makes fleet send refuse Item against version one without storing it.
+- **Asserts:** a version-two request names brief catalog --catalog-version 2; an omitted version names version one; both requests stay below 1024 bytes and omit the repository-guidance sentinel; lowering a pending request sends no second message and makes brief send refuse Item against version one without storing it.
 - **Does not assert:** how an already delivered request's text changes or desktop capability gating.
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/request/005 — A catalog-three compose request makes free HTML design the default.
 - **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_005_v3_asks_for_free_design_by_default`).
 - **Agent:** recording stand-in dispatcher.
-- **Asserts:** one request names fleet catalog --catalog-version 3 and the stable phrase Design the page freely in HTML by default; it stays below 1024 bytes and a pending retry sends no duplicate.
+- **Asserts:** one request names brief catalog --catalog-version 3 and the stable phrase Design the page freely in HTML by default; it stays below 1024 bytes and a pending retry sends no duplicate.
 - **Does not assert:** an agent obeying the design instruction.
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/request/006 — An aged page gets a catch-up request; Refresh still asks for a rebuild.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild`).
 - **Agent:** recording stand-in dispatcher.
-- **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and catalog three, an open with no page and a forced Refresh each send one request naming fleet send --file and not fleet get; an ordinary open of an aged page sends one catch-up below 1024 bytes naming fleet get, fleet send --sections and what changed, differing from the rebuild, and a pending catch-up deduplicates. For pages the deck accepts but holds no element a section update could replace (no id, an id two elements share, an element with an id never closed; `fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole`), the open of the aged page asks for the whole page with fleet send --file and names neither fleet get nor --sections. When the page's first id is shared or never closed and a later `release-train` section is fine (`fleet_view_request_006_the_catch_up_names_a_section_the_deck_can_replace`), the catch-up's advice for an unchanged page names `release-train`, not the first id.
+- **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and catalog three, an open with no page and a forced Refresh each send one request naming brief send --file and not brief get; an ordinary open of an aged page sends one catch-up below 1024 bytes naming brief get, brief send --sections and what changed, differing from the rebuild, and a pending catch-up deduplicates. For pages the deck accepts but holds no element a section update could replace (no id, an id two elements share, an element with an id never closed; `fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole`), the open of the aged page asks for the whole page with brief send --file and names neither brief get nor --sections. When the page's first id is shared or never closed and a later `release-train` section is fine (`fleet_view_request_006_the_catch_up_names_a_section_the_deck_can_replace`), the catch-up's advice for an unchanged page names `release-train`, not the first id.
 - **Does not assert:** the production 60-second default in wall-clock time, or an agent obeying the catch-up.
 - **Platform coverage:** mac+linux.
 
@@ -20211,14 +20211,14 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/typed/001 — A filled PromptButton becomes one exact user turn.
 - **Layer:** L2 native composer, daemon, CLI and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
 - **Agent:** synthetic Claude Code dispatcher with a real composer probe.
-- **Asserts:** multiline Unicode text with a filled placeholder and the updated-view line arrives in one bracketed paste and one submitted turn; retrying the request id sends nothing twice; Fleet reads delivered.
+- **Asserts:** exact multiline Unicode text with a filled placeholder and no appended instruction arrives in one bracketed paste and one submitted turn; retrying the request id sends nothing twice; Fleet reads delivered.
 - **Does not assert:** live agent permission decisions or desktop drawing.
 - **Platform coverage:** linux.
 
 ##### fleet-view/typed/002 — User messages arrive verbatim as typed turns.
 - **Layer:** L2 native composer, daemon and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
 - **Agent:** synthetic Claude Code dispatcher.
-- **Asserts:** multiline Unicode messages and a leading slash command retain their exact text with only the updated-view line appended, no inbox marker; each uses one paste and submission and reads delivered.
+- **Asserts:** multiline Unicode messages and a leading slash command retain their exact text without appended instructions, no inbox marker; each uses one paste and submission and reads delivered.
 - **Does not assert:** execution of slash commands by a real agent or desktop message entry.
 - **Platform coverage:** linux.
 
@@ -20265,7 +20265,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/typed/010 — A Fleet press reaches a dispatcher launched through a wrapper or another deck's telemetry shim.
 - **Layer:** L2 native composer, daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
 - **Agent:** synthetic Claude Code dispatcher, explicitly declared at spawn, launched directly as a control, through a shell wrapper, and through a non-shell launcher executable modelling devbox run; and directly, by its bare name and by the shim's path, from a daemon with another deck's telemetry shim directory in front of it on `PATH` (issue #2915).
-- **Asserts:** with production probe rollout and no editor-probe assumption, a human seed turn followed by an idle, empty composer allows the exact Fleet button text and updated-view line to arrive as one further submitted turn and read delivered within 40 seconds in the direct, shell-wrapper, non-shell-launcher and both shim configurations.
+- **Asserts:** with production probe rollout and no editor-probe assumption, a human seed turn followed by an idle, empty composer allows the exact button text without appended instructions to arrive as one further submitted turn and read delivered within 40 seconds in the direct, shell-wrapper, non-shell-launcher and both shim configurations.
 - **Does not assert:** live Claude execution, screen-reader mode, undeclared wrappers, or desktop drawing.
 - **Platform coverage:** linux.
 
@@ -20279,7 +20279,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/typed/012 — Older OpenCode plugins retain framed inbox delivery.
 - **Layer:** L2 generated plugin under Node, real daemon, CLI and attach, lane 1 (`tests/e2e_inbox_opencode.rs`).
 - **Agent:** offline OpenCode API stand-in with its plugin integration declaration rewritten to level two.
-- **Asserts:** the Fleet press answers route inbox, its text and updated-view line arrive inside the existing inbox message block, and the matching assistant response acknowledges it. The answer and the dispatcher's Fleet listing both carry `inbox_reason` `integration_outdated`, so the view can say why the press went to the inbox.
+- **Asserts:** the Fleet press answers route inbox, its exact text without appended instructions arrives inside the existing inbox message block, bound to its receipt's message id, and the matching assistant response acknowledges it. The answer and the dispatcher's Fleet listing both carry `inbox_reason` `integration_outdated`, so the view can say why the press went to the inbox.
 - **Does not assert:** an older watcher binary, an older daemon, or the desktop's words for the reason (vitest).
 - **Platform coverage:** mac+linux.
 
