@@ -58,6 +58,7 @@ from pr_review_common import (  # noqa: E402
     AUTO_MERGE_ARMED_MARKER,
     independent_review_at,
     INSUFFICIENT_MARKER,
+    INTEGRITY_FILTERED_AUTHORS,
     NO_INDEPENDENT_REVIEW_MARKER,
     latest_verdict,
     pr_changed_paths,
@@ -248,7 +249,7 @@ def main():
         "--repo",
         repo,
         "--json",
-        "headRefOid,baseRefName,isDraft,reviewDecision",
+        "headRefOid,baseRefName,isDraft,reviewDecision,author",
     )
     if current["headRefOid"] != expected_sha:
         print(
@@ -397,15 +398,23 @@ def main():
             return
         print(f"#{pr_number}: independent review at {expected_sha[:8]} by {reviewer}.")
 
-        # The union check (Qodo on #1268) applies only to a verdict that CLAIMS
-        # accumulated coverage, which since #1270 means a focused pass and
-        # nothing else. The ordinary gate never asserts it read the diff, so
-        # demanding full coverage of it would refuse every approval.
+        # The union check (Qodo on #1268) applies to a verdict that CLAIMS
+        # accumulated coverage: a focused pass (#1270), or a review of a pull
+        # request whose author the integrity filter applies to. The ordinary
+        # gate never asserts it read the diff, so demanding full coverage of it
+        # would refuse every approval.
         # `covered_paths` IS the claim, and its PRESENCE is what makes it --
         # keyed on the key, not its truthiness, because `covered_paths: []` is a
         # focused pass claiming it covered nothing, which must fail the union
         # check rather than skip it (Greptile and Qodo on PR #1271).
-        if "covered_paths" in verdict:
+        #
+        # Issue #3031: for a filtered author the claim is REQUIRED, not
+        # optional. The agent cannot read the independent review's summary
+        # there, so its own read of the whole diff is what stands in for
+        # judging it, and an APPROVE that does not claim that read is refused.
+        author = (current.get("author") or {}).get("login")
+        coverage_required = author in INTEGRITY_FILTERED_AUTHORS
+        if "covered_paths" in verdict or coverage_required:
             gap = coverage_gap(
                 trusted_verdicts_at(repo, pr_number, expected_sha),
                 pr_changed_paths(repo, pr_number),
@@ -413,9 +422,12 @@ def main():
             if gap:
                 shown = ", ".join(gap[:5]) + (f" (+{len(gap) - 5} more)" if len(gap) > 5 else "")
                 fail(
-                    f"#{pr_number}: APPROVE at {expected_sha[:8]} claims accumulated coverage, "
+                    f"#{pr_number}: APPROVE at {expected_sha[:8]} must cover the whole diff "
+                    f"({f'required for {author}, #3031' if coverage_required else 'it claims to'}), "
                     f"but no trusted verdict covers {len(gap)} changed file(s): {shown}. "
-                    f"Refusing to vote -- a coverage claim must rest on files something read."
+                    f"Refusing to vote. A focused pass can add the missing files: "
+                    f"gh workflow run pr-review-batch.yml -f pr_number={pr_number} "
+                    f"-f focus_unreviewed=true -f dry_run=false"
                 )
                 return
 

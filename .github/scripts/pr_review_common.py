@@ -860,12 +860,25 @@ def independent_review_evidence(
     return None
 
 
-def describe_independent_review(evidence):
+# Issue #3031. The rubric's section title is quoted in it, and
+# `the_renovate_path_is_wired_from_the_selector_to_the_rubric` pins the two.
+RENOVATE_PATH_NOTE = (
+    " (Renovate opened this pull request, so review it under the rubric's section "
+    '"A pull request Renovate opened")'
+)
+
+
+def describe_independent_review(evidence, author=None):
     """The one line the agent is handed about independent coverage (issue #1754).
 
     Written for the agent's prompt, so it states the finding and where it came
     from, and says outright when there is none -- an empty string would read as
     "nobody computed this", which is a different statement.
+
+    For an `author` the integrity filter applies to, the line also says which
+    rubric section governs the review (issue #3031), so the agent does not work
+    that out from the pull request's own content. A head with no coverage gets
+    no such note: the answer there is INSUFFICIENT whoever opened it.
     """
     if not evidence:
         return (
@@ -876,7 +889,10 @@ def describe_independent_review(evidence):
             "commit it reviewed, issue #3008)"
         )
     # No URL, and no id (issue #1847): see `independent_review_evidence`.
-    return f"{evidence['login']}, through its {evidence['artefact']}"
+    line = f"{evidence['login']}, through its {evidence['artefact']}"
+    if author in INTEGRITY_FILTERED_AUTHORS:
+        line += RENOVATE_PATH_NOTE
+    return line
 
 
 # Issue #1629: how many automatic re-reviews one head may get after an
@@ -891,19 +907,24 @@ def describe_independent_review(evidence):
 # sweep, and it is bounded the same way: by the two scheduled sweeps a day.
 INSUFFICIENT_RETRIES_PER_HEAD = 1
 
-# Issue #1847: the pull request authors, among REVIEW_AUTHORS in
+# Issues #1847 and #3031: the pull request authors, among REVIEW_AUTHORS in
 # pr-review-batch.yml, that gh-aw's integrity filter applies to: accounts
 # without write access to this repository. On a pull request one of them
-# opened, the filter withholds the independent review from the agent's reads,
-# and the rubric's priority 1 then fixes the verdict at INSUFFICIENT; a retry
-# would be one more agent run that can only repeat it. Keep this the one place
-# that names them. `vfarcic` owns the repository and `prageethw` read back
-# `write` on 2026-11-04, so Renovate is the only such author today; an account
-# added to REVIEW_AUTHORS without write access belongs here too.
+# opened, the filter empties the agent's issue-comments read, so the agent
+# cannot judge Qodo's summary comment. Such a pull request is reviewed under the
+# rubric's "A pull request Renovate opened" section instead: the agent reads the
+# whole diff itself, and the vote job refuses an APPROVE whose `covered_paths`
+# do not reach every changed file. The independent review is still required;
+# the vote job reads it from the unfiltered API.
+#
+# Keep this the one place that names them. `vfarcic` owns the repository and
+# `prageethw` read back `write` on 2026-11-04, so Renovate is the only such
+# author today. Before adding another, note that the rubric's section is written
+# for dependency updates.
 INTEGRITY_FILTERED_AUTHORS = frozenset({"app/renovate"})
 
 
-def insufficient_retry_due(verdicts_at_head, evidence, author):
+def insufficient_retry_due(verdicts_at_head, evidence):
     """Should the sweep review a head again although it already has a verdict?
 
     The selector's idempotence skips any head with a verdict, which is right
@@ -920,27 +941,12 @@ def insufficient_retry_due(verdicts_at_head, evidence, author):
         state of its own -- the verdict comments are the state;
       * an independent review covers the head now (`evidence`), because the
         abstention the rubric REQUIRES is "nothing independent has read this
-        head", and re-running into that answer would spend a call to repeat it;
-      * the pull request's `author` is not one the integrity filter applies to
-        (`retry_can_change_the_verdict`), for the same reason: there the rubric
-        requires the abstention whatever the coverage (#1847).
+        head", and re-running into that answer would spend a call to repeat it.
 
     `verdicts_at_head` must already be filtered to trusted verdicts at this
     head, which is what `trusted_verdicts_at` returns.
     """
-    return (
-        bool(evidence)
-        and retry_can_change_the_verdict(author)
-        and retry_budget_left(verdicts_at_head)
-    )
-
-
-def retry_can_change_the_verdict(author):
-    """False for an author whose abstention the rubric fixes (#1847).
-
-    Needs no read at all, so the selector checks it before the evidence reads.
-    """
-    return author not in INTEGRITY_FILTERED_AUTHORS
+    return bool(evidence) and retry_budget_left(verdicts_at_head)
 
 
 def retry_budget_left(verdicts_at_head):
