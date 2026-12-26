@@ -271,6 +271,36 @@ impl ApprovalStore {
         });
     }
 
+    /// The project a person who typed `typed` means to revoke, where
+    /// `resolved` is its [`project_key_for_revoke`].
+    ///
+    /// `trust list` prints a Windows project without the `\\?\` it is stored
+    /// with ([`plain`]), and a folder that is gone cannot be resolved back to
+    /// that spelling. So an approval listed as exactly `typed` is the one meant,
+    /// before `resolved` is asked: Windows resolves `C:\proj.` to `C:\proj`,
+    /// which can be another project. No project is stored with that prefix on
+    /// another platform, and there this answers `resolved`.
+    pub fn key_to_revoke(&self, typed: &Path, resolved: PathBuf) -> PathBuf {
+        let stored = || self.approvals.iter().map(|a| &a.project);
+        let listed_as = |shown: &Path| {
+            stored().find(|project| {
+                // Not `plain`, which would make two names that are not
+                // Unicode the same one.
+                project.to_str().is_some_and(|text| {
+                    let plain = crate::platform::paths::without_verbatim_prefix(text);
+                    plain != text && Path::new(plain.as_ref()) == shown
+                })
+            })
+        };
+        if let Some(project) = listed_as(typed) {
+            return project.clone();
+        }
+        if stored().any(|project| *project == resolved) {
+            return resolved;
+        }
+        listed_as(&resolved).cloned().unwrap_or(resolved)
+    }
+
     /// Remove the approvals of `project` — of `orchestration` only, when
     /// named. Answers how many were removed.
     pub fn revoke(&mut self, project: &Path, orchestration: Option<&str>) -> usize {
@@ -358,6 +388,7 @@ pub fn approval_name(project: &Path, config_dir: &Path, loaded_name: &str) -> St
 /// The best spelling of `dir` for a store key when it may no longer exist
 /// (revoking an approval whose project is gone): its identity when it
 /// resolves, otherwise the path made absolute as written.
+/// [`ApprovalStore::key_to_revoke`] finds the stored spelling of it.
 pub fn project_key_for_revoke(dir: &Path) -> PathBuf {
     match project_identity(dir) {
         Ok(project) => project,
@@ -795,12 +826,24 @@ pub(crate) fn plain(path: &Path) -> String {
 }
 
 /// `dot-agent-deck trust approve <dir> --orchestration <name>`, each argument
-/// quoted for a POSIX shell when it needs it.
+/// quoted for the terminal a person pastes it into when it needs it
+/// ([`crate::platform::paths::pasted_command_word`]).
 pub fn approve_command(config_dir: &Path, orchestration: &str) -> String {
+    approve_command_for(config_dir, orchestration, cfg!(windows))
+}
+
+/// [`approve_command`] with the host as a parameter, so both spellings are
+/// tested on every host.
+pub(crate) fn approve_command_for(
+    config_dir: &Path,
+    orchestration: &str,
+    windows_host: bool,
+) -> String {
+    let word = |text: &str| crate::platform::paths::pasted_command_word(text, windows_host);
     format!(
         "{APPROVE_VERB} {} --orchestration {}",
-        crate::platform::paths::shell_quote_if_needed(&plain(config_dir)),
-        crate::platform::paths::shell_quote_if_needed(orchestration)
+        word(&plain(config_dir)),
+        word(orchestration)
     )
 }
 
@@ -1268,16 +1311,10 @@ start = true
         assert!(refusal.contains("'team'"), "{refusal}");
         assert!(refusal.contains("never approved"), "{refusal}");
         assert!(refusal.contains(&plain(&check.project)), "{refusal}");
-        // The folder is quoted for the shell when it needs it, as every
-        // Windows path does for its `\`.
-        let folder = if cfg!(windows) {
-            format!("'{}'", project.display())
-        } else {
-            project.display().to_string()
-        };
         assert!(
             refusal.contains(&format!(
-                "dot-agent-deck trust approve {folder} --orchestration team"
+                "dot-agent-deck trust approve {} --orchestration team",
+                project.display()
             )),
             "{refusal}"
         );
@@ -1712,11 +1749,54 @@ prompt_template = "Be brief."
         assert_ne!(base, digest(Path::new("/p"), "o", &other));
     }
 
+    /// PRD #2828: a project is found under the spelling `trust list` prints
+    /// as well as the stored one, network folders included, and a name that
+    /// only resembles a stored one finds nothing of another project's.
+    #[test]
+    fn a_revoke_finds_the_stored_entry_under_either_spelling() {
+        let mut store = ApprovalStore::default();
+        for project in [
+            r"\\?\C:\team",
+            r"\\?\C:\proj",
+            r"\\?\C:\proj.",
+            r"\\?\UNC\server\share\team",
+        ] {
+            store.approve(Path::new(project), "o", Vec::new(), chrono::Utc::now());
+        }
+        for (typed, resolved, expected) in [
+            (r"C:\team", r"C:\team", r"\\?\C:\team"),
+            (r"\\?\C:\team", r"\\?\C:\team", r"\\?\C:\team"),
+            ("team", r"C:\team", r"\\?\C:\team"),
+            (
+                r"\\server\share\team",
+                r"\\server\share\team",
+                r"\\?\UNC\server\share\team",
+            ),
+            // As Windows resolves it, `C:\proj.` is `C:\proj`.
+            (r"C:\proj.", r"C:\proj", r"\\?\C:\proj."),
+            (r"C:\proj.", r"\\?\C:\proj", r"\\?\C:\proj."),
+            (r"C:\proj", r"\\?\C:\proj", r"\\?\C:\proj"),
+            (r"C:\tea", r"C:\tea", r"C:\tea"),
+            (r"C:\team\sub", r"C:\team\sub", r"C:\team\sub"),
+            (r"D:\team", r"D:\team", r"D:\team"),
+        ] {
+            assert_eq!(
+                store.key_to_revoke(Path::new(typed), resolved.into()),
+                Path::new(expected),
+                "{typed}"
+            );
+        }
+    }
+
     #[test]
     fn the_approve_command_quotes_what_a_shell_would_split() {
         assert_eq!(
-            approve_command(Path::new("/a b"), "my team"),
+            approve_command_for(Path::new("/a b"), "my team", false),
             "dot-agent-deck trust approve '/a b' --orchestration 'my team'"
+        );
+        assert_eq!(
+            approve_command_for(Path::new(r"C:\a b"), "my team", true),
+            r#"dot-agent-deck trust approve "C:\a b" --orchestration "my team""#
         );
     }
 }

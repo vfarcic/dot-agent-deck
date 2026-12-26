@@ -99,7 +99,10 @@ impl SshTarget {
     pub fn host_key_remedy(&self) -> String {
         let mut line = String::from("ssh");
         if let Some(jump) = self.valid_jump() {
-            line.push_str(&format!(" -J {}", shell_word(jump.as_str())));
+            line.push_str(&format!(
+                " -J {}",
+                crate::platform::paths::pasted_command_word(jump.as_str(), cfg!(windows))
+            ));
         }
         if self.port != DEFAULT_SSH_PORT {
             line.push_str(&format!(" -p {}", self.port));
@@ -121,7 +124,8 @@ impl SshTarget {
     /// remote themselves: the registered port and identity file included, so
     /// it reaches the endpoint the deck talks to rather than port 22 (PR
     /// #1373 review — the same wrong-endpoint defect `host_key_remedy`
-    /// records). Every word is quoted for a POSIX shell whenever it holds
+    /// records). Every word is quoted for this machine's terminal
+    /// ([`crate::platform::paths::pasted_command_word`]) whenever it holds
     /// anything outside a plain set. For the destination and key path, which
     /// came from the user's `remote add`, that makes pasting the line run only
     /// `ssh` locally. For `remote_command`, it keeps a `~` for the REMOTE shell
@@ -132,25 +136,28 @@ impl SshTarget {
     /// position [`SystemSshExecutor::build_command`] passes it, so the line
     /// takes the deck's route (Qodo 4202060288).
     pub fn command_line(&self, remote_command: &str) -> String {
+        self.command_line_for(remote_command, cfg!(windows))
+    }
+
+    /// [`Self::command_line`] with the host as a parameter, so both spellings
+    /// are tested on every host.
+    fn command_line_for(&self, remote_command: &str, windows_host: bool) -> String {
+        let word = |text: &str| crate::platform::paths::pasted_command_word(text, windows_host);
         let mut line = String::from("ssh");
         if self.port != DEFAULT_SSH_PORT {
             line.push_str(&format!(" -p {}", self.port));
         }
         if let Some(key) = &self.key {
-            line.push_str(&format!(" -i {}", shell_word(&key.to_string_lossy())));
+            line.push_str(&format!(" -i {}", word(&key.to_string_lossy())));
         }
         if let Some(jump) = self.valid_jump() {
-            line.push_str(&format!(" -J {}", shell_word(jump.as_str())));
+            line.push_str(&format!(" -J {}", word(jump.as_str())));
         }
         let destination = self.user_host();
         if destination.starts_with('-') {
             line.push_str(" --");
         }
-        line.push_str(&format!(
-            " {} {}",
-            shell_word(&destination),
-            shell_word(remote_command)
-        ));
+        line.push_str(&format!(" {} {}", word(&destination), word(remote_command)));
         line
     }
 }
@@ -3871,24 +3878,47 @@ mod tests {
     #[test]
     fn command_line_carries_the_registered_port_and_key() {
         assert_eq!(
-            SshTarget::parse("u@h", 22, None).command_line("rm x"),
+            SshTarget::parse("u@h", 22, None).command_line_for("rm x", false),
             "ssh u@h 'rm x'"
         );
         assert_eq!(
-            SshTarget::parse("u@h", 2222, Some(PathBuf::from("/k/it's key"))).command_line("rm x"),
+            SshTarget::parse("u@h", 2222, Some(PathBuf::from("/k/it's key")))
+                .command_line_for("rm x", false),
             "ssh -p 2222 -i '/k/it'\\''s key' u@h 'rm x'"
         );
         assert_eq!(
             SshTarget::parse("u@h", 22, Some(PathBuf::from("/home/u/.ssh/id_ed25519")))
-                .command_line("rm x"),
+                .command_line_for("rm x", false),
             "ssh -i /home/u/.ssh/id_ed25519 u@h 'rm x'"
         );
         // The destination is the user's own `remote add` input; pasting the
         // line must still run nothing but `ssh` locally.
-        let hostile = SshTarget::parse("u@h;touch pwned", 22, None).command_line("rm x");
+        let hostile = SshTarget::parse("u@h;touch pwned", 22, None).command_line_for("rm x", false);
         assert_eq!(hostile, "ssh 'u@h;touch pwned' 'rm x'");
-        let option = SshTarget::parse("-oProxyCommand=id", 22, None).command_line("rm x");
+        let option =
+            SshTarget::parse("-oProxyCommand=id", 22, None).command_line_for("rm x", false);
         assert_eq!(option, "ssh -- -oProxyCommand=id 'rm x'");
+    }
+
+    /// PRD #2828: on Windows the line pastes into `cmd.exe` as well as into
+    /// PowerShell, so a key's folder and the remote command are in double
+    /// quotes.
+    #[test]
+    fn a_command_line_on_windows_is_quoted_for_cmd_and_powershell() {
+        for (key, shown) in [
+            (r"C:\Users\u\.ssh\id", r"C:\Users\u\.ssh\id"),
+            (r"C:\my keys\id", r#""C:\my keys\id""#),
+        ] {
+            assert_eq!(
+                SshTarget::parse("u@h", 22, Some(PathBuf::from(key)))
+                    .command_line_for("rm ~/x", true),
+                format!(r#"ssh -i {shown} u@h "rm ~/x""#)
+            );
+        }
+        assert_eq!(
+            SshTarget::parse("u@h&calc", 22, None).command_line_for("rm x", true),
+            r#"ssh "u@h&calc" "rm x""#
+        );
     }
 
     /// Scenario: a deck reached through a jump host prints its remedy and its
@@ -3901,7 +3931,7 @@ mod tests {
         let mut routed = SshTarget::parse("u@h", 2222, Some(PathBuf::from("/k/id")));
         routed.jump = Some("bastion".to_string());
         assert_eq!(
-            routed.command_line("rm x"),
+            routed.command_line_for("rm x", false),
             "ssh -p 2222 -i /k/id -J bastion u@h 'rm x'"
         );
         assert_eq!(routed.host_key_remedy(), "ssh -J bastion -p 2222 u@h");
@@ -3915,7 +3945,7 @@ mod tests {
 
         let mut hostile = SshTarget::parse("u@h", 22, None);
         hostile.jump = Some("-oProxyCommand=id".to_string());
-        assert_eq!(hostile.command_line("rm x"), "ssh u@h 'rm x'");
+        assert_eq!(hostile.command_line_for("rm x", false), "ssh u@h 'rm x'");
         assert_eq!(hostile.host_key_remedy(), "ssh u@h");
     }
 

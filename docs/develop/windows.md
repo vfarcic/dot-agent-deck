@@ -80,6 +80,7 @@ The task's `<Hidden>` setting hides the task in Task Scheduler's list, not its w
 | Messages: receivers, the typed notice, a Reply from the card | `tests/windows_receivers.rs`, `windows_doorbell.rs` |
 | Teams | `tests/windows_teams.rs`, `windows_team_runs.rs`, and `windows_doorbell_011` for delegating and reporting back |
 | Agents and teams after a restart | `tests/windows_restore.rs`, `windows_launch_shim.rs`, `windows_shim_arguments.rs` |
+| Commands the deck prints to be pasted into `cmd.exe` or PowerShell | `tests/windows_pasted_commands.rs` |
 | Disks and memory of the host | `tests/windows_host_metrics.rs` |
 
 **All of it passed on 2026-12-21** ([run 50765073036](https://github.com/vfarcic/dot-agent-deck/actions/runs/50765073036), on `2fa676f6d`): the Windows job ran 7,685 tests with 0 failures. The jobs for the other platforms passed in the same run, and so did both of `build-windows-release`.

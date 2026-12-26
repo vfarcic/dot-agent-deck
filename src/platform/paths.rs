@@ -2603,6 +2603,84 @@ pub(crate) fn native_shell_command_word(path: &str, windows_host: bool) -> Strin
     }
 }
 
+/// `word` as one argument of a command the deck prints for a person to paste
+/// into a terminal on this machine (PRD #2828). Elsewhere than on Windows,
+/// [`shell_quote_if_needed`]. On Windows the terminal is `cmd.exe` or
+/// PowerShell and the deck cannot tell which, so the word is one both read
+/// the same: bare, or in double quotes, as [`cmd_quote_if_needed`] writes it.
+///
+/// Two kinds of word have no such form:
+///
+/// - one with a `%`: `cmd.exe` replaces `%NAME%` inside double quotes too. It
+///   is quoted all the same, as [`cmd_quote_if_needed`] does.
+/// - one PowerShell would expand inside double quotes ([`powershell_expands`]):
+///   a `$(…)` in a name from a project's config would run. It is written for
+///   PowerShell alone, in single quotes, which `cmd.exe` does not understand.
+///
+/// Not for a command an agent runs in Bash, nor for one another machine's
+/// shell reads.
+pub(crate) fn pasted_command_word(word: &str, windows_host: bool) -> String {
+    if !windows_host {
+        return shell_quote_if_needed(word);
+    }
+    if powershell_expands(word) {
+        return powershell_literal(word);
+    }
+    // Bare for `cmd.exe`, and not something PowerShell reads as more than a
+    // word: a list, a splat, a home folder, a parameter.
+    if cmd_quote_if_needed(word) == word
+        && !word.contains(',')
+        && !word.starts_with(['-', '@', '~', '=', '+'])
+    {
+        return word.to_string();
+    }
+    // A `\` before the closing quote would escape it for the program.
+    let trailing = word.len() - word.trim_end_matches('\\').len();
+    format!("\"{word}{}\"", "\\".repeat(trailing))
+}
+
+/// `path` as the program of a command a person pastes into `cmd.exe` or
+/// PowerShell, in the form both run, or `None` when there is none (PRD #2828).
+/// PowerShell runs a program named by a quoted string only through its `&`,
+/// which `cmd.exe` refuses; it does run a word that only *continues* in quotes,
+/// so the drive stays outside them: `C:\"Program Files\deck.exe"`.
+pub(crate) fn pasted_windows_program(path: &str) -> Option<String> {
+    if powershell_expands(path) {
+        return None;
+    }
+    let start = match path.as_bytes() {
+        [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic() => 3,
+        [b'\\', b'\\', ..] => 2,
+        _ => return None,
+    };
+    if pasted_command_word(path, true) == path {
+        return Some(path.to_string());
+    }
+    let (root, rest) = path.split_at(start);
+    Some(format!("{root}\"{rest}\""))
+}
+
+/// Whether PowerShell reads something in `word` inside double quotes as more
+/// than itself: a variable or `$(…)`, its escape character, or a character it
+/// takes for the closing quote, the typographic ones included.
+fn powershell_expands(word: &str) -> bool {
+    word.contains(['$', '`', '"', '\u{201C}', '\u{201D}', '\u{201E}'])
+}
+
+/// `word` as a PowerShell string in which nothing is expanded: in single
+/// quotes, each one inside doubled. PowerShell reads the typographic single quotes as `'`.
+pub(crate) fn powershell_literal(word: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in word.chars() {
+        quoted.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
 /// How [`resolve_socket_path`] and [`resolve_attach_socket_path`] arrived at
 /// an address, carried alongside it by [`ResolvedEndpoint`].
 ///
@@ -5691,9 +5769,65 @@ mod tests {
             r#"working directory "C:\gone" is not a directory"#
         );
         assert_eq!(
-            crate::project_trust::approve_command(std::path::Path::new(r"\\?\C:\a b"), "team"),
-            r"dot-agent-deck trust approve 'C:\a b' --orchestration team"
+            crate::project_trust::approve_command_for(
+                std::path::Path::new(r"\\?\C:\a b"),
+                "team",
+                true
+            ),
+            r#"dot-agent-deck trust approve "C:\a b" --orchestration team"#
         );
+    }
+
+    /// PRD #2828: a word of a command printed for a person on Windows is one
+    /// `cmd.exe` and PowerShell both read as that word; one PowerShell would
+    /// expand is written for PowerShell alone; and off Windows nothing moved.
+    /// `tests/windows_pasted_commands.rs` has both shells read the words.
+    #[test]
+    fn a_pasted_word_is_quoted_for_both_windows_shells() {
+        for (word, expected) in [
+            (r"C:\Users\u\proj", r"C:\Users\u\proj"),
+            (r"C:\Users\RUNNER~1\proj", r"C:\Users\RUNNER~1\proj"),
+            (r"\\server\share\proj", r"\\server\share\proj"),
+            ("u@h", "u@h"),
+            (r"C:\a b", r#""C:\a b""#),
+            (r"C:\a b\", r#""C:\a b\\""#),
+            (r"C:\o'brien & co", r#""C:\o'brien & co""#),
+            ("my team", r#""my team""#),
+            ("a,b", r#""a,b""#),
+            ("@team", r#""@team""#),
+            ("~team", r#""~team""#),
+            ("100%", r#""100%""#),
+            ("", r#""""#),
+            ("$(calc)", "'$(calc)'"),
+            ("a`b", "'a`b'"),
+            (r#"a"; calc; ""#, r#"'a"; calc; "'"#),
+            ("a\u{201D}; calc", "'a\u{201D}; calc'"),
+            ("'; calc; '$", concat!("'", "''; calc; ''$'")),
+            ("\u{2019}; calc; $", "'\u{2019}\u{2019}; calc; $'"),
+        ] {
+            assert_eq!(pasted_command_word(word, true), expected, "{word}");
+            assert_eq!(
+                pasted_command_word(word, false),
+                shell_quote_if_needed(word),
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pasted_program_keeps_its_drive_outside_the_quotes() {
+        for (path, expected) in [
+            (r"C:\u\deck.exe", Some(r"C:\u\deck.exe")),
+            (
+                r"C:\Program Files\deck.exe",
+                Some(r#"C:\"Program Files\deck.exe""#),
+            ),
+            (r"\\srv\a b\deck.exe", Some(r#"\\"srv\a b\deck.exe""#)),
+            (r"C:\$x\deck.exe", None),
+            ("deck.exe", None),
+        ] {
+            assert_eq!(pasted_windows_program(path).as_deref(), expected, "{path}");
+        }
     }
 
     /// Scenario: a pin outside every build tree that is a symlink is kept only

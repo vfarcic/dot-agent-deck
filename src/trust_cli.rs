@@ -215,8 +215,9 @@ pub fn revoke(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
-    let project = project_trust::project_key_for_revoke(dir);
+    let mut project = project_trust::project_key_for_revoke(dir);
     let removed = store.update(|approvals| {
+        project = approvals.key_to_revoke(dir, project.clone());
         let removed = approvals.revoke(&project, orchestration);
         (removed, removed > 0)
     });
@@ -665,6 +666,41 @@ prompt_template = "Line one.\nLine 2."
             &mut err
         ));
         assert!(!approved(&f));
+    }
+
+    /// PRD #2828: the path `trust list` prints for a project that is gone
+    /// revokes it, and nothing else.
+    #[test]
+    fn revoke_takes_the_path_the_list_prints() {
+        let f = fixture();
+        let stored = [r"\\?\Q:\gone", r"\\?\Q:\gone2"];
+        f.store
+            .update(|approvals| {
+                for project in stored {
+                    let project = Path::new(project);
+                    approvals.approve(project, "team", Vec::new(), chrono::Utc::now());
+                }
+                ((), true)
+            })
+            .unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert!(list(&f.store, &mut out, &mut err));
+        let listed = String::from_utf8(out).unwrap();
+        assert!(
+            listed.contains(r"Q:\gone") && !listed.contains(r"\\?\"),
+            "{listed}"
+        );
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let gone = Path::new(r"Q:\gone");
+        assert!(
+            revoke(&f.store, gone, None, &mut out, &mut err),
+            "{}",
+            String::from_utf8_lossy(&err)
+        );
+        let left = f.store.load().unwrap().approvals;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].project, Path::new(stored[1]));
     }
 
     #[test]

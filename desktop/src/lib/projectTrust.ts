@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { startRefusalWords } from "./startRefusal";
+import { isWindowsPath, windowsCommandWord } from "./windowsCommand";
 
 /**
  * PRD #1885 — the desktop half of the trust prompt, `Review project commands`.
@@ -339,9 +340,11 @@ export function reviewToken(review: Pick<ShownReview, "id" | "view">): string {
 export function reviewDeckChangedNotice(review: Pick<ShownReview, "busy" | "deckName"> & { view: Pick<ProjectTrustView, "project" | "orchestration"> }): { message: string; detail?: string } {
   if (!review.busy) return { message: REVIEW_DECK_CHANGED };
   const deck = review.deckName === undefined ? "the daemon it was sent to" : `daemon ${review.deckName}`;
+  const { project, orchestration } = review.view;
+  const word = isWindowsPath(project) ? windowsCommandWord : (text: string) => text;
   return {
     message: `The project commands review was closed because the selected daemon changed. Nothing was started, but the approval already sent may still be recorded on ${deck}`,
-    detail: `to undo it, run dot-agent-deck trust revoke ${review.view.project} --orchestration ${review.view.orchestration} on that daemon's host`,
+    detail: `to undo it, run dot-agent-deck trust revoke ${word(project)} --orchestration ${word(orchestration)} on that daemon's host`,
   };
 }
 
