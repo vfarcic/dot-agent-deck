@@ -67,7 +67,8 @@ use crate::substrate::repository_trust::WaitingStart;
 
 /// No deck on Windows is in a cluster.
 #[cfg(not(unix))]
-type WaitingStart = ();
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct WaitingStart;
 
 /// The most requests pending at once. A real deck has a handful (one per
 /// orchestration whose text changed); past this, a refusal names the CLI

@@ -1293,22 +1293,6 @@ mod tests {
         );
     }
 
-    /// Scenario: Take the role commands of this repository's own project file. The deck follows each, so its teams ask again only when something of theirs changes.
-    #[spec("substrate/trust/003")]
-    #[test]
-    fn trust_003_this_repositorys_own_commands_are_followed() {
-        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(".dot-agent-deck.toml");
-        let text = std::fs::read_to_string(&file).unwrap();
-        let config = crate::project_config::parse_project_config(&text, &file).unwrap();
-        let roles = config.orchestrations.iter().flat_map(|team| &team.roles);
-        let commands: BTreeSet<&str> = roles.map(|role| role.command.as_str()).collect();
-        assert!(!commands.is_empty());
-        for command in commands {
-            let files = counted(command, "").unwrap_or_else(|| panic!("{command}"));
-            assert!(files.contains("devbox.json"), "{command}: {files:?}");
-        }
-    }
-
     /// Scenario: A person starts a team from a repository. Started again unchanged it goes ahead; then each thing that decides a role's permissions is changed in turn, a narrowing among them: a file edited, added or removed, a command, an agent, a role added or removed. Each asks once, naming what changed, and once a person starts it again that state goes ahead and the old one asks.
     #[spec("substrate/trust/004")]
     #[test]
@@ -1517,3 +1501,8 @@ mod tests {
         }
     }
 }
+
+/// Apart from the tests above, which name such files without reading them.
+#[cfg(test)]
+#[path = "repository_trust_own_commands_tests.rs"]
+mod own_commands_tests;
