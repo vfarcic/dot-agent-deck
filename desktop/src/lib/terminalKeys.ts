@@ -12,7 +12,7 @@
  * keypress means the same thing to an agent whichever client it was typed into:
  * the modified Enters, Ctrl+/, and the editing shortcuts (Cmd+Left,
  * Ctrl+Backspace, …), whose bytes each supported agent's input box was
- * measured to act on (`docs/develop/desktop-gui.md` has the per-agent table).
+ * measured to act on (`docs/develop/desktop-gui-terminal-keys.md` has the per-agent table).
  * The editing shortcuts are one table on every platform, as they are in the
  * TUI, and both clients' tests check it against
  * `tests/fixtures/editing-shortcuts.json`. Only the paste key depends on the
@@ -122,7 +122,7 @@ function editingSequence(key: TerminalKey): string | undefined {
  *   held, which is the byte that SUBMITS — so the agent could not tell either
  *   chord from Enter. `ESC[13;2u` (Shift+Enter) is a newline in every
  *   supported agent. What `ESC[13;5u` (Ctrl+Enter) does is each agent's own
- *   binding, and they differ — `docs/develop/desktop-gui.md` has the measured
+ *   binding, and they differ — `docs/develop/desktop-gui-terminal-keys.md` has the measured
  *   table. Forwarding it faithfully is what lets each agent apply its binding,
  *   exactly as it does under the TUI. Alt+Enter alone keeps xterm's `ESC CR`,
  *   which is also what the TUI sends.

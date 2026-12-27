@@ -13,8 +13,8 @@
 //! and it is the file a contributor attaches to an issue or pastes into a PR
 //! when a live test fails. Run the stripper over it first.
 //!
-//! That is the same shape `docs/develop/e2e-lanes.md` ("`--workspace` on all three
-//! aliases, and the fast-tier exceptions") records for
+//! That is the same shape `docs/develop/fast-tier-tests.md`
+//! ("What belongs here") records for
 //! `xtask/linkage-check/src/clean_tmp.rs`: a tool whose safety properties are
 //! runtime assertions and nothing else, which is exactly the class that sat
 //! untested through #436 because "building is not linting". So these tests put
@@ -102,7 +102,7 @@ const NEXTEST_FAILURE_REPORT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// moment of need is `.config/nextest.toml`'s comment on
 /// `store-failure-output`, which is where a person meets the instruction in the
 /// course of a nextest run rather than having gone looking for it;
-/// `docs/develop/e2e-lanes.md` carries the fuller version, and the script's own
+/// `docs/develop/e2e-credentials.md` carries the fuller version, and the script's own
 /// usage block repeats it. A self-test that has rotted is therefore worse than
 /// none.
 #[test]
