@@ -1319,33 +1319,76 @@ fn doorbell_042_an_enter_a_starting_agent_keeps_is_waited_for() {
     }
 }
 
-/// Scenario: A Codex that is still starting keeps the deck's Enter, and a person starts typing. The deck does not make them wait for the start: it takes its own line back within its usual few seconds, and what they typed goes in after that, alone. The same without a person when the agent still has not started a minute later.
+/// Scenario: A Codex that is still starting keeps the deck's Enter, and a person starts typing two seconds later. The deck does not make them wait for the start: it takes its own line back within its usual few seconds, and what they typed goes in after that, alone. The same without a person when the agent still has not started a minute after the ring began, and not before. Both hold as well when the agent showed the deck's line only after 10 or 35 seconds.
 #[spec("inbox/doorbell/042")]
 #[test]
 fn doorbell_042_a_kept_enter_is_taken_back_for_a_person_and_at_the_bound() {
-    for person in [true, false] {
+    for (echo, person) in [(0, true), (0, false), (10, true), (35, true), (35, false)] {
         let mut world = starting_agent();
+        if echo > 0 {
+            world.before_job.push((
+                0,
+                Box::new(move |w| {
+                    w.stale = Some("(".to_string());
+                    w.at.push((Duration::from_secs(echo), Box::new(|w| w.stale = None)));
+                }),
+            ));
+        }
+        let types = Duration::from_secs(echo + 2);
         if person {
             world.before_job.push((
                 1,
-                Box::new(|w| {
-                    w.at.push((Duration::from_secs(5), Box::new(|w| w.human_types("mine"))));
+                Box::new(move |w| w.at.push((types, Box::new(|w| w.human_types("mine"))))),
+            ));
+        }
+        let (outcome, line) = run(&mut world);
+        let what = format!("echo after {echo} s, person: {person}");
+        let mut expected = vec![line.clone(), "<CR>".into()];
+        expected.push(format!("<DEL×{}>", line.chars().count()));
+        expected.extend(person.then(|| "mine".to_string()));
+        assert_eq!(world.pane, expected, "{what}: {outcome:?}");
+        assert_eq!(outcome, Ok(Outcome::Withdrawn), "{what}");
+        let took = world.released_at.unwrap() - world.start;
+        let from = if person { types } else { LATE_ECHO_MAX };
+        assert!(took >= from && took <= from + TXN_MAX, "{what}: {took:?}");
+    }
+}
+
+/// Scenario: An agent drops the deck's Enter and then hides its box to redraw for 4 seconds, as on a loaded machine: just before the deck would delete its line, or at the very moment it looks again before the deletes. The deck deletes nothing while it can't read the box, waits for it to show again, and then takes the line back, so the doorbell is not left suspended.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_a_redraw_before_the_deletes_is_waited_out() {
+    let hides = |w: &mut World| {
+        w.unreadable = true;
+        let back = w.now - w.start + Duration::from_secs(4);
+        w.at.push((back, Box::new(|w| w.unreadable = false)));
+    };
+    for at_the_seam in [false, true] {
+        let mut world = World::new();
+        world.enter = Enter::Drop;
+        world.hook = false;
+        if at_the_seam {
+            // The line's seam, the Enter's, and then the deletes'.
+            world.before_seam.push((2, Box::new(hides)));
+        } else {
+            world.before_job.push((
+                1,
+                Box::new(move |w| {
+                    let at = w.now - w.start + Duration::from_millis(800);
+                    w.at.push((at, Box::new(hides)));
                 }),
             ));
         }
         let (outcome, line) = run(&mut world);
-        assert_eq!(outcome, Ok(Outcome::Withdrawn), "{person}");
-        let mut expected = vec![line.clone(), "<CR>".into()];
-        expected.push(format!("<DEL×{}>", line.chars().count()));
-        expected.extend(person.then(|| "mine".to_string()));
-        assert_eq!(world.pane, expected);
-        let took = world.released_at.unwrap() - world.start;
-        let bound = if person {
-            Duration::from_secs(5) + TXN_MAX
-        } else {
-            LATE_ECHO_MAX + TXN_MAX
-        };
-        assert!(took <= bound, "{person}: {took:?}");
+        assert_eq!(outcome, Ok(Outcome::Withdrawn), "{at_the_seam}");
+        let deletes = format!("<DEL×{}>", line.chars().count());
+        assert_eq!(world.pane, vec![line, "<CR>".into(), deletes]);
+        assert!(!world.unreadable, "deleted only once the box showed");
+        assert!(
+            world.job_at[2] >= Duration::from_secs(4),
+            "{:?}",
+            world.job_at
+        );
     }
 }
 

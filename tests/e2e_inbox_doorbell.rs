@@ -776,6 +776,58 @@ fn doorbell_042_an_enter_the_agent_did_not_take_is_taken_back_and_named() {
     state(&daemon, &pane, &id, "queued");
 }
 
+/// Scenario: An Idle stand-in never takes the deck's Enter, so the deck takes its line back each time. With the policy clock stepped forward, nothing is typed 50 seconds after the first ring; past a minute a second whole ring goes out, and fails too; it counts, so nothing is typed 110 seconds after it and a third goes out past two minutes. After that nothing more is typed, however long the task waits.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_a_failed_ring_is_tried_twice_more_and_then_held() {
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = daemon_unbound(&[
+        ("DOT_AGENT_DECK_TEST_DOORBELL_PAUSE_DIR", "ring-barriers"),
+        ("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "500"),
+    ]);
+    // The daemon's policy clock counts from a moment shortly before this.
+    let up = std::time::Instant::now();
+    let after = |secs: u64| up.elapsed().as_millis() as u64 + secs * 1000;
+    let controls = daemon.home.join("ring-barriers");
+    std::fs::create_dir_all(&controls).unwrap();
+    std::fs::set_permissions(&controls, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let pane = pane(&daemon, "dropped-enters");
+    std::fs::write(pane.capture.with_extension("drop-enter"), "").unwrap();
+    status(&daemon, &pane, "idle", "claude_code");
+    let id = enqueue(&daemon, &pane, BODY);
+
+    // One more whole ring after `before`: a line, an Enter and its deletes.
+    let failed_ring = |before: &[u8], what: &str| {
+        let whole = || {
+            let now = bytes(&pane);
+            let ring = String::from_utf8(now.strip_prefix(before)?.to_vec()).ok()?;
+            let (line, deletes) = ring.split_once('\r')?;
+            (line.contains(&id) && deletes == "\x7f".repeat(line.chars().count())).then_some(now)
+        };
+        assert!(
+            common::wait_until(WAIT, || whole().is_some()),
+            "{what}: {:?}",
+            String::from_utf8_lossy(&bytes(&pane))
+        );
+        whole().unwrap()
+    };
+    let step = |ms: u64| std::fs::write(controls.join("clock-ms"), ms.to_string()).unwrap();
+
+    let first = failed_ring(b"", "the first ring");
+    unchanged(&pane, Duration::from_millis(1500));
+    clock_step_holding(&daemon, &pane, after(50), &first);
+    step(after(90));
+    let second = failed_ring(&first, "a second ring past a minute");
+    clock_step_holding(&daemon, &pane, after(110), &second);
+    step(after(150));
+    let third = failed_ring(&second, "a third ring past two minutes");
+    for secs in [200, 1_000, 3_000] {
+        clock_step_holding(&daemon, &pane, after(secs), &third);
+    }
+    assert!(turns(&pane).is_empty(), "nothing was submitted");
+    state(&daemon, &pane, &id, "queued");
+}
+
 /// Scenario: An Idle stand-in does not take the deck's Enter, and the user types a draft while the deck waits for the submit. The deck takes back exactly the line it typed first, and only then does the user's draft reach the pane, exactly as typed: one Enter in all, and no submission of the line and the draft together.
 #[spec("inbox/doorbell/042")]
 #[test]

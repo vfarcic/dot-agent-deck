@@ -26,7 +26,7 @@ When messages wait while the agent is idle, the desktop tile and the TUI card sa
 | `waiting for the agent to fetch it. Send it a prompt.` | The deck does not type into this agent (you turned its doorbell off, the agent has none, or a box the deck can't check was typed into). Type a prompt in its pane ([troubleshooting](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)). |
 | `waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.` | Send Codex a prompt, or [change the binding](troubleshooting-messages.md#a-codex-card-says-a-key-binding-uses-a-letter-the-deck-types). |
 | `waiting: this console hands the deck's notice to Codex as separate keys. …` or `waiting: the deck can't read this Codex's key bindings. …` | Codex on Windows. Send it a prompt, or [get automatic delivery back](troubleshooting-messages.md#a-codex-card-on-windows-says-the-deck-cant-type-its-notice). |
-| `waiting: the agent did not take the deck's Enter. Send it a prompt.` | Send the agent a prompt. The deck tries twice more. |
+| `waiting: the agent did not take the deck's Enter. Send it a prompt.` | The deck tries again up to twice; if the card stays, send a prompt. |
 | `waiting: the deck's notice may be in its input. Check it before Enter.` | Delete the deck's line, or send it. The deck types nothing more until the box is clear. |
 | `waiting: a dialog may have taken the deck's keys. Check its pane.` | Check what the dialog did, then submit or clear the input box. |
 

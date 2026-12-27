@@ -2462,10 +2462,8 @@ impl<'c> Txn<'c> {
             }
         }
         self.starting |= self.frame.starting;
-        if self.starting
-            && now < self.late_until
-            && seam.watermark().is_none_or(|mark| mark == self.w0)
-        {
+        self.end_long_confirm(seam, now);
+        if self.starting && self.may_wait_long(seam, now) {
             self.hold_longer(seam, now);
             return vec![Action::WakeAt(self.next_wake(now))];
         }
@@ -2481,6 +2479,26 @@ impl<'c> Txn<'c> {
             return self.suspend_and_pause(Cause::WithdrawalRefused, now);
         }
         self.unresolve(Cause::NoSubmitEvidence, seam, now)
+    }
+
+    /// Nobody typed since admission, as far as an uncontended ledger says,
+    /// and [`Self::late_until`] has not passed: the deadline can still move
+    /// ([`Self::hold_longer`]).
+    fn may_wait_long(&self, seam: &mut dyn Seam, now: Instant) -> bool {
+        now < self.late_until && seam.watermark().is_none_or(|mark| mark == self.w0)
+    }
+
+    /// Once the deadline no longer moves, the line is taken back
+    /// [`SUBMIT_CONFIRM_WAIT`] after the Enter, however long the echo took:
+    /// a longer wait would outlast the deadline and leave the line in the box,
+    /// in front of what a person typed. The deck still holds the writer, so
+    /// its deletes reach the agent right after its own Enter and before any
+    /// key that waits. They find the line there or, where the agent took the
+    /// Enter, an empty box.
+    fn end_long_confirm(&mut self, seam: &mut dyn Seam, now: Instant) {
+        if !self.may_wait_long(seam, now) {
+            self.confirm_wait = SUBMIT_CONFIRM_WAIT;
+        }
     }
 
     /// The transcript shows `L_t` as a user message and the composer no
@@ -2706,12 +2724,12 @@ impl<'c> Txn<'c> {
     /// else `Unresolved(cause)` (plan §1.1, step 4 and 5's failures). The
     /// pause can still withdraw once its job has ended.
     fn unresolve(&mut self, cause: Cause, seam: &mut dyn Seam, now: Instant) -> Vec<Action> {
+        if self.after_cr {
+            self.late_until = self.late_until.max(now + LATE_WITHDRAW_MAX);
+        }
         if self.may_withdraw(now)
             && let Some(deletes) = self.strict()
         {
-            if self.after_cr {
-                self.late_until = self.late_until.max(now + LATE_WITHDRAW_MAX);
-            }
             self.withdrawal = Some((deletes, cause));
             self.enter(Phase::Withdrawing, now);
             return self.try_deletes(seam, now);
@@ -2765,9 +2783,8 @@ impl<'c> Txn<'c> {
             SeamVerdict::Pass(..) => {
                 // A fresh frame, immediately before the deletes, read by the
                 // recogniser that started the withdrawal.
-                if self.part
-                    && (self.frame.unreadable()
-                        || (self.part_view().is_some() && !self.part_deletable()))
+                if ((self.part || self.after_cr) && self.frame.unreadable())
+                    || (self.part && self.part_view().is_some() && !self.part_deletable())
                 {
                     // Mid-redraw: read again once the composer shows with
                     // the cursor after its text.
@@ -2954,6 +2971,8 @@ impl<'c> Txn<'c> {
 
     /// `UNRESOLVED_PAUSE`: the rest of the deadline. A transcript echo, or a
     /// strict withdrawal that becomes possible, still resolves the attempt.
+    /// After an Enter, an agent part-way through a redraw is given longer to
+    /// show its box again, on [`Self::hold_longer`]'s terms.
     fn pause(&mut self, cause: Cause, seam: &mut dyn Seam, now: Instant) -> Vec<Action> {
         // A Clean frame after an edge is the one evaluated from here on.
         if self.frame.clean && self.frame.epoch != self.epoch {
@@ -2975,6 +2994,15 @@ impl<'c> Txn<'c> {
                 .is_ok()
         {
             return self.release(Outcome::Submitted);
+        }
+        if self.after_cr {
+            self.end_long_confirm(seam, now);
+            if self.withdrawal.is_none()
+                && self.job == Owned::Idle
+                && (!self.frame.clean || self.frame.unreadable())
+            {
+                self.hold_longer(seam, now);
+            }
         }
         if self.withdrawal.is_none()
             && self.may_withdraw(now)

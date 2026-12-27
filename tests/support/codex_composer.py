@@ -545,11 +545,11 @@ while True:
     if flag('.redraw'):
         os.remove(base + '.redraw')
         redraw()
-    if keeps_enter and not flag('.starting'):
-        keeps_enter = False
-        read = [('keys', b'\r')]
-    elif not select.select([0], [], [], 0.025)[0]:
+    if not select.select([0], [], [], 0.025)[0]:
         read = typed.idle()
+        if keeps_enter and not flag('.starting'):
+            # Started: it submits by itself.
+            read = [('keys', b'\r')]
         if not read:
             if turn is not None:
                 redraw()
