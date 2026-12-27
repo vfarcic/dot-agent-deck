@@ -251,7 +251,6 @@ mod tests {
             words::APPROVE_ONLY.to_string(),
             words::REVOKE.to_string(),
             words::revoked(of).replace(of, "${url}"),
-            words::approved("team build").replace("team build", "${name}"),
             words::denied("team build").replace("team build", "${name}"),
             words::settled("team build").replace("team build", "${name}"),
             words::OPENING.to_string(),

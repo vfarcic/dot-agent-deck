@@ -29,7 +29,7 @@ vi.mock("./components/TerminalViewport", () => ({
 }));
 
 import { DeckShell } from "./App";
-import { approved, APPROVE_ONLY, deckChanged, denied, fixtureRepositoryStartApi, LOOK_AGAIN, settled } from "./lib/repositoryStart";
+import { APPROVE_ONLY, deckChanged, denied, fixtureRepositoryStartApi, LOOK_AGAIN, settled } from "./lib/repositoryStart";
 
 /**
  * Issue #2330 — a deck refused to start an orchestration that is not approved
@@ -549,7 +549,7 @@ describe("a start from a repository an agent asked for (PRD #2662 M9f)", () => {
   };
   const withApi = (api = fixtureRepositoryStartApi()) => ({ ...runtimeOf(), repositoryStart: api });
 
-  /** Scenario: A cluster deck lists a start an agent asked for. The app counts it and opens nothing by itself; opened, the same review as a person's start shows with Approve and Deny, and Approve approves what is shown, starts nothing here and says that the agent was told. */
+  /** Scenario: A cluster deck lists a start an agent asked for. The app counts it and opens nothing by itself; opened, the same review as a person's start shows with Approve and Deny, and Approve approves what is shown, starts nothing here and leaves no notice (it clears an earlier one). */
   it("substrate/trust/014: it waits to be opened, and Approve approves what is shown", async () => {
     const runtime = withApi();
     const waiting = vi.spyOn(runtime.repositoryStart, "waiting");
@@ -559,7 +559,7 @@ describe("a start from a repository an agent asked for (PRD #2662 M9f)", () => {
     expect(dialog).toHaveTextContent(APPROVE_ONLY);
     expect(within(dialog).queryByRole("button", { name: "Start" })).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: approved("team build") }));
+    await waitFor(() => expect(onNotice).toHaveBeenLastCalledWith(undefined));
     expect(waiting.mock.calls).toEqual([[REMOTE, asked()], [REMOTE, asked(), 0]]);
     expect(screen.queryByTestId("repository-review")).toBeNull();
   });
@@ -609,7 +609,7 @@ describe("a start from a repository an agent asked for (PRD #2662 M9f)", () => {
     runtime.repositoryStart.waiting = waiting;
     await waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"));
     fireEvent.keyDown(dialog, { key: "a" });
-    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: approved("team build") }));
+    await waitFor(() => expect(onNotice).toHaveBeenLastCalledWith(undefined));
   });
 
   /** Scenario: A waiting start is answered in another client while its review is open here. The review closes and the app says that it no longer waits. */
@@ -646,7 +646,7 @@ describe("a start from a repository an agent asked for (PRD #2662 M9f)", () => {
     runtime.repositoryStart.waiting = waiting;
     rerender(<Gate runtime={runtime} fleet={[deck(REMOTE, [asked()])]} onNotice={onNotice} />);
     fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: approved("team build") }));
+    await waitFor(() => expect(onNotice).toHaveBeenLastCalledWith(undefined));
   });
 
   /** Scenario: The app stops showing the deck whose waiting start is being reviewed. The review closes and says that the start keeps waiting. */

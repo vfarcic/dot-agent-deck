@@ -736,9 +736,10 @@ pub(super) fn drain(ui: &mut UiState) -> Option<Box<NewPaneRequest>> {
                     form.look_again(now);
                     continue;
                 }
-                let name = form.waiting.as_ref().map(|w| w.orchestration.clone());
-                let said = words::approved(&name.unwrap_or_default());
-                close(ui, Some(said));
+                // The review only closes, and what an earlier message said
+                // is out of date.
+                close(ui, None);
+                ui.status_message = None;
                 return None;
             }
             Answer::Prepared(Ok(RepositoryAnswer::Asks(now))) => form.look_again(now),
@@ -1943,7 +1944,7 @@ mod tests {
         state
     }
 
-    /// Scenario: an agent asked for a team of a repository no person approved. Nothing opens by itself; opened, it is the same review, of that team alone, with Approve, Deny and Close. Close leaves it waiting, Approve starts nothing here and says the agent was told, and so does Deny.
+    /// Scenario: an agent asked for a team of a repository no person approved. Nothing opens by itself; opened, it is the same review, of that team alone, with Approve, Deny and Close. Close leaves it waiting, Approve starts nothing here and leaves the status line empty, an earlier message included, and Deny says the agent was told.
     #[spec("substrate/trust/012")]
     #[test]
     fn trust_012_a_waiting_start_opens_in_the_same_review() {
@@ -1965,12 +1966,13 @@ mod tests {
 
         let said = |ui: &UiState| ui.status_message.as_ref().unwrap().0.clone();
         let (mut ui, _) = open();
+        ui.status_message = Some(("an earlier message".into(), Instant::now()));
         keys(&mut ui, &[KeyCode::Char('a')]);
         assert!(busy(&ui));
         let trusted = team("build", RepositoryTrust::Trusted { news: vec![] });
         let now = Answer::Approved(Ok(resolved(vec![trusted])));
         assert!(answered(&mut ui, now).is_none(), "nothing starts");
-        assert_eq!(said(&ui), words::approved("team build"));
+        assert_eq!(ui.status_message, None, "an approval says nothing");
         let (mut ui, _) = open();
         keys(&mut ui, &[KeyCode::Char('d')]);
         answered(&mut ui, Answer::Denied(Ok(())));

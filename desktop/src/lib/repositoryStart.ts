@@ -38,7 +38,6 @@ export const WORKER_BRANCHES = "Worker branches";
 export const BRANCHES_NOTE = "How this start names the team's branches in the repository. {run} is new for every start and must be in both; {role} is the worker's name and must be in the second; {orchestration} is the team's name. The project file sets them for every start, under [orchestrations.branches].";
 
 export const revoked = (url: string) => `Trust in ${url} was revoked. Agents that run now carry on. Nothing new starts from it until a person starts it again.`;
-export const approved = (name: string) => `Approved ${name}. The agent that asked was told, and starts it when it tries again.`;
 export const denied = (name: string) => `Denied ${name}. The agent that asked was told, and the deck will not ask about it again until the repository changes or the deck restarts.`;
 export const settled = (name: string) => `${name} no longer waits: it was answered in another client, or another request took its place.`;
 

@@ -99,7 +99,7 @@ The first start of a team on a deck needs a person: **Start** approves it, for l
 
 To be asked less, give each role a plain command, such as `claude --model sonnet`, or put a longer one in a script in the repository.
 
-**An agent cannot approve.** When an agent starts a team that needs an approval, the deck shows `1 approval waiting`: click it in the desktop app, or press `p` on the TUI's dashboard, and press **Approve** or **Deny** in the same review. The agent is told your answer.
+**An agent cannot approve.** When an agent starts a team that needs an approval, the deck shows `1 approval waiting`: click it in the desktop app, or press `p` on the TUI's dashboard, and press **Approve** or **Deny** in the same review. Approving closes the review with no further message. The agent is told your answer.
 
 **Revoke trust** (`r`), in the review, takes your approval back for the whole repository. Agents that run now carry on, but the team can start no further role, and nothing new starts until a person starts it again.
 

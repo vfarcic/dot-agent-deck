@@ -71,15 +71,8 @@ pub fn revoked(url: &str) -> String {
     )
 }
 
-/// The sentence after what an agent asked for was approved.
-pub fn approved(name: &str) -> String {
-    format!(
-        "Approved {}. The agent that asked was told, and starts it when it tries again.",
-        escaped(name)
-    )
-}
-
-/// The sentence after it was denied.
+/// The sentence after what an agent asked for was denied. An approval says
+/// nothing.
 pub fn denied(name: &str) -> String {
     format!(
         "Denied {}. The agent that asked was told, and the deck will not ask about it again \
@@ -344,7 +337,7 @@ mod tests {
         assert!(branch.unwrap().value.contains(HIDDEN), "{said}");
         assert!(shown.team.unwrap().contains(HIDDEN), "{said}");
         assert!(shown.roles[0].title.contains(HIDDEN), "{said}");
-        assert!(!approved(name).contains("s3cret"));
+        assert!(!denied(name).contains("s3cret"));
         assert_eq!(start.orchestration.as_deref(), Some(name));
     }
 
@@ -358,11 +351,11 @@ mod tests {
             "https%253A%252F%252Falice%253As3cret'pass%2540git.example.invalid/team",
             "https%252525253A%252525252F%252525252Falice'%2525253As3cret'%2525252540git.example.invalid",
         ] {
-            let said = approved(name);
+            let said = denied(name);
             assert!(!said.contains("s3cret") && said.contains(HIDDEN), "{said}");
             assert!(!said.contains("git.example.invalid"), "{said}");
         }
         let plain = "docs%252Fguide";
-        assert!(approved(plain).contains(plain));
+        assert!(denied(plain).contains(plain));
     }
 }

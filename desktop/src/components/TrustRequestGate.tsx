@@ -6,7 +6,7 @@ import { approvalsWaitingLabel, REVIEW_WAITING } from "../lib/projectTrust";
 import { useStartupClear, useStartupTurn } from "../hooks/useStartupTurn";
 import { useTrustRequests, type TrustRequestNotice, type TrustRequestRuntime } from "../lib/trustRequests";
 import type { DeckFleet } from "../types";
-import { approved, deckChanged, denied, settled, waitingRepositoryStarts, type WaitingRepositoryStart } from "../lib/repositoryStart";
+import { deckChanged, denied, settled, waitingRepositoryStarts, type WaitingRepositoryStart } from "../lib/repositoryStart";
 import { displayText, DISPLAY_LIMITS } from "../lib/displayText";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { RepositoryReviewDialog } from "./RepositoryReviewDialog";
@@ -108,7 +108,9 @@ export function TrustRequestGate({ runtime, fleet, ready, onNotice }: { runtime:
           try {
             const now = await api.waiting(start.deckId, start.request, revision);
             if (now.starts[0]?.review.mark !== "trusted") return now;
-            close(approved(named(start)));
+            /* An approval says nothing, and clears an earlier notice. */
+            close();
+            onNotice(undefined);
           } finally {
             setAnswering(false);
           }

@@ -22737,7 +22737,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/012 — In the TUI, a start an agent asked for opens in the same review, with Approve and Deny.
 - **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with an `insta` snapshot).
 - **Agent:** none.
-- **Asserts:** Approve approves what is shown and starts nothing in the client, and Deny answers the deck's request; one that was answered or replaced closes its review with a notice, also while it is being opened; a deck that does not answer leaves the review open with the reason, and it can be answered once the deck does; one the deck cannot show keeps waiting and says why.
+- **Asserts:** Approve approves what is shown, starts nothing in the client and leaves the status line empty, and Deny answers the deck's request; one that was answered or replaced closes its review with a notice, also while it is being opened; a deck that does not answer leaves the review open with the reason, and it can be answered once the deck does; one the deck cannot show keeps waiting and says why.
 - **Does not assert:** that the agent is told (`substrate/trust/015`, `substrate/trust/018`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -24140,6 +24140,6 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/014 — In the desktop app, a start an agent asked for is counted, and a person opens its review.
 - **Layer:** Vitest (`desktop/src/TrustRequests.test.tsx`), on a fake deck.
 - **Agent:** none.
-- **Asserts:** nothing opens by itself; Approve approves what is shown and starts nothing; Close leaves it waiting; Deny names the request; one answered in another client closes with a notice, but not while this client's answer is under way; a deck that disconnects leaves it open, an answer given meanwhile fails in it, and it can be answered once the deck is back; a deck the app no longer shows closes it, saying that it keeps waiting; `p`, `a` and `d` do as in the TUI, and `p` nothing in a text field; one that cannot be read keeps waiting and offers no answer.
+- **Asserts:** nothing opens by itself; Approve approves what is shown, starts nothing and leaves no notice; Close leaves it waiting; Deny names the request; one answered in another client closes with a notice, but not while this client's answer is under way; a deck that disconnects leaves it open, an answer given meanwhile fails in it, and it can be answered once the deck is back; a deck the app no longer shows closes it, saying that it keeps waiting; `p`, `a` and `d` do as in the TUI, and `p` nothing in a text field; one that cannot be read keeps waiting and offers no answer.
 - **Does not assert:** a deck's own list (`substrate/trust/015`).
 - **Platform coverage:** mac+linux+windows.
