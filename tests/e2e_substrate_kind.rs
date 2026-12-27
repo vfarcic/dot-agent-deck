@@ -240,7 +240,9 @@ impl<'a> Branch<'a> {
 impl Drop for Branch<'_> {
     fn drop(&mut self) {
         let out = self.run(
-            "cd /tmp/git/fixture; git worktree remove --force \"/tmp/git/$0\"; git branch -q -D \"$0\"",
+            // And what the teams' runs made there.
+            "cd /tmp/git/fixture; git worktree remove --force \"/tmp/git/$0\"; git branch -q -D \"$0\"
+             git for-each-ref --format='delete %(refname)' refs/heads/deck | git update-ref --stdin",
             &[],
         );
         if !out.status.success() {
@@ -332,6 +334,39 @@ fn kind_038_a_team_from_a_branch_keeps_its_commit_its_trust_and_its_tasks() {
         "{:?}",
         repository_team::messages(&socket, "lead")
     );
+}
+
+/// Scenario: On the developer KinD cluster, a person approves a team from a non-default branch of the stub's repository, and the branch moves on: both roles start at the approved commit, each in a sandbox of its own. The lead and the coder hand two tasks over through the run's branches, by the commands their messages give. The coder starts fresh for each task and keeps its actor: its second task is fetched into the clone that still has the file its first one left. The close question's command then deletes the branches the run made.
+#[spec("substrate/kind/058")]
+#[test]
+fn kind_058_a_team_hands_its_work_over_through_its_branches() {
+    let Some((cluster, deck, _cleanup)) = repository_deck() else {
+        return;
+    };
+    let socket = &deck.socket;
+    let branch = Branch::new(&cluster);
+    let from = serde_json::json!({
+        "url":STUB_REPOSITORY,"branch":branch.name});
+    const PROJECT: &str = ".dot-agent-deck.toml";
+    branch.commit(repository_team::ROLE, repository_team::ROLE_SCRIPT);
+    let project = repository_team::clearing(&repository_team::project_file("Write it.", ""));
+    let first = branch.commit(PROJECT, &project);
+    let shown = repository_team::found(socket, &from);
+    let reply = repository_team::prepare(socket, &from, &shown, true);
+    assert_eq!(reply["ok"], true, "{reply}");
+    branch.commit("later.txt", "not approved");
+    for role in ["lead", "coder"] {
+        let reply = repository_team::start(socket, &from, &reply["prepared_repository"], role);
+        assert_eq!(reply["ok"], true, "{role}: {reply}");
+        let id = reply["id"].as_str().unwrap();
+        repository_team::Pane::of(socket, id).shows(&format!("AT:{first}"), FIRST_START);
+    }
+    let coder = actor_of(&cluster, socket, "coder");
+    assert!(coder.is_some(), "the coder's actor");
+    repository_team::hands_over(socket, FIRST_START, &|args| {
+        branch.git("cd /tmp/git/fixture; exec git \"$@\"", args)
+    });
+    assert_eq!(actor_of(&cluster, socket, "coder"), coder, "the same actor");
 }
 
 /// Scenario: On the developer KinD cluster, start an agent from the stub git server with one CPU and 2Gi, overriding the smaller deck default. Its terminal reads the committed sentinel, Substrate records the requested limits on the actor's template, and closing it deletes the actor; only the dummy git Secret is used.

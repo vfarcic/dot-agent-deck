@@ -5,6 +5,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use dot_agent_deck::keybindings::KeybindingConfig;
+use dot_agent_deck::substrate::repository::LeftBranches;
 use dot_agent_deck::ui::{
     Action, CloseConfirmState, CloseScope, close_confirmation_for_action, global_action,
     handle_close_confirm_key, render_close_confirm_to_buffer,
@@ -119,6 +120,44 @@ fn work_003_the_close_question_says_the_sandbox_is_deleted() {
         let text = buffer_to_text(&render_close_confirm_to_buffer(&local, 80, 24));
         assert!(!text.contains("sandbox"), "{text}");
     }
+}
+
+/// Scenario: Close a team started from a repository. The question says that its branches stay there, which one holds the finished work, and the command that deletes them, one line for each, below Cancel and Close. On a terminal too low for all of them it says how many it leaves out, and on one with no room for any it asks as ever.
+#[spec("substrate/branches/006")]
+#[test]
+fn branches_006_the_close_question_names_the_branches_that_stay() {
+    let branch = |role: &str| format!("deck/build/1a2b3c4d/{role}");
+    let state = CloseConfirmState {
+        scope: CloseScope::Tab,
+        in_substrate: true,
+        left_branches: Some(LeftBranches {
+            url: "https://github.com/acme/widgets".into(),
+            branches: ["base", "coder", "tester", "reviewer"].map(branch).to_vec(),
+        }),
+        ..Default::default()
+    };
+    let text = buffer_to_text(&render_close_confirm_to_buffer(&state, 80, 30));
+    for part in [
+        "The team's branches stay in",
+        "git push https://github.com/acme/widgets --delete \\",
+        "refs/heads/deck/build/1a2b3c4d/base \\",
+        "refs/heads/deck/build/1a2b3c4d/reviewer ",
+        "> Cancel",
+        "[Close",
+    ] {
+        assert!(text.contains(part), "no {part:?} in\n{text}");
+    }
+    let low = buffer_to_text(&render_close_confirm_to_buffer(&state, 80, 22));
+    assert!(low.contains("more of the team's branches"), "{low}");
+    assert!(
+        low.contains("1a2b3c4d/base ") && !low.contains("reviewer"),
+        "{low}"
+    );
+    let none = buffer_to_text(&render_close_confirm_to_buffer(&state, 80, 17));
+    assert!(
+        none.contains("> Cancel") && !none.contains("git push"),
+        "{none}"
+    );
 }
 
 /// Scenario: Arm the close confirmation for a close that would leave a dispatched worktree on disk, and render it in both probe outcomes — a confirmed-dirty tree and one whose status probe never answered. Each must name the path and say the work is kept before the Cancel/Close options, and a close that leaves nothing behind must render exactly as it did before the warning existed.

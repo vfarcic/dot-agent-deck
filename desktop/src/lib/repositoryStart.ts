@@ -31,6 +31,12 @@ export const READ_ON = "Read it to the end first.";
 export const REVIEW_TITLE = "Review what starts";
 export const WAITING_TITLE = "Approval waiting";
 
+/** What opens the names of the team's branches, for this start alone. */
+export const ADVANCED = "Advanced";
+export const BASE_BRANCH = "Base branch";
+export const WORKER_BRANCHES = "Worker branches";
+export const BRANCHES_NOTE = "How this start names the team's branches in the repository. {run} is new for every start and must be in both; {role} is the worker's name and must be in the second; {orchestration} is the team's name. The project file sets them for every start, under [orchestrations.branches].";
+
 export const revoked = (url: string) => `Trust in ${url} was revoked. Agents that run now carry on. Nothing new starts from it until a person starts it again.`;
 export const approved = (name: string) => `Approved ${name}. The agent that asked was told, and starts it when it tries again.`;
 export const denied = (name: string) => `Denied ${name}. The agent that asked was told, and the deck will not ask about it again until the repository changes or the deck restarts.`;
@@ -60,13 +66,18 @@ export interface DeckRepositoryStart {
   digest: string;
   orchestration?: string;
   default?: boolean;
+  /** How the team's branches are named; absent for a single agent. */
+  branches?: { base: string; role: string };
   [key: string]: unknown;
 }
 
+export interface ReviewedStart { review: RepositoryReview; start: DeckRepositoryStart }
+
 export interface ReviewedRepository {
   url: string;
+  branch?: string | null;
   commit: string;
-  starts: { review: RepositoryReview; start: DeckRepositoryStart }[];
+  starts: ReviewedStart[];
 }
 
 /** What is started: one agent, with its command, or a team. */
@@ -88,6 +99,8 @@ export type RepositoryStartAnswer = { prepared: PreparedRepositoryStart } | { re
 
 export interface RepositoryStartApi {
   resolve(deckId: string, asked: AskedRepositoryStart): Promise<ReviewedRepository>;
+  /** `start` with its team's branches named this way; rejects with why they cannot be. */
+  nameBranches(of: ReviewedRepository, start: DeckRepositoryStart, base: string, role: string): Promise<ReviewedStart>;
   /** `approves` when the review said that it asks: starting what is trusted approves nothing. */
   start(deckId: string, asked: AskedRepositoryStart, commit: string, start: DeckRepositoryStart, approves: boolean): Promise<RepositoryStartAnswer>;
   /** What waits as `request`; with `revision`, approved as it was shown at that one. */
@@ -100,6 +113,9 @@ export function tauriRepositoryStartApi(invoke: () => Promise<Invoke>): Reposito
   return {
     async resolve(deckId, { repository, command }) {
       return (await invoke())<ReviewedRepository>("desktop_resolve_repository", { deckId, repository, command: command ?? null });
+    },
+    async nameBranches({ url, branch, commit }, start, base, role) {
+      return (await invoke())<ReviewedStart>("desktop_name_repository_branches", { url, branch: branch ?? null, commit, start, base, role });
     },
     async start(deckId, { repository, command, task }, commit, start, approves) {
       return (await invoke())<RepositoryStartAnswer>("desktop_start_from_repository", { deckId, repository, commit, start, approves, command: command ?? null, task: task ?? null });
@@ -171,6 +187,8 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
     changed = false;
     onApproved?.();
   };
+  let branches = { base: "deck/{orchestration}/{run}/base", role: "deck/{orchestration}/{run}/{role}" };
+  const named = (pattern: string) => pattern.replace("{orchestration}", "build").replace("{role}", "coder");
   const resolve = async (_deckId: string, asked: AskedRepositoryStart): Promise<ReviewedRepository> => {
     if (scene === "reading") return new Promise(() => undefined);
     if (scene === "refused") throw new Error("the repository could not be read: git fetch: fatal: couldn't find remote ref refs/heads/next");
@@ -178,7 +196,7 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
     const news = trusted && scene === "news" ? ["role lead's prompt changed"] : [];
     const review: RepositoryReview = {
       ...(team ? { team: "build" } : {}),
-      facts: [{ label: "Repository", value: asked.repository.url }, { label: "Branch", value: asked.repository.branch ?? "main" }, { label: "Commit", value: FIXTURE_COMMIT }, { label: "Folder", value: asked.repository.subdirectory ?? "the repository's top" }],
+      facts: [{ label: "Repository", value: asked.repository.url }, { label: "Branch", value: asked.repository.branch ?? "main" }, { label: "Commit", value: FIXTURE_COMMIT }, { label: "Folder", value: asked.repository.subdirectory ?? "the repository's top" }, ...(team ? [{ label: BASE_BRANCH, value: `${named(branches.base)}, where {run} is new for every start` }] : [])],
       ...(trusted
         ? { mark: "trusted" as const, state: news.length > 0 ? "Changed since the last start, without asking:" : "Trusted: a person approved it, and nothing it was approved for changed.", changes: news }
         : changed
@@ -189,10 +207,16 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
         : [role("The agent", asked.command ?? "")],
       can_revoke: trusted || changed,
     };
-    return { url: asked.repository.url, commit: FIXTURE_COMMIT, starts: [{ review, start: team ? { revision, digest: "3f1c0e8a", orchestration: "build", roles: [{ name: "lead", start: true }, { name: "coder", start: false }] } : { revision, digest: "3f1c0e8a" } }] };
+    if (team) review.roles[1]?.facts.push({ label: "Branch", value: named(branches.role) });
+    return { url: asked.repository.url, commit: FIXTURE_COMMIT, starts: [{ review, start: team ? { revision, digest: "3f1c0e8a", orchestration: "build", branches, roles: [{ name: "lead", start: true }, { name: "coder", start: false }] } : { revision, digest: "3f1c0e8a" } }] };
   };
   return {
     resolve,
+    async nameBranches({ url }, _start, base, role) {
+      if (!base.includes("{run}")) throw new Error(`the branch pattern \`base\` (${base}) needs {run}, so that no two starts share a branch`);
+      branches = { base, role };
+      return (await resolve("", { repository: { url } })).starts[0];
+    },
     async start() {
       approved();
       return { prepared: { prepared: "0123456789abcdef0123456789abcdef", project_dir: "/state/repository-runs/0123456789abcdef0123456789abcdef/widgets" } };

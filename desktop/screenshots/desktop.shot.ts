@@ -2636,6 +2636,13 @@ desktopScenario("repository-review-new", async (page) => {
   await expect((await reviewStart(page)).getByTestId("repository-review-state")).toContainText("New:");
 });
 
+// Advanced, in that review: how this start names its branches.
+desktopScenario("repository-branches", async (page) => {
+  await teamInNewAgent(page, "new");
+  await (await reviewStart(page)).getByRole("button", { name: "Advanced" }).click();
+  await expect(page.getByLabel("Base branch")).toHaveValue("deck/{orchestration}/{run}/base");
+});
+
 desktopScenario("repository-review-news", async (page) => {
   await teamInNewAgent(page, "news");
   const review = await reviewStart(page);
@@ -2853,6 +2860,13 @@ desktopScenario("substrate-close", async (page) => {
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText("The agent's sandbox and everything in it will be deleted.");
   await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+});
+
+// Closing the whole team, which was started from a repository: the branches it leaves there.
+desktopScenario("substrate-close-team", async (page) => {
+  await substrateTeamTable(page, "reconnecting");
+  await page.locator(".overview-row").filter({ hasText: "orchestrator" }).getByTestId("overview-stop-agent").click();
+  await expect(page.getByTestId("left-branches")).toContainText("refs/heads/deck/checkout-team/1a2b3c4d/reviewer");
 });
 
 // The entry point in the Table view: the coder's row names a blocked site.

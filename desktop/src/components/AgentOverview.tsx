@@ -1077,19 +1077,21 @@ export function stopAgentConfirmation(agent: OverviewAgent, connection: Connecti
     }
   };
   const instance = agent.tab.kind === "orchestration" && agent.tab.onDemandInstance === true;
+  const group = orchestration?.agents.some((member) => agentKey(member) === agentKey(agent)) ? orchestration : undefined;
   const base = {
     title: instance ? "Close this instance only?" : `Close ${name}?`,
     label: "Close agent",
     busyLabel: "Stopping…",
-    // PRD #2662: an agent in Substrate works in its sandbox, so there is no worktree to ask about.
-    ...(agent.placement ? {} : { worktreePreview: worktreePreview({ previewWorktreeClose }, agent.daemonId, [agent]) }),
+    // PRD #2662: an agent in Substrate has no worktree, but closing its whole team leaves branches.
+    worktreePreview: agent.placement
+      ? group && worktreePreview({ previewWorktreeClose }, agent.daemonId, group.agents)
+      : worktreePreview({ previewWorktreeClose }, agent.daemonId, [agent]),
     action: ({ keepWorktree }: { keepWorktree: boolean }) => settle({ type: "stop_agent", deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation, ...(keepWorktree ? { keepWorktree: true } : {}) }),
     // Issue #1958: the dialog offers the box only when the preview names a worktree the deck can keep.
     keepWorktree: true,
   };
   const interrupted = "Unsaved terminal work may be interrupted.";
   const deletesOne = deletes([agent], false);
-  const group = orchestration?.agents.some((member) => agentKey(member) === agentKey(agent)) ? orchestration : undefined;
   if (!group) {
     const roleWarning = instance
       ? " This closes only this instance; the rest of the orchestration keeps running."
@@ -2246,7 +2248,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           body,
           label,
           busyLabel: "Stopping…",
-          ...(group.agents.some((agent) => agent.placement) ? {} : { worktreePreview: worktreePreview(runtime, deckId, group.agents) }),
+          worktreePreview: worktreePreview(runtime, deckId, group.agents),
           // Issue #1958: the keep goes on every role's stop; the crate fans it out.
           action: ({ keepWorktree }) => run({ type: "stop_orchestration", deckId, roles, ...(keepWorktree ? { keepWorktree: true } : {}) }),
           keepWorktree: true,

@@ -23131,6 +23131,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** real agents, or what a changed repository asks (`substrate/trust/017`).
 - **Platform coverage:** Linux with the developer KinD cluster.
 
+##### substrate/kind/058 — A team on KinD hands two tasks over through its branches, its worker in one sandbox.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster, its e2e image and the stub git server, which has to take pushes (`scripts/substrate-kind.sh stub`).
+- **Agent:** shell stand-ins, a lead and a coder that starts fresh for every task, each in an actor.
+- **Asserts:** a team from a non-default branch starts at the approved commit after the branch moved on; both roles push and fetch through Substrate's gateway with the commands their messages give; the coder keeps its actor and its clone for the second task, with the file the first one left; the close question's command deletes the run's branches.
+- **Does not assert:** real agents, or a claim the repository refuses (`substrate/branches/002`, `substrate/branches/008`).
+- **Platform coverage:** Linux with the developer KinD cluster.
+
 #### substrate/secret
 
 ##### substrate/secret/001 — The KinD script's `secret` creates a labelled namespace, Secret and grant, and `secret-delete` removes them.
@@ -23473,7 +23480,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/work/003 — Closing an agent in Substrate says that its sandbox is deleted, and offers no worktree to keep.
 - **Layer:** fast unit (`src/agent_cards.rs`), L1 TUI render (`tests/render_close_confirmation.rs`), Vitest (`desktop/src/components/AgentOverviewStop.test.tsx`, `AgentCardsBatch.test.tsx`), and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`).
 - **Agent:** none; a shell script.
-- **Asserts:** the TUI's close question, for a pane and for a tab, the desktop app's for a role and for an orchestration, its card's close and its batch close each say that the sandbox, or the sandboxes, and everything in them will be deleted, with no choice to keep a worktree; the desktop app asks the deck for no worktree preview; the same questions about an agent on the deck's machine say nothing of a sandbox and keep the worktree choice; confirming in the TUI ends the agent.
+- **Asserts:** the TUI's close question, for a pane and for a tab, the desktop app's for a role and for an orchestration, its card's close and its batch close each say that the sandbox, or the sandboxes, and everything in them will be deleted, with no choice to keep a worktree; the desktop app offers no worktree to keep; the same questions about an agent on the deck's machine say nothing of a sandbox and keep the worktree choice; confirming in the TUI ends the agent.
 - **Does not assert:** the actor being deleted (`substrate/kind/001`).
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
@@ -23483,6 +23490,64 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** a cluster deck's form asks for Repository, Branch, Subdirectory, CPU and Memory, shows the size's source, and says that Review shows what would run before anything starts. The desktop memory override shows `set here`; machine decks retain the directory form.
 - **Does not assert:** the review (`substrate/trust/011`, `substrate/trust/013`) or a successful clone (`substrate/work/001`).
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
+
+#### substrate/branches
+
+##### substrate/branches/001 — Every agent of a run has a branch of its own, and a pattern the deck cannot use names the rule.
+- **Layer:** fast unit (`src/substrate/team_branches.rs`).
+- **Agent:** none.
+- **Asserts:** the base branch and each worker's, from the deck's patterns and from a person's; other names for another run; characters git and a shell take; the names of on-demand workers and of one that joins; each refusal, one that looks like a token without repeating it.
+- **Does not assert:** git (`substrate/branches/002`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/branches/002 — A run's branches are created all together or not at all.
+- **Layer:** fast unit with git in disposable repositories (`src/agent_host/repo.rs`).
+- **Agent:** none.
+- **Asserts:** the branches start with the run's own commit on the approved one, and a host that takes over moves none; a name that is taken, one that stands where a folder is needed and a repository that takes no push each leave no branch and no clone, with git's words escaped, cut and a token withheld; of two claims at once one gets every branch.
+- **Does not assert:** where the refusal shows (`substrate/branches/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/branches/003 — A prepared run gives each of its agents its branches.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** which host creates what, for a declared, a joined and an on-demand worker; the patterns of one start; the names in the lead's first message and in a task; what the close question lists; an unusable pattern approves nothing.
+- **Does not assert:** a push (`substrate/branches/002`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/branches/004 — Only a team started from a repository is told git steps.
+- **Layer:** fast unit (`src/state.rs`).
+- **Agent:** none.
+- **Asserts:** the task and the report of a team on a machine or over SSH, byte for byte; for a team from a repository, what to fetch, to commit and push before `work-done`, and how to merge and delete.
+- **Does not assert:** that the commands work (`substrate/branches/007`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/branches/005 — Advanced, in the review, names the branches of one start in both clients.
+- **Layer:** fast unit with a rendered form (`src/ui_repository_form.rs`) and Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`).
+- **Agent:** none.
+- **Asserts:** the review shows the base branch and each worker's; a refused pattern stays in its field with the rule; a used one changes the names shown; leaving Advanced changes nothing.
+- **Does not assert:** the branches in a repository (`substrate/branches/002`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/branches/006 — Closing a team says which branches stay and how to delete them, in both clients.
+- **Layer:** L1 TUI render (`tests/render_close_confirmation.rs`) and Vitest (`desktop/src/components/ConfirmDialog.test.tsx`).
+- **Agent:** none.
+- **Asserts:** the note, every branch and the command; on a low terminal, how many are left out, with Cancel and Close still there.
+- **Does not assert:** that the command works (`substrate/branches/007`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/branches/007 — A team hands its work over with the commands its messages give.
+- **Layer:** L2 on the direct host stand-in, lane 1 (`tests/e2e_substrate_repository_team.rs`).
+- **Agent:** shells in real PTYs, a lead and a coder that starts fresh for every task.
+- **Asserts:** each command, taken from the message and typed into the pane, works: switch, push, fetch, merge and delete; a second task arrives in the same clone, with the file the first left uncommitted; the close question's command deletes what the run made.
+- **Does not assert:** sandboxes and the gateway (`substrate/kind/058`), or that a real agent follows its messages.
+- **Platform coverage:** linux.
+
+##### substrate/branches/008 — A refused claim is the orchestrator's failed start.
+- **Layer:** L2 on the direct host stand-in, lane 1 (`tests/e2e_substrate_repository_team.rs`).
+- **Agent:** none starts.
+- **Asserts:** the orchestrator's placement says what to do and what git said, and no branch of the run is there.
+- **Does not assert:** each way a claim is refused (`substrate/branches/002`).
+- **Platform coverage:** linux.
 
 #### substrate/trust
 

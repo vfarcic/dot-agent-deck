@@ -2025,6 +2025,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -2096,6 +2097,7 @@ mod tests {
             let config = OrchestrationConfig {
                 default: false,
                 on_demand: false,
+                branches: Default::default(),
                 name: "seat".to_string(),
                 roles,
             };
@@ -2155,6 +2157,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "seat".to_string(),
             roles: vec![role("coder"), role("orchestrator")],
         };
@@ -2209,6 +2212,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "seat".to_string(),
             roles: vec![role("coder", "echo coder"), role("orchestrator", "pi")],
         };
@@ -3008,6 +3012,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {

@@ -1041,6 +1041,12 @@ function launcherBypassedDocsAgents(): AgentSession[] {
  */
 export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep" | "blocked" | "missed";
 
+/** PRD #2662 M9f — what that team leaves in its repository, in the deck's words (`LeftBranches` in `src/substrate/repository.rs`). */
+export const FIXTURE_LEFT_BRANCHES = {
+  note: "The team's branches stay in https://github.com/acme/widgets; the finished work is on deck/checkout-team/1a2b3c4d/base. Once you have it, this deletes them, run in a clone:",
+  command: `git push https://github.com/acme/widgets --delete \\\n${["base", "coder", "reviewer"].map((role) => `  refs/heads/deck/checkout-team/1a2b3c4d/${role}`).join(" \\\n")}`,
+};
+
 /** PRD #2662 M3 — the `substrate-team` scene this page shows, if any. */
 export function substrateTeamScene(): SubstrateTeamScene | undefined {
   if (sceneParam("substrate-team", "reconnecting")) return "reconnecting";
@@ -1136,7 +1142,7 @@ function substrateTeamAgents(scene: SubstrateTeamScene): AgentSession[] {
       ...(started ? { lastUserPrompt: seat.prompt } : {}),
       tab: orchestrationTab("checkout-team-instance", "checkout-team", "checkout-team", seat.name, index, index === 0, DOCS_CWD),
     });
-    return { ...agent, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), placement, ...substrateTeamBlocked(scene, seat.name) };
+    return { ...agent, paneId: `docs-pane-${seat.id}`, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), placement, ...substrateTeamBlocked(scene, seat.name) };
   });
 }
 

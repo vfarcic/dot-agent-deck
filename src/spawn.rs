@@ -1103,7 +1103,6 @@ async fn spawn_with_unit(
                         Path::new(&req.working_dir),
                         Some(req.prompt.as_str()),
                         attendance,
-                        registry.deck_kind().is_cluster(),
                     )
                     .map_err(|e| {
                         // `error!`, not `warn!`: the old `warn!` inside
@@ -3503,6 +3502,7 @@ mod tests {
                 config: Box::new(OrchestrationConfig {
                     default: false,
                     on_demand: false,
+                    branches: Default::default(),
                     name: "partial-454".to_string(),
                     roles: vec![OrchestrationRoleConfig {
                         agent: None,
@@ -3589,6 +3589,7 @@ mod tests {
                 config: Box::new(OrchestrationConfig {
                     default: false,
                     on_demand: false,
+                    branches: Default::default(),
                     name: task.to_string(),
                     roles: vec![OrchestrationRoleConfig {
                         agent: None,
@@ -3872,6 +3873,7 @@ mod tests {
                     config: Box::new(OrchestrationConfig {
                         default: false,
                         on_demand: false,
+                        branches: Default::default(),
                         name: task.clone(),
                         roles: vec![OrchestrationRoleConfig {
                             agent: None,
@@ -4218,6 +4220,7 @@ mod tests {
                 config: Box::new(OrchestrationConfig {
                     default: false,
                     on_demand: false,
+                    branches: Default::default(),
                     name: "refusal-1065".to_string(),
                     roles: vec![
                         declared("orchestrator", true, template),
@@ -5006,6 +5009,7 @@ mod tests {
             name: "team".to_string(),
             default: false,
             on_demand: false,
+            branches: Default::default(),
             roles: Vec::new(),
         };
         assert_eq!(

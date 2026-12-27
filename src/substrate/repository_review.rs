@@ -8,6 +8,8 @@
 use serde::Serialize;
 
 use super::repository::{RepositoryRole, RepositoryStart, RepositoryTrust, ResolvedRepository};
+use super::team_branches;
+use crate::project_config::BranchPatterns;
 use crate::untrusted_text::visible as escaped;
 
 /// While the deck reads the repository.
@@ -39,6 +41,9 @@ pub const APPROVE_ONLY: &str = "An agent asked to start this. Approve approves i
 /// What **Revoke trust** does.
 pub const REVOKE: &str = "Revoke trust: agents that run now carry on, and nothing new starts from \
      this repository until a person starts it again.";
+
+/// What `{run}` in a branch's name is.
+const RUN_NOTE: &str = ", where {run} is new for every start";
 
 /// Above what changed without asking.
 pub const NEWS_LEAD: &str = "Changed since the last start, without asking:";
@@ -80,6 +85,38 @@ pub fn settled(name: &str) -> String {
          place.",
         escaped(name)
     )
+}
+
+/// What opens the names of the team's branches, for this start alone.
+pub const ADVANCED: &str = "Advanced";
+
+/// The labels of the two patterns there.
+pub const BASE_BRANCH: &str = "Base branch";
+pub const WORKER_BRANCHES: &str = "Worker branches";
+
+/// What they take, above them.
+pub const BRANCHES_NOTE: &str = "How this start names the team's branches in the repository. \
+     {run} is new for every start and must be in both; {role} is the worker's name and must be in \
+     the second; {orchestration} is the team's name. The project file sets them for every start, \
+     under [orchestrations.branches].";
+
+/// `start` with its team's branches named by these patterns, or why they
+/// cannot be.
+pub fn with_branches(
+    start: &RepositoryStart,
+    base: &str,
+    role: &str,
+) -> Result<RepositoryStart, String> {
+    let team = start.team().ok_or("only a team has branches")?;
+    let patterns = BranchPatterns {
+        base: base.trim().to_string(),
+        role: role.trim().to_string(),
+    };
+    team_branches::preview(&team, &patterns)?;
+    Ok(RepositoryStart {
+        branches: Some(patterns),
+        ..start.clone()
+    })
 }
 
 /// Whether a start asks, as its review marks it.
@@ -139,6 +176,36 @@ pub fn review(of: &ResolvedRepository, start: &RepositoryStart) -> Review {
             "start when the orchestrator gives them a task",
         ));
     }
+    // The names are the deck's to refuse; a client that cannot make them out
+    // says why instead.
+    let branches = start
+        .team()
+        .zip(start.branches.as_ref())
+        .map(|(team, patterns)| team_branches::preview(&team, patterns));
+    let mut workers = Vec::new();
+    match branches {
+        Some(Ok(named)) => {
+            facts.push(fact(BASE_BRANCH, &format!("{}{RUN_NOTE}", named.base)));
+            workers = named.workers;
+        }
+        Some(Err(why)) => facts.push(fact(BASE_BRANCH, &why)),
+        None => {}
+    }
+    let mut workers = workers.into_iter().map(|(_, branch)| branch);
+    let mut roles: Vec<Role> = start.roles.iter().map(role).collect();
+    for (shown, _) in roles
+        .iter_mut()
+        .zip(&start.roles)
+        .filter(|(_, role)| !role.start)
+    {
+        if let Some(branch) = workers.next() {
+            let each = match start.on_demand {
+                true => ", and one more for each worker after the first",
+                false => "",
+            };
+            shown.facts.push(fact("Branch", &format!("{branch}{each}")));
+        }
+    }
     let (mark, state, changes) = match &start.trust {
         RepositoryTrust::Trusted { news } if news.is_empty() => (
             Mark::Trusted,
@@ -168,7 +235,7 @@ pub fn review(of: &ResolvedRepository, start: &RepositoryStart) -> Review {
         mark,
         state,
         changes: changes.iter().map(|line| escaped(line)).collect(),
-        roles: start.roles.iter().map(role).collect(),
+        roles,
         can_revoke: mark != Mark::New,
     }
 }

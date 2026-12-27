@@ -72,9 +72,9 @@ it("substrate/pane/001: an orchestration in Substrate keeps each role's mark aft
   check("43");
 });
 
-/// Scenario: On a deck whose agents run in Substrate, press Close on a role, then close the whole orchestration. Each question says that closing deletes the sandbox, or the sandboxes, and everything in it, asks the deck about no worktree and offers none to keep. The same question on a deck outside a cluster says nothing of sandboxes and asks about the worktree.
+/// Scenario: On a deck whose agents run in Substrate, press Close on a role, then close the whole orchestration. Each question says that closing deletes the sandbox, or the sandboxes, and everything in it, and offers no worktree to keep. What the deck says of the branches the team leaves is shown with it. The same question on a deck outside a cluster says nothing of sandboxes and asks about the worktree.
 it("substrate/work/003: closing agents in Substrate says their sandboxes are deleted and offers no worktree", async () => {
-  const preview = vi.fn(async () => undefined);
+  const preview = vi.fn(async () => ({ kept: null, keepWorktree: null, leftBranches: { note: "The team's branches stay.", command: "git push" } }));
   const ask = (placement: string | undefined, open: () => void) => {
     const fleet = fleetWithOrchestration().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => (agent.tab.kind === "orchestration" && placement ? { ...agent, placement } : agent)) }));
     const view = render(<AgentOverview runtime={{ ...runtime(vi.fn(), fleet), previewWorktreeClose: preview } as unknown as DeckRuntimeState} onNavigate={vi.fn()} />);
@@ -93,8 +93,10 @@ it("substrate/work/003: closing agents in Substrate says their sandboxes are del
   view = ask("Substrate", closeTeam);
   expect(confirmation()).toHaveTextContent(team);
   expect(within(confirmation()!).queryByRole("checkbox")).toBeNull();
-  expect(preview).not.toHaveBeenCalled();
+  expect(await screen.findByTestId("left-branches")).toHaveTextContent("The team's branches stay.");
+  expect(preview).toHaveBeenCalled();
   view.unmount();
+  preview.mockClear();
   ask(undefined, closeRole);
   expect(confirmation()).not.toHaveTextContent("sandbox");
   await waitFor(() => expect(preview).toHaveBeenCalled());

@@ -404,6 +404,18 @@ pub fn validate_config(config: &ProjectConfig) -> Vec<ValidationIssue> {
             });
         }
 
+        // PRD #2662 M9f: a team no deck in a cluster could start.
+        let team = crate::substrate::team_branches::Team::from(orch);
+        if !orch.roles.is_empty()
+            && let Err(why) = crate::substrate::team_branches::preview(&team, &orch.branches)
+        {
+            issues.push(ValidationIssue {
+                severity: Severity::Warning,
+                scope: orch.name.clone(),
+                message: format!("{why}. A deck in a cluster refuses to start this team"),
+            });
+        }
+
         // Exactly one start role.
         let start_count = orch.roles.iter().filter(|r| r.start).count();
         if start_count != 1 {
@@ -597,6 +609,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles,
         }
@@ -1380,6 +1393,7 @@ description = "Does worker tasks"
             name: name.to_string(),
             default,
             on_demand: false,
+            branches: Default::default(),
             roles: vec![make_role("orchestrator", true), make_role("worker", false)],
         }
     }
@@ -1459,6 +1473,7 @@ description = "Does worker tasks"
                 name: "placeholder".to_string(),
                 default: true,
                 on_demand: false,
+                branches: Default::default(),
                 roles: vec![],
             },
             declaring("real", false),

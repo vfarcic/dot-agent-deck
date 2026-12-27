@@ -52,7 +52,7 @@ The sandbox is written to the actor map before it exists, marked as never starte
 
 When a role declares one agent and its command starts another, the files of both count.
 
-What a role is only told (its prompt, its description, `clear`) does not ask, and neither do the team's `on_demand` and `worker_response_timeout_minutes`. The next start carries a notice of a change, once.
+What a role is only told (its prompt, its description, `clear`) does not ask, and neither do the team's `on_demand`, `worker_response_timeout_minutes` and `branches`: a branch's name says where work goes, not what a role may do. The next start carries a notice of a change, once.
 
 The folder the agents start in is part of what is approved: the same team in another folder is another start. A folder that is a link in the repository, or is reached through one, is refused when the repository is read (`Tree::no_link_on`): what is compared is found by the path that was given, and the agents would start somewhere else.
 
@@ -101,13 +101,27 @@ The documentation leaves these open: whether Codex follows symbolic links for pl
 
 ## A run
 
-A prepared start is a folder, `repository-runs/<id>` in the state directory: `run.json` with the commit, the approved permissions and the task, and a copy of the project file. The id is 128 random bits and is what each `StartAgent` names. The folder with the project file is the team's `orchestration_cwd`, so everything that reads a team's configuration reads it at the pinned commit, and `src/state.rs::trust_check` leaves these folders to this module. It does so on a cluster deck, for the folders of runs in that deck's own state directory. A deck on a machine asks for its own approval in any folder.
+A prepared start is a folder, `repository-runs/<id>` in the state directory: `.run.json` with the commit, the approved permissions, the task and the patterns for its branches, `.branches` with the ones of workers that joined, and a copy of the project file. The id is 128 random bits and is what each `StartAgent` names. The folder with the project file is the team's `orchestration_cwd`, so everything that reads a team's configuration reads it at the pinned commit, and `src/state.rs::trust_check` leaves these folders to this module. It does so on a cluster deck, for the folders of runs in that deck's own state directory. A deck on a machine asks for its own approval in any folder.
 
 `repository_runs::admit` is where a launch is let through (`src/substrate/launch.rs::build`): a role a person starts, one that a delegate starts on demand and one restarted in its pane without a sandbox. It refuses a repository start with no run, and a run whose approval was revoked or replaced by one with other permissions. Of what the client sent for the environment, the launch keeps the pane's id. The shell and the other variables are the deck's.
 
 An agent that has a sandbox can be run in it again: a `clear = true` worker for its next task, or a role somebody restarts. That goes on while the repository's team is approved, in this version or another, so a team that runs is not stopped by an approval of a newer one. Once the trust is taken back it is refused, and a person has to start the team from the New agent form once (`repository_runs::may_run_again`). The running agent and its task are left alone, unless the trust is taken back while the worker is already starting again: that can end its previous task. The actor map keeps what each agent was approved as, so this holds after the deck restarts. Delegating to a worker that is running and keeps its conversation asks nothing.
 
 A run nothing has used for an hour is deleted when the deck starts or prepares another.
+
+## The team's branches
+
+A run of a team has a base branch for its orchestrator and one for each worker (`src/substrate/team_branches.rs`). The patterns are the project file's `[orchestrations.branches]`, or the ones a person typed under Advanced, which `PrepareRepositoryOrchestration` carries and the run keeps. `{run}` is the first eight hex digits of a hash of the run's id, because the id itself is what a start names. `check` refuses a pattern before anything is approved, naming the rule; characters outside `[A-Za-z0-9._/-]` in a team's or a role's name become `-`, so a name is safe in the shell lines the messages give.
+
+**The claim.** The deck runs no git, so the host of the orchestrator creates the branches after its clone and before the agent starts (`agent_host::repo::create`). It makes one empty commit on the approved one, whose message names the run, and pushes it to every name in one `--atomic` push, each with `--force-with-lease=<ref>:`, which means "only if it is not there". So the repository creates all of them or none, and of two runs that want one name, one gets it. The commit is what lets a host that took over from a lost one see that the branches are its own run's. No worker has a task before that, because only the orchestrator gives tasks. The clone stays on the approved commit; the orchestrator's first message tells it to switch.
+
+A refusal ends the orchestrator's start, with git's words escaped, cut and with anything that looks like a credential withheld. It shows where every failed start does: the card, the badge and the pane's last line.
+
+A role that joins a running team, or a worker started on demand, gets its branch the same way from its own host, on top of the base branch. Its name is added to the run's folder.
+
+**The steps** are in the messages: `write_delegate_task` puts what to fetch before a task and what to push after it, the report's wrapper says how to merge and delete, and the orchestrator's context names its branches. A deck on a machine or over SSH has no branches, and its messages are byte for byte what they were (`substrate/branches/004`).
+
+**At the end** the answer to `DispatchWorktreeClosePreview` lists the branches the run made. The deck does not ask the repository which are still there; `git push --delete` with full names accepts one that is gone.
 
 ## After the deck restarts
 

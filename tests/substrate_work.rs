@@ -129,6 +129,7 @@ fn clone_of(url: &str) -> Checkout {
         branch: None,
         subdir: None,
         commit: None,
+        new_branches: None,
     }
 }
 

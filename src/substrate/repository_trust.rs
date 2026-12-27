@@ -25,7 +25,7 @@ use super::repository::RepositoryStart;
 pub use super::repository::{Launch, Started};
 use crate::agent_link::frame::{RepositoryContents, WantedFiles, is_in};
 use crate::event::AgentType;
-use crate::project_config::OrchestrationRoleConfig;
+use crate::project_config::{BranchPatterns, OrchestrationRoleConfig};
 
 /// The store, in the deck's state directory.
 const FILE: &str = "repository-trust.json";
@@ -420,6 +420,8 @@ pub struct TeamSetup {
     pub on_demand: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_response_timeout_minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branches: Option<BranchPatterns>,
 }
 
 /// One start from a repository, as far as trust goes.
@@ -537,6 +539,9 @@ impl Permissions {
         }
         if self.team.worker_response_timeout_minutes != now.team.worker_response_timeout_minutes {
             said.push("the time a worker may stay silent changed".to_string());
+        }
+        if self.team.branches != now.team.branches {
+            said.push("the names of the team's branches changed".to_string());
         }
         for (name, was) in &self.told {
             let Some(is) = now.told.get(name) else {
@@ -1398,7 +1403,7 @@ mod tests {
         assert!(shown[0].contains("team/limited/key"), "{shown:?}");
     }
 
-    /// Scenario: A trusted team's prompt, description and `clear` change, and so does a source file, then when its workers start and how long one may stay silent. It starts without asking, saying each time what changed; once noted, the next start says nothing. Noting a team whose permissions also changed grants it nothing.
+    /// Scenario: A trusted team's prompt, description and `clear` change, and so does a source file, then when its workers start, how long one may stay silent and how its branches are named. It starts without asking, saying each time what changed; once noted, the next start says nothing. Noting a team whose permissions also changed grants it nothing.
     #[spec("substrate/trust/004")]
     #[test]
     fn trust_004_what_a_role_is_told_is_news_and_never_asks() {
@@ -1425,18 +1430,32 @@ mod tests {
         note_told(dir.path(), WIDGETS, &team, &now).unwrap();
         assert_eq!(check(&now), Verdict::Trusted { news: vec![] });
 
-        for (on_demand, minutes, said) in [
+        let branches = Some(BranchPatterns::default());
+        for (on_demand, minutes, branches, said) in [
             (
                 true,
                 None,
+                None,
                 "the team's workers now start when they are first needed",
             ),
-            (true, Some(0), "the time a worker may stay silent changed"),
+            (
+                true,
+                Some(0),
+                None,
+                "the time a worker may stay silent changed",
+            ),
+            (
+                true,
+                Some(0),
+                branches,
+                "the names of the team's branches changed",
+            ),
         ] {
             let mut now = now.clone();
             now.team = TeamSetup {
                 on_demand,
                 worker_response_timeout_minutes: minutes,
+                branches,
             };
             let news = vec![said.to_string()];
             assert_eq!(check(&now), Verdict::Trusted { news });

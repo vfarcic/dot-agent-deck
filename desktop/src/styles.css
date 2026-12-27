@@ -952,6 +952,8 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* Issue #2312: at the type scale's sizes the three buttons can wrap onto two
    rows, and in a short window the preview shrinking to nothing no longer leaves
    them room. The body scrolls too, so the buttons stay on screen. */
+.confirm-dialog .left-branches { min-height: 0; flex-shrink: 1; overflow-y: auto; }
+.confirm-dialog .left-branches pre { margin: 0 0 16px; padding: 8px 10px; overflow-x: auto; text-align: left; font-size: var(--text-sm); border: 1px solid var(--line); border-radius: 5px; background: var(--paper); user-select: text; }
 .confirm-dialog.has-worktree-preview > p { min-height: 0; flex-shrink: 1; overflow-y: auto; }
 /* Issue #2436 — `ConfirmDialog`'s own card (not the other dialogs that reuse
    `.confirm-dialog`) grows to fit its buttons, up to a cap, so two or three
@@ -1106,6 +1108,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .trust-body .trust-diff-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .trust-body .trust-diff-text strong { text-decoration: underline; }
 .trust-body .repository-changes { margin: 2px 0 6px; padding-left: 22px; color: var(--ink); }
+.trust-body.branch-names .new-agent-field { grid-template-columns: 116px minmax(0, 1fr); margin: 8px 0; }
 .trust-body .trust-role { margin-top: 9px; padding-top: 7px; border-top: 1px solid var(--line); }
 .confirm-dialog.trust-dialog .trust-notice, .confirm-dialog.trust-dialog .trust-error { margin: 0 auto 10px; max-width: none; }
 .confirm-dialog.trust-dialog .trust-error { color: var(--red); }

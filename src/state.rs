@@ -21,6 +21,7 @@ use crate::project_config::{
 /// Issue #714: the quota-block reason types live in [`crate::quota_block`], and
 /// are re-exported here beside the [`SessionStatus::Blocked`] they explain.
 pub use crate::quota_block::{BlockedKind, BlockedReason};
+use crate::substrate::team_branches::WorkerBranches;
 
 // Issue #929: on-demand orchestrations' instances, kept in one place.
 #[path = "state_on_demand.rs"]
@@ -4340,6 +4341,9 @@ pub(crate) enum ReportPost {
         /// Issue #929: the on-demand instance that reports, which stays open
         /// after its report until the orchestrator closes it.
         on_demand_instance: Option<String>,
+        /// PRD #2662 M9f: where the work is, from a worker of a team that was
+        /// started from a repository.
+        branches: Option<WorkerBranches>,
     },
     /// A note that completes no task.
     Note {
@@ -4396,6 +4400,7 @@ pub(crate) async fn compose_report_post(
             role,
             cwd,
             on_demand_instance,
+            branches,
         } => {
             let safe = sanitize_role_name(&role);
             let channel = if whole {
@@ -4436,6 +4441,9 @@ pub(crate) async fn compose_report_post(
                 );
                 if let Some(instance) = on_demand_instance.as_deref() {
                     preface.push_str(&instance_stays_open_notice(&sanitize_role_name(instance)));
+                }
+                if let Some(branches) = &branches {
+                    preface.push_str(&branches.merge_steps());
                 }
             }
             content
@@ -7141,15 +7149,23 @@ async fn bind_dispatched_commission(
 /// same role rewrites, so the message never points at it (PR #1735 fifth
 /// review, N6): a task too long to hand over whole is saved to a file of its
 /// own. A failed write is logged and costs only this copy.
+///
+/// `branches` (PRD #2662 M9f) are the worker's in a team started from a
+/// repository, whose task says how git moves its work.
 fn write_delegate_task(
     cwd: Option<&str>,
     prompt_template: Option<&str>,
     task: &str,
+    branches: Option<&WorkerBranches>,
     target_role: &str,
     pane_id: &str,
     task_id: &str,
 ) -> String {
-    let content = compose_worker_task_file(prompt_template, task, target_role, Some(task_id));
+    let task = match branches {
+        Some(branches) => format!("{}\n\n{}", task.trim_end(), branches.task_steps()),
+        None => task.to_string(),
+    };
+    let content = compose_worker_task_file(prompt_template, &task, target_role, Some(task_id));
     let Some(cwd) = cwd else {
         warn!(
             role = %target_role,
@@ -7274,10 +7290,12 @@ async fn dispatch_one_owned(
     let prompt_template = role_config
         .as_ref()
         .and_then(|r| r.prompt_template.as_deref());
+    let branches = registry.worker_branches(cwd.as_deref(), &target_role).await;
     let task_body = write_delegate_task(
         cwd.as_deref(),
         prompt_template,
         &task,
+        branches.as_ref(),
         &target_role,
         &pane_id,
         message_id.as_str(),
@@ -19789,6 +19807,59 @@ mod tests {
             !prompt.contains('\n'),
             "pane-injected delegate prompt must normalize newlines"
         );
+    }
+
+    /// Scenario: A deck delegates a task to a worker of a team with no branches of its own, as on a machine or over SSH: the task and the report hold what they always did, byte for byte. For a worker of a team started from a repository, the task says what to fetch before it and to commit and push before `work-done`, between the task and the last section, and the report how to merge the branch and delete it.
+    #[spec("substrate/branches/004")]
+    #[tokio::test]
+    async fn branches_004_only_a_team_from_a_repository_is_told_git_steps() {
+        let written = |branches: Option<&WorkerBranches>| {
+            write_delegate_task(
+                None,
+                Some("Be brief."),
+                "Fix it.\n",
+                branches,
+                "coder",
+                "p",
+                "m-1",
+            )
+        };
+        let plain = compose_worker_task_file(Some("Be brief."), "Fix it.\n", "coder", Some("m-1"));
+        assert_eq!(written(None), plain);
+        let branches = WorkerBranches {
+            base: "deck/t/1/base".into(),
+            own: "deck/t/1/coder".into(),
+        };
+        let told = written(Some(&branches));
+        let at = |text: &str| {
+            told.find(text)
+                .unwrap_or_else(|| panic!("no {text}: {told}"))
+        };
+        let order = [
+            at("Fix it."),
+            at("git fetch origin\n"),
+            at("git merge --no-edit origin/deck/t/1/base"),
+            at("git push -u origin deck/t/1/coder"),
+            at("## When done"),
+        ];
+        assert!(order.is_sorted(), "{order:?}");
+
+        let report = async |branches: Option<WorkerBranches>| {
+            let post = ReportPost::Task {
+                task_id: "m-1".into(),
+                role: "coder".into(),
+                cwd: None,
+                on_demand_instance: None,
+                branches,
+            };
+            compose_report_post(post, true, "p", "a", "Done.").await
+        };
+        let (plain, told) = (report(None).await, report(Some(branches)).await);
+        let (plain, told) = (plain.preface.unwrap(), told.preface.unwrap());
+        assert!(!plain.contains("git"), "{plain}");
+        let steps = told.strip_prefix(&plain).expect("only added to");
+        assert!(steps.contains("git merge --no-edit origin/deck/t/1/coder"));
+        assert!(steps.contains("git push origin --delete deck/t/1/coder"));
     }
 
     #[test]

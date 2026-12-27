@@ -3514,6 +3514,7 @@ mod tests {
             config: Box::new(OrchestrationConfig {
                 default: false,
                 on_demand: false,
+                branches: Default::default(),
                 name: "demo-orch".to_string(),
                 roles: vec![OrchestrationRoleConfig {
                     agent: None,
@@ -4698,6 +4699,7 @@ mod tests {
                     config: Box::new(OrchestrationConfig {
                         default: false,
                         on_demand: false,
+                        branches: Default::default(),
                         name: "nit-r1".to_string(),
                         roles: vec![OrchestrationRoleConfig {
                             agent: None,
@@ -4945,6 +4947,7 @@ mod tests {
                     config: Box::new(OrchestrationConfig {
                         default: false,
                         on_demand: false,
+                        branches: Default::default(),
                         name: slug.to_string(),
                         roles: vec![OrchestrationRoleConfig {
                             agent: None,

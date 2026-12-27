@@ -110,14 +110,12 @@ An agent in Substrate, or a team of them, starts from a git repository, not from
 
 1. Open **New agent** on the deck, in either client (`Ctrl+n` in the TUI).
 2. Give the **Repository**, such as `https://github.com/acme/widgets`. `git@github.com:acme/widgets.git` works too, and is cloned over HTTPS. **Branch** is optional and is the repository's default branch when empty. **Subdirectory**, also optional, is the folder of the repository the agent starts in; it cannot be a link, or be reached through one.
-3. Under **Start**, choose **one agent** or **a team from the repository**, which is one of the orchestrations in its `.dot-agent-deck.toml`.
+3. Under **Start**, choose **one agent** or **a team from the repository**, which is one of the orchestrations in its `.dot-agent-deck.toml` ([Start a Team from a Repository](substrate-teams.md)).
 4. For one agent, give the **Command** that starts it, such as `claude`; a shell is refused. Change **CPU** or **Memory** if it needs more or less than others. For a team, **Task** is what its orchestrator is told to do, and can stay empty.
 5. Press **Review**. The deck reads the repository and shows what would run: each agent with its command and credentials, the commit, and whether a person approved it before.
 6. Press **Start** (`s` in the TUI). That approves what is shown on this deck, for later starts too.
 
-**The deck asks again** when something that decides what the agents may do changes: a role, a command, a credential, the agent's settings, or a script or `devbox.json`, `package.json` and the like that the command runs. Other changes since the last start, such as a prompt, are only listed.
-
-**Revoke trust** (`r`), in the same review, leaves running agents alone and starts nothing new from the repository until a person starts it again. When an agent needs an approval, the deck shows `1 approval waiting`: click it, or press `p` on the dashboard, to open the same review with **Approve** and **Deny**.
+**The deck asks again** when something that decides what the agents may do changes, such as a command, a credential or a script the command runs. Other changes since the last start, such as a prompt, are only listed. **Revoke trust** (`r`), in the same review, takes the approval back, and a start an agent asked for waits for a person as `1 approval waiting`: [What asks you again, and what is only listed](substrate-teams.md#what-asks-you-again-and-what-is-only-listed) covers all three, for one agent as for a team.
 
 The deck creates a sandbox for the agent in its atespace, from `image` or else `agent_image`, and you type to it, read it and stop it from its pane. The agent's clone is `/deck/work/<repository>` in its sandbox. Submodules and Git LFS files are not fetched. When the clone fails, [the agent does not start](#when-an-agent-does-not-start) and its pane shows git's reason. When a stored Substrate setting is not valid, the agent does not start and you see which one.
 

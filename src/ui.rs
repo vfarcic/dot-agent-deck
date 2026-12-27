@@ -20,6 +20,7 @@ use crate::config::{BellConfig, DashboardConfig};
 use crate::embedded_pane::{EmbeddedPaneController, HydratedPane};
 use crate::event::{AgentType, EventType, OrchestrationSurface};
 use crate::features::Features;
+use crate::substrate::repository::LeftBranches;
 use crate::worktree::KeptWorktree;
 // PRD #80 introduced a UI-dispatch `Action` enum in this module (the renamed
 // `KeyResult`), which collides with the keybinding-action enum. Import the
@@ -5449,7 +5450,6 @@ fn drive_orchestrator_remits(
                     &split_instance_roles(config, instance_names).0,
                     cwd,
                     context_path.as_deref(),
-                    pane.deck_in_cluster(),
                 ) {
                     Some(published) => {
                         report_rearm_without_brief(
@@ -5610,7 +5610,6 @@ fn drive_orchestrator_remits(
                         &split_instance_roles(config, instance_names).0,
                         cwd,
                         context_path.as_deref(),
-                        pane.deck_in_cluster(),
                     ) {
                         report_rearm_without_brief(
                             ui,
@@ -8790,6 +8789,10 @@ pub struct CloseConfirmState {
     /// closing deletes ([`crate::agent_pty::closing_deletes`]) and offers no
     /// worktree choice: both worktree fields are `None`.
     pub in_substrate: bool,
+    /// PRD #2662 M9f: the branches of the closing team, which stay in its
+    /// repository, for the dialog to say how to delete them. Asked for once,
+    /// as [`Self::kept_worktree`] is.
+    pub left_branches: Option<LeftBranches>,
 }
 
 /// PRD #241 fact-check follow-up: how much a confirmed close destroys, and
@@ -9029,6 +9032,7 @@ fn arm_close_confirmation(
         kept_worktree: preview.kept_worktree,
         dispatched_worktree: preview.dispatched_worktree,
         in_substrate: preview.in_substrate,
+        left_branches: preview.left_branches,
         ..prompt
     };
     ui.close_confirm_target = Some(target);
@@ -9156,6 +9160,8 @@ struct ClosePreview {
     dispatched_worktree: Option<String>,
     /// PRD #2662: [`CloseConfirmState::in_substrate`].
     in_substrate: bool,
+    /// [`CloseConfirmState::left_branches`].
+    left_branches: Option<LeftBranches>,
 }
 
 /// Issue #717: ask the daemon whether confirming `plan` would leave a
@@ -9184,17 +9190,16 @@ fn close_preview_for_plan(
 ) -> ClosePreview {
     let pane_ids = close_plan_pane_ids(plan, tab_manager);
     let in_substrate = |pane: &String| snapshot.pane_placement(pane).is_some();
-    if match plan {
+    let sandboxed = match plan {
         ClosePlan::Instance { pane_id, .. } => in_substrate(pane_id),
         _ => pane_ids.iter().any(in_substrate),
-    } {
+    };
+    // One agent, or a worker, leaves none.
+    if pane_ids.is_empty() || (sandboxed && !matches!(plan, ClosePlan::Tab { .. })) {
         return ClosePreview {
-            in_substrate: true,
+            in_substrate: sandboxed,
             ..ClosePreview::default()
         };
-    }
-    if pane_ids.is_empty() {
-        return ClosePreview::default();
     }
     let path = crate::endpoint_resolve::client_attach_socket_path();
     let Ok((hello, resp)) = send_daemon_request_blocking_with_hello_at(
@@ -9202,11 +9207,22 @@ fn close_preview_for_plan(
         &crate::daemon_protocol::AttachRequest::DispatchWorktreeClosePreview { pane_ids },
         CLOSE_PREVIEW_TIMEOUT,
     ) else {
-        return ClosePreview::default();
+        return ClosePreview {
+            in_substrate: sandboxed,
+            ..ClosePreview::default()
+        };
     };
+    if sandboxed {
+        return ClosePreview {
+            in_substrate: true,
+            left_branches: resp.left_branches,
+            ..ClosePreview::default()
+        };
+    }
     let preview = crate::daemon_client::WorktreeClosePreview {
         kept_worktree: resp.kept_worktree,
         dispatched_worktree: resp.dispatched_worktree,
+        left_branches: None,
     };
     let capabilities = crate::daemon_client::DaemonCapabilities::from_hello(&hello);
     let dispatched_worktree = preview
@@ -9216,6 +9232,7 @@ fn close_preview_for_plan(
         kept_worktree: preview.kept_worktree,
         dispatched_worktree,
         in_substrate: false,
+        left_branches: None,
     }
 }
 
@@ -15103,7 +15120,6 @@ fn dispatch_action(
                             &dir_str,
                             None,
                             Attendance::Attended,
-                            pane.deck_in_cluster(),
                         ),
                     };
                     // Issue #1233: the tab keeps the file its prompt names, so
@@ -24863,6 +24879,7 @@ mod deck_attention_tests {
                     name: "team".to_string(),
                     default: false,
                     on_demand: false,
+                    branches: Default::default(),
                     roles: vec![role("coder", false), role("captain", true)],
                 },
                 status: OrchestrationStatus::WaitingForOrchestrator,
@@ -29198,6 +29215,38 @@ fn render_quit_confirm(
     }
 }
 
+/// What a close says about the branches its team leaves, in at most `room` rows
+/// of `width` cells; nothing where not even the first fits.
+fn left_branches_rows(left: &LeftBranches, width: usize, room: usize) -> Vec<Line<'static>> {
+    let mut rows = vec![Line::default()];
+    let note = repository_view::wrapped(&left.note(), width.saturating_sub(6).max(1));
+    rows.extend(
+        note.into_iter()
+            .map(|row| Line::styled(format!("  {row}"), text_primary())),
+    );
+    let mut command = left.delete_command();
+    let fits = room.saturating_sub(rows.len());
+    if command.len() > fits {
+        // The command as far as it goes, and what it leaves out.
+        let shown = fits.saturating_sub(1);
+        if shown < 2 {
+            return Vec::new();
+        }
+        let more = command.len() - shown;
+        command.truncate(shown);
+        if let Some(last) = command.last_mut() {
+            *last = last.trim_end_matches(" \\").to_string();
+        }
+        command.push(format!("\u{2026} and {more} more of the team's branches"));
+    }
+    rows.extend(
+        command
+            .into_iter()
+            .map(|row| Line::styled(format!("    {row}"), text_dim())),
+    );
+    rows
+}
+
 /// PRD #241 M3: the close confirmation dialog. Same shape as
 /// [`render_quit_confirm`] — a centered popup with an option list, a keyboard
 /// hint row, and clickable buttons — with Cancel first and highlighted by
@@ -29238,7 +29287,17 @@ fn render_close_confirm(
     // choice, so it grows the popup without moving the choices.
     let options = close_confirm_options(state);
     let extra_options: u16 = (options.len() - 2).try_into().unwrap_or(0);
-    let popup_height = CLOSE_CONFIRM.popup_height(kept_lines + extra_options, area);
+    let above = kept_lines + extra_options;
+    // PRD #2662 M9f: below the choices, so a terminal too low for it hides no
+    // choice.
+    let left = state.left_branches.as_ref().map_or(Vec::new(), |left| {
+        let room = area
+            .height
+            .saturating_sub(4)
+            .saturating_sub(CLOSE_CONFIRM.rows + above);
+        left_branches_rows(left, popup_width.into(), room.into())
+    });
+    let popup_height = CLOSE_CONFIRM.popup_height(above + left.len() as u16, area);
     let x = (area.width.saturating_sub(popup_width)) / 2;
     let y = (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -29313,6 +29372,7 @@ fn render_close_confirm(
             style,
         ));
     }
+    text.extend(left);
 
     text.push(Line::from(""));
     text.push(Line::styled(
@@ -38463,6 +38523,7 @@ pub fn render_new_pane_form_to_buffer(
         .map(|n| OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: (*n).to_string(),
             roles: Vec::new(),
         })
@@ -38500,6 +38561,7 @@ pub fn render_new_pane_orchestration_guard_to_buffer(
     let orchestrations = vec![OrchestrationConfig {
         default: false,
         on_demand: false,
+        branches: Default::default(),
         name: "tdd-cycle".to_string(),
         roles: vec![crate::project_config::OrchestrationRoleConfig {
             agent: None,
@@ -38549,6 +38611,7 @@ pub fn render_new_pane_orchestration_name_collision_to_buffer(
     let orchestrations = vec![OrchestrationConfig {
         default: false,
         on_demand: false,
+        branches: Default::default(),
         name: "tdd-cycle".to_string(),
         roles: vec![crate::project_config::OrchestrationRoleConfig {
             agent: None,
@@ -38672,6 +38735,7 @@ mod tests {
             name: "team".to_string(),
             default: false,
             on_demand: false,
+            branches: Default::default(),
             roles: vec![role("orchestrator", true), role("coder", false)],
         };
         let slot = |role_index: usize, pane_id: &str, is_start_role: bool| OrchestrationRoleSlot {
@@ -39562,6 +39626,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -39631,6 +39696,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -39718,6 +39784,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -39945,6 +40012,7 @@ mod tests {
         let cfg = |name: &str| OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -40061,6 +40129,7 @@ mod tests {
         let cfg = |name: &str| OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -40615,6 +40684,7 @@ mod tests {
         let cfg = |name: &str| OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -43231,6 +43301,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "tdd-cycle".into(),
             roles: vec![
                 mk_role("orch", true),
@@ -43813,6 +43884,7 @@ mod tests {
         let local = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "review".into(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -44287,6 +44359,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "code-review".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -44319,7 +44392,7 @@ mod tests {
             ],
         };
 
-        let content = build_orchestrator_context(&config, false);
+        let content = build_orchestrator_context(&config, None);
 
         // Contains the orchestrator's own template.
         assert!(content.contains("You coordinate the team."));
@@ -44460,6 +44533,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "test".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -44483,7 +44557,7 @@ mod tests {
             ],
         };
 
-        let content = build_orchestrator_context(&config, false);
+        let content = build_orchestrator_context(&config, None);
         // Starts directly with available agents (no template preamble).
         assert!(content.starts_with("## Available agents"));
         assert!(content.contains("**worker**: Does work"));
@@ -44496,6 +44570,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "test".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -44521,7 +44596,7 @@ mod tests {
 
         let dir = tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
-        let prompt = prepare_orchestrator_prompt(&config, cwd, None, Attendance::Attended, false);
+        let prompt = prepare_orchestrator_prompt(&config, cwd, None, Attendance::Attended);
         assert!(prompt.is_some());
         let published = prompt.unwrap();
         let prompt = published.prompt;
@@ -44553,6 +44628,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "test".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -44564,15 +44640,13 @@ mod tests {
                 clear: true,
             }],
         };
-        let first =
-            prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended, false)
-                .expect("first publish");
+        let first = prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended)
+            .expect("first publish");
         let mut slot = Some(first.context_path.clone());
         let rearmed = crate::orchestrator_context::reassert_orchestrator_prompt(
             &config,
             cwd,
             slot.as_deref(),
-            false,
         )
         .expect("re-armed");
         assert_ne!(rearmed.context_path, first.context_path);
@@ -44720,6 +44794,7 @@ mod tests {
             .map(|name| OrchestrationConfig {
                 default: false,
                 on_demand: false,
+                branches: Default::default(),
                 name: (*name).to_string(),
                 roles: Vec::new(),
             })
@@ -44786,6 +44861,7 @@ mod tests {
         .map(|name| OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: (*name).to_string(),
             roles: Vec::new(),
         })
@@ -48139,6 +48215,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -48889,6 +48966,7 @@ mod tests {
         let three_role_orch = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "orch".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -52642,6 +52720,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -55005,6 +55084,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: CONFIG_NAME.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -59251,6 +59331,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -61659,6 +61740,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![role("orchestrator", true), role("worker", false)],
         };
@@ -61762,6 +61844,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![role("orchestrator", true), role("worker", false)],
         };
@@ -61869,6 +61952,7 @@ mod tests {
                 let other = OrchestrationConfig {
                     default: false,
                     on_demand: false,
+                    branches: Default::default(),
                     name: "unaffected".into(),
                     roles: vec![role("orchestrator", true)],
                 };
@@ -65798,6 +65882,7 @@ mod pane_closure_tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![role("lead", true), role("coder", false)],
         }
@@ -66072,6 +66157,7 @@ mod config_drift_tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: roles
                 .iter()

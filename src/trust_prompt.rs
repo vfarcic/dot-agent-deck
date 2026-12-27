@@ -1014,6 +1014,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![role("orchestrator", "cat"), role("coder", coder_command)],
         }

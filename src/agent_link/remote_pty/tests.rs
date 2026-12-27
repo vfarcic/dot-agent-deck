@@ -3788,6 +3788,7 @@ fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
         branch: None,
         subdir: None,
         commit: None,
+        new_branches: None,
     });
     let _checkout = session.start_generation(spec, None, true).unwrap();
     assert!(session.core.checking_out());
@@ -4820,6 +4821,7 @@ fn restart_022_a_pane_restart_after_adoption_starts_in_the_clone() {
         branch: Some("feature".into()),
         subdir: Some("packages/app".into()),
         commit: None,
+        new_branches: None,
     }));
     first
         .spawn_agent(SpawnOptions {
@@ -4978,6 +4980,7 @@ fn start_006_a_clone_that_fails_ends_the_pane_as_a_start_that_failed() {
             branch: None,
             subdir: None,
             commit: None,
+            new_branches: None,
         }),
     );
     let id = registry
@@ -5363,6 +5366,7 @@ fn restart_057_an_adopted_agent_is_asked_to_redraw_only_once_it_ran() {
             branch: None,
             subdir: None,
             commit: None,
+            new_branches: None,
         });
         let mut pty = next
             .adopt(1, "scripted-boot".into(), plain_start("exec cat"))

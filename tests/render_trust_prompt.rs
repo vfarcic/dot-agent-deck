@@ -35,6 +35,7 @@ fn orchestration(roles: Vec<OrchestrationRoleConfig>) -> OrchestrationConfig {
     OrchestrationConfig {
         default: false,
         on_demand: false,
+        branches: Default::default(),
         name: "team".to_string(),
         roles,
     }

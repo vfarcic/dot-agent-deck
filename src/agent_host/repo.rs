@@ -11,7 +11,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::agent_link::frame::{Checkout, RepositoryQuestion};
+use crate::agent_link::frame::{Checkout, NewBranches, RepositoryQuestion};
 
 /// What the host asks of the child, in the folder `work`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -162,6 +162,10 @@ fn clone(
     for (key, value) in DEFAULT_IDENTITY {
         git(made, &["config", "--local", key, value])?;
     }
+    if let Some(new) = &checkout.new_branches {
+        create(made, new)?;
+        say(&format!("created {}", new.names.join(", ")));
+    }
     // A repository with no commit yet has nothing to name.
     if let (Ok(commit), Ok(branch)) = (
         git(made, &["rev-parse", "--short=12", "HEAD"]),
@@ -170,6 +174,65 @@ fn clone(
         say(&format!("checked out {branch} at {commit}"));
     }
     Ok(())
+}
+
+/// The most of git's own words in the reason [`create`] gives.
+const MAX_SAID: usize = 600;
+
+/// PRD #2662 M9f: create the branches `new` in the repository `made` was
+/// cloned from: all of them, each new there, or none. The ones that start a
+/// run start with a commit of its own, so a run whose host was lost after
+/// they were created finds them again. The clone stays where it is: the agent
+/// starts from the files that were approved, and changes branch itself.
+fn create(made: &Path, new: &NewBranches) -> Result<(), String> {
+    let fetched = |branch: &str| {
+        let head = format!("refs/heads/{branch}");
+        git(made, &["fetch", "--quiet", "--no-tags", "origin", &head])
+    };
+    let message = format!("Start of DOT Deck run {}", new.run);
+    let started = match &new.from {
+        None => {
+            let commit = ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", &message];
+            git(made, &commit)
+        }
+        Some(base) => fetched(base).and_then(|_| git(made, &["rev-parse", "FETCH_HEAD"])),
+    };
+    let created = started.and_then(|start| {
+        let mut args = vec!["push".to_string(), "--quiet".into(), "--atomic".into()];
+        let heads = || new.names.iter().map(|name| format!("refs/heads/{name}"));
+        // Nothing expected there: a branch of the name refuses them all.
+        args.extend(heads().map(|head| format!("--force-with-lease={head}:")));
+        args.push("origin".into());
+        args.extend(heads().map(|head| format!("{start}:{head}")));
+        git(made, &args.iter().map(String::as_str).collect::<Vec<_>>())
+    });
+    let Err(why) = created else {
+        return Ok(());
+    };
+    let ours = |branch: &String| {
+        fetched(branch)?;
+        let of_the_run = ["log", "--format=%H", "--fixed-strings", "--grep", &message];
+        git(made, &[&of_the_run[..], &["HEAD..FETCH_HEAD"]].concat())
+    };
+    if new
+        .names
+        .first()
+        .is_some_and(|b| ours(b).is_ok_and(|found| !found.is_empty()))
+    {
+        return Ok(());
+    }
+    let next = match new.from {
+        None => {
+            "the team's branches could not be created in the repository, so its orchestrator \
+                 was not started. Close the team and start it again: it gets new branches"
+        }
+        Some(_) => "its branch could not be created in the repository",
+    };
+    let said: String = crate::untrusted_text::visible(&guarded(&why))
+        .chars()
+        .take(MAX_SAID)
+        .collect();
+    Err(format!("{next}. git said: \"{said}\""))
 }
 
 /// Run git in `dir`: what it printed, or why it failed. It asks nobody for
@@ -274,6 +337,7 @@ mod tests {
                 branch: branch.map(Into::into),
                 subdir: subdir.map(Into::into),
                 commit: None,
+                new_branches: None,
             }
         }
 
@@ -361,6 +425,139 @@ mod tests {
         let why = f.clone(&checkout).unwrap_err();
         assert!(why.contains("start it again"), "{why}");
         assert!(f.holds().is_empty());
+    }
+
+    fn claim(f: &Fixture, run: &str, names: &[&str], from: Option<&str>) -> Checkout {
+        Checkout {
+            commit: from.is_none().then(|| f.main.clone()),
+            new_branches: Some(NewBranches {
+                run: run.into(),
+                names: names.iter().map(|name| name.to_string()).collect(),
+                from: from.map(Into::into),
+            }),
+            ..f.checkout(None, None)
+        }
+    }
+
+    impl Fixture {
+        /// The repository's branches but for the two it began with, each with
+        /// its commit.
+        fn branches(&self) -> Vec<(String, String)> {
+            let format = "--format=%(refname:short) %(objectname)";
+            let at = self.root.join("remote");
+            let all = git(&at, &self.root, &["for-each-ref", format, "refs/heads"]);
+            let all = all.lines().filter_map(|line| line.split_once(' '));
+            all.filter(|(name, _)| !["main", "feature/x"].contains(name))
+                .map(|(name, commit)| (name.to_string(), commit.to_string()))
+                .collect()
+        }
+    }
+
+    /// Scenario: The host of a team's orchestrator creates the run's branches: both start with one commit of the run's own, on the approved one, and its clone stays at the approved commit. The host is lost and another takes its place: it finds them to be its own and moves neither. A worker that joins later, after the orchestrator pushed work, gets a branch that starts with that work, asked for twice as well.
+    #[spec("substrate/branches/002")]
+    #[test]
+    fn branches_002_a_runs_branches_are_created_once() {
+        let f = Fixture::new();
+        let (remote, at) = (f.root.join("remote"), f.work.join("widgets"));
+        let team = claim(&f, "run-1", &["deck/1/base", "deck/1/coder"], None);
+        f.clone(&team).expect("created");
+        let made = f.branches();
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[0].1, made[1].1);
+        let of = |rev: &str| git(&remote, &f.root, &["rev-parse", rev]);
+        assert_eq!(of("deck/1/base^"), f.main);
+        assert_eq!(of("deck/1/base^{tree}"), of("main^{tree}"));
+        assert_eq!(git(&at, &f.root, &["rev-parse", "HEAD"]), f.main);
+        assert_eq!(git(&at, &f.root, &["branch", "--show-current"]), "main");
+
+        std::fs::remove_dir_all(&at).unwrap();
+        f.clone(&team).expect("its own");
+        assert_eq!(f.branches(), made);
+
+        git(&at, &f.root, &["switch", "-q", "deck/1/base"]);
+        let work = commit(&at, &f.root, "plan.txt");
+        git(&at, &f.root, &["push", "-q", "origin", "deck/1/base"]);
+        for _ in 0..2 {
+            std::fs::remove_dir_all(&at).unwrap();
+            f.clone(&claim(&f, "run-1", &["deck/1/late"], Some("deck/1/base")))
+                .expect("joined");
+            assert_eq!(of("deck/1/late"), work);
+        }
+    }
+
+    /// Scenario: One of the names a run wants is taken, then a branch stands where they need a folder, then the repository takes no push. Each time none of the run's branches is there afterwards, nothing is left of the clone, and the reason says to close the team and start it again, and what git said: whole, or cut when it is long, with the control characters written out and a token hidden.
+    #[spec("substrate/branches/002")]
+    #[test]
+    fn branches_002_a_refused_claim_creates_none_and_says_what_git_said() {
+        let f = Fixture::new();
+        let remote = f.root.join("remote");
+        let names = ["deck/1/base", "deck/1/coder"];
+        let refused = |said: &str| {
+            let before = f.branches();
+            let why = f.clone(&claim(&f, "run-1", &names, None)).unwrap_err();
+            assert_eq!(f.branches(), before);
+            assert!(f.holds().is_empty(), "{:?}", f.holds());
+            assert!(why.contains("Close the team and start it again"), "{why}");
+            assert!(why.contains(said), "{why}");
+            why
+        };
+        git(&remote, &f.root, &["branch", "deck/1/coder"]);
+        refused("deck/1/coder");
+        git(&remote, &f.root, &["branch", "-D", "deck/1/coder"]);
+        git(&remote, &f.root, &["branch", "deck"]);
+        refused("deck");
+        git(&remote, &f.root, &["branch", "-D", "deck"]);
+
+        let hook = remote.join(".git/hooks/pre-receive");
+        let token = format!("ghp_{}", "D".repeat(40));
+        let long = "x".repeat(3 * MAX_SAID);
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\nprintf 'NO\\033[31mPUSH {token} {long}\\n' >&2\nexit 1\n"),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let why = refused("PUSH");
+        assert!(!why.contains("DDDD") && why.contains(HIDDEN), "{why}");
+        assert!(!why.contains('\u{1b}'), "{why}");
+        assert!(why.chars().count() < 2 * MAX_SAID, "{why}");
+    }
+
+    /// Scenario: Two runs ask for the same names at the same moment, again and again. One gets them all and the other none, and every branch is the winner's.
+    #[spec("substrate/branches/002")]
+    #[test]
+    fn branches_002_of_two_claims_at_once_one_gets_all() {
+        for round in 0..5 {
+            let f = Fixture::new();
+            let names = ["deck/1/base", "deck/1/coder", "deck/1/tester"];
+            let line = std::sync::Barrier::new(2);
+            let won = std::thread::scope(|scope| {
+                let runs = ["run-a", "run-b"].map(|run| {
+                    let (f, line) = (&f, &line);
+                    scope.spawn(move || {
+                        let work = f.root.join(run);
+                        std::fs::create_dir(&work).unwrap();
+                        let asked = claim(f, run, &names, None);
+                        line.wait();
+                        check_out(&work, &asked, &mut |_| {}).is_ok()
+                    })
+                });
+                runs.map(|run| run.join().unwrap())
+            });
+            assert_ne!(won[0], won[1], "round {round}");
+            let made = f.branches();
+            assert_eq!(made.len(), 3, "{made:?}");
+            assert!(made.iter().all(|(_, commit)| *commit == made[0].1));
+            let winner = if won[0] { "run-a" } else { "run-b" };
+            let said = git(
+                &f.root.join("remote"),
+                &f.root,
+                &["log", "-1", "--format=%s", "deck/1/base"],
+            );
+            assert!(said.ends_with(winner), "{said}");
+        }
     }
 
     /// Scenario: The repository is not there, then the branch is not, then the subdirectory. Each time the clone fails naming what is missing, and leaves nothing in the work folder.

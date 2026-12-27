@@ -664,6 +664,24 @@ pub struct Checkout {
     /// approved; the branch's newest when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// PRD #2662 M9f: the branches the host creates in the repository before
+    /// the agent starts, which does not start without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_branches: Option<NewBranches>,
+}
+
+/// PRD #2662 M9f: branches a team's agent needs, to be created all at once or
+/// not at all ([`Checkout::new_branches`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewBranches {
+    /// What names the run in the message of the commit its branches start
+    /// with, so a host that asks again finds them to be its own.
+    pub run: String,
+    pub names: Vec<String>,
+    /// The branch of the run they start from, for a role that joins it.
+    /// Absent for the orchestrator, whose branches start the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 fn is_zero(value: &u64) -> bool {

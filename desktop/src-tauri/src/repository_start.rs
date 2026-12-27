@@ -35,6 +35,7 @@ pub(crate) struct ReviewedStart {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ReviewedRepository {
     url: String,
+    branch: Option<String>,
     commit: String,
     starts: Vec<ReviewedStart>,
 }
@@ -48,6 +49,7 @@ impl From<ResolvedRepository> for ReviewedRepository {
         Self {
             starts: starts.collect(),
             url: found.url,
+            branch: found.branch,
             commit: found.commit,
         }
     }
@@ -112,6 +114,32 @@ async fn resolve_on(
         client.resolve_repository(repository, command, None).await
     });
     Ok(found.await?.into())
+}
+
+/// `start`, one of those the repository at `url` was read to have, with its
+/// team's branches named by `base` and `role`, or why they cannot be.
+#[tauri::command]
+pub(crate) fn desktop_name_repository_branches(
+    webview: Webview,
+    url: String,
+    branch: Option<String>,
+    commit: String,
+    start: RepositoryStart,
+    base: String,
+    role: String,
+) -> Result<ReviewedStart, String> {
+    crate::ensure_main_webview(&webview)?;
+    let start = words::with_branches(&start, &base, &role)?;
+    let of = ResolvedRepository {
+        url,
+        branch,
+        commit,
+        starts: Vec::new(),
+    };
+    Ok(ReviewedStart {
+        review: words::review(&of, &start),
+        start,
+    })
 }
 
 /// Have the deck prepare `start`, which a person approves as the review
@@ -223,6 +251,10 @@ mod tests {
             words::LOOK_AGAIN.to_string(),
             words::REVIEW_TITLE.to_string(),
             words::WAITING_TITLE.to_string(),
+            words::ADVANCED.to_string(),
+            words::BASE_BRANCH.to_string(),
+            words::WORKER_BRANCHES.to_string(),
+            words::BRANCHES_NOTE.to_string(),
         ] {
             assert!(
                 copy.contains(&text),

@@ -4107,6 +4107,10 @@ pub enum AttachRequest {
         /// The team's task.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
+        /// How a team's branches are named, in place of what its project file
+        /// says, for this start alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branches: Option<crate::project_config::BranchPatterns>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approve: Option<u64>,
         /// The caller says it runs in an agent's pane of another deck: it may
@@ -5072,6 +5076,11 @@ pub struct AttachResponse {
     /// + optional, no [`PROTOCOL_VERSION`] bump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatched_worktree: Option<String>,
+    /// PRD #2662 M9f: its answer for a team started from a repository, when
+    /// the orchestrator is among the panes: the branches the team made there,
+    /// which the close leaves. Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_branches: Option<crate::substrate::repository::LeftBranches>,
     /// PRD #819 M2: the answer to [`AttachRequest::ListProjects`]. `None` on
     /// every other response. Additive + optional, so the field itself is
     /// forward-compatible in both directions; the `PROTOCOL_VERSION` bump this
@@ -7553,6 +7562,7 @@ async fn repository_request(
             command,
             agent_type,
             task,
+            branches,
             approve,
             from_agent_pane,
         } => {
@@ -7577,6 +7587,7 @@ async fn repository_request(
                 digest,
                 what,
                 task,
+                branches,
                 approve,
                 agent: by_agent.then_some(Asker {
                     verb: VERB,
@@ -11794,6 +11805,7 @@ async fn handle_connection(
                 &pane_ids,
             )
             .map(|path| path.to_string_lossy().into_owned());
+            resp.left_branches = registry.left_branches(pane_ids).await;
             write_resp(&mut stream, &resp).await?
         }
         // PRD #819 M3. `ListProjects` answers from what the daemon already
@@ -11925,7 +11937,6 @@ async fn handle_connection(
                     let deadline =
                         tokio::time::Instant::now() + crate::project_resolve::PREPARE_DEADLINE;
                     let work_deadline = deadline.into_std();
-                    let sandboxed = registry.deck_kind().is_cluster();
                     match crate::project_resolve::run_bounded_answer(deadline, move |latch| {
                         crate::project_resolve::prepare_orchestration_before(
                             &path,
@@ -11936,7 +11947,6 @@ async fn handle_connection(
                             Some(work_deadline),
                             &std::time::Instant::now,
                             Some(latch),
-                            sandboxed,
                         )
                     })
                     .await
@@ -15074,6 +15084,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "loop".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -15085,17 +15096,12 @@ mod tests {
                 clear: false,
             }],
         };
-        let startup = prepare_orchestrator_prompt(
-            &config,
-            &cwd,
-            Some("TASK-ALPHA"),
-            Attendance::Unattended,
-            false,
-        )
-        .expect("published")
-        .context_path;
+        let startup =
+            prepare_orchestrator_prompt(&config, &cwd, Some("TASK-ALPHA"), Attendance::Unattended)
+                .expect("published")
+                .context_path;
         let rearm = |known: &std::path::Path| {
-            reassert_orchestrator_prompt(&config, &cwd, Some(known), false)
+            reassert_orchestrator_prompt(&config, &cwd, Some(known))
                 .expect("re-armed")
                 .context_path
         };

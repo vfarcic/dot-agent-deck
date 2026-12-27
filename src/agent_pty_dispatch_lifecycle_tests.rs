@@ -182,6 +182,7 @@ pub(super) async fn dispatch_orchestration(
             config: Box::new(OrchestrationConfig {
                 default: false,
                 on_demand: false,
+                branches: Default::default(),
                 name: name.to_string(),
                 roles: vec![OrchestrationRoleConfig {
                     agent: None,

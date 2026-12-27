@@ -52,6 +52,7 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     const shown = await screen.findByTestId("repository-review-body");
     for (const text of ["3f1c0e8a5b7d", "New: no person has approved it", "Command: claude", "Secret agent-logins", APPROVES]) expect(shown).toHaveTextContent(text);
     expect(runtime.runAction).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Advanced" })).toBeNull();
     await press("Start");
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith({
       type: "start_agent",
@@ -78,6 +79,39 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     await press("Start");
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_repository_team", deckId: CLUSTER, start: expect.objectContaining({ orchestration: "build" }), projectDir: expect.stringContaining("repository-runs") })));
     expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, task: "Fix the build." }, expect.any(String), expect.objectContaining({ orchestration: "build" }), true);
+  });
+
+  /** Scenario: Review a team, whose base branch and coder's branch are shown. Advanced, opened with b, holds both patterns; Escape leaves them as they are. One without {run} is refused there with the rule, and a letter typed there starts nothing. A usable one is used: the review shows the branches it makes, and Start sends them. A single agent has no Advanced. */
+  it("substrate/branches/005: Advanced names the branches of one start", async () => {
+    const runtime = runtimeWith();
+    const start = vi.spyOn(runtime.repositoryStart, "start");
+    await open(runtime);
+    type("new-agent-repository", URL);
+    fireEvent.click(screen.getByTestId("new-agent-team"));
+    review();
+    expect(await screen.findByTestId("repository-review-body")).toHaveTextContent("Base branch: deck/build/{run}/base");
+    const dialog = screen.getByTestId("repository-review");
+    const armed = () => waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"));
+    await armed();
+    fireEvent.keyDown(dialog, { key: "b" });
+    expect(screen.getByLabelText("Worker branches")).toHaveValue("deck/{orchestration}/{run}/{role}");
+    fireEvent.keyDown(screen.getByLabelText("Base branch"), { key: "Escape" });
+    expect(screen.getByTestId("repository-review-body")).toHaveTextContent("Base branch: deck/build/{run}/base");
+    await press("Advanced");
+    const base = screen.getByLabelText("Base branch");
+    fireEvent.keyDown(base, { key: "s" });
+    fireEvent.keyUp(base, { key: "s" });
+    fireEvent.change(base, { target: { value: "mine" } });
+    fireEvent.keyDown(base, { key: "Enter" });
+    fireEvent.keyUp(base, { key: "Enter" });
+    expect(await screen.findByTestId("repository-review-said")).toHaveTextContent("needs {run}");
+    expect(start).not.toHaveBeenCalled();
+    fireEvent.change(base, { target: { value: "mine/{run}" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use" }));
+    expect(await screen.findByTestId("repository-review-body")).toHaveTextContent("Base branch: mine/{run}");
+    expect(screen.queryByTestId("repository-review-said")).toBeNull();
+    await press("Start");
+    await waitFor(() => expect(start).toHaveBeenCalledWith(CLUSTER, expect.anything(), expect.any(String), expect.objectContaining({ branches: { base: "mine/{run}", role: "deck/{orchestration}/{run}/{role}" } }), true));
   });
 
   /** Scenario: Press Review on a repository the deck is still reading. The dialog says so and Cancel goes back to the form with everything typed, and an answer that comes later opens nothing. */

@@ -267,6 +267,9 @@ struct Snapshot {
     /// Issue #929: the on-demand instance the reporting pane holds, if any,
     /// so its report says it stays open until the orchestrator closes it.
     on_demand_instance: Option<String>,
+    /// PRD #2662 M9f: the folder its team was started in, as its tasks read
+    /// it.
+    project: Option<String>,
 }
 
 async fn snapshot(state: &RwLock<AppState>, pane_id: &str) -> Snapshot {
@@ -287,6 +290,7 @@ impl Snapshot {
                 .on_demand_instances
                 .of_pane(pane_id)
                 .map(|instance| instance.name.clone()),
+            project: state.pane_cwd_map.get(pane_id).cloned(),
         }
     }
 }
@@ -562,6 +566,7 @@ async fn transact(
                         cwd: cwd.clone(),
                         worker_agent,
                         on_demand_instance: snap.on_demand_instance.clone(),
+                        project: snap.project.clone(),
                     },
                 )
                 .await;
@@ -651,6 +656,8 @@ struct SaveContext {
     worker_agent: String,
     /// Issue #929: the on-demand instance that reports, if it is one.
     on_demand_instance: Option<String>,
+    /// PRD #2662 M9f: the folder its team was started in.
+    project: Option<String>,
 }
 
 /// Spawn the save task under its supervisor, and wait for the result the
@@ -1043,6 +1050,10 @@ async fn save(
             role: claimed.role.clone().unwrap_or_else(|| "worker".to_string()),
             cwd: ctx.cwd.clone(),
             on_demand_instance: ctx.on_demand_instance.clone(),
+            branches: match claimed.role.as_deref() {
+                Some(role) => registry.worker_branches(ctx.project.as_deref(), role).await,
+                None => None,
+            },
         },
         ClaimMode::Uncorrelated => crate::state::ReportPost::Note {
             role: ctx.role.clone(),

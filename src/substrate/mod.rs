@@ -48,6 +48,7 @@ pub mod settings;
 pub mod sleep;
 #[cfg(unix)]
 pub mod sleep_monitor;
+pub mod team_branches;
 #[cfg(feature = "e2e")]
 pub mod test_hooks;
 

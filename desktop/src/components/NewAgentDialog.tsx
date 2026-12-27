@@ -1970,6 +1970,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
             if (mounted.current) startReviewed(answer.prepared, start);
           }}
           revoke={(url) => repositoryApi.revoke(deck.deckId, url)}
+          nameBranches={repositoryApi.nameBranches}
           onBack={(refusal) => {
             setReviewing(undefined);
             if (refusal !== undefined) failStart(new Error(refusal));

@@ -134,6 +134,7 @@ fn remit_config() -> OrchestrationConfig {
     OrchestrationConfig {
         default: false,
         on_demand: false,
+        branches: Default::default(),
         name: "remit".to_string(),
         roles: vec![
             role("orchestrator", "claude", true),

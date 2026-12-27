@@ -9,13 +9,13 @@ expression: seen(&ui)
                                                                                                     
                                                                                                     
                                                                                                     
-                                                                                                    
  ┌ Review what starts ────────────────────────────────────────────────────────────────────────────┐ 
  │ Team: build                                                                                    │ 
  │ Repository: https://github.com/acme/widgets                                                    │ 
  │ Branch: main                                                                                   │ 
  │ Commit: 3f1c0e8a5b7d2946c1e0f3a8b6d4297510acbe88                                               │ 
  │ Folder: the repository's top                                                                   │ 
+ │ Base branch: deck/build/{run}/base, where {run} is new for every start                         │ 
  │                                                                                                │ 
  │ Changed since the last start, without asking:                                                  │ 
  │   • role lead's prompt changed                                                                 │ 
@@ -37,9 +37,10 @@ expression: seen(&ui)
  │   Credential: Claude subscription for api.anthropic.com from Secret agent-logins, sent as      │ 
  │               "Authorization: Bearer …"                                                        │ 
  │   Permissions from: .claude/settings.json                                                      │ 
+ │   Branch: deck/build/{run}/coder                                                               │ 
  │                                                                                                │ 
  │ Already approved on this deck: Start starts it.                                                │ 
  │                                                                                                │ 
- │ [Start s] [Revoke trust r] [Back Esc]                                                          │ 
+ │ [Start s] [Advanced b] [Revoke trust r] [Back Esc]                                             │ 
  │                                                                                                │ 
  └────────────────────────────────────────────────────────────────────────────────────────────────┘

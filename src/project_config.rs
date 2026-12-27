@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::event::AgentType;
 use crate::inbox::{OrchestrationSubscriptions, RoleSubscriptions, Subscriptions};
@@ -301,7 +301,30 @@ pub struct OrchestrationConfig {
     /// daemon that advertises
     /// [`crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`].
     pub on_demand: bool,
+    /// PRD #2662 M9f: how the branches of a team started from a repository
+    /// are named ([`crate::substrate::team_branches`]). A deck on a machine
+    /// names none.
+    pub branches: BranchPatterns,
     pub roles: Vec<OrchestrationRoleConfig>,
+}
+
+/// PRD #2662 M9f: `[orchestrations.branches]`. A branch is its pattern with
+/// `{orchestration}`, `{run}` and, for a worker's, `{role}` filled in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchPatterns {
+    /// The orchestrator's branch.
+    pub base: String,
+    /// Each worker's.
+    pub role: String,
+}
+
+impl Default for BranchPatterns {
+    fn default() -> Self {
+        Self {
+            base: "deck/{orchestration}/{run}/base".into(),
+            role: "deck/{orchestration}/{run}/{role}".into(),
+        }
+    }
 }
 
 /// PRD #111: minimal description of one occupied role slot, as seen by
@@ -465,6 +488,7 @@ impl OrchestrationConfig {
             // tab is a rebuild of panes that already exist, so nothing it
             // decides at open depends on this.
             on_demand: false,
+            branches: Default::default(),
             roles,
         }
     }
@@ -555,6 +579,10 @@ struct RawOrchestration {
     /// both inherit it (omitted) and turn it off (`false`).
     #[serde(default)]
     on_demand: Option<bool>,
+    /// PRD #2662 M9f. A pattern omitted in a block that `extends` another is
+    /// the parent's.
+    #[serde(default)]
+    branches: RawBranchPatterns,
     /// Issue #705: inherit another block's roles wholesale, then patch them.
     ///
     /// Exists because three orchestrations that differ only in each role's
@@ -575,6 +603,12 @@ struct RawOrchestration {
     subscribe: Option<Vec<String>>,
     #[serde(default)]
     roles: Vec<RawRole>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct RawBranchPatterns {
+    base: Option<String>,
+    role: Option<String>,
 }
 
 /// One role as written. Every field but `name` is optional, because in a block
@@ -712,10 +746,11 @@ fn resolve_orchestration_at(
     }
 
     let this = &raw[index];
-    let (base, base_subscriptions, base_on_demand): (
+    let (base, base_subscriptions, base_on_demand, base_branches): (
         Vec<OrchestrationRoleConfig>,
         OrchestrationSubscriptions,
         bool,
+        BranchPatterns,
     ) = match &this.extends {
         None => Default::default(),
         Some(parent) => {
@@ -776,6 +811,7 @@ fn resolve_orchestration_at(
                 parent.roles.clone(),
                 parent_subscriptions.clone(),
                 parent.on_demand,
+                parent.branches.clone(),
             )
         }
     };
@@ -787,6 +823,10 @@ fn resolve_orchestration_at(
             name: this.name.clone(),
             default: this.default,
             on_demand: this.on_demand.unwrap_or(base_on_demand),
+            branches: BranchPatterns {
+                base: this.branches.base.clone().unwrap_or(base_branches.base),
+                role: this.branches.role.clone().unwrap_or(base_branches.role),
+            },
             roles,
         },
         subscriptions,
@@ -1213,6 +1253,7 @@ mod tests {
             name: "team".to_string(),
             default: false,
             on_demand: false,
+            branches: Default::default(),
             roles: vec![role("orchestrator", true), role("coder", false)],
         };
         assert_eq!(

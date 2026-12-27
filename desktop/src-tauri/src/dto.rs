@@ -1680,6 +1680,27 @@ pub struct WorktreeCloseReport {
     /// recorded worktree, whatever its state. `null` means offer no such
     /// choice, which is what an older deck always gets.
     pub keep_worktree: Option<String>,
+    /// PRD #2662 M9f: what the close leaves in the repository its team was
+    /// started from.
+    pub left_branches: Option<LeftBranchesReport>,
+}
+
+/// PRD #2662 M9f: the branches a team leaves in its repository, in the TUI's
+/// words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftBranchesReport {
+    pub note: String,
+    /// The command that deletes them.
+    pub command: String,
+}
+
+impl From<dot_agent_deck::substrate::repository::LeftBranches> for LeftBranchesReport {
+    fn from(left: dot_agent_deck::substrate::repository::LeftBranches) -> Self {
+        Self {
+            note: left.note(),
+            command: left.delete_command().join("\n"),
+        }
+    }
 }
 
 /// What `desktop_run_action` rejects with (PRD #1223 audit F6).

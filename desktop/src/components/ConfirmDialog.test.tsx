@@ -54,6 +54,19 @@ describe("ConfirmDialog on the overlay stack", () => {
     expect(action).toHaveBeenCalledOnce();
   });
 
+  /** Scenario: close a team started from a repository. The question says what stays there and shows the command that deletes it; one with nothing left says neither. */
+  it("substrate/branches/006: says which branches a team leaves, and how to delete them", async () => {
+    const command = "git push https://github.com/acme/widgets --delete \\\n  refs/heads/deck/build/1a2b3c4d/base";
+    const left: ConfirmState = { ...STATE, worktreePreview: async () => ({ kept: null, keepWorktree: null, leftBranches: { note: "The team's branches stay.", command } }) };
+    const { rerender } = render(<ConfirmDialog state={left} onClose={vi.fn()} />);
+    const shown = await screen.findByTestId("left-branches");
+    expect(shown).toHaveTextContent("The team's branches stay.");
+    expect(shown.querySelector("pre")?.textContent).toBe(command);
+    rerender(<ConfirmDialog state={{ ...STATE, worktreePreview: async () => ({ kept: null, keepWorktree: null, leftBranches: null }) }} onClose={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: "Close agent" })).toBeEnabled();
+    expect(screen.queryByTestId("left-branches")).toBeNull();
+  });
+
   /**
    * Scenario (issues #1958 and #2436): a close whose preview names a worktree
    * the deck can keep shows an unticked "Keep the worktree" checkbox under the

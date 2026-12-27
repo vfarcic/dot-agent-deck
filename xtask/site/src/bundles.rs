@@ -64,6 +64,7 @@ pub const AREAS: &[Area] = &[
             "remote-*",
             "daemon-service",
             "substrate",
+            "substrate-teams",
             "substrate-credentials",
         ],
     },

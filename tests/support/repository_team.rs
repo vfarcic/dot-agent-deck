@@ -2,8 +2,9 @@
 //! start as a client makes it. Its roles are shells that run what is typed
 //! into them, so each one uses the deck's real CLI in its own sandbox.
 
-use crate::repository::{LIMIT, reading, request, runtime};
+use crate::repository::{LIMIT, reading, request, runtime, wait};
 use dot_agent_deck::daemon_client::DaemonClient;
+use dot_agent_deck::substrate::repository::LeftBranches;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
@@ -131,4 +132,127 @@ impl Pane {
             .unwrap();
         self.shows(&format!("DONE-{mark}:0"), LIMIT);
     }
+}
+
+/// `project` with a coder that starts fresh for every task.
+pub fn clearing(project: &str) -> String {
+    project.replace("clear = false", "clear = true")
+}
+
+/// Every text in `message`, one after the other.
+fn texts(message: &Value) -> String {
+    match message {
+        Value::String(text) => format!("{text}\n"),
+        Value::Array(all) => all.iter().map(texts).collect(),
+        Value::Object(all) => all.values().map(texts).collect(),
+        _ => String::new(),
+    }
+}
+
+/// Each `bash` block of `text` that names git, as one command line that fails
+/// when one of its lines does.
+fn blocks(text: &str) -> Vec<String> {
+    let blocks = text.split("```bash\n").skip(1);
+    let blocks = blocks.map(|rest| rest.split("```").next().unwrap());
+    blocks
+        .filter(|block| block.contains("git "))
+        .map(|block| {
+            let lines = block.lines().map(|line| format!("{{ {line}; }}"));
+            lines.collect::<Vec<_>>().join(" && ")
+        })
+        .collect()
+}
+
+/// The command in backticks in `text` that starts with `start`.
+fn command<'a>(text: &'a str, start: &str) -> &'a str {
+    let mut all = text.split('`');
+    all.find(|part| part.starts_with(start))
+        .unwrap_or_else(|| panic!("no {start:?} in\n{text}"))
+}
+
+/// Two tasks of the running team, its coder a [`clearing`] one, each handed
+/// over by the commands its messages give, typed into the panes; then the
+/// close question's list of branches, and its command. An agent starts within
+/// `starts`, and `git` runs in the repository.
+pub fn hands_over(socket: &Path, starts: Duration, git: &dyn Fn(&[&str]) -> String) {
+    let pane = |of: &str| {
+        let records = crate::common::agent_records_on(socket).into_iter();
+        let mut of = records.filter(|record| record.pane_id_env.as_deref() == Some(of));
+        let mut pane = Pane::of(socket, &of.next().expect("the pane's agent").id);
+        pane.shows("AT:", starts);
+        pane
+    };
+    let mut lead = pane("lead");
+    let told = texts(&json!(messages(socket, "lead")));
+    let on_base = command(&told, "git fetch origin && git switch");
+    lead.runs(on_base, "ON-BASE");
+    let push = command(&told, "git push origin deck/");
+    let base = push.rsplit(' ').next().unwrap();
+    let run = base.strip_suffix("/base").unwrap();
+    let own = format!("{run}/coder");
+    let made = || {
+        let all = format!("refs/heads/{run}");
+        let refs = git(&["for-each-ref", "--format=%(refname:short)", &all]);
+        refs.lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(made(), [base, &own]);
+
+    for round in ["ONE", "TWO"] {
+        let save = |file: &str| {
+            let file = format!("{file}-{round}");
+            format!("echo {round} > {file} && git add {file} && git commit -qm {file}")
+        };
+        let plan = format!("{} && {push}", save("plan"));
+        lead.runs(&plan, &format!("PLAN-{round}"));
+        let delegate = format!("delegate --to coder --task 'TASK-{round}'");
+        let deck = |line: &str| format!("\"$DOT_AGENT_DECK_EXE\" {line}");
+        lead.runs(&deck(&delegate), &format!("GIVEN-{round}"));
+        let task = || {
+            let mail = messages(socket, "coder").into_iter();
+            let mut mail = mail.map(|m| (m["id"].as_str().unwrap().to_string(), texts(&m)));
+            mail.find(|(_, text)| text.contains(&format!("TASK-{round}")))
+        };
+        assert!(wait(|| task().is_some()));
+        let (task, text) = task().unwrap();
+        let [before, after] = &blocks(&text)[..] else {
+            panic!("a block before the work and one after it:\n{text}");
+        };
+        let mut coder = pane("coder");
+        coder.runs(before, &format!("BEFORE-{round}"));
+        let there = match round {
+            "ONE" => "test -f plan-ONE && echo mine > left-over",
+            _ => "test -f plan-TWO && test -f left-over && ! git ls-files | grep left-over",
+        };
+        coder.runs(there, &format!("THERE-{round}"));
+        let work = format!("{} && {after}", save("work"));
+        coder.runs(&work, &format!("AFTER-{round}"));
+        let done = format!("work-done --task-id {task} --task 'It is written.'");
+        coder.runs(&deck(&done), &format!("REPORTED-{round}"));
+        let report = || {
+            let mut mail = messages(socket, "lead").into_iter();
+            mail.find(|m| m["provenance"]["task_id"] == task.as_str())
+        };
+        assert!(wait(|| report().is_some()));
+        let report = texts(&report().unwrap());
+        let merge = command(&report, "git fetch origin && git merge");
+        lead.runs(merge, &format!("MERGED-{round}"));
+        let merged = git(&["show", &format!("{base}:work-{round}")]);
+        assert_eq!(merged.trim(), round);
+        assert_eq!(made(), [base, &own], "the coder's branch is there again");
+        if round == "ONE" {
+            let delete = command(&report, "git push origin --delete");
+            lead.runs(delete, "DELETED");
+            assert_eq!(made(), [base]);
+        }
+    }
+
+    let left = request(
+        socket,
+        json!({"op":"dispatch-worktree-close-preview","pane_ids":["lead","coder"]}),
+    );
+    let left: LeftBranches = serde_json::from_value(left["left_branches"].clone()).unwrap();
+    assert_eq!(left.branches, [base, &own]);
+    let delete = left.delete_command().join("").replace('\\', "");
+    lead.runs(&delete, "CLEANED");
+    assert!(made().is_empty(), "{:?}", made());
 }

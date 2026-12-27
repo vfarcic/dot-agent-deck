@@ -921,6 +921,24 @@ none = []
 regex = []
 
 [[question]]
+id = "substrate-teams-01"
+page = "substrate-teams"
+question = "In .dot-agent-deck.toml, which table and keys set the names of the git branches a DOT Deck team started from a repository works on?"
+all = ["branches", "base", "role"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "substrate-teams-02"
+page = "substrate-teams"
+question = "A DOT Deck team started from a repository in an Agent Substrate cluster is finished and I close it. What happens to the git branches it made?"
+all = ["branch"]
+any = ["stay", "remain", "kept", "not deleted", "are left"]
+none = []
+regex = []
+
+[[question]]
 id = "remote-kubernetes-01"
 page = "remote-kubernetes"
 question = "Which dot-agent-deck command registers a DOT Deck installed in a Kubernetes cluster so I can open it from my laptop?"

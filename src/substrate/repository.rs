@@ -17,8 +17,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::settings::{SubstrateSettings, hidden_characters_refused, validate_value};
-use crate::agent_link::frame::Checkout;
+use super::team_branches::Team;
+use crate::agent_link::frame::{Checkout, NewBranches};
 use crate::agent_pty::SpawnOptions;
+use crate::project_config::BranchPatterns;
+use crate::untrusted_text::visible;
 
 /// How long the deck reads a repository at most, the wait for its turn and
 /// the start of a sandbox included.
@@ -48,6 +51,10 @@ pub struct RepositorySource {
     /// takes it from what it prepared.
     #[serde(skip)]
     pub commit: Option<String>,
+    /// The branches the agent's host creates first. Never on the wire, as the
+    /// commit.
+    #[serde(skip)]
+    pub new_branches: Option<NewBranches>,
 }
 
 /// PRD #2662 M9f: what starting from a repository would run, at its branch's
@@ -78,6 +85,10 @@ pub struct RepositoryStart {
     #[serde(default)]
     pub on_demand: bool,
     pub roles: Vec<RepositoryRole>,
+    /// How its branches are named; absent for a single agent, which has none
+    /// of the deck's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branches: Option<BranchPatterns>,
     pub trust: RepositoryTrust,
     /// What names everything above at this commit: a preparation gives it
     /// back, and is refused when the deck works out another one.
@@ -115,6 +126,18 @@ pub struct RepositoryRole {
     pub any_change: Option<String>,
 }
 
+impl RepositoryStart {
+    /// What its branches are named after; `None` for a single agent.
+    pub fn team(&self) -> Option<Team<'_>> {
+        let workers = self.roles.iter().filter(|role| !role.start);
+        Some(Team {
+            name: self.orchestration.as_deref()?,
+            workers: workers.map(|role| role.name.as_str()).collect(),
+            on_demand: self.on_demand,
+        })
+    }
+}
+
 /// Whether the deck starts it with nobody asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -149,6 +172,42 @@ pub struct PreparedRepositoryStart {
     /// What its roles are told that changed since the last start.
     #[serde(default)]
     pub news: Vec<String>,
+}
+
+/// PRD #2662 M9f: the branches a team made in its repository, which stay when
+/// it is closed. One the orchestrator deleted already is among them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftBranches {
+    pub url: String,
+    /// The team's base branch first.
+    pub branches: Vec<String>,
+}
+
+impl LeftBranches {
+    /// What a close says about them, before [`Self::delete_command`].
+    pub fn note(&self) -> String {
+        let base = self.branches.first().map(|base| visible(base));
+        format!(
+            "The team's branches stay in {}; the finished work is on {}. Once you have it, this \
+             deletes them, run in a clone:",
+            visible(&self.url),
+            base.unwrap_or_default()
+        )
+    }
+
+    /// The command that deletes them, a line for each. Full names, so that
+    /// one that is gone already stops nothing.
+    pub fn delete_command(&self) -> Vec<String> {
+        let quoted = |word: &str| crate::platform::paths::shell_quote_if_needed(&visible(word));
+        let mut lines = vec![format!("git push {} --delete", quoted(&self.url))];
+        for branch in &self.branches {
+            if let Some(last) = lines.last_mut() {
+                last.push_str(" \\");
+            }
+            lines.push(format!("  {}", quoted(&format!("refs/heads/{branch}"))));
+        }
+        lines
+    }
 }
 
 /// What came of a person's start ([`RepositoryStart`]).
@@ -389,6 +448,7 @@ impl RepositorySource {
             branch: branch.map(str::to_string),
             subdir: subdir.map(str::to_string),
             commit: self.commit.clone(),
+            new_branches: self.new_branches.clone(),
         })
     }
 
@@ -564,7 +624,7 @@ fn folder(url: &str) -> String {
 }
 
 /// Whether git takes `name` for a branch (`git check-ref-format --branch`).
-fn is_branch(name: &str) -> bool {
+pub(super) fn is_branch(name: &str) -> bool {
     let part = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock");
     name.len() <= 255
         && name != "@"

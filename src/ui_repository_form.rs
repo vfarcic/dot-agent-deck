@@ -103,6 +103,11 @@ pub enum Press {
     /// Approve what is shown, and start it unless an agent asked for it.
     Start,
     Revoke,
+    /// Open the names of the team's branches, and go to one of the two, use
+    /// what is typed, or leave them as they were.
+    Advanced,
+    Pattern(usize),
+    UseBranches,
     /// Refuse what an agent asked for.
     Deny,
     /// One step back: to the form, or out of it.
@@ -142,10 +147,48 @@ struct Reviewing {
     /// [`crate::trust_prompt::REQUEST_KEYS_ARM`]: from when it, or the team
     /// it shows, was first drawn, or the last key or click it ignored.
     drawn: Cell<Option<Instant>>,
+    /// The names of the team's branches while they are changed.
+    advanced: Option<Naming>,
     /// What is under way.
     busy: Option<&'static str>,
     /// What the last press ended with; `true` for a failure.
     said: Option<(String, bool)>,
+}
+
+/// **Advanced** in the review: how this start names its branches.
+struct Naming {
+    /// The base branch's pattern and the workers'.
+    values: [String; 2],
+    focused: usize,
+    /// Why they cannot be used.
+    refusal: Option<String>,
+}
+
+impl Naming {
+    const LABELS: [&'static str; 2] = [words::BASE_BRANCH, words::WORKER_BRANCHES];
+
+    fn focused_mut(&mut self) -> &mut String {
+        &mut self.values[self.focused]
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) -> Action {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Enter if self.focused == 1 => {
+                return Action::Repository(Press::UseBranches);
+            }
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down | KeyCode::Enter => {
+                self.focused = 1 - self.focused;
+            }
+            KeyCode::Char('u') if ctrl => self.focused_mut().clear(),
+            KeyCode::Backspace => {
+                self.focused_mut().pop();
+            }
+            KeyCode::Char(c) if !ctrl => self.focused_mut().push(c),
+            _ => {}
+        }
+        Action::Continue
+    }
 }
 
 impl Reviewing {
@@ -158,6 +201,7 @@ impl Reviewing {
             max_scroll: Cell::new(0),
             read: Cell::new(false),
             drawn: Cell::new(None),
+            advanced: None,
             busy: None,
             said: None,
         }
@@ -524,6 +568,7 @@ fn team_of(start: &RepositoryStart) -> OrchestrationConfig {
         name: start.orchestration.clone().unwrap_or_default(),
         default: start.default,
         on_demand: start.on_demand,
+        branches: Default::default(),
         roles: start.roles.iter().map(role).collect(),
     }
 }
@@ -718,15 +763,21 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
     if key.code == KeyCode::Esc {
         return Action::Repository(Press::Cancel);
     }
+    if let Step::Review(review) = &mut form.step
+        && let Some(naming) = &mut review.advanced
+    {
+        return naming.handle_key(key);
+    }
     if !matches!(form.step, Step::Form) {
         let asked = form.waiting.is_some();
         let page = 10;
         return match key.code {
-            KeyCode::Char('s' | 'a' | 'd' | 'r') if ignored => Action::Continue,
+            KeyCode::Char('s' | 'a' | 'd' | 'r' | 'b') if ignored => Action::Continue,
             KeyCode::Char('s') if !asked => Action::Repository(Press::Start),
             KeyCode::Char('a') if asked => Action::Repository(Press::Start),
             KeyCode::Char('d') if asked => Action::Repository(Press::Deny),
             KeyCode::Char('r') => Action::Repository(Press::Revoke),
+            KeyCode::Char('b') => Action::Repository(Press::Advanced),
             KeyCode::Right | KeyCode::Tab => Action::Repository(Press::Team(1)),
             KeyCode::Left | KeyCode::BackTab => Action::Repository(Press::Team(-1)),
             KeyCode::Down | KeyCode::Char('j') => Action::Repository(Press::Scroll(1)),
@@ -758,15 +809,20 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
 
 /// The first line of a paste, into the focused field.
 pub(super) fn paste(ui: &mut UiState, text: &str) {
-    if let Some(form) = ui.repository_form.as_mut()
-        && matches!(form.step, Step::Form)
-        && form.focused != Field::Start
-    {
-        let line = text.lines().next().unwrap_or_default();
-        let field = form.focused;
-        form.value_mut(field)
-            .extend(line.chars().filter(|c| !c.is_control()));
-    }
+    let Some(form) = ui.repository_form.as_mut() else {
+        return;
+    };
+    let field = form.focused;
+    let into = match &mut form.step {
+        Step::Form if field != Field::Start => form.value_mut(field),
+        Step::Review(review) => match &mut review.advanced {
+            Some(naming) => naming.focused_mut(),
+            None => return,
+        },
+        _ => return,
+    };
+    let line = text.lines().next().unwrap_or_default();
+    into.extend(line.chars().filter(|c| !c.is_control()));
 }
 
 /// Do what `press` asks.
@@ -774,6 +830,12 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
     let Some(form) = ui.repository_form.as_mut() else {
         return;
     };
+    if press == Press::Cancel
+        && let Step::Review(review) = &mut form.step
+        && review.advanced.take().is_some()
+    {
+        return;
+    }
     if press == Press::Cancel {
         // What an agent asked for keeps waiting.
         if matches!(form.step, Step::Form) || form.waiting.is_some() {
@@ -794,6 +856,7 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             Press::Review => form.read(),
             _ => {}
         },
+        Step::Review(review) if review.advanced.is_some() => name_branches(review, press),
         Step::Review(review) => match press {
             Press::Scroll(by) => {
                 let to = review.scroll.saturating_add_signed(by);
@@ -810,9 +873,44 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             Press::Start => form.approve(),
             Press::Revoke if review.start().is_some_and(|s| can_revoke(&s.trust)) => form.revoke(),
             Press::Deny => form.deny(),
+            Press::Advanced if form.waiting.is_none() => {
+                let named = review.start().and_then(|start| start.branches.clone());
+                review.advanced = named.map(|named| Naming {
+                    values: [named.base, named.role],
+                    focused: 0,
+                    refusal: None,
+                });
+            }
             _ => {}
         },
         Step::Reading { .. } | Step::Sent => {}
+    }
+}
+
+/// Do what `press` asks while the names of the branches are open. New ones are
+/// shown in the review, to be read from the start.
+fn name_branches(review: &mut Reviewing, press: Press) {
+    let Some(naming) = &mut review.advanced else {
+        return;
+    };
+    match press {
+        Press::Pattern(at) => naming.focused = at.min(1),
+        Press::UseBranches => {
+            let at = review.at;
+            let Some(start) = review.of.starts.get_mut(at) else {
+                return;
+            };
+            let [base, role] = &naming.values;
+            match words::with_branches(start, base, role) {
+                Ok(named) => {
+                    *start = named;
+                    review.advanced = None;
+                    review.show(at);
+                }
+                Err(why) => naming.refusal = Some(format!("{why}.")),
+            }
+        }
+        _ => {}
     }
 }
 
@@ -898,7 +996,7 @@ fn rows(lead: &str, text: &str, width: usize, style: Style) -> Vec<Line<'static>
 /// `text` as it is drawn: what is approved is read whole. A row ends after a
 /// single space where it can, and before several, which its end would hide.
 /// One pass, whatever `text` holds: it can come from a repository.
-fn wrapped(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrapped(text: &str, width: usize) -> Vec<String> {
     let text = Span::raw(text);
     let mut out = Vec::new();
     let (mut row, mut cells) = (String::new(), 0);
@@ -1043,12 +1141,78 @@ fn review_rows(form: &RepositoryForm, review: &Reviewing, width: usize) -> Vec<L
     out
 }
 
+/// **Advanced**: the two patterns, over the review.
+fn render_naming(frame: &mut Frame, area: Rect, naming: &Naming) -> Vec<(Action, Rect)> {
+    const WIDTH: usize = 72;
+    let above = rows(" ", words::BRANCHES_NOTE, WIDTH, text_dim());
+    let below = match &naming.refusal {
+        Some(why) => rows(" ", why, WIDTH, red()),
+        None => Vec::new(),
+    };
+    let first = above.len() + 1;
+    let inner = popup(
+        frame,
+        area,
+        words::ADVANCED,
+        76,
+        first + 3 + below.len() + 3,
+    );
+    let mut lines = above;
+    lines.push(Line::default());
+    let mut targets = Vec::new();
+    let at = 18;
+    let room = usize::from(inner.width).saturating_sub(at + 1).max(1);
+    for (i, (label, typed)) in Naming::LABELS.iter().zip(&naming.values).enumerate() {
+        let focused = i == naming.focused;
+        // The end of a long pattern, where the typing is.
+        let skipped = typed.chars().count().saturating_sub(room);
+        let value: String = typed.chars().skip(skipped).collect();
+        let y = inner.y + (first + i) as u16;
+        if y < body_of(inner).bottom() {
+            let row = Rect::new(inner.x, y, inner.width, 1);
+            targets.push((Action::Repository(Press::Pattern(i)), row));
+            if focused {
+                let x = inner.x + (at + value.width()) as u16;
+                frame.set_cursor_position(Position::new(x, y));
+            }
+        }
+        let style = if focused {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            text_dim()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {:<17}", format!("{label}:")), style),
+            Span::styled(value, text_primary()),
+        ]));
+    }
+    lines.push(Line::default());
+    lines.extend(below);
+    frame.render_widget(Paragraph::new(lines), body_of(inner));
+    let buttons = [
+        ("Use", "", Press::UseBranches, true),
+        ("Back", "", Press::Cancel, true),
+    ];
+    let enter = match naming.focused {
+        0 => "Enter: next",
+        _ => "Enter: use",
+    };
+    let keys = format!("Tab/↑↓: fields  {enter}  Ctrl+u: clear  Esc: back");
+    targets.extend(last_rows(frame, inner, &buttons, &keys));
+    targets
+}
+
 fn render_review(
     frame: &mut Frame,
     area: Rect,
     form: &RepositoryForm,
     review: &Reviewing,
 ) -> Vec<(Action, Rect)> {
+    if let Some(naming) = &review.advanced {
+        return render_naming(frame, area, naming);
+    }
     let full = 100u16.min(area.width.saturating_sub(2));
     let width = usize::from(full.saturating_sub(3)).max(1);
     let lines = review_rows(form, review, width);
@@ -1098,6 +1262,9 @@ fn render_review(
         ],
         None => vec![("Start", "s", Press::Start, idle && read)],
     };
+    if form.waiting.is_none() && review.start().is_some_and(|s| s.branches.is_some()) {
+        buttons.push((words::ADVANCED, "b", Press::Advanced, idle));
+    }
     if revoke {
         buttons.push(("Revoke trust", "r", Press::Revoke, true));
     }
@@ -1316,6 +1483,7 @@ mod tests {
             default: false,
             on_demand: false,
             roles: vec![role("lead", true), role("coder", false)],
+            branches: Some(Default::default()),
             trust,
             digest: format!("digest of {name}"),
             revision: 3,
@@ -1552,6 +1720,62 @@ mod tests {
         at(&mut ui, true, Some(Instant::now() - Duration::from_secs(1)));
         press(&mut ui, Press::Start);
         assert!(busy(&ui));
+    }
+
+    /// Scenario: the review of a team shows its base branch and its coder's. Pressing b opens Advanced with both patterns as they are; Esc leaves them. A pattern without {run} is refused there, naming the rule. Then a usable one is typed and used: the review shows the branches it makes, and is read from the start again. A start an agent asked for has no Advanced.
+    #[spec("substrate/branches/005")]
+    #[test]
+    fn branches_005_advanced_names_the_branches_of_one_start() {
+        let mut ui = reviewing(RepositoryTrust::New);
+        let text = seen(&ui);
+        assert!(
+            text.contains("Base branch: deck/build/{run}/base"),
+            "{text}"
+        );
+        assert!(text.contains("Branch: deck/build/{run}/coder"), "{text}");
+        keys(&mut ui, &[KeyCode::Char('b')]);
+        insta::assert_snapshot!("repository_branches", drawn(&ui, 100, 30).0);
+        keys(&mut ui, &[KeyCode::Esc]);
+        assert_eq!(seen(&ui), text);
+
+        keys(&mut ui, &[KeyCode::Char('b')]);
+        let ctrl_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        handle_key(ctrl_u, &mut ui);
+        type_text(&mut ui, "sab");
+        keys(&mut ui, &[KeyCode::Enter, KeyCode::Enter]);
+        let refused = drawn(&ui, 100, 30).0;
+        assert!(
+            flat(&refused).contains("`base` (sab) needs {run}"),
+            "{refused}"
+        );
+        assert!(!busy(&ui), "a letter typed is no answer");
+        keys(&mut ui, &[KeyCode::Tab]);
+        paste(&mut ui, "/{run}\nmore");
+        press(&mut ui, Press::UseBranches);
+        let Step::Review(review) = &form(&ui).step else {
+            panic!()
+        };
+        assert!(!review.read.get(), "it is to be read again");
+        let named = review.start().unwrap().branches.clone().unwrap();
+        assert_eq!(named.base, "sab/{run}");
+        let text = seen(&ui);
+        assert!(text.contains("Base branch: sab/{run}"), "{text}");
+        keys(&mut ui, &[KeyCode::Char('s')]);
+        assert!(busy(&ui));
+
+        let mut asked = reviewing(RepositoryTrust::New);
+        asked.repository_form.as_mut().unwrap().waiting = Some(TrustRequest {
+            id: 7,
+            project: URL.into(),
+            config_dir: String::new(),
+            orchestration: "team build".into(),
+            digest: "digest of build".into(),
+            asked_by: "dispatch".into(),
+            from_repository: true,
+        });
+        assert!(!seen(&asked).contains("[Advanced"));
+        keys(&mut asked, &[KeyCode::Char('b')]);
+        assert!(seen(&asked).contains("Role coder"));
     }
 
     /// Scenario: a repository holds two teams, the second its default. The review opens on the default, the arrow shows the other, and Start is for the one on the screen. The deck refuses it: the review stays with the reason. A role that does not start brings the form back with everything typed.

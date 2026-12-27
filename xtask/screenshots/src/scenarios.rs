@@ -557,6 +557,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "repository-branches",
+        description: "Advanced in that review: how this start names the team's branches.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "repository-review-news",
         description: "The review of an approved team that changed in a way that does not ask again, with Revoke trust beside Start.",
         clients: &[Client::Tui, Client::Desktop],
@@ -624,6 +629,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "substrate-close",
         description: "Closing an agent in Substrate: the question says that its sandbox and everything in it will be deleted.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-close-team",
+        description: "Closing a team started from a repository: the branches it leaves there, and the command that deletes them.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

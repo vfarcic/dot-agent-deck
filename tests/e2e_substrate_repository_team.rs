@@ -123,6 +123,48 @@ fn trust_008_a_team_from_a_branch_starts_at_the_commit_a_person_approved() {
     no_agent(socket);
 }
 
+/// Scenario: A team from a repository works as its messages tell it, each command typed into its agents' panes as it is written there. The lead switches to the base branch and pushes a plan; the coder, which starts fresh for every task, fetches the plan as its task says, commits and pushes, and the report has the lead merge the work and delete the coder's branch. The lead then gives a second task: the coder, in the same clone, fetches the lead's new work, still has the file its first task left uncommitted, and its branch is there again. Closing the team lists the branches the run made, and the command shown deletes them.
+#[spec("substrate/branches/007")]
+#[test]
+fn branches_007_a_team_hands_its_work_over_as_its_messages_say() {
+    let deck = deck();
+    commit(&deck, &clearing(&project_file("Write it.", "")));
+    let team = approved(&deck.socket);
+    for role in ["lead", "coder"] {
+        id(&start(&deck.socket, &from(), &team, role));
+    }
+    let repo = deck.root.join("fixture");
+    hands_over(&deck.socket, LIMIT, &|args| {
+        let out = common::fixture_git(&repo, &deck.root).args(args).output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    });
+}
+
+/// Scenario: A repository already has a branch where a run needs a folder for its own. The team's orchestrator reads start failed, with what to do and what git said, and the repository has no branch of the run.
+#[spec("substrate/branches/008")]
+#[test]
+fn branches_008_a_refused_claim_is_the_orchestrators_failed_start() {
+    let deck = deck();
+    let socket = &deck.socket;
+    commit(&deck, &project_file("Write it.", ""));
+    let repo = deck.root.join("fixture");
+    let git = |args: &[&str]| common::fixture_git(&repo, &deck.root).args(args).output();
+    assert!(git(&["branch", "deck"]).unwrap().status.success());
+    let team = approved(socket);
+    start(socket, &from(), &team, "lead");
+    let listed = || request(socket, json!({"op":"list-agents"}));
+    let failed = || {
+        let why = &listed()["ended_roles"][0]["placement"]["start_error"];
+        why.as_str().map(str::to_string)
+    };
+    assert!(wait(|| failed().is_some()), "{}", listed());
+    let why = failed().unwrap();
+    assert!(why.contains("Close the team and start it again"), "{why}");
+    assert!(why.contains("git said: \""), "{why}");
+    let refs = git(&["for-each-ref", "refs/heads/deck/"]).unwrap();
+    assert!(refs.stdout.is_empty());
+}
+
 /// Scenario: The lead of a team from a repository delegates a task to its coder, who confirms it. The deck's daemon is killed and started again. The coder, still running, reports the task and the lead gets the report once; the deck is killed again before the lead read it, and the lead gets the same report again under its own id. Then the lead gives the coder a second task, as before the restarts.
 #[spec("substrate/restart/073")]
 #[test]

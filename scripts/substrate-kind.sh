@@ -1168,12 +1168,13 @@ cmd_secret_delete() {
 # The stub upstream's code: logs each request's credential headers (dummy
 # values only) as one JSON line, and answers 401 so nothing mistakes it for a
 # provider. A path through fixture.git is the exception: with the dummy git
-# credential it serves a one-commit repository over git's smart HTTP, whose
-# commit the test makes again on its side (same content, author and dates).
+# credential it serves a one-commit repository over git's smart HTTP, pushes
+# included, whose commit the test makes again on its side (same content, author and dates).
 STUB_JS='const http = require("http");
 const { execSync, spawn } = require("child_process");
 execSync(`rm -rf /tmp/git && mkdir -p /tmp/git/fixture && cd /tmp/git/fixture &&
-  git init -q -b main && echo pushed > pushed.txt && git add pushed.txt && git commit -q -m fixture`,
+  git init -q -b main && echo pushed > pushed.txt && git add pushed.txt && git commit -q -m fixture &&
+  git config http.receivepack true`,
   { env: { ...process.env, HOME: "/tmp", GIT_AUTHOR_NAME: "DOT Deck", GIT_COMMITTER_NAME: "DOT Deck",
     GIT_AUTHOR_EMAIL: "dot-deck@example.invalid", GIT_COMMITTER_EMAIL: "dot-deck@example.invalid",
     GIT_AUTHOR_DATE: "1700000000 +0000", GIT_COMMITTER_DATE: "1700000000 +0000" } });

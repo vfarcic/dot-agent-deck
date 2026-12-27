@@ -4513,6 +4513,7 @@ async fn worktree_close_preview_on(
         Some(crate::dto::WorktreeCloseReport {
             kept: preview.kept_worktree,
             keep_worktree,
+            left_branches: preview.left_branches.map(Into::into),
         })
     })
     .await
@@ -6634,6 +6635,7 @@ pub fn run() {
             trust_review::desktop_approve_project_trust,
             trust_review::desktop_deny_trust_request,
             repository_start::desktop_resolve_repository,
+            repository_start::desktop_name_repository_branches,
             repository_start::desktop_start_from_repository,
             repository_start::desktop_review_waiting_start,
             repository_start::desktop_revoke_repository_trust,
@@ -9071,7 +9073,7 @@ command = "configured-planner"
     fn the_close_preview_report_reaches_the_webview_in_its_own_words() {
         assert_eq!(
             serde_json::to_value(crate::dto::WorktreeCloseReport::default()).unwrap(),
-            serde_json::json!({"kept": null, "keepWorktree": null})
+            serde_json::json!({"kept": null, "keepWorktree": null, "leftBranches": null})
         );
         let report = crate::dto::WorktreeCloseReport {
             kept: Some(dot_agent_deck::daemon_protocol::KeptWorktree {
@@ -9081,10 +9083,27 @@ command = "configured-planner"
                 nested_worktrees: Vec::new(),
             }),
             keep_worktree: Some("/w/unit".into()),
+            left_branches: Some(
+                dot_agent_deck::substrate::repository::LeftBranches {
+                    url: "https://github.com/acme/widgets".into(),
+                    branches: vec!["deck/build/1a2b3c4d/base".into()],
+                }
+                .into(),
+            ),
         };
         assert_eq!(
             serde_json::to_value(report).unwrap(),
-            serde_json::json!({"kept": {"path": "/w/unit", "confirmed_dirty": true}, "keepWorktree": "/w/unit"})
+            serde_json::json!({
+                "kept": {"path": "/w/unit", "confirmed_dirty": true},
+                "keepWorktree": "/w/unit",
+                "leftBranches": {
+                    "note": "The team's branches stay in https://github.com/acme/widgets; the \
+                             finished work is on deck/build/1a2b3c4d/base. Once you have it, this \
+                             deletes them, run in a clone:",
+                    "command": "git push https://github.com/acme/widgets --delete \\\n  \
+                                refs/heads/deck/build/1a2b3c4d/base",
+                },
+            })
         );
     }
 

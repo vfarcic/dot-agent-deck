@@ -5475,6 +5475,44 @@ fn docs_screenshot_repository_review_new() {
     });
 }
 
+/// Scenario: Press `b` in the review of a team. Capture Advanced, with how
+/// this start names its branches.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_branches() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.review();
+    directory::review::read_to_the_end(&scene.deck);
+    scene.deck.send_keys(b"b");
+    capture(&scene.deck, "repository-branches", |grid| {
+        grid.contains("Worker branches") && grid.contains("deck/{orchestration}/{run}/base")
+    });
+}
+
+/// Scenario: Start a team from its review and press Ctrl+w in its tab.
+/// Capture the question, with the branches the team leaves in the repository
+/// and the command that deletes them.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_close_team() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.review();
+    directory::review::start(&scene.deck);
+    scene.deck.wait_for_string("Reading the task.");
+    scene.deck.send_keys(b"\x04");
+    scene
+        .deck
+        .wait_until_grid("the tab has the keyboard", |grid| {
+            substrate_mode(grid, "COMMAND")
+        });
+    scene.deck.send_keys(b"\x17");
+    capture(&scene.deck, "substrate-close-team", |grid| {
+        grid.contains("The team's branches stay in") && grid.contains("/coder")
+    });
+}
+
 /// Scenario: Review an approved team whose lead's prompt changed since.
 /// Capture the notice of it, with Revoke trust beside Start.
 #[test]

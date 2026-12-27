@@ -103,7 +103,7 @@ fn on_demand_009_context_explains_instances_and_shared_worktrees() {
     let mut orchestration = config.orchestrations[0].clone();
     orchestration.on_demand = false;
     let ordinary =
-        dot_agent_deck::orchestrator_context::build_orchestrator_context(&orchestration, false);
+        dot_agent_deck::orchestrator_context::build_orchestrator_context(&orchestration, None);
     for absent in [
         "<role>-N",
         "instance list",
@@ -120,7 +120,7 @@ fn on_demand_009_context_explains_instances_and_shared_worktrees() {
 
     orchestration.on_demand = true;
     let context =
-        dot_agent_deck::orchestrator_context::build_orchestrator_context(&orchestration, false);
+        dot_agent_deck::orchestrator_context::build_orchestrator_context(&orchestration, None);
     let lower = context.to_lowercase();
     let bin = dot_agent_deck::platform::paths::binary_name();
     let checks = [

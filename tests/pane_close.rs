@@ -981,6 +981,7 @@ fn six_role_orchestration() -> OrchestrationConfig {
     OrchestrationConfig {
         default: false,
         on_demand: false,
+        branches: Default::default(),
         name: "six-role-close".to_string(),
         roles: (0..6)
             .map(|index| OrchestrationRoleConfig {

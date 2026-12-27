@@ -20579,6 +20579,60 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// PRD #2662 M9f: the branches of the worker `role`, whose team's folder is
+    /// `project`; `None` unless the team was started from a repository.
+    pub(crate) async fn worker_branches(
+        self: &Arc<Self>,
+        project: Option<&str>,
+        role: &str,
+    ) -> Option<crate::substrate::team_branches::WorkerBranches> {
+        #[cfg(unix)]
+        {
+            if !self.deck_kind().is_cluster() {
+                return None;
+            }
+            let (registry, project) = (Arc::clone(self), PathBuf::from(project?));
+            let role = role.to_string();
+            tokio::task::spawn_blocking(move || {
+                crate::substrate::repository_runs::worker_branches(&registry, &project, &role)
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (project, role);
+            None
+        }
+    }
+
+    /// PRD #2662 M9f: the branches that closing `panes` leaves in the
+    /// repository their team was started from.
+    pub(crate) async fn left_branches(
+        self: &Arc<Self>,
+        panes: Vec<String>,
+    ) -> Option<crate::substrate::repository::LeftBranches> {
+        #[cfg(unix)]
+        {
+            if !self.deck_kind().is_cluster() {
+                return None;
+            }
+            let registry = Arc::clone(self);
+            tokio::task::spawn_blocking(move || {
+                crate::substrate::repository_runs::left_branches(&registry, &panes)
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = panes;
+            None
+        }
+    }
+
     /// PRD #2662 M9f: why the agent in `pane` may not be run again in the
     /// sandbox it has, for one started from a repository whose trust was taken
     /// back. Nothing is asked of any other agent.

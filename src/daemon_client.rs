@@ -1600,6 +1600,8 @@ pub struct WorktreeClosePreview {
     /// daemon that advertises [`crate::daemon_protocol::CAP_KEEP_WORKTREE`]
     /// answers it.
     pub dispatched_worktree: Option<String>,
+    /// PRD #2662 M9f: the branches a team leaves in its repository.
+    pub left_branches: Option<crate::substrate::repository::LeftBranches>,
 }
 
 impl WorktreeClosePreview {
@@ -5869,6 +5871,7 @@ impl DaemonClient {
             command,
             agent_type: agent_type.flatten(),
             task,
+            branches: start.branches.clone(),
             approve: approve.then_some(start.revision),
             from_agent_pane: self.from_agent_pane,
         };
@@ -6062,6 +6065,7 @@ impl DaemonClient {
         Ok(WorktreeClosePreview {
             kept_worktree: resp.kept_worktree,
             dispatched_worktree: resp.dispatched_worktree,
+            left_branches: resp.left_branches,
         })
     }
 
