@@ -72,7 +72,7 @@ it("substrate/pane/001: an orchestration in Substrate keeps each role's mark aft
   check("43");
 });
 
-/// Scenario: On a deck whose agents run in Substrate, press Close on a role, then close the whole orchestration. Each question says that closing deletes the sandbox, or the sandboxes, and everything in it, and offers no worktree to keep. What the deck says of the branches the team leaves is shown where the question closes the whole team, the orchestrator's among them, and not where it closes one role. The same question on a deck outside a cluster says nothing of sandboxes and asks about the worktree.
+/// Scenario: On a deck whose agents run in Substrate, press Close on a role, then close the whole orchestration. Each question says that closing deletes the sandbox, or the sandboxes, and everything in it, and offers no worktree to keep. What the deck says of the branches the team leaves is shown where the question closes the whole team, and not where it closes one role, the orchestrator included; Close orchestration in a role's question opens the team's. The same question on a deck outside a cluster says nothing of sandboxes and asks about the worktree.
 it("substrate/work/003: closing agents in Substrate says their sandboxes are deleted and offers no worktree", async () => {
   // As the deck answers: only a close of the whole team leaves its branches.
   const preview = vi.fn(async (_deckId: string, panes: { paneId: string }[]) => ({ kept: null, keepWorktree: null, leftBranches: panes.length > 1 ? { note: "The team's branches stay.", command: "git push" } : null }));
@@ -95,9 +95,19 @@ it("substrate/work/003: closing agents in Substrate says their sandboxes are del
   expect(preview).toHaveBeenCalledTimes(1);
   expect(screen.queryByTestId("left-branches")).toBeNull();
   view.unmount();
-  view = ask("Substrate", closeLead);
-  expect(await screen.findByTestId("left-branches")).toHaveTextContent("The team's branches stay.");
-  view.unmount();
+  // Either role's question is about that role; Close orchestration asks the team's own.
+  for (const open of [closeLead, closeRole]) {
+    view = ask("Substrate", open);
+    await waitFor(() => expect(within(confirmation()!).getByRole("button", { name: "Close agent" })).toBeEnabled());
+    expect(confirmation()).toHaveTextContent(one);
+    expect(confirmation()).not.toHaveTextContent(team);
+    expect(screen.queryByTestId("left-branches")).toBeNull();
+    fireEvent.click(within(confirmation()!).getByRole("button", { name: "Close orchestration" }));
+    expect(confirmation()).toHaveTextContent(team);
+    expect(await screen.findByTestId("left-branches")).toHaveTextContent("The team's branches stay.");
+    expect(within(confirmation()!).getAllByRole("button").map((button) => button.textContent)).toEqual(["Cancel", "Close all 2 roles"]);
+    view.unmount();
+  }
   view = ask("Substrate", closeTeam);
   expect(confirmation()).toHaveTextContent(team);
   expect(within(confirmation()!).queryByRole("checkbox")).toBeNull();
@@ -275,8 +285,8 @@ describe("stopping from the overview (PRD #1223 U4)", () => {
    * Scenario (issue #2436): press Close on the orchestrator's row (planner).
    * The confirmation names the orchestration and both its roles, and offers
    * Close agent and Close orchestration, leading with Close orchestration.
-   * Pressing it sends one `stop_orchestration` over both roles — what the
-   * group's Close sends.
+   * Pressing it asks the group's own question, and confirming that sends one
+   * `stop_orchestration` over both roles.
    */
   it("leads the orchestrator's close with closing the whole orchestration", async () => {
     const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
@@ -287,7 +297,9 @@ describe("stopping from the overview (PRD #1223 U4)", () => {
     const whole = within(confirmation()!).getByRole("button", { name: "Close orchestration" });
     expect(whole).toHaveClass("leads");
     expect(within(confirmation()!).getByRole("button", { name: "Close agent" })).not.toHaveClass("leads");
-    await act(async () => fireEvent.click(whole));
+    fireEvent.click(whole);
+    expect(runAction).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(within(confirmation()!).getByRole("button", { name: "Close all 2 roles" })));
     expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_orchestration", deckId: FIXTURE_REMOTE_DAEMON_ID, roles: [{ agentId: "41", name: "planner", incarnation: "listed-process-a" }, { agentId: "42", name: "builder", incarnation: "listed-process-a" }] });
     expect(confirmation()).toBeNull();
   });

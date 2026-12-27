@@ -120,7 +120,7 @@ Open the agent's pane and press **Generate config**. The dialog asks whether to 
 ## Closing agents and orchestrations
 
 - **Stop one agent:** press **Close** on its row, or **Close agent** in its pane, then **Close agent** in the `Close <name>?` confirmation, which names the daemon.
-- **Stop every role of an orchestration:** press **Close** on its group header and confirm **Close all N roles**. A role's own confirmation offers **Close agent** (that role only) and **Close orchestration** (every role); on the orchestrator, **Close orchestration** is highlighted.
+- **Stop every role of an orchestration:** press **Close** on its group header and confirm **Close all N roles**. A role's own confirmation offers **Close agent** (that role only) and **Close orchestration** (every role), which opens the group header's question; on the orchestrator, **Close orchestration** is highlighted.
 - **Keep the worktree:** for a dispatched unit, tick **Keep the worktree** before closing, and the unit's worktree stays on disk so you can start another agent in it. A notice `Worktree kept on request:` names the directory. After an upgrade, restart the daemon to get the checkbox.
 
 **Check it worked:** the row or group disappears. If the app cannot confirm that some roles stopped, it says how many may still run on which daemon; open the TUI against that daemon, or run `dot-agent-deck daemon status` on its host, to see what is still there.

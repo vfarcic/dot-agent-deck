@@ -375,7 +375,7 @@ describe("agent pane overlay", () => {
    * Scenario (issue #2436): open the orchestrator (planner) of a two-role
    * orchestration and press Close agent. The confirmation offers Close agent
    * and Close orchestration, leading with Close orchestration; pressing it
-   * sends one `stop_orchestration` over both roles, and once it is confirmed
+   * asks about both roles, and confirming that sends one `stop_orchestration` over both roles, and once it is confirmed
    * the pane returns to the dashboard.
    */
   it("closes the whole orchestration from the orchestrator's pane", async () => {
@@ -396,6 +396,8 @@ describe("agent pane overlay", () => {
     const whole = within(dialog).getByRole("button", { name: "Close orchestration" });
     expect(whole).toHaveClass("leads");
     fireEvent.click(whole);
+    expect(runAction).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Close all 2 roles" }));
     expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_orchestration", deckId: FIXTURE_DAEMON_ID, roles: [{ agentId: "planner", name: "planner", incarnation: "process-a" }, { agentId: "builder", name: "builder", incarnation: "process-a" }] });
     const ended = { ...snapshot, agents: [] };
     rerender(<DeckShell runtime={{ ...rt, snapshot: ended, fleet: [ended] }} initialView={view} />);

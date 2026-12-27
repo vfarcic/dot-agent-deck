@@ -136,7 +136,7 @@ The deck starts Claude Code workers with prompt suggestions off, since each cost
 
 ### Closing an orchestration
 
-**Desktop:** the group's **Close** button (**Close all N roles**), or **Close orchestration** in any role's own close confirmation, which also offers **Close agent** for that role alone. **TUI:** `Ctrl+w` on the orchestration tab. Either stops every role's agent.
+**Desktop:** the group's **Close** button (**Close all N roles**), or **Close orchestration** in any role's own close confirmation, which then asks the same (**Close agent** there closes that role alone). **TUI:** `Ctrl+w` on the orchestration tab. Either stops every role's agent.
 
 ### Restarting and spawning worker panes
 

@@ -118,15 +118,18 @@ describe("ConfirmDialog on the overlay stack", () => {
   });
 
   /**
-   * Scenario (issue #2436): a confirmation with a second close shows three
-   * buttons in one row — Cancel, the close and the second close — and fills
-   * whichever the opener leads with. Pressing the second close runs only its
-   * own action, with the keep-worktree box's answer.
+   * Scenario (issue #2436, PRD #2662): a confirmation with a second close
+   * shows three buttons in one row — Cancel, the close and the second close —
+   * and fills whichever the opener leads with. Pressing the second close runs
+   * nothing and asks its own question in the same dialog, with an unticked
+   * keep-worktree box of its own, whose answer its action gets.
    */
   it("offers a second close and leads with the one the opener chose", async () => {
     const action = vi.fn(async () => {});
     const whole = vi.fn(async () => {});
-    const state: ConfirmState = { ...STATE, action, keepWorktree: true, worktreePreview: async () => ({ kept: null, keepWorktree: "/w/unit" }), alternative: { label: "Close orchestration", action: whole } };
+    const state: ConfirmState = { ...STATE, action, keepWorktree: true, worktreePreview: async () => ({ kept: null, keepWorktree: "/w/unit" }) };
+    const question: ConfirmState = { ...state, title: "Close the team?", label: "Close all 2 roles", action: whole };
+    state.alternative = { label: "Close orchestration", question };
     const onClose = vi.fn();
     const { rerender } = render(<ConfirmDialog state={state} onClose={onClose} />);
     await screen.findByRole("checkbox", { name: "Keep the worktree" });
@@ -134,12 +137,20 @@ describe("ConfirmDialog on the overlay stack", () => {
     expect(screen.getByRole("button", { name: "Close agent" })).toHaveClass("leads");
     expect(screen.getByRole("button", { name: "Close orchestration" })).not.toHaveClass("leads");
 
-    const led: ConfirmState = { ...state, alternative: { label: "Close orchestration", action: whole, primary: true } };
+    const led: ConfirmState = { ...state, alternative: { label: "Close orchestration", question, primary: true } };
     rerender(<ConfirmDialog state={led} onClose={onClose} />);
     expect(await screen.findByRole("button", { name: "Close orchestration" })).toHaveClass("leads");
     expect(screen.getByRole("button", { name: "Close agent" })).not.toHaveClass("leads");
     fireEvent.click(await screen.findByRole("checkbox", { name: "Keep the worktree" }));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close orchestration" })));
+    fireEvent.click(screen.getByRole("button", { name: "Close orchestration" }));
+    expect(whole).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog", { name: "Close the team?" })).toHaveFocus();
+    const keep = await screen.findByRole("checkbox", { name: "Keep the worktree" });
+    expect(keep).not.toBeChecked();
+    fireEvent.click(keep);
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Cancel", "Close all 2 roles"]);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close all 2 roles" })));
     expect(whole).toHaveBeenCalledExactlyOnceWith({ keepWorktree: true });
     expect(action).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledOnce();

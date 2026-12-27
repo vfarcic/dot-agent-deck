@@ -847,7 +847,9 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       try { await stop(choice); } finally { if (stoppingAttempt.current === attempt) stoppingAttempt.current = undefined; }
     };
     // Issue #2436: closing the whole orchestration is a stop of this agent too, tracked the same way.
-    setAgentStopConfirm({ ...question, ownerView: agentView, action: tracked(question.action), ...(question.alternative ? { alternative: { ...question.alternative, action: tracked(question.alternative.action) } } : {}) });
+    const { alternative } = question;
+    const whole = alternative && { ...alternative, question: { ...alternative.question, action: tracked(alternative.question.action) } };
+    setAgentStopConfirm({ ...question, ownerView: agentView, action: tracked(question.action), alternative: whole });
     return undefined;
   }, [agentView, confirmationOpen, paneAgent, paneDeck, paneDeckAttachable, runtime.runAction]);
   const agentStopContext = agentView && paneDeckAttachable && paneAgent ? { confirmStopAgent: confirmPaneStop } : undefined;

@@ -16,7 +16,7 @@ const WINDOWS = [
 ] as const;
 
 for (const [name, width, height] of WINDOWS) {
-  /** Scenario: in a {name} window, press Close on the orchestrator's row of a dispatched two-role orchestration. The confirmation offers Cancel, Close agent and Close orchestration, with Close orchestration leading, and a "Keep the worktree" checkbox; in the wide window the three buttons share one row, and in the narrow one the dialog fits the window without horizontal scrolling. Ticking the box and pressing Close orchestration sends one stop for both roles that keeps the worktree. */
+  /** Scenario: in a {name} window, press Close on the orchestrator's row of a dispatched two-role orchestration. The confirmation offers Cancel, Close agent and Close orchestration, with Close orchestration leading, and a "Keep the worktree" checkbox; in the wide window the three buttons share one row, and in the narrow one the dialog fits the window without horizontal scrolling. Close orchestration asks about both roles in the same dialog; ticking the box there and confirming sends one stop for both roles that keeps the worktree. */
   test(`closes the whole orchestration from an agent's dialog in a ${name} window`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     // Through Tauri's IPC seam, with no real daemon.
@@ -93,8 +93,10 @@ for (const [name, width, height] of WINDOWS) {
       expect(box!.width).toBeLessThanOrEqual(760);
     }
 
-    await keep.check();
     await buttons[2].click();
+    await expect(confirmation).toContainText("This stops every role of this orchestration");
+    await keep.check();
+    await confirmation.getByRole("button", { name: "Close all 2 roles", exact: true }).click();
     await expect(confirmation).toHaveCount(0);
     await expect(stop).toHaveCount(0);
     const stops = await page.evaluate(() => (window as unknown as { __stops?: unknown[] }).__stops ?? []);
