@@ -1354,6 +1354,48 @@ fn doorbell_042_a_kept_enter_is_taken_back_for_a_person_and_at_the_bound() {
     }
 }
 
+/// Scenario: A person types while a starting Codex has not yet shown the deck's line, and the line shows at some moment in the few seconds the person's keys then wait. While there is time to take the line back after an Enter, the deck presses it; later than that it takes the line back without one. Whenever the line shows, it is gone before the person's keys go in.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_no_enter_that_could_not_be_taken_back_before_a_persons_keys() {
+    let mut with_enter = 0;
+    let mut without = 0;
+    for step in 0..40 {
+        let types = Duration::from_secs(10);
+        let shows = types + Duration::from_millis(50 + step * 50);
+        let mut world = starting_agent();
+        world.before_job.push((
+            0,
+            Box::new(move |w| {
+                w.stale = Some("(".to_string());
+                w.at.push((types, Box::new(|w| w.human_types("mine"))));
+                w.at.push((shows, Box::new(|w| w.stale = None)));
+            }),
+        ));
+        let (outcome, line) = run(&mut world);
+        assert_eq!(
+            outcome,
+            Ok(Outcome::Withdrawn),
+            "{shows:?}: {:?}",
+            world.pane
+        );
+        let deletes = format!("<DEL×{}>", line.chars().count());
+        if world.pane.len() == 4 {
+            with_enter += 1;
+            assert_eq!(
+                world.pane,
+                vec![line, "<CR>".into(), deletes, "mine".into()]
+            );
+        } else {
+            without += 1;
+            assert_eq!(world.pane, vec![line, deletes, "mine".into()], "{shows:?}");
+        }
+        let took = world.released_at.unwrap() - world.start;
+        assert!(took <= types + TXN_MAX, "{shows:?}: {took:?}");
+    }
+    assert!(with_enter > 0 && without > 0, "{with_enter} {without}");
+}
+
 /// Scenario: An agent drops the deck's Enter and then hides its box to redraw for 4 seconds, as on a loaded machine: just before the deck would delete its line, or at the very moment it looks again before the deletes. The deck deletes nothing while it can't read the box, waits for it to show again, and then takes the line back, so the doorbell is not left suspended.
 #[spec("inbox/doorbell/042")]
 #[test]

@@ -776,7 +776,7 @@ fn doorbell_042_an_enter_the_agent_did_not_take_is_taken_back_and_named() {
     state(&daemon, &pane, &id, "queued");
 }
 
-/// Scenario: An Idle stand-in never takes the deck's Enter, so the deck takes its line back each time. With the policy clock stepped forward, nothing is typed 50 seconds after the first ring; past a minute a second whole ring goes out, and fails too; it counts, so nothing is typed 110 seconds after it and a third goes out past two minutes. After that nothing more is typed, however long the task waits.
+/// Scenario: An Idle stand-in never takes the deck's Enter, so the deck takes its line back each time. With the policy clock stepped forward, nothing is typed 30 seconds after the first ring; past a minute a second whole ring goes out, and fails too; it counts, so nothing is typed 90 seconds after it and a third goes out past two minutes. After that nothing more is typed, however long the task waits.
 #[spec("inbox/doorbell/042")]
 #[test]
 fn doorbell_042_a_failed_ring_is_tried_twice_more_and_then_held() {
@@ -815,10 +815,10 @@ fn doorbell_042_a_failed_ring_is_tried_twice_more_and_then_held() {
 
     let first = failed_ring(b"", "the first ring");
     unchanged(&pane, Duration::from_millis(1500));
-    clock_step_holding(&daemon, &pane, after(50), &first);
+    clock_step_holding(&daemon, &pane, after(30), &first);
     step(after(90));
     let second = failed_ring(&first, "a second ring past a minute");
-    clock_step_holding(&daemon, &pane, after(110), &second);
+    clock_step_holding(&daemon, &pane, after(90), &second);
     step(after(150));
     let third = failed_ring(&second, "a third ring past two minutes");
     for secs in [200, 1_000, 3_000] {

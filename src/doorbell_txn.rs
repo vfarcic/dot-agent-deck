@@ -2390,6 +2390,10 @@ impl<'c> Txn<'c> {
     /// a newline after it. The echo shows the agent has read every
     /// character, so a floor from it keeps the Enter outside that window
     /// however late the agent read them.
+    ///
+    /// With a person's keys waiting and too little of the deadline left to
+    /// take the line back after the Enter, the line is taken back instead of
+    /// submitted, where the profile can.
     fn pre_cr(&mut self, seam: &mut dyn Seam, now: Instant) -> Vec<Action> {
         let echoed_at = self.phase_since;
         let floor = self.line_done_at.unwrap_or(now).max(echoed_at) + SUBMIT_DELAY;
@@ -2414,6 +2418,27 @@ impl<'c> Txn<'c> {
                 if !frame.holds_exactly(&self.line) {
                     self.note_unresolved("pre_cr: the frame does not hold exactly the line");
                     return self.unresolve(Cause::EchoMismatch, seam, now);
+                }
+                if now + SUBMIT_CONFIRM_WAIT + PART_WITHDRAW_ROOM > self.deadline
+                    && self.may_withdraw(now)
+                    && let Some(deletes) = self.strict()
+                    && self.choose_presses(deletes, now).is_some()
+                {
+                    // Too late to take the line back after an Enter the agent
+                    // keeps or drops. With a person's keys waiting, which go
+                    // in at the deadline, it is taken back now instead.
+                    match seam.watermark() {
+                        None => {
+                            return vec![Action::WakeAt((now + SEAM_RETRY).min(self.deadline))];
+                        }
+                        Some(mark) if mark != self.w0 => {
+                            self.note_unresolved("pre_cr: no time for an Enter");
+                            self.withdrawal = Some((deletes, Cause::EchoMismatch));
+                            self.enter(Phase::Withdrawing, now);
+                            return self.try_deletes(seam, now);
+                        }
+                        Some(_) => {}
+                    }
                 }
                 self.enqueue(JobKind::Cr, Job::Cr, Phase::CrJob, now)
             }
