@@ -24,8 +24,8 @@ use crate::untrusted_text::visible;
 
 const VERB: &str = "dispatch";
 
-const NO_FOLDERS: &str = "this deck runs in a cluster and has no folders to start in. Name a \
-     repository: `dispatch <name> --repo <url>`. Nothing was started.";
+const NO_FOLDERS: &str = "this deck runs its agents in Substrate and has no folders to start in. \
+     Instead of `--dir`, name a repository: `dispatch <name> --repo <url>`. Nothing was started.";
 
 const NEEDS_A_REPOSITORY: &str = "this deck starts work from a repository: add `--repo <url>`. \
      Nothing was started.";

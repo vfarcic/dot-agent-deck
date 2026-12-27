@@ -477,6 +477,7 @@ impl DispatchedUnits {
     /// daemon process before this one left there whose agent `live` says is
     /// still here (pane, then agent). Answers the ones that still owe a
     /// report. Blocking.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn keep_in(
         &mut self,
         dir: &Path,

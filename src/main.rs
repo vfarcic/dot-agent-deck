@@ -3527,8 +3527,8 @@ fn main() -> ExitCode {
             // anything is sent (the daemon refuses it from one too).
             if dir.is_some() && dot_agent_deck::agent_link::in_agent_host() {
                 eprintln!(
-                    "Error: this deck runs in a cluster and has no folders to start in. Name a \
-                     repository: `dispatch <name> --repo <url>`. Nothing was started."
+                    "Error: this deck runs its agents in Substrate and has no folders to start in. \
+                     Instead of `--dir`, name a repository: `dispatch <name> --repo <url>`. Nothing was started."
                 );
                 return ExitCode::FAILURE;
             }

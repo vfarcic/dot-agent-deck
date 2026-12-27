@@ -8217,7 +8217,9 @@ command = "configured-planner"
             left_branches: Some(
                 dot_agent_deck::substrate::repository::LeftBranches {
                     url: "https://github.com/acme/widgets".into(),
-                    branches: vec!["deck/build/1a2b3c4d/base".into()],
+                    branches: ["base", "coder"]
+                        .map(|role| format!("deck/build/1a2b3c4d/{role}"))
+                        .into(),
                 }
                 .into(),
             ),
@@ -8232,7 +8234,8 @@ command = "configured-planner"
                              Take the finished work from deck/build/1a2b3c4d/base first. This then \
                              deletes them, run in a clone:",
                     "command": "git push https://github.com/acme/widgets --delete \\\n  \
-                                refs/heads/deck/build/1a2b3c4d/base",
+                                refs/heads/deck/build/1a2b3c4d/base \\\n  \
+                                refs/heads/deck/build/1a2b3c4d/coder",
                 },
             })
         );

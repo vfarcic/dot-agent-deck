@@ -63,6 +63,7 @@ pub struct Given {
 
 impl AgentSize {
     /// The default of `registry`'s deck.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn of_the_deck(registry: &AgentPtyRegistry) -> Self {
         let install = registry.deck_kind().install().map(|i| &i.default_size);
         let saved = super::settings::load_from(&registry.deck_network().settings_path());
@@ -77,6 +78,7 @@ impl AgentSize {
         size
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn put(&mut self, cpu: &str, memory: &str, by: GivenBy) {
         let size = SizeSettings {
             cpu: Some(cpu.to_string()),
