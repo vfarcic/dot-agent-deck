@@ -256,7 +256,7 @@ pub use windows::{
     terminate_pid,
 };
 #[cfg(windows)]
-pub(crate) use windows::{Parameters, folder_and_variables_of};
+pub(crate) use windows::{Parameters, folder_and_variables_of, listed_processes};
 
 /// The process that started this one, or `None` when it is gone on a system
 /// where its number may name another process by now (Windows; on Unix an

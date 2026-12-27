@@ -237,39 +237,108 @@ fn a_childs_variables_are_its_own_over_the_daemons() {
     assert_eq!(get("CODEX_HOME"), Some("last"), "in any case of letters");
 }
 
-/// A pane's processes on Windows, each with its parent and its program.
-fn found_in(processes: &[(i32, i32, &str)]) -> Vec<u32> {
-    let parents: Vec<(i32, i32)> = processes.iter().map(|(pid, up, _)| (*pid, *up)).collect();
-    codexes_below(1, &parents, |pid| {
-        processes
-            .iter()
-            .find(|(of, _, _)| u32::try_from(*of) == Ok(pid))
-            .map(|(_, _, program)| program.into())
-    })
+/// A pane's processes on Windows, each with its parent and its program,
+/// started in the order of their numbers.
+fn found_in(processes: &[(u32, u32, &str)]) -> Vec<u32> {
+    codexes_below(1, &listed(processes))
+}
+
+fn listed(processes: &[(u32, u32, &str)]) -> Vec<Listed> {
+    let listed = |&(pid, parent, program): &(u32, u32, &str)| Listed {
+        pid,
+        parent,
+        program: program.to_string(),
+        started: Some(pid.into()),
+    };
+    processes.iter().map(listed).collect()
 }
 
 #[test]
 fn every_codex_of_a_windows_pane_is_found_by_its_program() {
     let npm = [
-        (1, 0, r"C:\Windows\System32\cmd.exe"),
-        (2, 1, r"C:\deck\dot-agent-deck.exe"),
-        (3, 2, r"C:\Windows\System32\conhost.exe"),
-        (4, 2, r"C:\Program Files\nodejs\node.exe"),
-        (5, 4, r"C:\npm\vendor\Codex.EXE"),
-        // What Codex runs for its work, and another pane's Codex.
-        (6, 5, r"C:\Windows\System32\cmd.exe"),
-        (7, 6, r"C:\npm\codex.exe"),
-        (8, 0, r"C:\npm\codex.exe"),
+        (1, 0, "cmd.exe"),
+        (2, 1, "dot-agent-deck.exe"),
+        (3, 2, "conhost.exe"),
+        (4, 2, "node.exe"),
+        (5, 4, "Codex.EXE"),
+        // A Codex that Codex runs as a tool counts too; another pane's doesn't.
+        (6, 5, "cmd.exe"),
+        (7, 6, "codex.exe"),
+        (8, 0, "codex.exe"),
     ];
-    assert_eq!(found_in(&npm), [5]);
+    assert_eq!(found_in(&npm), [5, 7]);
     // A launcher named Codex, and the release's own file name below it.
     let shim = [
-        (1, 0, r"C:\Users\u\scoop\shims\codex.exe"),
-        (2, 1, r"C:\apps\codex-x86_64-pc-windows-msvc.exe"),
+        (1, 0, "codex.exe"),
+        (2, 1, "codex-x86_64-pc-windows-msvc.exe"),
     ];
     assert_eq!(found_in(&shim), [1, 2]);
-    let other = [(1, 0, r"C:\tools\my-codex.exe"), (2, 1, r"C:\codex\sh.exe")];
+    let other = [(1, 0, "my-codex.exe"), (2, 1, "sh.exe")];
     assert_eq!(found_in(&other), [0_u32; 0]);
+}
+
+/// A launcher named Codex that starts the real one through other programs, as
+/// mise's (`mise.exe`) and Volta's (`cmd.exe`) do: the real one is found too,
+/// and one below that.
+#[test]
+fn a_codex_that_a_launcher_starts_through_another_program_is_found() {
+    let mise = [(1, 0, "codex.exe"), (2, 1, "mise.exe"), (3, 2, "codex.exe")];
+    assert_eq!(found_in(&mise), [1, 3]);
+    let volta = [
+        (1, 0, "codex.exe"),
+        (2, 1, "cmd.exe"),
+        (3, 2, "node.exe"),
+        (4, 3, "codex.exe"),
+    ];
+    assert_eq!(found_in(&volta), [1, 4]);
+    let three = [
+        (1, 0, "codex.exe"),
+        (2, 1, "codex.exe"),
+        (3, 2, "mise.exe"),
+        (4, 3, "cmd.exe"),
+        (5, 4, "codex.exe"),
+    ];
+    assert_eq!(found_in(&three), [1, 2, 5]);
+}
+
+/// Windows may not say when a process started, such as one with other rights.
+/// It is followed all the same; only a process that is known to have started
+/// before its recorded parent is not that parent's.
+#[test]
+fn a_process_windows_says_little_of_is_still_followed() {
+    let mise = [(1, 0, "codex.exe"), (2, 1, "mise.exe"), (3, 2, "codex.exe")];
+    for unknown in 0..mise.len() {
+        let mut listed = listed(&mise);
+        listed[unknown].started = None;
+        assert_eq!(codexes_below(1, &listed), [1, 3], "{unknown}");
+    }
+    let mut reused = listed(&mise);
+    reused[2].started = Some(1);
+    assert_eq!(codexes_below(1, &reused), [1]);
+}
+
+/// Whichever of a pane's two Codexes binds a letter, or can't be read, the
+/// ring is held: the launcher above, or the real one below.
+#[test]
+fn a_launcher_and_the_codex_it_starts_both_have_to_be_clear() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let launch = |name: &str, config: &str| {
+        let home = dir.path().join(name);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        windows_launch(&[], dir.path(), &[("CODEX_HOME".into(), home.into())])
+    };
+    let clear = || launch("clear", "");
+    let bound = || launch("bound", "[tui.keymap.approval]\napprove = \"b\"\n");
+    let broken = || launch("broken", "not toml [");
+    let read = |launches| strictly(Ok(launches), &dir.path().join("no-system-folder")).found;
+    assert_eq!(read(vec![clear(), clear()]), Found::Clear);
+    for launches in [vec![clear(), bound()], vec![bound(), clear()]] {
+        assert!(matches!(read(launches), Found::Bound(..)));
+    }
+    for launches in [vec![clear(), broken()], vec![broken(), clear()]] {
+        assert!(matches!(read(launches), Found::Unreadable(..)));
+    }
 }
 
 #[test]
@@ -323,13 +392,36 @@ fn a_windows_codex_the_deck_cannot_follow_is_not_rung() {
 mod of_a_process {
     use super::*;
 
+    /// The folder of the test whose `end` file ends the process.
     const WAITS: &str = "DAD_TEST_WAITS_AS_CODEX";
+    /// A command the process starts first, with `real-home` as Codex's home.
+    const STARTS: &str = "DAD_TEST_STARTS_BELOW_CODEX";
 
     /// Not a test of its own: the process the next tests look at.
     #[test]
     fn waits_as_codex() {
-        if std::env::var_os(WAITS).is_some() {
-            std::thread::sleep(Duration::from_secs(120));
+        use std::os::windows::process::CommandExt as _;
+        let Some(dir) = std::env::var_os(WAITS).map(std::path::PathBuf::from) else {
+            return;
+        };
+        let below = std::env::var_os(STARTS).map(|line| {
+            std::process::Command::new("cmd.exe")
+                .raw_arg("/d /s /c")
+                .raw_arg(line)
+                .env_remove(STARTS)
+                .env("CODEX_HOME", dir.join("real-home"))
+                .spawn()
+                .unwrap()
+        });
+        if below.is_none() {
+            std::fs::write(dir.join("started"), "").unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !dir.join("end").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(mut below) = below {
+            let _ = below.wait();
         }
     }
 
@@ -337,6 +429,12 @@ mod of_a_process {
 
     impl Drop for Codex {
         fn drop(&mut self) {
+            // Lets a process below it end by itself, before it is waited for.
+            let _ = std::fs::write(self.1.path().join("end"), "");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while matches!(self.0.try_wait(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
@@ -346,18 +444,43 @@ mod of_a_process {
         /// This test binary under the name `name`, in the folder `repo`, with
         /// `home` as its Codex home.
         fn start(name: &str, more: &[&str]) -> Self {
+            Self::start_with(name, more, false)
+        }
+
+        /// [`Self::start`] as a launcher: it starts another `codex.exe`
+        /// through `cmd.exe`, with `real-home` as that one's Codex home.
+        fn start_launcher() -> Self {
+            let codex = Self::start_with("codex.exe", &[], true);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !codex.1.path().join("started").exists() {
+                assert!(Instant::now() < deadline, "the real Codex never started");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            codex
+        }
+
+        fn start_with(name: &str, more: &[&str], launcher: bool) -> Self {
             let dir = crate::test_temp::tempdir().unwrap();
-            for made in ["home", "repo"] {
+            for made in ["home", "repo", "real-home"] {
                 std::fs::create_dir(dir.path().join(made)).unwrap();
             }
             let program = dir.path().join(name);
             std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
             let module = module_path!().split_once("::").unwrap().1;
-            let child = std::process::Command::new(&program)
+            let mut command = std::process::Command::new(&program);
+            if launcher {
+                let real = dir.path().join("real");
+                std::fs::create_dir(&real).unwrap();
+                let real = real.join("codex.exe");
+                std::fs::copy(&program, &real).unwrap();
+                let run = format!("--exact {module}::waits_as_codex --nocapture");
+                command.env(STARTS, format!("\"\"{}\" {run}\"", real.display()));
+            }
+            let child = command
                 .args(["--exact", &format!("{module}::waits_as_codex")])
                 .arg("--nocapture")
                 .args(more)
-                .env(WAITS, "1")
+                .env(WAITS, dir.path())
                 .env("CODEX_HOME", dir.path().join("home"))
                 .current_dir(dir.path().join("repo"))
                 .stdin(std::process::Stdio::null())
@@ -404,6 +527,17 @@ mod of_a_process {
         codex.write(
             "repo/.codex/config.toml",
             "[tui.keymap.approval]\napprove = \"b\"\n",
+        );
+        assert!(matches!(codex.asked(), Err(RingKeysHold::Bound(_))));
+    }
+
+    #[test]
+    fn a_ring_reads_the_real_codex_behind_a_launcher_with_its_name() {
+        let codex = Codex::start_launcher();
+        assert_eq!(codex.asked(), Ok(()), "nothing bound");
+        codex.write(
+            "real-home/config.toml",
+            "[tui.keymap.list]\naccept = \"b\"\n",
         );
         assert!(matches!(codex.asked(), Err(RingKeysHold::Bound(_))));
     }

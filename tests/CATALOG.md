@@ -16091,7 +16091,7 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 ##### inbox/windows-doorbell/014 — Nothing is typed where a paste arrives as keys.
 - **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_doorbell.rs`, Windows only): as `/007`, which writes `CSI ? 2004 h` while its console's `ENABLE_VIRTUAL_TERMINAL_INPUT` is off, as Codex before 0.175.0 does on every Windows.
 - **Agent:** none (a stand-in; no agent executable or credential).
-- **Asserts:** the card holds with `cannot_type` and the cause `paste_as_keys`, no key reached the stand-in and the message stays queued; once the mode is on, the notice arrives as in `/013`.
+- **Asserts:** the card holds with `cannot_type` and the cause `paste_as_keys`, no key reached the stand-in and the message stays queued; once the mode is on, the notice arrives as in `/013`. A Fleet-view message to a second such Codex, started as a dispatcher, waits as `cannot_type` with no key typed, and then arrives as one paste with its markers.
 - **Does not assert:** a console that turns the mode off between the head and the paste.
 - **Platform coverage:** windows.
 

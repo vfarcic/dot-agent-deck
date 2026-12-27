@@ -1133,6 +1133,27 @@ fn split_command_line(line: &[u16]) -> Option<Vec<String>> {
     Some(words)
 }
 
+/// PRD #2828: every process of one snapshot, as the snapshot names it, or
+/// `None` when none can be taken.
+pub(crate) fn listed_processes() -> Option<Vec<crate::composer_probe::ring_keys::Listed>> {
+    let mut listed = Vec::new();
+    each_process(|entry| {
+        let name = &entry.szExeFile;
+        let end = name.iter().position(|&unit| unit == 0);
+        listed.push(crate::composer_probe::ring_keys::Listed {
+            pid: entry.th32ProcessID,
+            parent: entry.th32ParentProcessID,
+            program: String::from_utf16_lossy(&name[..end.unwrap_or(name.len())]),
+            started: None,
+        });
+        false
+    })?;
+    for process in &mut listed {
+        process.started = creation_time(process.pid);
+    }
+    Some(listed)
+}
+
 /// PRD #2828: every process of one snapshot with its parent, or `None` when no
 /// snapshot can be taken. The parent is 0 for a process whose recorded parent
 /// is gone or merely has its number, as in [`parent_pid_of`], or cannot be

@@ -1215,9 +1215,9 @@ fn strictly(launches: Result<Vec<Launch>, std::io::ErrorKind>, system: &Path) ->
 fn every_codex(child: u32) -> Result<Vec<Launch>, std::io::ErrorKind> {
     use crate::platform::proc;
     use std::io::ErrorKind;
-    let parents = proc::process_parents().ok_or(ErrorKind::WouldBlock)?;
+    let listed = proc::listed_processes().ok_or(ErrorKind::WouldBlock)?;
     let mut launches = Vec::new();
-    for pid in codexes_below(child, &parents, proc::executable_of) {
+    for pid in codexes_below(child, &listed) {
         let start = proc::process_start_of(pid).ok_or(ErrorKind::WouldBlock)?;
         let argv = proc::command_line_of(pid).ok_or(ErrorKind::WouldBlock)?;
         let args = argv.get(1..).unwrap_or_default();
@@ -1248,52 +1248,59 @@ fn windows_launch(args: &[String], folder: &Path, variables: &[(OsString, OsStri
     Launch::new(&args, env, Some(windows_folder(folder)), true)
 }
 
-/// The processes at or below `child` that run Codex on Windows, by the name of
-/// their program. `parents` holds each process with its parent, and
-/// `program` gives a process's program. The first one can be a launcher named
-/// Codex too (Scoop's and Volta's are), which may start the real one with
-/// other settings, so it does not end the search; below it only Codex and Node
-/// are followed, since what a Codex runs for its own work is not the one in
-/// the pane.
+/// One process of a Windows snapshot.
 #[cfg(any(test, windows))]
-fn codexes_below(
-    child: u32,
-    parents: &[(i32, i32)],
-    program: impl Fn(u32) -> Option<PathBuf>,
-) -> Vec<u32> {
+#[derive(Debug, Clone)]
+pub(crate) struct Listed {
+    pub(crate) pid: u32,
+    /// The recorded parent, which may have ended since.
+    pub(crate) parent: u32,
+    /// The file name of its program, which the snapshot holds also for a
+    /// process this user may not look into.
+    pub(crate) program: String,
+    /// When it started; `None` where Windows doesn't say.
+    pub(crate) started: Option<u64>,
+}
+
+/// The processes at or below `child` that run Codex on Windows, by the name of
+/// their program. One of them can be a launcher named Codex (Scoop's, Volta's
+/// and mise's are), which may start the real one through any other program and
+/// with other settings, and nothing here tells the two apart. So every process
+/// below `child` is followed, however deep, and what a Codex runs for its own
+/// work counts too where that is a Codex.
+///
+/// A recorded parent that started after its child is another process that got
+/// the parent's number. Where either start isn't known, it counts as the
+/// parent: one process too many can hold a notice, one too few can let it into
+/// a Codex the deck never read.
+#[cfg(any(test, windows))]
+fn codexes_below(child: u32, listed: &[Listed]) -> Vec<u32> {
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::from([child]);
-    let mut queue = std::collections::VecDeque::from([(child, false)]);
-    while let Some((pid, below_codex)) = queue.pop_front() {
-        let program = program(pid);
-        let runs = |is: fn(&str) -> bool| {
-            program
-                .as_deref()
-                .and_then(Path::to_str)
-                .and_then(|path| path.rsplit(['\\', '/']).next())
-                .map(str::to_ascii_lowercase)
-                .is_some_and(|name| is(name.strip_suffix(".exe").unwrap_or(&name)))
-        };
-        let codex = runs(|name| {
-            name == "codex"
-                || name.starts_with("codex-x86_64-")
-                || name.starts_with("codex-aarch64-")
-        });
-        if codex {
+    let mut queue = std::collections::VecDeque::from([child]);
+    while let Some(pid) = queue.pop_front() {
+        let this = listed.iter().find(|process| process.pid == pid);
+        if this.is_some_and(|process| is_codex_program(&process.program)) {
             found.push(pid);
-        } else if below_codex && !runs(|name| name == "node") {
-            continue;
         }
-        for &(below, parent) in parents {
-            if let (Ok(below), Ok(parent)) = (u32::try_from(below), u32::try_from(parent))
-                && parent == pid
-                && seen.insert(below)
-            {
-                queue.push_back((below, below_codex || codex));
+        let started = this.and_then(|process| process.started);
+        for below in listed.iter().filter(|process| process.parent == pid) {
+            let reused = matches!((started, below.started), (Some(up), Some(down)) if up > down);
+            if !reused && seen.insert(below.pid) {
+                queue.push_back(below.pid);
             }
         }
     }
     found
+}
+
+/// Whether a program with the file name `name` is Codex on Windows: its own
+/// name, or the one its releases carry.
+#[cfg(any(test, windows))]
+fn is_codex_program(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    name == "codex" || name.starts_with("codex-x86_64-") || name.starts_with("codex-aarch64-")
 }
 
 /// Whether Codex's arguments make it a server that runs beside its screen.

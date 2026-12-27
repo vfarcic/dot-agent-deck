@@ -207,7 +207,9 @@ pub struct Input {
     /// bracketed paste arrives with its markers. Codex asks for it only on a
     /// console that answered its questions about pastes, and otherwise reads a
     /// paste as single keys (`codex-rs/tui/src/tui/windows_console.rs` at
-    /// `rust-v0.178.0`; Codex 0.174.0 and older never ask for it).
+    /// `rust-v0.178.0`). It clears the mode as it starts, so one a shell left
+    /// on doesn't read as its own. So do 0.160.0, 0.164.0, 0.170.0 and 0.174.0,
+    /// which never ask for it; 0.141.0 and 0.144.0 neither clear it nor ask.
     pub pastes: bool,
 }
 

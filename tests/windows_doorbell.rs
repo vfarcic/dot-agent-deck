@@ -648,6 +648,23 @@ fn press_status(agent: &Agent, request_id: &str) -> TypedPressResult {
     }
 }
 
+/// Assert that the press `request_id` waits because the deck may not type into
+/// the agent, and that nothing was typed.
+fn assert_press_cannot_be_typed(agent: &Agent, request_id: &str) {
+    let waits = wait_until(WAIT, || {
+        let status = press_status(agent, request_id);
+        status.state == Some(TypedState::Waiting)
+            && status.wait_reason == Some(WaitReason::CannotType)
+    });
+    assert!(
+        waits,
+        "the press does not wait for that reason: {:?}. {}",
+        press_status(agent, request_id),
+        agent.state()
+    );
+    assert_eq!(agent.file("keys"), "", "{}", agent.state());
+}
+
 /// Wait until the press `request_id` is delivered, and assert that `text` was
 /// typed once, followed by one Enter.
 fn assert_pressed(agent: &Agent, request_id: &str, text: &str) {
@@ -685,18 +702,7 @@ fn windows_doorbell_006_a_message_to_a_dispatcher_waits_while_the_console_edits_
     let agent = Agent::start_dispatcher(&daemon, "editing-agent", Input::EditsLines);
     let text = "Please review the plan first";
     let press = message_dispatcher(&agent, text);
-    let waits = wait_until(WAIT, || {
-        let status = press_status(&agent, &press);
-        status.state == Some(TypedState::Waiting)
-            && status.wait_reason == Some(WaitReason::CannotType)
-    });
-    assert!(
-        waits,
-        "the press does not wait for that reason: {:?}. {}",
-        press_status(&agent, &press),
-        agent.state()
-    );
-    assert_eq!(agent.file("keys"), "", "{}", agent.state());
+    assert_press_cannot_be_typed(&agent, &press);
 
     agent.take_keys();
     assert_pressed(&agent, &press, text);
@@ -744,7 +750,7 @@ fn windows_doorbell_013_codex_gets_the_notice_as_a_paste() {
     assert_pasted(&agent, &id);
 }
 
-/// Scenario: Post a message to a Codex that says it takes pastes while its console would hand it one as single keys. The deck types nothing and the card says why. Once the console keeps a paste whole, the notice arrives as one.
+/// Scenario: Post a message to a Codex that says it takes pastes while its console would hand it one as single keys. The deck types nothing and the card says why. Once the console keeps a paste whole, the notice arrives as one. A line written to such a Codex in the Fleet view waits and arrives the same way.
 #[spec("inbox/windows-doorbell/014")]
 #[test]
 fn windows_doorbell_014_nothing_is_typed_where_a_paste_arrives_as_keys() {
@@ -757,6 +763,28 @@ fn windows_doorbell_014_nothing_is_typed_where_a_paste_arrives_as_keys() {
     std::fs::write(agent.dir.join("takes-pastes"), "").expect("order the mode");
     agent.assert_delivered(&id, body);
     assert_pasted(&agent, &id);
+
+    // A message from the Fleet view is a paste too, and waits for the same.
+    let agent = Agent::start_as(
+        &daemon,
+        "codex-keys-press",
+        Plays::Codex,
+        Input::PastesAsKeys,
+        Some(AuthoringKind::Dispatcher),
+        "codex.exe",
+    );
+    let text = "Please review the plan first";
+    let press = message_dispatcher(&agent, text);
+    assert_press_cannot_be_typed(&agent, &press);
+
+    std::fs::write(agent.dir.join("takes-pastes"), "").expect("order the mode");
+    let pasted = format!("\x1b[200~{text}\x1b[201~");
+    assert!(
+        wait_until(WAIT, || agent.file("keys").contains(&pasted)),
+        "the text never came as one paste: {:?}. {}",
+        press_status(&agent, &press),
+        agent.state()
+    );
 }
 
 /// Scenario: Bind `b`, which the deck's notice can type, to accept a row of a list in the config of the Codex in a pane, and post it a message. The deck types nothing, also after the binding is gone again, and the card names the key binding.
