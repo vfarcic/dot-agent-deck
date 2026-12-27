@@ -59,13 +59,15 @@ const KNOWN = new Set<string>([...FLEET_VIEW_COMPONENTS, FLEET_PLACEHOLDER_COMPO
 export interface FleetRefreshBy {
   agentId: string;
   incarnation: string | undefined;
+  /** Whether this is still the Brief's latest attempt to have a page: an earlier one's answer says nothing. */
+  current: () => boolean;
   answered: (answer: FleetViewRequestAnswer | undefined) => void;
 }
 
 /** What a press of a view's control or Refresh does, bound by the overview to the deck it is on. */
 export interface FleetDeckControls {
   /** Ask the dispatcher for a fresh view (Refresh). Answers why not, or `undefined`. */
-  refresh: (dispatcherPaneId: string, by?: FleetRefreshBy) => string | undefined;
+  refresh: (dispatcher: FleetDispatcher, by?: FleetRefreshBy) => string | undefined;
   /** PRD #3014 — whether the deck said, since this Brief was opened, that it asked the agent for a page and has no answer yet. */
   askedForPage?: boolean;
   /**
@@ -103,9 +105,9 @@ export interface FleetDeckControls {
   pressHeldFor?: (dispatcher: FleetDispatcher, sourceComponentId: string, text: string) => FleetKeptPressStage | undefined;
   /** The view (`viewId` and revision) the deck's last listing showed for a page with presses kept, whether or not Brief was drawn. */
   pageViewFor?: (dispatcher: FleetDispatcher, componentId: string) => string | undefined;
-  /** Why the last Refresh of this dispatcher did not ask it, until dismissed or a Refresh asks it. */
-  noticeFor?: (dispatcherPaneId: string) => string | undefined;
-  dismissNotice?: (dispatcherPaneId: string) => void;
+  /** Why the last Refresh of this dispatcher did not ask it, until dismissed or a Refresh asks it. Its own, never those of another agent or daemon process in its pane. */
+  noticeFor?: (dispatcher: FleetDispatcher) => string | undefined;
+  dismissNotice?: (dispatcher: FleetDispatcher) => void;
   /**
    * Check again, after a press of the control was not confirmed: the deck is
    * asked what it answered that press's request id, and nothing is sent,
@@ -1095,7 +1097,8 @@ function DeliveryLine({ delivery, controls, onDismiss, clamp = false }: { delive
       <ExactTextNote text={text} />
       {/* Issue #2616 — a press the dispatcher never got holds nothing: it says so, and why, and its control works again. */}
       {delivery.state === "not_delivered" && delivery.typedState === undefined && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the agent did not get it", DISPLAY_LIMITS.message)}</span>}
-      {words.cancellable && <CancelPress delivery={delivery} controls={controls} testId={`fleet-view-cancel-${domIdentity(delivery.sourceComponentId)}`} />}
+      {/* Keyed by the press: why an earlier one was not cancelled is never said of the one drawn in its place. */}
+      {words.cancellable && <CancelPress key={delivery.requestId} delivery={delivery} controls={controls} testId={`fleet-view-cancel-${domIdentity(delivery.sourceComponentId)}`} />}
       {clear !== undefined && <ClearPress onClear={() => clear(delivery.requestId)} />}
       {clear === undefined && onDismiss !== undefined && <button type="button" className="fleet-restart-lost-dismiss" aria-label="Dismiss" title="Sends nothing. Use it once you have checked the agent's terminal." onClick={onDismiss}><X size={13} aria-hidden="true" /></button>}
     </div>
@@ -2611,7 +2614,7 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
   const age = useViewAge(dispatcher.view?.composedAt);
   const asked = fleetClock(dispatcher.askedAt);
   const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "agent";
-  const notice = controls.noticeFor?.(dispatcher.dispatcherPaneId);
+  const notice = controls.noticeFor?.(dispatcher);
   return (
     <>
     <header className="fleet-deck-line" data-testid="fleet-view-header">
@@ -2626,13 +2629,13 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
         className="button secondary compact fleet-refresh"
         aria-label="Refresh"
         title={`Ask ${name} for a fresh page now`}
-        onClick={() => controls.refresh(dispatcher.dispatcherPaneId)}
+        onClick={() => controls.refresh(dispatcher)}
       ><RefreshCw size={13} aria-hidden="true" /><span>Refresh</span></button>
     </header>
     {notice !== undefined && (
       <div className="overview-banner fleet-notice" role="status" data-testid="fleet-view-notice">
         <span>{displayText(notice, DISPLAY_LIMITS.message)}</span>
-        <button type="button" aria-label="Dismiss" onClick={() => controls.dismissNotice?.(dispatcher.dispatcherPaneId)}><X size={13} aria-hidden="true" /></button>
+        <button type="button" aria-label="Dismiss" onClick={() => controls.dismissNotice?.(dispatcher)}><X size={13} aria-hidden="true" /></button>
       </div>
     )}
     </>

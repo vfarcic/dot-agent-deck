@@ -117,7 +117,7 @@ The badges are the deck's own checks, not the agent's words, so where the two di
 
 If the agent stops before a press is confirmed, a warning keeps the exact text until you remove it with the **×**, which sends nothing. Check what the agent did first. Where you see the warning depends on the agent's pane:
 
-- **The pane is still there**, with the same agent, a restarted one or another one: the warning is in that pane's Brief. If another agent has the pane now, the warning names the one you pressed the button for. **Press again** is offered when a button on the page shown now sends the same text.
+- **The pane is still there**, with the same agent, a restarted one or another one: the warning is in that pane's Brief. If another agent has the pane now, the warning names the one you pressed the button for. **Press again** is offered when a button on the page shown now sends the same text. The warning is there even when Brief has no page to show, for example because the deck needs an update.
 - **The pane is gone:** the warning is at the top of the Dashboard, with the agent's name when the deck knows it. There is no **Press again**, because there is no agent to send it to. If the pane comes back, the warning moves to its Brief.
 
 No other pane's Brief shows the warning. Quitting the app removes it.
@@ -214,6 +214,10 @@ Now [Brief](brief.md#open-an-agents-brief), in each agent's own pane.
 
 There is nothing to turn on: [Open an agent's Brief](brief.md#open-an-agents-brief).
 
+### A page designed for the situation
+
+Moved to [How an agent composes its Brief](brief.md#how-an-agent-composes-its-brief).
+
 ### What the deck checks itself
 
 Moved to [Links and badges the deck checks](brief.md#links-and-badges-the-deck-checks).
@@ -225,6 +229,14 @@ Moved to [Act on the page](brief.md#act-on-the-page).
 ### Act on it
 
 Moved to [Act on the page](brief.md#act-on-the-page).
+
+### The same text is not sent twice
+
+Moved to [When a press is not confirmed](brief.md#when-a-press-is-not-confirmed).
+
+### When the dispatcher stops first
+
+Moved to [When a press is not confirmed](brief.md#when-a-press-is-not-confirmed).
 
 ### How a press reaches the dispatcher
 

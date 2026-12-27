@@ -6,7 +6,7 @@ import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { BriefShell, briefRuntime, DECK, PANE, visitBrief } from "../test/briefView";
 import { CONTROL_TEXT, fleetViews } from "../test/fleetView";
-import type { AgentStatus, FleetDispatcher } from "../types";
+import type { AgentStatus, FleetDispatcher, FleetViewRequestAnswer } from "../types";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>Retained terminal contents</pre> }));
 
@@ -281,6 +281,115 @@ it("desktop/fleet-view/049: Dashboard shows no lost-press notice while its pane 
   await waitFor(() => expect(lostNotices()).toHaveLength(1));
   expect(within(lostNotices()[0]).getByRole("button", { name: /^Press again/ })).toBeVisible();
   expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+});
+
+/// Scenario: A's unconfirmed press outlives A, and another agent then has A's pane where no page can be shown: its deck is too old for Brief, it has sent no page, or its Brief cannot be read. The Dashboard shows nothing, since the pane exists; that pane's Brief gives its reason and still shows the press for A with its exact text and Dismiss, but no Press again. Another pane's Brief shows none of it, and Dismiss removes it.
+it.each(["older deck", "empty page", "unavailable page"] as const)("desktop/fleet-view/049: a lost press shows in its pane's Brief with no page to show (%s, R2-3)", async (why) => {
+  const { views, runtime, drawn, ended, retired } = await lostPress();
+  drawn.rerender(<BriefShell runtime={retired} />);
+  const owner = { ...runtime.snapshot.agents[0], id: "pageless-owner", incarnation: "process-b", displayName: "Pageless owner B" };
+  const others = ended.agents.map((agent) => ({ ...agent, incarnation: "process-b" }));
+  const next = { ...ended, connection: { ...ended.connection, incarnation: "process-b", brief: why !== "older deck" }, agents: [...others, owner] };
+  const row = { ...views.dispatchers[0], agentId: owner.id, incarnation: "process-b", name: "Pageless owner B", view: null, deliveries: [] } as unknown as FleetDispatcher;
+  if (why === "unavailable page") runtime.getBrief.mockRejectedValue(new Error("BRIEF-UNREADABLE"));
+  else runtime.getBrief.mockResolvedValue(row);
+  const briefViews: Record<string, FleetDispatcher> = why === "empty page" ? { [boundAgentKey({ deckId: DECK, agentId: owner.id, incarnation: "process-b" })]: row } : {};
+  drawn.rerender(<BriefShell runtime={{ ...retired, snapshot: next, fleet: [next], briefViews }} />);
+  dashboard();
+  expect(lostNotices(), "the pane exists, so the Dashboard says nothing").toHaveLength(0);
+  visitBrief("Hand started agent");
+  expect(lostNotices(), "another pane's Brief shows none of it").toHaveLength(0);
+  visitBrief("Pageless owner B");
+  const reason = { "older deck": "brief-needs-update", "empty page": "fleet-view-empty", "unavailable page": "brief-not-asked" }[why];
+  await waitFor(() => expect(screen.getByTestId(reason)).toBeVisible());
+  expect(lostNotices()).toHaveLength(1);
+  const [notice] = lostNotices();
+  expect(notice).toBeVisible(); expect(notice).toHaveTextContent(ORIGINAL_AGENT);
+  expect(within(notice).queryByRole("button", { name: /^Press again/ })).toBeNull();
+  fireEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));
+  expect(lostNotices()).toHaveLength(0);
+  expect(screen.getByTestId(reason)).toBeVisible();
+  expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+});
+
+/** Forced requests answered by the test, in the order the user pressed Refresh; an opening's own request is accepted at once. */
+function heldRefreshes(runtime: ReturnType<typeof briefRuntime>) {
+  const held: { asked: () => void; fail: (why: string) => void }[] = [];
+  runtime.requestBrief.mockImplementation((_pane, _agent, force) => (force
+    ? new Promise<FleetViewRequestAnswer>((resolve, reject) => { held.push({ asked: () => resolve({ asked: true, askedAt: "2026-12-01T10:00:00Z" }), fail: (why) => reject(new Error(why)) }); })
+    : Promise.resolve({ asked: true, askedAt: "2026-12-01T10:00:00Z" })));
+  return held;
+}
+const pressRefresh = () => fireEvent.click(within(screen.getByRole("tabpanel", { name: "Brief" })).getByRole("button", { name: "Refresh" }));
+
+/// Scenario: press Refresh twice on a shown page. The second is accepted and the first then fails: no notice appears, because the agent was asked. A third Refresh that fails does say so, and an answer to none of the earlier ones takes that away.
+it("desktop/fleet-view/015: an older Refresh that fails last says nothing (R2-2)", async () => {
+  const runtime = briefRuntime();
+  const held = heldRefreshes(runtime);
+  draw(runtime); brief();
+  await waitFor(() => expect(runtime.requestBrief).toHaveBeenCalledTimes(1));
+  pressRefresh(); pressRefresh();
+  expect(held).toHaveLength(2);
+  await act(async () => { held[1].asked(); });
+  await act(async () => { held[0].fail("OLDER-REFRESH-FAILURE"); });
+  expect(screen.queryByText(/OLDER-REFRESH-FAILURE/)).toBeNull();
+  expect(screen.queryByTestId("fleet-view-notice")).toBeNull();
+  pressRefresh(); pressRefresh();
+  expect(held).toHaveLength(4);
+  await act(async () => { held[3].fail("LATEST-REFRESH-FAILURE"); });
+  expect(screen.getByTestId("fleet-view-notice")).toHaveTextContent("LATEST-REFRESH-FAILURE");
+  await act(async () => { held[2].asked(); });
+  expect(screen.getByTestId("fleet-view-notice")).toHaveTextContent("LATEST-REFRESH-FAILURE");
+});
+
+/// Scenario: A's Refresh is still unanswered when its pane goes to another agent, or to a restarted daemon's agent with the same ids. A's request then fails, before or after the user opens the new agent's Brief. The new agent's Brief shows its own page and never A's failure.
+it.each([
+  ["new agent", "before"], ["new agent", "after"], ["same ids, new process", "before"], ["same ids, new process", "after"],
+] as const)("desktop/fleet-view/061: a Refresh pending as its pane changes hands says nothing to the next agent (%s, fails %s its Brief opens, R2-2)", async (replacement, fails) => {
+  const views = fleetViews();
+  Object.assign(views.dispatchers[0], { incarnation: "process-a", name: ORIGINAL_AGENT });
+  const runtime = briefRuntime(views);
+  const held = heldRefreshes(runtime);
+  const first = { ...runtime.snapshot, connection: { ...runtime.snapshot.connection, incarnation: "process-a" }, agents: runtime.snapshot.agents.map((agent) => ({ ...agent, incarnation: "process-a" })) };
+  const own = views.dispatchers[0] as unknown as FleetDispatcher;
+  const shown = { ...runtime, snapshot: first, fleet: [first], briefViews: { [boundAgentKey({ deckId: DECK, agentId: own.agentId, incarnation: "process-a" })]: own } };
+  const drawn = draw(shown); brief();
+  await waitFor(() => expect(runtime.requestBrief).toHaveBeenCalledTimes(1));
+  pressRefresh();
+  expect(held).toHaveLength(1);
+  const agentId = replacement === "new agent" ? "next-owner" : own.agentId;
+  const incarnation = replacement === "new agent" ? "process-a" : "process-b";
+  const agents = first.agents.map((agent) => (agent.id === own.agentId ? { ...agent, id: agentId, incarnation, displayName: "Next owner B" } : { ...agent, incarnation }));
+  const next = { ...first, connection: { ...first.connection, incarnation }, agents };
+  const row = { ...own, agentId, incarnation, name: "Next owner B", view: { ...own.view!, viewId: "next-owner-view" } } as FleetDispatcher;
+  runtime.getBrief.mockResolvedValue(row);
+  drawn.rerender(<BriefShell runtime={{ ...shown, snapshot: next, fleet: [next], briefViews: { [boundAgentKey({ deckId: DECK, agentId, incarnation })]: row } }} />);
+  if (fails === "before") await act(async () => { held[0].fail("REFRESH-OF-A-FAILED"); });
+  visitBrief("Next owner B");
+  if (fails === "after") await act(async () => { held[0].fail("REFRESH-OF-A-FAILED"); });
+  await act(async () => {});
+  const panel = screen.getByRole("tabpanel", { name: "Brief" });
+  expect(within(panel).getByText("A decision only the dispatcher knows")).toBeVisible();
+  expect(panel).not.toHaveTextContent("REFRESH-OF-A-FAILED");
+  expect(within(panel).queryByTestId("fleet-view-notice")).toBeNull();
+});
+
+/// Scenario: Cancel a waiting press, and before the deck answers it is delivered and a second press of the same button waits in its place. The first Cancel's refusal then arrives, and the second press's line shows no refusal and still offers its own Cancel.
+it("desktop/fleet-view/016: a late Cancel refusal is never said of the next press", async () => {
+  const runtime = briefRuntime();
+  let refuse: (error: Error) => void = () => undefined;
+  const cancelTypedPress = vi.fn(() => new Promise<void>((_resolve, reject) => { refuse = reject; }));
+  const key = boundAgentKey({ deckId: DECK, agentId: "fleet-dispatcher", incarnation: runtime.snapshot.connection.incarnation });
+  const press = (requestId: string, state: "delivered" | "waiting") => ({ requestId, sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: "2026-12-01T10:00:00Z", state: state === "waiting" ? "queued" : "delivered", route: "typed", typedState: state, ...(state === "waiting" ? { waitReason: "agent_busy" } : {}), messageId: `t-${requestId}` });
+  const listing = (...deliveries: ReturnType<typeof press>[]) => ({ ...runtime, cancelTypedPress, briefViews: { [key]: { ...runtime.briefViews[key], deliveries } as unknown as FleetDispatcher } });
+  const drawn = render(<BriefShell runtime={listing(press("first", "waiting"))} />); brief();
+  const line = () => screen.getByTestId("fleet-view-delivery-send-control");
+  fireEvent.click(within(line()).getByRole("button", { name: "Cancel" }));
+  expect(cancelTypedPress).toHaveBeenCalledTimes(1);
+  drawn.rerender(<BriefShell runtime={listing(press("first", "delivered"), press("second", "waiting"))} />);
+  await act(async () => { refuse(new Error("FIRST-CANCEL-REFUSED")); });
+  expect(line()).not.toHaveTextContent("FIRST-CANCEL-REFUSED");
+  expect(within(line()).getByRole("button", { name: "Cancel" })).toBeVisible();
 });
 
 /// Scenario: daemon status changes to needs-input or blocked after a page press, without a new page. Terminal announces Needs you in its accessible name, progress offers Open Terminal, and clearing that status clears the marker without requesting a new page.

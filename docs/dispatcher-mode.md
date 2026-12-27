@@ -240,3 +240,11 @@ dot-agent-deck worktree reclaim     # remove the worktrees marked "remove": deck
 - [Brief](brief.md): the page a dispatcher, or any other agent, composes for you in the desktop app
 - [Schedules](scheduled-tasks.md): run a prompt on a timer, including one that [dispatches a repository's open issues](scheduled-tasks.md#work-through-a-repositorys-open-issues)
 - [Configuration](configuration.md): `default_command` and the rest of the settings
+
+## Sections that moved to other pages
+
+This heading was renamed; it keeps a pointer here so older links still land.
+
+### Get an overview in Fleet
+
+Renamed to [Get an overview in Brief](dispatcher-mode.md#get-an-overview-in-brief).

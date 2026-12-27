@@ -1062,7 +1062,8 @@ desktopScenario("local-collector-upgrade", async (page) => {
 // the user started, holds a design decision for the user. The scenes follow the
 // user's path: Terminal with the Brief tab beside it, Brief before the first
 // page, the page, a button's preview, its press, the agent asking in its
-// terminal, and a deck too old for Brief.
+// terminal, a deck too old for Brief, and the Dashboard's notice of a press
+// whose agent was closed before it was confirmed.
 const BRIEF_AGENT = "Plan / architecture";
 const BRIEF_PROMPT = "Go with option A, the retry queue. Write the plan, then ask me before you change the payments API.";
 
@@ -1264,4 +1265,26 @@ desktopScenario("brief-older-deck", async (page) => {
   const pane = await openBriefAgent(page);
   await pane.getByRole("tab", { name: "Brief", exact: true }).click();
   await expect(pane.getByTestId("brief-needs-update")).toBeVisible();
+});
+
+// Go with A pressed while the agent was busy, so the press waited, and the
+// agent then closed: its pane is gone, so the Dashboard has the warning, with
+// the agent's name, the exact text and Dismiss.
+desktopScenario("brief-lost-press", async (page) => {
+  const { pane, frame } = await openBriefPage(page);
+  await relistBrief(page, { status: "running" });
+  const option = frame.locator("#option-a");
+  await option.click();
+  await expect(option).toHaveAttribute("data-fleet-stage", "waiting");
+  // From Terminal: a selected Brief keeps the pane open once its agent is gone.
+  await pane.getByRole("tab", { name: "Terminal", exact: true }).click();
+  await pane.getByRole("button", { name: "Close agent", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Close agent", exact: true }).click();
+  await expect(pane).toHaveCount(0);
+  await expect(page.getByRole("row", { name: `Open ${BRIEF_AGENT} agent`, exact: true })).toHaveCount(0);
+  const notice = page.getByTestId("overview-lost-press");
+  await expect(notice).toHaveCount(1);
+  await expect(notice).toContainText(BRIEF_AGENT);
+  await expect(notice).toContainText(BRIEF_PROMPT);
+  await expect(notice.getByRole("button", { name: "Dismiss" })).toBeVisible();
 });

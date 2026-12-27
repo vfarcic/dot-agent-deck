@@ -39,7 +39,7 @@ interface BriefAttempt {
     asked: boolean;
     why: string;
     gone: boolean;
-    /** The read and the page the Brief was at: a later one shows it recovered. */
+    /** The read and the page the Brief was at when this attempt's own reading ended: a later one shows it recovered. */
     read: number;
     viewId: string | undefined;
   };
@@ -110,15 +110,17 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
     const settle = (next: Omit<BriefAttempt, "opening">) => { if (attempts.current === at) setAttempt({ opening: of, ...next }); };
     /* The reading goes first: it is what makes the deck say when the agent's Brief changes. */
     const reading = getBrief(paneId, agentId, deckId, incarnation);
+    /* What was held as this reading failed, not once the asking has answered too: the deck can have read the page again by then, which ends this failure. */
+    const held = reading.catch(() => latestRow.current);
     const request = requestBrief(paneId, agentId, force, deckId, incarnation);
     request.then((answer) => settle({ asked: outstanding(answer) }), () => undefined);
     const [page, answer] = await Promise.allSettled([reading, request]);
     const errors = [page, answer].flatMap((one) => (one.status === "rejected" ? [one.reason as unknown] : []));
     if (errors.length === 0) return;
-    const held = page.status === "fulfilled" ? page.value : latestRow.current;
+    const before = await held;
     settle({
       asked: answer.status === "fulfilled" && outstanding(answer.value),
-      failure: { asked: answer.status === "fulfilled", why: fleetErrorWords(errors.at(-1)), gone: errors.some((error) => fleetRefusalCode(error) === "agent_gone"), read: held?.read ?? 0, viewId: held?.view?.viewId },
+      failure: { asked: answer.status === "fulfilled", why: fleetErrorWords(errors.at(-1)), gone: errors.some((error) => fleetRefusalCode(error) === "agent_gone"), read: before?.read ?? 0, viewId: before?.view?.viewId },
     });
   }, [agentId, deckId, getBrief, incarnation, paneId, requestBrief]);
   const asked = useRef<object>(undefined);
@@ -137,18 +139,21 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
   const controls = useMemo(() => (deckId === undefined ? undefined : briefs.controlsFor(deckId)), [briefs, deckId]);
 
   const render = (openTerminal: () => void) => {
-    if (!getBrief || !requestBrief) return <BriefNote testId="brief-unavailable">{BRIEF_NOT_HERE}</BriefNote>;
-    if (!gone && connected && !supported) return <BriefNote testId="brief-needs-update">{BRIEF_NEEDS_DECK_UPDATE}</BriefNote>;
-    const goneNote = gone && <BriefNote testId="brief-agent-gone">{BRIEF_AGENT_GONE}</BriefNote>;
-    if (shown === undefined || controls === undefined || deckId === undefined) return goneNote || null;
+    /* Why there is no page to show at all, whatever this pane had. */
+    const noPage = !getBrief || !requestBrief ? <BriefNote testId="brief-unavailable">{BRIEF_NOT_HERE}</BriefNote>
+      : gone ? <BriefNote testId="brief-agent-gone">{BRIEF_AGENT_GONE}</BriefNote>
+        : connected && !supported ? <BriefNote testId="brief-needs-update">{BRIEF_NEEDS_DECK_UPDATE}</BriefNote>
+          : undefined;
+    if (shown === undefined || controls === undefined || deckId === undefined) return noPage ?? null;
     const tabControls: FleetDeckControls = {
       ...controls,
       askedForPage: outcome?.asked === true,
       /* Refresh is the opening's latest attempt, whatever an earlier one still says. */
-      refresh: (dispatcherPaneId) => {
-        if (opening === undefined || agentId === undefined) return controls.refresh(dispatcherPaneId);
+      refresh: (dispatcher) => {
+        if (opening === undefined || agentId === undefined) return controls.refresh(dispatcher);
         const at = attempts.current += 1;
-        return controls.refresh(dispatcherPaneId, { agentId, incarnation, answered: (answer) => { if (attempts.current === at) setAttempt({ opening, asked: answer !== undefined && outstanding(answer) }); } });
+        const current = () => attempts.current === at;
+        return controls.refresh(dispatcher, { agentId, incarnation, current, answered: (answer) => { if (current()) setAttempt({ opening, asked: answer !== undefined && outstanding(answer) }); } });
       },
       /* This pane's own, whichever agent has it now: no other pane's Brief shows them. One made to an earlier agent of the pane names it. */
       restartLost: () => (controls.restartLost?.() ?? [])
@@ -158,8 +163,8 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
     };
     const values = briefs.valuesFor(deckId);
     const setValue = briefs.setValueFor(deckId);
-    /* No page of an agent that is gone, but still what the user pressed on it that may or may not have arrived. */
-    if (gone) return <>{goneNote}<FleetDeckBody behind={!selected} views={{ dispatchers: [] }} controls={tabControls} values={values} setValue={setValue} /></>;
+    /* No page, but still what the user pressed in this pane that may or may not have arrived: the Dashboard shows that only once the pane is gone. No agent's row is drawn, so nothing offers to press it again. */
+    if (noPage !== undefined) return <>{noPage}{(gone || (tabControls.restartLost?.() ?? []).length > 0) && <FleetDeckBody behind={!selected} views={{ dispatchers: [] }} controls={tabControls} values={values} setValue={setValue} />}</>;
     return (
       <>
         {!connected && (

@@ -579,6 +579,22 @@ describe("useDeckRuntime — one agent's Brief", () => {
     expect(stub.requestBrief).toHaveBeenCalledTimes(1);
   });
 
+  /// Scenario: the opening's read fails while its compose request is still unanswered, and a doorbell reads the page successfully before that request is answered. The page is on screen, and the settled opening does not put its old read error over it.
+  it("desktop/fleet-view/015: an opening error settled after a doorbell recovery is not shown (R2-1)", async () => {
+    const asking = deferred<{ asked: boolean; askedAt: string }>();
+    stub.getBrief = vi.fn().mockRejectedValueOnce(new Error("OPENING-READ-FAILURE")).mockResolvedValue(pageRow("agent-a", "DOORBELL-PAGE"));
+    stub.requestBrief = vi.fn(() => asking.promise);
+    await opened();
+    await waitFor(() => expect(stub.requestBrief).toHaveBeenCalledTimes(1));
+    await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-a"] }); });
+    await waitFor(() => expect(within(panel()).getByText("DOORBELL-PAGE")).toBeVisible());
+    expect(stub.getBrief).toHaveBeenCalledTimes(2);
+    await act(async () => { asking.resolve({ asked: true, askedAt: ASKED_AT }); });
+    expect(within(panel()).queryByText(/OPENING-READ-FAILURE/)).toBeNull();
+    expect(within(panel()).queryByTestId("brief-not-asked")).toBeNull();
+    expect(within(panel()).getByText("DOORBELL-PAGE")).toBeVisible();
+  });
+
   /// Scenario: the first opening's read has failed but its request is still unanswered; Refresh succeeds with a page before the old request fails. That delayed failure cannot replace the successful attempt's page with an obsolete error banner.
   it("desktop/fleet-view/015: an older opening failure cannot overwrite successful Refresh (F4)", async () => {
     const oldRequest = deferred<{ asked: boolean; askedAt: string }>();

@@ -407,6 +407,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "brief-lost-press",
+        description: "The Dashboard after the agent was closed while a press of Go with A still waited: a notice says the press was not confirmed and its pane is gone, with the agent's name, the exact text and Dismiss (PRD #3014).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "schedules",
         description: "The TUI Schedules manager with one configured task.",
         clients: &[Client::Tui],

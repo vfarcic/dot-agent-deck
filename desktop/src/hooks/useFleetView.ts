@@ -57,6 +57,11 @@ interface Held {
   values: ReadonlyMap<string, unknown>;
 }
 
+/** PRD #3014 — whose notice it is: the deck, the pane, and the agent of the daemon process in it, since another one can take the pane before an answer comes. */
+function noticeKey(deckId: string, { dispatcherPaneId, agentId, incarnation }: Pick<FleetDispatcher, "dispatcherPaneId" | "agentId" | "incarnation">): string {
+  return [deckId, dispatcherPaneId, agentId, incarnation ?? ""].join("\u0000");
+}
+
 /**
  * PRD #3014 — every agent's Brief: the shell calls it once, above the panes,
  * so what was typed, opened and pressed in one survives leaving its tab or
@@ -72,9 +77,9 @@ export function useFleetView({ runtime, openAgent, openReference }: {
   /** Issue #2616 — the shell's: open a checked issue, pull request or CI page in the user's browser. Answers why not, or `undefined`. */
   openReference?: (target: FleetReferenceTarget) => LinkAnswer;
 }): FleetViewState {
-  /* Why a Refresh did not ask its dispatcher, one notice per deck and
-     dispatcher, shown on that dispatcher: a Refresh that asks clears only its
-     own dispatcher's notice, and one dispatcher's notice never replaces
+  /* Why a Refresh did not ask its dispatcher, one notice per dispatcher
+     (`noticeKey`), shown on that dispatcher: a Refresh that asks clears only
+     its own dispatcher's notice, and one dispatcher's notice never replaces
      another's (rounds 10 and 11 of the 2026-11-28 review). */
   const [notices, setNotices] = useState<ReadonlyMap<string, string>>(() => new Map());
   const noticeAt = useCallback((key: string, text: string | undefined) => setNotices((current) => {
@@ -143,19 +148,25 @@ export function useFleetView({ runtime, openAgent, openReference }: {
     void latest.current.runtime.getBrief?.(dispatcherPaneId, agentId, deckId, incarnation).catch(() => undefined);
   }, []);
 
-  const refresh = useCallback((deckId: string, dispatcherPaneId: string, by?: FleetRefreshBy): string | undefined => {
+  /* PRD #3014 — the Refreshes of each dispatcher, counted: only the last one's answer writes its notice, so an older one that fails late says nothing. */
+  const refreshes = useRef(new Map<string, number>());
+  const refresh = useCallback((deckId: string, dispatcher: FleetDispatcher, by?: FleetRefreshBy): string | undefined => {
     const request = latest.current.runtime.requestBrief;
-    const row = latest.current.fleetViews[deckId]?.dispatchers.find((one) => one.dispatcherPaneId === dispatcherPaneId);
-    if (!request || row === undefined) return NO_SENDING;
-    const key = `${deckId}\u0000${dispatcherPaneId}`;
-    void request(dispatcherPaneId, by?.agentId ?? row.agentId, true, deckId, by === undefined ? row.incarnation : by.incarnation).then(
+    if (!request) return NO_SENDING;
+    const key = noticeKey(deckId, dispatcher);
+    const turn = (refreshes.current.get(key) ?? 0) + 1;
+    refreshes.current.set(key, turn);
+    const say = (text: string | undefined) => {
+      if (refreshes.current.get(key) === turn && by?.current() !== false) noticeAt(key, text);
+    };
+    void request(dispatcher.dispatcherPaneId, by?.agentId ?? dispatcher.agentId, true, deckId, by === undefined ? dispatcher.incarnation : by.incarnation).then(
       /* The deck asks no agent twice while a request is unanswered; say so, rather than read as asked. */
       (answer) => {
-        noticeAt(key, answer.asked ? undefined : FLEET_REFRESH_SKIPPED);
+        say(answer.asked ? undefined : FLEET_REFRESH_SKIPPED);
         by?.answered(answer);
       },
       (error: unknown) => {
-        noticeAt(key, `The agent was not asked for a fresh page: ${fleetErrorWords(error)}`);
+        say(`The agent was not asked for a fresh page: ${fleetErrorWords(error)}`);
         by?.answered(undefined);
       },
     );
@@ -498,7 +509,7 @@ export function useFleetView({ runtime, openAgent, openReference }: {
   }, []);
 
   const controlsFor = useCallback((deckId: string): FleetDeckControls => ({
-    refresh: (dispatcherPaneId, by) => refresh(deckId, dispatcherPaneId, by),
+    refresh: (dispatcher, by) => refresh(deckId, dispatcher, by),
     press: (dispatcher, sourceComponentId, text, values, requestId, ownButton, heard) => press(deckId, dispatcher, sourceComponentId, text, values, false, requestId, ownButton === true, heard),
     pressPhaseFor: (_dispatcher, requestId) => store.all().find((entry) => entry.deckId === deckId && entry.requestId === requestId)?.state,
     openTarget: (dispatcher, target) => openTargetOf(deckId, dispatcher, target),
@@ -520,8 +531,8 @@ export function useFleetView({ runtime, openAgent, openReference }: {
     },
     cancelPress: (delivery) => cancelPress(deckId, delivery),
     dismissUncertain: (dispatcher, sourceComponentId, requestId) => dismissUncertain(deckId, dispatcher, sourceComponentId, "", requestId),
-    noticeFor: (dispatcherPaneId) => notices.get(`${deckId}\u0000${dispatcherPaneId}`),
-    dismissNotice: (dispatcherPaneId) => noticeAt(`${deckId}\u0000${dispatcherPaneId}`, undefined),
+    noticeFor: (dispatcher) => notices.get(noticeKey(deckId, dispatcher)),
+    dismissNotice: (dispatcher) => noticeAt(noticeKey(deckId, dispatcher), undefined),
     pressStateFor: (dispatcher, sourceComponentId) => pressStateOf(deckId, dispatcher, sourceComponentId),
     lineFor: (dispatcher, sourceComponentId) => {
       const control = controlOf(deckId, dispatcher, sourceComponentId);
@@ -535,7 +546,7 @@ export function useFleetView({ runtime, openAgent, openReference }: {
     },
     /* Why it did not open is said under the dispatcher's header. */
     openReference: (dispatcher, componentId) => {
-      void Promise.resolve(openReferenceOf(deckId, dispatcher, componentId)).then(linkClicked(`${deckId}\u0000${dispatcher.dispatcherPaneId}`));
+      void Promise.resolve(openReferenceOf(deckId, dispatcher, componentId)).then(linkClicked(noticeKey(deckId, dispatcher)));
     },
     openWebPage: (url) => openWebPage(url),
     itemExpanded: (dispatcher, itemId) => expanded.has(itemKey(deckId, dispatcher, itemId)),
