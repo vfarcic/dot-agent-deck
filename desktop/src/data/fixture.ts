@@ -1044,6 +1044,12 @@ export const FIXTURE_LEFT_BRANCHES = {
   command: `git push https://github.com/acme/widgets --delete \\\n${["base", "coder", "reviewer"].map((role) => `  refs/heads/deck/checkout-team/1a2b3c4d/${role}`).join(" \\\n")}`,
 };
 
+/** PRD #2662 M9g — the same of one agent that another agent dispatched. */
+export const FIXTURE_LEFT_BRANCH = {
+  note: "The branch deck/checkout-retry/9c8d7e6f may still be in https://github.com/acme/widgets. Take the finished work from it first. This then deletes it, run in a clone:",
+  command: "git push https://github.com/acme/widgets --delete \\\n  refs/heads/deck/checkout-retry/9c8d7e6f",
+};
+
 /** PRD #2662 M3 — the `substrate-team` scene this page shows, if any. */
 export function substrateTeamScene(): SubstrateTeamScene | undefined {
   if (sceneParam("substrate-team", "reconnecting")) return "reconnecting";

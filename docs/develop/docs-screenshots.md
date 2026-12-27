@@ -84,6 +84,8 @@ The command passes the selection to the rasterizer as `DAD_DOCS_SCREENSHOTS_THEM
 | `substrate-check-certificates` | TUI, desktop | The connection check passing with a warning that the deck's own account may request certificates, and whom to ask. Both clients show the `certificates-allowed` report in `tests/fixtures/substrate-check-reports.json`. |
 | `substrate-new-agent` | TUI, desktop | New agent on a deck in a cluster (PRD #2662 M9a), filled in for `https://github.com/acme/widgets` with the deck's CPU and a memory of its own, above the sentence saying that Review shows what would run. |
 | `repository-team-form` | TUI, desktop | The same form asking for a team from the repository (PRD #2662 M9f), with a task for its orchestrator. The `repository-*` scenes run a made-up team of two; TUI: a git shim serves the repository from this machine (`tests/support/directory_repository.rs`); desktop: `repository=<scene>`. |
+| `substrate-close-dispatched` | TUI, desktop | Closing one agent that another agent dispatched (PRD #2662 M9g): the branch its work is on. |
+| `repository-dispatcher-form` | TUI, desktop | The same form asking for a dispatcher (PRD #2662 M9g). |
 | `repository-reading` | TUI, desktop | Review pressed, the deck reading the repository. TUI: the shim holds git; desktop: `repository=reading`. |
 | `repository-refused` | TUI, desktop | A branch the repository does not have: the form says so and keeps what was typed. Desktop: `repository=refused`. |
 | `repository-review-new` | TUI, desktop | The review of a team no person approved: its roles, commands, credentials and commit. Desktop: `repository=new`. |

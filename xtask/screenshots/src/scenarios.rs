@@ -452,6 +452,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "repository-dispatcher-form",
+        description: "The same form asking for a dispatcher, an agent that starts other work from repositories.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "repository-reading",
         description: "The deck reading the repository after Review, with Cancel.",
         clients: &[Client::Tui, Client::Desktop],
@@ -534,6 +539,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "substrate-close-team",
         description: "Closing a team started from a repository: the branches it leaves there, and the command that deletes them.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-close-dispatched",
+        description: "Closing one agent that another agent dispatched from a repository: the branch its work is on, and the command that deletes it.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

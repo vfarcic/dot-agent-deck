@@ -1,4 +1,4 @@
-import { clusterDeckFleet, createFixtureFleet, FIXTURE_CLUSTER_DECK, FIXTURE_SSH_DECK, fixtureClusterScene, fixtureFleetViews, fleetViewScene, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamScene, FIXTURE_LEFT_BRANCHES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { clusterDeckFleet, createFixtureFleet, FIXTURE_CLUSTER_DECK, FIXTURE_SSH_DECK, fixtureClusterScene, fixtureFleetViews, fleetViewScene, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamScene, FIXTURE_LEFT_BRANCH, FIXTURE_LEFT_BRANCHES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { fixtureClusterSetupApi, tauriClusterSetupApi, type ClusterSetupApi } from "./clusterSetup";
 import { fixtureRepositoryStartApi, tauriRepositoryStartApi, type DeckRepositoryStart, type FixtureRepositoryScene, type RepositoryStartApi } from "./repositoryStart";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
@@ -3129,7 +3129,7 @@ class FixtureDeckBridge implements DeckBridge {
     // PRD #2662 M9a: `substrate=start-failed` or `restarted` shows what the
     // daemon writes for that agent (fixtureSubstrateStart).
     const shown = fixtureSubstrateStart();
-    if (badge !== undefined) deck.agents = deck.agents.map((agent) => (agent.id === agentId ? { ...agent, placement: badge, ...shown } : agent));
+    if (badge !== undefined) deck.agents = deck.agents.map((agent) => (agent.id === agentId ? { ...agent, paneId: agentId, placement: badge, sandboxSize: "2 CPU, 8Gi memory (the deck's default)", ...shown } : agent));
     // PRD #1223 M4: the live crate's rule — recorded once the deck accepted the
     // start, and a blank command (the default shell) never overwrites one. An
     // authoring start records its (resolved) command too.
@@ -3607,6 +3607,7 @@ class FixtureDeckBridge implements DeckBridge {
 
   async previewWorktreeClose(_deckId: string, paneIds: string[]): Promise<WorktreeCloseReport> {
     /* PRD #2662 M9f: the preview's team in a cluster was started from a repository. */
+    if (repositoryFixtureScene(window.location.search) === "dispatched") return { ...NO_WORKTREE_CLOSE_REPORT, leftBranches: FIXTURE_LEFT_BRANCH };
     return substrateTeamScene() && paneIds.length > 1 ? { ...NO_WORKTREE_CLOSE_REPORT, leftBranches: FIXTURE_LEFT_BRANCHES } : NO_WORKTREE_CLOSE_REPORT;
   }
 

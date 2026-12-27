@@ -1235,8 +1235,8 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .new-agent-form.is-repository .new-agent-field { grid-template-columns: 92px minmax(0, 1fr); }
 .new-agent-form.is-repository .new-agent-field.is-size { grid-template-columns: 92px 96px minmax(0, 1fr); }
 .new-agent-field.is-size > .new-agent-hint { grid-column: 3; }
-.new-agent-start-what { margin: 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
-.new-agent-start-what > legend { float: left; width: 92px; margin-right: -5px; padding: 0; color: var(--muted); font-weight: 650; }
+.new-agent-start-what { position: relative; margin: 0; padding: 0 0 0 101px; border: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.new-agent-start-what > legend { position: absolute; left: 0; padding: 0; color: var(--muted); font-weight: 650; }
 .new-agent-form.is-repository .new-agent-start-what > label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 400; }
 .new-agent-field input[type="radio"] { height: auto; margin: 0; padding: 0; }
 .new-agent-field > strong { min-width: 0; overflow: hidden; font-family: "JetBrains Mono", monospace; font-size: var(--text-base); text-overflow: ellipsis; white-space: nowrap; }

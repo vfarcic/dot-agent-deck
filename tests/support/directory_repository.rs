@@ -321,3 +321,28 @@ pub fn ask_as_an_agent(socket: &Path, own: &str, url: &str, team: &str) -> Strin
     );
     id
 }
+
+/// Start an agent from the repository `url`, which dispatches `claude` from
+/// there as `name`; a person approved that command before.
+pub fn dispatch_as_an_agent(socket: &Path, url: &str, name: &str) {
+    let script = format!(
+        "\"$DOT_AGENT_DECK_EXE\" dispatch {name} --repo {url} --single --command claude \
+         --task 'Retry the checkout.'; exec cat"
+    );
+    let command = format!("sh -c {}", shlex::try_quote(&script).unwrap());
+    let ask = |command: &str| json!({"repository":{"url":url},"command":command});
+    let run =
+        |ask: Value| prepare(socket, &ask, None).unwrap_or_else(|refused| panic!("{refused}"));
+    run(ask("claude"));
+    let prepared = run(ask(&command));
+    let reply = request(
+        socket,
+        json!({"op":"start-agent","command":command,"rows":24,"cols":100,
+            "display_name":"planner","env":[["DOT_AGENT_DECK_PANE_ID","planner"]],
+            "repository":{"url":url,"prepared":prepared["prepared"]}}),
+    );
+    assert_eq!(
+        reply["ok"], true,
+        "the agent that dispatches starts: {reply}"
+    );
+}

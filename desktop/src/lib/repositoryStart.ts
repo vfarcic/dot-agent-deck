@@ -151,7 +151,7 @@ export function waitingRepositoryStarts(fleet: DeckFleet): WaitingRepositoryStar
 }
 
 /** What the preview's repository holds, by the `repository=` scene of its URL. */
-export type FixtureRepositoryScene = "new" | "news" | "trusted" | "changed" | "reading" | "refused" | "waiting";
+export type FixtureRepositoryScene = "new" | "news" | "trusted" | "changed" | "reading" | "refused" | "waiting" | "dispatched";
 
 const FIXTURE_REPOSITORY = "https://github.com/acme/widgets";
 
@@ -185,8 +185,8 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
     facts: [
       { label: "Agent", value: "Claude Code" },
       { label: "Command", value: command },
-      ...(description === undefined ? [] : [{ label: "Description", value: description }]),
       { label: "Size", value: size(asks) },
+      ...(description === undefined ? [] : [{ label: "Description", value: description }]),
       { label: "Credential", value: credential },
       { label: "Permissions from", value: ".claude/settings.json" },
     ],

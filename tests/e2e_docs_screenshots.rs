@@ -5614,6 +5614,22 @@ fn docs_screenshot_repository_team_form() {
     });
 }
 
+/// Scenario: In that form, choose a dispatcher. Capture the form.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_repository_dispatcher_form() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.deck.send_keys(b"\x0e");
+    scene.deck.wait_for_string("Repository:");
+    scene
+        .deck
+        .send_keys(format!("{REPOSITORY}\t\t\t\x1b[D").as_bytes());
+    capture(&scene.deck, "repository-dispatcher-form", |grid| {
+        grid.contains("a dispatcher, which starts work you ask it to")
+    });
+}
+
 /// Scenario: Press Review with the deck's git held. Capture the reading, with
 /// how long it has taken and Cancel.
 #[test]
@@ -5700,6 +5716,30 @@ fn docs_screenshot_substrate_close_team() {
     scene.deck.send_keys(b"\x17");
     capture(&scene.deck, "substrate-close-team", |grid| {
         grid.contains("The team's branches may still be in") && grid.contains("/coder")
+    });
+}
+
+/// Scenario: An agent dispatches another, whose command a person approved
+/// before, from a repository. Select it and ask to close it. Capture the
+/// question, with the branch its work is on and the command that deletes it.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_close_dispatched() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    let socket = scene.deck.attach_socket_path();
+    directory::dispatch_as_an_agent(socket, REPOSITORY, "checkout-retry");
+    scene.deck.wait_for_string("checkout-retry");
+    scene.deck.wait_for_string("2 agent(s)");
+    scene.deck.send_keys(b"2\x04");
+    scene
+        .deck
+        .wait_until_grid("the dashboard has the keyboard", |grid| {
+            substrate_mode(grid, "COMMAND") && grid.contains("\u{25b8} 2")
+        });
+    scene.deck.send_keys(b"\x17");
+    capture(&scene.deck, "substrate-close-dispatched", |grid| {
+        grid.contains("The branch deck/checkout-retry/") && grid.contains("refs/heads/")
     });
 }
 

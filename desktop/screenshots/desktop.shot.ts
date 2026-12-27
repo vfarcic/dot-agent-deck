@@ -2161,6 +2161,13 @@ desktopScenario("repository-team-form", async (page) => {
   await expect(page.getByTestId("new-agent-review-first")).toBeVisible();
 });
 
+// And for a dispatcher.
+desktopScenario("repository-dispatcher-form", async (page) => {
+  await repositoryInNewAgent(page, "1");
+  await page.getByTestId("new-agent-dispatcher").click();
+  await expect(page.getByLabel("A dispatcher, which starts work you ask it to")).toBeChecked();
+});
+
 desktopScenario("repository-reading", async (page) => {
   await teamInNewAgent(page, "reading");
   await page.getByTestId("new-agent-start").click();
@@ -2231,6 +2238,7 @@ async function startInSubstrate(page: Page, state: string): Promise<void> {
 desktopScenario("substrate-pane", async (page) => {
   await startInSubstrate(page, "1");
   await expect(page.locator(".placement-badge").first()).toHaveText("Substrate");
+  await expect(page.getByTestId("agent-pane-overlay")).toContainText("2 CPU, 8Gi memory (the deck's default)");
 });
 
 // The same pane while the deck reconnects to the agent's sandbox.
@@ -2373,6 +2381,8 @@ desktopScenario("substrate-close", async (page) => {
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText("The agent's sandbox and everything in it will be deleted.");
   await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  await expect(dialog).not.toContainText("Checking");
+  await expect(page.getByTestId("left-branches")).toHaveCount(0);
 });
 
 // Closing the whole team, which was started from a repository: the branches it leaves there.
@@ -2380,6 +2390,13 @@ desktopScenario("substrate-close-team", async (page) => {
   await substrateTeamTable(page, "reconnecting");
   await page.locator(".overview-row").filter({ hasText: "orchestrator" }).getByTestId("overview-stop-agent").click();
   await expect(page.getByTestId("left-branches")).toContainText("refs/heads/deck/checkout-team/1a2b3c4d/reviewer");
+});
+
+// Closing one agent that another agent dispatched: the branch its work is on.
+desktopScenario("substrate-close-dispatched", async (page) => {
+  await startInSubstrate(page, "1&repository=dispatched");
+  await page.getByTestId("agent-pane-overlay").getByRole("button", { name: "Close agent", exact: true }).click();
+  await expect(page.getByTestId("left-branches")).toContainText("refs/heads/deck/checkout-retry/9c8d7e6f");
 });
 
 // The entry point on the dashboard: the coder's row names a blocked site.
