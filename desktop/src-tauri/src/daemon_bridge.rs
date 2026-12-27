@@ -6806,7 +6806,6 @@ mod tests {
     fn plain_start(name: &str) -> crate::StartAgentRequest {
         crate::StartAgentRequest {
             repository: None,
-            size: None,
             command: Some("cat".into()),
             cwd: None,
             display_name: Some(name.into()),
@@ -8503,7 +8502,6 @@ instead = "the search box's filter chips"
             cols: Some(80),
             authoring_kind: None,
             repository: None,
-            size: None,
             whats_new_seed: Some(seed.clone()),
         };
 

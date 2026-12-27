@@ -908,7 +908,6 @@ impl TabManager {
                 authoring_kind: None,
                 from_snapshot: false,
                 repository: repository.cloned(),
-                size: None,
             };
             let (pane_id, _resolved) = match self.pane_controller.create_pane_with_options(
                 Some(&role.command),
@@ -2036,6 +2035,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2045,6 +2045,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         }
@@ -2066,6 +2067,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         };
         let cases = [
             // The goal's config: named `orchestrator`, no `start` anywhere.
@@ -2153,6 +2155,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         };
         let config = OrchestrationConfig {
             default: false,
@@ -2206,6 +2209,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         };
         let pc = Arc::new(MockPaneController::new());
         let mut tm = TabManager::new(pc.clone());
@@ -3023,6 +3027,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -3032,6 +3037,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -3041,6 +3047,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -3050,6 +3057,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         }

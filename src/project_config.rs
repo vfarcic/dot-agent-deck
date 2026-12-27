@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::AgentType;
 use crate::inbox::{OrchestrationSubscriptions, RoleSubscriptions, Subscriptions};
+use crate::substrate::settings::SizeSettings;
 
 pub const CONFIG_FILE_NAME: &str = ".dot-agent-deck.toml";
 
@@ -451,6 +452,7 @@ impl OrchestrationConfig {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                size: None,
             })
             .collect();
         // PRD #111 reviewer S2: first-wins on duplicate `role_index`,
@@ -522,6 +524,10 @@ pub struct OrchestrationRoleConfig {
     pub description: Option<String>,
     pub prompt_template: Option<String>,
     pub clear: bool,
+    /// PRD #2662 M9g: the size of its sandbox on a deck in a cluster, each
+    /// number over the deck's default ([`crate::substrate::sizes`]). A deck
+    /// on a machine has none and ignores it.
+    pub size: Option<SizeSettings>,
 }
 
 fn default_clear() -> bool {
@@ -640,12 +646,42 @@ struct RawRole {
     prompt_template: Option<String>,
     #[serde(default)]
     clear: Option<bool>,
+    /// PRD #2662 M9g: [`OrchestrationRoleConfig::size`].
+    #[serde(default)]
+    size: Option<RawSize>,
     /// PRD #1666: topics this role receives, beyond its orchestration's.
     #[serde(default)]
     subscribe: Option<Vec<String>>,
     /// PRD #1666: the offer pools this role takes jobs from.
     #[serde(default)]
     take_offers: Option<Vec<String>>,
+}
+
+/// A role's `size`, whose numbers may be written with or without quotes.
+#[derive(Debug, Clone, Deserialize)]
+struct RawSize {
+    #[serde(default)]
+    cpu: Option<toml::Value>,
+    #[serde(default)]
+    memory: Option<toml::Value>,
+}
+
+impl RawSize {
+    /// Each number it names, over the one `role` inherits. Whether it is a
+    /// size is for the deck that uses it.
+    fn over(&self, inherited: Option<SizeSettings>) -> Option<SizeSettings> {
+        let text = |value: &toml::Value| match value {
+            toml::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let mut size = inherited.unwrap_or_default();
+        for (named, own) in [(&self.cpu, &mut size.cpu), (&self.memory, &mut size.memory)] {
+            if let Some(value) = named {
+                *own = Some(text(value));
+            }
+        }
+        Some(size)
+    }
 }
 
 impl TryFrom<RawProjectConfig> for ProjectConfig {
@@ -894,6 +930,9 @@ fn apply_role_patches(
                 if let Some(clear) = patch.clear {
                     role.clear = clear;
                 }
+                if let Some(size) = &patch.size {
+                    role.size = size.over(role.size.take());
+                }
             }
             None => {
                 // Nothing to inherit, so `command` is not optional here. Caught
@@ -917,6 +956,7 @@ fn apply_role_patches(
                     description: patch.description.clone(),
                     prompt_template: patch.prompt_template.clone(),
                     clear: patch.clear.unwrap_or_else(default_clear),
+                    size: patch.size.as_ref().and_then(|size| size.over(None)),
                 });
             }
         }
@@ -1248,6 +1288,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         };
         let config = OrchestrationConfig {
             name: "team".to_string(),

@@ -2286,7 +2286,6 @@ impl EmbeddedPaneController {
         from_snapshot: bool,
         // PRD #2662 M9a: what a deck in a cluster starts the agent from.
         repository: Option<crate::substrate::repository::RepositorySource>,
-        size: Option<crate::substrate::settings::SizeSettings>,
     ) -> Result<String, PaneError> {
         // Tag the spawned process so daemon-spawned agents see
         // DOT_AGENT_DECK_PANE_ID and can emit hook events back to this
@@ -2304,7 +2303,6 @@ impl EmbeddedPaneController {
 
         let opts = StartAgentOptions {
             repository,
-            size,
             command: command.map(|c| c.to_string()),
             cwd: cwd.map(|c| c.to_string()),
             display_name: Some(label.clone()),
@@ -5988,7 +5986,6 @@ impl PaneController for EmbeddedPaneController {
             opts.authoring_kind,
             opts.from_snapshot,
             opts.repository,
-            opts.size,
         );
         result.map(|id| (id, resolved))
     }

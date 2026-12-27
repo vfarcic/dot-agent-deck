@@ -11,7 +11,7 @@ use dot_agent_deck::daemon_client::{Endpoint, Incarnation};
 use dot_agent_deck::daemon_protocol::PROTOCOL_VERSION;
 use dot_agent_deck::event::{AgentType, ProjectOrchestration, ResolvedProject, Writable};
 use dot_agent_deck::state::SessionStatus;
-use dot_agent_deck::substrate::{repository::RepositorySource, settings::SizeSettings};
+use dot_agent_deck::substrate::repository::RepositorySource;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::JavaScriptChannelId;
 
@@ -1065,6 +1065,9 @@ pub struct DesktopAgent {
     /// local agent, and from a daemon predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement: Option<String>,
+    /// PRD #2662 M9g: its sandbox's size, in the TUI card's words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox_size: Option<String>,
     /// PRD #2662 M5a: the hosts the agent's network refused, the most recent
     /// first, for the blocked hosts list; absent when there are none, and
     /// from a daemon predating the field.
@@ -1502,9 +1505,6 @@ pub enum DesktopAction {
         /// of what that repository brings.
         #[serde(default)]
         repository: Option<RepositorySource>,
-        /// PRD #2662 M9a: the agent's own size, where it is not the deck's.
-        #[serde(default)]
-        size: Option<SizeSettings>,
         /// PRD #2905: What's new's Ask your agent — the New agent form opened
         /// from the What's new dialog hands back the list the dialog showed,
         /// and the agent is seeded to explain it. Checked against the build's
@@ -2681,6 +2681,11 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         .and_then(dot_agent_deck::launch_mark::display_reason),
         // PRD #2662 M2: the badge words the TUI's card shows.
         placement: record.placement.as_ref().map(|p| p.badge()),
+        sandbox_size: record
+            .placement
+            .as_ref()
+            .map(|p| p.size.words())
+            .filter(|words| !words.is_empty()),
         // PRD #2662 M5a: the names come from the agent's network, through its
         // host; they are bounded and checked like any other daemon text.
         blocked_hosts: record.placement.as_ref().and_then(|p| {
@@ -6423,27 +6428,24 @@ mod tests {
     /// seed.
     /// PRD #2662 M9a: what the New agent form sends for a deck in a cluster.
     #[test]
-    fn a_start_agent_action_carries_a_repository_and_a_size() {
+    fn a_start_agent_action_carries_a_repository() {
         let action = serde_json::json!({
             "type": "start_agent",
             "deckId": "deck",
             "command": "claude",
             "repository": { "url": "https://github.com/acme/widgets", "branch": "feature" },
-            "size": { "memory": "8Gi" },
         });
         match serde_json::from_value(action) {
             Ok(DesktopAction::StartAgent {
                 repository: Some(repository),
-                size: Some(size),
                 cwd: None,
                 ..
             }) => {
                 assert_eq!(repository.url, "https://github.com/acme/widgets");
                 assert_eq!(repository.branch.as_deref(), Some("feature"));
                 assert_eq!(repository.subdirectory, None);
-                assert_eq!((size.cpu, size.memory.as_deref()), (None, Some("8Gi")));
             }
-            _ => panic!("the repository or the size did not decode"),
+            _ => panic!("the repository did not decode"),
         }
     }
 
@@ -6476,7 +6478,6 @@ mod tests {
             Ok(DesktopAction::StartAgent {
                 authoring_kind: None,
                 repository: None,
-                size: None,
                 ..
             })
         ));

@@ -31,6 +31,8 @@ pub mod control;
 pub mod credential_list;
 pub mod credentials;
 pub mod deck_network;
+#[cfg(unix)]
+pub(crate) mod dispatch;
 pub mod egress;
 pub mod heartbeat;
 pub mod kube;
@@ -45,6 +47,7 @@ pub(crate) mod repository_runs;
 pub mod repository_trust;
 pub mod router;
 pub mod settings;
+pub mod sizes;
 pub mod sleep;
 #[cfg(unix)]
 pub mod sleep_monitor;

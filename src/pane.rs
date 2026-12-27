@@ -317,10 +317,9 @@ pub struct AgentSpawnOptions<'a> {
     /// start.
     pub from_snapshot: bool,
     /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
-    /// on, in place of a directory, and the size of its sandbox
+    /// on, in place of a directory
     /// ([`crate::daemon_client::StartAgentOptions`]).
     pub repository: Option<crate::substrate::repository::RepositorySource>,
-    pub size: Option<crate::substrate::settings::SizeSettings>,
 }
 
 impl Default for AgentSpawnOptions<'_> {
@@ -339,7 +338,6 @@ impl Default for AgentSpawnOptions<'_> {
             authoring_kind: None,
             from_snapshot: false,
             repository: None,
-            size: None,
         }
     }
 }

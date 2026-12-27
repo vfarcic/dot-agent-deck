@@ -260,6 +260,7 @@ fn saved(launch: &RemoteLaunch) -> Option<SavedAgent> {
         closing: false,
         checkout: None,
         approved: None,
+        size: Default::default(),
         allowed: Vec::new(),
         credentials: launch.access().unwrap_or_default(),
         status: None,

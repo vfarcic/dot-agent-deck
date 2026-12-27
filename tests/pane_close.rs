@@ -992,6 +992,7 @@ fn six_role_orchestration() -> OrchestrationConfig {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                size: None,
             })
             .collect(),
     }

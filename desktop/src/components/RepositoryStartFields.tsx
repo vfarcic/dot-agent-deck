@@ -25,16 +25,17 @@ const FIELDS: readonly { id: RepositoryField; testId: string; label: string; pla
   { id: "memory", testId: "new-agent-memory", label: "Memory" },
 ];
 
-/** Where a size comes from: typed here, or the deck's. */
-function sizeSource(typed: string, deckSize: string | undefined): string {
-  if (typed.trim()) return "set here";
-  return deckSize === undefined ? "the deck's default" : `${deckSize}, the deck's default`;
+/** Where a size comes from: typed here, or the deck's; for a team, each agent's. */
+function sizeSource(typed: string, deckSize: string | undefined, team: boolean): string {
+  if (typed.trim()) return team ? "for each agent" : "set here";
+  const own = deckSize === undefined ? "the deck's default" : `${deckSize}, the deck's default`;
+  return team ? `each agent: the project file's, or ${own}` : own;
 }
 
 /** What a start of `start` sends: the typed values, trimmed, with the empty ones left out. */
 export function repositoryRequest(start: RepositoryStart): { repository: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string } } {
   const given = <K extends RepositoryField>(...keys: K[]) => Object.fromEntries(keys.flatMap((key) => (start[key].trim() ? [[key, start[key].trim()]] : []))) as Partial<Record<K, string>>;
-  const size = start.team ? {} : given("cpu", "memory");
+  const size = given("cpu", "memory");
   return {
     repository: { url: start.url.trim(), ...given("branch", "subdirectory") },
     ...(Object.keys(size).length > 0 ? { size } : {}),
@@ -66,8 +67,8 @@ export function RepositoryStartFields({ value, sizes, disabled, firstRef, onChan
       ))}
     </fieldset>
   );
-  const fields = FIELDS.filter(({ id }) => !value.team || (id !== "cpu" && id !== "memory")).map(({ id, testId, label, placeholder }, index) => {
-    const source = id === "cpu" || id === "memory" ? sizeSource(value[id], sizes[id]) : undefined;
+  const fields = FIELDS.map(({ id, testId, label, placeholder }, index) => {
+    const source = id === "cpu" || id === "memory" ? sizeSource(value[id], sizes[id], value.team) : undefined;
     return (
       <div key={id} className={`new-agent-field${source === undefined ? "" : " is-size"}`}>
         <label htmlFor={`${formId}-${id}`}>{label}</label>

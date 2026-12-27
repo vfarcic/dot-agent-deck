@@ -1716,6 +1716,7 @@ fn make_schedule_callback(
     state: crate::state::SharedState,
 ) -> crate::scheduler::Callback {
     let req = crate::spawn::SpawnRequest {
+        repository: None,
         work_id: None,
         task_name: task.name.clone(),
         working_dir: task.working_dir.clone(),
@@ -6449,8 +6450,8 @@ pub(crate) fn resolve_dispatch_caller(
     pane_id: &str,
     provenance: &crate::hook_provenance::Provenance,
 ) -> Option<(String, String)> {
-    // An agent of a deck in a cluster has no folder of the deck's, and is told
-    // so by the dispatch rather than taken for an unknown pane.
+    // An agent of a deck in a cluster has no folder of the deck's, and its
+    // dispatch names a repository instead.
     let folderless = registry.deck_kind().is_cluster();
     let folder = |cwd: Option<String>| cwd.or_else(|| folderless.then(String::new));
     match provenance {
@@ -9700,22 +9701,8 @@ async fn run_hook_loop_with_limits(
                                             },
                                         ),
                                     };
-                                    let task = signal.task.as_deref().unwrap_or_default();
-                                    // PRD #468: `dispatch --dir` starts the unit
-                                    // in that existing directory instead of a
-                                    // new worktree.
-                                    let result = dispatch::handle_dispatch_at(
-                                        &ctx,
-                                        &signal.name,
-                                        task,
-                                        signal.shape.as_ref(),
-                                        dispatch::LaunchChoice {
-                                            command: signal.command.as_deref(),
-                                            agent: signal.agent.as_deref(),
-                                        },
-                                        signal.dir.as_deref(),
-                                    )
-                                    .await;
+                                    let result = dispatch::handle_signal(&ctx, &signal).await;
+
 
                                     // PRD #1666 S5: the acknowledgement goes to the
                                     // caller's inbox, bound to the caller generation
@@ -10082,6 +10069,9 @@ async fn run_hook_loop_with_limits(
                                         // task are taken.
                                         delegate_addendum: Some(
                                             crate::event::DELEGATE_ADDENDUM,
+                                        ),
+                                        repository_dispatch: Some(
+                                            crate::event::REPOSITORY_DISPATCH,
                                         ),
                                         ..Default::default()
                                     };
@@ -10472,10 +10462,54 @@ async fn run_hook_loop_with_limits(
                                         dir = ?req.dir,
                                         "Received list-targets request"
                                     );
+                                    // PRD #2662 M9g: a deck in a cluster lists
+                                    // what a repository offers, in the
+                                    // caller's inbox once it has read it.
+                                    #[cfg(unix)]
+                                    if pty_registry.deck_kind().is_cluster() {
+                                        use crate::substrate::dispatch as cluster;
+                                        let (resp, reads) = cluster::listing(&cluster::Place {
+                                            dir: req.dir.as_deref(),
+                                            repository: req.repository.as_ref(),
+                                            size: None,
+                                        });
+                                        let caller = resolve_dispatch_caller(
+                                            &pty_registry,
+                                            &req.pane_id,
+                                            &provenance,
+                                        );
+                                        if let (true, Some(source), Some((agent, _))) =
+                                            (reads, req.repository.clone(), caller)
+                                        {
+                                            let registry = pty_registry.clone();
+                                            let pane = req.pane_id.clone();
+                                            tokio::spawn(async move {
+                                                let to = (pane.as_str(), agent.as_str());
+                                                cluster::targets(&registry, &source, to).await;
+                                            });
+                                        }
+                                        if let Ok(json) = serde_json::to_string(&resp) {
+                                            let line = format!("{json}\n");
+                                            if write_hook_reply(
+                                                &mut write_half,
+                                                &line,
+                                                idle_timeout,
+                                            )
+                                            .await
+                                            .is_err()
+                                            {
+                                                break;
+                                            }
+                                        }
+                                        continue;
+                                    }
                                     // PRD #468: `--list-targets --dir <path>`
                                     // lists that directory's targets, the config
                                     // a `dispatch --dir <path>` resolves from.
                                     let resp = match req.dir.as_deref() {
+                                        _ if req.repository.is_some() => {
+                                            crate::dispatch::repository_not_listed()
+                                        }
                                         Some(dir) => {
                                             crate::dispatch::list_targets_response_for_dir(dir)
                                         }
@@ -18283,6 +18317,7 @@ mod hook_ingestion_tests {
         ) -> crate::event::DelegateResponse {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let msg = crate::event::DaemonMessage::Delegate(crate::event::DelegateSignal {
+                size: None,
                 pane_id: claimed_pane.to_string(),
                 task: "PROVENANCE-TASK".to_string(),
                 to: vec!["worker".to_string()],
@@ -19531,6 +19566,7 @@ mod hook_ingestion_tests {
 
     fn ingest_006_delegate(token: String) -> crate::event::DaemonMessage {
         crate::event::DaemonMessage::Delegate(crate::event::DelegateSignal {
+            size: None,
             pane_id: PROV_ORCH_PANE.to_string(),
             task: "INGEST-006-TASK".to_string(),
             to: vec!["worker".to_string()],
@@ -19670,6 +19706,8 @@ mod hook_ingestion_tests {
         let fx = ProvenanceFixture::start().await;
         const MISSING: &str = "no-such-orchestration-530";
         let msg = crate::event::DaemonMessage::Dispatch(crate::event::DispatchSignal {
+            repository: None,
+            size: None,
             pane_id: PROV_ORCH_PANE.to_string(),
             name: "exit-status-probe".to_string(),
             task: Some("never started".to_string()),

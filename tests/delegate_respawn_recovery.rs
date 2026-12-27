@@ -518,6 +518,7 @@ async fn delegate(fx: &Fixture, task: &str) {
 /// reply.
 async fn delegate_with(fx: &Fixture, task: &str, supersede: bool) -> DelegateResponse {
     let signal = DelegateSignal {
+        size: None,
         pane_id: ORCH_PANE.to_string(),
         task: task.to_string(),
         to: vec![WORKER_ROLE.to_string()],
@@ -1606,6 +1607,7 @@ async fn dispatch_003_the_dispatch_and_startagent_paths_respawn_identically() {
 
     let handle = dot_agent_deck::spawn::spawn(
         dot_agent_deck::spawn::SpawnRequest {
+            repository: None,
             work_id: None,
             task_name: "parity".to_string(),
             working_dir: dispatch_dir.path().to_string_lossy().into_owned(),
@@ -1704,6 +1706,7 @@ async fn dispatch_003_the_dispatch_and_startagent_paths_respawn_identically() {
     // --- delegate on each path and let each replacement announce itself, so
     // neither side pays the production readiness fallback.
     let signal = DelegateSignal {
+        size: None,
         pane_id: dispatched_orchestrator,
         task: "list the files in this directory".to_string(),
         to: vec![WORKER_ROLE.to_string()],

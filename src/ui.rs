@@ -4376,6 +4376,7 @@ pub fn reported_instance_role(
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
             // PRD #2662 M3: not known here. The daemon placed the instance, and
             // its card shows where from the listing, not from this.
         });
@@ -7181,9 +7182,8 @@ pub struct NewPaneRequest {
     /// card and an orchestration.
     authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
     /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
-    /// on, in place of `dir`, and the size of its sandbox.
+    /// on, in place of `dir`.
     repository: Option<crate::substrate::repository::RepositorySource>,
-    size: Option<crate::substrate::settings::SizeSettings>,
 }
 
 /// PRD #80: the single action layer. Every keyboard-only command and (from
@@ -13202,7 +13202,6 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             seed_prompt: Some(preset.seed.clone()),
             authoring_kind: None,
             repository: None,
-            size: None,
         };
     }
     if let Some(builtin) = form.selected_builtin() {
@@ -13245,7 +13244,6 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             seed_prompt: Some(seed),
             authoring_kind: Some(builtin.authoring_kind()),
             repository: None,
-            size: None,
         };
     }
     NewPaneRequest {
@@ -13256,7 +13254,6 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
         seed_prompt: None,
         authoring_kind: None,
         repository: None,
-        size: None,
     }
 }
 
@@ -15431,7 +15428,6 @@ fn dispatch_action(
                         dir,
                         AgentSpawnOptions {
                             repository: req.repository.clone(),
-                            size: req.size.clone(),
                             display_name: form_name,
                             // Issue #1199: a dashboard card has no tab
                             // membership.
@@ -22436,7 +22432,6 @@ pub fn run_tui(
                     // brought back on its own.
                     from_snapshot: true,
                     repository: None,
-                    size: None,
                 },
             ) {
                 Ok((new_id, _resolved)) => {
@@ -24864,6 +24859,7 @@ mod deck_attention_tests {
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         };
         vec![
             Tab::Dashboard {
@@ -25535,6 +25531,13 @@ fn render_card_grid(
                     .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
                     .map(crate::agent_pty::PlacementView::restart_lines)
                     .unwrap_or_default(),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
+                    .map(|placement| placement.size.words())
+                    .filter(|words| !words.is_empty())
+                    .as_deref(),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -33029,6 +33032,9 @@ fn render_session_card(
     // ([`crate::agent_pty::PlacementView::restart_lines`]), the lines the
     // desktop's pane header shows. Only the live card grid sets them.
     restarted: &[String],
+    // PRD #2662 M9g: the size of the agent's sandbox, in the words the
+    // desktop's pane header shows. Only the live card grid sets it.
+    sandbox_size: Option<&str>,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without a declaration this stays
@@ -33665,6 +33671,13 @@ fn render_session_card(
         lines.push(Line::from(""));
     }
     lines.extend(tool_lines);
+    // Where a row is left: nothing gives way to it.
+    let room = usize::from(inner.height).saturating_sub(lines.len());
+    if let Some(size) = sandbox_size.filter(|_| room > 0) {
+        let rows = card_wrapped_rows(&format!("Size: {size}"), w, room);
+        let rows = rows.into_iter();
+        lines.extend(rows.map(|row| Line::from(Span::styled(row, text_primary()))));
+    }
 
     let content = Paragraph::new(lines);
     frame.render_widget(content, inner);
@@ -34949,6 +34962,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 None,
                 None,
                 &[],
+                None,
             );
         })
         .expect("TestBackend draw should succeed");
@@ -35028,6 +35042,7 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     None,
                     &[],
+                    None,
                 );
             }
         })
@@ -38600,6 +38615,7 @@ pub fn render_new_pane_orchestration_guard_to_buffer(
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -38650,6 +38666,7 @@ pub fn render_new_pane_orchestration_name_collision_to_buffer(
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -38759,6 +38776,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         };
         let config = crate::project_config::OrchestrationConfig {
             name: "team".to_string(),
@@ -39666,6 +39684,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -39675,6 +39694,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -39735,6 +39755,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                size: None,
             }],
         };
         let open = |orchestration_id: Option<&str>| {
@@ -39824,6 +39845,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -39833,6 +39855,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -40052,6 +40075,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -40061,6 +40085,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -40169,6 +40194,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -40178,6 +40204,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -40193,7 +40220,6 @@ mod tests {
                 seed_prompt: None,
                 authoring_kind: None,
                 repository: None,
-                size: None,
             };
             let _ = dispatch_action(
                 Action::SpawnPane(Box::new(req)),
@@ -40724,6 +40750,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -40733,6 +40760,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -43323,6 +43351,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                size: None,
             }
         }
 
@@ -43924,6 +43953,7 @@ mod tests {
                     description: Some("Coordinates".into()),
                     prompt_template: Some("You coordinate.".into()),
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -43933,6 +43963,7 @@ mod tests {
                     description: Some("Reviews code".into()),
                     prompt_template: Some("Run tests.".into()),
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -44399,6 +44430,7 @@ mod tests {
                     description: None,
                     prompt_template: Some("You coordinate the team.".to_string()),
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -44408,6 +44440,7 @@ mod tests {
                     description: Some("Implements code changes".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -44417,6 +44450,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         };
@@ -44573,6 +44607,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -44582,6 +44617,7 @@ mod tests {
                     description: Some("Does work".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         };
@@ -44610,6 +44646,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -44619,6 +44656,7 @@ mod tests {
                     description: Some("Does work".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         };
@@ -44667,6 +44705,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                size: None,
             }],
         };
         let first = prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended)
@@ -48255,6 +48294,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -48264,6 +48304,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         }
@@ -49006,6 +49047,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -49015,6 +49057,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -49024,6 +49067,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -49148,6 +49192,7 @@ mod tests {
                         None,
                         None,
                         &[],
+                        None,
                     );
                 })
                 .unwrap();
@@ -49266,6 +49311,7 @@ mod tests {
                         None,
                         None,
                         &[],
+                        None,
                     );
                 })
                 .unwrap();
@@ -49414,6 +49460,7 @@ mod tests {
                     None,
                     None,
                     &[],
+                    None,
                 );
             })
             .unwrap();
@@ -49714,6 +49761,7 @@ mod tests {
                         None,
                         Some("Did not start: the cluster has no room for the agent"),
                         &[],
+                        None,
                     );
                 })
                 .unwrap();
@@ -49765,6 +49813,7 @@ mod tests {
                     None,
                     None,
                     &[],
+                    None,
                 );
             })
             .unwrap();
@@ -50218,6 +50267,7 @@ mod tests {
                     None,
                     None,
                     &[],
+                    None,
                 );
             })
             .unwrap();
@@ -52760,6 +52810,7 @@ mod tests {
                     description: None,
                     prompt_template: Some("Code.".to_string()),
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -52769,6 +52820,7 @@ mod tests {
                     description: Some("Reviews code".to_string()),
                     prompt_template: Some("Review.".to_string()),
                     clear: true,
+                    size: None,
                 },
             ],
         }
@@ -55124,6 +55176,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -55133,6 +55186,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         };
@@ -55144,7 +55198,6 @@ mod tests {
         // orchestration_config still carries the canonical CONFIG_NAME.
         let req = NewPaneRequest {
             repository: None,
-            size: None,
             dir: cwd.clone(),
             name: FORM_TITLE.to_string(),
             command: String::new(),
@@ -58024,7 +58077,6 @@ mod tests {
     fn open_request(dir: &std::path::Path, config: &OrchestrationConfig) -> Action {
         Action::SpawnPane(Box::new(NewPaneRequest {
             repository: None,
-            size: None,
             dir: dir.to_path_buf(),
             name: config.name.clone(),
             command: String::new(),
@@ -59370,6 +59422,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                size: None,
             }],
         };
         let (index, _) = tab_manager
@@ -59922,7 +59975,6 @@ mod tests {
     fn plain_card_request(dir: &str) -> NewPaneRequest {
         NewPaneRequest {
             repository: None,
-            size: None,
             dir: std::path::PathBuf::from(dir),
             name: "card".to_string(),
             command: "echo hi".to_string(),
@@ -61765,6 +61817,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         };
         let cfg = OrchestrationConfig {
             default: false,
@@ -61869,6 +61922,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         };
         let cfg = OrchestrationConfig {
             default: false,
@@ -65904,6 +65958,7 @@ mod pane_closure_tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         }
     }
 
@@ -66179,6 +66234,7 @@ mod config_drift_tests {
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         }
     }
 

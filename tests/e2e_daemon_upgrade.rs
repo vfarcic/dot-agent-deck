@@ -240,7 +240,6 @@ impl InstalledDaemon {
         let cwd = self._dir.path().to_str().unwrap().to_owned();
         let response = self.request(&AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some(format!("/bin/sh {}", shell_path(&script))),
             cwd: Some(cwd.clone()),
             rows: 24,

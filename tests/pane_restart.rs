@@ -924,6 +924,7 @@ async fn wait_for_pointers(registry: &AgentPtyRegistry, count: usize, timeout: D
 
 async fn delegate_to_worker(fx: &Fixture, supersede: bool) -> DelegateResponse {
     let signal = DelegateSignal {
+        size: None,
         pane_id: ORCH_PANE.to_string(),
         task: "Probe task for the busy-worker refusal.".to_string(),
         to: vec![WORKER_ROLE.to_string()],

@@ -21568,11 +21568,11 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the final fate of a request after the link returns, or lost-reply deduplication.
 - **Platform coverage:** mac+linux.
 
-##### substrate/commands/002 — A dispatch on a cluster deck says why it starts nothing.
+##### substrate/commands/002 — A dispatch without a repository on a cluster deck says why it starts nothing.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python caller on a direct host; no real agent or cluster.
-- **Asserts:** an agent of a cluster deck that runs `dispatch` starts nothing, and a message in its inbox says that such a deck does not dispatch and what to do instead.
-- **Does not assert:** a dispatch on a machine deck (`src/dispatch.rs`).
+- **Asserts:** an agent of a cluster deck that runs `dispatch` starts nothing, and a message in its inbox says to name a repository.
+- **Does not assert:** a dispatch that names one (`substrate/dispatch/001`), or one on a machine deck (`src/dispatch.rs`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/commands/003 — A hook line over the deck's limit is refused when its newline arrives with the excess.
@@ -22762,6 +22762,87 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a denial's notice (`substrate/trust/012`).
 - **Platform coverage:** linux.
 
+##### substrate/trust/019 — Who signs in is hidden however often an address is escaped.
+- **Layer:** fast unit (`src/substrate/repository_review.rs`).
+- **Agent:** none.
+- **Asserts:** a name that is an address with a user and a password, percent-escaped two and three times, is hidden whole in what a person reads; one that is only escaped is shown.
+- **Does not assert:** an address escaped more often than the deck decodes.
+- **Platform coverage:** mac+linux+windows.
+
+#### substrate/sizes
+
+##### substrate/sizes/001 — Each number of a size says who named it.
+- **Layer:** fast unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** the CPU and the memory each come from whoever is closest to the start, and the words both clients show name them.
+- **Does not assert:** who gave what in a real start (`substrate/sizes/003`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/002 — A size that is not one is refused before anything starts.
+- **Layer:** fast unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** spaces and an empty number are taken; zero, a negative number, words, a thousand digits and what looks like a token are refused naming the number and not the value.
+- **Does not assert:** a maximum: there is none.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/003 — A sandbox gets the size of whoever is closest to its start.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** a person's number goes over an orchestrator's, that over the agent's that started the team, that over the project file's, and that over the deck's default; a changed size in the project file is said at the start and asks nobody.
+- **Does not assert:** the limits an actor gets (`substrate/kind/036`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sizes/004 — In the TUI, a size typed for a team is each agent's.
+- **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`).
+- **Agent:** none.
+- **Asserts:** the form says so, refuses a word before the deck reads anything, and the review shows the number for each role over the project file's.
+- **Does not assert:** the desktop's form (`substrate/sizes/006`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/005 — A delegate sizes the worker it starts, and no other.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_repository_team.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** the command says what the new worker's sandbox has; a size for a worker that runs is refused with what to do, also beside one that would start, and nothing is started or sent.
+- **Does not assert:** a team with fixed workers.
+- **Platform coverage:** Linux.
+
+##### substrate/sizes/007 — A card says the size of its agent's sandbox.
+- **Layer:** L1 TUI render (`tests/render_layout.rs`).
+- **Agent:** none.
+- **Asserts:** the card names both numbers and who gave them, and leaves the row out where there is no room.
+- **Does not assert:** the desktop's pane header.
+- **Platform coverage:** mac+linux+windows.
+
+#### substrate/dispatch
+
+##### substrate/dispatch/001 — An agent dispatches one agent from a repository, which pushes and reports.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** the answer names the repository, the size and a branch of the unit's own; the unit is told that branch and to keep its report short; its report reaches the dispatcher; closing it names the branch and how to delete it.
+- **Does not assert:** a real agent or a cluster (`substrate/kind/047`).
+- **Platform coverage:** Linux.
+
+##### substrate/dispatch/002 — A dispatched team waits for a person, and then starts.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** what a repository offers arrives in the dispatcher's inbox; a dispatch no person approved starts nothing and says so; once approved the same dispatch starts the team, whose orchestrator gets the task and its base branch.
+- **Does not assert:** the review itself (`substrate/trust/018`).
+- **Platform coverage:** Linux.
+
+##### substrate/dispatch/003 — What a cluster deck cannot start from is refused.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** a folder, no repository and a size of zero are each refused with what to do, and nothing starts.
+- **Does not assert:** a repository on a machine deck (a unit test in `src/dispatch.rs`).
+- **Platform coverage:** Linux.
+
+##### substrate/dispatch/004 — A dispatched unit still reports after the deck restarts.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** a unit that runs on reports to its dispatcher, an unread report survives another restart, and a close still names the unit's branch.
+- **Does not assert:** a restarted machine deck (`journal/restore/*`).
+- **Platform coverage:** Linux.
+
 #### substrate/start
 
 ##### substrate/start/001 — Cluster decks refuse shells and directory starts.
@@ -22771,17 +22852,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** an agent caller's authority, covered by `substrate/check/004`.
 - **Platform coverage:** mac+linux+windows for the unit test; Linux for the L2 test.
 
-##### substrate/start/002 — A start's size goes over the deck's default, one number at a time.
-- **Layer:** fast unit (`src/substrate/repository.rs`).
-- **Agent:** none.
-- **Asserts:** each number a start names replaces the deck's, the other keeps it, and a number that is not one is refused naming its setting.
-- **Does not assert:** the limits an actor gets (`substrate/kind/036`).
-- **Platform coverage:** mac+linux+windows.
-
 ##### substrate/start/003 — The TUI's New agent form on a cluster deck asks for one agent or a team, and has the deck read what was typed.
 - **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with `insta` snapshots).
 - **Agent:** none.
-- **Asserts:** the form says what an empty branch and subdirectory mean and where each size comes from; choosing a team asks for its task instead of a command and a size; typing, Tab and a paste fill it, and Enter on the last field has the deck read the repository, branch and subdirectory; nothing is read without a repository, or without a command for one agent, and the form says which is missing; while the deck reads, the form shows for how long, and Esc goes back with everything typed; a refusal shows the deck's reason and keeps what was typed.
+- **Asserts:** the form says what an empty branch and subdirectory mean and where each size comes from; choosing a team asks for its task instead of a command; typing, Tab and a paste fill it, and Enter on the last field has the deck read the repository, branch and subdirectory; nothing is read without a repository, or without a command for one agent, and the form says which is missing; while the deck reads, the form shows for how long, and Esc goes back with everything typed; a refusal shows the deck's reason and keeps what was typed.
 - **Does not assert:** the desktop's form (`substrate/work/004`), the review (`substrate/trust/011`) or the started agent (`substrate/pane/001`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -23982,8 +24056,15 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/013 — The desktop's New agent reviews a repository's start before it starts.
 - **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`), on a fake deck.
 - **Agent:** none.
-- **Asserts:** one agent starts only after Start, from what was prepared and with only the size that was typed; a team starts with its task and is asked for no command or size; a reading is shown and can be cancelled, and its late answer opens nothing; what changed without asking is listed with Revoke trust, which leaves the start new; Start does nothing as the review is drawn, or, unless it is trusted, before its text was on screen to its end; `s` and `r` answer as in the TUI, and not when held, with Ctrl or in the list of teams; a start that is not trusted any more is reviewed again.
+- **Asserts:** one agent starts only after Start, from what was prepared and with only the size that was typed; a team starts with its task and is asked for no command; a reading is shown and can be cancelled, and its late answer opens nothing; what changed without asking is listed with Revoke trust, which leaves the start new; Start does nothing as the review is drawn, or, unless it is trusted, before its text was on screen to its end; `s` and `r` answer as in the TUI, and not when held, with Ctrl or in the list of teams; a start that is not trusted any more is reviewed again.
 - **Does not assert:** the backend's words, which `the_review_uses_the_tuis_words` (`desktop/src-tauri/src/repository_start.rs`) compares with the TUI's.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/006 — In the desktop app, a size typed for a team is each agent's.
+- **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`), on a fake deck.
+- **Agent:** none.
+- **Asserts:** the fields say so, the review shows the number for each role, and Start sends what was reviewed.
+- **Does not assert:** the deck's own refusals.
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/trust/014 — In the desktop app, a start an agent asked for is counted, and a person opens its review.

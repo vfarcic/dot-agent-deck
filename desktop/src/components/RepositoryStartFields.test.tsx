@@ -58,13 +58,13 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
       type: "start_agent",
       deckId: CLUSTER,
       repository: { url: URL, prepared: expect.stringMatching(/^[0-9a-f]{32}$/) },
-      size: { memory: "8Gi" },
       command: "claude",
     }));
-    expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, command: "claude" }, expect.stringMatching(/^3f1c/), expect.objectContaining({ revision: 0 }), true);
+    expect(shown).toHaveTextContent("Size: 2 CPU (the deck's default), 8Gi memory (given for this start)");
+    expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, size: { memory: "8Gi" }, command: "claude" }, expect.stringMatching(/^3f1c/), expect.objectContaining({ revision: 0 }), true);
   });
 
-  /** Scenario: Choose a team from the repository, give its orchestrator a task, and press Review, then Start. Command and the sizes are not asked for a team, the task goes with the approval, and the team is started from what the deck prepared. */
+  /** Scenario: Choose a team from the repository, give its orchestrator a task, and press Review, then Start. Command is not asked for a team, the task goes with the approval, and the team is started from what the deck prepared. */
   it("substrate/trust/013: a team starts with its task", async () => {
     const runtime = runtimeWith();
     const start = vi.spyOn(runtime.repositoryStart, "start");
@@ -72,13 +72,29 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     type("new-agent-repository", URL);
     fireEvent.click(screen.getByTestId("new-agent-team"));
     expect(screen.queryByTestId("new-agent-command")).toBeNull();
-    expect(screen.queryByTestId("new-agent-memory")).toBeNull();
     type("new-agent-task", "Fix the build.");
     review();
     expect(await screen.findAllByTestId("repository-review-role")).toHaveLength(2);
     await press("Start");
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_repository_team", deckId: CLUSTER, start: expect.objectContaining({ orchestration: "build" }), projectDir: expect.stringContaining("repository-runs") })));
     expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, task: "Fix the build." }, expect.any(String), expect.objectContaining({ orchestration: "build" }), true);
+  });
+
+  /** Scenario: Choose a team and type a memory. The fields say that a size is each agent's, and where it comes from when none is typed; the review shows the memory for both roles, and Start sends it with what was reviewed. */
+  it("substrate/sizes/006: a size for a team is each agent's", async () => {
+    const runtime = runtimeWith();
+    const start = vi.spyOn(runtime.repositoryStart, "start");
+    await open(runtime);
+    type("new-agent-repository", URL);
+    fireEvent.click(screen.getByTestId("new-agent-team"));
+    expect(screen.getByTestId("new-agent-memory-source")).toHaveTextContent("each agent: the project file's, or ");
+    type("new-agent-memory", "16Gi");
+    expect(screen.getByTestId("new-agent-memory-source")).toHaveTextContent("for each agent");
+    review();
+    const roles = await screen.findAllByTestId("repository-review-role");
+    for (const role of roles) expect(role).toHaveTextContent("16Gi memory (given for this start)");
+    await press("Start");
+    await waitFor(() => expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, size: { memory: "16Gi" } }, expect.any(String), expect.anything(), true));
   });
 
   /** Scenario: Review a team, whose base branch and coder's branch are shown. Advanced, opened with b, holds both patterns; Escape leaves them as they are. Enter goes from the first field to the second and uses them there: one without {run} is refused with the rule, and a usable one is what the review shows and Start sends. */

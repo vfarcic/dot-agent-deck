@@ -626,7 +626,6 @@ page = "desktop/settings"
             cols: Some(80),
             authoring_kind: None,
             repository: None,
-            size: None,
             whats_new_seed: None,
         };
         for request in [sent(Some("/etc"), Some("other")), sent(None, None)] {

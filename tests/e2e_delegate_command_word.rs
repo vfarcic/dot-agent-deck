@@ -148,6 +148,7 @@ async fn delegate_020_inner(bin_dir: &str, inherited_path: &str) {
     }
 
     let signal = DelegateSignal {
+        size: None,
         pane_id: ORCH_PANE.to_string(),
         task: "List the files in the current directory.".to_string(),
         to: vec![WORKER_ROLE.to_string()],

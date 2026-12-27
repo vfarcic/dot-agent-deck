@@ -471,6 +471,7 @@ mod tests {
             network_note: None,
             restarted: None,
             kept: None,
+            size: Default::default(),
         }
     }
 

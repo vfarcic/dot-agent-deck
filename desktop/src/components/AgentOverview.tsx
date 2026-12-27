@@ -89,6 +89,7 @@ export type OverviewAgent = Pick<
   | "restoreWarning"
   /* PRD #2662 M2 — the row's Substrate badge. */
   | "placement"
+  | "sandboxSize"
   /* PRD #2662 M5a — the row's Blocked line, and the list it opens. */
   | "blockedHosts" | "blockedLine"
 > & {
@@ -148,6 +149,7 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(agent.savedTaskHeld ? { savedTaskHeld: true } : {}),
     ...(agent.restoreWarning ? { restoreWarning: agent.restoreWarning } : {}),
     ...(agent.placement ? { placement: agent.placement } : {}),
+    ...(agent.sandboxSize ? { sandboxSize: agent.sandboxSize } : {}),
     ...(agent.blockedHosts ? { blockedHosts: agent.blockedHosts } : {}),
     ...(agent.blockedLine ? { blockedLine: agent.blockedLine } : {}),
     ...withHoldWords(inboxAttentionWords(agent.inbox)),
@@ -3661,7 +3663,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               />
             )}
             {/* PRD #2662 M2 — where the agent runs, in the TUI card's words. A label, so it opens the agent like the rest of the row. */}
-            {agent.placement && <span className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}`}>{agent.placement}</span>}
+            {agent.placement && <span className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}${agent.sandboxSize ? `, with ${agent.sandboxSize}` : ""}`}>{agent.placement}</span>}
             {/*
               PRD #1790 PR C — the TUI card's restore-warning row, in its words:
               the deck saw this agent start outside its launcher. Display only,

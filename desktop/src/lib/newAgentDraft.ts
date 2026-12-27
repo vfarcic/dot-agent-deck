@@ -49,7 +49,7 @@ export interface NewAgentDraft {
   repository?: RepositoryStart;
 }
 
-/** PRD #2662 M9a — what was typed for a start from a repository: which one, where in it, and one agent's own size or a team's task. */
+/** PRD #2662 M9a — what was typed for a start from a repository: which one, where in it, the size of each agent it starts, and a team's task. */
 export interface RepositoryStart {
   url: string;
   branch: string;

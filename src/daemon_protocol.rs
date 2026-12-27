@@ -2618,15 +2618,11 @@ pub enum AttachRequest {
         /// ([`crate::control_plane`]), so a person sent it. A deck on a
         /// machine refuses it.
         ///
-        /// **Sent only to a daemon advertising [`CAP_CLUSTER_DECK`]**, as is
-        /// `size`: an older one drops the key and would start the agent in its
-        /// home. No `PROTOCOL_VERSION` bump: additive optional fields.
+        /// **Sent only to a daemon advertising [`CAP_CLUSTER_DECK`]**: an
+        /// older one drops the key and would start the agent in its home. No
+        /// `PROTOCOL_VERSION` bump: an additive optional field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repository: Option<crate::substrate::repository::RepositorySource>,
-        /// PRD #2662 M9a: the size of the agent's sandbox; a number it leaves
-        /// out is the deck's default.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        size: Option<crate::substrate::settings::SizeSettings>,
         #[serde(default = "default_rows")]
         rows: u16,
         #[serde(default = "default_cols")]
@@ -3984,6 +3980,10 @@ pub enum AttachRequest {
         /// says, for this start alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branches: Option<crate::project_config::BranchPatterns>,
+        /// The size of each agent's sandbox, each number over what else names
+        /// one ([`crate::substrate::sizes`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<crate::substrate::settings::SizeSettings>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approve: Option<u64>,
         /// The caller says it runs in an agent's pane of another deck: it may
@@ -4660,6 +4660,10 @@ pub struct CloseTarget {
     /// What became of the unit's worktree, once the close's cleanup answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_verdict: Option<WorktreeVerdict>,
+    /// PRD #2662 M9g: on a cluster deck, the branches this leaves in the
+    /// repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_branches: Option<crate::substrate::repository::LeftBranches>,
     /// Units this target's agents dispatched that stay open: closing is not
     /// transitive.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4701,6 +4705,7 @@ impl CloseTarget {
             clone: None,
             dispatcher: None,
             worktree_verdict: None,
+            left_branches: None,
             open_descendants: Vec::new(),
             candidates: Vec::new(),
             truncated: false,
@@ -7389,6 +7394,7 @@ async fn repository_request(
             agent_type,
             task,
             branches,
+            size,
             approve,
             from_agent_pane,
         } => {
@@ -7414,6 +7420,8 @@ async fn repository_request(
                 what,
                 task,
                 branches,
+                attended: crate::orchestrator_context::Attendance::Attended,
+                size,
                 approve,
                 agent: by_agent.then_some(Asker {
                     verb: VERB,
@@ -9299,7 +9307,6 @@ async fn handle_connection(
                     command,
                     cwd,
                     repository: None,
-                    size: None,
                     rows,
                     cols,
                     env,
@@ -9656,7 +9663,6 @@ async fn handle_connection(
             command,
             cwd,
             repository,
-            size,
             rows,
             cols,
             env,
@@ -10240,7 +10246,7 @@ async fn handle_connection(
                 command: command.as_deref(),
                 cwd: cwd.as_deref(),
                 repository,
-                size,
+                size: None,
                 display_name: display_name.as_deref(),
                 rows,
                 cols,
@@ -14724,6 +14730,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                size: None,
             }],
         };
         let startup =
@@ -16891,7 +16898,6 @@ mod tests {
     fn request_serde_round_trip() {
         let req = AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -16932,7 +16938,6 @@ mod tests {
         // present in JSON when it's None.
         let req = AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -16976,7 +16981,6 @@ mod tests {
         // and survives `serde_json::from_str` on a foreign client.
         let req = AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -17016,7 +17020,6 @@ mod tests {
     fn start_agent_with_orchestration_tab_membership_round_trip() {
         let req = AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -19268,7 +19271,6 @@ mod tests {
 
         let start = |authoring_kind| AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some("claude".into()),
             cwd: Some("/srv/repo".into()),
             rows: 24,

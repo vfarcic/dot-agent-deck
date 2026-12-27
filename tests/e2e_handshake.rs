@@ -106,7 +106,6 @@ fn start_live_agent(daemon: &DaemonProc) {
     let resp = daemon
         .send_attach_request(&AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: None,
             rows: 24,

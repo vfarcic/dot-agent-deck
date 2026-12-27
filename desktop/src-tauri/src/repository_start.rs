@@ -17,6 +17,7 @@ use dot_agent_deck::substrate::repository::{
     RepositoryStart, ResolvedRepository,
 };
 use dot_agent_deck::substrate::repository_review::{self as words, Review};
+use dot_agent_deck::substrate::{settings::SizeSettings, sizes};
 use serde::Serialize;
 use tauri::{State, Webview};
 
@@ -92,7 +93,8 @@ fn plain(why: &str) -> String {
 }
 
 /// Have the deck `deck_id` names read `repository`, for one agent when
-/// `command` is given and for its teams otherwise.
+/// `command` is given and for its teams otherwise, each of whose agents gets
+/// the sandbox `size` names.
 #[tauri::command]
 pub(crate) async fn desktop_resolve_repository(
     webview: Webview,
@@ -100,20 +102,25 @@ pub(crate) async fn desktop_resolve_repository(
     deck_id: String,
     repository: RepositorySource,
     command: Option<String>,
+    size: Option<SizeSettings>,
 ) -> Result<ReviewedRepository, String> {
     crate::ensure_main_webview(&webview)?;
-    resolve_on(deck(&state, &deck_id).await?, repository, command).await
+    let size = size.unwrap_or_default();
+    resolve_on(deck(&state, &deck_id).await?, repository, command, &size).await
 }
 
 async fn resolve_on(
     client: DaemonClient,
     repository: RepositorySource,
     command: Option<String>,
+    size: &SizeSettings,
 ) -> Result<ReviewedRepository, String> {
+    // Before the reading, which can take minutes.
+    sizes::checked(size)?;
     let found = asked(client, READING_CLIENT_LIMIT, async move |client| {
         client.resolve_repository(repository, command, None).await
     });
-    Ok(found.await?.into())
+    Ok(words::all_with_size(found.await?, size)?.into())
 }
 
 /// `start`, one of those the repository at `url` was read to have, with its
@@ -312,7 +319,13 @@ mod tests {
             });
             slow_deck(&socket, takes, answer);
             let source = RepositorySource::default();
-            let found = resolve_on(DaemonClient::new(socket), source, None).await;
+            let found = resolve_on(
+                DaemonClient::new(socket),
+                source,
+                None,
+                &SizeSettings::default(),
+            )
+            .await;
             match found {
                 Ok(found) => assert!(read && found.commit == "a".repeat(40)),
                 Err(why) => assert!(!read && why.contains("did not answer in time"), "{why}"),

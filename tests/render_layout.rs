@@ -311,6 +311,45 @@ fn layout_007_new_pane_mode_chips_wrap_instead_of_clipping() {
     insta::assert_snapshot!("layout_007_new_pane_mode_chips_wrapped", text);
 }
 
+/// Scenario: Render a cluster deck's team whose worker's sandbox was given more memory than the deck's default, once on a tall screen and once on one with no row to spare. The worker's card says its size and who named each number, and on the low screen it leaves that row out.
+#[spec("substrate/sizes/007")]
+#[test]
+fn sizes_007_a_card_says_the_size_of_its_sandbox() {
+    use dot_agent_deck::substrate::settings::SizeSettings;
+    use dot_agent_deck::substrate::sizes::GivenBy;
+    let mut worker = PlacementView {
+        link: LinkView::Connected,
+        ..PlacementView::default()
+    };
+    let size = |cpu: Option<&str>, memory: Option<&str>| SizeSettings {
+        cpu: cpu.map(str::to_string),
+        memory: memory.map(str::to_string),
+    };
+    worker
+        .size
+        .over(&size(Some("2"), Some("8Gi")), GivenBy::Deck);
+    worker.size.over(&size(None, Some("16Gi")), GivenBy::Person);
+    let drawn = |height| {
+        joined_rows(&render_orchestration_frame_with_placements_to_buffer(
+            &["orchestrator", "worker"],
+            &[Some(PlacementView::default()), Some(worker.clone())],
+            1,
+            false,
+            false,
+            240,
+            height,
+        ))
+    };
+    let tall = drawn(40);
+    assert!(
+        tall.contains("Size: 2 CPU (the deck's default), 16Gi"),
+        "{tall}"
+    );
+    assert!(tall.contains("memory (given for this start)"), "{tall}");
+    let low = drawn(6);
+    assert!(!low.contains("Size: "), "{low}");
+}
+
 /// Scenario: Render a cluster deck's orchestration tab with the `worker`
 /// focused, once for each state of the worker's link. The worker's sidebar card
 /// and its pane border say `Substrate`, with `starting`, `reconnecting` or

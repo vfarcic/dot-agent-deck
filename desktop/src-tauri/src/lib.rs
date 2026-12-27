@@ -82,7 +82,7 @@ use dot_agent_deck::daemon_client::{
 };
 use dot_agent_deck::daemon_stop::{StopError, StopOutcome, WireStopOutcome, run_daemon_stop};
 use dot_agent_deck::event::{AgentType, BroadcastMsg, PreparedOrchestration, ProjectRole};
-use dot_agent_deck::substrate::{repository::RepositorySource, settings::SizeSettings};
+use dot_agent_deck::substrate::repository::RepositorySource;
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
@@ -854,7 +854,6 @@ fn configured_role_start_options(
 ) -> StartAgentOptions {
     StartAgentOptions {
         repository: None,
-        size: None,
         command: None,
         cwd: Some(cwd.to_string()),
         display_name: Some(role.name.clone()),
@@ -4160,10 +4159,9 @@ struct StartAgentRequest {
     /// PRD #1223 M7: `Some` starts an authoring agent — see
     /// [`start_agent_action`]'s authoring section.
     authoring_kind: Option<AuthoringKind>,
-    /// PRD #2662 M9a: what a deck in a cluster starts the agent from, and the
-    /// agent's own size. The client library refuses both for another deck.
+    /// PRD #2662 M9a: what a deck in a cluster starts the agent from. The
+    /// client library refuses it for another deck.
     repository: Option<RepositorySource>,
-    size: Option<SizeSettings>,
     /// PRD #2905: `Some` is What's new's Ask your agent, seeded with this
     /// prompt — see [`start_agent_action`]'s What's new section.
     whats_new_seed: Option<String>,
@@ -4180,7 +4178,6 @@ impl StartAgentRequest {
             display_name: Some(ask.name),
             whats_new_seed: Some(ask.seed),
             repository: None,
-            size: None,
             ..self
         }
     }
@@ -4298,7 +4295,6 @@ async fn start_agent_action(
         cols,
         authoring_kind,
         repository,
-        size,
         whats_new_seed,
     } = request;
     // As the TUI's form does: an agent given no name takes its repository's.
@@ -4365,7 +4361,6 @@ async fn start_agent_action(
         env: vec![(DOT_AGENT_DECK_PANE_ID.into(), pane_id)],
         agent_type,
         repository,
-        size,
         seed: whats_new_seed,
         ..Default::default()
     };
@@ -5438,7 +5433,6 @@ async fn desktop_run_action(
             cols,
             authoring_kind,
             repository,
-            size,
             whats_new,
         } => {
             // PRD #2905: the list the What's new dialog showed, checked
@@ -5453,7 +5447,6 @@ async fn desktop_run_action(
                 cols,
                 authoring_kind,
                 repository,
-                size,
                 whats_new_seed: None,
             };
             if let Some(shown) = whats_new {
@@ -8341,7 +8334,6 @@ command = "configured-planner"
         let client = DaemonClient::new(socket);
         let options = || StartAgentOptions {
             repository: None,
-            size: None,
             command: None,
             cwd: Some("/canonical/project".into()),
             display_name: Some("builder".into()),

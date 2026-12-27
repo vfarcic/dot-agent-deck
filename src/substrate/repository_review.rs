@@ -10,6 +10,8 @@ use serde::Serialize;
 use super::repository::{
     RepositoryRole, RepositoryStart, RepositoryTrust, ResolvedRepository, guarded,
 };
+use super::settings::SizeSettings;
+use super::sizes::{self, Given, GivenBy};
 use super::team_branches;
 use crate::project_config::BranchPatterns;
 use crate::untrusted_text::visible;
@@ -125,6 +127,21 @@ pub fn with_branches(
         branches: Some(patterns),
         ..start.clone()
     })
+}
+
+/// `found` with a sandbox of the size a person typed for each agent of its
+/// starts, or why the deck does not take it.
+pub fn all_with_size(
+    mut found: ResolvedRepository,
+    size: &SizeSettings,
+) -> Result<ResolvedRepository, String> {
+    let size = sizes::checked(size)?;
+    let by = GivenBy::Person;
+    let given = (size != SizeSettings::default()).then_some(Given { size, by });
+    for start in &mut found.starts {
+        start.give(given.as_ref());
+    }
+    Ok(found)
 }
 
 /// Whether a start asks, as its review marks it.
@@ -267,6 +284,10 @@ fn role(role: &RepositoryRole) -> Role {
         crate::agent_registry::display_name_of(&role.agent)
     };
     let mut facts = vec![fact("Agent", agent), fact("Command", &role.command)];
+    let size = role.size.words();
+    if !size.is_empty() {
+        facts.push(fact("Size", &size));
+    }
     if let Some(description) = &role.description {
         facts.push(fact("Description", description));
     }
@@ -303,6 +324,7 @@ mod tests {
             credentials: Vec::new(),
             files: Vec::new(),
             any_change: None,
+            size: Default::default(),
         };
         let start = RepositoryStart {
             orchestration: Some(name.into()),
@@ -324,5 +346,21 @@ mod tests {
         assert!(shown.roles[0].title.contains(HIDDEN), "{said}");
         assert!(!approved(name).contains("s3cret"));
         assert_eq!(start.orchestration.as_deref(), Some(name));
+    }
+
+    /// Scenario: A team is named like an address with a user name and a password, percent-escaped two and three times over. What a person reads hides the whole name, and a name that is only escaped is shown as it is.
+    #[spec("substrate/trust/019")]
+    #[test]
+    fn trust_019_who_signs_in_is_hidden_however_often_it_is_escaped() {
+        for name in [
+            "https%253A%252F%252Falice%253As3cret%2540git.example.invalid/team/widgets",
+            "https%25253A%25252F%25252Falice%25253As3cret%252540git.example.invalid/team",
+        ] {
+            let said = approved(name);
+            assert!(!said.contains("s3cret") && said.contains(HIDDEN), "{said}");
+            assert!(!said.contains("git.example.invalid"), "{said}");
+        }
+        let plain = "docs%252Fguide";
+        assert!(approved(plain).contains(plain));
     }
 }

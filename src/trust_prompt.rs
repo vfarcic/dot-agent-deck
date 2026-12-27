@@ -1007,6 +1007,7 @@ mod tests {
             description: Some(format!("{name} description")),
             prompt_template: Some(format!("{name} prompt")),
             clear: false,
+            size: None,
         }
     }
 

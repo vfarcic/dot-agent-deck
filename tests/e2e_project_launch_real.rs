@@ -257,7 +257,6 @@ fn project_launch_003_a_real_coordinator_reads_the_daemon_published_context() {
         &socket,
         &AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some(COORDINATOR_COMMAND.into()),
             cwd: Some(resolved.path.clone()),
             rows: 30,

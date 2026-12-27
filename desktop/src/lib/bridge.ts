@@ -520,6 +520,8 @@ export interface DesktopAgentDto {
    * agent and from a deck predating it.
    */
   placement?: string | null;
+  /** PRD #2662 M9g — its sandbox's size, in the crate's words. */
+  sandboxSize?: string | null;
   /** PRD #2662 M5a — the hosts the agent's network refused (`DesktopBlockedHost`). */
   blockedHosts?: unknown;
   /** PRD #2662 M5a — the card's line for them, in the crate's words. */
@@ -2342,6 +2344,9 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(typeof agent.placement === "string" && agent.placement.trim() !== ""
       ? { placement: displayText(agent.placement, DISPLAY_LIMITS.prompt) }
       : {}),
+    ...(typeof agent.sandboxSize === "string" && agent.sandboxSize.trim() !== ""
+      ? { sandboxSize: displayText(agent.sandboxSize, DISPLAY_LIMITS.prompt) }
+      : {}),
     // PRD #2662 M5a — the blocked hosts and the card's line for them.
     ...blockedHostsFromDto(agent.blockedHosts, agent.blockedLine),
     ...networkNoteFromDto(agent.networkNote, agent.blockedLine),
@@ -3178,6 +3183,7 @@ class FixtureDeckBridge implements DeckBridge {
       deck.agents = [...deck.agents, {
         ...createFixtureStartedAgent({ id: agentId, daemonId: action.deckId, displayName: role.name, command: "claude", cwd: action.projectDir }),
         placement: "Substrate" as const,
+        sandboxSize: "2 CPU, 8Gi memory (the deck's default)",
         tab: { kind: "orchestration", orchestrationId, name, displayTitle: action.displayTitle, roleName: role.name, roleIndex, isStartRole: role.start, cwd: action.projectDir },
         inOrchestration: true,
         isStartRole: role.start,

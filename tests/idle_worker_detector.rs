@@ -387,6 +387,7 @@ impl IdleHarness {
 
     async fn delegate(&self, roles: &[&str]) {
         let signal = DelegateSignal {
+            size: None,
             pane_id: ORCH_PANE.to_string(),
             task: "Perform the delegated test task.".to_string(),
             to: roles.iter().map(|role| (*role).to_string()).collect(),
@@ -412,6 +413,7 @@ impl IdleHarness {
     /// dispatch must reach back into `AppState` (issue #447, Qodo #1347).
     async fn delegate_with_state(&self, roles: &[&str]) {
         let signal = DelegateSignal {
+            size: None,
             pane_id: ORCH_PANE.to_string(),
             task: "Perform the delegated test task.".to_string(),
             to: roles.iter().map(|role| (*role).to_string()).collect(),
@@ -2946,6 +2948,7 @@ fn idle_worker_023_a_replaced_agents_stale_report_cannot_erase_its_successors_wa
             guard
                 .handle_delegate(
                     DelegateSignal {
+                        size: None,
                         pane_id: ORCH_PANE.to_string(),
                         task: "Perform the delegated test task.".to_string(),
                         to: vec![role.to_string()],

@@ -1245,6 +1245,8 @@ export interface AgentSession {
    * this app.
    */
   placement?: string;
+  /** HONEST. PRD #2662 M9g — its sandbox's size and who named it, as the TUI's card says it. */
+  sandboxSize?: string;
   /**
    * HONEST. PRD #2662 M5a — the hosts this agent's network refused, the most
    * recent first, as its deck reported them. Absent when there are none.

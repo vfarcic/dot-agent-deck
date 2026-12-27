@@ -23,6 +23,7 @@ use crate::substrate::repository::{
 };
 use crate::substrate::repository_review::{self as words, Mark, Review};
 use crate::substrate::settings::{SizeSettings, SubstrateSettingsView};
+use crate::substrate::sizes;
 
 /// How long opening the form waits for the deck's sizes: the key press waits
 /// on it. Without them the form still opens, naming no number.
@@ -85,6 +86,8 @@ const FOR_A_TEAM: &[Field] = &[
     Field::Branch,
     Field::Subdirectory,
     Field::Start,
+    Field::Cpu,
+    Field::Memory,
     Field::Name,
     Field::Task,
 ];
@@ -315,13 +318,20 @@ impl RepositoryForm {
     /// means, and where a size comes from.
     fn note(&self, field: Field) -> String {
         let typed = self.given(field).is_some();
-        let deck = |size: &Option<String>| match size {
-            Some(size) => format!("{size}, the deck's default"),
-            None => "the deck's default".to_string(),
+        let deck = |size: &Option<String>| {
+            let default = match size {
+                Some(size) => format!("{size}, the deck's default"),
+                None => "the deck's default".to_string(),
+            };
+            match self.team {
+                true => format!("each agent: the project file's, or {default}"),
+                false => default,
+            }
         };
         match field {
             Field::Start if self.team => "a team from the repository  (←/→: one agent)".to_string(),
             Field::Start => "one agent  (←/→: a team)".to_string(),
+            Field::Cpu | Field::Memory if typed && self.team => ", for each agent".to_string(),
             Field::Cpu | Field::Memory if typed => ", set here".to_string(),
             Field::Cpu => deck(&self.sizes[0]),
             Field::Memory => deck(&self.sizes[1]),
@@ -332,6 +342,14 @@ impl RepositoryForm {
             Field::Name => "the repository's name".to_string(),
             Field::Task => "optional: what the orchestrator is asked to do".to_string(),
             Field::Repository | Field::Command => String::new(),
+        }
+    }
+
+    /// The size typed for the sandbox of each agent.
+    fn size(&self) -> SizeSettings {
+        SizeSettings {
+            cpu: self.given(Field::Cpu),
+            memory: self.given(Field::Memory),
         }
     }
 
@@ -392,10 +410,13 @@ impl RepositoryForm {
                 }),
             );
         }
-        let (source, command) = match self.asks_for() {
+        let asked = self.asks_for().map_err(str::to_string);
+        // Before the reading, which can take minutes.
+        let asked = asked.and_then(|asked| sizes::checked(&self.size()).map(|_| asked));
+        let (source, command) = match asked {
             Ok(asked) => asked,
-            Err(missing) => {
-                self.refusal = Some(missing.to_string());
+            Err(why) => {
+                self.refusal = Some(why);
                 return;
             }
         };
@@ -513,10 +534,6 @@ impl RepositoryForm {
         let start = review.start()?;
         let (source, command) = self.asks_for().ok()?;
         let team = start.orchestration.is_some().then(|| team_of(start));
-        let size = SizeSettings {
-            cpu: self.given(Field::Cpu),
-            memory: self.given(Field::Memory),
-        };
         let name = self.given(Field::Name).or_else(|| match team {
             Some(_) => None,
             None => source.name(),
@@ -528,7 +545,6 @@ impl RepositoryForm {
             },
             name: name.unwrap_or_default(),
             command: command.unwrap_or_default(),
-            size: (team.is_none() && size != SizeSettings::default()).then_some(size),
             orchestration_config: team,
             seed_prompt: None,
             authoring_kind: None,
@@ -563,6 +579,7 @@ fn team_of(start: &RepositoryStart) -> OrchestrationConfig {
         description: role.description.clone(),
         prompt_template: None,
         clear: false,
+        size: None,
     };
     OrchestrationConfig {
         name: start.orchestration.clone().unwrap_or_default(),
@@ -665,6 +682,15 @@ pub(super) fn drain(ui: &mut UiState) -> Option<Box<NewPaneRequest>> {
         let form = ui.repository_form.as_mut()?;
         match answer {
             Answer::Read(Ok(found)) => {
+                // None is typed for a start that an agent asked for.
+                let found = match words::all_with_size(found, &form.size()) {
+                    Ok(found) => found,
+                    Err(why) => {
+                        form.refusal = Some(why);
+                        form.step = Step::Form;
+                        continue;
+                    }
+                };
                 if found.starts.is_empty() {
                     let why = "The repository has nothing of that to start.";
                     form.refusal = Some(why.to_string());
@@ -1364,6 +1390,7 @@ mod tests {
     use crate::daemon_protocol::AttachResponse;
     use crate::substrate::repository::RepositoryRole;
     use crate::substrate::settings::{SettingEntry, SettingSource};
+    use crate::substrate::sizes::{AgentSize, GivenBy};
     use spec::spec;
 
     const URL: &str = "https://github.com/acme/widgets";
@@ -1415,6 +1442,12 @@ mod tests {
             };
             keys(ui, &[code]);
         }
+    }
+
+    /// Have `field` hold `text`.
+    fn type_into(ui: &mut UiState, field: Field, text: &str) {
+        let form = ui.repository_form.as_mut().unwrap();
+        *form.value_mut(field) = text.into();
     }
 
     fn drawn(ui: &UiState, width: u16, height: u16) -> (String, Vec<(Action, Rect)>) {
@@ -1474,7 +1507,19 @@ mod tests {
             ],
             files: vec![".claude/settings.json".into()],
             any_change: None,
+            size: sized("2", "8Gi", GivenBy::Deck),
         }
+    }
+
+    fn sized(cpu: &str, memory: &str, by: GivenBy) -> AgentSize {
+        let mut size = AgentSize::default();
+        let named = |v: &str| (!v.is_empty()).then(|| v.to_string());
+        let numbers = SizeSettings {
+            cpu: named(cpu),
+            memory: named(memory),
+        };
+        size.over(&numbers, by);
+        size
     }
 
     fn team(name: &str, trust: RepositoryTrust) -> RepositoryStart {
@@ -1488,6 +1533,7 @@ mod tests {
             digest: format!("digest of {name}"),
             revision: 3,
             folder: None,
+            size: None,
         }
     }
 
@@ -1624,10 +1670,10 @@ mod tests {
             from.prepared.as_deref(),
             Some("0123456789abcdef0123456789abcdef")
         );
-        assert_eq!((from.url.as_str(), request.size), (URL, None));
+        assert_eq!(from.url, URL);
     }
 
-    /// Scenario: read a repository for one agent with a typed memory. Start sends the command, the size and what the deck prepared, and names the agent after the repository.
+    /// Scenario: read a repository for one agent with a typed memory. The review shows it beside the deck's CPU, and Start sends the command and what the deck prepared, and names the agent after the repository.
     #[spec("substrate/trust/011")]
     #[test]
     fn trust_011_one_agent_starts_with_its_size() {
@@ -1641,7 +1687,12 @@ mod tests {
             ..role("", true)
         }];
         answered(&mut ui, found(vec![one]));
-        assert!(seen(&ui).contains("The agent"));
+        let text = flat(&seen(&ui));
+        assert!(text.contains("The agent"), "{text}");
+        assert!(
+            text.contains("2 CPU (the deck's default), 16Gi memory (given for this start)"),
+            "{text}"
+        );
         press(&mut ui, Press::Start);
         let request = answered(&mut ui, prepared()).expect("starts");
         assert!(request.orchestration_config.is_none());
@@ -1649,15 +1700,47 @@ mod tests {
         assert_eq!(from.branch.as_deref(), Some("feature"));
         assert_eq!(from.subdirectory.as_deref(), Some("packages/app"));
         assert!(from.prepared.is_some());
-        let size = SizeSettings {
-            cpu: None,
-            memory: Some("16Gi".into()),
-        };
-        assert_eq!(request.size, Some(size));
         assert_eq!(
             (request.name.as_str(), request.command.as_str()),
             ("widgets", "claude")
         );
+    }
+
+    /// Scenario: type a memory for a team, once as a word and once as 16Gi. The word is refused before the deck is asked to read anything; the number is said to be for each agent, and the review shows it for both roles, over what the project file gives one.
+    #[spec("substrate/sizes/004")]
+    #[test]
+    fn sizes_004_a_size_for_a_team_is_each_agents() {
+        let mut ui = opened();
+        press(&mut ui, Press::Switch);
+        let (text, _) = drawn(&ui, 100, 30);
+        assert!(
+            text.contains("each agent: the project file's, or"),
+            "{text}"
+        );
+        type_into(&mut ui, Field::Repository, URL);
+        type_into(&mut ui, Field::Memory, "plenty");
+        press(&mut ui, Press::Review);
+        let (text, _) = drawn(&ui, 100, 30);
+        assert!(text.contains("Memory: it is not a size"), "{text}");
+        type_into(&mut ui, Field::Memory, "16Gi");
+        let (text, _) = drawn(&ui, 100, 30);
+        assert!(text.contains("16Gi, for each agent"), "{text}");
+        press(&mut ui, Press::Review);
+        let mut team = team("build", RepositoryTrust::New);
+        team.roles[1].size = sized("4", "32Gi", GivenBy::Project);
+        answered(&mut ui, found(vec![team]));
+        let text = flat(&seen(&ui));
+        for size in [
+            "2 CPU (the deck's default), 16Gi memory (given for this start)",
+            "4 CPU (from the project file), 16Gi memory (given for this start)",
+        ] {
+            assert!(text.contains(size), "{text}");
+        }
+        let given = form(&ui).size();
+        let Step::Review(review) = &form(&ui).step else {
+            panic!()
+        };
+        assert_eq!(review.start().unwrap().size, Some(given));
     }
 
     /// Scenario: read a trusted repository whose lead's prompt changed, and one whose coder has a new command. The first says what changed without asking, the second what changed since it was approved, and both offer Revoke trust; pressing it leaves the team shown as new, with what a revoke does.

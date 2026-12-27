@@ -665,6 +665,20 @@ pub fn render_human(report: &CloseReport, preview: Option<&CloseReport>) -> Stri
             }
         }
     }
+    let left = report.targets.iter().filter(|t| {
+        let closes = [
+            CloseOutcome::Listed,
+            CloseOutcome::Closed,
+            CloseOutcome::PartiallyClosed,
+        ];
+        closes.contains(&t.outcome)
+    });
+    for left in left.filter_map(|t| t.left_branches.as_ref()) {
+        out.push_str(&format!("{}\n", left.note()));
+        for line in left.delete_command() {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
     out
 }
 

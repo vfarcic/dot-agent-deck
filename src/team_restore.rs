@@ -822,7 +822,8 @@ pub(crate) use relinking::relink;
 /// PRD #2662 M9f: give the agents a cluster deck took back after its restart
 /// their seats in their teams again: their roles, their team's title and, for
 /// an on-demand instance, the instance it was, then the tasks they owe and
-/// the reports they had not read. They kept their ids and went on working, so
+/// the reports they had not read; and the dispatched units, each with the way
+/// back for its report. They kept their ids and went on working, so
 /// nothing is restored through the journal, as it is on a machine.
 #[cfg(unix)]
 pub(crate) async fn reseat_adopted(
@@ -880,11 +881,25 @@ pub(crate) async fn reseat_adopted(
     let registry = std::sync::Arc::clone(registry);
     let restored = tokio::task::spawn_blocking(move || {
         crate::substrate::repository_runs::prune(&registry);
+        let live = |pane: &str, agent: &str| registry.agent_is_live_on_pane(agent, pane);
+        let here: std::collections::HashSet<_> = registry.live_pane_agents().into_iter().collect();
+        let owing = registry
+            .dispatched_units()
+            .keep_in(cluster.dir(), &|pane, agent| {
+                here.contains(&(pane.to_string(), agent.to_string()))
+            });
+        for unit in owing {
+            let (pane, agent) = unit.kind.terminal();
+            let caller = crate::dispatch_return::DispatchCaller {
+                pane_id: unit.dispatcher.pane_id.clone(),
+                agent_id: unit.dispatcher.agent_id.clone(),
+                unit_name: unit.name.clone(),
+            };
+            registry.register_dispatch_return(pane, agent, &unit.id, caller, None);
+        }
         registry
             .inbox()
-            .restore_team_work(cluster.dir(), &orchestrators, &|pane, agent| {
-                registry.agent_is_live_on_pane(agent, pane)
-            });
+            .restore_team_work(cluster.dir(), &orchestrators, &live);
     });
     if let Err(e) = restored.await {
         tracing::warn!(error = %e, "the team's open tasks could not be carried over");

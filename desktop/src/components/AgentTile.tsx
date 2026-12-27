@@ -254,6 +254,8 @@ export function AgentTile({
     (fixture || agent.tab.kind === "orchestration" || !agent.cli) && !nameIs(agent.role) && !sameWord(agent.role, agent.cli) ? agent.role : undefined,
     agent.cli && !nameIs(agent.cli) ? agent.cli : undefined,
     fixture ? agent.model : undefined,
+    // PRD #2662 M9g — the TUI card's `Size:` row.
+    agent.sandboxSize,
   ].filter((part): part is string => Boolean(part));
   const badge = inboxBadge(agent.inbox);
   /* Issue #2387: the deck holds a message for this agent — the header names

@@ -31,9 +31,12 @@ use super::repository::{
 use super::repository_trust::{
     self as trust, Permissions, TeamSetup, Verdict, WaitingStart, shown,
 };
+use super::settings::SizeSettings;
+use super::sizes::{self, AgentSize, Given, GivenBy};
 use super::team_branches::{self, Team, TeamBranches, WorkerBranches, run_key};
 use crate::agent_link::frame::NewBranches;
 use crate::agent_pty::{AgentPtyRegistry, SpawnOptions, TabMembership};
+use crate::dispatched_units::UnitKind;
 use crate::event::AgentType;
 use crate::orchestrator_context::{Attendance, compose_orchestrator_context};
 use crate::project_config::{
@@ -108,6 +111,9 @@ struct Run {
     /// How its branches are named; absent for a single agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branches: Option<BranchPatterns>,
+    /// The size it was given, for each of its agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    given: Option<Given>,
 }
 
 /// What a client asks [`prepare`] for.
@@ -121,6 +127,10 @@ pub(crate) struct Ask {
     /// How the team's branches are named this time, in place of what its
     /// project file says.
     pub branches: Option<BranchPatterns>,
+    /// Whether a person watches the team's orchestrator.
+    pub attended: Attendance,
+    /// The size of each agent's sandbox, over what else names one.
+    pub size: Option<SizeSettings>,
     /// A person approves what they were shown at this revision
     /// ([`RepositoryStart::revision`]).
     pub approve: Option<u64>,
@@ -200,21 +210,46 @@ pub(crate) async fn resolve(
     }
     let known = bootstrap::read(registry, source, what.read_for()).await?;
     let starts = starts(known.config.as_ref(), known.folder.as_deref(), what)?;
+    found(registry, &known, starts, &dir)
+}
+
+/// The teams of `source`, none for a repository with no project file.
+pub(crate) async fn offers(
+    registry: &Arc<AgentPtyRegistry>,
+    source: &RepositorySource,
+) -> Result<ResolvedRepository, String> {
+    let dir = state_dir(registry)?;
+    let known = bootstrap::read(registry, source, For::Team).await?;
+    let teams = match &known.config {
+        None => Vec::new(),
+        config => starts(config.as_ref(), known.folder.as_deref(), &What::Team(None))?,
+    };
+    found(registry, &known, teams, &dir)
+}
+
+fn found(
+    registry: &AgentPtyRegistry,
+    known: &Known,
+    starts: Vec<Start>,
+    dir: &Path,
+) -> Result<ResolvedRepository, String> {
     let mut found = ResolvedRepository {
         url: known.url.clone(),
         branch: known.contents.branch.clone(),
         commit: known.contents.commit.clone(),
         starts: Vec::new(),
     };
+    let size = AgentSize::of_the_deck(registry);
     for start in starts {
-        let permissions = start.permissions(registry, &known);
+        let permissions = start.permissions(registry, known);
         let waiting = start.waiting(
+            &size,
             &found.url,
             found.branch.as_ref(),
             &found.commit,
             permissions,
         );
-        found.starts.push(as_it_stands(&dir, &waiting)?);
+        found.starts.push(as_it_stands(dir, &waiting)?);
     }
     Ok(found)
 }
@@ -290,9 +325,19 @@ fn prepare_blocking(
     let start = starts(known.config.as_ref(), known.folder.as_deref(), &ask.what)?
         .pop()
         .ok_or("the repository has no team to start")?;
+    let given = ask.size.map(|size| {
+        let by = match ask.agent {
+            Some(_) => GivenBy::Starter,
+            None => GivenBy::Person,
+        };
+        let size = sizes::checked(&size).map_err(|why| format!("{why}. Nothing was started."))?;
+        Ok::<_, String>(Given { size, by })
+    });
+    let given = given.transpose()?;
     let permissions = start.permissions(registry, &known);
     let branch = known.contents.branch.as_ref();
-    let mut waiting = start.waiting(&url, branch, &ask.commit, permissions);
+    let size = AgentSize::of_the_deck(registry);
+    let mut waiting = start.waiting(&size, &url, branch, &ask.commit, permissions);
     if waiting.shown.digest != ask.digest {
         return Err(NOT_WHAT_WAS_SHOWN.into());
     }
@@ -303,6 +348,7 @@ fn prepare_blocking(
     });
     let branches = branches.transpose()?;
     waiting.shown.branches = branches.clone();
+    waiting.shown.give(given.as_ref());
     let (started, now) = (&waiting.started, &waiting.permissions);
     let verdict = match ask.approve {
         Some(revision) => trust::approve(&dir, &url, started, now, revision)?,
@@ -330,11 +376,10 @@ fn prepare_blocking(
         .map(|(team, patterns)| {
             let branches = usable(team_branches::of_run(&team.into(), patterns, &run_key(&id)))?;
             let task = ask.task.as_deref().map(str::trim).filter(|t| !t.is_empty());
-            let attended = Attendance::Attended;
             Ok::<_, String>(compose_orchestrator_context(
                 team,
                 task,
-                attended,
+                ask.attended,
                 None,
                 Some(&branches),
             ))
@@ -352,6 +397,7 @@ fn prepare_blocking(
         permissions: waiting.permissions,
         context: context.transpose()?,
         branches,
+        given,
     };
     keep(&dir, &project, &run, known.contents.config.as_deref()).map_err(|e| {
         format!("the deck could not keep the start on its volume: {e}. Nothing was started.")
@@ -447,7 +493,9 @@ pub(crate) fn team_waits(
     let start = starts(config.as_ref(), folder, &what).ok()?.pop()?;
     // The run's own commit and permissions, which are what it starts with.
     let branch = run.source.branch.as_ref();
-    let waiting = start.waiting(&run.url, branch, &run.commit, run.permissions);
+    let size = AgentSize::of_the_deck(registry);
+    let mut waiting = start.waiting(&size, &run.url, branch, &run.commit, run.permissions);
+    waiting.shown.give(run.given.as_ref());
     Some(ask_a_person(&verdict, waiting, agent))
 }
 
@@ -497,6 +545,7 @@ fn starts(
                 description: None,
                 prompt_template: None,
                 clear: false,
+                size: None,
             };
             let kind = role.resolved_agent_type().map(|a| a.to_string());
             return Ok(vec![Start {
@@ -540,6 +589,13 @@ fn starts(
                         role.name
                     ));
                 }
+            }
+            if let Some(Err(why)) = role.size.as_ref().map(sizes::checked) {
+                return Err(format!(
+                    "the size of role {} in the repository's project file is not one: {why}. \
+                     Nothing was started.",
+                    role.name
+                ));
             }
         }
         let started = started(Launch::Team(team.name.clone()));
@@ -586,9 +642,10 @@ impl Start {
     }
 
     /// This start of the repository at `url`, at `commit`, whose roles may do
-    /// `permissions`.
+    /// `permissions`, on a deck whose default size is `size`.
     fn waiting(
         &self,
+        size: &AgentSize,
         url: &str,
         branch: Option<&String>,
         commit: &str,
@@ -615,6 +672,7 @@ impl Start {
                     credentials: may.credentials,
                     files: may.files.keys().map(|path| shown(path)).collect(),
                     any_change: may.tree.map(|_| format!("its {}", trust::ANY_CHANGE)),
+                    size: role_size(size, role),
                 }
             })
             .collect();
@@ -636,6 +694,16 @@ impl Start {
             permissions,
         }
     }
+}
+
+/// The size of `role` as its project file has it, over the deck's default.
+fn role_size(deck: &AgentSize, role: &OrchestrationRoleConfig) -> AgentSize {
+    let mut size = deck.clone();
+    // Checked when the file was read ([`starts`]).
+    if let Some(Ok(own)) = role.size.as_ref().map(sizes::checked) {
+        size.over(&own, GivenBy::Project);
+    }
+    size
 }
 
 fn state_dir(registry: &AgentPtyRegistry) -> Result<PathBuf, String> {
@@ -706,6 +774,17 @@ pub(crate) fn role(
     let (_, role) = seat(registry, &run, id, membership)?;
     let context = is_start(membership).then(|| run.context.clone()).flatten();
     Ok(Some(Prepared { role, context }))
+}
+
+/// The orchestrator's first message in the team run whose folder is
+/// `project`, and the branch its work comes together on.
+pub(crate) fn first_message(
+    registry: &AgentPtyRegistry,
+    project: &Path,
+) -> Result<(String, String), String> {
+    let (run, team, patterns, key) = branches_in(registry, project).ok_or(UNKNOWN_RUN)?;
+    let branches = usable(team_branches::of_run(&(&team).into(), &patterns, &key))?;
+    Ok((run.context.ok_or(UNKNOWN_RUN)?, branches.base))
 }
 
 /// What the coordinator in `pane` of a team started from a repository is told
@@ -833,11 +912,27 @@ fn joined(run: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 /// What closing `panes` leaves in the repository, when they hold the
-/// orchestrator of a team that has branches there. Blocking.
+/// orchestrator of a team that has branches there, or the one agent of a
+/// dispatch. Blocking.
 pub(crate) fn left_branches(
     registry: &AgentPtyRegistry,
     panes: &[String],
 ) -> Option<super::repository::LeftBranches> {
+    // One dispatched agent, which was told to push to a branch of its own.
+    if let [pane] = panes {
+        let units = registry.dispatched_units();
+        let mut units = units.live();
+        let unit = units.find(|unit| match &unit.kind {
+            UnitKind::Single { pane_id, .. } => pane_id == pane,
+            UnitKind::Orchestration { .. } => false,
+        });
+        if let Some(unit) = unit {
+            return Some(super::repository::LeftBranches {
+                url: unit.place(),
+                branches: vec![unit.branch.clone()],
+            });
+        }
+    }
     // Also one that ended, or never started: its branches may be there.
     let mut records = panes
         .iter()
@@ -927,11 +1022,11 @@ fn new_branches(
 /// team that has one: it is the launch that was approved, and the run's
 /// repository is trusted now. The launch then clones the run's commit, with
 /// nothing of the client's in its environment but its pane's id, and carries
-/// what it was approved as. Blocking.
+/// what it was approved as and the size of its sandbox. Blocking.
 pub(crate) fn admit(
     registry: &AgentPtyRegistry,
     opts: &mut SpawnOptions<'_>,
-) -> Result<Option<ApprovedStart>, String> {
+) -> Result<Option<(ApprovedStart, AgentSize)>, String> {
     let team = match &opts.tab_membership {
         Some(TabMembership::Orchestration {
             orchestration_cwd: Some(project),
@@ -953,10 +1048,26 @@ pub(crate) fn admit(
     };
     let dir = state_dir(registry)?;
     let run = load(&dir, &id)?;
-    let name = match (&run.started.launch, &opts.tab_membership) {
-        (Launch::Agent(_), None) => String::new(),
-        (_, membership) => seat(registry, &run, &id, membership.as_ref())?.0,
+    let deck = AgentSize::of_the_deck(registry);
+    let (name, mut size) = match (&run.started.launch, &opts.tab_membership) {
+        (Launch::Agent(_), None) => (String::new(), deck),
+        (_, membership) => {
+            let (name, role) = seat(registry, &run, &id, membership.as_ref())?;
+            (name, role_size(&deck, &role))
+        }
     };
+    // The one closest to the start is last.
+    let by_person = |given: &&Given| given.by == GivenBy::Person;
+    let given = run.given.as_ref();
+    if let Some(given) = given.filter(|given| !by_person(given)) {
+        size.over(&given.size, given.by);
+    }
+    if let Some(named) = opts.size.take() {
+        size.over(&named, GivenBy::Orchestrator);
+    }
+    if let Some(given) = given.filter(by_person) {
+        size.over(&given.size, given.by);
+    }
     let approved = run.permissions.roles.get(&name).ok_or(NOT_THE_RUNS)?;
     let command = opts.command.unwrap_or_default();
     // An agent type that was not declared is the command's own.
@@ -986,10 +1097,11 @@ pub(crate) fn admit(
     // what it does; the deck adds its own after this.
     opts.env
         .retain(|(name, _)| name == crate::agent_pty::DOT_AGENT_DECK_PANE_ID);
-    Ok(Some(ApprovedStart {
+    let approved = ApprovedStart {
         url: run.url,
         started: run.started,
-    }))
+    };
+    Ok(Some((approved, size)))
 }
 
 /// Whether the agent that was approved as `start` may be run again in the
@@ -1117,7 +1229,14 @@ mod tests {
         let start = &starts(known.config.as_ref(), known.folder.as_deref(), what).unwrap()[0];
         let of = &known.contents;
         let permissions = start.permissions(registry, known);
-        let waiting = start.waiting(&known.url, of.branch.as_ref(), &of.commit, permissions);
+        let size = AgentSize::default();
+        let waiting = start.waiting(
+            &size,
+            &known.url,
+            of.branch.as_ref(),
+            &of.commit,
+            permissions,
+        );
         as_it_stands(&state_dir(registry).unwrap(), &waiting).unwrap()
     }
 
@@ -1145,6 +1264,8 @@ mod tests {
             what: what.clone(),
             task: Some("Fix the build.".into()),
             branches: None,
+            attended: Attendance::Attended,
+            size: None,
             approve: approved.then_some(shown.revision),
             agent: None,
         }
@@ -1407,6 +1528,104 @@ mod tests {
         assert!(lead.context.unwrap().contains("Fix the build."));
         let coder = role(&deck, &run.prepared, Some(&seat_of(&run, 1, "coder")));
         assert!(coder.unwrap().unwrap().context.is_none());
+    }
+
+    /// Scenario: A project file gives one role a memory. A team of it is started by an agent that names 4Gi, by a person who names 1 CPU, and by a person who names nothing, and its orchestrator asks 32Gi for a worker. Each sandbox gets the number of whoever is closest to its start: the person before the orchestrator, then the agent that started the team, then the project file.
+    #[spec("substrate/sizes/003")]
+    #[test]
+    // Only admitted, never run. linkage-check:allow-unpinned-emitter
+    fn sizes_003_the_closest_to_the_start_names_the_size() {
+        use GivenBy::*;
+        let (_dir, deck) = deck();
+        let config = CONFIG.replace(
+            "command = \"codex\"",
+            "command = \"codex\"\nsize = { cpu = 2, memory = \"16Gi\" }",
+        );
+        let known = read("sized", 'a', &feature(), &config, &[]);
+        let shown = view(&deck, &known, &feature());
+        let amount = |value: &str, by| {
+            Some(sizes::Amount {
+                value: value.into(),
+                by,
+            })
+        };
+        assert_eq!(shown.roles[0].size, AgentSize::default());
+        assert_eq!(shown.roles[1].size.memory, amount("16Gi", Project));
+        prepared(&deck, ask("sized", &known, &feature(), &shown, true));
+
+        let numbers = |cpu: Option<&str>, memory: Option<&str>| {
+            Some(SizeSettings {
+                cpu: cpu.map(Into::into),
+                memory: memory.map(Into::into),
+            })
+        };
+        let run = |size, agent| {
+            let mut ask = ask("sized", &known, &feature(), &shown, false);
+            (ask.size, ask.agent) = (size, agent);
+            prepared(&deck, ask)
+        };
+        let of = |run: &PreparedRepositoryStart, delegated| {
+            let mut opts = SpawnOptions {
+                command: Some("codex"),
+                tab_membership: Some(seat_of(run, 1, "coder")),
+                size: delegated,
+                ..SpawnOptions::default()
+            };
+            let size = admit(&deck, &mut opts).unwrap().unwrap().1;
+            (size.cpu.unwrap(), size.memory.unwrap())
+        };
+        let is = |value: &str, by| amount(value, by).unwrap();
+
+        let plain = run(None, None);
+        assert_eq!(of(&plain, None), (is("2", Project), is("16Gi", Project)));
+        assert_eq!(
+            of(&plain, numbers(None, Some("32Gi"))),
+            (is("2", Project), is("32Gi", Orchestrator))
+        );
+        let dispatched = run(numbers(None, Some("4Gi")), planner());
+        assert_eq!(of(&dispatched, None).1, is("4Gi", Starter));
+        assert_eq!(
+            of(&dispatched, numbers(None, Some("32Gi"))).1,
+            is("32Gi", Orchestrator)
+        );
+        let persons = run(numbers(Some("1"), None), None);
+        assert_eq!(
+            of(&persons, numbers(Some("8"), Some("32Gi"))),
+            (is("1", Person), is("32Gi", Orchestrator))
+        );
+
+        let mut bad = ask("sized", &known, &feature(), &shown, false);
+        bad.size = numbers(Some("0"), None);
+        let refused = prepare_blocking(&deck, bad).unwrap_err();
+        assert_eq!(
+            refused,
+            "CPU: it is not more than zero. Nothing was started."
+        );
+        let config = config.replace("16Gi", "plenty");
+        let known = read("sized", 'b', &feature(), &config, &[]);
+        let refused = starts(known.config.as_ref(), None, &feature())
+            .err()
+            .unwrap();
+        assert!(refused.contains("the size of role coder"), "{refused}");
+        assert!(!refused.contains("plenty"), "{refused}");
+    }
+
+    /// Scenario: A trusted team's project file gives a role another size. The team starts with nobody asked, and the start says that the size changed.
+    #[spec("substrate/sizes/003")]
+    #[test]
+    fn sizes_003_a_changed_size_is_news_and_does_not_ask() {
+        let (_dir, deck) = deck();
+        let known = read("resized", 'a', &feature(), CONFIG, &[]);
+        let shown = view(&deck, &known, &feature());
+        prepared(&deck, ask("resized", &known, &feature(), &shown, true));
+        let config = CONFIG.replace(
+            "command = \"codex\"",
+            "command = \"codex\"\nsize = { cpu = 1.5 }",
+        );
+        let known = read("resized", 'b', &feature(), &config, &[]);
+        let shown = view(&deck, &known, &feature());
+        let news = vec!["role coder's size changed".to_string()];
+        assert_eq!(shown.trust, RepositoryTrust::Trusted { news });
     }
 
     const TEAM: &str = r#"

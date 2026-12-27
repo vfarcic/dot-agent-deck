@@ -114,6 +114,25 @@ fn named(team: &Team<'_>, patterns: &BranchPatterns, run: &str) -> Result<TeamBr
     })
 }
 
+/// The branch a single dispatched agent called `unit` pushes to, in the run
+/// `key` names.
+pub fn of_unit(unit: &str, key: &str) -> Result<String, String> {
+    /// So that git takes the whole.
+    const LONGEST: usize = 48;
+    let name = for_git("unit", unit).unwrap_or_else(|_| "unit".to_string());
+    let name: String = name.chars().take(LONGEST).collect();
+    let own = format!(
+        "deck/{}/{}",
+        name.trim_end_matches(['.', '-']),
+        run_name(key)
+    );
+    let only = TeamBranches {
+        base: own,
+        workers: Vec::new(),
+    };
+    Ok(check(only)?.base)
+}
+
 /// The branches of `worker`, which may have joined the team after it started,
 /// in the run `key` names. `joined` are the workers that did, each with its
 /// branch: no other may have it.

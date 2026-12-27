@@ -130,6 +130,7 @@ fn remit_config() -> OrchestrationConfig {
         description: None,
         prompt_template: Some(format!("You are the {name}.")),
         clear: false,
+        size: None,
     };
     OrchestrationConfig {
         default: false,

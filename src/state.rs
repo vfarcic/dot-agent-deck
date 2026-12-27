@@ -14374,6 +14374,7 @@ pub async fn handle_attested_delegate(
     let on_demand::OnDemandStart {
         signal,
         start_failures,
+        sizes,
     } = match on_demand::start_on_demand_instances(
         signal,
         state,
@@ -14417,6 +14418,7 @@ pub async fn handle_attested_delegate(
     // Issue #929 (review R7): a role whose instance did not start is in
     // `unresolved_roles`; the reply also says why.
     on_demand::report_start_failures(&mut response, start_failures);
+    response.sizes = sizes;
     response
 }
 
@@ -21801,6 +21803,7 @@ mod tests {
         state
             .handle_delegate(
                 DelegateSignal {
+                    size: None,
                     pane_id: pane_id.to_string(),
                     task: "probe".to_string(),
                     to: to.iter().map(|s| s.to_string()).collect(),
@@ -21945,6 +21948,7 @@ mod tests {
         state
             .handle_delegate(
                 DelegateSignal {
+                    size: None,
                     pane_id: "A_orch".to_string(),
                     task: "probe".to_string(),
                     to: to.iter().map(|s| s.to_string()).collect(),
@@ -22055,6 +22059,7 @@ mod tests {
         state.register_orchestration_role("tester", "tester", false, identity, Some("/t"));
         let registry = AgentPtyRegistry::new();
         let signal = |from: &str| DelegateSignal {
+            size: None,
             pane_id: from.to_string(),
             task: "probe".to_string(),
             to: vec!["coder".to_string()],
@@ -22094,6 +22099,7 @@ mod tests {
         }
         let (event_tx, _event_rx) = broadcast::channel(16);
         let signal = || DelegateSignal {
+            size: None,
             pane_id: "A_orch".to_string(),
             task: "probe".to_string(),
             to: vec!["coder".to_string()],

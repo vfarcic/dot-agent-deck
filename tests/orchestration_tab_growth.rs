@@ -86,6 +86,7 @@ fn role(name: &str, start: bool) -> OrchestrationRoleConfig {
         description: None,
         prompt_template: None,
         clear: false,
+        size: None,
     }
 }
 

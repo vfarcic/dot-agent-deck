@@ -2904,6 +2904,12 @@ pub struct ListTargetsRequest {
     /// [`DispatchSignal::dir`]: an older daemon ignores it and lists the pane's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    /// PRD #2662 M9g: list what a deck in a cluster can start from this
+    /// repository. Reading it takes longer than a caller waits here, so the
+    /// listing arrives in the caller's inbox. Same gate as
+    /// [`DispatchSignal::repository`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
 }
 
 /// PRD #220: the daemon's reply to a [`DaemonMessage::ListTargets`], one JSON
@@ -3225,6 +3231,9 @@ pub struct DelegateResponse {
     /// `dot-agent-deck inbox list`. Additive on the hook socket.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub message_ids: Vec<String>,
+    /// PRD #2662 M9g: what each worker started with a size got, in words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sizes: Vec<String>,
     /// Issue #545: the worker pane each dispatched role resolved to, one entry
     /// per pane in fan-out order, so `delegate` can tell the orchestrator which
     /// worker the task was queued for. The same claim as [`Self::delivered`]:
@@ -3324,6 +3333,7 @@ impl Default for DelegateResponse {
             superseded: Vec::new(),
             blocked: Vec::new(),
             message_ids: Vec::new(),
+            sizes: Vec::new(),
             delivered_panes: Vec::new(),
             instance_start_failures: Vec::new(),
         }
@@ -3371,6 +3381,10 @@ pub struct DelegateSignal {
     /// regardless, which is what `--supersede` asks for anyway.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supersede: bool,
+    /// PRD #2662 M9g: the size of the sandbox of a worker this delegate
+    /// starts. Same gate as [`DispatchSignal::repository`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<crate::substrate::settings::SizeSettings>,
     pub timestamp: DateTime<Utc>,
 }
 
@@ -4103,6 +4117,16 @@ pub struct DispatchSignal {
     /// daemon first, and that case is no `.breaking.md`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    /// PRD #2662 M9g: the repository the unit starts from, on a deck in a
+    /// cluster. A daemon that predates it ignores the key and would dispatch
+    /// something else, so a sender includes it (or [`Self::size`]) only on a
+    /// connection whose [`HookCapabilitiesReply::repository_dispatch`] named
+    /// [`REPOSITORY_DISPATCH`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
+    /// The size of the sandbox of each of the unit's agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<crate::substrate::settings::SizeSettings>,
     pub timestamp: DateTime<Utc>,
 }
 
@@ -5164,6 +5188,11 @@ pub struct HookCapabilitiesReply {
     /// one and cannot take it for a fresh task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegate_addendum: Option<u32>,
+    /// PRD #2662 M9g: this daemon reads the repository and the size of a
+    /// dispatch, a delegate and a listing at this version
+    /// ([`REPOSITORY_DISPATCH`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_dispatch: Option<u32>,
     /// On a refusal (the provenance gate), its stable code and sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
@@ -5185,6 +5214,12 @@ pub const EDITOR_FRONTIER: u32 = 1;
 /// A sender requires equality ([`HookCapabilitiesReply::dispatch_launch`]),
 /// never `>=`.
 pub const DISPATCH_LAUNCH: u32 = 1;
+
+/// PRD #2662 M9g: the version of [`DispatchSignal::repository`] and
+/// [`DispatchSignal::size`], and of the same on a delegate and a listing, this
+/// build speaks. A sender requires equality
+/// ([`HookCapabilitiesReply::repository_dispatch`]), never `>=`.
+pub const REPOSITORY_DISPATCH: u32 = 1;
 
 /// PRD #2374: the version of [`DaemonMessage::CardPublish`] this build speaks.
 /// A sender requires equality ([`HookCapabilitiesReply::agent_card`]), never
@@ -6095,6 +6130,7 @@ mod tests {
     #[test]
     fn serialize_deserialize_delegate_signal() {
         let signal = DelegateSignal {
+            size: None,
             pane_id: "pane-1".into(),
             task: "Implement login".into(),
             to: vec!["coder".into()],
@@ -6558,6 +6594,7 @@ mod tests {
         let ts = chrono::Utc::now();
         vec![
             DaemonMessage::Delegate(DelegateSignal {
+                size: None,
                 pane_id: "p".into(),
                 task: "t".into(),
                 to: vec!["worker".into()],
@@ -6578,6 +6615,8 @@ mod tests {
                 token: None,
             }),
             DaemonMessage::Dispatch(DispatchSignal {
+                repository: None,
+                size: None,
                 pane_id: "p".into(),
                 name: "unit".into(),
                 task: None,
@@ -6589,6 +6628,7 @@ mod tests {
                 dir: None,
             }),
             DaemonMessage::ListTargets(ListTargetsRequest {
+                repository: None,
                 pane_id: "p".into(),
                 token: None,
                 dir: None,

@@ -270,10 +270,6 @@ fn start_request(name: &str, ready: &str) -> crate::StartAgentRequest {
             subdirectory: None,
             ..Default::default()
         }),
-        size: Some(SizeSettings {
-            cpu: Some("500m".into()),
-            memory: Some("1Gi".into()),
-        }),
         whats_new_seed: None,
     }
 }
@@ -298,6 +294,11 @@ async fn reviewed(
     let GatedQuery::Answered(found) = found else {
         return Err("the deck cannot read a repository".into());
     };
+    let size = SizeSettings {
+        cpu: Some("500m".into()),
+        memory: Some("1Gi".into()),
+    };
+    let found = dot_agent_deck::substrate::repository_review::all_with_size(found, &size)?;
     let agent = command.map(|command| (command, None));
     let answer = daemon
         .client

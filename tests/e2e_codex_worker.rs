@@ -198,6 +198,7 @@ async fn codex_worker_inner(launch: WorkerLaunch) {
     }
 
     let signal = DelegateSignal {
+        size: None,
         pane_id: ORCH_PANE.to_string(),
         task: format!(
             "First create the file {} containing exactly {SENTINEL_CONTENT}. Then run the dot-agent-deck work-done command from the completion instructions below. Do not stop before both steps are complete.",

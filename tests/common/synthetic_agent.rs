@@ -109,6 +109,7 @@ impl SyntheticAgent {
     /// via `dot-agent-deck delegate --to <role> --task <text>`.
     pub fn delegate(&self, task: impl Into<String>, to: &[&str]) -> DelegateSignal {
         DelegateSignal {
+            size: None,
             pane_id: self.pane_id.clone(),
             task: task.into(),
             to: to.iter().map(|r| r.to_string()).collect(),

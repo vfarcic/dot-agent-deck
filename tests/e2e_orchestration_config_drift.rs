@@ -49,7 +49,6 @@ fn seed_orchestration(daemon: &DaemonProc, cwd: &str) {
         let response = daemon
             .send_attach_request(&AttachRequest::StartAgent {
                 repository: None,
-                size: None,
                 command: Some("sleep 600".into()),
                 cwd: Some(cwd.into()),
                 rows: 24,

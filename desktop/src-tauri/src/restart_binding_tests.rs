@@ -854,7 +854,6 @@ async fn handshake_013_a_start_result_names_the_process_that_answered_it() {
             &wire,
             crate::StartAgentRequest {
                 repository: None,
-                size: None,
                 command: Some("cat".into()),
                 cwd: Some("/project".into()),
                 display_name: None,

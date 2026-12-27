@@ -21,11 +21,13 @@
 //! report already on its way cannot clear or restore one another's state.
 //! [`DispatchedUnit::is_reported`] reads both.
 //!
-//! Like [`crate::dispatch_return`] it is pure data: no locks, no I/O and no
-//! registry access, so every rule is asserted directly rather than through
-//! PTYs. [`crate::agent_pty::AgentPtyRegistry`] owns one behind its own mutex.
+//! Like [`crate::dispatch_return`] it has no locks and no registry access, so
+//! every rule is asserted directly rather than through PTYs.
+//! [`crate::agent_pty::AgentPtyRegistry`] owns one behind its own mutex.
 //!
-//! **Memory-only.** After a daemon restart nothing is recorded, every name
+//! **In memory, except on a cluster deck**, whose agents go on working while
+//! it restarts: there each change is written to its volume
+//! ([`DispatchedUnits::keep_in`]). On a machine, after a daemon restart nothing is recorded, every name
 //! resolves to [`RefusalReason::UnknownUnit`], and a unit id minted by the
 //! previous daemon is recognised as such (its epoch differs) so the refusal can
 //! say why. A persisted record could never be matched to an agent caller anyway:
@@ -36,7 +38,7 @@
 //! ([`DispatchedUnits::carry_over`], [`crate::team_restore`]).
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::event::BackgroundWork;
 use crate::state::SessionStatus;
@@ -138,14 +140,14 @@ impl RefusalReason {
 
 /// The pane that ran `dispatch`, as the record keeps it: the pair captured
 /// from the attested caller's own record at dispatch time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dispatcher {
     pub pane_id: String,
     pub agent_id: String,
 }
 
 /// What a unit is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UnitKind {
     /// One agent, in one pane.
     Single { pane_id: String, agent_id: String },
@@ -296,7 +298,7 @@ impl UnitOrigin {
 }
 
 /// One live dispatched unit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DispatchedUnit {
     /// Daemon-lifetime-unique, never reused: `u-<epoch>-<n>`.
     pub id: String,
@@ -328,6 +330,16 @@ pub struct DispatchedUnit {
 }
 
 impl DispatchedUnit {
+    /// Where the unit works, for a listing: its worktree, or on a cluster
+    /// deck, which has none, the repository it was started from.
+    pub fn place(&self) -> String {
+        let place = match self.worktree.as_os_str().is_empty() {
+            true => &self.clone_dir,
+            false => &self.worktree,
+        };
+        place.to_string_lossy().into_owned()
+    }
+
     /// Whether the unit has reported and has no follow-up left unanswered:
     /// what a close without `--force` requires.
     pub fn is_reported(&self) -> bool {
@@ -412,7 +424,12 @@ pub struct DispatchedUnits {
     /// Dispatches whose agents are being started and whose unit is not
     /// recorded yet ([`Self::begin_start`]).
     starting: Vec<StartingUnit>,
+    /// The folder a cluster deck keeps its live units in.
+    kept_in: Option<PathBuf>,
 }
+
+/// The file in [`DispatchedUnits::kept_in`].
+const FILE: &str = "dispatched-units.json";
 
 /// A dispatch in progress: what a name is matched against until its unit is
 /// recorded.
@@ -452,6 +469,61 @@ impl DispatchedUnits {
             live: Vec::new(),
             tombstones: VecDeque::new(),
             starting: Vec::new(),
+            kept_in: None,
+        }
+    }
+
+    /// Keep the live units in `dir` from now on, starting with those the
+    /// daemon process before this one left there whose agent `live` says is
+    /// still here (pane, then agent). Answers the ones that still owe a
+    /// report. Blocking.
+    pub(crate) fn keep_in(
+        &mut self,
+        dir: &Path,
+        live: &dyn Fn(&str, &str) -> bool,
+    ) -> Vec<DispatchedUnit> {
+        let read = match crate::substrate::cluster_state::read_trusted(&dir.join(FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| crate::substrate::cluster_state::parse_error(&e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.to_string()),
+        };
+        let left: Vec<DispatchedUnit> = read.unwrap_or_else(|why| {
+            tracing::error!("the deck's dispatched units could not be read: {why}");
+            Vec::new()
+        });
+        for mut unit in left {
+            let (pane, agent) = unit.kind.terminal();
+            if !live(pane, agent) {
+                continue;
+            }
+            unit.state = UnitState::Running;
+            // The way back for the answer to a follow-up is gone, so the unit
+            // answers with a report, as to its first task.
+            if !unit.pending_follow_ups.is_empty() {
+                unit.pending_follow_ups.clear();
+                unit.completed_at_ms = None;
+            }
+            self.live.push(unit);
+        }
+        self.kept_in = Some(dir.to_path_buf());
+        self.keep();
+        let owing = self.live.iter().filter(|unit| !unit.is_reported());
+        owing.cloned().collect()
+    }
+
+    /// Write the live units, on a deck that keeps them, after a change.
+    fn keep(&self) {
+        let Some(dir) = &self.kept_in else {
+            return;
+        };
+        let written = serde_json::to_vec_pretty(&self.live)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| {
+                crate::substrate::cluster_state::write_owner_only(dir, &dir.join(FILE), &bytes)
+            });
+        if let Err(e) = written {
+            tracing::warn!(error = %e, "the deck's dispatched units could not be saved");
         }
     }
 
@@ -511,6 +583,7 @@ impl DispatchedUnits {
             state: UnitState::Running,
             existing_dir: unit.existing_dir,
         });
+        self.keep();
         id
     }
 
@@ -608,7 +681,9 @@ impl DispatchedUnits {
         if unit.completed_at_ms.is_none() {
             unit.completed_at_ms = Some(now_ms);
         }
-        Some(unit.id.clone())
+        let id = unit.id.clone();
+        self.keep();
+        Some(id)
     }
 
     /// PRD #1666 part 3, round 5 (plan D12 rule 8): mark unit `unit_id`
@@ -625,6 +700,7 @@ impl DispatchedUnits {
                 if unit.completed_at_ms.is_none() {
                     unit.completed_at_ms = Some(now_ms);
                 }
+                self.keep();
                 crate::report_recovery::UnitMark::Marked
             }
             None => crate::report_recovery::UnitMark::UnitEndedFirst,
@@ -648,6 +724,7 @@ impl DispatchedUnits {
         if !unit.pending_follow_ups.iter().any(|m| m == message_id) {
             unit.pending_follow_ups.push(message_id.to_string());
         }
+        self.keep();
         true
     }
 
@@ -656,6 +733,7 @@ impl DispatchedUnits {
     pub fn settle_follow_up(&mut self, id: &str, message_id: &str) {
         if let Some(unit) = self.get_mut(id) {
             unit.pending_follow_ups.retain(|m| m != message_id);
+            self.keep();
         }
     }
 
@@ -678,6 +756,7 @@ impl DispatchedUnits {
             return false;
         }
         unit.pending_follow_ups.retain(|m| m != message_id);
+        self.keep();
         true
     }
 
@@ -711,7 +790,9 @@ impl DispatchedUnits {
                 terminal_agent_id, ..
             } => *terminal_agent_id = new_agent_id.to_string(),
         }
-        Some(unit.id.clone())
+        let id = unit.id.clone();
+        self.keep();
+        Some(id)
     }
 
     /// The live unit the generation `agent_id` in `pane_id` belongs to: the
@@ -912,6 +993,7 @@ impl DispatchedUnits {
     pub fn end(&mut self, id: &str, reason: EndReason, now_ms: i64) -> Option<Tombstone> {
         let pos = self.live.iter().position(|u| u.id == id)?;
         let unit = self.live.remove(pos);
+        self.keep();
         let stone = Tombstone {
             id: unit.id,
             slug: bounded(&unit.slug),
@@ -1169,6 +1251,44 @@ mod tests {
             },
             ..single(name, dispatcher, pane, agent)
         }
+    }
+
+    /// PRD #2662 M9g: what a cluster deck finds of its units after a restart:
+    /// those whose agent is still here, one that was closing as running, and
+    /// one with an unanswered follow-up as owing a report again.
+    #[test]
+    fn a_cluster_deck_finds_its_units_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut units = DispatchedUnits::with_epoch("a");
+        assert!(units.keep_in(dir.path(), &|_, _| true).is_empty());
+        let mut ids = Vec::new();
+        for (name, agent) in [
+            ("done", "1"),
+            ("asked", "2"),
+            ("closing", "3"),
+            ("gone", "4"),
+        ] {
+            ids.push(units.register(single(name, "boss", name, agent)));
+        }
+        let ended = units.register(single("ended", "boss", "ended", "5"));
+        units.end(&ended, EndReason::ClosedByVerb, 2);
+        for id in &ids[..2] {
+            units.mark_completed_unit(id, 2);
+        }
+        assert!(units.admit_follow_up(&ids[1], "m-1"));
+        units.begin_closing(&ids[2]);
+
+        let mut next = DispatchedUnits::with_epoch("b");
+        let owing = next.keep_in(dir.path(), &|_, agent| agent != "4");
+        let names = |units: &[DispatchedUnit]| {
+            let names = units.iter().map(|unit| unit.name.clone());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(names(&owing), ["asked", "closing"]);
+        let here: Vec<_> = next.live().cloned().collect();
+        assert_eq!(names(&here), ["done", "asked", "closing"]);
+        assert!(here.iter().all(|unit| unit.state == UnitState::Running));
+        assert_eq!(here[0].id, ids[0]);
     }
 
     fn agent(id: &str) -> Caller {

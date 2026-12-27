@@ -226,3 +226,54 @@ fn restart_073_a_team_from_a_repository_goes_on_after_the_deck_restarts() {
         messages(&socket, "coder")
     );
 }
+
+/// Scenario: The orchestrator of an on-demand team delegates to its coder with a size, and the command says that the new worker's sandbox has it. A second delegate that names that worker with a size, and one that names it beside a new one, are refused with what to do, and neither starts nor tells anyone anything.
+#[spec("substrate/sizes/005")]
+#[test]
+fn sizes_005_a_delegate_sizes_the_worker_it_starts() {
+    let deck = deck();
+    let socket = &deck.socket;
+    let team = project_file("Write it.", "");
+    let team = team.replace("name = \"feature\"", "name = \"feature\"\non_demand = true");
+    commit(&deck, &team);
+    let team = approved(socket);
+    let lead = id(&start(socket, &from(), &team, "lead"));
+    let mut lead = Pane::of(socket, &lead);
+    lead.shows("AT:", LIMIT);
+    let deck_says = |line: &str, fails: &str, part: &str| {
+        format!(
+            "{fails} \"$DOT_AGENT_DECK_EXE\" {line} > said 2>&1; cat said; grep -qF '{part}' said"
+        )
+    };
+    lead.runs(
+        &deck_says(
+            "delegate --to coder --task ONE-2662 --cpu 1 --memory 2Gi",
+            "",
+            "`coder-1` has 1 CPU, 2Gi memory",
+        ),
+        "SIZED",
+    );
+    let agents = || {
+        let listed = request(socket, json!({"op":"list-agents"}));
+        listed["agent_records"].as_array().unwrap().clone()
+    };
+    let running = agents();
+    assert_eq!(running.len(), 2, "{running:?}");
+    let coder = running.iter().find(|r| r["display_name"] == "coder-1");
+    let coder = coder.expect("the coder").clone();
+    let size = &coder["placement"]["size"];
+    assert_eq!(size["cpu"]["value"], "1", "{coder}");
+    let pane = coder["pane_id_env"].as_str().unwrap();
+    assert!(wait(|| !messages(socket, pane).is_empty()));
+    for (mark, to) in [("AGAIN", "coder-1"), ("BOTH", "coder --to coder-1")] {
+        let line = format!("delegate --to {to} --task TWO-2662 --cpu 1");
+        let why = "`coder-1` already runs, and a delegate does not change its size.";
+        lead.runs(&deck_says(&line, "!", why), mark);
+    }
+    assert_eq!(agents().len(), 2);
+    let mail = messages(socket, pane);
+    assert!(
+        !mail.iter().any(|m| m.to_string().contains("TWO-2662")),
+        "{mail:?}"
+    );
+}

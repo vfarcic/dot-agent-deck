@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::settings::{SubstrateSettings, hidden_characters_refused, validate_value};
+use super::settings::{SizeSettings, hidden_characters_refused};
+use super::sizes::{AgentSize, Given};
 use super::team_branches::Team;
 use crate::agent_link::frame::{Checkout, NewBranches};
 use crate::agent_pty::SpawnOptions;
@@ -89,6 +90,10 @@ pub struct RepositoryStart {
     /// of the deck's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branches: Option<BranchPatterns>,
+    /// The size it is given for the sandbox of each of its agents
+    /// ([`crate::substrate::repository_review::all_with_size`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<SizeSettings>,
     pub trust: RepositoryTrust,
     /// What names everything above at this commit: a preparation gives it
     /// back, and is refused when the deck works out another one.
@@ -124,9 +129,21 @@ pub struct RepositoryRole {
     /// to one of its files does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub any_change: Option<String>,
+    /// Its sandbox's, and who named it.
+    #[serde(default)]
+    pub size: AgentSize,
 }
 
 impl RepositoryStart {
+    /// Give each of its agents the size `given`.
+    pub(crate) fn give(&mut self, given: Option<&Given>) {
+        let Some(given) = given else { return };
+        for role in &mut self.roles {
+            role.size.over(&given.size, given.by);
+        }
+        self.size = Some(given.size.clone());
+    }
+
     /// What its branches are named after; `None` for a single agent.
     pub fn team(&self) -> Option<Team<'_>> {
         let workers = self.roles.iter().filter(|role| !role.start);
@@ -180,7 +197,7 @@ pub struct PreparedRepositoryStart {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftBranches {
     pub url: String,
-    /// The team's base branch first.
+    /// The team's base branch first; a single dispatched agent's one.
     pub branches: Vec<String>,
 }
 
@@ -188,6 +205,14 @@ impl LeftBranches {
     /// What a close says about them, before [`Self::delete_command`].
     pub fn note(&self) -> String {
         let base = self.branches.first().map(|base| visible(base));
+        if self.branches.len() == 1 {
+            return format!(
+                "The branch {} may still be in {}. Take the finished work from it first. This then \
+                 deletes it, run in a clone:",
+                base.unwrap_or_default(),
+                visible(&self.url)
+            );
+        }
         format!(
             "The team's branches may still be in {}. Take the finished work from {} first. This then \
              deletes them, run in a clone:",
@@ -342,10 +367,10 @@ pub fn holds_credential(value: &str) -> bool {
 pub const HIDDEN: &str = "(a value that looks like a credential)";
 
 /// `text` with each word that looks like a credential
-/// ([`holds_credential`]), and who an address
-/// signs in as, replaced by [`HIDDEN`]: the deck refuses such a URL, branch
-/// or subdirectory before it is sent, and the host checks again what it
-/// prints.
+/// ([`holds_credential`]), or that is an address naming who signs in once its
+/// escapes are decoded, and who a plain address signs in as, replaced by
+/// [`HIDDEN`]: the deck refuses such a URL, branch or subdirectory before it
+/// is sent, and the host checks again what it prints.
 pub fn guarded(text: &str) -> String {
     let text = without_user_information(text);
     let token =
@@ -357,7 +382,7 @@ pub fn guarded(text: &str) -> String {
         rest = &rest[start..];
         let end = rest.find(|c: char| !token(c)).unwrap_or(rest.len());
         let word = &rest[..end];
-        if holds_credential(word) {
+        if holds_credential(word) || names_who_signs_in(word) {
             out.push_str(HIDDEN);
         } else {
             out.push_str(word);
@@ -402,6 +427,16 @@ fn without_user_information(text: &str) -> String {
     out
 }
 
+/// Whether `word`, decoded up to [`ESCAPE_ROUNDS`] times, is an address that
+/// says who signs in. One that still holds escapes after that is
+/// [`holds_credential`]'s.
+fn names_who_signs_in(word: &str) -> bool {
+    let decoded = std::iter::successors(percent_decoded(word), |text| percent_decoded(text));
+    decoded
+        .take(ESCAPE_ROUNDS)
+        .any(|text| without_user_information(&text) != text)
+}
+
 /// How many times [`holds_credential`] decodes a value's percent-escapes
 /// before it counts the value as a credential.
 const ESCAPE_ROUNDS: usize = 3;
@@ -432,14 +467,10 @@ fn percent_decoded(text: &str) -> Option<String> {
     changed.then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
-/// What the start `opts` gives its agent on a cluster deck: the checkout its
-/// host makes, with the size it asks for put over `settings`' default. Why it
-/// is refused, otherwise. Every start on a cluster deck comes through here,
+/// The checkout that the host of the start `opts` makes on a cluster deck, or
+/// why it is refused. Every start on a cluster deck comes through here,
 /// whoever asks for it.
-pub(crate) fn prepare(
-    opts: &SpawnOptions<'_>,
-    settings: &mut SubstrateSettings,
-) -> Result<Checkout, String> {
+pub(crate) fn prepare(opts: &SpawnOptions<'_>) -> Result<Checkout, String> {
     if opts
         .command
         .is_none_or(crate::dispatch::opens_an_interactive_shell)
@@ -449,18 +480,6 @@ pub(crate) fn prepare(
     let (None, Some(repository)) = (opts.cwd, &opts.repository) else {
         return Err(NEEDS_A_REPOSITORY.into());
     };
-    if let Some(size) = &opts.size {
-        for (key, asked, default) in [
-            ("size.cpu", &size.cpu, &mut settings.size.cpu),
-            ("size.memory", &size.memory, &mut settings.size.memory),
-        ] {
-            if let Some(asked) = given(asked) {
-                let valid = validate_value(key, asked)
-                    .map_err(|why| format!("{key}: {why}. Nothing was started."))?;
-                *default = Some(valid);
-            }
-        }
-    }
     repository.checkout()
 }
 
@@ -733,7 +752,7 @@ mod tests {
     }
 
     fn prepared(opts: &SpawnOptions<'_>) -> Result<Checkout, String> {
-        prepare(opts, &mut SubstrateSettings::default())
+        prepare(opts)
     }
 
     /// Scenario: A person pastes a repository the ways they have it: the address of its page, the clone URL, either SSH spelling, upper case in the host, port 443 and spaces around it. Each becomes the HTTPS URL that host serves the repository at, with no redirect on the way.
@@ -1049,42 +1068,6 @@ mod tests {
         }
     }
 
-    /// Scenario: A start asks for a size. Each number it names goes over the deck's default on its own, the other keeps it, and a number that is not one is refused naming its setting.
-    #[spec("substrate/start/002")]
-    #[test]
-    fn start_002_a_size_goes_over_the_decks_default() {
-        let size = |cpu: Option<&str>, memory: Option<&str>| {
-            let mut settings = SubstrateSettings::default();
-            settings.size.cpu = Some("1".into());
-            settings.size.memory = Some("2Gi".into());
-            let opts = SpawnOptions {
-                size: Some(crate::substrate::settings::SizeSettings {
-                    cpu: cpu.map(Into::into),
-                    memory: memory.map(Into::into),
-                }),
-                ..start(Some(source("https://github.com/acme/widgets")))
-            };
-            prepare(&opts, &mut settings)
-                .map(|_| (settings.size.cpu.unwrap(), settings.size.memory.unwrap()))
-        };
-        assert_eq!(size(None, None), Ok(("1".into(), "2Gi".into())));
-        assert_eq!(size(Some("500m"), None), Ok(("500m".into(), "2Gi".into())));
-        assert_eq!(
-            size(Some(" "), Some("16Gi")),
-            Ok(("1".into(), "16Gi".into()))
-        );
-        for (cpu, memory, key) in [
-            (Some("lots"), None, "size.cpu"),
-            (None, Some("-1"), "size.memory"),
-        ] {
-            let refused = size(cpu, memory).unwrap_err();
-            assert!(
-                refused.starts_with(key) && refused.ends_with("Nothing was started."),
-                "{refused}"
-            );
-        }
-    }
-
     /// Scenario: A repository is on a host the agent's network does not allow. The start is refused naming the host and the setting that lets the agent reach it, and saying that the deck signs agents in only where it was installed with a git credential.
     #[spec("substrate/work/001")]
     #[test]
@@ -1105,7 +1088,7 @@ mod tests {
     #[spec("substrate/work/001")]
     #[test]
     fn work_001_a_host_network_allow_reaches_needs_no_credential() {
-        let mut settings = SubstrateSettings::default();
+        let mut settings = crate::substrate::settings::SubstrateSettings::default();
         settings.network.allow = Some("git.example.com".into());
         let allow = crate::substrate::egress::allow_list(crate::substrate::egress::Inputs {
             settings: &settings,

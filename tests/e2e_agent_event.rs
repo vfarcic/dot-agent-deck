@@ -125,7 +125,6 @@ fn agent_event_003_headless_pi_status_no_hook_no_settings_mutation() {
     let response = daemon
         .send_attach_request(&AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some(PI_STAND_IN.into()),
             cwd: None,
             rows: 24,

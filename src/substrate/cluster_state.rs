@@ -133,6 +133,9 @@ pub struct SavedAgent {
     /// ([`super::repository_runs::may_run_again`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<super::repository::ApprovedStart>,
+    /// PRD #2662 M9g: the size its sandbox was made with, and who named it.
+    #[serde(default)]
+    pub size: super::sizes::AgentSize,
     /// The sites a person allowed for this agent alone, as they are in force
     /// (review of M9a part 2, finding 7): an adopted agent's next network
     /// change is written with them, so its actor keeps reaching them. Host
@@ -910,6 +913,7 @@ mod tests {
             closing: false,
             checkout: None,
             approved: None,
+            size: Default::default(),
             allowed: Vec::new(),
             credentials: Vec::new(),
             status: None,

@@ -2059,7 +2059,7 @@ fn placement_004_a_machine_deck_runs_its_agents_here() {
     assert_eq!(plane.records().len(), 3);
 }
 
-/// Scenario: An agent of a deck in a cluster dispatches a unit. Nothing starts, and a message in the agent's inbox says that such a deck does not dispatch and what to do instead.
+/// Scenario: An agent of a deck in a cluster dispatches a unit without naming a repository. Nothing starts, and a message in the agent's inbox says to add one.
 #[spec("substrate/commands/002")]
 #[test]
 fn commands_002_a_dispatch_on_a_cluster_deck_says_why_it_starts_nothing() {
@@ -2071,7 +2071,7 @@ fn commands_002_a_dispatch_on_a_cluster_deck_says_why_it_starts_nothing() {
         false,
         false,
     ));
-    let why = dot_agent_deck::dispatch::REFUSED_ON_A_CLUSTER_DECK;
+    let why = "add `--repo <url>`. Nothing was started.";
     assert!(
         common::wait_until(substrate::LIMIT, || pane_messages(&plane, "dispatcher")
             .iter()

@@ -23,6 +23,7 @@ use sha2::{Digest as _, Sha256};
 use super::credential_list::CredentialList;
 use super::repository::RepositoryStart;
 pub use super::repository::{Launch, Started};
+use super::settings::SizeSettings;
 use crate::agent_link::frame::{RepositoryContents, WantedFiles, is_in};
 use crate::event::AgentType;
 use crate::project_config::{BranchPatterns, OrchestrationRoleConfig};
@@ -411,6 +412,8 @@ pub struct RoleText {
     pub start: bool,
     #[serde(default)]
     pub clear: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<SizeSettings>,
 }
 
 /// What a team is set up with, which never asks. All unset for one agent.
@@ -484,6 +487,7 @@ impl Permissions {
                     prompt: role.prompt_template.clone(),
                     start: role.start,
                     clear: role.clear,
+                    size: role.size.clone(),
                 },
             );
         }
@@ -556,6 +560,9 @@ impl Permissions {
             }
             if (was.start, was.clear) != (is.start, is.clear) {
                 said.push(format!("{of} place in the team changed"));
+            }
+            if was.size != is.size {
+                said.push(format!("{of} size changed"));
             }
         }
         cut(said)
@@ -895,6 +902,7 @@ mod tests {
             description: None,
             prompt_template: Some("Do it.".into()),
             clear: true,
+            size: None,
         }
     }
 

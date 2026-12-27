@@ -221,6 +221,7 @@ impl WorkDoneHarness {
             .state
             .handle_delegate(
                 DelegateSignal {
+                    size: None,
                     pane_id: ORCH_PANE.to_string(),
                     task: "Perform the delegated test task.".to_string(),
                     to: vec![WORKER_ROLE.to_string()],

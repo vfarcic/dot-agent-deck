@@ -179,6 +179,16 @@ pub fn list_targets_response_for_dir(dir: &str) -> crate::event::ListTargetsResp
     }
 }
 
+/// The listing of a repository, which only a deck in a cluster starts from.
+pub fn repository_not_listed() -> crate::event::ListTargetsResponse {
+    let why = crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK;
+    crate::event::ListTargetsResponse {
+        rendered: format!("{why}\n"),
+        orchestrations: Vec::new(),
+        error: Some(why.to_string()),
+    }
+}
+
 /// The command a single-agent dispatch runs.
 ///
 /// `SpawnRequest.command: None` means `$SHELL` in the spawn path, so passing None
@@ -547,7 +557,7 @@ pub fn opens_an_interactive_shell(command: &str) -> bool {
 /// Deliberately broad: a word that merely looks like a relative path
 /// (`--model provider/name`) only makes a dispatcher started below its
 /// repository root hand its unit the fallback command instead of its own.
-fn names_a_relative_path(command: &str) -> bool {
+pub(crate) fn names_a_relative_path(command: &str) -> bool {
     command.split_whitespace().any(|word| {
         let value = word.split_once('=').map_or(word, |(_, value)| value);
         let path = value.trim_matches(['\'', '"']);
@@ -982,7 +992,7 @@ const MAX_REPORT_FILENAME_SLUG_CHARS: usize = 48;
 /// to have a file of this shape COMMITTED at that path: the prompt tells the unit
 /// to delete the file when it is done, and a deterministic name would aim that
 /// delete at a tracked file.
-fn dispatch_report_path(name: &str, nonce: &str) -> String {
+pub(crate) fn dispatch_report_path(name: &str, nonce: &str) -> String {
     let slug: String = sanitize_name(name)
         .chars()
         .take(MAX_REPORT_FILENAME_SLUG_CHARS)
@@ -994,7 +1004,7 @@ fn dispatch_report_path(name: &str, nonce: &str) -> String {
 /// monotonic counter, the same shape this repo already uses for its temp-file
 /// names (`agent_hook_config`, `config`), which is enough for a name that only
 /// has to be unlike whatever the cloned repo has committed.
-fn next_report_nonce() -> String {
+pub(crate) fn next_report_nonce() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     format!(
@@ -1036,7 +1046,7 @@ fn next_report_nonce() -> String {
 /// directory called `$THE_VARIABLE`. `None` (an unresolvable repository) omits
 /// the paragraph rather than guessing a path — a unit told the wrong durable
 /// location writes there and nobody notices.
-fn dispatch_prompt(
+pub(crate) fn dispatch_prompt(
     task: &str,
     target: &crate::spawn::SpawnTarget,
     report_path: &str,
@@ -1137,12 +1147,42 @@ fn dispatch_prompt(
 /// [`crate::spawn::post_seed`]), and nothing confirms the agent read it.
 pub const SPAWNED_OPENING: &str = "dispatch: spawned isolated";
 
-/// Why a deck in a cluster dispatches nothing: a unit starts in a worktree of
-/// a folder of the deck's machine, and such a deck starts agents from a
-/// repository.
-pub const REFUSED_ON_A_CLUSTER_DECK: &str = "this deck runs in a cluster and does not dispatch \
-     work, so nothing was started. Delegate to a role of your team, or ask the person to start an \
-     agent or a team from the repository with New agent.";
+/// Start the unit `signal` asks for: from a repository on a deck in a cluster
+/// ([`crate::substrate::dispatch`]), else in a folder of this machine
+/// ([`handle_dispatch_at`]).
+pub async fn handle_signal(
+    ctx: &DispatchContext,
+    signal: &crate::event::DispatchSignal,
+) -> DispatchResult {
+    let task = signal.task.as_deref().unwrap_or_default();
+    let launch = LaunchChoice {
+        command: signal.command.as_deref(),
+        agent: signal.agent.as_deref(),
+    };
+    let (name, shape) = (signal.name.as_str(), signal.shape.as_ref());
+    #[cfg(unix)]
+    {
+        use crate::substrate::dispatch as cluster;
+        let from = cluster::Place {
+            dir: signal.dir.as_deref(),
+            repository: signal.repository.as_ref(),
+            size: signal.size.as_ref(),
+        };
+        if ctx.registry.deck_kind().is_cluster() {
+            return cluster::start(ctx, name, task, shape, launch, from).await;
+        }
+    }
+    if signal.repository.is_some() || signal.size.is_some() {
+        let why = crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK;
+        return DispatchResult {
+            worktree_dir: PathBuf::new(),
+            success: false,
+            message: format!("dispatch: {why}"),
+            unit_id: None,
+        };
+    }
+    handle_dispatch_at(ctx, name, task, shape, launch, signal.dir.as_deref()).await
+}
 
 /// [`handle_dispatch_at`] with no `--dir`: the unit gets a new worktree.
 pub async fn handle_dispatch(
@@ -1172,14 +1212,6 @@ pub async fn handle_dispatch_at(
     launch: LaunchChoice<'_>,
     dir: Option<&str>,
 ) -> DispatchResult {
-    if ctx.registry.deck_kind().is_cluster() {
-        return DispatchResult {
-            worktree_dir: PathBuf::new(),
-            success: false,
-            message: format!("dispatch: {REFUSED_ON_A_CLUSTER_DECK}"),
-            unit_id: None,
-        };
-    }
     let paths = derive_dispatch_paths(&ctx.working_dir, name);
     let clone_dir = ctx.working_dir.clone();
     // PRD #468: the existing directory a `--dir` dispatch starts in, checked
@@ -1527,6 +1559,7 @@ pub async fn handle_dispatch_at(
     // worktree under the unit's work id, so a restore can hand it back.
     crate::dispatch_task::save_or_warn(&unit_dir, work_id.as_ref(), task).await;
     let req = SpawnRequest {
+        repository: None,
         work_id: work_id.clone(),
         task_name: format!("dispatch-{name}"),
         working_dir: unit_dir.to_string_lossy().into_owned(),
@@ -3118,6 +3151,49 @@ mod tests {
         }
     }
 
+    /// PRD #2662 M9g: a deck on a machine starts nothing for a dispatch that
+    /// names a repository or a size.
+    #[tokio::test]
+    async fn a_machine_deck_refuses_a_repository_and_a_size() {
+        let (event_tx, _) = tokio::sync::broadcast::channel(4);
+        let ctx = DispatchContext {
+            caller_work: None,
+            working_dir: PathBuf::from("/nowhere"),
+            registry: Arc::new(AgentPtyRegistry::new()),
+            event_tx,
+            worktrees: new_worktree_registry(),
+            default_command: None,
+            state: None,
+            caller: None,
+        };
+        let signal = |repository: Option<&str>, cpu: Option<&str>| crate::event::DispatchSignal {
+            pane_id: "p".into(),
+            name: "unit".into(),
+            task: None,
+            shape: None,
+            token: None,
+            command: None,
+            agent: None,
+            dir: None,
+            repository: repository.map(|url| crate::substrate::repository::RepositorySource {
+                url: url.into(),
+                ..Default::default()
+            }),
+            size: cpu.map(|cpu| crate::substrate::settings::SizeSettings {
+                cpu: Some(cpu.into()),
+                memory: None,
+            }),
+            timestamp: chrono::Utc::now(),
+        };
+        let url = "https://github.com/acme/widgets";
+        for asks in [signal(Some(url), None), signal(None, Some("4"))] {
+            let answer = handle_signal(&ctx, &asks).await;
+            assert!(!answer.success);
+            let why = crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK;
+            assert_eq!(answer.message, format!("dispatch: {why}"));
+        }
+    }
+
     /// Greptile and Qodo, PR #1603: a command naming anything by a relative
     /// path is recognised, so it is not handed on from a dispatcher started
     /// below the repository root.
@@ -3472,6 +3548,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 }],
             }),
         };
@@ -4636,6 +4713,7 @@ mod tests {
                 is_start_role: idx == 0,
             };
             let req = SpawnRequest {
+                repository: None,
                 work_id: None,
                 task_name: "dispatch-nit-r1".to_string(),
                 working_dir: worktree_dir.to_string_lossy().into_owned(),
@@ -4657,6 +4735,7 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
+                            size: None,
                         }],
                     }),
                 }),
@@ -4905,6 +4984,7 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
+                            size: None,
                         }],
                     }),
                 }
@@ -4915,6 +4995,7 @@ mod tests {
                 }
             };
             let req = SpawnRequest {
+                repository: None,
                 task_name: format!("dispatch-{slug}"),
                 working_dir: worktree_dir.to_string_lossy().into_owned(),
                 command: (!orchestration).then(|| "sleep 30".to_string()),

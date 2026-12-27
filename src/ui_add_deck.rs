@@ -681,7 +681,6 @@ fn start_agent(ui: &mut UiState) -> Option<Action> {
         // Not a kind the TUI seeds: the daemon composes this agent's brief.
         authoring_kind: Some(kind),
         repository: None,
-        size: None,
     })))
 }
 

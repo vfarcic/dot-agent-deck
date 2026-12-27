@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use super::cluster_deck::{DeckKind, NOT_FOR_MODES, ONLY_IN_A_CLUSTER};
+use super::sizes::AgentSize;
 use super::{actors, credentials, repository};
 use crate::agent_link::remote_pty::{NetworkPolicy, RemoteLaunch};
 use crate::agent_link::transport::Sleeper;
@@ -19,9 +20,10 @@ pub(crate) fn build(
     opts: &mut SpawnOptions<'_>,
 ) -> Result<RemoteLaunch, String> {
     // PRD #2662 M9f: what a repository starts is what was approved for it.
-    let approved = super::repository_runs::admit(registry, opts)?;
-    let launch = on_a_host(registry, opts, registry.credentials(), For::AnAgent)?;
-    Ok(launch.with_approved(approved))
+    let (approved, size) = super::repository_runs::admit(registry, opts)?.unzip();
+    let size = size.unwrap_or_default();
+    let launch = on_a_host(registry, opts, registry.credentials(), &size, For::AnAgent)?;
+    Ok(launch.with_approved(approved).with_size(size))
 }
 
 /// What a sandbox is made for.
@@ -52,7 +54,8 @@ pub(crate) fn build_reader(
         ..SpawnOptions::default()
     };
     let git = registry.credentials().for_git();
-    let launch = on_a_host(registry, &mut opts, git, For::Reading)?;
+    let size = AgentSize::default();
+    let launch = on_a_host(registry, &mut opts, git, &size, For::Reading)?;
     Ok((launch, super::actor_env::for_actor(&opts.env)))
 }
 
@@ -64,6 +67,7 @@ fn on_a_host(
     registry: &Arc<AgentPtyRegistry>,
     opts: &mut SpawnOptions<'_>,
     credentials: super::credential_list::CredentialList,
+    size: &AgentSize,
     made_for: For,
 ) -> Result<RemoteLaunch, String> {
     if opts.authoring_kind.is_some()
@@ -115,8 +119,12 @@ fn on_a_host(
     let deck_revision = registry
         .deck_network()
         .observe(deck_revision, &settings.network);
-    // PRD #2662 M9a: the repository it works on, and its own size.
-    let checkout = repository::prepare(opts, &mut settings)?;
+    // PRD #2662 M9a: the repository it works on, and its own size, whose
+    // missing numbers are the deck's.
+    let checkout = repository::prepare(opts)?;
+    let own = size.numbers();
+    settings.size.cpu = own.cpu.or(settings.size.cpu);
+    settings.size.memory = own.memory.or(settings.size.memory);
     // PRD #2662 M5a: each credential the agent reads reaches it only through
     // the gateway; the agent holds placeholders the gateway replaces
     // ([`credentials`]).
@@ -231,6 +239,7 @@ pub(crate) fn resumed(
     let launch = launch
         .with_own_hosts(saved.allowed.clone())
         .with_approved(saved.approved.clone())
+        .with_size(saved.size.clone())
         .with_unconfirmed(saved.unconfirmed.clone());
     match &saved.checkout {
         Some(checkout) => launch.with_checkout(checkout.clone()),

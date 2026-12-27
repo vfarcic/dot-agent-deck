@@ -620,11 +620,11 @@ fn resolve(
                                 let Some(unit) = records.get(id) else {
                                     continue;
                                 };
-                                let worktree = unit.worktree.to_string_lossy();
+                                let worktree = unit.place();
                                 let cost = NESTED_ENTRY_OVERHEAD
                                     + json_len(&unit.id)
                                     + json_len(&unit.name)
-                                    + json_len(worktree.as_ref());
+                                    + json_len(&worktree);
                                 if !budget.take(cost) {
                                     cut = true;
                                     break;
@@ -633,7 +633,7 @@ fn resolve(
                                     AmbiguousCandidate {
                                         unit_id: unit.id.clone(),
                                         name: unit.name.clone(),
-                                        worktree: worktree.into_owned(),
+                                        worktree,
                                         panes: Vec::new(),
                                     },
                                     scope_of_unit(unit),
@@ -1033,7 +1033,7 @@ fn base_target(
             // and shows no completion time for the work it has not finished.
             out.completed_at_ms = unit.completed_at_ms.filter(|_| unit.is_reported());
             out.dispatched_at_ms = Some(unit.dispatched_at_ms);
-            out.worktree = Some(unit.worktree.to_string_lossy().into_owned());
+            out.worktree = worktree_of(unit).map(|tree| tree.to_string_lossy().into_owned());
             out.branch = Some(unit.branch.clone());
             out.clone = Some(unit.clone_dir.to_string_lossy().into_owned());
             out.dispatcher = Some(CloseDispatcher {
@@ -1401,6 +1401,9 @@ async fn close_one(
         refuse(&mut out, refusal.reason, refusal.message);
         return Attempt::Done(out);
     }
+    // Before the stop, which takes away what names them.
+    let panes = members.iter().filter_map(|m| m.record.pane_id_env.clone());
+    out.left_branches = registry.left_branches(panes.collect()).await;
     let refusals = default_refusals(&target_facts);
     if dry_run {
         out.would_refuse = refusals.iter().map(|(r, _)| *r).collect();
@@ -1874,15 +1877,17 @@ async fn close_one(
 /// The worktree a target owns: its unit's, else the one its first member was
 /// started in.
 fn target_worktree(target: &Resolved, members: &[Member]) -> Option<PathBuf> {
-    target
-        .unit
-        .as_ref()
-        .map(|u| u.worktree.clone())
-        .or_else(|| {
-            members
-                .first()
-                .and_then(|m| crate::worktree::worktree_of_record(&m.record))
-        })
+    match &target.unit {
+        Some(unit) => worktree_of(unit).cloned(),
+        None => members
+            .first()
+            .and_then(|m| crate::worktree::worktree_of_record(&m.record)),
+    }
+}
+
+/// `unit`'s worktree: none on a cluster deck.
+fn worktree_of(unit: &DispatchedUnit) -> Option<&PathBuf> {
+    Some(&unit.worktree).filter(|tree| !tree.as_os_str().is_empty())
 }
 
 /// PRD #1589 D6: remove a closed unit's worktree under the existing policy
@@ -3070,6 +3075,7 @@ mod tests {
         let (reached, release) = deck.registry.pause_at_for_test("dispatch-publication");
         let dir = deck.dir.path().to_path_buf();
         let req = crate::spawn::SpawnRequest {
+            repository: None,
             work_id: None,
             task_name: format!("dispatch-{name}"),
             working_dir: dir.to_string_lossy().into_owned(),

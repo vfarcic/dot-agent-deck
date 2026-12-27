@@ -280,6 +280,8 @@ pub struct RemoteLaunch {
     checkout: Option<super::frame::Checkout>,
     /// PRD #2662 M9f: what the agent was approved as ([`Self::with_approved`]).
     approved: Option<crate::substrate::repository::ApprovedStart>,
+    /// PRD #2662 M9g: its sandbox's size ([`Self::with_size`]).
+    size: crate::substrate::sizes::AgentSize,
     /// PRD #2662 M9a: told the host's boot id at the session's first attach
     /// ([`Self::on_first_attach`]).
     on_attached: Mutex<Option<OnAttached>>,
@@ -522,6 +524,7 @@ impl RemoteLaunch {
             net: Arc::new(NetState::default()),
             checkout: None,
             approved: None,
+            size: Default::default(),
             on_attached: Mutex::new(None),
             saved_host: None,
             statuses: Mutex::default(),
@@ -645,6 +648,17 @@ impl RemoteLaunch {
     /// [`Self::with_approved`]'s.
     pub fn approved(&self) -> Option<&crate::substrate::repository::ApprovedStart> {
         self.approved.as_ref()
+    }
+
+    /// PRD #2662 M9g: the size its sandbox was made with, and who named it.
+    pub fn with_size(mut self, size: crate::substrate::sizes::AgentSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// [`Self::with_size`]'s.
+    pub fn size(&self) -> &crate::substrate::sizes::AgentSize {
+        &self.size
     }
 
     /// PRD #2662 M9a: where the host is, for the actor map, with the session
@@ -1307,6 +1321,7 @@ impl RemoteLaunch {
             blocked: self.blocked(),
             network_note: self.network_note(),
             restarted: self.restarted(),
+            size: self.size.clone(),
         }
     }
 

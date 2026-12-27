@@ -114,6 +114,11 @@ pub struct SpawnRequest {
     /// starting the team with the orchestrator holding the bare task. `None` is
     /// unaffected — a path that composes nothing has no precondition to fail.
     pub compose_orchestrator_context: Option<crate::orchestrator_context::Attendance>,
+    /// PRD #2662 M9g: the start a deck in a cluster prepared
+    /// ([`crate::substrate::repository_runs`]), for a single agent. Such an
+    /// agent has no folder on the deck's machine. A team's roles name theirs
+    /// through [`Self::working_dir`], their run's folder.
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
     /// PRD #1666 S5: the sender `reason` the first prompt is posted under,
     /// which names it to the agent (`dispatch:<unit>`, `seed`). `None` is a
     /// scheduled task: `schedule:<task_name>`.
@@ -916,6 +921,7 @@ async fn spawn_with_unit(
                 shell,
                 unit_origin,
                 req.work_id.clone(),
+                req.repository.clone(),
             )
             .inspect_err(|error| announce_spawn_failed(notifier, &req.task_name, error))?;
             // Issue #454: a single-agent spawn registers NOTHING in the
@@ -1252,6 +1258,7 @@ async fn spawn_with_unit(
                     None,
                     unit_origin,
                     req.work_id.clone(),
+                    None,
                 );
                 // Issue #600: a failed orchestration spawn rolls back the roles it
                 // started. This used to be a bare `?`, which returned the error
@@ -1940,16 +1947,18 @@ fn spawn_one(
     origin: crate::hook_provenance::InstanceOrigin,
     // PRD #1889: the work the spawn serves (`SpawnRequest::work_id`).
     work_id: Option<crate::work_journal::WorkId>,
+    // `SpawnRequest::repository`.
+    repository: Option<crate::substrate::repository::RepositorySource>,
 ) -> Result<String, SpawnError> {
     let mut env = pane_env(pane_id, false);
     if let Some(shell) = shell {
         env.push(("SHELL".to_string(), shell));
     }
     let opts = SpawnOptions {
-        repository: None,
+        cwd: repository.is_none().then_some(cwd),
+        repository,
         size: None,
         command,
-        cwd: Some(cwd),
         display_name: Some(display_name.unwrap_or(task_name)),
         rows: 24,
         cols: 80,
@@ -3488,6 +3497,7 @@ mod tests {
             is_start_role: idx == 0,
         };
         let req = SpawnRequest {
+            repository: None,
             work_id: None,
             task_name: "partial-454".to_string(),
             working_dir: dir.path().to_string_lossy().into_owned(),
@@ -3512,6 +3522,7 @@ mod tests {
                         description: None,
                         prompt_template: None,
                         clear: true,
+                        size: None,
                     }],
                 }),
             }),
@@ -3578,6 +3589,7 @@ mod tests {
             is_start_role: idx == 0,
         };
         SpawnRequest {
+            repository: None,
             work_id: None,
             task_name: task.to_string(),
             working_dir: dir.to_string_lossy().into_owned(),
@@ -3599,6 +3611,7 @@ mod tests {
                         description: None,
                         prompt_template: None,
                         clear: false,
+                        size: None,
                     }],
                 }),
             }),
@@ -3633,6 +3646,7 @@ mod tests {
             let state = state.clone();
             let event_tx = event_tx.clone();
             let req = SpawnRequest {
+                repository: None,
                 work_id: None,
                 task_name: "seed-refused".to_string(),
                 working_dir: dir.path().to_string_lossy().into_owned(),
@@ -3859,6 +3873,7 @@ mod tests {
         for n in 0..3 {
             let task = format!("partial-1889-{n}");
             let req = SpawnRequest {
+                repository: None,
                 work_id: None,
                 task_name: task.clone(),
                 working_dir: dir.path().to_string_lossy().into_owned(),
@@ -3883,6 +3898,7 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
+                            size: None,
                         }],
                     }),
                 }),
@@ -3952,6 +3968,7 @@ mod tests {
             let registry = registry.clone();
             let state = state.clone();
             let req = SpawnRequest {
+                repository: None,
                 work_id: Some(fire.clone()),
                 task_name: "fire-seed-refused".to_string(),
                 working_dir: dir.path().to_string_lossy().into_owned(),
@@ -4192,8 +4209,10 @@ mod tests {
             description: Some("Does the work".to_string()),
             prompt_template: tpl,
             clear: false,
+            size: None,
         };
         SpawnRequest {
+            repository: None,
             work_id: None,
             task_name: "dispatch-refusal-1065".to_string(),
             working_dir: cwd.to_string_lossy().into_owned(),
@@ -4344,6 +4363,7 @@ mod tests {
         let registry = Arc::new(AgentPtyRegistry::new());
         let notifier = RecordingNotifier::default();
         let request = SpawnRequest {
+            repository: None,
             work_id: None,
             task_name: "seed-refused".to_string(),
             working_dir: dir.path().to_string_lossy().into_owned(),
@@ -4378,6 +4398,7 @@ mod tests {
         let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
         let notifier = RecordingNotifier::default();
         let request = SpawnRequest {
+            repository: None,
             work_id: None,
             task_name: "nightly".to_string(),
             working_dir: dir.path().to_string_lossy().into_owned(),
@@ -4415,6 +4436,7 @@ mod tests {
         let registry = Arc::new(AgentPtyRegistry::new());
         let notifier = RecordingNotifier::default();
         let request = || SpawnRequest {
+            repository: None,
             work_id: None,
             task_name: "deferred-1487".to_string(),
             working_dir: dir.path().to_string_lossy().into_owned(),
@@ -5594,6 +5616,7 @@ mod tests {
             },
         );
         let req = SpawnRequest {
+            repository: None,
             work_id: None,
             task_name: TASK.to_string(),
             working_dir: std::env::temp_dir().to_string_lossy().into_owned(),

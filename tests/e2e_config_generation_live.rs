@@ -200,7 +200,6 @@ fn run_config_request(fixture: &str, existing: bool) {
         &socket,
         &AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some(AGENT_COMMAND.into()),
             cwd: Some(workdir.to_string_lossy().into_owned()),
             rows: 36,

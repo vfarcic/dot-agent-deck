@@ -3719,6 +3719,44 @@ pub fn send_delegate_addendum(signal: &crate::event::DelegateAddendumSignal) -> 
     send_gated(&question, &mutation, confirms_delegate_addendum)
 }
 
+/// PRD #2662 M9g: send a dispatch, a delegate or a listing that names a
+/// repository or a size, only on a connection whose capabilities answer named
+/// [`crate::event::REPOSITORY_DISPATCH`]: an older daemon would ignore them
+/// and do something else.
+pub fn send_to_a_repository_deck(
+    pane_id: &str,
+    token: Option<String>,
+    message: &crate::event::DaemonMessage,
+) -> Gated {
+    let question =
+        crate::event::DaemonMessage::HookCapabilities(crate::event::HookCapabilitiesRequest {
+            pane_id: pane_id.to_string(),
+            token,
+        });
+    let (Ok(question), Ok(message)) = (
+        serde_json::to_string(&question),
+        serde_json::to_string(message),
+    ) else {
+        return Gated::NotConfirmed {
+            refusal: None,
+            why: "the request could not be encoded",
+        };
+    };
+    send_gated(&question, &message, confirms_repository_dispatch)
+}
+
+/// PRD #2662 M9g: whether a capabilities answer confirms
+/// [`crate::event::REPOSITORY_DISPATCH`], by equality.
+pub fn confirms_repository_dispatch(line: &str) -> Result<(), Option<(String, String)>> {
+    let Ok(reply) = serde_json::from_str::<crate::event::HookCapabilitiesReply>(line.trim()) else {
+        return Err(None);
+    };
+    if reply.repository_dispatch == Some(crate::event::REPOSITORY_DISPATCH) {
+        return Ok(());
+    }
+    Err(reply.code.zip(reply.message))
+}
+
 /// The `why` of a [`Gated::NotConfirmed`] when nothing answered at the hook
 /// socket at all: no daemon is running.
 pub const GATED_NO_DAEMON: &str = "no daemon answered";
@@ -9553,6 +9591,8 @@ mod gated_send_tests {
 
     fn launch_dispatch() -> crate::event::DispatchSignal {
         crate::event::DispatchSignal {
+            repository: None,
+            size: None,
             pane_id: "p".into(),
             name: "unit".into(),
             task: Some("t".into()),
@@ -9618,6 +9658,24 @@ mod gated_send_tests {
                 stub.lines.lock().unwrap()
             );
         }
+    }
+
+    /// PRD #2662 M9g: only a daemon that names the repository dispatch is sent
+    /// a message with a repository or a size.
+    #[test]
+    fn only_a_daemon_that_names_it_confirms_the_repository_dispatch() {
+        for older in [
+            r#"{"task_scoped_completion":1,"dispatch_launch":1}"#,
+            r#"{"repository_dispatch":2}"#,
+            r#"{"kind":"signal_ack","accepted":true}"#,
+        ] {
+            assert_eq!(confirms_repository_dispatch(older), Err(None), "{older}");
+        }
+        let refused = r#"{"code":"unknown_token","message":"no such pane"}"#;
+        let words = ("unknown_token".to_string(), "no such pane".to_string());
+        assert_eq!(confirms_repository_dispatch(refused), Err(Some(words)));
+        let named = r#"{"repository_dispatch":1}"#;
+        assert_eq!(confirms_repository_dispatch(named), Ok(()));
     }
 
     /// Issue #2172: a refused question comes back with the daemon's own code

@@ -1309,7 +1309,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setFormCleanup(undefined);
     if (missing !== undefined) return;
     const task = repository.task.trim();
-    setReviewing({ repository: repositoryRequest(repository).repository, ...(repository.team ? (task ? { task } : {}) : { command }) });
+    setReviewing({ ...repositoryRequest(repository), ...(repository.team ? (task ? { task } : {}) : { command }) });
   };
 
   const repositoryApi = runtime.repositoryStart;
@@ -1318,10 +1318,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const startReviewed = (prepared: PreparedRepositoryStart, start: DeckRepositoryStart) => {
     setReviewing(undefined);
     if (!deck) return;
-    const request = repositoryRequest(repository);
-    const from = { ...request.repository, prepared: prepared.prepared };
+    const from = { ...repositoryRequest(repository).repository, prepared: prepared.prepared };
     if (!repository.team) {
-      void startAgent({ ...request, repository: from, command });
+      void startAgent({ repository: from, command });
       return;
     }
     const title = orchestrationRunTitle(name, start.orchestration ?? "");

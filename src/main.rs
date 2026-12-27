@@ -61,6 +61,56 @@ impl CliAgent {
     }
 }
 
+/// PRD #2662 M9g: `--cpu` and `--memory` of a dispatch and a delegate.
+#[derive(clap::Args, Clone, Debug, Default)]
+struct SizeArgs {
+    /// CPUs of the sandbox of each agent this starts, such as `4` or `500m`.
+    /// Only on a deck in a cluster.
+    #[arg(long, value_name = "CPUS")]
+    cpu: Option<String>,
+    /// Memory of the sandbox of each agent this starts, such as `16Gi`. Only
+    /// on a deck in a cluster.
+    #[arg(long, value_name = "SIZE")]
+    memory: Option<String>,
+}
+
+impl SizeArgs {
+    fn given(self) -> Option<dot_agent_deck::substrate::settings::SizeSettings> {
+        let Self { cpu, memory } = self;
+        (cpu.is_some() || memory.is_some())
+            .then_some(dot_agent_deck::substrate::settings::SizeSettings { cpu, memory })
+    }
+}
+
+/// PRD #2662 M9g: the daemon's one answer line to `message`, which names a
+/// repository or a size, or what to print when there is none: `subject` was
+/// not sent, or may have been.
+fn asked_of_a_repository_deck(
+    pane_id: &str,
+    message: &dot_agent_deck::event::DaemonMessage,
+    subject: &str,
+) -> Result<String, String> {
+    use dot_agent_deck::hook::{Gated, send_to_a_repository_deck};
+    let token = dot_agent_deck::hook_provenance::token_from_env();
+    match send_to_a_repository_deck(pane_id, token, message) {
+        Gated::Reply(line) => Ok(line),
+        Gated::NotConfirmed {
+            refusal: Some((code, message)),
+            ..
+        } => Err(format!(
+            "Error: the daemon did not accept this {subject}: {message} [{code}]"
+        )),
+        Gated::NotConfirmed { why, .. } => Err(format!(
+            "Error: this {subject} was not sent: the deck's daemon did not confirm that it takes \
+             --repo, --cpu and --memory. An older one would ignore them.\n({why})"
+        )),
+        Gated::Unconfirmed(why) => Err(format!(
+            "Error: this {subject} was sent, but no answer came, so it may or may not have been \
+             taken. Look for what it does before you send it again.\n({why})"
+        )),
+    }
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Handle an agent hook event (reads stdin, sends to socket)
@@ -130,6 +180,8 @@ enum Commands {
         /// combined with --supersede, which abandons the task.
         #[arg(long, conflicts_with = "supersede")]
         addendum: bool,
+        #[command(flatten)]
+        size: SizeArgs,
     },
     /// Create a git worktree and start an isolated line of work inside it, or,
     /// with --dir, start the unit in a directory that already exists.
@@ -162,6 +214,12 @@ enum Commands {
     /// completed`, is the first message that indicates it
     /// did — an indication, not proof, since the deck does not tie that report
     /// to the task's delivery.
+    ///
+    /// On a deck in a cluster, name the repository to start from with --repo
+    /// instead: each agent clones it into a sandbox of its own, a person has
+    /// to have approved the repository once, and closing the unit deletes the
+    /// sandboxes with everything that was not pushed. The daemon's reply names
+    /// the branch the work is to be on.
     ///
     /// With --list-targets the exit status means something else: 0 means the
     /// listing was printed, and non-zero means no listing could be trusted —
@@ -220,6 +278,16 @@ enum Commands {
         /// directory's targets.
         #[arg(long, value_name = "PATH")]
         dir: Option<String>,
+        /// The git repository to start the unit from, by its HTTPS URL, on a
+        /// deck in a cluster. With --list-targets, list what it offers: the
+        /// listing arrives in this agent's inbox once the deck has read it.
+        #[arg(long, value_name = "URL", conflicts_with = "dir")]
+        repo: Option<String>,
+        /// The branch of --repo to start from, instead of its default one.
+        #[arg(long, value_name = "BRANCH", requires = "repo")]
+        branch: Option<String>,
+        #[command(flatten)]
+        size: SizeArgs,
         /// Print the spawn targets available in this repo, then exit. Ask the
         /// user which one they want before dispatching.
         ///
@@ -229,7 +297,8 @@ enum Commands {
         #[arg(
             long,
             conflicts_with_all = [
-                "name", "task", "task_file", "single", "orchestration", "command", "agent"
+                "name", "task", "task_file", "single", "orchestration", "command", "agent",
+                "cpu", "memory"
             ]
         )]
         list_targets: bool,
@@ -2618,6 +2687,25 @@ fn report_dispatch_with_launch(sent: dot_agent_deck::hook::Gated) -> ExitCode {
     }
 }
 
+/// Print what the daemon answered a delegate from `pane_id`.
+fn report_delegate_reply(pane_id: &str, line: &str) -> ExitCode {
+    let Some(resp) = parse_delegate_reply(line) else {
+        // Same reasoning as `NoReply`: a line we cannot parse — or one
+        // that never identifies itself as a delegate reply — is a daemon
+        // we do not understand, not a proven failure.
+        return ExitCode::SUCCESS;
+    };
+    let verdict = delegate_verdict(pane_id, &resp);
+    if let Some(message) = verdict.message {
+        eprintln!("{message}");
+    }
+    if verdict.failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 /// Decide what `delegate` reports for a daemon reply it does understand.
 ///
 /// Pure, and separate from the `Delegate` arm, so the contract below is pinned
@@ -2681,6 +2769,11 @@ fn delegate_verdict(
         notes.push(dot_agent_deck::state::describe_delivered_panes(
             &resp.delivered_panes,
         ));
+    }
+    if !resp.sizes.is_empty() {
+        let sizes = resp.sizes.join("; ");
+        let sizes = dot_agent_deck::untrusted_text::escape_control_and_bidi(&sizes);
+        notes.push(format!("Sandbox size: {sizes}."));
     }
     if let Some(note) = blocked_note {
         notes.push(note);
@@ -3254,6 +3347,7 @@ fn main() -> ExitCode {
             to,
             supersede,
             addendum,
+            size,
         }) => {
             let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {
                 Ok(id) => id,
@@ -3275,6 +3369,14 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            let size = size.given();
+            if addendum && size.is_some() {
+                eprintln!(
+                    "Error: --cpu and --memory are for a worker a delegate starts, and an \
+                     addendum starts none. Nothing was sent."
+                );
+                return ExitCode::FAILURE;
+            }
             if addendum {
                 return run_delegate_addendum(pane_id, task, to);
             }
@@ -3284,6 +3386,7 @@ fn main() -> ExitCode {
             let pane_id_for_report = pane_id.clone();
             let signal_roles = to.clone();
             let signal = dot_agent_deck::event::DelegateSignal {
+                size,
                 pane_id,
                 task,
                 to,
@@ -3291,7 +3394,18 @@ fn main() -> ExitCode {
                 timestamp: chrono::Utc::now(),
                 token: dot_agent_deck::hook_provenance::token_from_env(),
             };
+            let sized = signal.size.is_some();
             let msg = dot_agent_deck::event::DaemonMessage::Delegate(signal);
+            if sized {
+                let line = match asked_of_a_repository_deck(&pane_id_for_report, &msg, "delegate") {
+                    Ok(line) => line,
+                    Err(why) => {
+                        eprintln!("{why}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                return report_delegate_reply(&pane_id_for_report, &line);
+            }
             let json = match serde_json::to_string(&msg) {
                 Ok(j) => j,
                 Err(e) => {
@@ -3382,21 +3496,7 @@ fn main() -> ExitCode {
                 }
                 SocketReply::Line(line) => line,
             };
-            let Some(resp) = parse_delegate_reply(&line) else {
-                // Same reasoning as `NoReply`: a line we cannot parse — or one
-                // that never identifies itself as a delegate reply — is a daemon
-                // we do not understand, not a proven failure.
-                return ExitCode::SUCCESS;
-            };
-            let verdict = delegate_verdict(&pane_id_for_report, &resp);
-            if let Some(message) = verdict.message {
-                eprintln!("{message}");
-            }
-            if verdict.failed {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            }
+            report_delegate_reply(&pane_id_for_report, &line)
         }
         Some(Commands::Dispatch {
             name,
@@ -3407,6 +3507,9 @@ fn main() -> ExitCode {
             command,
             agent,
             dir,
+            repo,
+            branch,
+            size,
             list_targets,
         }) => {
             let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {
@@ -3420,16 +3523,24 @@ fn main() -> ExitCode {
                 }
             };
             // PRD #2662 M3: `--dir` names a folder on the daemon's machine,
-            // which an agent in a Substrate actor has no view of: refused here,
-            // before anything is sent (the daemon refuses it from an actor too).
+            // which an agent in a sandbox has no view of: refused here, before
+            // anything is sent (the daemon refuses it from one too).
             if dir.is_some() && dot_agent_deck::agent_link::in_agent_host() {
                 eprintln!(
-                    "Error: --dir names a folder on the deck's machine, and this agent runs in a \
-                     Substrate actor, which cannot use one. Run `dispatch` without --dir: the \
-                     deck dispatches from this pane's own project."
+                    "Error: this deck runs in a cluster and has no folders to start in. Name a \
+                     repository: `dispatch <name> --repo <url>`. Nothing was started."
                 );
                 return ExitCode::FAILURE;
             }
+            let repository =
+                repo.map(
+                    |url| dot_agent_deck::substrate::repository::RepositorySource {
+                        url,
+                        branch,
+                        ..Default::default()
+                    },
+                );
+            let size = size.given();
             // PRD #468: `--dir` is resolved HERE, against this process's own
             // directory, because that is what a path typed at this shell
             // means (`--dir .` is where the caller stands). The daemon gets an
@@ -3453,11 +3564,33 @@ fn main() -> ExitCode {
             if list_targets {
                 let req = dot_agent_deck::event::DaemonMessage::ListTargets(
                     dot_agent_deck::event::ListTargetsRequest {
-                        pane_id,
+                        repository: repository.clone(),
+                        pane_id: pane_id.clone(),
                         token: dot_agent_deck::hook_provenance::token_from_env(),
                         dir: dir.clone(),
                     },
                 );
+                if repository.is_some() {
+                    let answered = asked_of_a_repository_deck(&pane_id, &req, "listing");
+                    let resp = answered.and_then(|line| {
+                        serde_json::from_str::<dot_agent_deck::event::ListTargetsResponse>(&line)
+                            .map_err(|e| format!("Failed to parse the daemon's reply: {e}"))
+                    });
+                    return match resp {
+                        Ok(resp) if resp.error.is_none() => {
+                            print!("{}", resp.rendered);
+                            ExitCode::SUCCESS
+                        }
+                        Ok(resp) => {
+                            eprint!("Error: {}", resp.rendered);
+                            ExitCode::FAILURE
+                        }
+                        Err(why) => {
+                            eprintln!("{why}");
+                            ExitCode::FAILURE
+                        }
+                    };
+                }
                 let json = match serde_json::to_string(&req) {
                     Ok(j) => j,
                     Err(e) => {
@@ -3548,6 +3681,8 @@ fn main() -> ExitCode {
                     (false, None) => None,
                 };
                 let signal = dot_agent_deck::event::DispatchSignal {
+                    repository,
+                    size,
                     pane_id,
                     name,
                     task: Some(task_text),
@@ -3558,6 +3693,17 @@ fn main() -> ExitCode {
                     agent: agent.as_deref().map(|a| a.trim().to_string()),
                     dir,
                 };
+                if signal.repository.is_some() || signal.size.is_some() {
+                    let pane = signal.pane_id.clone();
+                    let message = dot_agent_deck::event::DaemonMessage::Dispatch(signal);
+                    return match asked_of_a_repository_deck(&pane, &message, "dispatch") {
+                        Ok(line) => report_signal_ack_line(&line, "dispatch"),
+                        Err(why) => {
+                            eprintln!("{why}");
+                            ExitCode::FAILURE
+                        }
+                    };
+                }
                 if !launch.is_empty() {
                     return report_dispatch_with_launch(
                         dot_agent_deck::hook::send_dispatch_with_launch(&signal),
@@ -8407,8 +8553,10 @@ mod tests {
                 to,
                 supersede,
                 addendum,
+                size,
             }) => {
                 assert!(!addendum, "--addendum is opt-in (issue #1784)");
+                assert!(size.given().is_none(), "a size is opt-in");
                 assert_eq!(task, None);
                 assert_eq!(task_file.as_deref(), Some("/tmp/t.txt"));
                 assert_eq!(to, vec!["coder".to_string()]);

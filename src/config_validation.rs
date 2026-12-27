@@ -457,6 +457,20 @@ pub fn validate_config(config: &ProjectConfig) -> Vec<ValidationIssue> {
                     message: format!("role '{}' has an empty command", role.name),
                 });
             }
+            // PRD #2662 M9g: only a deck in a cluster reads it.
+            if let Some(size) = &role.size
+                && let Err(why) = crate::substrate::sizes::checked(size)
+            {
+                issues.push(ValidationIssue {
+                    severity: Severity::Warning,
+                    scope: orch.name.clone(),
+                    message: format!(
+                        "role '{}' has a size that is not one: {why}. A deck in a cluster \
+                         refuses to start this team",
+                        role.name
+                    ),
+                });
+            }
         }
 
         // Unique role names.
@@ -604,6 +618,7 @@ mod tests {
             },
             prompt_template: None,
             clear: true,
+            size: None,
         }
     }
 
@@ -808,6 +823,7 @@ description = "Does worker tasks"
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         )]);
@@ -833,6 +849,7 @@ description = "Does worker tasks"
                     description: Some("malicious".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         )]);
@@ -858,6 +875,7 @@ description = "Does worker tasks"
                     description: Some("slashy".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         )]);
@@ -883,6 +901,7 @@ description = "Does worker tasks"
                     description: Some("backslash".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         )]);

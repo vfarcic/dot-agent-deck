@@ -1044,8 +1044,6 @@ pub struct StartAgentOptions {
     /// on, in place of `cwd`. The start is refused here, with nothing sent,
     /// when the daemon is not such a deck.
     pub repository: Option<crate::substrate::repository::RepositorySource>,
-    /// PRD #2662 M9a: the size of the agent's sandbox, as `repository`.
-    pub size: Option<crate::substrate::settings::SizeSettings>,
     /// Human-readable label captured into the daemon's per-agent registry
     /// (M2.11). Forwarded as `AttachRequest::StartAgent.display_name`; the
     /// daemon validates it via `is_valid_display_name` and stores `None`
@@ -1111,7 +1109,6 @@ impl Default for StartAgentOptions {
             command: None,
             cwd: None,
             repository: None,
-            size: None,
             display_name: None,
             rows: 24,
             cols: 80,
@@ -2947,7 +2944,7 @@ impl DaemonClient {
         // PRD #2662 M9a: asked of this call's own `Hello`, as an authoring
         // start's is: an older daemon would drop the fields and start the
         // agent in its home.
-        if (opts.repository.is_some() || opts.size.is_some())
+        if (opts.repository.is_some())
             && !self
                 .fresh_capabilities()
                 .await?
@@ -2962,7 +2959,6 @@ impl DaemonClient {
             command: opts.command,
             cwd: opts.cwd,
             repository: opts.repository,
-            size: opts.size,
             display_name: opts.display_name,
             rows: opts.rows,
             cols: opts.cols,
@@ -5460,6 +5456,7 @@ impl DaemonClient {
             agent_type: agent_type.flatten(),
             task,
             branches: start.branches.clone(),
+            size: start.size.clone(),
             approve: approve.then_some(start.revision),
             from_agent_pane: self.from_agent_pane,
         };
@@ -10742,7 +10739,6 @@ start = true
             &mut wr,
             &AttachRequest::StartAgent {
                 repository: None,
-                size: None,
                 command: Some("cat".into()),
                 cwd: Some("/tmp".into()),
                 rows: 24,
@@ -12128,7 +12124,6 @@ mod protocol_gate_tests {
     fn start() -> StartAgentOptions {
         StartAgentOptions {
             repository: None,
-            size: None,
             command: Some("cat".into()),
             cwd: None,
             display_name: None,

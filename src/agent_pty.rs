@@ -1021,8 +1021,10 @@ pub struct SpawnOptions<'a> {
     /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
     /// on, in place of `cwd` ([`crate::substrate::repository`]).
     pub repository: Option<crate::substrate::repository::RepositorySource>,
-    /// PRD #2662 M9a: on a deck in a cluster, the size of the agent's sandbox;
-    /// a number it leaves out is the deck's default.
+    /// PRD #2662 M9g: on a deck in a cluster, the size an orchestrator's
+    /// `delegate` names for a worker it starts. Set by the daemon and never
+    /// taken from the wire: what a start was given is kept with what the deck
+    /// prepared for it.
     pub size: Option<crate::substrate::settings::SizeSettings>,
     /// Optional human-readable label for the agent (M2.11). Captured into
     /// `RunningAgent::display_name` and echoed back to clients via
@@ -2320,6 +2322,7 @@ impl SavedStart<'_> {
             closing: false,
             checkout: launch.checkout().cloned(),
             approved: launch.approved().cloned(),
+            size: launch.size().clone(),
             allowed: Vec::new(),
             credentials: launch.access().unwrap_or_default(),
             status: None,
@@ -5761,6 +5764,9 @@ pub struct PlacementView {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restarted: Option<RestartedView>,
+    /// PRD #2662 M9g: its sandbox's size, and who named each number.
+    #[serde(default)]
+    pub size: crate::substrate::sizes::AgentSize,
 }
 
 /// PRD #2662 M9a: an agent taken back after the deck restarted, and the deck
@@ -22692,6 +22698,7 @@ impl AgentPtyRegistry {
             let network_note = launch.as_ref().and_then(|launch| launch.network_note());
             // PRD #2662 M9a: taken back after the deck restarted.
             let restarted = launch.as_ref().and_then(|launch| launch.restarted());
+            let size = launch.as_ref().map(|launch| launch.size().clone());
             let _ = tx.send(crate::event::BroadcastMsg::Placement(PlacementNotice {
                 agent_id: agent_id.clone(),
                 pane_id: pane_id.clone(),
@@ -22703,6 +22710,7 @@ impl AgentPtyRegistry {
                     blocked,
                     network_note,
                     restarted,
+                    size: size.unwrap_or_default(),
                 },
             }));
         };

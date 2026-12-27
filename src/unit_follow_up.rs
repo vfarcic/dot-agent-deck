@@ -365,7 +365,7 @@ fn candidate(unit: &DispatchedUnit) -> AddressCandidate {
     AddressCandidate {
         pane_id: pane.to_string(),
         name: unit.name.clone(),
-        folder: unit.worktree.to_string_lossy().into_owned(),
+        folder: unit.place(),
         orchestration: match &unit.kind {
             UnitKind::Orchestration { name, .. } => Some(name.clone()),
             UnitKind::Single { .. } => None,
@@ -516,7 +516,7 @@ pub fn send_follow_up(
                 UnitKind::Single { .. } => None,
             },
             title: unit.name.clone(),
-            folder: unit.worktree.to_string_lossy().into_owned(),
+            folder: unit.place(),
         },
         Err(PostRefusal::CallerSuperseded) => {
             undo();

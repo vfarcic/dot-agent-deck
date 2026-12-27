@@ -1,0 +1,253 @@
+#![cfg(all(feature = "e2e", target_os = "linux"))]
+
+//! `dispatch` on a cluster deck: an agent there starts a unit from a
+//! repository, a person approves what it runs, and its work comes back. The
+//! agents are shells on direct agent hosts that use the deck's real CLI.
+dot_agent_deck_test_harness::link!();
+
+#[path = "support/repository_start.rs"]
+#[allow(dead_code)]
+mod repository;
+#[path = "support/repository_team.rs"]
+#[allow(dead_code)]
+mod team;
+
+use repository::*;
+use serde_json::{Value, json};
+use spec::spec;
+use team::*;
+
+const FROM: &str = "--repo https://example.test/team/widgets.git --branch feature";
+
+fn git(deck: &DeckProcess, args: &[&str]) -> String {
+    let repo = deck.root.join("fixture");
+    let out = common::fixture_git(&repo, &deck.root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// A deck whose repository has the roles' script and `project`, with an agent
+/// a person started from it in the pane `boss`.
+fn deck_with_a_boss(project: Option<&str>) -> (DeckProcess, String) {
+    let mut deck = DeckProcess::new();
+    deck.fixture_repository();
+    let repo = deck.root.join("fixture");
+    git(&deck, &["checkout", "-q", "feature"]);
+    std::fs::write(repo.join(ROLE), ROLE_SCRIPT).unwrap();
+    if let Some(project) = project {
+        std::fs::write(repo.join(".dot-agent-deck.toml"), project).unwrap();
+    }
+    git(&deck, &["add", "."]);
+    git(&deck, &["commit", "-q", "-m", "roles"]);
+    deck.with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1");
+    deck.spawn(false);
+    deck.wait_ready();
+    let mut body = start_request(&format!("sh {ROLE}"), "boss", URL);
+    let source = body["repository"].as_object_mut().unwrap();
+    source.remove("subdirectory");
+    body.as_object_mut().unwrap().remove("size");
+    let reply = approve_and_start(&deck.socket, body);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let boss = reply["id"].as_str().unwrap().to_string();
+    Pane::of(&deck.socket, &boss).shows("AT:", LIMIT);
+    (deck, boss)
+}
+
+fn cli(deck: &DeckProcess, agent: &str, line: &str, mark: &str) {
+    Pane::of(&deck.socket, agent).runs(&format!("\"$DOT_AGENT_DECK_EXE\" {line}"), mark);
+}
+
+/// The text of a message in `pane` that has `part` in it, once it is there.
+fn told(deck: &DeckProcess, pane: &str, part: &str) -> String {
+    let text = || {
+        let mail = messages(&deck.socket, pane).into_iter();
+        let mut texts = mail.map(|m| m["text"].as_str().unwrap_or_default().to_string());
+        texts.find(|text| text.contains(part))
+    };
+    assert!(
+        wait(|| text().is_some()),
+        "{pane} was never told {part:?}: {:?}\n{}",
+        messages(&deck.socket, pane),
+        deck.log()
+    );
+    text().unwrap()
+}
+
+fn records(deck: &DeckProcess) -> Vec<Value> {
+    let listed = request(&deck.socket, json!({"op":"list-agents"}));
+    listed["agent_records"].as_array().unwrap().clone()
+}
+
+/// The one running agent that is not `not`.
+fn unit(deck: &DeckProcess, not: &str) -> (String, String) {
+    let found = || {
+        let all = records(deck).into_iter();
+        let mut all = all.filter(|record| record["id"] != not);
+        all.next()
+    };
+    assert!(wait(|| found().is_some()), "{}", deck.log());
+    let record = found().unwrap();
+    let of = |key: &str| record[key].as_str().unwrap().to_string();
+    (of("id"), of("pane_id_env"))
+}
+
+/// The branch `text` names for a unit.
+fn branch(text: &str, unit: &str) -> String {
+    let at = text.find(&format!("deck/{unit}/")).expect("a branch");
+    let rest = &text[at..];
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || "/-_".contains(c)));
+    rest[..end.unwrap_or(rest.len())].to_string()
+}
+
+/// Scenario: An agent of a cluster deck dispatches one agent from the repository it was started from, with a size. The answer names the repository, the size and the branch, the new agent is given the task with the same branch, and it commits, pushes and reports. The report reaches the dispatcher, and closing the unit names the branch that may still be there.
+#[spec("substrate/dispatch/001")]
+#[test]
+fn dispatch_001_one_agent_from_a_repository_pushes_and_reports() {
+    let (deck, boss) = deck_with_a_boss(None);
+    let line = format!("dispatch widget {FROM} --single --task 'FIX-2662' --cpu 1 --memory 2Gi");
+    cli(&deck, &boss, &line, "SENT");
+    let said = told(&deck, "boss", "dispatch: spawned isolated");
+    for part in [
+        "agent for 'widget'",
+        URL,
+        "of feature",
+        "1 CPU",
+        "2Gi memory",
+    ] {
+        assert!(said.contains(part), "{part:?} in {said}");
+    }
+    let own = branch(&said, "widget");
+    let (agent, pane) = unit(&deck, &boss);
+    Pane::of(&deck.socket, &agent).shows("AT:", LIMIT);
+    let task = told(&deck, &pane, "FIX-2662");
+    assert!(
+        task.contains(&format!("git push -u origin {own}")),
+        "{task}"
+    );
+    assert!(task.contains("4,000 characters"), "{task}");
+    let work = format!(
+        "git switch -q -c {own} && echo done > work && git add work && git commit -qm work && \
+         git push -qu origin {own}"
+    );
+    Pane::of(&deck.socket, &agent).runs(&work, "PUSHED");
+    assert_eq!(git(&deck, &["show", &format!("{own}:work")]), "done");
+    cli(
+        &deck,
+        &agent,
+        "work-done --done --task 'WIDGET-DONE'",
+        "REPORTED",
+    );
+    told(&deck, "boss", "WIDGET-DONE");
+
+    let asks = json!({"op":"dispatch-worktree-close-preview","pane_ids":[pane]});
+    let left = request(&deck.socket, asks);
+    assert_eq!(left["left_branches"]["branches"], json!([own]), "{left}");
+    Pane::of(&deck.socket, &boss).runs(
+        "\"$DOT_AGENT_DECK_EXE\" close widget > closed 2>&1; cat closed; grep -q -e --delete closed",
+        "CLOSED",
+    );
+    assert!(wait(|| records(&deck).len() == 1), "{:?}", records(&deck));
+}
+
+/// Scenario: An agent of a cluster deck lists what a repository offers and the list arrives in its inbox. It then dispatches the repository's team, which no person has approved: nothing starts, and the answer says that a person has to. A person approves it, the same dispatch starts the team, and its orchestrator gets the task and the branches.
+#[spec("substrate/dispatch/002")]
+#[test]
+fn dispatch_002_a_team_waits_for_a_person_and_then_starts() {
+    let (deck, boss) = deck_with_a_boss(Some(&project_file("Write it.", "")));
+    cli(
+        &deck,
+        &boss,
+        &format!("dispatch --list-targets {FROM}"),
+        "LISTED",
+    );
+    let listed = told(&deck, "boss", "feature");
+    assert!(listed.contains(URL), "{listed}");
+
+    let line = format!("dispatch gadget {FROM} --task 'TEAM-2662'");
+    cli(&deck, &boss, &line, "FIRST");
+    let refused = told(&deck, "boss", "Nothing was started");
+    assert!(refused.contains("no person has approved it"), "{refused}");
+    assert_eq!(records(&deck).len(), 1, "nothing was started");
+
+    let from = json!({"url":URL,"branch":"feature"});
+    let shown = found(&deck.socket, &from);
+    let prepared = prepare(&deck.socket, &from, &shown, true);
+    assert!(prepared["prepared_repository"].is_object(), "{prepared}");
+    cli(&deck, &boss, &line, "SECOND");
+    let said = told(&deck, "boss", "dispatch: spawned isolated");
+    assert!(
+        said.contains("orchestration 'feature' for 'gadget'"),
+        "{said}"
+    );
+    let base = branch(&said, "feature");
+    assert!(base.ends_with("/base"), "{said}");
+    assert!(wait(|| records(&deck).len() == 3), "{:?}", records(&deck));
+    let lead = || {
+        let all = records(&deck).into_iter();
+        let mut leads = all.filter(|r| r["tab_membership"]["is_start_role"] == true);
+        leads
+            .next()
+            .map(|r| r["pane_id_env"].as_str().unwrap().to_string())
+    };
+    let task = told(&deck, &lead().expect("an orchestrator"), "TEAM-2662");
+    assert!(task.contains(&base), "{task}");
+}
+
+/// Scenario: On a cluster deck an agent dispatches with a folder, with a size that is none and with no repository, and on a deck on a machine with a repository. Each is refused in words that say what to do, and nothing starts.
+#[spec("substrate/dispatch/003")]
+#[test]
+fn dispatch_003_what_a_deck_cannot_start_from_is_refused() {
+    let (deck, boss) = deck_with_a_boss(None);
+    let mut pane = Pane::of(&deck.socket, &boss);
+    let refused = |line: &str, part: &str| {
+        format!("! \"$DOT_AGENT_DECK_EXE\" {line} > said 2>&1; cat said; grep -q '{part}' said")
+    };
+    pane.runs(
+        &refused(
+            "dispatch one --dir . --task x",
+            "has no folders to start in",
+        ),
+        "FOLDER",
+    );
+    cli(&deck, &boss, "dispatch two --single --task x", "PLAIN");
+    told(&deck, "boss", "add `--repo <url>`");
+    let line = format!("dispatch three {FROM} --single --task x --cpu 0");
+    cli(&deck, &boss, &line, "ZERO");
+    told(
+        &deck,
+        "boss",
+        "dispatch: CPU: it is not more than zero. Nothing was started.",
+    );
+    assert_eq!(records(&deck).len(), 1, "nothing was started");
+}
+
+/// Scenario: An agent of a cluster deck dispatches one agent, and the deck's daemon is killed and started again. The unit, still running, reports; the deck is killed again before the dispatcher read the report, which it still gets. The close question still names the unit's branch.
+#[spec("substrate/dispatch/004")]
+#[test]
+fn dispatch_004_a_unit_still_reports_after_the_deck_restarts() {
+    let (mut deck, boss) = deck_with_a_boss(None);
+    let line = format!("dispatch widget {FROM} --single --task 'FIX-2662'");
+    cli(&deck, &boss, &line, "SENT");
+    let own = branch(&told(&deck, "boss", "dispatch: spawned isolated"), "widget");
+    let (agent, pane) = unit(&deck, &boss);
+    Pane::of(&deck.socket, &agent).shows("AT:", LIMIT);
+    told(&deck, &pane, "FIX-2662");
+
+    deck.replace(libc::SIGKILL, false);
+    assert!(wait(|| records(&deck).len() == 2), "{}", deck.log());
+    cli(
+        &deck,
+        &agent,
+        "work-done --done --task 'AFTER-2662'",
+        "REPORTED",
+    );
+    told(&deck, "boss", "AFTER-2662");
+    deck.replace(libc::SIGKILL, false);
+    told(&deck, "boss", "AFTER-2662");
+    let asks = json!({"op":"dispatch-worktree-close-preview","pane_ids":[pane]});
+    let left = request(&deck.socket, asks);
+    assert_eq!(left["left_branches"]["branches"], json!([own]), "{left}");
+}

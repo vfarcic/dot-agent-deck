@@ -86,6 +86,8 @@ export interface AskedRepositoryStart {
   command?: string;
   /** The orchestrator's task. */
   task?: string;
+  /** The size of each agent's sandbox, where it is not the project file's or the deck's. */
+  size?: { cpu?: string; memory?: string };
 }
 
 /** What the deck prepared, for the start that names it. */
@@ -111,8 +113,8 @@ export interface RepositoryStartApi {
 /** The live API, over the Tauri commands. */
 export function tauriRepositoryStartApi(invoke: () => Promise<Invoke>): RepositoryStartApi {
   return {
-    async resolve(deckId, { repository, command }) {
-      return (await invoke())<ReviewedRepository>("desktop_resolve_repository", { deckId, repository, command: command ?? null });
+    async resolve(deckId, { repository, command, size }) {
+      return (await invoke())<ReviewedRepository>("desktop_resolve_repository", { deckId, repository, command: command ?? null, size: size ?? null });
     },
     async nameBranches({ url, branch, commit }, start, base, role) {
       return (await invoke())<ReviewedStart>("desktop_name_repository_branches", { url, branch: branch ?? null, commit, start, base, role });
@@ -172,12 +174,19 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
   let changed = scene === "changed";
   let revision = 0;
   const credential = "Claude subscription for api.anthropic.com from Secret agent-logins, sent as \"Authorization: Bearer …\"";
+  const size = ({ cpu, memory }: NonNullable<AskedRepositoryStart["size"]> = {}) => (cpu && memory
+    ? `${cpu} CPU, ${memory} memory (given for this start)`
+    : cpu || memory
+      ? `${cpu ?? "2"} CPU (${cpu ? "given for this start" : "the deck's default"}), ${memory ?? "8Gi"} memory (${memory ? "given for this start" : "the deck's default"})`
+      : "2 CPU, 8Gi memory (the deck's default)");
+  let asks: AskedRepositoryStart["size"];
   const role = (title: string, command: string, description?: string) => ({
     title,
     facts: [
       { label: "Agent", value: "Claude Code" },
       { label: "Command", value: command },
       ...(description === undefined ? [] : [{ label: "Description", value: description }]),
+      { label: "Size", value: size(asks) },
       { label: "Credential", value: credential },
       { label: "Permissions from", value: ".claude/settings.json" },
     ],
@@ -193,6 +202,7 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
     if (scene === "reading") return new Promise(() => undefined);
     if (scene === "refused") throw new Error("the repository could not be read: git fetch: fatal: couldn't find remote ref refs/heads/next");
     const team = asked.command === undefined;
+    asks = asked.size ?? asks;
     const news = trusted && scene === "news" ? ["role lead's prompt changed"] : [];
     const review: RepositoryReview = {
       ...(team ? { team: "build" } : {}),

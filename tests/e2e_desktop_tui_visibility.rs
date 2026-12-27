@@ -554,7 +554,6 @@ fn start_plain_from_desktop(daemon: &DaemonProc, cwd: String, pane_id: &str, dis
     let response = daemon
         .send_attach_request(&AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some(PLAIN_COMMAND.into()),
             cwd: Some(cwd),
             rows: 24,
@@ -615,7 +614,6 @@ impl DesktopAttachClient {
         self.runtime
             .block_on(self.client.start_agent(StartAgentOptions {
                 repository: None,
-                size: None,
                 command: Some(PLAIN_COMMAND.into()),
                 cwd: Some(cwd),
                 display_name: Some(display_name.into()),
@@ -799,7 +797,6 @@ fn start_orchestration_from_desktop(daemon: &DaemonProc, project_path: &str) {
             .block_on(client.start_prepared_role(
                 StartAgentOptions {
                     repository: None,
-                    size: None,
                     command: None,
                     cwd: Some(project_path.into()),
                     display_name: Some(role.name.clone()),
@@ -1352,7 +1349,6 @@ fn visibility_002_desktop_prepared_orchestration_started_during_a_stream_gap_get
     let response = daemon
         .send_attach_request(&AttachRequest::StartAgent {
             repository: None,
-            size: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: None,
             rows: 24,

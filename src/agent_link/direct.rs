@@ -210,8 +210,7 @@ pub fn provision(
         AgentPtyError::Spawn(format!("the direct agent host: {what}: {e}"))
     };
     // First, so a refusal starts no host.
-    let checkout = crate::substrate::repository::prepare(opts, &mut Default::default())
-        .map_err(AgentPtyError::Spawn)?;
+    let checkout = crate::substrate::repository::prepare(opts).map_err(AgentPtyError::Spawn)?;
     let exe = std::env::current_exe().map_err(|e| fail("no executable", &e))?;
     let root = crate::config::state_dir().join(HOSTS_DIR);
     let dir = host_dir(&root, &host_key(key)).map_err(|e| fail("no directory", &e))?;
