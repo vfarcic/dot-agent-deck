@@ -2239,8 +2239,14 @@ fn fleet_view_request_005_v3_asks_for_free_design_by_default() {
     );
 }
 
-/// Compare the entire sent instruction, replacing only its wall-clock age with a marker. Revision, acceptance minute, command spelling, arguments and all remaining prose are asserted exactly.
+/// Compare the entire sent instruction, normalizing the fixture binary's command word and its wall-clock age. Revision, acceptance minute, CLI spelling, arguments and all remaining prose are asserted exactly.
 fn assert_exact_compose_request(text: &str, spelling: &str, seen: &Value, catch_up: bool) {
+    let binary = common::contained_deck_binary().to_string_lossy();
+    let quoted = format!("'{}'", binary.replace('\'', "'\\''"));
+    let normalized_binary = text
+        .replace(quoted.as_str(), "dot-agent-deck")
+        .replace(binary.as_ref(), "dot-agent-deck");
+    let text = normalized_binary.as_str();
     let opening = if catch_up {
         "The user opened your Brief again"
     } else {

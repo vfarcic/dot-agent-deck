@@ -51,7 +51,7 @@ const A = as("process-a");
 const B = as("process-b");
 
 describe("desktop/fleet-view/061: Brief carries the listed daemon process (F1)", () => {
-  beforeEach(() => invoke.mockReset());
+  beforeEach(() => { invoke.mockReset(); });
 
   /// Scenario: a card listed process A, while bootstrap now lists the same pane and agent on process B. Reading, opening and forcing that card's Brief all send A's captured incarnation through native IPC, never the freshly observed B.
   it("keeps the expected incarnation last on Brief reads, opening requests and Refresh", async () => {
@@ -85,7 +85,7 @@ describe("desktop/fleet-view/061: Brief carries the listed daemon process (F1)",
 });
 
 describe("desktop/config-gen/001: the config-generation bridge", () => {
-  beforeEach(() => invoke.mockReset());
+  beforeEach(() => { invoke.mockReset(); });
   /** Scenario: Generate config for an agent on a named deck. The bridge invokes the dedicated command with that deck, pane, agent and captured incarnation and returns each daemon outcome verbatim. */
   it.each(["sent", "unsupported", "failed"])("keeps the agent binding and the %s outcome", async (outcome) => {
     const { TauriDeckBridge } = await import("./bridge");

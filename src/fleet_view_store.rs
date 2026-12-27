@@ -4530,7 +4530,8 @@ mod tests {
                         {"id":"root", "component":"Column", "children":["text", "ref"]},
                         {"id":"text", "component":"Text", "text":format!("PAGE-{n}")},
                         {"id":"ref", "component":"DeckRef", "kind":"pull_request", "number":n + 1}
-                    ]}}
+                    ]}},
+                    {"version":"1.0", "updateDataModel":{"surfaceId":"fleet", "path":"/composedAt", "value":"2026-12-27T00:00:00Z"}}
                 ]);
                 assert_eq!(
                     inner.publish(&deck, pane, agent, view(&messages.to_string())),
