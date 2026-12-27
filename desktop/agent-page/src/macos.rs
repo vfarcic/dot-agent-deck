@@ -2,7 +2,7 @@
 //! it; where it does not, the page is not opened. The app is not distributed
 //! through the App Store, whose review is what refuses private API.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char};
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -98,6 +98,9 @@ pub(crate) struct View {
     meter: Meter,
     /// Sees the keys pressed in the app's windows until it is removed.
     keys: Option<Retained<AnyObject>>,
+    /// The view of the app's window that holds the page while it is shown.
+    parent: Retained<AnyObject>,
+    bounds: Cell<Bounds>,
 }
 
 impl View {
@@ -183,14 +186,20 @@ impl View {
                     .setElementFullscreenEnabled(false);
             }
         }
-        let keys = watch_keys(id, &inner);
-        Ok(Self {
+        // SAFETY: a plain getter, on the main thread.
+        let parent: Option<Retained<AnyObject>> = unsafe { msg_send![&*inner, superview] };
+        let parent = parent.ok_or_else(|| OpenError::Failed("the window has no view".into()))?;
+        let view = Self {
+            keys: watch_keys(id, &inner),
             webview,
             inner,
             end_process,
             meter: Meter::default(),
-            keys,
-        })
+            parent,
+            bounds: Cell::new(page.bounds),
+        };
+        view.set_visible(false);
+        Ok(view)
     }
 
     /// Drops every request by [`FILTER`](crate::policy::FILTER), then calls
@@ -270,12 +279,41 @@ impl View {
         self.meter.is_in(pid);
     }
 
+    /// Wry reads the window the view is in, which a hidden one is not.
     pub(crate) fn set_bounds(&self, bounds: Bounds) {
-        let _ = self.webview.set_bounds(rect(bounds));
+        self.bounds.set(bounds);
+        if self.has_window() {
+            let _ = self.webview.set_bounds(rect(bounds));
+        }
     }
 
+    /// A hidden page is not in the window at all. WebKit makes a page that calls
+    /// `focus` the one the window's keys go to, hidden or not: on macOS 26 one took
+    /// the keyboard before it was ever shown.
     pub(crate) fn set_visible(&self, visible: bool) {
+        if visible && !self.has_window() {
+            // SAFETY: a plain call on the main thread, on a view that is held.
+            unsafe {
+                let () = msg_send![&*self.parent, addSubview: &*self.inner];
+            }
+            self.set_bounds(self.bounds.get());
+        }
         let _ = self.webview.set_visible(visible);
+        if !visible {
+            // SAFETY: as above. The crate holds the view beside its parent.
+            unsafe {
+                let () = msg_send![&*self.inner, removeFromSuperview];
+            }
+        }
+    }
+
+    fn has_window(&self) -> bool {
+        self.window().is_some()
+    }
+
+    fn window(&self) -> Option<Retained<AnyObject>> {
+        // SAFETY: a plain getter, on the main thread.
+        unsafe { msg_send![&*self.inner, window] }
     }
 
     pub(crate) fn set_zoom(&self, factor: f64) {
@@ -283,13 +321,15 @@ impl View {
     }
 
     pub(crate) fn focus(&self) {
-        let _ = self.webview.focus();
+        // Wry reads the window here as well.
+        if self.has_window() {
+            let _ = self.webview.focus();
+        }
     }
 
     pub(crate) fn has_keyboard(&self) -> bool {
-        // SAFETY: a plain getter, on the main thread.
-        let window: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.inner, window] };
-        window.is_some_and(|window| has_keyboard(&window, &self.inner))
+        self.window()
+            .is_some_and(|window| has_keyboard(&window, &self.inner))
     }
 }
 
@@ -377,7 +417,7 @@ impl View {
     pub(crate) fn is_visible(&self) -> bool {
         // SAFETY: a plain getter, on the main thread.
         let hidden: bool = unsafe { msg_send![&*self.inner, isHiddenOrHasHiddenAncestor] };
-        !hidden
+        !hidden && self.has_window()
     }
 
     /// The memory of the process that WebKit draws the canvases of all views in,

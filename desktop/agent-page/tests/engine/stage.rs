@@ -418,6 +418,18 @@ pub mod processes {
 
     #[cfg(windows)]
     pub fn peak_of_this() -> Option<u64> {
-        None
+        let command = format!(
+            "(Get-Process -Id {}).PeakPagedMemorySize64",
+            std::process::id()
+        );
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &command])
+            .output()
+            .ok()?;
+        let bytes: u64 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .ok()?;
+        Some(bytes / (1024 * 1024))
     }
 }

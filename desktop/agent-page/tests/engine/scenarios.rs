@@ -864,6 +864,7 @@ fn hidden(run: &Run) -> Vec<String> {
     let id = stage.try_open(run.off, html).expect("the page opens");
     let mut seen = Vec::new();
     let mut look = |stage: &mut Stage, when: &str| {
+        let before = seen.len();
         stage.wait(2 * SECOND, |_| {
             if probe::is_visible(id) {
                 seen.push(format!("the page was on the screen {when}"));
@@ -871,7 +872,7 @@ fn hidden(run: &Run) -> Vec<String> {
             if probe::has_keyboard(id) {
                 seen.push(format!("the page had the keyboard {when}"));
             }
-            !seen.is_empty()
+            seen.len() > before
         });
     };
     look(&mut stage, "before it was shown");
@@ -1726,10 +1727,10 @@ const TAMPER: &str = "const real = Reflect.apply; let stolen = null; \
       if (/setSelectionRange/.test(this.name)) stolen = this; return real(this, self, at === 'call' ? rest : rest[0] ?? []) }; \
     Function.prototype.call = spy('call'); Function.prototype.apply = spy('apply'); \
     Event.prototype.stopImmediatePropagation = Event.prototype.stopPropagation = () => {}; \
+    for (const name of ['0', '1']) Object.defineProperty(Array.prototype, name, { get: () => 0, set: () => {} }); \
     Object.defineProperty(NodeList.prototype, 'length', { get: () => 0 }); NodeList.prototype.item = () => null; \
     NodeList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator] = function* () {}; \
     WeakSet.prototype.has = () => true; Array.prototype.push = () => 0; \
-    for (const name of ['0', '1']) Object.defineProperty(Array.prototype, name, { get: () => 0, set: () => {} }); \
     Object.defineProperty(HTMLInputElement, Symbol.hasInstance, { value: () => false }); \
     Reflect.apply = Object.defineProperty = () => {}; MutationObserver.prototype.observe = () => {};";
 
@@ -1761,8 +1762,9 @@ fn user_copies(run: &Run) -> Vec<String> {
         ),
     ] {
         clipboard::set(Which::Copied, "untouched");
+        // It answers first, as WebView2's own function needs what is replaced then.
         let html = format!(
-            "<body>the selected text<script>{script} window.ipc.postMessage('ready')</script>"
+            "<body>the selected text<script>window.ipc.postMessage('ready'); {script}</script>"
         );
         let id = stage.open(run.off, &html);
         stage.first_message(id);
