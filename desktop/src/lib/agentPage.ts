@@ -34,7 +34,9 @@ export type AgentPageEvent =
   /** The user pressed one of the app's own keys. The system saw it, so no script can have made it up. */
   | { pageId: string; kind: "key"; key: AgentPageKey }
   /** The user pressed F6: the keyboard is back in the app. */
-  | { pageId: string; kind: "left" };
+  | { pageId: string; kind: "left" }
+  /** The page is over or closed and its process runs on (said again with each try to end it), then no more (`agentPageLeft.ts`). */
+  | { pageId: string; kind: "still-running" | "gone" };
 
 /** What `open` is refused with. */
 export interface AgentPageOpenError { kind: "unprotected" | "too-many" | "failed"; detail: string }
@@ -124,7 +126,7 @@ export function agentPageAsk(message: string): AgentPageAsk | undefined {
   if (type === "open" && typeof address === "string") return { kind: "open", address };
   if (type !== "send" || typeof text !== "string") return undefined;
   const named = typeof decision === "string" && decision !== "";
-  if (decision !== undefined && decision !== "" && (!named || decision.length > FLEET_PAGE_MAX_DECISION)) return undefined;
+  if (decision !== undefined && decision !== "" && (!named || Array.from(decision).length > FLEET_PAGE_MAX_DECISION)) return undefined;
   return {
     kind: "send",
     ...(typeof id === "number" && Number.isSafeInteger(id) ? { id } : {}),

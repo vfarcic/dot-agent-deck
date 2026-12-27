@@ -149,6 +149,9 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
         enter.current?.focus({ preventScroll: true });
         return;
       case "loaded":
+      /* Of a page that is over, and for the whole app (`agentPageLeft.ts`). */
+      case "still-running":
+      case "gone":
     }
   }, [native, answer, dismiss]);
 
@@ -203,13 +206,16 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
   }, [native, open, marksText]);
 
   const shown = seen && question === undefined && notice === undefined;
-  const shows = useRef<{ view?: View; shown: boolean }>({ shown: true });
+  const shows = useRef<{ view?: View; shown?: boolean }>({});
   useLayoutEffect(() => {
     if (open?.id === undefined || open.over) return;
-    /* A view opens on the screen. */
-    const was = shows.current.view === open ? shows.current.shown : true;
+    /* A view opens hidden, and is shown once it is in the place it has by then. */
+    const was = shows.current.view === open ? shows.current.shown : undefined;
     shows.current = { view: open, shown };
-    if (was !== shown) quietly(native.setVisible(open.id, shown));
+    if (was !== shown) {
+      if (shown && slot.current) quietly(native.setBounds(open.id, boundsOf(slot.current)));
+      quietly(native.setVisible(open.id, shown));
+    }
     if (shown && goBack.current) quietly(native.focus?.(open.id));
     if (shown) goBack.current = false;
   }, [native, open, shown]);

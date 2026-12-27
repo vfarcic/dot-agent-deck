@@ -25,7 +25,10 @@ const OWN = "data-deck-own";
  * `deck.send(text, { decision })`. First in the document, so what it uses is
  * the engine's own whatever the page replaces later, and `deck` cannot be
  * replaced. The answer is always one of three, so a form has one place to
- * react: it never rejects.
+ * react: it never rejects, whatever it is given.
+ *
+ * `long`: a decision is counted in code points, as everywhere (`FLEET_PAGE_MAX_DECISION`).
+ * By index, as the page may have replaced a string's own iterator.
  */
 export const AGENT_PAGE_SEND = `(function () {
   "use strict";
@@ -39,15 +42,35 @@ export const AGENT_PAGE_SEND = `(function () {
     waiting = null;
     answer(said.status === "refused" ? refused(said.reason) : { status: said.status });
   });
+  function long(decision) {
+    if (decision.length > ${2 * FLEET_PAGE_MAX_DECISION}) return true;
+    var points = 0;
+    for (var i = 0; i < decision.length; i++) {
+      if (decision[i] >= "\\uD800" && decision[i] <= "\\uDBFF" && decision[i + 1] >= "\\uDC00" && decision[i + 1] <= "\\uDFFF") i++;
+      points++;
+    }
+    return points > ${FLEET_PAGE_MAX_DECISION};
+  }
   function send(text, options) {
     return new Later(function (answer) {
-      var decision = options === undefined || options === null ? undefined : options.decision;
+      var decision;
+      try {
+        decision = options === undefined || options === null ? undefined : options.decision;
+      } catch (error) {
+        return answer(refused("The options of this call could not be read."));
+      }
       if (typeof text !== "string") return answer(refused("The text to send must be a string."));
       if (text.length > ${FLEET_PAGE_MAX_TEXT}) return answer(refused("This text is too long to send."));
-      if (decision !== undefined && (typeof decision !== "string" || decision === "" || decision.length > ${FLEET_PAGE_MAX_DECISION})) return answer(refused("A decision must be a string of 1 to ${FLEET_PAGE_MAX_DECISION} characters."));
+      if (decision !== undefined && (typeof decision !== "string" || decision === "" || long(decision))) return answer(refused("A decision must be a string of 1 to ${FLEET_PAGE_MAX_DECISION} characters."));
       if (waiting !== null) return answer(refused("The user has not answered the page's last question yet."));
       waiting = { id: ++count, answer: answer };
-      ipc.postMessage(write(decision === undefined ? { type: "send", id: count, text: text } : { type: "send", id: count, text: text, decision: decision }));
+      try {
+        /* Without a prototype, whose \`toJSON\` would be the page's. */
+        ipc.postMessage(write({ __proto__: null, type: "send", id: count, text: text, decision: decision }));
+      } catch (error) {
+        waiting = null;
+        answer(refused("This page could not reach the deck."));
+      }
     });
   }
   Object.defineProperty(window, "deck", { value: Object.freeze({ send: send }), enumerable: true });

@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentPagePress, agentPageSend, type AgentPageEvent, type AgentPageMarks, type AgentPageNative, type AgentPagePlace, type AgentPageRequest, type AgentPageSendResult } from "../lib/agentPage";
+import { useAgentPageLeft } from "../lib/agentPageLeft";
+import { createAgentPageNative } from "../lib/agentPageNative";
 import { AgentPageHost } from "./AgentPageHost";
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -34,7 +36,104 @@ async function draw({ html = "<script></script>", onOpen }: { html?: string; onO
 const press = async (name: string) => { await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name })); }); };
 const read = async () => { await act(async () => { vi.advanceTimersByTime(600); }); };
 
+/** The app's own adapter, over stand-ins for Tauri's calls: what the crate was asked for, and what it says. */
+function crate() {
+  const calls: [string, Record<string, unknown>][] = [];
+  const listeners = new Set<(event: { payload: unknown }) => void>();
+  const opened: ((id: string) => void)[] = [];
+  const native = createAgentPageNative(async () => ({
+    invoke: <T,>(command: string, args: Record<string, unknown> = {}) => {
+      calls.push([command.replace("desktop_agent_page_", ""), args]);
+      return (command.endsWith("_open") ? new Promise<string>((resolve) => opened.push(resolve)) : Promise.resolve()) as Promise<T>;
+    },
+    listen: async <T,>(_name: string, listener: (event: { payload: T }) => void) => {
+      const heard = listener as (event: { payload: unknown }) => void;
+      listeners.add(heard);
+      return () => listeners.delete(heard);
+    },
+  }));
+  const settle = () => act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); });
+  return {
+    native, settle,
+    async opens(...ids: string[]) { ids.forEach((id, i) => opened[i](id)); opened.length = 0; await settle(); },
+    async emit(event: AgentPageEvent) { await act(async () => { for (const listener of listeners) listener({ payload: event }); }); await settle(); },
+    said: (command: string, id: string) => calls.filter(([made, { pageId }]) => made === command && pageId === id).map(([, args]) => args),
+  };
+}
+
 describe("desktop/agent-page — what a page asks for, and what it hears", () => {
+  /// Scenario: two pages with scripts are on the screen at once, over the app's one adapter, and the second is opened first. Each asks a question: each question is in its own page's place, and only that page is hidden for it and hears its answer. One ends and the other goes on; taking the first away closes only that one.
+  it("desktop/agent-page/029: two pages at once keep apart", async () => {
+    const app = crate();
+    const onSend = vi.fn(async (_request: AgentPageRequest): Promise<AgentPageSendResult> => ({ ok: true }));
+    const host = (key: string) => <section key={key} aria-label={key}><AgentPageHost page={{ key, html: `<script>${key}</script>` }} visible obscured={false} native={app.native} onSend={onSend} /></section>;
+    const drawn = render(<>{host("left")}{host("right")}</>);
+    await app.settle();
+    await app.opens("1", "2");
+    const place = (key: string) => within(screen.getByRole("region", { name: key }));
+    const asks = (pageId: string, text: string) => app.emit({ pageId, kind: "message", message: JSON.stringify({ type: "send", id: 1, text }) });
+    await asks("2", "From the right");
+    expect(place("left").queryByRole("dialog")).toBeNull();
+    expect(place("right").getByRole("dialog").textContent).toContain("From the right");
+    expect(app.said("set_visible", "1")).toEqual([{ pageId: "1", visible: true }]);
+    expect(app.said("set_visible", "2").at(-1)).toEqual({ pageId: "2", visible: false });
+    await asks("1", "From the left");
+    fireEvent.click(place("left").getByRole("button", { name: "Cancel" }));
+    await app.settle();
+    const answers = (id: string) => app.said("tell", id).map(({ message }) => JSON.parse(message as string) as { type: string }).filter(({ type }) => type === "answer");
+    expect(answers("1")).toEqual([{ type: "answer", id: 1, status: "cancelled" }]);
+    expect(answers("2")).toEqual([]);
+    expect(place("right").getByRole("dialog")).toBeInTheDocument();
+    await app.emit({ pageId: "2", kind: "ended", reason: "crashed" });
+    expect(place("right").getByRole("alert").textContent).toMatch(/crashed/);
+    expect(place("left").queryByRole("alert")).toBeNull();
+    await asks("1", "Still here");
+    expect(place("left").getByRole("dialog").textContent).toContain("Still here");
+    drawn.rerender(<>{host("right")}</>);
+    await app.settle();
+    expect(app.said("close", "1")).toHaveLength(1);
+    expect(app.said("close", "2")).toHaveLength(0);
+  });
+
+  /// Scenario: the user goes to another tab, or opens a dialog, while a page is still being opened, and the page's place moves meanwhile. The page is not shown when it has opened; it is once nothing is in its way, and is put in its place before that.
+  it.each([["hidden", { visible: false }], ["covered", { obscured: true }]])("desktop/agent-page/030: a page %s while it opens stays off the screen", async (_how, away) => {
+    const app = crate();
+    const host = (state: object) => <AgentPageHost page={{ key: "page", html: "<script></script>" }} visible obscured={false} native={app.native} onSend={async () => ({ ok: true })} {...state} />;
+    const drawn = render(host({}));
+    await app.settle();
+    drawn.rerender(host(away));
+    await app.opens("1");
+    expect(app.said("set_visible", "1").filter(({ visible }) => visible)).toEqual([]);
+    const placed = app.said("set_bounds", "1").length;
+    drawn.rerender(host({}));
+    await app.settle();
+    expect(app.said("set_visible", "1").at(-1)).toEqual({ pageId: "1", visible: true });
+    expect(app.said("set_bounds", "1").length).toBeGreaterThan(placed);
+  });
+
+  /// Scenario: a page is closed and its process runs on, then another's does too. The app says so once for each, though no page is on the screen, and again after the user closed the notice only for the second; it stops saying so once both are gone.
+  it("desktop/agent-page/031: the app says that a closed page may still be running", async () => {
+    const app = crate();
+    const adapter = () => app.native;
+    const Shell = () => {
+      const { text, dismiss } = useAgentPageLeft(adapter);
+      return text === undefined ? null : <button onClick={dismiss}>{text}</button>;
+    };
+    render(<Shell />);
+    await app.settle();
+    const runs = (pageId: string) => app.emit({ pageId, kind: "still-running" });
+    await runs("1");
+    expect(screen.getByRole("button").textContent).toMatch(/could not stop it, so it may still be running/);
+    fireEvent.click(screen.getByRole("button"));
+    await runs("1");
+    expect(screen.queryByRole("button")).toBeNull();
+    await runs("2");
+    expect(screen.getByRole("button").textContent).toContain("2 pages");
+    await app.emit({ pageId: "1", kind: "gone" });
+    await app.emit({ pageId: "2", kind: "gone" });
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   /// Scenario: a page calls deck.send three times. The user sends the first, cancels the second and sends the third, which the deck refuses; the page is told each outcome under its own call.
   it("desktop/agent-page/023: the page hears what became of each text", async () => {
     const page = await draw();

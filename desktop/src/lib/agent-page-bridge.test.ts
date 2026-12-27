@@ -71,6 +71,31 @@ describe("desktop/agent-page — the deck's side of a page with scripts", () => 
     expect(page.asks()).toEqual([{ kind: "send", id: 1, request: { text: "First" } }]);
   });
 
+  /// Scenario: a page names decisions of 256 and 257 emoji, each of which is two units of a string. The deck counts characters as people do, so the first is asked about under its whole name and the second is refused with a reason.
+  it("desktop/agent-page/016: a decision is counted in characters", async () => {
+    const page = open("<script></script>");
+    expect((await page.window.deck.send("Go", { decision: "🚢".repeat(257) })).status).toBe("refused");
+    void page.window.deck.send("Go", { decision: "🚢".repeat(256) });
+    expect(page.asks()).toEqual([{ kind: "send", id: 1, request: { text: "Go", decision: "🚢".repeat(256) } }]);
+    expect(agentPageAsk(JSON.stringify({ type: "send", text: "Go", decision: "🚢".repeat(257) }))).toBeUndefined();
+  });
+
+  /// Scenario: a page passes options that throw when they are read, then has every object throw when it is written out. The first call is refused with a reason, and the second reaches the deck; neither stops the page from sending again.
+  it("desktop/agent-page/017: deck.send settles whatever it is given", async () => {
+    const page = open(`<script>window.trap = { get decision() { throw new Error("read"); } }; window.spoil = () => { Object.prototype.toJSON = () => { throw new Error("written"); }; };</script>`);
+    const { trap, spoil } = page.window as unknown as { trap: unknown; spoil: () => void };
+    const refused = await page.window.deck.send("Go", trap);
+    expect(refused.status).toBe("refused");
+    expect(refused.reason).toMatch(/\S/);
+    spoil();
+    for (const id of [1, 2]) {
+      const answered = page.window.deck.send("Go", { decision: "release" });
+      page.tell({ type: "answer", id, status: "sent" });
+      expect((await answered).status).toBe("sent");
+    }
+    expect(page.asks()).toEqual([1, 2].map((id) => ({ kind: "send", id, request: { text: "Go", decision: "release" } })));
+  });
+
   /// Scenario: a page's own scripts replace JSON, Promise, Map and the deck object before anything is sent. deck.send still sends the text as it is and settles with the deck's answer.
   it("desktop/agent-page/017: a page that replaced built-ins still sends through the deck's own", async () => {
     const page = open(`<script>
