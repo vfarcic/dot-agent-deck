@@ -578,12 +578,10 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
           expect(kept).toContainElement(drawnFrame);
         } else expect(kept, "closing the Dashboard unmounts Brief").toBeNull();
       },
-      /** Back on Fleet when it may draw no page. */
-      reopen: () => {
-        if (how === "with Fleet open") return;
-        vi.restoreAllMocks();
+      /** The Dashboard, including when its prior agent pane has gone. */
+      dashboard: () => {
         if (drawn === undefined) drawn = render(tree(shown));
-        returnToBrief(shown);
+        fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
       },
       back: async (marked: string | null = B) => {
         if (drawnFrame.isConnected && how === "on Table") returnToBrief(shown);
@@ -1190,6 +1188,16 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     return entry;
   }
 
+  /** The user sees the missing pane's warning on the Dashboard, with no possible resend target. */
+  function expectDashboardWarning(text: string) {
+    expect(screen.getByRole("table")).toBeVisible();
+    const notices = screen.queryAllByRole("status").filter((notice) => notice.textContent?.includes(text));
+    expect(notices, "the Dashboard shows the missing pane's exact press once").toHaveLength(1);
+    expect(notices[0]).toHaveTextContent(/not confirmed|may or may not|may have/i);
+    expect(within(notices[0]).queryByRole("button", { name: /^Press again/ })).toBeNull();
+    return notices[0];
+  }
+
   const UNSETTLED_AT_RESTART = [
     "whose answer was lost",
     "still being sent, its answer lost afterwards",
@@ -1215,7 +1223,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     return async () => { if (state === "still being sent, its answer lost afterwards") await inFlight!.refuse(new FleetControlUnanswered(ANSWER_LOST, true)); };
   }
 
-  /// Scenario: press a page button that is not settled (its answer lost, still being sent, taken but not listed, or listed as waiting, being typed or not confirmed) when the deck restarts or another agent takes the dispatcher's pane, with the user on Fleet, on Table or with the Dashboard closed; the new dispatcher sends a page with the same button. Fleet shows one warning naming the press, that the dispatcher may or may not have got it, also after another listing; the new button has no mark and sends.
+  /// Scenario: press a page button that is not settled when the deck or agent restarts, with Brief open, on Terminal or with the Dashboard closed; the successor sends a page with the same button. The same pane's Brief keeps its warning and its new button sends; if the agent moved to another pane, that Brief shows no warning and the missing original pane's warning is on the Dashboard.
   it.each(WHERE.flatMap((how) => GONE.filter(([gone]) => gone !== "closed").flatMap(([gone, name]) => (gone === "pane" ? UNSETTLED_AT_RESTART.slice(0, 1) : UNSETTLED_AT_RESTART).map((state) => [state, name, how, gone] as const))))("desktop/fleet-view/049: a press %s when %s gives one restart warning (%s)", async (state, _name, how, gone) => {
     const views = ofProcess(pageViews(PAGE), "daemon-1");
     const fleet = leavable(views, how);
@@ -1226,11 +1234,13 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await finish();
     await fleet.listing(listed(after, () => undefined));
     await fleet.back(null);
-    expectRestartWarning("Ship B");
+    if (gone === "pane") expect(warnings(), "another pane's Brief cannot inherit the warning").toHaveLength(0);
+    else expectRestartWarning("Ship B");
     expect(fleet.runtime.sendFleetControl).toHaveBeenCalledTimes(1);
     expectUnmarked(fleet.page(), B);
     await act(async () => { fleet.page().click(B); });
     expect(fleet.runtime.sendFleetControl, "the warning does not hold the new dispatcher's button").toHaveBeenCalledTimes(2);
+    if (gone === "pane") { fleet.dashboard(); expectDashboardWarning("Ship B"); }
   });
 
   const SETTLED_AT_RESTART = ["listed as delivered", "delivered and dropped from the deck's list", "listed as failed", "cancelled", "refused by the deck", "the user cleared"] as const;
@@ -1272,14 +1282,15 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expect(warnings(), "the deck said nothing was sent").toHaveLength(0);
   });
 
-  /// Scenario: press a page button, and the deck restarts, another agent takes the dispatcher's pane or the dispatcher is closed before the deck answers; the user checks the pane and dismisses the warning, and only then is the answer lost. The dismissed warning does not come back, nor with the next listing.
+  /// Scenario: press a page button, and the deck restarts, another agent takes its pane or the pane closes before the deck answers. The user dismisses the warning in that same pane's Brief or, for a missing pane, on the Dashboard; losing the answer later and another listing do not bring it back.
   it.each(STOPPED.map(([gone, name]) => [name, gone] as const))("desktop/fleet-view/049: a dismissed restart warning stays gone when the press's answer is lost after %s", async (_name, gone) => {
     const fleet = leavable(ofProcess(pageViews(PAGE), "daemon-1"), "with Fleet open");
     const send = deferredSend(fleet.runtime);
     await act(async () => { fleet.page().click(B); });
     const after = afterRestart(gone);
     await fleet.listing(after);
-    const entry = expectRestartWarning("Ship B");
+    if (gone === "closed") fleet.dashboard();
+    const entry = gone === "closed" ? expectDashboardWarning("Ship B") : expectRestartWarning("Ship B");
     await act(async () => { fireEvent.click(within(entry).getByRole("button", { name: "Dismiss" })); });
     expect(warnings()).toHaveLength(0);
     await send.refuse(new FleetControlUnanswered(ANSWER_LOST, true));
@@ -1304,7 +1315,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expectRestartWarning("Ship B");
   });
 
-  /// Scenario: press a button of a dispatcher's structured view (a PromptButton, no page) and lose the deck's answer, and then the deck restarts, another agent takes the dispatcher's pane or the dispatcher is closed. Fleet shows one restart warning naming the press, as for a page's button.
+  /// Scenario: press a structured view's button and lose the deck's answer, then the deck restarts, another agent takes its pane or the pane closes. Its same-pane Brief shows the warning; a missing pane's warning is on the Dashboard, as for a page button.
   it.each(STOPPED.map(([gone, name]) => [name, gone] as const))("desktop/fleet-view/049: a structured button's unconfirmed press gives one restart warning when %s", async (_name, gone) => {
     const { runtime, update } = draw(ofProcess(fleetViews(), "daemon-1"));
     runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered(ANSWER_LOST, true));
@@ -1313,7 +1324,8 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     const after = afterRestart(gone);
     for (const row of after.dispatchers) row.view!.messages = fleetViews().dispatchers[0].view!.messages;
     await update(after);
-    expectRestartWarning(CONTROL_TEXT);
+    if (gone === "closed") { fireEvent.click(screen.getByRole("button", { name: "Dashboard" })); expectDashboardWarning(CONTROL_TEXT); }
+    else expectRestartWarning(CONTROL_TEXT);
   });
 
   /// Scenario: the words of a press's and of a message's restart warning, which every such warning draws.
@@ -1321,8 +1333,8 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expect(fleetRestartLostWords()).toBe(RESTART_WORDS);
   });
 
-  /// Scenario: press a page button that is not settled (its answer lost, still being sent, taken but not listed, or listed as waiting, being typed or not confirmed) when the dispatcher is closed, so the same deck's next listing no longer has it, with the user on Fleet, on Table or with the Dashboard closed. Fleet shows one warning naming the press above the deck's views, with no Press again, also after another listing.
-  it.each(WHERE.flatMap((how) => (how === "with Fleet open" ? UNSETTLED_AT_RESTART : UNSETTLED_AT_RESTART.slice(0, 5)).map((state) => [state, how] as const)))("desktop/fleet-view/049: a press %s when its dispatcher is closed gives one restart warning above the deck's views (%s)", async (state, how) => {
+  /// Scenario: an unsettled page press loses its agent's pane, with Brief open, on Terminal or with the Dashboard closed. The Dashboard shows its exact text once with dismissal and no Press again, also after another listing, and dismissal sends nothing.
+  it.each(WHERE.flatMap((how) => (how === "with Fleet open" ? UNSETTLED_AT_RESTART : UNSETTLED_AT_RESTART.slice(0, 5)).map((state) => [state, how] as const)))("desktop/fleet-view/049: a press %s when its pane is closed gives one Dashboard warning (%s, F5)", async (state, how) => {
     const views = ofProcess(pageViews(PAGE), "daemon-1");
     const fleet = leavable(views, how);
     const finish = await pressedBeforeRestart(fleet, views, state);
@@ -1331,10 +1343,8 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await fleet.listing(after);
     await finish();
     await fleet.listing(listed({ ...after, dispatchers: [] }, () => undefined));
-    fleet.reopen();
-    const entry = expectRestartWarning("Ship B");
-    expect(screen.getByTestId("fleet-view-restart-lost"), "above the deck's views, since no row has its pane").toContainElement(entry);
-    expect(within(entry).queryByRole("button", { name: /Press again/ }), "nobody is left to press it for").toBeNull();
+    fleet.dashboard();
+    const entry = expectDashboardWarning("Ship B");
     await act(async () => { fireEvent.click(within(entry).getByRole("button", { name: "Dismiss" })); });
     expect(warnings()).toHaveLength(0);
     expect(fleet.runtime.sendFleetControl).toHaveBeenCalledTimes(1);

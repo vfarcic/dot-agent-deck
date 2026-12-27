@@ -704,7 +704,7 @@ describe("desktop/fleet-view — warnings once the dispatcher stopped, for what 
   }
 
   const CANCELLED = ["a page button's press", "a structured button's press", "another window's press"] as const;
-  /// Scenario: a press or a message waits to be typed; the user cancels it and the deck agrees, and the next listing has no such dispatcher: the deck restarted, another agent has its pane, or it was closed. Nothing was sent, so no warning is shown. When the deck could not cancel it, one is.
+  /// Scenario: a press waits to be typed, and the deck accepts or refuses the user's cancellation before its agent restarts, is replaced in the same pane or loses its pane. A cancelled press gives no warning; otherwise its warning stays in that pane's Brief, or on the Dashboard when the pane is gone.
   it.each(CANCELLED.flatMap((what) => STOPS.flatMap((stop) => ([["cancelled", 0], ["not cancelled", 1]] as const).map(([end, count]) => [what, end, stop, count] as const))))("desktop/fleet-view/049: %s, %s when %s, leaves this many warnings: %s", async (what, _end, stop, count) => {
     const components = what === "a structured button's press" ? [button("b", "Ship B")] : pageOf("b");
     const fleet = draw(listing(components));
@@ -716,7 +716,13 @@ describe("desktop/fleet-view — warnings once the dispatcher stopped, for what 
     await click(within(dispatcher()).getByRole("button", { name: "Cancel" }));
     expect(fleet.runtime.cancelTypedPress).toHaveBeenCalledTimes(1);
     await fleet.update(stopped(stop, components));
-    expect(warnings()).toHaveLength(count);
+    if (stop === "it is closed") {
+      fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+      expect(screen.getByRole("table")).toBeVisible();
+      const notices = screen.queryAllByRole("status").filter((notice) => notice.textContent?.includes("Ship B"));
+      expect(notices, "only the uncancelled press warns on the Dashboard").toHaveLength(count);
+      for (const notice of notices) expect(within(notice).queryByRole("button", { name: /^Press again/ })).toBeNull();
+    } else expect(warnings()).toHaveLength(count);
   });
 
   const REVIEWED = '<button id="b" data-fleet-review data-fleet-prompt="Ship B">B</button>';

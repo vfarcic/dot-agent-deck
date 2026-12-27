@@ -167,13 +167,16 @@ it.each(["ended", "replaced"])("desktop/fleet-view/061: a stale agent is explain
   expect(runtime.requestBrief).not.toHaveBeenCalled();
 });
 
-/// Scenario: A's press is unconfirmed when A ends, so its retained pane keeps the warning and exact text. Opening unrelated B, including a new owner of the same pane or a new process reusing both ids, shows neither A's warning nor A's instruction in B's Brief.
-it.each(["another pane", "same pane, new agent", "same ids, new process"] as const)("desktop/fleet-view/049: a lost press belongs only to its originating agent and process (%s, F5)", async (replacement) => {
+const ORIGINAL_AGENT = "Original release agent A";
+
+/** An actual page press whose answer was lost, with a known composing agent and daemon process. */
+async function lostPress() {
   const views = fleetViews();
-  Object.assign(views.dispatchers[0], { incarnation: "process-a" });
+  Object.assign(views.dispatchers[0], { incarnation: "process-a", name: ORIGINAL_AGENT });
   const runtime = briefRuntime(views);
   runtime.snapshot.connection.incarnation = "process-a";
   for (const agent of runtime.snapshot.agents) agent.incarnation = "process-a";
+  runtime.snapshot.agents[0].displayName = ORIGINAL_AGENT;
   runtime.fleet = [runtime.snapshot];
   runtime.briefViews = { [boundAgentKey({ deckId: DECK, agentId: "fleet-dispatcher", incarnation: "process-a" })]: views.dispatchers[0] as unknown as FleetDispatcher };
   runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the answer to A's press was lost", true));
@@ -182,6 +185,16 @@ it.each(["another pane", "same pane, new agent", "same ids, new process"] as con
   expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   const ended = { ...runtime.snapshot, agents: runtime.snapshot.agents.filter((agent) => agent.id !== "fleet-dispatcher") };
   const retired = { ...runtime, snapshot: ended, fleet: [ended], briefViews: {} };
+  return { views, runtime, drawn, ended, retired };
+}
+
+/** Notices read by the user, independent of which component draws the deck's notice. */
+const lostNotices = (text = CONTROL_TEXT) => screen.queryAllByRole("status").filter((notice) => notice.textContent?.includes(text));
+const dashboard = () => fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+
+/// Scenario: A's press is unconfirmed when A ends, and the user opens another agent's Brief. A different pane shows nothing of A's press; the same pane keeps the warning and Press again across a new agent or process, naming A when its current owner differs.
+it.each(["another pane", "same pane, new agent", "same ids, new process"] as const)("desktop/fleet-view/049: a lost press follows its deck and pane (%s, F5)", async (replacement) => {
+  const { views, runtime, drawn, ended, retired } = await lostPress();
   drawn.rerender(<BriefShell runtime={retired} />);
   expect(screen.getByTestId("brief-agent-gone")).toBeVisible();
   await waitFor(() => expect(screen.getByTestId("fleet-view-restart-lost")).toHaveTextContent(CONTROL_TEXT));
@@ -189,17 +202,84 @@ it.each(["another pane", "same pane, new agent", "same ids, new process"] as con
   const incarnation = replacement === "same ids, new process" ? "process-b" : "process-a";
   const agentId = replacement === "same ids, new process" ? "fleet-dispatcher" : template.id;
   const paneId = replacement === "another pane" ? template.paneId! : PANE;
-  const other = { ...template, id: agentId, paneId, incarnation, displayName: "Unrelated B" };
+  const other = { ...template, id: agentId, paneId, incarnation, displayName: "Current agent B" };
   const next = { ...ended, connection: { ...ended.connection, incarnation }, agents: [other] };
-  const empty = { ...views.dispatchers[0], dispatcherPaneId: paneId, agentId, incarnation, name: "Unrelated B", view: null, deliveries: [] } as FleetDispatcher;
-  runtime.getBrief.mockResolvedValue(empty);
-  drawn.rerender(<BriefShell runtime={{ ...retired, snapshot: next, fleet: [next] }} />);
-  visitBrief("Unrelated B");
+  const row = { ...views.dispatchers[0], dispatcherPaneId: paneId, agentId, incarnation, name: "Current agent B", view: replacement === "another pane" ? null : { ...views.dispatchers[0].view!, viewId: "replacement-view" }, deliveries: [] } as FleetDispatcher;
+  runtime.getBrief.mockResolvedValue(row);
+  const key = boundAgentKey({ deckId: DECK, agentId, incarnation });
+  drawn.rerender(<BriefShell runtime={{ ...retired, snapshot: next, fleet: [next], briefViews: { [key]: row } }} />);
+  visitBrief("Current agent B");
   const b = screen.getByRole("tabpanel", { name: "Brief" });
-  await waitFor(() => expect(within(b).getByTestId("fleet-view-empty")).toBeVisible());
-  expect(b).not.toHaveTextContent(CONTROL_TEXT);
-  expect(within(b).queryByTestId("fleet-view-restart-lost")).toBeNull();
-  expect(within(b).queryByRole("button", { name: "Press again" })).toBeNull();
+  if (replacement === "another pane") {
+    await waitFor(() => expect(within(b).getByTestId("fleet-view-empty")).toBeVisible());
+    expect(b).not.toHaveTextContent(CONTROL_TEXT);
+    expect(lostNotices()).toHaveLength(0);
+    expect(within(b).queryByRole("button", { name: /^Press again/ })).toBeNull();
+  } else {
+    const notices = () => within(b).queryAllByRole("status").filter((notice) => notice.textContent?.includes(CONTROL_TEXT));
+    await waitFor(() => expect(notices(), "the same pane keeps one warning").toHaveLength(1));
+    expect(notices()[0]).toHaveTextContent(ORIGINAL_AGENT);
+    expect(within(notices()[0]).getByRole("button", { name: /^Press again/ })).toBeVisible();
+  }
+  expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+});
+
+/// Scenario: A's unconfirmed press loses its pane, and the user returns to the Dashboard. One notice names A and its exact text, offers dismissal but no resend, survives another listing without duplicating, and stays dismissed after navigation.
+it("desktop/fleet-view/049: Dashboard keeps a missing pane's lost press once and dismisses it (F5)", async () => {
+  const { runtime, drawn, retired } = await lostPress();
+  drawn.rerender(<BriefShell runtime={retired} />); dashboard();
+  expect(screen.getByRole("table")).toBeVisible();
+  await waitFor(() => expect(lostNotices()).toHaveLength(1));
+  const [notice] = lostNotices();
+  expect(notice).toBeVisible(); expect(notice).toHaveTextContent(ORIGINAL_AGENT);
+  expect(within(notice).queryByRole("button", { name: /^Press again/ })).toBeNull();
+  drawn.rerender(<BriefShell runtime={{ ...retired }} />);
+  expect(lostNotices()).toHaveLength(1);
+  fireEvent.click(within(lostNotices()[0]).getByRole("button", { name: /Dismiss/i }));
+  expect(lostNotices()).toHaveLength(0);
+  drawn.rerender(<BriefShell runtime={{ ...retired }} />);
+  visitBrief("Hand started agent");
+  expect(screen.getByRole("tabpanel", { name: "Brief" })).not.toHaveTextContent(CONTROL_TEXT);
+  dashboard(); expect(lostNotices()).toHaveLength(0);
+  expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+});
+
+/// Scenario: A's pane is absent and its lost press is on the Dashboard, then another agent returns in that same pane. The Dashboard notice disappears without dismissal, the pane's Brief shows that press for A with Press again, and removing the pane again restores just one Dashboard notice.
+it("desktop/fleet-view/049: a lost press moves between Dashboard and its returning pane (F5)", async () => {
+  const { views, runtime, drawn, ended, retired } = await lostPress();
+  drawn.rerender(<BriefShell runtime={retired} />); dashboard();
+  await waitFor(() => expect(lostNotices()).toHaveLength(1));
+  const replacement = { ...runtime.snapshot.agents[0], id: "returned-owner", incarnation: "process-b", displayName: "Returning owner B" };
+  const others = ended.agents.map((agent) => ({ ...agent, incarnation: "process-b" }));
+  const next = { ...ended, connection: { ...ended.connection, incarnation: "process-b" }, agents: [...others, replacement] };
+  const row = { ...views.dispatchers[0], agentId: replacement.id, incarnation: "process-b", name: "Returning owner B", view: { ...views.dispatchers[0].view!, viewId: "returned-page" }, deliveries: [] } as FleetDispatcher;
+  runtime.getBrief.mockResolvedValue(row);
+  const back = { ...retired, snapshot: next, fleet: [next], briefViews: { [boundAgentKey({ deckId: DECK, agentId: replacement.id, incarnation: "process-b" })]: row } };
+  drawn.rerender(<BriefShell runtime={back} />);
+  expect(lostNotices()).toHaveLength(0);
+  visitBrief("Returning owner B");
+  await waitFor(() => expect(lostNotices()).toHaveLength(1));
+  expect(lostNotices()[0]).toHaveTextContent(ORIGINAL_AGENT);
+  expect(within(lostNotices()[0]).getByRole("button", { name: /^Press again/ })).toBeVisible();
+  dashboard(); expect(lostNotices()).toHaveLength(0);
+  const goneAgain = { ...next, agents: others };
+  drawn.rerender(<BriefShell runtime={{ ...back, snapshot: goneAgain, fleet: [goneAgain], briefViews: {} }} />);
+  await waitFor(() => expect(lostNotices()).toHaveLength(1));
+  expect(within(lostNotices()[0]).queryByRole("button", { name: /^Press again/ })).toBeNull();
+  expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+});
+
+/// Scenario: A's missing pane creates a lost-press warning, then that same agent and pane return without confirmation. The Dashboard shows no missing-pane notice while the pane exists, but its Brief still keeps the known warning and exact text with Press again.
+it("desktop/fleet-view/049: Dashboard shows no lost-press notice while its pane exists (F5)", async () => {
+  const { runtime, drawn, retired } = await lostPress();
+  drawn.rerender(<BriefShell runtime={retired} />);
+  await waitFor(() => expect(lostNotices()).toHaveLength(1));
+  drawn.rerender(<BriefShell runtime={runtime} />);
+  dashboard();
+  expect(lostNotices()).toHaveLength(0);
+  visitBrief(ORIGINAL_AGENT);
+  await waitFor(() => expect(lostNotices()).toHaveLength(1));
+  expect(within(lostNotices()[0]).getByRole("button", { name: /^Press again/ })).toBeVisible();
   expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
 });
 
