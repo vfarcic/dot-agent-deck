@@ -124,17 +124,21 @@ impl Terminal {
     pub fn read_to_the_end(&self, limit: Duration) {
         assert!(
             common::wait_until(limit, || {
-                let read = !self.screen().contains("Read it to the end first");
-                if !read {
+                let unread = || self.screen().contains("Read it to the end first");
+                if unread() {
                     self.send("\x1b[6~"); // PgDn
+                    return false;
                 }
-                read
+                // A review takes no answer until it has been up a moment
+                // without a key. Looked at again after it: the row that says
+                // to read on is drawn last, so a screen half drawn does not
+                // have it yet.
+                std::thread::sleep(Duration::from_millis(600));
+                !unread()
             }),
             "the review must reach its end; screen:\n{}",
             self.screen()
         );
-        // A review takes no answer until it has been up a moment without a key.
-        std::thread::sleep(Duration::from_millis(600));
     }
 
     /// Wait up to `limit` for the screen with the line breaks taken out to

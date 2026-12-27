@@ -8234,8 +8234,8 @@ command = "configured-planner"
                 "kept": {"path": "/w/unit", "confirmed_dirty": true},
                 "keepWorktree": "/w/unit",
                 "leftBranches": {
-                    "note": "The team's branches stay in https://github.com/acme/widgets; the \
-                             finished work is on deck/build/1a2b3c4d/base. Once you have it, this \
+                    "note": "The team's branches may still be in https://github.com/acme/widgets. \
+                             Take the finished work from deck/build/1a2b3c4d/base first. This then \
                              deletes them, run in a clone:",
                     "command": "git push https://github.com/acme/widgets --delete \\\n  \
                                 refs/heads/deck/build/1a2b3c4d/base",

@@ -36,15 +36,25 @@ pub fn type_team(deck: &common::TuiDeck, url: &str, branch: &str, task: &str) {
 
 /// Read the review that is up, to where it takes an answer.
 pub fn read_to_the_end(deck: &common::TuiDeck) {
+    let unread = || deck.snapshot_grid().contains("Read it to the end first");
     for _ in 0..20 {
-        if !deck.snapshot_grid().contains("Read it to the end first") {
-            break;
+        if unread() {
+            deck.send_keys(b"\x1b[6~"); // PgDn
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
         }
-        deck.send_keys(b"\x1b[6~"); // PgDn
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // A review takes no answer until it has been up a moment without a
+        // key. Looked at again after it: the row that says to read on is drawn
+        // last, so a screen half drawn does not have it yet.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        if !unread() {
+            return;
+        }
     }
-    // A review takes no answer until it has been up a moment without a key.
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    panic!(
+        "the review never reached its end:\n{}",
+        deck.snapshot_grid()
+    );
 }
 
 /// Read the review that is up, and press Start in it.
