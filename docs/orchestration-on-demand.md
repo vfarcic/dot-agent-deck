@@ -66,7 +66,7 @@ On a deck on your own machine or a server, every instance works in the orchestra
 
 The deck does not create those worktrees itself, and how your team divides its work is yours to decide: put it in the orchestrator's `prompt_template`, or ask the orchestrator in its pane.
 
-On a deck installed in a cluster, an orchestration [starts from a git repository](substrate.md#run-an-agent-in-substrate).
+On a deck installed in a cluster, each instance works in [a clone and on a branch of its own](substrate-teams.md#the-teams-branches).
 
 ## Seeing and closing instances yourself
 
@@ -82,15 +82,13 @@ You can also ask the orchestrator in its pane: for "list your instances" it runs
 
 When the orchestrator's conversation is compacted or cleared, the instructions the deck sends it again include the instances that are open, with each one's role and state ([When the orchestrator's conversation is compacted or cleared](orchestration.md#when-the-orchestrators-conversation-is-compacted-or-cleared) lists which agents get them).
 
-On your own machine or a server, when the deck's daemon restarts, the orchestrator comes back, and so does each instance that still owed a report, was working, was waiting for you or had stopped on an error, under its name and as other agents come back ([Interrupted Work](interrupted-work.md)). **An idle instance does not come back**: the notice after the restart names it under `Not brought back`, and it stays in Interrupted work, where you can restore it with its conversation. The orchestrator is told how many of its idle instances were left; it delegates to the role for a new one. A deck installed in a cluster, which does not run orchestrations yet, [keeps its agents running](substrate.md#when-the-deck-restarts) while it restarts.
+On a deck on your own machine or a server, when the daemon restarts, the orchestrator comes back, and so does each instance that still owed a report, was working, was waiting for you or had stopped on an error, under its name and as other agents come back ([Interrupted Work](interrupted-work.md)). **An idle instance does not come back**: the notice after the restart names it under `Not brought back`, and it stays in Interrupted work, where you can restore it with its conversation. The orchestrator is told how many of its idle instances were left; it delegates to the role for a new one. A deck installed in a cluster [keeps its agents running](substrate.md#when-the-deck-restarts) while it restarts.
 
-Until the others are back, `instance list` and `instance close` keep asking for up to a minute before they answer, the instructions sent after a compaction say the list may be incomplete and name the instances still coming back, and a new instance does not take the name of one coming back. Numbering continues across the restart: when you closed `reviewer-2` before it, the next instance of `reviewer` is `reviewer-3`, not a second `reviewer-2`.
+Until the others are back, `instance list` and `instance close` can take up to a minute to answer, and a new instance does not take the name of one coming back. Numbering continues across the restart: when you closed `reviewer-2` before it, the next instance of `reviewer` is `reviewer-3`, not a second `reviewer-2`.
 
 A follow-up that names an instance still coming back waits a moment for it. If the instance is not back by then, the delegate is refused with nothing sent, and the message says to send it again in a few seconds. This works the same whether you use the desktop app or the TUI.
 
-If the deck cannot save an instance's number (a full disk, or a state folder it cannot write to), it does not start that instance. The delegate's answer names the file and the error, so a later restart never gives that name to a different worker.
-
-If the file that keeps those numbers is damaged or cannot be read, the deck starts no new instance until it can: the delegate's answer names the file. Instances already open keep working, and you can still list and close them. Delete the file to start new instances again; the deck then no longer knows which numbers closed instances had, so numbering can restart from 1.
+If the deck cannot save or read the file that keeps those numbers (a full disk, a folder it cannot write to, a damaged file), it starts no new instance, and the delegate's answer names the file and the error. Instances already open keep working, and you can still list and close them. Deleting a damaged file starts new instances again, and numbering can then restart from 1.
 
 ## When the daemon is older than the mode
 
