@@ -715,6 +715,24 @@ fn typed_031_a_press_waits_for_the_check_that_holds_an_empty_box() {
     assert_paste(&f, shown);
 }
 
+/// The daemon's log line for a press it posted to the inbox.
+const SENT_TO_INBOX: &str = "typed press: sent to the inbox after the deck could not check the box";
+
+/// When the daemon logged each line about delivery `id` that holds all of
+/// `parts`, by its own clock.
+fn logged_at(f: &Fixture, id: &str, parts: &[&str]) -> Vec<chrono::DateTime<chrono::Utc>> {
+    f.log_text()
+        .lines()
+        .filter(|l| l.contains(id) && parts.iter().all(|part| l.contains(part)))
+        .map(|l| {
+            l.split_whitespace()
+                .next()
+                .and_then(|at| at.parse().ok())
+                .unwrap_or_else(|| panic!("a daemon log line starts with its time: {l}"))
+        })
+        .collect()
+}
+
 /// Scenario: Hold an idle dispatcher's input the way a check that never ends does, with the box empty on screen, and send it a message from its Brief. Once the daemon's shortened bound has passed the message is in the dispatcher's inbox exactly once, instead of waiting for good, and nothing is typed.
 #[test]
 #[spec("fleet-view/typed/031")]
@@ -734,7 +752,6 @@ fn typed_031_a_press_behind_a_check_that_never_ends_reaches_the_inbox() {
     f.control("fence");
     let before = f.input();
     let shown = "Brief message behind an endless check";
-    let asked = std::time::Instant::now();
     let result = accepted(&request(&f, message(&f, shown), "typed-endless-check"));
     let id = result["delivery_id"].as_str().unwrap();
     assert!(
@@ -750,16 +767,38 @@ fn typed_031_a_press_behind_a_check_that_never_ends_reaches_the_inbox() {
         decisions(&f),
         gave_back(&f).len()
     );
+    // The post is logged just after it lands, so poll for its line.
     assert!(
-        asked.elapsed() >= BOUND,
-        "the inbox post waits for the bound: {:?}",
-        asked.elapsed()
+        common::wait_until(WAIT, || !logged_at(&f, id, &[SENT_TO_INBOX]).is_empty()),
+        "the daemon logs the inbox post: {}",
+        f.log_text()
     );
-    assert_eq!(
-        inbox_view::count_containing(&f.daemon.attach_socket, PANE, shown),
-        1,
-        "posted to the inbox once"
+    // The bound is read from the daemon's own times, so a slow test can't
+    // stretch it. The daemon logs the wait before it starts the clock, and
+    // the end of the wait before it posts.
+    let waited = logged_at(
+        &f,
+        id,
+        &[
+            "typed press: admission decision",
+            "wait=Some(CannotCheckInput)",
+        ],
     );
+    let gave_up = logged_at(&f, id, &["typed press: the agent's input stayed held"]);
+    let sent = logged_at(&f, id, &[SENT_TO_INBOX]);
+    let (Some(waited), [gave_up], [sent]) = (waited.last(), &gave_up[..], &sent[..]) else {
+        panic!("one wait that ends once, and one post: {waited:?}, {gave_up:?}, {sent:?}");
+    };
+    let held = *gave_up - *waited;
+    assert!(
+        held >= chrono::Duration::from_std(BOUND).unwrap() && sent >= gave_up,
+        "the inbox post waits for the bound: held {held}, gave up {gave_up}, sent {sent}"
+    );
+    // Watched for longer than the bound, so a second post on the same clock
+    // would show.
+    let posts = || inbox_view::count_containing(&f.daemon.attach_socket, PANE, shown);
+    let changed = common::wait_until(BOUND + Duration::from_secs(1), || posts() != 1);
+    assert!(!changed, "posted to the inbox once, not {} times", posts());
     f.stable(&before);
     assert!(turns(&f).is_empty(), "nothing was typed: {:?}", turns(&f));
 }
