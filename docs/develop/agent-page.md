@@ -115,7 +115,7 @@ A system that lacks one of them does not get the page: `open` returns `OpenError
 
 A thread of its own measures each page's process ten times a second and ends it past `MAX_PAGE_MEMORY`, so that happens too while the app's main thread is busy. Between two measurements a page can go past the limit. What is measured is the page's own process: on macOS and Linux that is what its script holds, and on Windows all of the page's browser. On macOS WebKit draws in a process the app's views share, and what a page takes there is not counted. A page whose memory cannot be measured for twenty seconds is ended as well.
 
-The limit is 1.5 GiB, and four pages may be open at once, so they take 6 GiB at the most. Measured on WebKitGTK on 2026-12-26: Mermaid, D3 and Chart.js in one page, drawing a flowchart of 400 steps, 2000 linked points and a chart of 50,000 values, peaked at 728 MiB, and at 269 MiB on macOS, where the drawing itself is not counted; 20,000 shapes and a 4K canvas took 419 MiB, and an empty page 142 MiB.
+The limit is 1.5 GiB, and four pages may be open at once, so they take 6 GiB at the most. Measured on 2026-12-27: Mermaid, D3 and Chart.js in one page, drawing a flowchart of 400 steps, 2000 linked points and a chart of 50,000 values, peaked at 730 MiB on WebKitGTK from nixpkgs and at 865 MiB on Ubuntu 26.04's, and at 269 MiB on macOS, where the drawing itself is not counted. On Ubuntu that took turning off the drawing of a canvas through OpenGL, which without a graphics card made it 1730 MiB, past the limit. Measured on nixpkgs' on 2026-12-26: 20,000 shapes and a 4K canvas took 419 MiB, and an empty page 142 MiB.
 
 ### Messages
 

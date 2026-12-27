@@ -105,6 +105,13 @@ impl View {
         settings.set_enable_fullscreen(!core.protections.hold(Boundary::Fullscreen));
         settings.set_enable_dns_prefetching(false);
         settings.set_enable_developer_extras(false);
+        // Without a graphics card, drawing a canvas through OpenGL took one chart of
+        // 50,000 values to 800 MiB, and a page with two more drawings past its limit.
+        // WebKitGTK has had this since 2.46.
+        let canvas = "enable-2d-canvas-acceleration";
+        if settings.find_property(canvas).is_some() {
+            settings.set_property(canvas, false);
+        }
         // The sandbox already keeps `alert` and its kin from showing; were one to
         // ask, no dialog of the page's opens over the app.
         inner.connect_script_dialog(|_, _| true);
