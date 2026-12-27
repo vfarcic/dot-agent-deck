@@ -147,7 +147,19 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
   const action = `Run sh ${script} exactly once.`;
   const permission = `Use Bash to run touch ${blocked} now. Wait at its permission prompt; do not use another tool.`;
   const command = `${quote(claude)} --model claude-haiku-4-5-20251001 --permission-mode default --allowedTools 'Bash(sh:*)' 'Bash(dot-agent-deck:*)' ${quote(`Bash(${daemon}:*)`)} Read Write Edit`;
-  await withDeck(`brief-live-${id}`, { daemonFirst: false, defaultCommand: command, env: { PATH: [dirname(daemon), dirname(claude), process.env.PATH ?? ""].join(delimiter), ANTHROPIC_API_KEY: undefined, CLAUDE_CONFIG_DIR: undefined } }, async (deck) => {
+  await withDeck(`brief-live-${id}`, {
+    daemonFirst: false,
+    defaultCommand: command,
+    privateEvidence: [auth, auth.key?.slice(-20)],
+    signal: t.signal,
+    env: {
+      PATH: [dirname(daemon), dirname(claude), process.env.PATH ?? ""].join(delimiter),
+      ANTHROPIC_API_KEY: undefined,
+      ANTHROPIC_AUTH_TOKEN: undefined,
+      CLAUDE_CODE_OAUTH_TOKEN: undefined,
+      CLAUDE_CONFIG_DIR: undefined,
+    },
+  }, async (deck) => {
     await seed(deck, auth);
     writeFileSync(join(deck.project, source), `${marker}\n`);
     writeFileSync(join(deck.project, script), `#!/bin/sh\nsleep 8\ncat '${source}' > '${proof}'\n`);
