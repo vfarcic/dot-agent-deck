@@ -1913,7 +1913,11 @@ jobs:
   build-macos:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_macos)
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     # No debug info, as in `e2e-build` and unlike the Linux `test` job's line
     # tables: it shortens the one compile that sets this job's length. Measured
     # on 2026-12-15 in one job on one machine, two rounds each (issue #2848):
@@ -1969,7 +1973,15 @@ jobs:
       - name: The page view keeps a page in (WKWebView)
         if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}
         timeout-minutes: 30
-        run: cargo test --workspace --test engine
+        run: |
+          sw_vers
+          mkdir -p "$RUNNER_TEMP/lib" && cd "$RUNNER_TEMP"
+          for p in mermaid/-/mermaid-11.17.2 d3/-/d3-7.9.2 chart.js/-/chart.js-4.6.4; do
+            curl -sSfL "https://registry.npmjs.org/$p.tgz" | tar xz
+            cp package/dist/{mermaid.min,d3.min,chart.umd.min}.js lib/ 2>/dev/null || true; rm -rf package
+          done
+          ls -l lib; cd "$GITHUB_WORKSPACE"
+          DAD_PAGE_ENGINE_LIBRARIES="$RUNNER_TEMP/lib" cargo test --workspace --test engine
         env:
           DAD_PAGE_ENGINE_TESTS: "1"
       # `--workspace` (issue #489), for the reason spelled out on the
