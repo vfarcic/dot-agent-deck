@@ -934,18 +934,18 @@ pub(crate) fn left_branches(
         }
     }
     // Also one that ended, or never started: its branches may be there.
-    let mut records = panes
-        .iter()
-        .filter_map(|pane| registry.agent_record_any(&registry.agent_id_for_pane_any(pane)?));
-    let lead = records.find(|record| is_start(record.tab_membership.as_ref()))?;
-    let Some(TabMembership::Orchestration {
-        orchestration_cwd: Some(project),
-        orchestration_id: team,
-        ..
-    }) = lead.tab_membership
-    else {
-        return None;
-    };
+    // Any of the team says which run it is, since the others may be closed.
+    let (project, team) = panes.iter().find_map(|pane| {
+        let record = registry.agent_record_any(&registry.agent_id_for_pane_any(pane)?)?;
+        match record.tab_membership? {
+            TabMembership::Orchestration {
+                orchestration_cwd: Some(project),
+                orchestration_id: team,
+                ..
+            } => Some((project, team)),
+            _ => None,
+        }
+    })?;
     // While another of the team runs on, it uses them.
     let runs_on = registry.agent_records().into_iter().any(|record| {
         let of_the_team = matches!(&record.tab_membership, Some(TabMembership::Orchestration {
@@ -1420,6 +1420,39 @@ mod tests {
         );
     }
 
+    /// Scenario: An agent asks for a team with 1 CPU, and before a person answered asks for it again with 4 CPU. One start waits, and what a person reads says 4 CPU. Once it is approved, another size starts with nobody asked.
+    #[spec("substrate/trust/015")]
+    #[test]
+    fn trust_015_a_person_reads_the_size_that_was_asked_for_last() {
+        use crate::trust_requests;
+        let (dir, deck) = deck();
+        let channel = tokio::sync::broadcast::channel(8).0;
+        trust_requests::install(channel, None, Some(dir.path().join("state")));
+        let known = read("again", 'a', &feature(), CONFIG, &[]);
+        let shown = view(&deck, &known, &feature());
+        let with = |cpu: &str| {
+            let mut ask = ask("again", &known, &feature(), &shown, false);
+            ask.agent = planner();
+            ask.size = Some(SizeSettings {
+                cpu: Some(cpu.into()),
+                memory: None,
+            });
+            prepare_blocking(&deck, ask)
+        };
+        for cpu in ["1", "4"] {
+            with(cpu).unwrap_err();
+            let listed = trust_requests::list().unwrap().requests;
+            assert_eq!(listed.len(), 1);
+            let read = review_waiting(&deck, listed[0].id, &shown.digest, None).unwrap();
+            let size = &read.starts[0].roles[0].size;
+            assert_eq!(size.cpu.as_ref().unwrap().value, cpu);
+        }
+        let id = trust_requests::list().unwrap().requests[0].id;
+        review_waiting(&deck, id, &shown.digest, Some(shown.revision)).unwrap();
+        assert!(with("8").is_ok());
+        assert!(trust_requests::list().unwrap().requests.is_empty());
+    }
+
     /// Scenario: An agent's team waits, and its branch moves on. Opening the approval shows the commit the agent asked for, not the branch's newest. An answer that names another digest is refused. A revoke while the review is open makes its approval stale: it is shown again and waits on. Approved as it stands, the agent is told and nothing waits; answered once more it is refused, and nothing is approved by that.
     #[spec("substrate/trust/015")]
     #[test]
@@ -1640,6 +1673,37 @@ mod tests {
         assert_eq!(shown.trust, RepositoryTrust::Trusted { news });
     }
 
+    /// Scenario: A deck whose agents get 1 CPU and 2Gi starts a team's coder, whose project file asks for 3 CPU. The sandbox is asked for with 3 CPU and the deck's memory.
+    #[spec("substrate/sizes/003")]
+    #[test]
+    // The launch is built, never started. linkage-check:allow-unpinned-emitter
+    fn sizes_003_the_sandbox_is_asked_for_with_the_agents_size() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let deck = crate::agent_pty::cluster_registry_for_test(dir.path());
+        deck.set_cluster_state(ClusterState::open(&dir.path().join("state")).unwrap());
+        let settings = "[size]\ncpu = \"1\"\nmemory = \"2Gi\"\n";
+        std::fs::write(deck.deck_network().settings_path(), settings).unwrap();
+        let config = CONFIG.replace(
+            "command = \"codex\"",
+            "command = \"codex\"\nsize = { cpu = 3 }",
+        );
+        let known = read("placed", 'a', &feature(), &config, &[]);
+        let shown = view(&deck, &known, &feature());
+        let run = prepared(&deck, ask("placed", &known, &feature(), &shown, true));
+        let mut opts = SpawnOptions {
+            command: Some("codex"),
+            tab_membership: Some(seat_of(&run, 1, "coder")),
+            ..SpawnOptions::default()
+        };
+        let launch = crate::substrate::launch::build(&deck, &mut opts).unwrap();
+        let asked = SizeSettings {
+            cpu: Some("3".into()),
+            memory: Some("2Gi".into()),
+        };
+        let transport = format!("{:?}", launch.transport_for_test());
+        assert!(transport.contains(&format!("{asked:?}")), "{transport}");
+    }
+
     const TEAM: &str = r#"
         [[orchestrations]]
         name = "feature"
@@ -1816,6 +1880,11 @@ mod tests {
         assert_eq!(left_branches(&deck, &["lead".into()]), None);
         let whole = left_branches(&deck, &["lead".into(), "coder".into()]);
         assert_eq!(whole.unwrap().branches, names);
+
+        // The lead was closed before, so the coder is the last of the team.
+        deck.close_agent(&id).unwrap();
+        let last = left_branches(&deck, &["coder".into()]);
+        assert_eq!(last.unwrap().branches, names);
     }
 
     /// Scenario: The lead of a team prepared from a repository lost its conversation. The deck tells it its role and its task again, from what it keeps with the run; the coder is told nothing, and neither is a lead whose folder is not a run's.

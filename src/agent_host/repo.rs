@@ -749,7 +749,7 @@ mod tests {
         }
     }
 
-    /// Scenario: git repeats an address that holds a user name, or a user name and a password, plainly, in quotes or with percent-escapes, an escaped slash in the password among them. What the host prints and why it failed hide them and keep the rest of the address; a long error is cut only after that.
+    /// Scenario: git repeats an address that holds a user name, or a user name and a password, plainly, in quotes or with percent-escapes, an escaped slash in the password among them. What the host prints and why it failed hide the whole line; an address without them is shown.
     #[spec("substrate/work/001")]
     #[test]
     fn work_001_the_host_hides_who_an_address_signs_in_as() {
@@ -794,8 +794,7 @@ mod tests {
         ] {
             let shown = guarded(line);
             assert!(!shown.contains(user) && !shown.contains("alice"), "{shown}");
-            assert!(shown.contains(HIDDEN), "{shown}");
-            assert!(shown.contains("github.com/acme/widgets"), "{shown}");
+            assert_eq!(shown, HIDDEN);
         }
         for plain in [
             "https://github.com/acme/widgets: mail dev@example.com",

@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<AgentSize>(&kept).unwrap(), one);
     }
 
-    /// Scenario: A size is given with spaces around it, with a number left empty, and then as zero, as a negative number, as words, as a number of a thousand digits and as what looks like a token. The first two are taken; the rest are refused saying which number it is, without repeating it.
+    /// Scenario: A size is given with spaces around it, with a number left empty, and then as zero, as a negative number, as words, as a number of a thousand digits, as a one after a thousand zeros and as what looks like a token. The first two are taken; the rest are refused saying which number it is, without repeating it.
     #[spec("substrate/sizes/002")]
     #[test]
     fn sizes_002_a_number_that_is_not_a_size_is_refused() {
@@ -187,7 +187,10 @@ mod tests {
         assert_eq!(checked(&size(" ", "")), Ok(size("", "")));
         let long = "9".repeat(1000);
         let token = format!("ghp_{}", "a".repeat(36));
+        let zeros = format!("{}1", "0".repeat(1000));
         for (cpu, memory) in [
+            (zeros.as_str(), ""),
+            ("", zeros.as_str()),
             ("0", ""),
             ("-1", ""),
             ("lots", ""),
@@ -201,7 +204,7 @@ mod tests {
             let why = checked(&size(cpu, memory)).unwrap_err();
             let label = if cpu.is_empty() { "Memory: " } else { "CPU: " };
             assert!(why.starts_with(label), "{why}");
-            for value in [&long, &token] {
+            for value in [&long, &zeros, &token] {
                 assert!(!why.contains(value.as_str()), "{why}");
             }
         }

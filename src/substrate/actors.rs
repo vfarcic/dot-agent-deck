@@ -724,6 +724,7 @@ impl std::fmt::Debug for SubstrateTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SubstrateTransport")
             .field("actor", &self.actor)
+            .field("size", &self.plan.settings.size)
             .finish_non_exhaustive()
     }
 }

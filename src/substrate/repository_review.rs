@@ -348,13 +348,15 @@ mod tests {
         assert_eq!(start.orchestration.as_deref(), Some(name));
     }
 
-    /// Scenario: A team is named like an address with a user name and a password, percent-escaped two and three times over. What a person reads hides the whole name, and a name that is only escaped is shown as it is.
+    /// Scenario: A team is named like an address with a user name and a password, percent-escaped two and three times over, or so often that the deck gives up, with a quote in the password. What a person reads hides the whole name, and a name that is only escaped is shown as it is.
     #[spec("substrate/trust/019")]
     #[test]
     fn trust_019_who_signs_in_is_hidden_however_often_it_is_escaped() {
         for name in [
             "https%253A%252F%252Falice%253As3cret%2540git.example.invalid/team/widgets",
             "https%25253A%25252F%25252Falice%25253As3cret%252540git.example.invalid/team",
+            "https%253A%252F%252Falice%253As3cret'pass%2540git.example.invalid/team",
+            "https%252525253A%252525252F%252525252Falice'%2525253As3cret'%2525252540git.example.invalid",
         ] {
             let said = approved(name);
             assert!(!said.contains("s3cret") && said.contains(HIDDEN), "{said}");

@@ -377,7 +377,21 @@ impl TrustRequestHub {
             if let Some(caller) = caller {
                 self.record_caller(id, caller);
             }
-            return (Raised::Pending, false);
+            // What was approved is the same, but the size or the branch it
+            // was asked with may not be: a person reads the last one.
+            let (Some(start), Some(kept)) = (repository, self.starts.get(&id).cloned()) else {
+                return (Raised::Pending, false);
+            };
+            if start == kept {
+                return (Raised::Pending, false);
+            }
+            self.starts.insert(id, start);
+            if !self.fits() {
+                self.starts.insert(id, kept);
+                return (Raised::Full, false);
+            }
+            self.changed();
+            return (Raised::Pending, true);
         }
         // A pending request for an older text of the same orchestration can no
         // longer be approved as shown; this one takes its place, and so do the
@@ -1319,6 +1333,36 @@ mod tests {
                 ("two".to_string(), Answer::Approved)
             ]
         );
+    }
+
+    /// Scenario: Two agents ask for a team at one commit, first from one branch and then from another that points at it. One request waits, for both agents, and names the second branch, also after the deck restarts. A start too big to keep changes nothing.
+    #[cfg(unix)]
+    #[spec("substrate/trust/015")]
+    #[test]
+    fn trust_015_the_branch_that_was_asked_for_last_is_shown() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let mut hub = TrustRequestHub::default();
+        let mut ask = |branch: &str, pane: &str| {
+            let mut asked = from_repository("feature", "d1");
+            asked.repository.as_mut().unwrap().branch = Some(branch.into());
+            let caller = RefusedCaller::new(pane, format!("{pane}-agent"), "start");
+            hub.raise_asked(asked, "start", Some(&caller))
+        };
+        assert_eq!(ask("main", "one"), (Raised::Pending, true));
+        assert_eq!(ask("release", "two"), (Raised::Pending, true));
+        assert_eq!(ask("release", "two"), (Raised::Pending, false));
+        let big = "b".repeat(MAX_KEPT_BYTES);
+        assert_eq!(ask(&big, "two"), (Raised::Full, false));
+
+        write_kept(dir.path(), &hub.kept());
+        let mut after = TrustRequestHub::default();
+        after.take_back(read_kept(dir.path()));
+        for hub in [&mut hub, &mut after] {
+            assert_eq!(hub.list().requests.len(), 1);
+            let start = hub.start_of(1, "d1").unwrap();
+            assert_eq!(start.branch.as_deref(), Some("release"));
+            assert_eq!(hub.waiting[&1].len(), 2);
+        }
     }
 
     /// Scenario: One agent waits for a team at one commit when another asks for it at a newer one. The older request closes and its agent is told so rather than that it was approved. A start too big for the list or for the deck's volume is not kept, whether an agent asks for it or it was in the file a restarted deck reads.

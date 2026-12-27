@@ -347,12 +347,32 @@ pub fn holds_credential(value: &str) -> bool {
     static BESIDE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]|\\[nrt]").expect("the pattern is valid")
     });
-    let mut text = BESIDE.replace_all(value, " ");
-    for _ in 0..=ESCAPE_ROUNDS {
-        if text
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    let token = |text: &str| {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
             .any(super::settings::is_credential_token)
-        {
+    };
+    decoded_holds(&BESIDE.replace_all(value, " "), token)
+}
+
+/// Whether `text` holds an address that says who signs in, with whatever
+/// stands before its `@`, a quote included, percent-escaped or not.
+fn names_who_signs_in(text: &str) -> bool {
+    static ADDRESS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        // In one that is escaped whole, `%2f` also stands between the parts of
+        // its path, so an `@` that is escaped as well is found once decoded.
+        regex::Regex::new(r"(?i)(?://|/%2f|%2f/)[^/?#\s]*(?:@|%40)|%2f%2f[^/?#\s]*@")
+            .expect("the pattern is valid")
+    });
+    decoded_holds(text, |text| ADDRESS.is_match(text))
+}
+
+/// Whether `found` finds something in `text`, or in it with its
+/// percent-escapes decoded up to [`ESCAPE_ROUNDS`] times. One that still
+/// holds escapes after that counts as found.
+fn decoded_holds(text: &str, found: impl Fn(&str) -> bool) -> bool {
+    let mut text = std::borrow::Cow::Borrowed(text);
+    for _ in 0..=ESCAPE_ROUNDS {
+        if found(&text) {
             return true;
         }
         match percent_decoded(&text) {
@@ -363,26 +383,28 @@ pub fn holds_credential(value: &str) -> bool {
     true
 }
 
-/// What stands for a word [`guarded`] hides.
+/// What stands for what [`guarded`] hides.
 pub const HIDDEN: &str = "(a value that looks like a credential)";
 
-/// `text` with each word that looks like a credential
-/// ([`holds_credential`]), or that is an address naming who signs in once its
-/// escapes are decoded, and who a plain address signs in as, replaced by
-/// [`HIDDEN`]: the deck refuses such a URL, branch or subdirectory before it
-/// is sent, and the host checks again what it prints.
+/// `text` with each word that looks like a credential ([`holds_credential`])
+/// replaced by [`HIDDEN`], and all of it when it holds an address that says
+/// who signs in, since a password may hold any character. The deck refuses
+/// such a URL, branch or subdirectory before it is sent, and the host checks
+/// again what it prints.
 pub fn guarded(text: &str) -> String {
-    let text = without_user_information(text);
+    if names_who_signs_in(text) {
+        return HIDDEN.to_string();
+    }
     let token =
         |c: char| c.is_ascii_graphic() && !matches!(c, '\'' | '"' | '`' | '(' | ')' | '<' | '>');
     let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
+    let mut rest = text;
     while let Some(start) = rest.find(token) {
         out.push_str(&rest[..start]);
         rest = &rest[start..];
         let end = rest.find(|c: char| !token(c)).unwrap_or(rest.len());
         let word = &rest[..end];
-        if holds_credential(word) || names_who_signs_in(word) {
+        if holds_credential(word) {
             out.push_str(HIDDEN);
         } else {
             out.push_str(word);
@@ -393,52 +415,7 @@ pub fn guarded(text: &str) -> String {
     out
 }
 
-/// `text` with what stands between the slashes of an address and the `@`
-/// before its host, each plain or percent-escaped, replaced by [`HIDDEN`]. It
-/// may hold any other character, a quote included. In an address with a slash
-/// of its own only another one, a `?` or a `#` ends it, since a password may
-/// hold an escaped slash; in one that is escaped whole, an escaped one does
-/// too.
-fn without_user_information(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    let (mut out, mut from) = (String::with_capacity(text.len()), 0);
-    let opening = |from: usize| {
-        let marks = ["//", "/%2f", "%2f/", "%2f%2f"].into_iter();
-        let found = marks.filter_map(|mark| Some((from + lower[from..].find(mark)?, mark)));
-        found.min()
-    };
-    while let Some((at, mark)) = opening(from) {
-        let start = at + mark.len();
-        let rest = &lower[start..];
-        let ends = |c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace();
-        let whole = &rest[..rest.find(ends).unwrap_or(rest.len())];
-        let escaped = match whole.find("%2f") {
-            Some(end) if mark == "%2f%2f" => &whole[..end],
-            _ => whole,
-        };
-        out.push_str(&text[from..start]);
-        from = start;
-        if let Some(at) = whole.rfind('@').max(escaped.rfind("%40")) {
-            out.push_str(HIDDEN);
-            from += at;
-        }
-    }
-    out.push_str(&text[from..]);
-    out
-}
-
-/// Whether `word`, decoded up to [`ESCAPE_ROUNDS`] times, is an address that
-/// says who signs in. One that still holds escapes after that is
-/// [`holds_credential`]'s.
-fn names_who_signs_in(word: &str) -> bool {
-    let decoded = std::iter::successors(percent_decoded(word), |text| percent_decoded(text));
-    decoded
-        .take(ESCAPE_ROUNDS)
-        .any(|text| without_user_information(&text) != text)
-}
-
-/// How many times [`holds_credential`] decodes a value's percent-escapes
-/// before it counts the value as a credential.
+/// How many times [`decoded_holds`] decodes a text's percent-escapes.
 const ESCAPE_ROUNDS: usize = 3;
 
 /// `text` with each `%` and two hex digits replaced by the byte they name,
@@ -555,13 +532,15 @@ impl RepositorySource {
             .filter(|name| !holds_credential(name))
     }
 
-    /// Whether any of its fields looks like a credential ([`holds_credential`]).
+    /// Whether any of its fields looks like a credential
+    /// ([`holds_credential`]), or its branch or subdirectory holds an address
+    /// that says who signs in. [`clone_url`] refuses a URL that does.
     fn holds_credential(&self) -> bool {
         holds_credential(&self.url)
             || [&self.branch, &self.subdirectory]
                 .into_iter()
                 .flatten()
-                .any(|value| holds_credential(value))
+                .any(|value| holds_credential(value) || names_who_signs_in(value))
     }
 }
 
@@ -927,7 +906,7 @@ mod tests {
         }
     }
 
-    /// Scenario: A person pastes a GitHub token into the repository URL's path, into Branch, or into Subdirectory, in each of the ways a URL separates its parts. Each start is refused before anything is sent or named, and the refusal does not repeat the token.
+    /// Scenario: A person pastes a GitHub token into the repository URL's path, into Branch, or into Subdirectory, in each of the ways a URL separates its parts, or an address with a password, escaped twice, into Branch or Subdirectory. Each start is refused before anything is sent or named, and the refusal does not repeat the token.
     #[spec("substrate/work/001")]
     #[test]
     fn work_001_a_token_in_a_repository_field_is_refused_without_repeating_it() {
@@ -962,6 +941,17 @@ mod tests {
             let refused = prepared(&start(Some(repository))).unwrap_err();
             assert_eq!(refused, LOOKS_LIKE_A_CREDENTIAL);
             assert!(!refused.contains("ghp_"), "{refused}");
+        }
+        // An address that says who signs in, as a branch or a folder.
+        let address = "https%253A%252F%252Falice%253As3cret%2540git.example.invalid/x";
+        for (branch, dir) in [(Some(address), None), (None, Some(address))] {
+            let repository = field(
+                "https://github.com/acme/widgets".into(),
+                branch.map(Into::into),
+                dir.map(Into::into),
+            );
+            let refused = prepared(&start(Some(repository))).unwrap_err();
+            assert_eq!(refused, LOOKS_LIKE_A_CREDENTIAL);
         }
         // A name that only begins like one is a name.
         assert!(prepared(&start(Some(source("https://github.com/acme/ghp_tools")))).is_ok());

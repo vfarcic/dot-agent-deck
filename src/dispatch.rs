@@ -1147,6 +1147,29 @@ pub(crate) fn dispatch_prompt(
 /// [`crate::spawn::post_seed`]), and nothing confirms the agent read it.
 pub const SPAWNED_OPENING: &str = "dispatch: spawned isolated";
 
+/// The name of a dispatch as the deck writes it down: one that looks like a
+/// credential is not, nor is one that a deck in a cluster refuses.
+pub(crate) fn name_to_write(on_a_cluster: bool, name: &str) -> String {
+    #[cfg(unix)]
+    if on_a_cluster && !crate::substrate::dispatch::is_a_name(name) {
+        return "(a refused name)".to_string();
+    }
+    #[cfg(not(unix))]
+    let _ = on_a_cluster;
+    crate::substrate::repository::guarded(name)
+}
+
+/// What came of the dispatch of `name`, as the deck keeps it: a name it does
+/// not write down ([`name_to_write`]) is not in it either.
+pub(crate) fn result_to_keep(name: &str, written: &str, message: &str) -> String {
+    if written == name {
+        return message.to_string();
+    }
+    message
+        .replace(name, written)
+        .replace(&sanitize_name(name), written)
+}
+
 /// Start the unit `signal` asks for: from a repository on a deck in a cluster
 /// ([`crate::substrate::dispatch`]), else in a folder of this machine
 /// ([`handle_dispatch_at`]).
@@ -2506,6 +2529,25 @@ mod tests {
     }
 
     // --- slug + path derivation ---
+
+    /// Audit of M9g, 1: what a deck writes down of a dispatch on a machine,
+    /// where a name is as free as ever.
+    #[test]
+    fn a_name_that_looks_like_a_token_is_not_written_down() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let message = format!("dispatch: the branch dispatch/{token} exists already");
+        let written = name_to_write(false, &token);
+        assert!(!written.contains(&token), "{written}");
+        let kept = result_to_keep(&token, &written, &message);
+        assert!(
+            !kept.contains(&token) && kept.ends_with("exists already"),
+            "{kept}"
+        );
+        for name in ["fix the build", "läuft: [x]"] {
+            assert_eq!(name_to_write(false, name), name);
+            assert_eq!(result_to_keep(name, name, name), name);
+        }
+    }
 
     #[test]
     fn sanitize_name_neutralizes_path_traversal_and_separators() {

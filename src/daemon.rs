@@ -9587,6 +9587,9 @@ async fn run_hook_loop_with_limits(
                                     }
                                 }
                                 DaemonMessage::Dispatch(signal) => {
+                                    let on_a_cluster = pty_registry.deck_kind().is_cluster();
+                                    let name =
+                                        crate::dispatch::name_to_write(on_a_cluster, &signal.name);
                                     info!(
                                         pane_id = %escape_id_for_log(&signal.pane_id),
                                         // The name arrives raw off the hook socket
@@ -9598,7 +9601,7 @@ async fn run_hook_loop_with_limits(
                                         // SOURCE of the two fields that finding
                                         // named, so it is escaped here too.
                                         name = %crate::config_validation::escape_field_for_log(
-                                            &signal.name,
+                                            &name,
                                             crate::config_validation::MAX_QUOTED_VALUE_CHARS,
                                         ),
                                         "Received dispatch signal"
@@ -9718,8 +9721,12 @@ async fn run_hook_loop_with_limits(
                                         dispatch_result_store.take(),
                                         &signal.pane_id,
                                         &caller_agent_id,
-                                        &signal.name,
-                                        &result.message,
+                                        &name,
+                                        &dispatch::result_to_keep(
+                                            &signal.name,
+                                            &name,
+                                            &result.message,
+                                        ),
                                         result.success,
                                         result.unit_id.clone(),
                                     )
@@ -9729,7 +9736,9 @@ async fn run_hook_loop_with_limits(
                                         room,
                                         &signal.pane_id,
                                         &caller_agent_id,
-                                        &signal.name,
+                                        // A machine's dispatcher reads its
+                                        // own name for the unit.
+                                        if on_a_cluster { &name } else { &signal.name },
                                         result.success,
                                         &result.message,
                                         record,

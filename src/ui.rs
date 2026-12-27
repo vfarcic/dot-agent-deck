@@ -66740,6 +66740,37 @@ mod config_drift_tests {
         }
     }
 
+    /// Scenario: On a deck in a cluster, a person closes one more coder of a team whose agents each have a sandbox. The question is about that agent alone: it says its sandbox is deleted, and shows no command that deletes the team's branches.
+    #[spec::spec("substrate/work/003")]
+    #[test]
+    fn work_003_the_question_of_one_role_names_no_branches() {
+        let mut snapshot = AppState::default();
+        for pane in ["1", "2"] {
+            snapshot.set_pane_placement(pane, pane, Default::default());
+        }
+        let tabs = TabManager::new(Arc::new(SeamPanes));
+        let plan = ClosePlan::Instance {
+            session_id: "two".into(),
+            pane_id: "2".into(),
+        };
+        let mut ui = UiState::new(DashboardConfig::default(), Default::default());
+        arm_close_confirmation(
+            &mut ui,
+            CloseConfirmState::default(),
+            CloseTarget::Session {
+                session_id: "two".into(),
+                agent_id: None,
+            },
+            plan.scope(),
+            close_preview_for_plan(&plan, &tabs, &snapshot),
+        );
+        let drawn = render_close_confirm_to_buffer(&ui.close_confirm, 100, 30);
+        let drawn: String = drawn.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(drawn.contains("Close this instance only?"), "{drawn}");
+        assert!(drawn.contains("sandbox"), "{drawn}");
+        assert!(!drawn.contains("git push"), "{drawn}");
+    }
+
     /// Issue #929: the close dialog says an instance closes alone.
     #[test]
     fn instance_close_dialog_says_only_the_instance_closes() {

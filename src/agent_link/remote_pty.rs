@@ -454,6 +454,13 @@ pub enum WakeTrigger {
 /// Told each change of a pane's link state.
 pub type LinkWatcher = Box<dyn Fn(LinkState) + Send + Sync>;
 
+#[cfg(test)]
+impl RemoteLaunch {
+    pub(crate) fn transport_for_test(&self) -> &Arc<dyn LinkTransport> {
+        &self.transport
+    }
+}
+
 impl std::fmt::Debug for RemoteLaunch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteLaunch")

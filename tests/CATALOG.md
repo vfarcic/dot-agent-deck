@@ -22579,14 +22579,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/work/001 — An agent starts from a repository's chosen branch and subdirectory.
 - **Layer:** fast unit (`src/substrate/repository.rs`, `src/agent_host/repo.rs`, `src/agent_link/remote_pty/tests.rs`), fast integration over a Unix socket (`tests/substrate_work.rs`), and L2 on the direct host stand-in (`tests/e2e_substrate_repository.rs`).
 - **Agent:** none; shell scripts and local git repositories, with no credential.
-- **Asserts:** the L2 test starts from a repository URL, selects a non-default branch and subdirectory, and reads a sentinel committed only there through the attached terminal. The agent's writes stay in its clone. A second agent, started through the client with a command of two lines, runs both. The unit tests check that the repository is turned into an HTTPS address without credentials, or refused without repeating it; what git says hides a token and who an address signs in as; the host clones the branch asked for, follows no redirect, and leaves nothing when a clone fails. Over the socket: a clone that fails ends the start with git's reason, stopping an agent ends a clone that hangs, what is typed during the clone reaches the agent, and an agent is not put to sleep while it clones.
+- **Asserts:** the L2 test starts from a repository URL, selects a non-default branch and subdirectory, and reads a sentinel committed only there through the attached terminal. The agent's writes stay in its clone. A second agent, started through the client with a command of two lines, runs both. The unit tests check that the repository is turned into an HTTPS address without credentials, or refused without repeating it; a branch or a subdirectory that is an address with a password is refused; of what git says, a token is hidden, and the whole line when it holds an address that says who signs in; the host clones the branch asked for, follows no redirect, and leaves nothing when a clone fails. Over the socket: a clone that fails ends the start with git's reason, stopping an agent ends a clone that hangs, what is typed during the clone reaches the agent, and an agent is not put to sleep while it clones.
 - **Does not assert:** an actor cloning through Substrate's gateway (`substrate/kind/004`), or a private repository on a real git host.
 - **Platform coverage:** mac+linux; `src/substrate/repository.rs` also on windows; the L2 test on linux.
 
 ##### substrate/work/003 — Closing an agent in Substrate says that its sandbox is deleted, and offers no worktree to keep.
-- **Layer:** L1 TUI render (`tests/render_close_confirmation.rs`), Vitest (`desktop/src/components/AgentOverviewStop.test.tsx`), and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`).
+- **Layer:** L1 TUI render (`tests/render_close_confirmation.rs`, `src/ui.rs`), Vitest (`desktop/src/components/AgentOverviewStop.test.tsx`), and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`).
 - **Agent:** none; a shell script.
-- **Asserts:** the TUI's close question, for a pane and for a tab, the desktop app's for a role and for an orchestration each say that the sandbox, or the sandboxes, and everything in them will be deleted, with no choice to keep a worktree; the desktop app offers no worktree to keep; the same questions about an agent on the deck's machine say nothing of a sandbox and keep the worktree choice; confirming in the TUI ends the agent.
+- **Asserts:** the TUI's close question, for a pane and for a tab, the desktop app's for a role and for an orchestration each say that the sandbox, or the sandboxes, and everything in them will be deleted, with no choice to keep a worktree; the desktop app offers no worktree to keep; the same questions about an agent on the deck's machine say nothing of a sandbox and keep the worktree choice; what a team leaves on the git host is in the question that closes the team, and not in one role's, the orchestrator's included, whose **Close orchestration** in the desktop app opens the team's; confirming in the TUI ends the agent.
 - **Does not assert:** the actor being deleted (`substrate/kind/001`).
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
@@ -22616,7 +22616,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/branches/003 — A prepared run gives each of its agents its branches.
 - **Layer:** fast unit (`src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** which host creates what, for a declared, a joined and an on-demand worker; the patterns of one start; the names in the lead's first message and in a task; two workers never get one branch, and one that comes back gets its own; a role added to the project file later belongs to the next start, not to the running team; the close question lists the run's branches, a joined worker's among them; an unusable pattern approves nothing.
+- **Asserts:** which host creates what, for a declared, a joined and an on-demand worker; the patterns of one start; the names in the lead's first message and in a task; two workers never get one branch, and one that comes back gets its own; a role added to the project file later belongs to the next start, not to the running team; the close question lists the run's branches, a joined worker's among them, whichever of the team is closed last; an unusable pattern approves nothing.
 - **Does not assert:** a push (`substrate/branches/002`).
 - **Platform coverage:** mac+linux.
 
@@ -22744,7 +22744,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/015 — A deck in a cluster lists an agent's unapproved start once, keeps it over a restart, and tells the agent the answer.
 - **Layer:** fast unit (`src/trust_requests.rs`, `src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; an approval shows and approves the commit that was asked for, and one that names another digest or comes after the answer is refused; hidden characters in what waits are written out; a start for another version replaces the one that waited, whose agents are told; an agent's command that holds a credential is not kept; the list stays within what one answer holds; a kept request comes back under its number after a restart, and one about a machine's project does not.
+- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; an approval shows and approves the commit that was asked for, and one that names another digest or comes after the answer is refused; hidden characters in what waits are written out; a start for another version replaces the one that waited, whose agents are told; the same start asked for again with another size or from another branch is still one request, and shows the last; an agent's command that holds a credential is not kept; the list stays within what one answer holds; a kept request comes back under its number after a restart, and one about a machine's project does not.
 - **Does not assert:** delivery into an inbox (`substrate/trust/018`).
 - **Platform coverage:** mac+linux.
 
@@ -22772,8 +22772,8 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/019 — Who signs in is hidden however often an address is escaped.
 - **Layer:** fast unit (`src/substrate/repository_review.rs`).
 - **Agent:** none.
-- **Asserts:** a name that is an address with a user and a password, percent-escaped two and three times, is hidden whole in what a person reads; one that is only escaped is shown.
-- **Does not assert:** an address escaped more often than the deck decodes.
+- **Asserts:** a name that is an address with a user and a password, percent-escaped two and three times or more often than the deck decodes, is hidden whole in what a person reads, also with a quote in the password; one that is only escaped is shown.
+- **Does not assert:** a password that holds a space.
 - **Platform coverage:** mac+linux+windows.
 
 #### substrate/sizes
@@ -22788,14 +22788,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/sizes/002 — A size that is not one is refused before anything starts.
 - **Layer:** fast unit (`src/substrate/sizes.rs`).
 - **Agent:** none.
-- **Asserts:** spaces and an empty number are taken; zero, a negative number, words, a thousand digits and what looks like a token are refused naming the number and not the value.
+- **Asserts:** spaces and an empty number are taken; zero, a negative number, words, a thousand digits, a one after a thousand zeros and what looks like a token are refused naming the number and not the value.
 - **Does not assert:** a maximum: there is none.
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/sizes/003 — A sandbox gets the size of whoever is closest to its start.
 - **Layer:** fast unit (`src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** a person's number goes over an orchestrator's, that over the agent's that started the team, that over the project file's, and that over the deck's default; a changed size in the project file is said at the start and asks nobody.
+- **Asserts:** a person's number goes over an orchestrator's, that over the agent's that started the team, that over the project file's, and that over the deck's default; a changed size in the project file is said at the start and asks nobody; the launch of a sandbox is made with that size, the deck's filling what it leaves open.
 - **Does not assert:** the limits an actor gets (`substrate/kind/036`).
 - **Platform coverage:** mac+linux.
 
@@ -22839,7 +22839,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/dispatch/003 — What a cluster deck cannot start from is refused.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
 - **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
-- **Asserts:** a folder, no repository and a size of zero are each refused with what to do, and nothing starts.
+- **Asserts:** a folder, no repository, a size of zero, and a name that looks like a token, holds a message's marks or is longer than 80 characters are each refused with what to do, and nothing starts; the refused names are in no message, log or file of the deck.
 - **Does not assert:** a repository on a machine deck (a unit test in `src/dispatch.rs`).
 - **Platform coverage:** Linux.
 
@@ -23418,7 +23418,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/049 — A pane restart retires the old run's unconfirmed messages.
 - **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), three registries in turn over one served agent host and one actor map, through `adopt_saved_agents` and `respawn_agent_for_pane`.
 - **Agent:** shell stand-in on an agent host.
-- **Asserts:** after a daemon takes back an agent naming one unconfirmed message and its pane is restarted, the saved entry is the next generation with no unconfirmed messages, on disk too, and the new run is not reported taken back; a count read for the run before the restart writes nothing; the daemon after that takes the new run back naming no message, with no inbox change in between.
+- **Asserts:** after a daemon takes back an agent naming one unconfirmed message and its pane is restarted, the saved entry is the next generation with no unconfirmed messages, on disk too, and the new run is not reported taken back; a count read for the run before the restart writes nothing; the daemon after that takes the new run back naming no message, with no inbox change in between; the agent that started as a dispatcher is none after the pane restart, for the next daemon as well.
 - **Does not assert:** a pane restart whose start fails, which puts the whole saved entry back as it was.
 - **Platform coverage:** Linux.
 
@@ -23469,6 +23469,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none (`cat` stand-ins that keep their ids).
 - **Asserts:** the file is kept as it was under another name; the orchestrator gets one message that open tasks may be lost; tasks are saved again from then on.
 - **Does not assert:** which adopted agents are orchestrators (`src/team_restore.rs`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/076 — A dispatched agent's first task waits again after a deck restart.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** over two restarts the task waits once, under the id it had; once confirmed, no restart brings it back.
+- **Does not assert:** a deck that dies between the agent's start and the save, before the start was answered.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/077 — A report cut off by a deck restart can be sent again.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), and `src/dispatched_units.rs` for what counts as finished.
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** a unit marked as finished whose report was not saved is unfinished after the restart; `work-done` is taken, and the dispatcher gets the report once.
+- **Does not assert:** a real agent running `work-done` again.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/078 — A finished unit is still answered after a deck restart.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** the same `work-done` again is answered as taken and adds no message; a corrected report arrives as an update; after another restart each of the two waits once under its own id.
+- **Does not assert:** a unit whose panes were closed before the restart.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/restart/073 — A team from a repository goes on after its deck is killed.

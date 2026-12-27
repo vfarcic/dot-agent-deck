@@ -317,6 +317,9 @@ pub(super) fn hidden_characters_refused(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The most characters a CPU or memory number is written with.
+const MAX_SIZE_CHARS: usize = 64;
+
 /// `value`, trimmed by the caller, as `key` stores it, or why it is refused;
 /// one with a control or direction character is (PRD #2662 M5c fix round 4,
 /// A4-2). A stored value it refuses is treated as unset by [`resolve`].
@@ -338,6 +341,11 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
             v @ ("on" | "off") => Ok(v.to_string()),
             _ => Err("it is not on or off".into()),
         },
+        // A thousand zeros before the number are a valid number. This is no
+        // maximum size.
+        "size.cpu" | "size.memory" if value.len() > MAX_SIZE_CHARS => {
+            Err(format!("it is longer than {MAX_SIZE_CHARS} characters"))
+        }
         "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
         "size.memory" => parse_bytes(value).map(|_| value.to_string()),
         "sleep_after" => parse_sleep_after(value).map(|_| value.to_string()),

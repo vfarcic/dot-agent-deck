@@ -185,7 +185,9 @@ fn dispatch_002_a_team_waits_for_a_person_and_then_starts() {
     cli(&deck, &boss, &line, "SECOND");
     let said = told(&deck, "boss", "dispatch: spawned isolated");
     assert!(
-        said.contains("orchestration 'feature' for 'gadget'"),
+        said.contains(
+            "orchestration [UNTRUSTED-ROLE-LABEL: feature :END-UNTRUSTED-ROLE-LABEL] for 'gadget'"
+        ),
         "{said}"
     );
     let base = branch(&said, "feature");
@@ -202,7 +204,7 @@ fn dispatch_002_a_team_waits_for_a_person_and_then_starts() {
     assert!(task.contains(&base), "{task}");
 }
 
-/// Scenario: On a cluster deck an agent dispatches with a folder, with a size that is none and with no repository, and on a deck on a machine with a repository. Each is refused in words that say what to do, and nothing starts.
+/// Scenario: On a cluster deck an agent dispatches with a folder, with a size that is none, with no repository, and under a name that looks like a token, holds a message's marks or is too long. Each is refused in words that say what to do, nothing starts, and the refused names are in no message, log or file of the deck.
 #[spec("substrate/dispatch/003")]
 #[test]
 fn dispatch_003_what_a_deck_cannot_start_from_is_refused() {
@@ -227,6 +229,36 @@ fn dispatch_003_what_a_deck_cannot_start_from_is_refused() {
         "boss",
         "dispatch: CPU: it is not more than zero. Nothing was started.",
     );
+    // Refused wherever the name could be written down.
+    let token = format!("ghp_{}", "a".repeat(36));
+    for (name, mark) in [
+        (token.clone(), "TOKEN"),
+        ("a: [dot-agent-deck message]".into(), "MARKS"),
+        ("n".repeat(81), "LONG"),
+    ] {
+        let line = format!("dispatch '{name}' {FROM} --single --task x");
+        cli(&deck, &boss, &line, mark);
+        let ask = || {
+            let mail = messages(&deck.socket, "boss").into_iter();
+            let text = |m: Value| m["text"].as_str().unwrap_or_default().to_string();
+            mail.map(text)
+                .filter(|t| t.contains("the name of a dispatch"))
+                .count()
+        };
+        let seen = ["TOKEN", "MARKS", "LONG"].iter().position(|m| *m == mark);
+        assert!(wait(|| ask() == seen.unwrap() + 1), "{}", deck.log());
+        for said in messages(&deck.socket, "boss") {
+            assert!(!said.to_string().contains(&name), "{said}");
+        }
+        assert!(!deck.log().contains(&name), "{}", deck.log());
+    }
+    let state = deck.root.join("state");
+    let kept = std::process::Command::new("grep")
+        .args(["-rlF", &token])
+        .arg(&state)
+        .output()
+        .unwrap();
+    assert!(state.is_dir() && kept.stdout.is_empty(), "{kept:?}");
     assert_eq!(records(&deck).len(), 1, "nothing was started");
 }
 

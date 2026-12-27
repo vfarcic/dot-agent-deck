@@ -30,8 +30,19 @@ const NO_FOLDERS: &str = "this deck runs its agents in Substrate and has no fold
 const NEEDS_A_REPOSITORY: &str = "this deck starts work from a repository: add `--repo <url>`. \
      Nothing was started.";
 
-const NAME_HOLDS_A_CREDENTIAL: &str = "the name looks like it holds a credential (a token or a \
-     key), and it would be part of a branch's name. Nothing was started.";
+/// The longest name a unit has.
+const MAX_NAME_CHARS: usize = 80;
+
+/// Never the name, which may be a token.
+const NOT_A_NAME: &str = "the name of a dispatch is at most 80 letters (a-z, A-Z), digits, \
+     spaces, `-`, `_` and `.`, and it must not look like a token or a key. Nothing was started.";
+
+/// Whether a unit can be called `name`: it becomes part of a branch's name,
+/// and the deck writes it into its log, its files and its own messages.
+pub(crate) fn is_a_name(name: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.');
+    name.len() <= MAX_NAME_CHARS && name.chars().all(plain) && !holds_credential(name)
+}
 
 /// The deck cuts a longer report, and what it was cut from stays in the
 /// unit's sandbox.
@@ -70,6 +81,8 @@ pub(crate) async fn start(
         Ok((message, unit_id)) => (true, message, unit_id),
         Err(why) => (false, format!("dispatch: {why}"), None),
     };
+    // It can name a role of the project file.
+    let message = crate::inbox_hub::defuse_markers(&message);
     DispatchResult {
         worktree_dir: PathBuf::new(),
         success,
@@ -87,6 +100,9 @@ async fn start_unit(
     from: Place<'_>,
 ) -> Result<(String, Option<String>), String> {
     let registry = &ctx.registry;
+    if !is_a_name(name) {
+        return Err(NOT_A_NAME.into());
+    }
     if super::removal::is_removing() {
         return Err(super::removal::BEING_REMOVED.into());
     }
@@ -94,9 +110,6 @@ async fn start_unit(
     // Before the repository is read.
     let nothing = |why: String| format!("{why}. Nothing was started.");
     let size = from.size.map(sizes::checked).transpose().map_err(nothing)?;
-    if holds_credential(name) {
-        return Err(NAME_HOLDS_A_CREDENTIAL.into());
-    }
     let chosen = dispatch::resolve_chosen_launch(launch).map_err(nothing)?;
     let shape = dispatch::shape_for_chosen_launch(chosen.is_some(), shape).map_err(nothing)?;
 
@@ -305,7 +318,7 @@ struct Said<'a> {
 /// What the dispatcher is answered about a unit that started.
 fn said(of: Said<'_>) -> String {
     let what = match of.team {
-        Some(team) => format!("orchestration '{}'", visible(team)),
+        Some(team) => format!("orchestration {}", crate::state::quote_untrusted_role(team)),
         None => "agent".to_string(),
     };
     let from = place(of.found);
@@ -391,7 +404,9 @@ pub(crate) async fn targets(
             format!("The deck could not list what it can start: {why}"),
         ),
     };
-    let content = crate::inbox::Content::from_deck("dispatch-targets", subject, text);
+    let mut content = crate::inbox::Content::from_deck("dispatch-targets", subject, text);
+    // Its names are the project file's.
+    content.body_trust = crate::inbox::BodyTrust::Untrusted;
     let to = crate::inbox::Recipient::bound(pane, caller_agent);
     if let Err(error) = crate::inbox_hub::post_to_live(registry, to, content) {
         tracing::warn!(pane, %error, "a listing of dispatch targets was not posted");

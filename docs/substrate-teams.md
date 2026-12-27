@@ -72,7 +72,7 @@ A **dispatcher** is an agent you talk to that starts other work when you ask it 
 1. Open **New agent**, give the **Repository**, and under **Start** choose **a dispatcher**. Give its **Command**, such as `claude`, then press **Review** and **Start**.
 2. Ask it to start something: *"Start a team on the login timeout bug, with 16Gi of memory."* It asks you whether you want one agent or one of the repository's teams, and runs `dot-agent-deck dispatch`.
 3. The first time, the deck shows `1 approval waiting`. Open it, read what would run, and press **Approve**. The dispatcher is told, and starts the unit. Later units that run the same start without asking, until something in [the list below](#what-asks-you-again-and-what-is-only-listed) changes.
-4. The dispatcher tells you which repository the unit was started from, its size, and the branch its work goes to: `deck/<name>/<run>` for one agent, the base branch for a team.
+4. The dispatcher tells you which repository the unit was started from, its size, and the branch its work goes to: `deck/<name>/<run>` for one agent, the base branch for a team. The `<name>` is the one the dispatcher gave the unit: up to 80 letters (a–z), digits, spaces, `-`, `_` and `.`.
 5. When the unit is done, its report arrives in the dispatcher's conversation. Take the work from the branch it names.
 6. Ask the dispatcher to close the unit, or close it yourself. That deletes its sandboxes with everything not pushed, and the answer gives the command that deletes the branches it may have left.
 
