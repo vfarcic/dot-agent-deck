@@ -1356,12 +1356,19 @@ jobs:
       # and a slow transfer usually goes faster on a fresh connection. So the
       # first attempt gets a short limit and a second attempt a long one; a
       # failure that survives both still fails the shard.
+      #
+      # The pause is for GitHub not answering at all: on 2026-12-27 both attempts,
+      # one right after the other, ended in ETIMEDOUT within 4.5 minutes, so it is
+      # longer than that. With both limits used up it still leaves the tests 30 of
+      # the job's 60 minutes, less the set-up.
       - id: download-archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 5
         continue-on-error: true
         with:
           name: e2e-archive
+      - if: steps.download-archive.outcome != 'success'
+        run: sleep 300
       - if: steps.download-archive.outcome != 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 20
