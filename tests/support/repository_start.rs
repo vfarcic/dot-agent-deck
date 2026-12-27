@@ -113,7 +113,8 @@ pub fn approve_and_start(socket: &Path, body: Value) -> Value {
     }
 }
 
-/// `body` once a person approved what it would start; the refusal otherwise.
+/// `body` once a person approved what it would start, with its size, which the
+/// preparation takes and the start does not; the refusal otherwise.
 pub fn approved(socket: &Path, mut body: Value) -> Result<Value, Value> {
     let resolved = reading(
         socket,
@@ -124,10 +125,11 @@ pub fn approved(socket: &Path, mut body: Value) -> Result<Value, Value> {
         return Err(resolved);
     }
     let found = &resolved["resolved_repository"];
+    let size = body.as_object_mut().unwrap().remove("size");
     let prepared = reading(
         socket,
         json!({"op":"prepare-repository-orchestration", "repository":body["repository"],
-            "command":body["command"], "agent_type":body["agent_type"],
+            "command":body["command"], "agent_type":body["agent_type"], "size":size,
             "commit":found["commit"], "digest":found["starts"][0]["digest"],
             "approve":found["starts"][0]["revision"]}),
     );
