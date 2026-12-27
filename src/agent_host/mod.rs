@@ -75,7 +75,8 @@ pub const E2E_DROP_LINK_FILE: &str = "e2e-drop-link";
 /// In an `e2e` build only: the host keeps this JSON file in its state
 /// directory current — `attached`, `attaches` (attaches accepted since
 /// boot), `state` (`empty`, `running` or `exited`), `generation`,
-/// `out_tail` and `in_applied` — so a test can watch the host directly.
+/// `out_tail`, `in_applied` and `size` (the rows and columns of the agent's
+/// terminal, or of the one it starts on) — so a test can watch the host directly.
 pub const E2E_STATUS_FILE: &str = "e2e-host-status.json";
 
 /// In an `e2e` build, in the host's state directory: hold each answer to the
@@ -929,6 +930,7 @@ async fn watch_drop_link(host: Arc<Host>) {
             "out_tail": host.link.out_range().1,
             "in_applied": host.link.applied(),
             "allow": host.net.allow_list(),
+            "size": host.agent.size(),
         })
         .to_string();
         if status != written {

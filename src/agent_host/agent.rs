@@ -610,6 +610,16 @@ impl AgentSlot {
             preparing.size = Some((rows, cols));
         }
     }
+
+    /// The rows and columns last applied, for [`super::E2E_STATUS_FILE`].
+    #[cfg(feature = "e2e")]
+    pub fn size(&self) -> Option<(u16, u16)> {
+        let inner = self.lock();
+        match &inner.running {
+            Some(running) => running.master.get_size().ok().map(|s| (s.rows, s.cols)),
+            None => inner.preparing.as_ref()?.size,
+        }
+    }
 }
 
 impl Running {

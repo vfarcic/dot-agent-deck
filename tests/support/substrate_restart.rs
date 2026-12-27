@@ -130,6 +130,32 @@ impl Drop for Frozen {
     }
 }
 
+/// Ends the deck's agent hosts when the test ends, passed or not. A deck that
+/// is stopped leaves its hosts to the next one, and a host asleep is stopped
+/// with `SIGSTOP`, so it would outlive the test for good.
+#[allow(dead_code)]
+pub struct EndsHosts(Vec<i32>);
+
+#[allow(dead_code)]
+impl EndsHosts {
+    pub fn of(deck: &common::TuiDeck) -> Self {
+        Self(agent_host_pids(deck))
+    }
+}
+
+impl Drop for EndsHosts {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            // SAFETY: signals to a process this test's deck started. A host
+            // ends its agent, stopped or not, when it is told to end.
+            unsafe {
+                libc::kill(*pid, libc::SIGCONT);
+                libc::kill(*pid, libc::SIGTERM);
+            }
+        }
+    }
+}
+
 /// Puts the deck's state directory back to writable when the test ends,
 /// passed or not, so the fixture's teardown can remove it.
 pub struct Writable(pub std::path::PathBuf);

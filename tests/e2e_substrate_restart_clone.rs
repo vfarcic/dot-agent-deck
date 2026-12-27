@@ -89,6 +89,15 @@ impl HeldClone {
         std::fs::remove_file(self.deck.root.join("hold")).unwrap();
     }
 
+    /// The size the agent's host has for the agent's terminal.
+    fn host_size(&self) -> serde_json::Value {
+        let status = self
+            .home
+            .with_file_name(dot_agent_deck::agent_host::E2E_STATUS_FILE);
+        let status = std::fs::read(status).unwrap_or_default();
+        serde_json::from_slice::<serde_json::Value>(&status).unwrap_or_default()["size"].take()
+    }
+
     fn placement(&self) -> Option<PlacementView> {
         crate::common::agent_records_on(&self.deck.socket)
             .into_iter()
@@ -161,13 +170,12 @@ fn restart_054_a_start_still_cloning_goes_on_after_the_deck_is_replaced() {
             .block_on(held.client.attach_as_viewer(&held.id, Some((31, 97))))
             .unwrap();
         held.rt.block_on(pane.write_input(b"after\n")).unwrap();
-        // The next daemon tells the agent's host the client's size once it is
-        // linked to it, which a busy machine can put after the clone.
+        // A busy machine can bring the client's size to the host only after
+        // the clone, and the agent then starts at the old one.
         assert!(
-            wait(|| held
-                .placement()
-                .is_some_and(|at| at.link == LinkView::Connected)),
-            "the next daemon is linked to the agent's host"
+            wait(|| held.host_size() == serde_json::json!([31, 97])),
+            "the host has the client's size: {}",
+            held.host_size()
         );
         held.release();
         let seen = held.shown(&mut pane, Some("GOT:after"));
