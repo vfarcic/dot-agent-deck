@@ -138,8 +138,9 @@ instructions.
 <OFF-LIMITS>
 
 MOST OFTEN GOT WRONG:
-- Change only files your mode owns: run pick-area.sh <MODE> --check, with --off-limits, before
-  every commit, and revert every OUTSIDE= and OFF_LIMITS= file.
+- Change only files your mode owns: before every commit run
+  pick-area.sh <MODE> --check --off-limits .dot-agent-deck/cleanup-off-limits.txt
+  and revert every OUTSIDE= and OFF_LIMITS= file.
 - No concrete, checkable benefit means no change.
 - At most 300 changed lines, no behaviour change, no changelog fragment.
 
@@ -190,7 +191,7 @@ It prints `FILE=`, `LINE=` and `SOURCE=`:
 
 The draw is weighted by file size. It skips files that an open PR or a running unit on this machine touches, files the 20 most recent `cleanup` PRs touched, and off-limits files. Findings skip the first and last of those.
 
-**If the area holds nothing worth changing, take another, at most three in all**: another `TARGET=` line, or, once every finding is judged, a draw without `--findings`. Report each area. Do not lower the bar to fill the run.
+**If the area holds nothing worth changing, take another, at most three in all**: another `TARGET=` line, or, once every finding is judged, a draw without `--findings` (`pick-area.sh code --off-limits .dot-agent-deck/cleanup-off-limits.txt`). Report each area. Do not lower the bar to fill the run.
 
 ### 2. What to look for, by mode
 
@@ -213,7 +214,7 @@ The draw is weighted by file size. It skips files that an open PR or a running u
 
 ### 3. Prove there is no behaviour change
 
-- **code:** run the gates and the tests covering the area, and for `desktop/` its own runners: `pnpm --dir desktop test`, `pnpm --dir desktop test:browser` and `pnpm --dir desktop test:driver`. No test file outside your set may change to make them pass; `pick-area.sh code --check` confirms it.
+- **code:** run the gates and the tests covering the area, and for `desktop/` its own runners: `pnpm --dir desktop test`, `pnpm --dir desktop test:browser` and `pnpm --dir desktop test:driver`. No test file outside your set may change to make them pass; `pick-area.sh code --check --off-limits .dot-agent-deck/cleanup-off-limits.txt` confirms it.
 - **tests:** prove by mutation that the coverage of **every test you delete or merge** survives, as the next section says.
 - **instructions:** quote in the PR body the code or command output that makes each corrected statement true. Then compare the old text with the new, looking only for lost facts, and list each fact you removed with its reason. A moved paragraph keeps its facts, and the link to it resolves.
 
@@ -241,7 +242,7 @@ The mutation in the PR body's table goes through these steps:
 2. Re-introduce it in the production code, in your working tree only. It is never committed.
 3. Run the removed test against it and show that it goes red.
 4. Run the surviving tests and show that **at least one goes red**, by name. If none does, the test was not redundant: keep it.
-5. Revert the defect (`git restore <file>`) and confirm that `pick-area.sh tests --check` prints no `OUTSIDE=` or `OFF_LIMITS=` line.
+5. Revert the defect (`git restore <file>`) and confirm that `pick-area.sh tests --check --off-limits .dot-agent-deck/cleanup-off-limits.txt` prints no `OUTSIDE=` or `OFF_LIMITS=` line.
 
 **Respect the catalog.** Never renumber a catalog ID or reuse a removed one. Every ID needs a test or an allowlist entry, every annotation needs a catalog entry, and every `#[spec]` test keeps its `/// Scenario:` comment. Run `cargo xtask linkage-check` whenever you touch `tests/` or a `#[spec]` test. Report the wall-clock of every test you touched, before and after, and run any lane-2 test you changed with `cargo test-e2e-live <filter>`.
 

@@ -139,7 +139,9 @@ git branch --list "agent/dispatch-verify-pr-$n" "agent/dispatch-verify-pr-$n-*" 
       case "$(readlink "$p/cwd" 2>/dev/null)" in "$wt"|"$wt"/*) echo "${p#/proc/}" ;; esac
     done)
   else
-    pids=$(lsof -a -d cwd -Fpn 2>/dev/null \
+    cwds=$(lsof -a -d cwd -Fpn 2>/dev/null)   # may exit 1 and still list; judge by what it listed
+    if ! printf '%s\n' "$cwds" | grep -q '^n/'; then echo "UNKNOWN $claim $wt (lsof listed nothing)"; continue; fi
+    pids=$(printf '%s\n' "$cwds" \
            | awk -v w="$wt" '/^p/{p=substr($0,2)} /^n/{d=substr($0,2); if (d==w || index(d, w "/")==1) print p}')
   fi
   if [ -n "$pids" ]; then echo "LIVE $claim $wt"; else echo "DEAD $claim $wt"; fi
@@ -149,6 +151,7 @@ done
 - **Keep both patterns exact-or-dash** (`-$n` and `-$n-*`): `-$n*` would match PR 465's unit for PR 46. **Keep the empty-`$wt` guard**: with an empty path, every process on the machine matches and every PR looks claimed.
 - **Never judge liveness by a directory's modification time.** An agent waiting on CI writes nothing for hours.
 - **`LIVE`:** skip the PR and name the unit, so that the runner can go to its tab.
+- **`UNKNOWN`:** the check could not run, so a unit may be alive. Do not dispatch, and remove nothing; report the PR as `live work unknown`.
 - **`DEAD`, or nothing printed:** free to dispatch, under a new name (step 6).
 - This answers whether a unit is running now on this machine. No branch does not mean the PR was never verified, so do not report it as that.
 
@@ -293,7 +296,7 @@ Read `UNKNOWN` as taken. Keep to letters, digits and dashes, because `dispatch` 
 
 **If the name is taken, or `dispatch` refuses it, choose another**, such as `verify-pr-<number>-<MMDD>-<HHMM>`. Never remove a worktree or a branch to free a name. Do not "pull latest" into an old unit's worktree either: it is that agent's workspace and not a checkout of the PR.
 
-**Only when the user explicitly asks for a clean re-run**, show what will be destroyed (the worktree path, the branch, and `git log --oneline agent/dispatch-<name> ^origin/main`), confirm with step 3b that nothing is alive in it and that its report has been read, and then remove the worktree before the branch:
+**Only when the user explicitly asks for a clean re-run**, show what will be destroyed (the worktree path, the branch, and `git log --oneline agent/dispatch-<name> ^origin/main`), confirm with step 3b that nothing is alive in it (`UNKNOWN` does not confirm it) and that its report has been read, and then remove the worktree before the branch:
 
 ```bash
 git worktree remove ../<repo>-dispatch-<name>
