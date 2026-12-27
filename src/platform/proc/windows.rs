@@ -1023,8 +1023,10 @@ impl<'p> Parameters<'p> {
 fn wide(bytes: &[u8]) -> std::ffi::OsString {
     use std::os::windows::ffi::OsStringExt as _;
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|unit| u16::from_ne_bytes([unit[0], unit[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|unit| u16::from_ne_bytes(*unit))
         .collect();
     std::ffi::OsString::from_wide(&units)
 }
@@ -1036,15 +1038,22 @@ fn variables_in(bytes: &[u8]) -> Option<Vec<(std::ffi::OsString, std::ffi::OsStr
     let mut variables = Vec::new();
     let mut rest = bytes;
     loop {
-        let end = rest.chunks_exact(2).position(|unit| unit == [0, 0])? * 2;
+        let end = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .position(|unit| *unit == [0, 0])?
+            * 2;
         if end == 0 {
             return Some(variables);
         }
         let entry = &rest[..end];
         if let Some(equals) = entry
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .skip(1)
-            .position(|unit| unit == [b'=', 0])
+            .position(|unit| *unit == [b'=', 0])
         {
             let equals = (equals + 1) * 2;
             variables.push((wide(&entry[..equals]), wide(&entry[equals + 2..])));
