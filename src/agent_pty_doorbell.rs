@@ -2130,13 +2130,17 @@ impl AgentPtyRegistry {
     pub(crate) fn log_typed_input_held(&self, pane_id: &str, agent_id: &str, delivery_id: &str) {
         let held = {
             let inner = self.inner.lock();
-            inner.agents.get(agent_id).map(|agent| {
-                (
-                    Arc::clone(&agent.gate),
-                    Arc::clone(&agent.ingress),
-                    Arc::clone(&agent.bus),
-                )
-            })
+            inner
+                .agents
+                .get(agent_id)
+                .filter(|agent| agent.pane_id_env.as_deref() == Some(pane_id))
+                .map(|agent| {
+                    (
+                        Arc::clone(&agent.gate),
+                        Arc::clone(&agent.ingress),
+                        Arc::clone(&agent.bus),
+                    )
+                })
         };
         let Some((gate, ledger, bus)) = held else {
             return;

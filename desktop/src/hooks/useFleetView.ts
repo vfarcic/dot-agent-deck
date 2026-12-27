@@ -143,7 +143,7 @@ export function useFleetView({ runtime, openAgent, openReference }: {
   const latest = useRef({ fleetViews, runtime, picked, expanded, openAgent, openReference });
   latest.current = { fleetViews, runtime, picked, expanded, openAgent, openReference };
 
-  /* Read one agent's Brief again, for what a press just changed in it, rather than wait for the deck's doorbell. */
+  /* Read one agent's Brief again, for a Refresh or what a press just changed in it, rather than wait for the deck's doorbell. */
   const reread = useCallback((deckId: string, { dispatcherPaneId, agentId, incarnation }: Pick<FleetDispatcher, "dispatcherPaneId" | "agentId" | "incarnation">) => {
     void latest.current.runtime.getBrief?.(dispatcherPaneId, agentId, deckId, incarnation).catch(() => undefined);
   }, []);
@@ -159,7 +159,11 @@ export function useFleetView({ runtime, openAgent, openReference }: {
     const say = (text: string | undefined) => {
       if (refreshes.current.get(key) === turn && by?.current() !== false) noticeAt(key, text);
     };
-    void request(dispatcher.dispatcherPaneId, by?.agentId ?? dispatcher.agentId, true, deckId, by === undefined ? dispatcher.incarnation : by.incarnation).then(
+    const agentId = by?.agentId ?? dispatcher.agentId;
+    const incarnation = by === undefined ? dispatcher.incarnation : by.incarnation;
+    /* The page the deck holds is read again too: a deck that declines the request rings no doorbell, so a page that could not be read would stay marked out of date. */
+    reread(deckId, { dispatcherPaneId: dispatcher.dispatcherPaneId, agentId, incarnation });
+    void request(dispatcher.dispatcherPaneId, agentId, true, deckId, incarnation).then(
       /* The deck asks no agent twice while a request is unanswered; say so, rather than read as asked. */
       (answer) => {
         say(answer.asked ? undefined : FLEET_REFRESH_SKIPPED);
@@ -171,7 +175,7 @@ export function useFleetView({ runtime, openAgent, openReference }: {
       },
     );
     return undefined;
-  }, [noticeAt]);
+  }, [noticeAt, reread]);
 
   /* The control a press acts on: the view a dispatcher shows now. */
   const controlOf = useCallback((deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string): FleetControlIdentity | undefined => {

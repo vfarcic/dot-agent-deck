@@ -42,7 +42,7 @@ A page too large to draw (over 128 KiB) shows a note asking for a smaller one: a
 
 An agent's questions and permission prompts are answered in its terminal, never in Brief. While an agent waits on you there, its **Terminal** tab reads **Needs you**, in amber, whichever tab you are on. It goes when the agent stops waiting.
 
-If you have pressed a button in the page and the agent then needs you, a line under the page says that it **needs you in its terminal**, with **Open Terminal**, which takes you there.
+If the agent needs you before it has finished with a button you pressed, a line under the page says that it **needs you in its terminal**, with **Open Terminal**, which takes you there. The line stays when the agent updates its page meanwhile, and goes when the agent stops waiting.
 
 **Needs you** follows the agent's status: **Needs input** or **Blocked** ([Which agents report which status](session-management.md#which-agents-report-which-status)). Agents report these differently, so for some of them check the terminal yourself:
 
@@ -73,7 +73,7 @@ The button shows an icon for its press. Point at it to read why; under the page 
 | A turning circle, teal | Sending | Nothing |
 | An hourglass, dashed amber edge | Waiting until the agent is idle, or an earlier press has gone | Nothing, or **Cancel** it under the page |
 | A warning triangle and a reason, such as **You have text in its input box** | Waiting for you to sort something out in the agent's terminal | Do that, or **Cancel** |
-| A warning triangle after it was delivered | The agent is asking you something in its terminal, or stopped with an error | Open its terminal |
+| A warning triangle after it was delivered | The agent is asking you something in its terminal, is blocked, or stopped with an error | Open its terminal |
 | A turning gear, teal | Delivered, and the agent is working on it | Nothing |
 | A check, green | Delivered, and the deck has not seen the agent work on it | Nothing |
 | A check in circling arrows and **Finished without an update** | The agent stopped working without updating its page | Press **Refresh** |

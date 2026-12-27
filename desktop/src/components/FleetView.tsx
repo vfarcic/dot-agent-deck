@@ -10,7 +10,7 @@ import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingComm
 import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, fleetPageButtons, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTooLarge, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
 import { FLEET_REFUSED_STALE_VIEW, newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
-import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
+import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedDelivered, fleetListedMayArrive, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
 import { fleetListedDeliveries } from "../lib/fleetNotSent";
 import { fleetPressButton, fleetPressHolding, fleetPressOnButton, fleetStructuredKey, type FleetKeptPress, type FleetPressedButton } from "../lib/fleetPressHold";
 import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, fleetPressTaken, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
@@ -1355,8 +1355,8 @@ function pageListedStageOf(press: PagePress, listed: FleetDelivery | undefined, 
 /**
  * PRD #2737 — the stage of a page press, with what the dispatcher does once it is delivered (the decisions of 2026-12-19
  * on PR #2918): during the first stretch after the delivery in which the dispatcher is busy or waits on the user,
- * Working, across its own updates of the page, or needs-you while it asks the user something in its pane or stopped
- * with an error, whatever views arrived since. Once that stretch ends the press is answered for good (`answered`): a
+ * Working, across its own updates of the page, or needs-you while it asks the user something in its pane, is blocked or
+ * stopped with an error, whatever views arrived since. Once that stretch ends the press is answered for good (`answered`): a
  * view newer than the one it was first seen delivered in is the dispatcher's answer and the mark goes; with none it finished without an
  * update. A press the dispatcher was never seen busy on reads Delivered, or nothing once a newer view arrived. One that
  * was not sent reads so until a view newer than the one shown when that was first seen. `view` is the view shown now
@@ -2742,16 +2742,21 @@ function keyedSet<T>(current: ReadonlyMap<string, T>, key: string, value: T | un
 }
 
 /**
- * PRD #3014 — whether something of the page shown was pressed and may be why
- * the agent now waits for the user: a press kept of this view, or one the deck
- * lists for it.
+ * PRD #3014 — whether a press may be why the agent now waits for the user: one
+ * still on its way, or that the agent took and has not stopped working on
+ * since, whatever pages it sent meanwhile. A press it finished with, or that
+ * was not sent, is not. One only the deck's list knows (made before the app
+ * started, or in another window) counts while the page it was made in is shown.
  */
-function pressedInView(dispatcher: FleetDispatcher, controls: FleetDeckControls): boolean {
+function pressMayNeedUser(dispatcher: FleetDispatcher, controls: FleetDeckControls): boolean {
   if (!dispatcher.view) return false;
   const { revision } = dispatcher.view;
-  const viewKey = fleetViewKey(dispatcher);
-  return dispatcher.deliveries.some((delivery) => delivery.sourceComponentId !== FLEET_MESSAGE_SOURCE_ID && delivery.revision === revision)
-    || (controls.keptPressesFor?.(dispatcher) ?? []).some(({ press }) => press.view === viewKey);
+  const kept = controls.keptPressesFor?.(dispatcher) ?? [];
+  if (kept.some(({ press, stage }) => press.answered !== true && stage !== undefined && stage.stage !== "not-sent")) return true;
+  const known = new Set(kept.map(({ press }) => press.requestId));
+  return dispatcher.deliveries.some((delivery) => delivery.sourceComponentId !== FLEET_MESSAGE_SOURCE_ID && delivery.revision === revision
+    && !known.has(delivery.requestId) && controls.pressCleared?.(delivery.requestId) !== true
+    && (fleetListedDelivered(delivery) || fleetListedMayArrive(delivery)));
 }
 
 /** One agent's Brief: the deck's line, then the page it composed. `arrived` when it came into a Brief the user already had open. */
@@ -2881,7 +2886,7 @@ function DispatcherView({ dispatcher, arrived, behind, controls, values, setValu
           </div>
         )}
         {refusedElsewhere.map(([id, why]) => <PageRefused key={id} id={id} why={why} />)}
-        {controls.openTerminal !== undefined && pressedInView(dispatcher, controls) && (
+        {controls.openTerminal !== undefined && pressMayNeedUser(dispatcher, controls) && (
           <div className="fleet-terminal-needs-you" role="status" data-testid="brief-terminal-needs-you">
             <BellRing size={13} aria-hidden="true" />
             <span>{displayText(dispatcher.name, DISPLAY_LIMITS.name) || "The agent"} needs you in its terminal.</span>

@@ -531,6 +531,41 @@ describe("useDeckRuntime — one agent's Brief", () => {
     await act(async () => { reading.resolve(pageRow("agent-a", "REFRESH-READ-PAGE")); });
   });
 
+  /// Scenario: a page is on screen, a later read of it fails, and the agent still owes an answer to the first request. The user presses Refresh and the deck declines to ask twice, so no doorbell follows. The page is read again all the same: the current one shows, its out-of-date warning goes, and Brief says that the agent was not asked again.
+  it("desktop/fleet-view/015: Refresh reads the page again when the deck does not ask twice", async () => {
+    stub.getBrief = vi.fn().mockResolvedValueOnce(pageRow("agent-a", "HELD-PAGE")).mockRejectedValueOnce(new Error("LATER-READ-FAILURE")).mockResolvedValue(pageRow("agent-a", "CURRENT-PAGE"));
+    const request = vi.fn().mockResolvedValueOnce({ asked: true, askedAt: ASKED_AT }).mockResolvedValue({ asked: false, askedAt: ASKED_AT });
+    stub.requestBrief = request;
+    await opened();
+    await waitFor(() => expect(within(panel()).getByText("HELD-PAGE")).toBeVisible());
+    await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-a"] }); });
+    await waitFor(() => expect(within(panel()).getByTestId("fleet-view-stale")).toHaveTextContent("LATER-READ-FAILURE"));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(within(panel()).getByText("CURRENT-PAGE")).toBeVisible());
+    expect(within(panel()).queryByTestId("fleet-view-stale")).toBeNull();
+    expect(within(panel()).getByTestId("fleet-view-notice")).toHaveTextContent(/not asked again/);
+    expect(stub.getBrief).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls.map((args) => (args as unknown[])[2])).toEqual([false, true]);
+  });
+
+  /// Scenario: a page is on screen and its next read is held while the user presses Refresh three times. Each press sends its request, no second read starts meanwhile, and one more read follows once the held one ends.
+  it("desktop/fleet-view/003: Refreshes during a read share one follow-up read", async () => {
+    const reading = deferred<FleetDispatcher>();
+    stub.getBrief = vi.fn().mockResolvedValueOnce(pageRow("agent-a", "HELD-PAGE")).mockImplementationOnce(() => reading.promise).mockResolvedValue(pageRow("agent-a", "FOLLOW-UP-PAGE"));
+    const request = vi.fn(async () => ({ asked: true, askedAt: ASKED_AT }));
+    stub.requestBrief = request;
+    await opened();
+    await waitFor(() => expect(within(panel()).getByText("HELD-PAGE")).toBeVisible());
+    await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-a"] }); });
+    expect(stub.getBrief).toHaveBeenCalledTimes(2);
+    for (let n = 0; n < 3; n++) fireEvent.click(within(panel()).getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+    expect(stub.getBrief, "one read at a time").toHaveBeenCalledTimes(2);
+    await act(async () => { reading.resolve(pageRow("agent-a", "SECOND-PAGE")); });
+    await waitFor(() => expect(within(panel()).getByText("FOLLOW-UP-PAGE")).toBeVisible());
+    expect(stub.getBrief, "one follow-up for the three").toHaveBeenCalledTimes(3);
+  });
+
   /// Scenario: process A's read is pending when a restarted process B lists identical pane and agent ids and B's own read finishes. A's late page never enters B's cache or replaces B's page, and the bridge sees the expected identity of each distinct read.
   it("desktop/fleet-view/061: a late old-process read cannot replace reused ids (F1)", async () => {
     const old = deferred<FleetDispatcher>();

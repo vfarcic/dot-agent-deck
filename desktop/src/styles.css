@@ -737,6 +737,8 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .button.compact { padding: 3px 9px; font-size: var(--text-base); gap: 4px; }
 
 .terminal-host .xterm { height: 100%; }
+/* xterm's stylesheet paints this layer #000, which shows as a strip below the last full row; the theme's background covers only the rows. */
+.terminal-host .xterm .xterm-viewport { background-color: var(--terminal); }
 .terminal-host .xterm-viewport { scrollbar-color: var(--shell-thumb) var(--terminal); scrollbar-width: thin; }
 /* Issue #1492: xterm shows its scrollbar only while the terminal is hovered or
    scrolled, so output above or below the rows on screen was invisible at rest.
