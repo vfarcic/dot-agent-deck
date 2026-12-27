@@ -262,6 +262,10 @@ pub struct ScreenProfile {
     /// The ready screen: the composer, plus whatever the agent draws only
     /// while it waits for input.
     pub ready: fn(&Grid) -> bool,
+    /// Whether the agent may still be starting, in a way that keeps an Enter
+    /// until it has started and drops it on the next edit. `false` for an
+    /// agent not known to do so.
+    pub starting: fn(&Grid) -> bool,
     /// Whether a dim text in the composer is the agent's placeholder, which it
     /// showed while its input was empty and never over typed text in the
     /// measurements.
@@ -635,6 +639,29 @@ pub fn codex_status_line(grid: &Grid) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// The footer's words while Codex keeps an Enter pressed before its session
+/// existed (0.164.0's recording; `codex-rs/tui/src/startup_draft_input.rs` and
+/// `chatwidget/startup_submission.rs` at 0.179.0).
+const CODEX_KEEPS_ENTER: &str = "Waiting for startup";
+
+/// Codex may still be starting: it says that it keeps an Enter, or its ready
+/// screen has no status line yet, which it draws once it knows its session. A
+/// Codex whose status line is turned off reads as starting for good, so this
+/// may only ever make the deck wait longer.
+fn codex_starting(grid: &Grid) -> bool {
+    let keeps_enter =
+        codex_composer(grid)
+            .zip(grid.last_drawn_row())
+            .is_some_and(|(composer, footer)| {
+                footer > composer.last_row
+                    && grid
+                        .text_from(footer, 0)
+                        .trim_start()
+                        .starts_with(CODEX_KEEPS_ENTER)
+            });
+    keeps_enter || (codex_ready(grid) && codex_status_line(grid).is_none())
+}
+
 /// One row of [`codex_status_line`]. `None` when something is drawn in its
 /// indent, a cell holds a control character, a wide character isn't followed
 /// by the empty cell that is its second half, or a mark joined a `/`, `~`, `·`
@@ -919,6 +946,7 @@ pub static CODEX_PROFILE: ScreenProfile = ScreenProfile {
     id: "codex-2026-10",
     composer: codex_composer,
     ready: codex_ready,
+    starting: codex_starting,
     placeholder: codex_placeholder,
     dialog: codex_dialog,
     transcript_user_line: codex_transcript_user_line,
@@ -1604,6 +1632,7 @@ pub static CLAUDE_PROFILE: ScreenProfile = ScreenProfile {
     id: "claude-code-2026-10",
     composer: claude_composer,
     ready: claude_ready,
+    starting: |_| false,
     placeholder: claude_placeholder,
     dialog: claude_dialog,
     transcript_user_line: claude_transcript_user_line,
@@ -1853,6 +1882,7 @@ pub static ANTIGRAVITY_PROFILE: ScreenProfile = ScreenProfile {
     id: "antigravity-2026-11",
     composer: antigravity_composer,
     ready: antigravity_ready,
+    starting: |_| false,
     placeholder: antigravity_placeholder,
     dialog: antigravity_dialog,
     transcript_user_line: antigravity_transcript_user_line,
@@ -2002,6 +2032,7 @@ pub static STANDIN_PROFILE: ScreenProfile = ScreenProfile {
     id: "e2e-standin",
     composer: standin_composer,
     ready: standin_ready,
+    starting: |_| false,
     placeholder: standin_placeholder,
     dialog: standin_dialog,
     transcript_user_line: standin_transcript_user_line,
@@ -2034,6 +2065,7 @@ pub static STANDIN_CPR_PROFILE: ScreenProfile = ScreenProfile {
     id: "e2e-standin-cpr",
     composer: standin_composer,
     ready: standin_ready,
+    starting: |_| false,
     placeholder: standin_placeholder,
     dialog: standin_dialog,
     transcript_user_line: standin_transcript_user_line,
@@ -2339,6 +2371,7 @@ pub fn frame(
         user_cells,
         text,
         touched: false,
+        starting: (profile.starting)(grid),
     }
 }
 

@@ -1550,6 +1550,24 @@ fn codex_028_a_codex_started_with_dash_c_is_rung_at_the_first_ring() {
     state(&deck.daemon, &codex.pane, &id, "acknowledged");
 }
 
+/// Scenario: Start a fresh Codex stand-in whose session does not exist yet: it draws its empty box, keeps the deck's Enter and says so in its footer, and any edit drops that Enter. Its session comes 6 seconds after the Enter. The deck deletes nothing meanwhile, so Codex submits the line by itself, once, and the task arrives.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_an_enter_a_starting_codex_keeps_is_left_to_it() {
+    let deck = Deck::new();
+    let (codex, id) = Launch::Plain.start(&deck, "codex-028-starting", &[(".starting", "")]);
+    assert!(
+        common::wait_until(RING_WAIT, || screen(&deck.daemon, &codex.pane)
+            .contains("Waiting for startup")),
+        "set-up: Codex keeps the deck's Enter: {:?}",
+        codex.typed()
+    );
+    unchanged(&codex.pane, Duration::from_secs(6));
+    codex.clear(".starting");
+    rung_at_first_ring(&deck, &codex, &id, "an Enter kept while starting");
+    state(&deck.daemon, &codex.pane, &id, "acknowledged");
+}
+
 /// Scenario: Start a fresh Codex stand-in with `cd <dir> && codex` whose hooks are switched off, and have a turn start in it as the deck's token head lands: a `Working` row redraws above its composer, and no hook reports it. The composer still shows exactly the deck's line, so the deck presses Enter once and sends nothing else, no Esc and no delete, that could stop the turn.
 #[spec("inbox/codex/028")]
 #[test]

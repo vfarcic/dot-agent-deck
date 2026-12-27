@@ -687,6 +687,9 @@ pub struct Frame {
     /// agent does not draw, so a blank composer is empty only while nothing
     /// touched the box; a touched one is empty only once a check reads it so.
     pub touched: bool,
+    /// The agent may still be starting, in a way that keeps an Enter until it
+    /// has started ([`crate::doorbell_screen::ScreenProfile::starting`]).
+    pub starting: bool,
 }
 
 impl Frame {
@@ -1338,6 +1341,9 @@ pub struct Txn<'c> {
     /// How long after the Enter submit evidence is waited for
     /// ([`Self::confirm`]).
     confirm_wait: Duration,
+    /// The agent showed that it may still be starting ([`Frame::starting`]),
+    /// at admission or since the Enter.
+    starting: bool,
     /// Deletes for the current withdrawal, and the cause to report if it is
     /// refused or stalls.
     withdrawal: Option<(usize, Cause)>,
@@ -1503,6 +1509,7 @@ pub fn admit<'c>(
         late_until: now + LATE_ECHO_MAX,
         late_max: LATE_ECHO_MAX,
         confirm_wait: SUBMIT_CONFIRM_WAIT,
+        starting: admission.frame.starting,
         withdrawal: None,
         after_cr: false,
         admission_lost: false,
@@ -1562,6 +1569,7 @@ impl<'c> Txn<'c> {
             late_until: now + LATE_WITHDRAW_MAX,
             late_max: LATE_WITHDRAW_MAX,
             confirm_wait: SUBMIT_CONFIRM_WAIT,
+            starting: false,
             withdrawal: Some((left.accepted, Cause::EchoMismatch)),
             after_cr: false,
             admission_lost: false,
@@ -1586,13 +1594,16 @@ impl<'c> Txn<'c> {
     /// later [`Self::remove_leftover`] can remove. `None` where the deck cannot
     /// delete and confirm it (the profile, paced deletes), where an Enter
     /// went in, where a write is still running or was cut short, and where a
-    /// dialog may have taken the keys.
+    /// dialog may have taken the keys. Input-mode evidence lost part-way does
+    /// not refuse it: the removal's own seam needs that evidence again.
     pub fn leftover(&self) -> Option<Leftover> {
         let Phase::Done(Outcome::Unresolved(cause)) = self.phase else {
             return None;
         };
-        (matches!(cause, Cause::EchoMismatch | Cause::Deadline | Cause::Layout)
-            && self.caps.delete_key
+        (matches!(
+            cause,
+            Cause::EchoMismatch | Cause::Deadline | Cause::Layout | Cause::ModeChanged
+        ) && self.caps.delete_key
             && self.caps.placeholder
             && self.delete_pace.is_none()
             && self.accepted > 0
@@ -2424,7 +2435,10 @@ impl<'c> Txn<'c> {
     /// Step 6: submit evidence, within [`SUBMIT_CONFIRM_WAIT`], or for an
     /// agent that took longer than that to echo the line, within as long as
     /// the echo took: such an agent may not have read the Enter yet, and
-    /// deletes sent now would wait behind it. A transcript
+    /// deletes sent now would wait behind it. An agent that may still be
+    /// starting keeps the Enter and submits once it has started, and the
+    /// deck's deletes would drop that Enter, so it is waited for until
+    /// [`LATE_ECHO_MAX`] after admission, or until a person types. A transcript
     /// echo of `L_t` while the composer no longer holds it is `Submitted`
     /// (hook evidence arrives as [`Event::Evidence`]); an empty composer alone
     /// proves nothing. At the window's end, a measured not-taken state (the
@@ -2446,6 +2460,14 @@ impl<'c> Txn<'c> {
                 let _ = self.cell.resolve(self.attempt, Resolution::Submitted);
                 return self.release(Outcome::Submitted);
             }
+        }
+        self.starting |= self.frame.starting;
+        if self.starting
+            && now < self.late_until
+            && seam.watermark().is_none_or(|mark| mark == self.w0)
+        {
+            self.hold_longer(seam, now);
+            return vec![Action::WakeAt(self.next_wake(now))];
         }
         if now < self.phase_since + self.confirm_wait {
             if self.confirm_wait > SUBMIT_CONFIRM_WAIT {
@@ -2687,6 +2709,9 @@ impl<'c> Txn<'c> {
         if self.may_withdraw(now)
             && let Some(deletes) = self.strict()
         {
+            if self.after_cr {
+                self.late_until = self.late_until.max(now + LATE_WITHDRAW_MAX);
+            }
             self.withdrawal = Some((deletes, cause));
             self.enter(Phase::Withdrawing, now);
             return self.try_deletes(seam, now);
@@ -2892,12 +2917,18 @@ impl<'c> Txn<'c> {
     /// A line that never showed in full is confirmed by the placeholder only
     /// once some of it showed: before that an empty box can be one the agent
     /// has not read the line into yet. An agent late with the echo is given
-    /// longer for this too, on [`Self::hold_longer`]'s terms. What an earlier
+    /// longer for this too, on [`Self::hold_longer`]'s terms, and so is one
+    /// that did not take the Enter; where the transcript shows that it did,
+    /// the attempt is `Submitted`. What an earlier
     /// attempt left was typed long before ([`Self::remove_leftover`]), so there an
     /// empty box that stands for [`EMPTY_BOX_SETTLE`] confirms it as well.
     fn confirm_withdrawn(&mut self, seam: &mut dyn Seam, now: Instant) -> Vec<Action> {
         if self.frame.clean {
             self.epoch = self.frame.epoch;
+            if self.after_cr && self.transcript_echo() {
+                let _ = self.cell.resolve(self.attempt, Resolution::Submitted);
+                return self.release(Outcome::Submitted);
+            }
             self.part_unseen &= !self.shows_text();
             let blank = self.gap
                 && !self.caps.placeholder
@@ -2913,6 +2944,7 @@ impl<'c> Txn<'c> {
             }
         }
         if self.taking_back
+            || self.after_cr
             || (!self.part_unseen && (self.part || self.confirm_wait > SUBMIT_CONFIRM_WAIT))
         {
             self.hold_longer(seam, now);

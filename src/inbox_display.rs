@@ -44,7 +44,7 @@ pub const WAKE_HOLD_PASTE_OPEN: &str = "waiting: a paste into its input has not 
 pub const CANNOT_TYPE_KEY_BINDING: &str = "waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.";
 /// The card's words for [`WakeHold::CannotType`] with the detail cause
 /// [`HoldCause::PasteAsKeys`].
-pub const CANNOT_TYPE_PASTE_AS_KEYS: &str = "waiting: this console hands the deck's notice to Codex as separate keys. Send it a prompt, or update Codex and Windows.";
+pub const CANNOT_TYPE_PASTE_AS_KEYS: &str = "waiting: this console hands the deck's notice to Codex as separate keys. Send it a prompt, or restart Codex. If that does not help, update Codex and Windows.";
 /// The card's words for [`WakeHold::CannotType`] with the detail cause
 /// [`HoldCause::BindingsUnreadable`].
 pub const CANNOT_TYPE_BINDINGS_UNREADABLE: &str =

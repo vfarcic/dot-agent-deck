@@ -3232,3 +3232,38 @@ fn doorbell_036_a_recorded_late_codex_echo_is_waited_for() {
         assert_eq!(jobs, expected, "{stem}");
     }
 }
+
+/// Scenario: Replay the recorded starts of three Codex releases. The deck reads Codex as still starting from its first ready screen until its model line shows, and again while its footer says that it keeps an Enter until it has started; once it has started, and after a turn, it does not.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_a_starting_codex_is_told_from_a_started_one() {
+    for (stem, keeps) in [
+        ("codex-inbox/r5wake/codex-0.164.0-composer-24x80", true),
+        ("codex-inbox/r5wake/codex-0.160.0-staged-24x80", false),
+        ("codex-inbox/nudged/codex-0.178.0-nudged-46x117", false),
+    ] {
+        let trace = fixture(stem);
+        let (mut early, mut kept, mut started) = (0, 0, 0);
+        let mut end = 0;
+        for len in &trace.read_lens {
+            end += len;
+            let grid = trace.grid_upto(end);
+            let frame =
+                dot_agent_deck::doorbell_screen::frame(&CODEX_PROFILE, &grid, 0, true, None);
+            if frame.text.contains("Waiting for startup") {
+                kept += 1;
+                assert!(frame.starting, "{stem} at {end}:\n{}", frame.text);
+            } else if frame.empty_and_ready() {
+                let model = frame.text.to_lowercase().contains("gpt-");
+                assert_eq!(frame.starting, !model, "{stem} at {end}:\n{}", frame.text);
+                if model {
+                    started += 1;
+                } else {
+                    early += 1;
+                }
+            }
+        }
+        assert!(early > 0 && started > 0, "{stem}: {early} {started}");
+        assert_eq!(kept > 0, keeps, "{stem}");
+    }
+}

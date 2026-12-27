@@ -1133,3 +1133,47 @@ fn startup_trust_windows_001_the_decks_answer_reaches_claude_code() {
     let message = agent.post(body);
     agent.assert_delivered(&message, body);
 }
+
+/// Scenario: A Codex asks a question as it starts, and a person answers it in the pane with Enter. The deck can't check the box of a Codex on Windows, so it types no notice for the message that comes then, and the card says that the message waits for the agent to fetch it, instead of showing Idle with no reason. A prompt typed in the pane hands the message over.
+#[spec("inbox/windows-doorbell/018")]
+#[test]
+fn windows_doorbell_018_the_card_says_why_after_a_startup_question_was_answered() {
+    let daemon = Daemon::start_installed(Start::Detached, DOORBELL);
+    let pane = "codex-asked-first";
+    let (dir, mut env) = Agent::folder(&daemon, pane, Plays::Codex);
+    env.push(("DOT_AGENT_DECK_PANE_ID".into(), pane.into()));
+    env.push((pane_stand_in::ASKS_FIRST.into(), "1".into()));
+    let id = daemon.start_agent_with(StartAgentOptions {
+        command: Some(started_by_a_launcher(&daemon, "codex.exe")),
+        cwd: Some(dir.to_str().expect("UTF-8").into()),
+        display_name: Some(pane.into()),
+        rows: ROWS,
+        cols: COLS,
+        env,
+        agent_type: Some(AgentType::Codex),
+        ..StartAgentOptions::default()
+    });
+    let mut person = daemon.pane(&id);
+    person
+        .wait_for("trust this folder", WAIT)
+        .expect("the question");
+    person.type_bytes(b"\r");
+
+    let agent = Agent::started(&daemon, pane, Plays::Codex, id, dir);
+    let body = "WINDOWS-CODEX-ASKED-FIRST-TASK-4d17";
+    let message = agent.post(body);
+    assert_held(&daemon, &agent.id);
+    assert_eq!(hold_cause(&daemon, &agent.id), None, "{}", agent.state());
+    assert_eq!(agent.file("keys"), "", "{}", agent.state());
+    assert_eq!(agent.message(&message).state, StateName::Queued);
+
+    person.type_bytes(b"go on\r");
+    assert!(
+        wait_until(WAIT, || agent.message(&message).state
+            == StateName::Acknowledged),
+        "{}",
+        agent.state()
+    );
+    assert_eq!(agent.file("taken").matches(body).count(), 1);
+    assert_eq!(agent.notices(&message), 0, "{}", agent.state());
+}

@@ -252,6 +252,9 @@ mod windows {
     /// Set when it asks its terminal whether it reads OSC 7501, and then
     /// whether to trust its folder, before its session starts.
     pub const ASKS_TRUST: &str = "DAD_TEST_AGENT_ASKS_TRUST";
+    /// Set when it asks something before its first screen and waits for a key,
+    /// which it writes to `answered`.
+    pub const ASKS_FIRST: &str = "DAD_TEST_AGENT_ASKS_FIRST";
     /// What its input box has to end on for it to turn line editing on,
     /// before it draws the box again.
     pub const EDITS_LINES_AT: &str = "DAD_TEST_AGENT_EDITS_LINES_AT";
@@ -626,6 +629,14 @@ mod windows {
         };
         if std::env::var_os(ASKS_TRUST).is_some() {
             ask_whether_to_trust(&dir, &console);
+        }
+        if std::env::var_os(ASKS_FIRST).is_some() {
+            console.write("Do you trust this folder? Press Enter to continue.");
+            let mut answered = String::new();
+            while answered.is_empty() {
+                answered = console.keys().0;
+            }
+            append(&dir, "answered", &answered);
         }
         if std::env::var_os(ASKS_PASTES).is_some() {
             ask_about_pastes(&dir, &console);

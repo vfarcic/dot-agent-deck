@@ -37,6 +37,9 @@ enum Enter {
     Drop,
     /// Keeps it as a newline in the composer.
     Newline,
+    /// Keeps it until the agent has started, as a starting Codex does: the
+    /// composer still holds the line, and the next edit drops the Enter.
+    Hold,
 }
 
 /// What the writer thread does with the next job.
@@ -95,6 +98,10 @@ struct World {
     epoch: u64,
     clean: bool,
     enter: Enter,
+    /// An Enter kept under [`Enter::Hold`].
+    held_enter: bool,
+    /// The screen shows an agent that may still be starting.
+    starting: bool,
     hook: bool,
     writes: VecDeque<Write>,
     /// How long each job takes to finish.
@@ -168,6 +175,8 @@ impl World {
             epoch: 1,
             clean: true,
             enter: Enter::Submit,
+            held_enter: false,
+            starting: false,
             hook: true,
             writes: VecDeque::new(),
             latency: Duration::from_millis(5),
@@ -215,6 +224,7 @@ impl World {
             composer,
             user_cells: self.user_cells.clone(),
             text: self.user_cells.join("\n"),
+            starting: self.starting,
             ..Frame::default()
         }
     }
@@ -268,12 +278,23 @@ impl World {
                     }
                     Enter::Drop => {}
                     Enter::Newline => self.composer.push('\n'),
+                    Enter::Hold => self.held_enter = true,
                 },
                 '\u{7f}' => {
+                    self.held_enter = false;
                     self.composer.pop();
                 }
                 ch => self.composer.push(ch),
             }
+        }
+    }
+
+    /// The agent has started: an Enter it kept submits the line now.
+    fn started(&mut self) {
+        self.starting = false;
+        self.enter = Enter::Submit;
+        if std::mem::take(&mut self.held_enter) {
+            self.type_into_composer("\r");
         }
     }
 
@@ -1267,6 +1288,139 @@ fn doorbell_042_an_enter_not_taken_is_withdrawn_only_on_the_placeholder() {
     let (outcome, line) = run(&mut blank);
     assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::WithdrawalRefused)));
     assert_eq!(blank.pane, vec![line, "<CR>".to_string()]);
+}
+
+/// A starting agent that keeps the deck's Enter until it has started.
+fn starting_agent() -> World {
+    let mut world = World::new();
+    world.enter = Enter::Hold;
+    world.starting = true;
+    world
+}
+
+/// Scenario: A Codex that is still starting keeps the deck's Enter and submits the line by itself once it has started, 20 seconds later. A delete before that would make it drop the Enter, so the deck deletes nothing, and the line is submitted once. The same when the screen first shows that the Enter is kept only after the Enter went in.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_an_enter_a_starting_agent_keeps_is_waited_for() {
+    for shown_at_admission in [true, false] {
+        let mut world = starting_agent();
+        world.starting = shown_at_admission;
+        world.before_job.push((
+            1,
+            Box::new(|w| {
+                w.at.push((Duration::from_millis(600), Box::new(|w| w.starting = true)));
+                w.at.push((Duration::from_secs(20), Box::new(World::started)));
+            }),
+        ));
+        let (outcome, line) = run(&mut world);
+        assert_eq!(world.pane, vec![line.clone(), "<CR>".into()]);
+        assert_eq!(outcome, Ok(Outcome::Submitted), "{shown_at_admission}");
+        assert_eq!(world.user_cells, vec![line]);
+    }
+}
+
+/// Scenario: A Codex that is still starting keeps the deck's Enter, and a person starts typing. The deck does not make them wait for the start: it takes its own line back within its usual few seconds, and what they typed goes in after that, alone. The same without a person when the agent still has not started a minute later.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_a_kept_enter_is_taken_back_for_a_person_and_at_the_bound() {
+    for person in [true, false] {
+        let mut world = starting_agent();
+        if person {
+            world.before_job.push((
+                1,
+                Box::new(|w| {
+                    w.at.push((Duration::from_secs(5), Box::new(|w| w.human_types("mine"))));
+                }),
+            ));
+        }
+        let (outcome, line) = run(&mut world);
+        assert_eq!(outcome, Ok(Outcome::Withdrawn), "{person}");
+        let mut expected = vec![line.clone(), "<CR>".into()];
+        expected.push(format!("<DEL×{}>", line.chars().count()));
+        expected.extend(person.then(|| "mine".to_string()));
+        assert_eq!(world.pane, expected);
+        let took = world.released_at.unwrap() - world.start;
+        let bound = if person {
+            Duration::from_secs(5) + TXN_MAX
+        } else {
+            LATE_ECHO_MAX + TXN_MAX
+        };
+        assert!(took <= bound, "{person}: {took:?}");
+    }
+}
+
+/// Scenario: An agent drops the deck's Enter, and draws the box empty only 8 seconds after it was sent the deletes, as on a machine with no CPU to spare. The deck waits for that and calls the line withdrawn, so its doorbell is not left suspended. When the transcript shows by then that the agent had taken the line after all, the attempt is Submitted instead.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_a_slow_agent_gets_time_to_show_the_box_empty() {
+    for taken in [false, true] {
+        let mut world = World::new();
+        world.enter = Enter::Drop;
+        world.hook = false;
+        world.before_job.push((
+            2,
+            Box::new(move |w| {
+                let line = w.composer.clone();
+                w.stale = Some(line.clone());
+                let at = w.now - w.start + Duration::from_secs(8);
+                w.at.push((
+                    at,
+                    Box::new(move |w| {
+                        w.stale = None;
+                        w.user_cells.extend(taken.then_some(line));
+                    }),
+                ));
+            }),
+        ));
+        let (outcome, line) = run(&mut world);
+        let expected = if taken {
+            Outcome::Submitted
+        } else {
+            Outcome::Withdrawn
+        };
+        assert_eq!(outcome, Ok(expected));
+        assert!(!world.cell.load().suspended());
+        let deletes = format!("<DEL×{}>", line.chars().count());
+        assert_eq!(world.pane, vec![line, "<CR>".into(), deletes]);
+    }
+}
+
+/// Scenario: The deck can no longer tell how the agent reads its input while its line is going in, so it writes nothing more and gives up with the line, or its head, in the box. Once it can tell again, it takes back what it typed and the doorbell can ring again. While it can't, it deletes nothing.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_line_left_when_the_input_mode_was_lost_is_taken_back() {
+    for staged in [false, true] {
+        let mut world = World::new();
+        world.caps.staged_head = staged.then_some(TOKEN_HEAD_CHARS);
+        world
+            .before_job
+            .push((0, Box::new(|w| w.mode = Err("unread"))));
+        let (outcome, line, left) = run_leaving(&mut world);
+        assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::ModeChanged)));
+        assert_eq!(world.pane.len(), 1, "{:?}", world.pane);
+        let left = left.expect("the line is left in the box");
+
+        world.now += Duration::from_secs(20);
+        assert!(matches!(
+            take_back(&mut world, &left),
+            Some(Outcome::Unresolved(_))
+        ));
+        assert_eq!(world.pane.len(), 1, "nothing deleted: {:?}", world.pane);
+        assert!(world.cell.load().suspended());
+
+        world.now += Duration::from_secs(20);
+        world.mode = Ok(());
+        assert_eq!(take_back(&mut world, &left), Some(Outcome::Withdrawn));
+        let typed = if staged {
+            TOKEN_HEAD_CHARS
+        } else {
+            line.chars().count()
+        };
+        assert_eq!(world.pane.last(), Some(&format!("<DEL×{typed}>")));
+        assert_eq!(world.composer, "");
+        assert_eq!(crs(&world), 0);
+        assert!(!world.cell.load().suspended(), "free to ring again");
+    }
 }
 
 /// Scenario: Three traces the token is there to tell apart: the screen still shows an empty composer while the user's copy of an earlier attempt's exact line sits in the agent; a history recall puts an older attempt's line in the composer instead of the deck's; and an agent whose terminal still echoes (cooked mode). None gets an Enter, and the cooked one gets no byte at all.

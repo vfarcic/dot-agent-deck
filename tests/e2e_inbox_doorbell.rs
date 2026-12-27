@@ -745,7 +745,7 @@ fn line_and_enter(pane: &inbox::Pane, id: &str) -> String {
     typed().trim_end_matches('\r').to_string()
 }
 
-/// Scenario: An Idle stand-in does not take the deck's Enter, its composer keeping the line. After its submit window the deck deletes exactly the line it typed and sends no second Enter, nothing is submitted, the task stays queued, no further ring follows in the episode, and the inbox names not_taken.
+/// Scenario: An Idle stand-in does not take the deck's Enter, its composer keeping the line. After its submit window the deck deletes exactly the line it typed and sends no second Enter, nothing is submitted, the task stays queued, no further ring follows in the next moments, and the inbox names not_taken.
 #[spec("inbox/doorbell/042")]
 #[test]
 fn doorbell_042_an_enter_the_agent_did_not_take_is_taken_back_and_named() {
