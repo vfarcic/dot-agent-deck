@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { test } from "node:test";
 import { type Deck, WAIT_MS, waitFor, withDeck } from "./harness.ts";
 import { ENTER } from "./webdriver.ts";
+import { claudeScratchLogin } from "./credential-evidence.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const daemon = process.env.DAD_DRIVER_DAEMON ?? join(root, "target/debug/dot-agent-deck");
@@ -37,7 +38,7 @@ function authForRun(): Auth {
   const credentials = jsonFile(join(homedir(), ".claude/.credentials.json"));
   const oauth = credentials?.claudeAiOauth as Json | undefined;
   if (oauth && typeof oauth.accessToken === "string" && oauth.accessToken.length > 0 && typeof oauth.expiresAt === "number" && oauth.expiresAt > Date.now() + 20 * 60_000) {
-    return { credentials: { claudeAiOauth: { ...oauth, refreshToken: "" } }, account: jsonFile(join(homedir(), ".claude.json"))?.oauthAccount as Json | undefined };
+    return { credentials: { claudeAiOauth: claudeScratchLogin(oauth) }, account: jsonFile(join(homedir(), ".claude.json"))?.oauthAccount as Json | undefined };
   }
   const key = process.env.ANTHROPIC_API_KEY?.trim();
   if (key && key.length > 20) {

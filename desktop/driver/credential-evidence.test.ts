@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import type { DeckOptions } from "./harness.ts";
 import type { Session } from "./webdriver.ts";
+import { claudeScratchLogin } from "./credential-evidence.ts";
 
 // Set the harness's captured results path before importing its runtime. These
 // regressions must never create or modify the operator's unnamed evidence.
@@ -34,7 +35,8 @@ function fixture(protectedRun = true) {
   const account = { emailAddress: `${randomUUID()}@example.invalid`, accountUuid: randomUUID(), accountNumber: 1_000_000_000_000 + parseInt(randomUUID().slice(0, 8), 16), displayName: `fixture-${randomUUID()}-\"name` };
   const token = randomUUID() + randomUUID();
   const key = randomUUID() + randomUUID();
-  const auth = { credentials: { claudeAiOauth: { accessToken: token } }, key, account };
+  const hostOauth = { accessToken: token, expiresAt: 4_102_444_800_000, refreshToken: randomUUID() + randomUUID(), refreshTokenExpiresAt: 4_105_036_800_000 };
+  const auth = { credentials: { claudeAiOauth: claudeScratchLogin(hostOauth) }, key, account };
   const secrets = [token, key, key.slice(-20), ...Object.values(account).map(String)];
   const payload = JSON.stringify({ auth, approval: key.slice(-20) });
   const options: DeckOptions = { daemonFirst: false, ...(protectedRun ? { privateEvidence: [auth, key.slice(-20)] } : {}) };
@@ -65,10 +67,10 @@ function fixture(protectedRun = true) {
     screenshot: async () => { screenshots++; return Buffer.from(payload).toString("base64"); },
     close: async () => { assert.equal(existsSync(login), true, "authentication must remain until the session stops"); stopped = true; },
   } as unknown as Session;
-  return { deck, options, sandbox, name, login, accountFile, secrets, payload, stopped: () => stopped, screenshots: () => screenshots, evidence: join(results, name) };
+  return { deck, options, sandbox, name, login, accountFile, secrets, payload, hostOauth, stopped: () => stopped, screenshots: () => screenshots, evidence: join(results, name) };
 }
 
-/// Scenario: a credentialed Brief driver fails after copying a fabricated login, while its page, terminal and logs contain the same private values. After teardown, the failed sandbox and useful text evidence remain without the login, account identity or approval identifier, and no screenshot is retained.
+/// Scenario: a credentialed Brief driver copies a fabricated login without its refresh fields, leaving the source unchanged, then fails while its page, terminal and logs contain private values. After teardown, the failed sandbox and useful text evidence remain without the login, account identity or approval identifier, and no screenshot is retained.
 test("brief_credentials_001 a failed driver keeps sanitized evidence without its copied login (desktop/fleet-view/016)", async (t) => {
   const run = fixture();
   t.mock.method(Deck, "open", async () => run.deck);
@@ -80,6 +82,11 @@ test("brief_credentials_001 a failed driver keeps sanitized evidence without its
   });
   let failure = "";
   try {
+    const copied = JSON.parse(readFileSync(run.login, "utf8")).claudeAiOauth as Record<string, unknown>;
+    assert.equal(Object.hasOwn(copied, "refreshToken"), false, "the scratch login must omit its refresh token field");
+    assert.equal(Object.hasOwn(copied, "refreshTokenExpiresAt"), false, "the scratch login must omit refresh expiry metadata");
+    assert.equal(copied.accessToken === run.hostOauth.accessToken && copied.expiresAt === run.hostOauth.expiresAt, true, "the access token and its original expiry are preserved");
+    assert.equal(run.hostOauth.refreshToken.length > 0 && Object.hasOwn(run.hostOauth, "refreshTokenExpiresAt"), true, "the source login is never changed");
     try { await withDeck(run.name, run.options, async () => { throw new Error(`deliberate fixture failure ${run.payload}`); }); }
     catch (error) { failure = error instanceof Error ? error.stack ?? error.message : String(error); }
     assert.equal(run.stopped(), true, "the session stopped before authentication was removed");

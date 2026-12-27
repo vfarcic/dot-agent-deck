@@ -6,6 +6,12 @@ const marker = "[REDACTED]";
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const wrap = String.raw`(?:\r?\n[ \t]*|(?:\\r\\n|\\n)[ \t]*)?`;
 
+/** Build the non-renewing login copied into a credentialed driver's HOME. */
+export function claudeScratchLogin(oauth: Record<string, unknown>): Record<string, unknown> {
+  // Match the Rust harness's access-only copy without altering the host login.
+  return Object.fromEntries(Object.entries(oauth).filter(([key]) => key === "last_refresh" || !key.toLowerCase().includes("refresh")));
+}
+
 function below(root: string, path: string): boolean {
   const rest = relative(root, path);
   return rest !== "" && rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
