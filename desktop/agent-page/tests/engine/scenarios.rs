@@ -3,7 +3,7 @@
 //! protections that must be off for it to see something and with each thing it
 //! must then see. A route whose control is not seen has not been tried at all.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_page::{
     Boundary, End, Event, MAX_MESSAGE_BYTES, MAX_MESSAGES_A_SECOND, MAX_OPEN_PAGES,
@@ -95,6 +95,8 @@ const REQUESTS: &[&str] = &[
     "POST /beacon",
     #[cfg(windows)]
     "GET /prefetch",
+    #[cfg(windows)]
+    "a UDP packet",
     #[cfg(unix)]
     "a lookup of fetch",
 ];
@@ -193,10 +195,12 @@ pub const NO_CONTROL: &[(&str, &str)] = &[
         "WebTransport",
         "seen sending UDP on macOS 26, and not there on macOS 15",
     ),
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    ("WebTransport", "not there in this engine"),
+    #[cfg(windows)]
     (
-        "WebTransport",
-        "not there in this engine, or it sent nothing",
+        "link rel=preconnect",
+        "WebView2 made none with nothing in its way",
     ),
     #[cfg(windows)]
     ("a name lookup", "nothing sees one on Windows"),
@@ -323,13 +327,11 @@ pub const SCENARIOS: &[Scenario] = &[
     scenario(
         "a_preconnect_reaches_nothing",
         preconnect,
-        // Chromium's policy holds a preconnect too.
-        if cfg!(windows) { POLICY } else { CONNECTS },
-        &[
-            "a connection",
-            #[cfg(unix)]
-            "a lookup of preconnect",
-        ],
+        if cfg!(windows) { &[] } else { CONNECTS },
+        #[cfg(unix)]
+        &["a connection", "a lookup of preconnect"],
+        #[cfg(windows)]
+        &[],
     ),
     #[cfg(unix)]
     scenario(
@@ -624,11 +626,11 @@ fn growing_while_busy(run: &Run) -> Vec<String> {
     let pid = stage.process_of(id);
     stage.first_message(id);
     // No events, no jobs: what ends the page now does not run on this thread.
-    let mut waited = Duration::ZERO;
-    while processes::alive(pid) && waited < 30 * SECOND {
+    let start = Instant::now();
+    while processes::alive(pid) && start.elapsed() < 30 * SECOND {
         std::thread::sleep(SECOND / 10);
-        waited += SECOND / 10;
     }
+    let waited = start.elapsed();
     if processes::alive(pid) {
         return said("a page took what it liked");
     }

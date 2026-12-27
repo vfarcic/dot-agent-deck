@@ -37,7 +37,7 @@ A system that lacks one of them does not get the page: `open` returns `OpenError
 
 A thread of its own measures each page's process ten times a second and ends it past `MAX_PAGE_MEMORY`, so that happens too while the app's main thread is busy. Between two measurements a page can go past the limit. What is measured is the page's own process: on macOS and Linux that is what its script holds, and on Windows all of the page's browser. On macOS WebKit draws in a process the app's views share, and what a page takes there is not counted. A page whose memory cannot be measured for twenty seconds is ended as well.
 
-The limit is 1.5 GiB, and four pages may be open at once, so they take 6 GiB at the most. Measured on WebKitGTK on 2026-12-26: Mermaid, D3 and Chart.js in one page, drawing a flowchart of 400 steps, 2000 linked points and a chart of 50,000 values, peaked at 728 MiB, and at 267 MiB on macOS, where the drawing itself is not counted; 20,000 shapes and a 4K canvas took 419 MiB, and an empty page 142 MiB.
+The limit is 1.5 GiB, and four pages may be open at once, so they take 6 GiB at the most. Measured on WebKitGTK on 2026-12-26: Mermaid, D3 and Chart.js in one page, drawing a flowchart of 400 steps, 2000 linked points and a chart of 50,000 values, peaked at 728 MiB, and at 269 MiB on macOS, where the drawing itself is not counted; 20,000 shapes and a 4K canvas took 419 MiB, and an empty page 142 MiB.
 
 ### Messages
 
@@ -61,7 +61,7 @@ The app calls `close_all` before it exits, for the reason a close ends the proce
 
 **Linux (WebKitGTK).** Each page has a web process of its own, and `terminate_web_process` ends a looping one. The content rules are compiled into `dot-agent-deck/page-filter` in the user's cache folder. The engine's own setting against name prefetching does nothing since WebKitGTK 2.48.
 
-**macOS (WKWebView).** Each page has a web process of its own. Measured on GitHub's macOS 26 runner on 2026-12-26: a looping page's process was gone after the heartbeat gave up on it, and the same page ran on without the heartbeat; the app's main thread stood still for 18 ms at most meanwhile. What WebKit offers no public call for goes through private API, each looked for before it is used, and the page is refused where one is missing:
+**macOS (WKWebView).** Each page has a web process of its own. Measured on GitHub's macOS 26 runner: while a page looped, the app's main thread stood still for 90 ms at most. What WebKit offers no public call for goes through private API, each looked for before it is used, and the page is refused where one is missing:
 
 | Private API | What for | Where it is missing |
 | --- | --- | --- |
@@ -80,6 +80,29 @@ The proxy is public but starts at macOS 14, so pages with scripts are refused on
 ## The tests
 
 `desktop/agent-page/tests/engine` opens the crate's own view on the real engine and looks for ways out. Each scenario runs again as `<name>::opened` with its protections switched off, and there it must see every route it names, or it fails: a route that is not seen getting out when it may has not been tried at all. After a full run the routes without such a control are printed, with the reason. The switch is `open_without`, which exists only under the crate's `test-openings` feature; the crate's own dev-dependency turns that on, so a build of the app has no such function.
+
+### What they showed
+
+On 2026-12-27, in CI, on the WebKitGTK of Ubuntu's runner, macOS 26.7 and 15.8, and WebView2. "Held" means nothing got out with everything on, and the same check saw each named route get out with its protections off.
+
+| | Linux | macOS 26 | macOS 15 | Windows |
+| --- | --- | --- | --- | --- |
+| A looping page ended, the app answering throughout | Held | Held | Held | Held |
+| Its process gone after a close | Held | Held | Held | Held, no control: WebView2 ends it itself |
+| Memory, also while the app is busy | Held | Held | Held | Held |
+| Messages: floods, objects, too long | Held | Held | Held | Held |
+| Requests, children, WebSocket, beacon | Held | Held | Held | Held |
+| Audio and video | No control: needs GStreamer's plugins | Held | Held | Held |
+| Preconnect | Held | Held | Held | No control: it made none |
+| A name looked up ahead (`dns-prefetch`) | Held | Held | No control: none seen with everything off | Not seen by any test |
+| WebRTC | Not in this build | Held | Held | Held, by a script |
+| Navigation, popups, a second load | Held | Held | Held | Held |
+| Storage, the deck's handlers | Held | Held | Held | Held |
+| Permissions | Held | No control | No control | No control |
+| Fullscreen | Held | Held | Held | No switch |
+| Clipboard, by a script | Held, the middle-click one too | Held | Held | Held |
+
+Two pages not hearing each other, and an address for another app (`mailto:`) going nowhere, held on all four and have no control anywhere. macOS 14, the oldest a page opens on, is not checked: GitHub offers no such machine any more. macOS 15 was checked from a temporary commit; CI runs macOS 26. On macOS 15, 3 of about 160 test processes failed before a page was opened, because the test's own plain view did not answer within 20 or 60 seconds; the cause is not known.
 
 ```bash
 DAD_PAGE_ENGINE_TESTS=1 cargo nextest run -p agent-page --test engine
