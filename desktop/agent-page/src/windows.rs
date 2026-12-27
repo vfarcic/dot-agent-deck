@@ -3,16 +3,34 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
-use webview2_com::{ExecuteScriptCompletedHandler, ProcessFailedEventHandler};
-use windows::Win32::Foundation::CloseHandle;
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-use windows::core::w;
+use webview2_com::{
+    ExecuteScriptCompletedHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler,
+    take_pwstr,
+};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+};
+use windows::core::{PWSTR, w};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{
     Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
     dpi::{LogicalPosition, LogicalSize},
+};
+#[cfg(feature = "test-openings")]
+use {
+    webview2_com::CallDevToolsProtocolMethodCompletedHandler,
+    windows::core::{HSTRING, PCWSTR},
 };
 
 use crate::protections::Boundary;
@@ -21,10 +39,17 @@ use crate::{Bounds, Core, End, OpenError, Page};
 /// The window a page is laid over.
 pub type Host<'a> = &'a dyn HasWindowHandle;
 
+/// How a page's script sends a text.
+pub(crate) const BRIDGE: &str = "Object.defineProperty(window, 'ipc', { value: Object.freeze({ \
+     postMessage: (text) => window.chrome.webview.postMessage(text) }) });";
+
+/// What this system needs beside `guard.js`.
+pub(crate) const GUARD: &str = "";
+
 pub(crate) struct View {
     /// Dropped before the folder, which the browser holds open.
     webview: WebView,
-    browser: u32,
+    meter: Meter,
     _folder: Folder,
 }
 
@@ -52,13 +77,10 @@ impl View {
             .build_as_child(&host)
             .map_err(|error| failed(error.to_string()))?;
         let id = core.id;
-        let mut browser = 0;
+        let meter = Meter::new(&webview).map_err(|error| failed(error.to_string()))?;
         // SAFETY: calls on the view just built, on its own thread.
         unsafe {
             let inner = webview.webview();
-            inner
-                .BrowserProcessId(&mut browser)
-                .map_err(|error| failed(error.to_string()))?;
             let mut token = 0;
             inner
                 .add_ProcessFailed(
@@ -69,12 +91,36 @@ impl View {
                     &mut token,
                 )
                 .map_err(|error| failed(error.to_string()))?;
+            let received = core.clone();
+            inner
+                .add_WebMessageReceived(
+                    &WebMessageReceivedEventHandler::create(Box::new(move |_, message| {
+                        if let Some(message) = message {
+                            // Fails for what is not text, which counts too.
+                            let mut text = PWSTR::null();
+                            let is_text = message.TryGetWebMessageAsString(&mut text).is_ok();
+                            let text = is_text.then(|| take_pwstr(text));
+                            let bytes = text.as_ref().map(String::len);
+                            crate::receive(&received, bytes, || text.unwrap_or_default());
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )
+                .map_err(|error| failed(error.to_string()))?;
         }
         Ok(Self {
             webview,
-            browser,
+            meter,
             _folder: folder,
         })
+    }
+
+    /// WebView2 has no content rules. Whether it looks up the name in a
+    /// `<link rel=dns-prefetch>` past the proxy is not checked: no test sees a
+    /// lookup on Windows.
+    pub(crate) fn filter(&self, ready: impl Fn(bool) + 'static) {
+        ready(true);
     }
 
     pub(crate) fn load(&self, url: &str) -> wry::Result<()> {
@@ -93,21 +139,15 @@ impl View {
         }
     }
 
-    pub(crate) fn end_process(&self) {
-        // SAFETY: the pid is this page's own browser process, which the view
-        // keeps alive, so it is not another's by now.
-        unsafe {
-            if let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, self.browser) {
-                let _ = TerminateProcess(process, 1);
-                let _ = CloseHandle(process);
-            }
-        }
+    pub(crate) fn end_process(&self) -> bool {
+        self.meter.kill()
     }
 
-    #[cfg(feature = "test-openings")]
-    pub(crate) fn process_id(&self) -> Option<u32> {
-        Some(self.browser)
+    pub(crate) fn meter(&self) -> Meter {
+        self.meter.clone()
     }
+
+    pub(crate) fn refresh(&self) {}
 
     pub(crate) fn set_bounds(&self, bounds: Bounds) {
         let _ = self.webview.set_bounds(rect(bounds));
@@ -116,6 +156,132 @@ impl View {
     pub(crate) fn set_visible(&self, visible: bool) {
         let _ = self.webview.set_visible(visible);
     }
+}
+
+#[cfg(feature = "test-openings")]
+impl View {
+    pub(crate) fn end_call(&self) -> &'static str {
+        "TerminateProcess"
+    }
+
+    fn tell_browser(&self, method: PCWSTR, what: &str) {
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| result));
+        // SAFETY: a call on the view's own thread, with strings that outlive it.
+        unsafe {
+            let view = self.webview.webview();
+            let _ = view.CallDevToolsProtocolMethod(method, &HSTRING::from(what), &done);
+        }
+    }
+
+    pub(crate) fn click(&self, x: f64, y: f64) {
+        for kind in ["mousePressed", "mouseReleased"] {
+            let mouse = format!(
+                r#"{{"type":"{kind}","x":{x},"y":{y},"button":"left","buttons":1,"clickCount":1}}"#
+            );
+            self.tell_browser(w!("Input.dispatchMouseEvent"), &mouse);
+        }
+    }
+
+    pub(crate) fn copy_all(&self) {
+        for (key, command) in [("a", "selectAll"), ("c", "copy")] {
+            let key = format!(
+                r#"{{"type":"keyDown","modifiers":2,"key":"{key}","commands":["{command}"]}}"#
+            );
+            self.tell_browser(w!("Input.dispatchKeyEvent"), &key);
+        }
+    }
+}
+
+/// Measures and ends one page's processes, from any thread.
+#[derive(Clone)]
+pub(crate) struct Meter(Arc<Browser>);
+
+/// The page's own browser process. The handle is taken while the view that was
+/// just built shows it to be the page's, and as long as it is held Windows gives
+/// the number to no other process.
+struct Browser {
+    handle: HANDLE,
+    pid: u32,
+}
+
+// SAFETY: a process handle may be used and closed from any thread.
+unsafe impl Send for Browser {}
+// SAFETY: as above.
+unsafe impl Sync for Browser {}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        // SAFETY: ours, and closed once.
+        let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
+
+impl Meter {
+    fn new(webview: &WebView) -> windows::core::Result<Self> {
+        let rights: PROCESS_ACCESS_RIGHTS =
+            PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        // SAFETY: calls on the view just built, on its own thread.
+        unsafe {
+            let mut pid = 0;
+            webview.webview().BrowserProcessId(&mut pid)?;
+            let handle = OpenProcess(rights, false, pid)?;
+            Ok(Self(Arc::new(Browser { handle, pid })))
+        }
+    }
+
+    #[cfg(feature = "test-openings")]
+    pub(crate) fn pid(&self) -> Option<u32> {
+        Some(self.0.pid)
+    }
+
+    /// What the browser process and those it started have committed.
+    pub(crate) fn bytes(&self) -> Option<u64> {
+        let mut pids = vec![self.0.pid];
+        // SAFETY: plain calls, on a snapshot that is closed below and an entry
+        // that says how large it is.
+        unsafe {
+            let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+            let mut entry = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut next = Process32FirstW(all, &mut entry);
+            while next.is_ok() {
+                if entry.th32ParentProcessID == self.0.pid {
+                    pids.push(entry.th32ProcessID);
+                }
+                next = Process32NextW(all, &mut entry);
+            }
+            let _ = CloseHandle(all);
+        }
+        Some(pids.into_iter().filter_map(committed).sum())
+    }
+
+    /// Whether the process is over.
+    pub(crate) fn kill(&self) -> bool {
+        // SAFETY: calls on a handle that is held.
+        unsafe {
+            TerminateProcess(self.0.handle, 1).is_ok()
+                || WaitForSingleObject(self.0.handle, 0) == WAIT_OBJECT_0
+        }
+    }
+}
+
+fn committed(pid: u32) -> Option<u64> {
+    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size,
+        ..Default::default()
+    };
+    // SAFETY: a handle closed below, and counters of the size given.
+    let read = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let counters = (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>();
+        let read = K32GetProcessMemoryInfo(process, counters, size);
+        let _ = CloseHandle(process);
+        read
+    };
+    read.as_bool().then_some(counters.PrivateUsage as u64)
 }
 
 /// The browser's data folder, which holds nothing of a private view's page and
@@ -135,14 +301,17 @@ impl Drop for Folder {
     /// The browser lets go of its files a moment after it ends.
     fn drop(&mut self) {
         let folder = std::mem::take(&mut self.0);
-        std::thread::spawn(move || {
+        let remove = move || {
             for _ in 0..20 {
                 if std::fs::remove_dir_all(&folder).is_ok() {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
-        });
+        };
+        // Windows starts no thread in a process that is exiting; the folder then
+        // stays with the system's other temporary files.
+        let _ = std::thread::Builder::new().spawn(remove);
     }
 }
 

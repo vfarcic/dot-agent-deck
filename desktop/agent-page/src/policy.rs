@@ -14,6 +14,14 @@ pub(crate) const SCHEME: &str = "deckpage";
 /// The page's address as Wry is given it.
 pub(crate) const DOCUMENT: &str = "deckpage://page/";
 
+/// WebKit's content rules, in place before the page: they drop every request
+/// that could leave the machine. The page's own address and `data:` match none.
+#[cfg(not(windows))]
+pub(crate) const FILTER: &str = r#"[
+  {"trigger": {"url-filter": "^http"}, "action": {"type": "block"}},
+  {"trigger": {"url-filter": "^ws"}, "action": {"type": "block"}}
+]"#;
+
 /// The page's address as the engine reports it: WebView2 has no custom schemes,
 /// so Wry serves one there as a host of an `https` address.
 pub(crate) const ENGINE_DOCUMENT: &str = if cfg!(windows) {
@@ -179,6 +187,9 @@ mod tests {
             ENGINE_DOCUMENT,
             "about:blank",
             "data:text/html,x",
+            "blob:null/0",
+            "mailto:someone@example.com",
+            "javascript:alert(1)",
             "https://example.com/#section",
             "tauri://localhost/",
             &format!("{ENGINE_DOCUMENT}lib/x.js"),

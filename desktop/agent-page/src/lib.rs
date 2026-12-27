@@ -13,6 +13,8 @@
 //! measured on which platform; `tests/engine` checks them on the real engine.
 
 mod limits;
+#[cfg(any(target_os = "macos", test))]
+mod needs;
 mod policy;
 mod protections;
 mod watchdog;
@@ -26,7 +28,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
 
 use wry::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebViewBuilder};
@@ -36,7 +39,7 @@ use policy::Gate;
 use protections::Protections;
 use watchdog::{Beat, Watchdog};
 
-pub use limits::{MAX_MESSAGE_BYTES, MAX_MESSAGES_A_SECOND};
+pub use limits::{MAX_MESSAGE_BYTES, MAX_MESSAGES_A_SECOND, MAX_OPEN_PAGES, MAX_PAGE_MEMORY};
 pub use platform::Host;
 #[cfg(target_os = "linux")]
 pub use platform::overlay_over;
@@ -71,12 +74,11 @@ pub enum Event {
     Loaded,
     /// A text the page sent. See the note on trust at the top of this crate.
     Message(String),
-    /// A message longer than [`MAX_MESSAGE_BYTES`], dropped.
-    MessageTooLong {
-        bytes: usize,
-    },
     /// The page is over and its view is gone. Open it again to start it again.
     Ended(End),
+    /// As [`Event::Ended`], but the system did not let the deck end the page's
+    /// process, which may still be running.
+    NotEnded(End),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,8 +87,15 @@ pub enum End {
     Unresponsive,
     /// It sent more than [`MAX_MESSAGES_A_SECOND`].
     Flooded,
+    /// It sent a message longer than [`MAX_MESSAGE_BYTES`].
+    MessageTooLong,
+    /// Its process took more than [`MAX_PAGE_MEMORY`].
+    TooMuchMemory,
     /// Its process died by itself.
     Crashed,
+    /// This system could not put or keep a protection in place. The text says
+    /// so, for the app to show.
+    Unprotected(&'static str),
 }
 
 #[derive(Debug)]
@@ -94,6 +103,8 @@ pub enum OpenError {
     /// This system lacks a protection, so no page with scripts is opened on it.
     /// The text says which, for the app to show.
     Unprotected(&'static str),
+    /// [`MAX_OPEN_PAGES`] are open.
+    TooMany,
     Failed(String),
 }
 
@@ -101,6 +112,10 @@ impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unprotected(why) => f.write_str(why),
+            Self::TooMany => write!(
+                f,
+                "{MAX_OPEN_PAGES} pages with scripts are open. Close one to open this one."
+            ),
             Self::Failed(why) => write!(f, "This page could not be opened: {why}"),
         }
     }
@@ -121,7 +136,25 @@ struct Core {
     main: MainThread,
     limiter: RefCell<Limiter>,
     watchdog: RefCell<Watchdog>,
-    ended: Cell<bool>,
+    shared: Arc<Shared>,
+}
+
+/// What a page's callbacks share with the thread that watches it.
+#[derive(Default)]
+struct Shared {
+    /// The page is over, whether or not its view is gone yet.
+    over: AtomicBool,
+    /// The watching thread ended the process for its memory. The engine reports
+    /// that as a crash, on the main thread, and maybe first.
+    too_big: AtomicBool,
+    /// The main thread has not come round to the last beat.
+    asked: AtomicBool,
+}
+
+impl Core {
+    fn is_over(&self) -> bool {
+        self.shared.over.load(Relaxed)
+    }
 }
 
 thread_local! {
@@ -152,10 +185,44 @@ pub fn open_without(
     open_protected(host, page, main, Box::new(events), protections)
 }
 
-/// The process a page's script runs in, where the engine says.
-#[cfg(all(feature = "test-openings", not(target_os = "linux")))]
-pub fn process_id(id: PageId) -> Option<u32> {
-    live(id).and_then(|page| page.view.process_id())
+/// What a test does to a page as a user would, and asks about it.
+#[cfg(feature = "test-openings")]
+pub mod probe {
+    use super::{PageId, live};
+
+    /// The process the page's script runs in.
+    pub fn process_id(id: PageId) -> Option<u32> {
+        let page = live(id)?;
+        page.view.refresh();
+        page.view.meter().pid()
+    }
+
+    /// The memory of that process as the limit counts it, in bytes.
+    pub fn memory(id: PageId) -> Option<u64> {
+        let page = live(id)?;
+        page.view.refresh();
+        page.view.meter().bytes()
+    }
+
+    /// The native call that ends the page's process.
+    pub fn end_call(id: PageId) -> Option<&'static str> {
+        live(id).map(|page| page.view.end_call())
+    }
+
+    /// Presses the mouse at a place in the page, through the window system's own
+    /// events, so the engine takes it for the user's.
+    pub fn click(id: PageId, x: f64, y: f64) {
+        if let Some(page) = live(id) {
+            page.view.click(x, y);
+        }
+    }
+
+    /// Selects all of the page and copies it, as the user's keys do.
+    pub fn copy_all(id: PageId) {
+        if let Some(page) = live(id) {
+            page.view.copy_all();
+        }
+    }
 }
 
 pub fn set_bounds(id: PageId, bounds: Bounds) {
@@ -173,28 +240,30 @@ pub fn set_visible(id: PageId, visible: bool) {
 }
 
 /// Ends the page's process and takes its view down. Dropping a view does not end
-/// a looping process: on Linux one went on at full speed after it.
-pub fn close(id: PageId) {
-    let Some(page) = live(id) else { return };
-    page.core.ended.set(true);
-    if page.core.protections.hold(Boundary::EndOnClose) {
-        page.view.end_process();
-    }
+/// a looping process: on Linux one went on at full speed after it. Whether the
+/// system let the deck end it, which is so for a page that is over already.
+pub fn close(id: PageId) -> bool {
+    let Some(page) = live(id) else { return true };
+    page.core.shared.over.store(true, Relaxed);
+    let ended = !page.core.protections.hold(Boundary::EndOnClose) || page.view.end_process();
     take_down(&page);
+    ended
 }
 
 /// Closes every page. The app calls it before it exits, for the reason
 /// [`close`] ends a process.
 pub fn close_all() {
     let ids: Vec<PageId> = PAGES.with_borrow(|pages| pages.keys().copied().collect());
-    ids.into_iter().for_each(close);
+    for id in ids {
+        close(id);
+    }
 }
 
 /// The page of that id, unless it is over.
 fn live(id: PageId) -> Option<Rc<Live>> {
     PAGES
         .with_borrow(|pages| pages.get(&id).cloned())
-        .filter(|page| !page.core.ended.get())
+        .filter(|page| !page.core.is_over())
 }
 
 fn open_protected(
@@ -204,6 +273,11 @@ fn open_protected(
     events: Box<dyn Fn(PageId, Event)>,
     protections: Protections,
 ) -> Result<PageId, OpenError> {
+    if PAGES.with_borrow(|pages| pages.values().filter(|page| !page.core.is_over()).count())
+        >= MAX_OPEN_PAGES
+    {
+        return Err(OpenError::TooMany);
+    }
     let id = PageId(NEXT.replace(NEXT.get() + 1));
     let core = Rc::new(Core {
         id,
@@ -212,20 +286,33 @@ fn open_protected(
         main,
         limiter: RefCell::new(Limiter::new(Instant::now())),
         watchdog: RefCell::default(),
-        ended: Cell::new(false),
+        shared: Arc::default(),
     });
     let view = platform::View::open(host, &page, &core)?;
     let live = Rc::new(Live { view, core });
     PAGES.with_borrow_mut(|pages| pages.insert(id, live.clone()));
-    // The address only now, once the platform's own settings are in place.
-    if let Err(error) = live.view.load(policy::DOCUMENT) {
-        close(id);
-        return Err(OpenError::Failed(error.to_string()));
-    }
-    if live.core.protections.hold(Boundary::Watchdog) {
-        watch(id, live.core.main.clone());
+    // The address only once the platform's own settings are in place, the last
+    // of which takes a moment.
+    let ready = move |filtered| load(id, filtered);
+    if live.core.protections.hold(Boundary::Filter) {
+        live.view.filter(ready);
+    } else {
+        ready(true);
     }
     Ok(id)
+}
+
+fn load(id: PageId, filtered: bool) {
+    let Some(page) = live(id) else { return };
+    if !filtered {
+        let why = "This page has scripts, and DOT Deck could not set up what keeps them off the \
+                   network.";
+        end(id, End::Unprotected(why));
+    } else if page.view.load(policy::DOCUMENT).is_err() {
+        end(id, End::Crashed);
+    } else {
+        watch(&page);
+    }
 }
 
 /// What the platforms share of a page's view.
@@ -234,7 +321,10 @@ fn shape<'a>(builder: WebViewBuilder<'a>, core: &Rc<Core>, page: &Page) -> WebVi
     let protections = core.protections.clone();
     let gate = Gate::default();
     let gated = protections.hold(Boundary::Navigation);
-    let (loaded, received) = (core.clone(), core.clone());
+    let windows = protections.hold(Boundary::NewWindow);
+    let permissions = protections.hold(Boundary::Permissions);
+    let guarded = protections.hold(Boundary::Clipboard);
+    let loaded = core.clone();
     let mut builder = builder
         .with_incognito(true)
         .with_focused(false)
@@ -244,33 +334,57 @@ fn shape<'a>(builder: WebViewBuilder<'a>, core: &Rc<Core>, page: &Page) -> WebVi
             policy::serve(&request, &html, &libraries, &protections)
         })
         .with_navigation_handler(move |url| !gated || gate.allows(&url))
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_permission_handler(|_| PermissionResponse::Deny)
+        .with_new_window_req_handler(move |_, _| {
+            if windows {
+                NewWindowResponse::Deny
+            } else {
+                NewWindowResponse::Allow
+            }
+        })
+        .with_permission_handler(move |_| {
+            if permissions {
+                PermissionResponse::Deny
+            } else {
+                PermissionResponse::Allow
+            }
+        })
         .with_download_started_handler(|_, _| false)
         .with_on_page_load_handler(move |event, _| {
-            if matches!(event, PageLoadEvent::Finished) && !loaded.ended.get() {
+            if matches!(event, PageLoadEvent::Finished) && !loaded.is_over() {
                 (loaded.events)(loaded.id, Event::Loaded);
             }
         })
-        .with_ipc_handler(move |request| receive(&received, request.into_body()));
+        // Not Wry's own: on macOS and Windows its handler drops what is not text,
+        // or not from an address, before it could be counted, and on Linux it
+        // writes an object out as text, which nested arrays make endless.
+        .with_initialization_script(platform::BRIDGE);
+    if guarded {
+        // In every frame, as each has a clipboard of its own.
+        for script in [include_str!("guard.js"), platform::GUARD] {
+            builder = builder.with_initialization_script_for_main_only(script, false);
+        }
+    }
     if !core.protections.hold(Boundary::OnlyHandler) {
         builder = builder.with_initialization_script("window.__TAURI_INTERNALS__ = {}");
     }
     builder
 }
 
-fn receive(core: &Core, text: String) {
-    if core.ended.get() {
+/// Takes one message from a page: a text of so many bytes, which is copied out of
+/// the engine only once it is taken, or `None` for what is not text.
+fn receive(core: &Core, bytes: Option<usize>, text: impl FnOnce() -> String) {
+    if core.is_over() {
         return;
     }
     let verdict = if core.protections.hold(Boundary::MessageLimits) {
-        core.limiter.borrow_mut().take(Instant::now(), text.len())
+        core.limiter.borrow_mut().take(Instant::now(), bytes)
     } else {
-        Verdict::Take
+        bytes.map_or(Verdict::Drop, |_| Verdict::Take)
     };
     match verdict {
-        Verdict::Take => (core.events)(core.id, Event::Message(text)),
-        Verdict::TooLong => (core.events)(core.id, Event::MessageTooLong { bytes: text.len() }),
+        Verdict::Take => (core.events)(core.id, Event::Message(text())),
+        Verdict::Drop => {}
+        Verdict::TooLong => end(core.id, End::MessageTooLong),
         Verdict::Flood => end(core.id, End::Flooded),
     }
 }
@@ -278,10 +392,17 @@ fn receive(core: &Core, text: String) {
 /// Ends a page for a reason of the deck's, and says so once.
 fn end(id: PageId, why: End) {
     let Some(page) = live(id) else { return };
-    page.core.ended.set(true);
-    page.view.end_process();
+    let shared = &page.core.shared;
+    let why = if shared.too_big.load(Relaxed) {
+        End::TooMuchMemory
+    } else {
+        why
+    };
+    shared.over.store(true, Relaxed);
+    let ended = page.view.end_process();
     take_down(&page);
-    (page.core.events)(id, Event::Ended(why));
+    let event = if ended { Event::Ended } else { Event::NotEnded };
+    (page.core.events)(id, event(why));
 }
 
 /// Hides an ended page now and drops its view later, outside its callbacks.
@@ -294,26 +415,51 @@ fn take_down(page: &Live) {
     }));
 }
 
-/// Beats for one page until it is over.
-fn watch(id: PageId, main: MainThread) {
+/// Watches one page until it is over. Its memory is measured, and its process
+/// ended for it, on a thread of its own: a page that takes too much must not get
+/// away with it because the app's main thread is busy, perhaps with that page.
+fn watch(page: &Live) {
+    let (id, main) = (page.core.id, page.core.main.clone());
+    let (shared, meter) = (page.core.shared.clone(), page.view.meter());
+    let limited = page.core.protections.hold(Boundary::Memory);
     std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(watchdog::BEAT);
-            let (done, beaten) = mpsc::channel();
-            main(Box::new(move || {
-                let _ = done.send(beat(id));
-            }));
-            // An error is a job the app dropped, so it is exiting.
-            if !beaten.recv().unwrap_or(false) {
+        let (mut samples, mut unseen) = (0u32, 0);
+        let beat_every = (watchdog::BEAT.as_millis() / watchdog::SAMPLE.as_millis()) as u32;
+        while !shared.over.load(Relaxed) {
+            let bytes = meter.bytes();
+            unseen = if bytes.is_none() { unseen + 1 } else { 0 };
+            if limited && bytes.is_some_and(|bytes| bytes > MAX_PAGE_MEMORY) {
+                shared.too_big.store(true, Relaxed);
+                meter.kill();
+                main(Box::new(move || end(id, End::TooMuchMemory)));
                 return;
             }
+            if limited && unseen > watchdog::UNSEEN {
+                let why = "DOT Deck closed this page, because it could not tell how much memory \
+                           the page's scripts take.";
+                main(Box::new(move || end(id, End::Unprotected(why))));
+                return;
+            }
+            if samples % beat_every == 0 && !shared.asked.swap(true, Relaxed) {
+                let shared = shared.clone();
+                main(Box::new(move || {
+                    shared.asked.store(false, Relaxed);
+                    beat(id);
+                }));
+            }
+            samples = samples.wrapping_add(1);
+            std::thread::sleep(watchdog::SAMPLE);
         }
     });
 }
 
-/// One beat; whether the page goes on.
-fn beat(id: PageId) -> bool {
-    let Some(page) = live(id) else { return false };
+/// One beat.
+fn beat(id: PageId) {
+    let Some(page) = live(id) else { return };
+    page.view.refresh();
+    if !page.core.protections.hold(Boundary::Watchdog) {
+        return;
+    }
     let beat = page.core.watchdog.borrow_mut().beat();
     match beat {
         Beat::Ask => page.view.ask(move || {
@@ -324,5 +470,4 @@ fn beat(id: PageId) -> bool {
         Beat::Wait => {}
         Beat::Hung => end(id, End::Unresponsive),
     }
-    live(id).is_some()
 }

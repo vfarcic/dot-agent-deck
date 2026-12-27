@@ -310,7 +310,7 @@
     {
       "matchManagers": ["cargo"],
       "matchFileNames": ["desktop/agent-page/Cargo.toml"],
-      "matchPackageNames": ["wry", "tao", "gtk", "webkit2gtk", "webview2-com", "windows", "block2", "/^objc2/"],
+      "matchPackageNames": ["wry", "tao", "gtk", "webkit2gtk", "javascriptcore-rs", "webview2-com", "windows", "block2", "/^objc2/"],
       "matchUpdateTypes": ["major", "minor"],
       "enabled": false,
       "description": "Disables minor and major updates of the crates desktop/agent-page (PRD #3038) shares with Tauri: it makes its webview with the `wry` that `tauri-runtime-wry` resolves to and calls the native crates that wry builds on. Bumping one alone gives the lockfile two copies and fails the build, measured on 2026-10-13 for two of them when the app last declared them: #1710 (gtk 0.18 to 0.19) failed resolution because two `gdk-sys` versions both link the native `gdk-3` library, and #1711 (windows-core 0.62 to 0.100) built a second copy whose types did not match wry's. Renovate labels a 0.x crate's second number `minor`, which is why minor is disabled along with major. Patch updates stay offered. WHEN A TAURI UPGRADE MOVES to newer versions of these, that Tauri PR goes red on the old pins and they are bumped by hand in the same PR. Neither rule below this one matches the cargo manager, so neither can re-enable these."

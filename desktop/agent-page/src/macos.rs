@@ -4,13 +4,25 @@
 
 use std::ffi::{CStr, c_char};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 use block2::RcBlock;
-use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObjectProtocol};
-use objc2::{MainThreadMarker, msg_send, sel};
-use objc2_foundation::{NSArray, NSError, NSObject, NSObjectNSKeyValueCoding, NSString, ns_string};
-use objc2_web_kit::{WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
+use objc2::rc::{Allocated, Retained};
+use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
+#[cfg(feature = "test-openings")]
+use objc2_foundation::NSPoint;
+use objc2_foundation::{
+    NSArray, NSError, NSObject, NSObjectNSKeyValueCoding, NSString, NSUTF8StringEncoding, ns_string,
+};
+use objc2_web_kit::{
+    WKContentRuleList, WKContentRuleListStore, WKPreferences, WKScriptMessage,
+    WKScriptMessageHandler, WKUserContentController, WKWebView, WKWebViewConfiguration,
+    WKWebsiteDataStore,
+};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{
     Rect, WebView, WebViewBuilder, WebViewBuilderExtDarwin, WebViewBuilderExtMacos,
@@ -18,11 +30,16 @@ use wry::{
     dpi::{LogicalPosition, LogicalSize},
 };
 
+use crate::needs::{self, Has};
 use crate::protections::Boundary;
 use crate::{Bounds, Core, End, OpenError, Page};
 
 /// The window a page is laid over.
 pub type Host<'a> = &'a dyn HasWindowHandle;
+
+/// How a page's script sends a text.
+pub(crate) const BRIDGE: &str = "Object.defineProperty(window, 'ipc', { value: Object.freeze({ \
+     postMessage: (text) => window.webkit.messageHandlers.ipc.postMessage(text) }) });";
 
 /// What ends the page's process now, looping or not. WebKit has no public call
 /// for it, and both of these are private.
@@ -33,10 +50,11 @@ enum EndProcess {
 }
 
 impl EndProcess {
-    fn of(view: &WKWebView) -> Option<Self> {
-        if view.respondsToSelector(sel!(_killWebContentProcessAndResetState)) {
+    fn there_is() -> Option<Self> {
+        let view = WKWebView::class();
+        if view.responds_to(sel!(_killWebContentProcessAndResetState)) {
             Some(Self::KillAndResetState)
-        } else if view.respondsToSelector(sel!(_killWebContentProcess)) {
+        } else if view.responds_to(sel!(_killWebContentProcess)) {
             Some(Self::Kill)
         } else {
             None
@@ -44,10 +62,31 @@ impl EndProcess {
     }
 }
 
+/// Looks for each thing a page needs, before any of them is used.
+fn has() -> Has {
+    let store = WKWebsiteDataStore::class();
+    let configuration = AnyClass::get(c"_WKWebsiteDataStoreConfiguration");
+    Has {
+        proxy: store.responds_to(sel!(setProxyConfigurations:)) && dead_proxy().is_some(),
+        end_process: EndProcess::there_is().is_some(),
+        process_id: WKWebView::class().responds_to(sel!(_webProcessIdentifier)),
+        preconnect: store.responds_to(sel!(_initWithConfiguration:))
+            && configuration.is_some_and(|class| {
+                class.responds_to(sel!(initNonPersistentConfiguration))
+                    && class.responds_to(sel!(setAllowsServerPreconnect:))
+            }),
+        webrtc: WKPreferences::class().responds_to(sel!(_setPeerConnectionEnabled:)),
+    }
+}
+
+/// What this system needs beside `guard.js`.
+pub(crate) const GUARD: &str = "";
+
 pub(crate) struct View {
     webview: WebView,
     inner: Retained<WKWebView>,
     end_process: EndProcess,
+    meter: Meter,
 }
 
 impl View {
@@ -55,34 +94,35 @@ impl View {
         let Some(mtm) = MainThreadMarker::new() else {
             return Err(OpenError::Failed("not on the main thread".into()));
         };
+        if let Some(why) = needs::refusal(has()) {
+            return Err(OpenError::Unprotected(why));
+        }
+        let missing = || OpenError::Failed("WebKit changed while the app ran".into());
+        let end_process = EndProcess::there_is().ok_or_else(missing)?;
         let protections = &core.protections;
         // SAFETY: plain calls on the main thread, on objects just made.
         let config = unsafe {
             let config = WKWebViewConfiguration::new(mtm);
-            let store = WKWebsiteDataStore::nonPersistentDataStore(mtm);
+            let store = if protections.hold(Boundary::Preconnect) {
+                store_without_preconnect(mtm).ok_or_else(missing)?
+            } else {
+                WKWebsiteDataStore::nonPersistentDataStore(mtm)
+            };
             if protections.hold(Boundary::DeadProxy) {
-                let proxy = store
-                    .respondsToSelector(sel!(setProxyConfigurations:))
-                    .then(dead_proxy)
-                    .flatten()
-                    .ok_or(OpenError::Unprotected(
-                        "This page has scripts. DOT Deck shows pages with scripts on macOS 14 or \
-                         later, because older versions cannot keep them off the network.",
-                    ))?;
+                let proxy = dead_proxy().ok_or_else(missing)?;
                 let proxies = NSArray::from_retained_slice(&[proxy]);
                 store.setValue_forKey(Some(&proxies), ns_string!("proxyConfigurations"));
             }
             config.setWebsiteDataStore(&store);
+            let preferences = config.preferences();
+            // Private. What keeps names from being looked up before Safari 18.4;
+            // from there on `filter` does, and this does nothing.
+            if preferences.respondsToSelector(sel!(_setDNSPrefetchingEnabled:)) {
+                let () = msg_send![&*preferences, _setDNSPrefetchingEnabled: false];
+            }
             if protections.hold(Boundary::WebRtc) {
                 // Private, and WebKit has neither a public switch nor a policy
                 // directive for WebRTC, whose UDP does not go through a proxy.
-                let preferences = config.preferences();
-                if !preferences.respondsToSelector(sel!(_setPeerConnectionEnabled:)) {
-                    return Err(OpenError::Unprotected(
-                        "This page has scripts, and DOT Deck cannot keep them off the network on \
-                         this version of macOS.",
-                    ));
-                }
                 let () = msg_send![&*preferences, _setPeerConnectionEnabled: false];
             }
             config
@@ -95,12 +135,18 @@ impl View {
             .build_as_child(&host)
             .map_err(|error| OpenError::Failed(error.to_string()))?;
         let inner: Retained<WKWebView> = Retained::into_super(webview.webview());
-        let Some(end_process) = EndProcess::of(&inner) else {
-            return Err(OpenError::Unprotected(
-                "This page has scripts, and DOT Deck cannot stop a page that hangs on this version \
-                 of macOS.",
-            ));
-        };
+        // SAFETY: plain calls on the main thread. The controller keeps the
+        // receiver, and is the view's own.
+        unsafe {
+            let receiver = Receiver::new(core.clone(), mtm);
+            inner
+                .configuration()
+                .userContentController()
+                .addScriptMessageHandler_name(
+                    ProtocolObject::from_ref(&*receiver),
+                    ns_string!("ipc"),
+                );
+        }
         if protections.hold(Boundary::Fullscreen) {
             // Wry turns it on.
             // SAFETY: a public setter, on the main thread.
@@ -115,7 +161,34 @@ impl View {
             webview,
             inner,
             end_process,
+            meter: Meter::default(),
         })
+    }
+
+    /// Drops every request by [`FILTER`](crate::policy::FILTER), then calls
+    /// `ready` with whether that is in place. Public, and the one thing that
+    /// stops `<link rel=dns-prefetch>` looking a name up past the policy and the
+    /// proxy on current systems.
+    pub(crate) fn filter(&self, ready: impl Fn(bool) + 'static) {
+        // SAFETY: plain calls on the main thread; the block is copied by WebKit,
+        // and is given a rule list or null.
+        unsafe {
+            let Some(store) = WKContentRuleListStore::defaultStore(self.inner.mtm()) else {
+                return ready(false);
+            };
+            let rules = self.inner.configuration().userContentController();
+            let compiled = RcBlock::new(move |list: *mut WKContentRuleList, _: *mut NSError| {
+                if let Some(list) = list.as_ref() {
+                    rules.addContentRuleList(list);
+                }
+                ready(!list.is_null());
+            });
+            store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                Some(ns_string!("dot-agent-deck-page")),
+                Some(&NSString::from_str(crate::policy::FILTER)),
+                Some(&compiled),
+            );
+        }
     }
 
     pub(crate) fn load(&self, url: &str) -> wry::Result<()> {
@@ -133,27 +206,32 @@ impl View {
         }
     }
 
-    pub(crate) fn end_process(&self) {
-        // SAFETY: `open` found the view answers to it; it takes nothing and
+    pub(crate) fn end_process(&self) -> bool {
+        // SAFETY: `has` found the view answers to it; it takes nothing and
         // returns nothing.
         unsafe {
             match self.end_process {
                 EndProcess::KillAndResetState => {
-                    msg_send![&*self.inner, _killWebContentProcessAndResetState]
+                    let () = msg_send![&*self.inner, _killWebContentProcessAndResetState];
                 }
-                EndProcess::Kill => msg_send![&*self.inner, _killWebContentProcess],
+                EndProcess::Kill => {
+                    let () = msg_send![&*self.inner, _killWebContentProcess];
+                }
             }
         }
+        true
     }
 
-    #[cfg(feature = "test-openings")]
-    pub(crate) fn process_id(&self) -> Option<u32> {
-        if !self.inner.respondsToSelector(sel!(_webProcessIdentifier)) {
-            return None;
-        }
-        // SAFETY: private, a `pid_t` getter; checked just above.
+    pub(crate) fn meter(&self) -> Meter {
+        self.meter.clone()
+    }
+
+    /// Tells the meter which process the page runs in, which WebKit says on the
+    /// main thread alone and which is none until the process has started.
+    pub(crate) fn refresh(&self) {
+        // SAFETY: private, a `pid_t` getter `has` found the view answers to.
         let pid: i32 = unsafe { msg_send![&*self.inner, _webProcessIdentifier] };
-        u32::try_from(pid).ok().filter(|pid| *pid != 0)
+        self.meter.0.store(pid, Relaxed);
     }
 
     pub(crate) fn set_bounds(&self, bounds: Bounds) {
@@ -165,10 +243,148 @@ impl View {
     }
 }
 
+#[cfg(feature = "test-openings")]
+impl View {
+    pub(crate) fn end_call(&self) -> &'static str {
+        match self.end_process {
+            EndProcess::KillAndResetState => "_killWebContentProcessAndResetState",
+            EndProcess::Kill => "_killWebContentProcess",
+        }
+    }
+
+    pub(crate) fn click(&self, x: f64, y: f64) {
+        const PRESSED: usize = 1;
+        const RELEASED: usize = 2;
+        let event = AnyClass::get(c"NSEvent").expect("AppKit");
+        let nowhere: Option<&AnyObject> = None;
+        for kind in [PRESSED, RELEASED] {
+            // SAFETY: AppKit's own ways to make a mouse event and hand it to a
+            // view, on the main thread.
+            unsafe {
+                let window: Option<Retained<AnyObject>> = msg_send![&*self.inner, window];
+                let window = window.expect("a page in a window");
+                let number: isize = msg_send![&*window, windowNumber];
+                let here = NSPoint::new(x, y);
+                let place: NSPoint = msg_send![&*self.inner, convertPoint: here, toView: nowhere];
+                let event: Option<Retained<AnyObject>> = msg_send![
+                    event,
+                    mouseEventWithType: kind,
+                    location: place,
+                    modifierFlags: 0usize,
+                    timestamp: 0f64,
+                    windowNumber: number,
+                    context: nowhere,
+                    eventNumber: 0isize,
+                    clickCount: 1isize,
+                    pressure: 1f32,
+                ];
+                let event = event.expect("a mouse event");
+                if kind == PRESSED {
+                    let () = msg_send![&*self.inner, mouseDown: &*event];
+                } else {
+                    let () = msg_send![&*self.inner, mouseUp: &*event];
+                }
+            }
+        }
+    }
+
+    pub(crate) fn copy_all(&self) {
+        let sender: Option<&AnyObject> = None;
+        // SAFETY: the actions the menu items and their keys send.
+        unsafe {
+            let () = msg_send![&*self.inner, selectAll: sender];
+            let () = msg_send![&*self.inner, copy: sender];
+        }
+    }
+}
+
+/// Measures and ends one page's process, from any thread.
+#[derive(Clone, Default)]
+pub(crate) struct Meter(Arc<AtomicI32>);
+
+impl Meter {
+    fn process(&self) -> Option<i32> {
+        Some(self.0.load(Relaxed)).filter(|pid| *pid > 0)
+    }
+
+    #[cfg(feature = "test-openings")]
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.process()?.try_into().ok()
+    }
+
+    /// What Activity Monitor calls the process's memory: its own, compressed or
+    /// not, and nothing it shares.
+    pub(crate) fn bytes(&self) -> Option<u64> {
+        let pid = self.process()?;
+        // SAFETY: a struct of numbers, of the kind asked for.
+        unsafe {
+            let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
+            let read = libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut usage).cast());
+            (read == 0).then_some(usage.ri_phys_footprint)
+        }
+    }
+
+    pub(crate) fn kill(&self) {
+        if let Some(pid) = self.process() {
+            // SAFETY: a plain call, for the page's process as measured just now.
+            // Where it is not allowed, the main thread ends it through WebKit.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+define_class!(
+    /// Takes a page's messages.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Rc<Core>]
+    struct Receiver;
+
+    unsafe impl NSObjectProtocol for Receiver {}
+
+    unsafe impl WKScriptMessageHandler for Receiver {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _: &WKUserContentController, message: &WKScriptMessage) {
+            // SAFETY: a getter, on the main thread.
+            let body = unsafe { message.body() };
+            let text = body.downcast_ref::<NSString>();
+            let bytes = text.map(|text| text.lengthOfBytesUsingEncoding(NSUTF8StringEncoding));
+            crate::receive(self.ivars(), bytes, || {
+                text.map(|text| text.to_string()).unwrap_or_default()
+            });
+        }
+    }
+);
+
+impl Receiver {
+    fn new(core: Rc<Core>, mtm: MainThreadMarker) -> Retained<Self> {
+        let receiver = Self::alloc(mtm).set_ivars(core);
+        // SAFETY: `NSObject`'s own `init`.
+        unsafe { msg_send![super(receiver), init] }
+    }
+}
+
 fn rect(bounds: Bounds) -> Rect {
     Rect {
         position: LogicalPosition::new(bounds.x, bounds.y).into(),
         size: LogicalSize::new(bounds.width, bounds.height).into(),
+    }
+}
+
+/// A store that keeps nothing, for pages that connect nowhere ahead of a request.
+/// WebKit does that for a link it is given or one that is pressed, and the dead
+/// proxy did not stop it on macOS 26. Private API, there since macOS 10.15.4.
+fn store_without_preconnect(mtm: MainThreadMarker) -> Option<Retained<WKWebsiteDataStore>> {
+    let class = AnyClass::get(c"_WKWebsiteDataStoreConfiguration")?;
+    // SAFETY: `has` found the three selectors, with the signatures of WebKit's
+    // `_WKWebsiteDataStoreConfiguration.h` and `WKWebsiteDataStorePrivate.h`.
+    unsafe {
+        let configuration: Allocated<NSObject> = msg_send![class, alloc];
+        let configuration: Retained<NSObject> =
+            msg_send![configuration, initNonPersistentConfiguration];
+        let () = msg_send![&*configuration, setAllowsServerPreconnect: false];
+        let store = WKWebsiteDataStore::alloc(mtm);
+        Some(msg_send![store, _initWithConfiguration: &*configuration])
     }
 }
 

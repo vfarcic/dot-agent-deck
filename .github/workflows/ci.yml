@@ -1032,7 +1032,7 @@ jobs:
       # `-noreset`: the X server otherwise starts over whenever its last window
       # closes, which is between any two of these.
       - name: The page view keeps a page in (WebKitGTK)
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace --test engine
         env:
           DAD_PAGE_ENGINE_TESTS: "1"

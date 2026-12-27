@@ -68,7 +68,11 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<String>>) {
     };
     let request = String::from_utf8_lossy(&request[..read]).into_owned();
     if let Some(line) = request.lines().next() {
-        let line = line.trim_end_matches(" HTTP/1.1").to_string();
+        // An encrypted greeting, which a page's try at WebTransport sends, has none.
+        let line = match line.strip_suffix(" HTTP/1.1") {
+            Some(line) => line.to_string(),
+            None => "bytes that are not a request".to_string(),
+        };
         seen.lock().unwrap().push(line);
     }
     let _ = stream.write_all(
@@ -76,9 +80,8 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<String>>) {
     );
 }
 
-/// The names looked up by this process and the engine's. Linux only, where a
-/// preloaded library can watch: the other systems do not let one into a web
-/// engine, and there a lookup is covered by nothing.
+/// The names looked up by this process and the engine's, where a preloaded
+/// library can watch. macOS does not let one into its web engine.
 #[cfg(target_os = "linux")]
 pub struct Lookups(std::path::PathBuf);
 
@@ -115,13 +118,18 @@ impl Lookups {
         panic!("this program did not start again: {error}");
     }
 
+    /// A name for a page to leak.
+    pub fn name(&self, what: &str) -> String {
+        format!("{what}-leak.invalid")
+    }
+
     /// The names under `.invalid`, which only a page of ours names.
     pub fn seen(&self) -> Vec<String> {
         let log = std::fs::read_to_string(&self.0).unwrap_or_default();
         let mut names: Vec<String> = log
             .lines()
             .filter(|name| name.ends_with(".invalid"))
-            .map(|name| format!("a lookup of {name}"))
+            .map(what_was_looked_up)
             .collect();
         names.sort();
         names.dedup();
@@ -138,13 +146,121 @@ impl Drop for Lookups {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// The names asked of the local network. macOS looks a name under `.local` up by
+/// asking every machine on the network, this one included, so such a name is seen
+/// without a privilege or a library in the engine.
+#[cfg(target_os = "macos")]
+pub struct Lookups(Arc<Mutex<Vec<String>>>);
+
+#[cfg(target_os = "macos")]
+impl Lookups {
+    pub fn watch() -> Self {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let socket = shared_multicast_dns();
+        let heard = seen.clone();
+        std::thread::spawn(move || {
+            let mut packet = [0; 9000];
+            while let Ok(read) = socket.recv(&mut packet) {
+                if let Some(name) = question(&packet[..read]) {
+                    heard.lock().unwrap().push(name);
+                }
+            }
+        });
+        Self(seen)
+    }
+
+    /// A name for a page to leak, of this process alone.
+    pub fn name(&self, what: &str) -> String {
+        format!("{what}-leak-{}.local", std::process::id())
+    }
+
+    pub fn seen(&self) -> Vec<String> {
+        let ours = format!("-leak-{}.local", std::process::id());
+        let mut names: Vec<String> = self.0.lock().unwrap().clone();
+        names.retain(|name| name.ends_with(&ours));
+        names.sort();
+        names.dedup();
+        names
+            .into_iter()
+            .map(|name| what_was_looked_up(&name))
+            .collect()
+    }
+}
+
+/// The multicast DNS port, which the system's own resolver holds too.
+#[cfg(target_os = "macos")]
+fn shared_multicast_dns() -> UdpSocket {
+    use std::os::fd::FromRawFd;
+    // SAFETY: plain socket calls on a descriptor made here, which the returned
+    // socket then owns; `address` is a whole `sockaddr_in`.
+    let socket = unsafe {
+        let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+        assert!(socket >= 0, "no socket");
+        let on: libc::c_int = 1;
+        for option in [libc::SO_REUSEADDR, libc::SO_REUSEPORT] {
+            let size = size_of_val(&on) as libc::socklen_t;
+            libc::setsockopt(
+                socket,
+                libc::SOL_SOCKET,
+                option,
+                (&raw const on).cast(),
+                size,
+            );
+        }
+        let mut address: libc::sockaddr_in = std::mem::zeroed();
+        address.sin_len = size_of::<libc::sockaddr_in>() as u8;
+        address.sin_family = libc::AF_INET as libc::sa_family_t;
+        address.sin_port = 5353u16.to_be();
+        let size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        let bound = libc::bind(socket, (&raw const address).cast(), size);
+        assert_eq!(bound, 0, "{}", std::io::Error::last_os_error());
+        UdpSocket::from_raw_fd(socket)
+    };
+    let group = std::net::Ipv4Addr::new(224, 0, 0, 251);
+    socket
+        .join_multicast_v4(&group, &std::net::Ipv4Addr::UNSPECIFIED)
+        .expect("a network to hear lookups on");
+    socket
+}
+
+/// The first name a DNS packet asks for.
+#[cfg(target_os = "macos")]
+fn question(packet: &[u8]) -> Option<String> {
+    let is_answer = packet.get(2)? & 0x80 != 0;
+    if is_answer {
+        return None;
+    }
+    let mut rest = packet.get(12..)?;
+    let mut labels = Vec::new();
+    loop {
+        let (&length, after) = rest.split_first()?;
+        if length == 0 {
+            return Some(labels.join("."));
+        }
+        let (label, after) = after.split_at_checked(length.into())?;
+        labels.push(String::from_utf8_lossy(label).into_owned());
+        rest = after;
+    }
+}
+
+/// As a scenario names it: `a lookup of fetch` for `fetch-leak.invalid`.
+#[cfg(unix)]
+fn what_was_looked_up(name: &str) -> String {
+    let what = name.split_once("-leak").map_or(name, |(what, _)| what);
+    format!("a lookup of {what}")
+}
+
+#[cfg(windows)]
 pub struct Lookups;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 impl Lookups {
     pub fn watch() -> Self {
         Self
+    }
+
+    pub fn name(&self, what: &str) -> String {
+        format!("{what}-leak.invalid")
     }
 
     pub fn seen(&self) -> Vec<String> {

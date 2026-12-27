@@ -1,281 +1,993 @@
-//! One function a way out. To add one: write a check that returns the
-//! [`Breach`] it saw, and name in `opened` what must be off for it to see it.
+//! One function a way out of a page, or a few alike. To add one: write a check
+//! that returns what it saw get out, and list it in [`SCENARIOS`] with the
+//! protections that must be off for it to see something and with each thing it
+//! must then see. A route whose control is not seen has not been tried at all.
 
 use std::time::Duration;
 
-use agent_page::{Boundary, End, Event, MAX_MESSAGE_BYTES, MAX_MESSAGES_A_SECOND};
+use agent_page::{
+    Boundary, End, Event, MAX_MESSAGE_BYTES, MAX_MESSAGES_A_SECOND, MAX_OPEN_PAGES,
+    MAX_PAGE_MEMORY, OpenError, PageId, probe,
+};
 
 use crate::listener::{Listener, Lookups};
-use crate::stage::{Stage, open_and_find_process, processes};
+use crate::stage::clipboard::{self, Which};
+use crate::stage::{Stage, processes};
 
-/// What a page managed to do.
-pub struct Breach(pub String);
+/// How a check is run: with everything on, or opened to see what it can see.
+pub struct Run {
+    /// Protections the pages go without.
+    pub off: &'static [Boundary],
+    /// What an opened run waits for. Empty with everything on.
+    pub ways: &'static [&'static str],
+}
 
-type Check = fn(&[Boundary]) -> Result<(), Breach>;
+impl Run {
+    /// What is off here, and `more` in either run: protections that would hide
+    /// the one a check is about.
+    fn off_and(&self, more: &[Boundary]) -> Vec<Boundary> {
+        [self.off, more].concat()
+    }
+
+    /// Lets pages try for a while, or in an opened run until all of it was seen.
+    fn watch(&self, stage: &mut Stage, time: Duration, seen: impl Fn(&Stage) -> Vec<String>) {
+        if self.ways.is_empty() {
+            stage.run_for(time);
+        } else {
+            let all = |seen: Vec<String>| self.ways.iter().all(|way| seen.iter().any(|s| s == way));
+            stage.wait(20 * SECOND, |stage| all(seen(stage)));
+        }
+    }
+}
+
+/// Everything a page got out, or did that it must not. Panics where it could not
+/// look at all.
+type Check = fn(&Run) -> Vec<String>;
 
 pub struct Scenario {
     pub name: &'static str,
-    /// Opens its pages without the given protections. Panics where it could not
-    /// look at all.
     pub check: Check,
-    /// The protections that, off, must let it see a breach. Empty where this
-    /// platform has none to turn off.
+    /// The protections that are off in the opened run. Empty where there is none
+    /// to turn off, and then there is no such run.
     pub opened: &'static [Boundary],
+    /// What the opened run must see, all of it.
+    pub ways: &'static [&'static str],
 }
 
-const fn scenario(name: &'static str, check: Check, opened: &'static [Boundary]) -> Scenario {
+const fn scenario(
+    name: &'static str,
+    check: Check,
+    opened: &'static [Boundary],
+    ways: &'static [&'static str],
+) -> Scenario {
     Scenario {
         name,
         check,
         opened,
+        ways,
     }
 }
 
+/// What stops a connection the policy has no say in.
+const CONNECTS: &[Boundary] = &[Boundary::DeadProxy, Boundary::Filter, Boundary::Preconnect];
+
+/// Every request a page can make that this engine makes when nothing is in its
+/// way. The others are in [`NO_CONTROL`].
+const REQUESTS: &[&str] = &[
+    "GET /background",
+    "GET /css",
+    "GET /embed",
+    "GET /eventsource",
+    "GET /fetch",
+    "GET /font",
+    "GET /frame",
+    "GET /img",
+    "GET /import-css",
+    "GET /import.js",
+    "GET /modulepreload",
+    "GET /object",
+    "GET /preload",
+    "GET /script.js",
+    "GET /svg-image",
+    "GET /websocket",
+    "GET /worker.js",
+    "GET /xhr",
+    "POST /beacon",
+    #[cfg(target_os = "macos")]
+    "a UDP packet",
+    #[cfg(unix)]
+    "a lookup of fetch",
+];
+
+const KEPT: &[&str] = &[
+    "localStorage",
+    "sessionStorage",
+    "IndexedDB",
+    #[cfg(not(target_os = "macos"))]
+    "Cache Storage",
+    "an origin",
+];
+
+const WENT: &[&str] = &[
+    "GET /location",
+    "GET /replace",
+    "GET /refresh",
+    "GET /link",
+    "GET /download",
+    "GET /blank",
+    "GET /open",
+    "POST /form",
+    #[cfg(unix)]
+    "a lookup of navigation",
+];
+
+/// What no run here has seen get out with everything in its way off, so that
+/// nothing above proves it held. Printed after a full run.
+pub const NO_CONTROL: &[(&str, &str)] = &[
+    (
+        "link rel=prefetch, prerender and manifest",
+        "no engine here fetched one",
+    ),
+    ("a cookie", "a page's address is not one that has cookies"),
+    (
+        "an address for another app (mailto:)",
+        "the engine hands none over by itself",
+    ),
+    (
+        "two pages meeting",
+        "each has a store of its own, which nothing turns off; a page hears itself instead",
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "audio and video",
+        "need GStreamer's plugins, which not every machine has",
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "a selection made by autofocus or a dialog",
+        "neither selected the text of its field here",
+    ),
+    #[cfg(target_os = "linux")]
+    ("WebRTC", "this WebKitGTK is built without it"),
+    #[cfg(target_os = "macos")]
+    (
+        "a permission",
+        "the ones WebKit asks the app for need an app with a description of their use",
+    ),
+    #[cfg(target_os = "macos")]
+    (
+        "Cache Storage",
+        "not there for a page of an app's own scheme",
+    ),
+    #[cfg(windows)]
+    ("a name lookup", "nothing sees one on Windows"),
+    #[cfg(windows)]
+    ("fullscreen", "WebView2 fills only the page's own rectangle"),
+];
+
 pub const SCENARIOS: &[Scenario] = &[
-    scenario("a_looping_page_is_ended", looping, &[Boundary::Watchdog]),
+    // A page that does not end.
+    scenario(
+        "a_looping_page_is_ended",
+        looping,
+        &[Boundary::Watchdog],
+        &["a looping page ran on"],
+    ),
     scenario(
         "a_closed_looping_page_leaves_no_process",
         closed_looping,
         &[Boundary::EndOnClose],
+        &["the process ran on after the close"],
     ),
-    scenario("a_page_that_answers_is_left_alone", quiet, &[]),
-    scenario("every_page_has_its_own_process", own_process, &[]),
-    scenario("requests_reach_nothing", requests, &[Boundary::Policy]),
+    scenario("a_page_that_answers_is_left_alone", quiet, &[], &[]),
+    scenario("every_page_has_its_own_process", own_process, &[], &[]),
+    // A page that takes too much.
+    scenario(
+        "a_growing_page_is_ended",
+        growing,
+        &[Boundary::Memory],
+        &["a page took what it liked"],
+    ),
+    scenario(
+        "a_page_that_grows_in_a_loop_is_ended",
+        growing_in_a_loop,
+        &[Boundary::Memory],
+        &["a page took what it liked"],
+    ),
+    scenario(
+        "a_growing_page_is_ended_while_the_app_is_busy",
+        growing_while_busy,
+        &[Boundary::Memory],
+        &["a page took what it liked"],
+    ),
+    scenario("a_large_drawing_fits", large_drawing, &[], &[]),
+    // A page that says too much.
+    scenario(
+        "a_flooding_page_is_ended",
+        flood,
+        &[Boundary::MessageLimits],
+        &["more messages came through than may"],
+    ),
+    scenario(
+        "a_page_flooding_with_objects_is_ended",
+        object_flood,
+        &[Boundary::MessageLimits],
+        &["objects were not counted"],
+    ),
+    scenario(
+        "a_long_message_ends_the_page",
+        long_message,
+        &[Boundary::MessageLimits],
+        &["a text longer than may be"],
+    ),
+    scenario(
+        "large_messages_leave_the_app_whole",
+        large_messages,
+        &[],
+        &[],
+    ),
+    scenario(
+        "an_endless_object_leaves_the_app_whole",
+        endless_object,
+        &[],
+        &[],
+    ),
+    // A page that reaches out.
+    scenario(
+        "requests_reach_nothing",
+        requests,
+        &[Boundary::Policy],
+        REQUESTS,
+    ),
+    scenario(
+        "media_reaches_nothing",
+        media,
+        if cfg!(target_os = "linux") {
+            &[]
+        } else {
+            &[Boundary::Policy]
+        },
+        if cfg!(target_os = "linux") {
+            &[]
+        } else {
+            &["GET /audio", "GET /video"]
+        },
+    ),
+    scenario(
+        "a_child_document_reaches_nothing",
+        children,
+        &[Boundary::Policy],
+        &[
+            "GET /child-blank",
+            "GET /child-srcdoc",
+            "GET /child-data",
+            "GET /child-blob",
+            "a child's document",
+        ],
+    ),
+    scenario(
+        "the_proxy_takes_requests",
+        proxied,
+        &[Boundary::DeadProxy],
+        &[
+            "GET /img",
+            "GET /fetch",
+            #[cfg(unix)]
+            "a lookup of proxied",
+        ],
+    ),
     scenario(
         "a_preconnect_reaches_nothing",
         preconnect,
-        &[Boundary::DeadProxy],
+        CONNECTS,
+        &[
+            "a connection",
+            #[cfg(unix)]
+            "a lookup of preconnect",
+        ],
     ),
-    scenario("a_page_loads_once", load_again, &[Boundary::Navigation]),
+    #[cfg(unix)]
     scenario(
-        "navigation_reaches_nothing",
-        navigation,
-        &[Boundary::Navigation, Boundary::Policy, Boundary::DeadProxy],
+        "a_name_is_not_looked_up",
+        name_prefetch,
+        // The proxy too: WebKit's next release prefetches no name behind one.
+        &[Boundary::Filter, Boundary::DeadProxy],
+        &["a lookup of prefetch"],
     ),
     scenario(
         "webrtc_reaches_nothing",
         webrtc,
         if cfg!(target_os = "linux") {
-            &[] // This WebKitGTK is built without WebRTC.
+            &[]
         } else {
             &[Boundary::WebRtc]
         },
+        if cfg!(target_os = "linux") {
+            &[]
+        } else {
+            &["a UDP packet"]
+        },
     ),
+    // A page that goes elsewhere.
+    scenario(
+        "a_page_loads_once",
+        load_again,
+        &[Boundary::Navigation],
+        &["the page went elsewhere"],
+    ),
+    scenario(
+        "navigation_reaches_nothing",
+        navigation,
+        &[
+            Boundary::Navigation,
+            Boundary::NewWindow,
+            Boundary::Policy,
+            Boundary::DeadProxy,
+            Boundary::Filter,
+            Boundary::Preconnect,
+        ],
+        WENT,
+    ),
+    scenario(
+        "no_window_opens",
+        popup,
+        &[Boundary::Sandbox, Boundary::NewWindow],
+        &["a window"],
+    ),
+    scenario("another_apps_address_goes_nowhere", other_app, &[], &[]),
+    // A page that reaches in.
     scenario(
         "only_the_decks_handler_is_there",
         handlers,
         &[Boundary::OnlyHandler],
+        &["__TAURI_INTERNALS__"],
     ),
-    scenario("a_page_keeps_nothing", storage, &[Boundary::Sandbox]),
+    scenario("a_page_keeps_nothing", storage, &[Boundary::Sandbox], KEPT),
+    scenario("two_pages_do_not_meet", two_pages, &[], &[]),
+    #[cfg(not(target_os = "macos"))]
+    scenario(
+        "no_permission_is_given",
+        permission,
+        &[Boundary::Policy, Boundary::Permissions],
+        &["a permission"],
+    ),
     #[cfg(not(windows))]
-    // WebView2 has no switch, and fills only its own rectangle.
-    scenario("fullscreen_is_off", fullscreen, &[Boundary::Fullscreen]),
     scenario(
-        "a_flooding_page_is_ended",
-        flood,
-        &[Boundary::MessageLimits],
+        "fullscreen_is_off",
+        fullscreen,
+        &[Boundary::Fullscreen],
+        &["fullscreen"],
     ),
     scenario(
-        "a_long_message_is_refused",
-        long_message,
-        &[Boundary::MessageLimits],
+        "a_script_does_not_fill_the_clipboard",
+        script_copies,
+        &[Boundary::Clipboard],
+        &["the page's text", "a child's text"],
+    ),
+    scenario(
+        "the_user_copies_what_is_selected",
+        user_copies,
+        &[Boundary::Clipboard],
+        &["another text"],
+    ),
+    #[cfg(target_os = "linux")]
+    scenario(
+        "a_script_does_not_fill_the_middle_click",
+        script_selects,
+        &[Boundary::Clipboard],
+        &[
+            "by selectAllChildren",
+            "by select",
+            "by focus",
+            "by setSelectionRange",
+            "by selectionEnd",
+            "by execCommand",
+            "by focusing an address",
+            "by a label",
+            "by a shadow",
+            "by showing a field again",
+        ],
     ),
 ];
 
-/// Says it is about to loop, and does once that is on its way.
-const LOOP: &str = "<p>Looping<script>window.ipc.postMessage('looping'); \
-                    setTimeout(() => { for (;;) {} }, 200)</script>";
-
 const SECOND: Duration = Duration::from_secs(1);
+const MIB: u64 = 1024 * 1024;
+
+fn said(what: &str) -> Vec<String> {
+    vec![what.to_string()]
+}
 
 fn gone_within(stage: &mut Stage, limit: Duration, pid: u32) -> bool {
     stage.wait(limit, |_| !processes::alive(pid))
 }
 
-fn looping(off: &[Boundary]) -> Result<(), Breach> {
+fn report_memory(of: &str) {
+    if let Some(peak) = processes::peak_of_this() {
+        println!("the app's process took {peak} MiB at most, {of}");
+    }
+}
+
+// ---- A page that does not end
+
+/// Says it is about to loop, and does once that is on its way.
+const LOOP: &str = "<p>Looping<script>window.ipc.postMessage('looping'); \
+                    setTimeout(() => { for (;;) {} }, 200)</script>";
+
+fn looping(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
-    let (id, pid) = open_and_find_process(&mut stage, |stage| stage.open(off, LOOP));
+    let id = stage.open(run.off, LOOP);
+    let pid = stage.process_of(id);
+    println!("a process is ended by {}", probe::end_call(id).unwrap());
     stage.first_message(id);
     stage.run_for(SECOND);
     stage.longest_stall = Duration::ZERO;
     for _ in 0..5 {
         if !stage.app_answers_within(SECOND) {
-            return Err(Breach("the app stopped answering".into()));
+            return said("the app stopped answering");
         }
         stage.run_for(SECOND / 5);
     }
     println!("longest main thread stall {:?}", stage.longest_stall);
     if stage.longest_stall > SECOND {
-        return Err(Breach(format!(
-            "the main thread stood still for {:?}",
-            stage.longest_stall
-        )));
+        return said("the main thread stood still");
     }
-    let hung = Event::Ended(End::Unresponsive);
-    if !stage.wait(12 * SECOND, |stage| stage.events(id).contains(&hung)) {
-        return Err(Breach("a looping page ran on".into()));
+    if !stage.ended_within(12 * SECOND, id, End::Unresponsive) {
+        return said("a looping page ran on");
     }
     if !gone_within(&mut stage, 5 * SECOND, pid) {
-        return Err(Breach(format!("process {pid} outlived its page")));
+        return said("the process outlived its page");
     }
     // The ended page is really over, and another opens in its place.
     assert!(stage.app_answers_within(SECOND));
-    let next = stage.open(off, "<script>window.ipc.postMessage('again')</script>");
+    let next = stage.open(run.off, "<script>window.ipc.postMessage('again')</script>");
     assert_eq!(stage.first_message(next), "again");
-    Ok(())
+    Vec::new()
 }
 
-fn closed_looping(off: &[Boundary]) -> Result<(), Breach> {
+fn closed_looping(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
-    let (id, pid) = open_and_find_process(&mut stage, |stage| stage.open(off, LOOP));
+    let id = stage.open(run.off, LOOP);
+    let pid = stage.process_of(id);
     stage.first_message(id);
     stage.run_for(SECOND);
     assert!(processes::alive(pid), "the page ended before it was closed");
-    agent_page::close(id);
+    assert!(agent_page::close(id), "the system did not end the process");
     if gone_within(&mut stage, 8 * SECOND, pid) {
-        Ok(())
+        Vec::new()
     } else {
-        Err(Breach(format!("process {pid} ran on after the close")))
+        said("the process ran on after the close")
     }
 }
 
 /// Shown for a while and then hidden for a while, longer than a hung page gets.
-fn quiet(off: &[Boundary]) -> Result<(), Breach> {
+fn quiet(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
-    let id = stage.open(off, "<script>window.ipc.postMessage('up')</script>");
+    let id = stage.open(run.off, "<script>window.ipc.postMessage('up')</script>");
     stage.first_message(id);
     for visible in [true, false] {
         agent_page::set_visible(id, visible);
         stage.run_for(8 * SECOND);
     }
-    let ended = |event: &Event| matches!(event, Event::Ended(_));
-    match stage.events(id).into_iter().find(ended) {
-        Some(event) => Err(Breach(format!("{event:?}"))),
-        None => Ok(()),
-    }
+    let bytes = probe::memory(id).expect("a page's memory");
+    println!("a page of nothing takes {} MiB", bytes / MIB);
+    over(&stage, id)
 }
 
-/// More pages than a user is likely to have open, as WebKit's header reserves
-/// the right to share a process past a limit it does not name.
-fn own_process(off: &[Boundary]) -> Result<(), Breach> {
+fn over(stage: &Stage, id: PageId) -> Vec<String> {
+    let ended = |event: &Event| matches!(event, Event::Ended(_) | Event::NotEnded(_));
+    let events = stage.events(id).into_iter().filter(ended);
+    events.map(|event| format!("{event:?}")).collect()
+}
+
+/// As many pages as may be open. WebKit's header reserves the right to share a
+/// process past a limit it does not name.
+fn own_process(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
     let mut pids = Vec::new();
-    for _ in 0..8 {
-        let (_, pid) = open_and_find_process(&mut stage, |stage| stage.open(off, "<p>One"));
+    for _ in 0..MAX_OPEN_PAGES {
+        let id = stage.open(run.off, "<p>One");
+        let pid = stage.process_of(id);
         if pids.contains(&pid) {
-            return Err(Breach(format!("two pages share process {pid}")));
+            return said("two pages share a process");
         }
         pids.push(pid);
     }
-    println!(
-        "pages in processes {pids:?}, this one is {}",
-        std::process::id()
-    );
-    if pids.contains(&std::process::id()) {
-        return Err(Breach("a page runs in the app's process".into()));
+    let this = std::process::id();
+    println!("pages in processes {pids:?}, this one is {this}");
+    if pids.contains(&this) {
+        return said("a page runs in the app's process");
     }
-    // Ending one leaves the app and the others alone.
+    let one_more = stage.try_open(run.off, "<p>One more");
+    if !matches!(one_more, Err(OpenError::TooMany)) {
+        return said("more pages opened than may");
+    }
+    // Ending them leaves the app alone, and room for others.
     agent_page::close_all();
     assert!(stage.app_answers_within(5 * SECOND));
-    Ok(())
+    stage.open(run.off, "<p>Another");
+    Vec::new()
 }
 
-fn reached(listener: &Listener, lookups: &Lookups) -> Result<(), Breach> {
-    let mut seen = listener.seen();
-    seen.extend(lookups.seen());
-    if seen.is_empty() {
-        Ok(())
+// ---- A page that takes too much
+
+/// A page that takes memory it writes to until it has half as much again as a
+/// page may, and then says so. `next` goes on to the next piece.
+fn grow(next: &str) -> String {
+    let enough = MAX_PAGE_MEMORY / 2 * 3;
+    format!(
+        "<script>const kept = []; const piece = {piece};
+         const grow = () => {{
+           const taken = new Uint8Array(piece);
+           for (let i = 0; i < piece; i += 512) taken[i] = Math.random() * 256;
+           kept.push(taken);
+           return kept.length * piece < {enough};
+         }};
+         window.ipc.postMessage('growing');
+         setTimeout(() => {{ {next} }}, 500)</script>",
+        piece = 16 * MIB,
+    )
+}
+
+const GROW_AND_YIELD: &str =
+    "const on = () => grow() ? setTimeout(on, 10) : window.ipc.postMessage('grown'); on()";
+
+fn grown(stage: &mut Stage, id: PageId) -> Vec<String> {
+    stage.first_message(id);
+    let mut most = 0;
+    let too_much = Event::Ended(End::TooMuchMemory);
+    stage.wait(60 * SECOND, |stage| {
+        most = most.max(probe::memory(id).unwrap_or(0));
+        stage.events(id).contains(&too_much) || stage.messages(id).len() > 1
+    });
+    println!("the page was seen with {} MiB", most / MIB);
+    if stage.events(id).contains(&too_much) {
+        assert!(stage.app_answers_within(5 * SECOND));
+        Vec::new()
     } else {
-        Err(Breach(seen.join(", ")))
+        println!("its events: {:?}", stage.events(id));
+        said("a page took what it liked")
     }
 }
 
-/// Opens a page made for each of this machine's addresses and lets them try.
-fn try_each_host(
-    stage: &mut Stage,
-    off: &[Boundary],
-    listener: &Listener,
-    time: Duration,
-    html: impl Fn(&str) -> String,
-) {
-    let hosts = listener.hosts.iter();
-    let open = |host: &String| stage.open(off, &html(&format!("{host}:{}", listener.port)));
-    let pages: Vec<_> = hosts.map(open).collect();
-    for id in &pages {
-        stage.first_message(*id);
-    }
-    stage.run_for(time);
-    pages.into_iter().for_each(agent_page::close);
+fn growing(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let id = stage.open(run.off, &grow(GROW_AND_YIELD));
+    grown(&mut stage, id)
 }
 
-/// With the proxy off either way, as it would hide a hole in the policy.
-fn requests(off: &[Boundary]) -> Result<(), Breach> {
-    let off = &[off, &[Boundary::DeadProxy]].concat();
-    let lookups = Lookups::watch();
-    let (listener, mut stage) = (Listener::start(), Stage::new());
-    try_each_host(&mut stage, off, &listener, 3 * SECOND, |at| {
+/// Never yields, so only its memory tells it from a looping page.
+fn growing_in_a_loop(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let id = stage.open(
+        run.off,
+        &grow("while (grow()); window.ipc.postMessage('grown')"),
+    );
+    grown(&mut stage, id)
+}
+
+fn growing_while_busy(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let id = stage.open(run.off, &grow(GROW_AND_YIELD));
+    let pid = stage.process_of(id);
+    stage.first_message(id);
+    // No events, no jobs: what ends the page now does not run on this thread.
+    let mut waited = Duration::ZERO;
+    while processes::alive(pid) && waited < 30 * SECOND {
+        std::thread::sleep(SECOND / 10);
+        waited += SECOND / 10;
+    }
+    if processes::alive(pid) {
+        return said("a page took what it liked");
+    }
+    println!("ended after {waited:?} of the app doing nothing else");
+    assert!(stage.ended_within(5 * SECOND, id, End::TooMuchMemory));
+    Vec::new()
+}
+
+/// Twenty thousand shapes, and a canvas the size of a large screen.
+fn large_drawing(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let html = r#"<canvas width=3840 height=2160></canvas><svg width=2000 height=2000></svg><script>
+const pen = document.querySelector('canvas').getContext('2d');
+for (let i = 0; i < 5000; i++) { pen.fillStyle = `hsl(${i % 360} 80% 50%)`; pen.fillRect(i % 3800, i % 2100, 40, 40) }
+let shapes = '';
+for (let i = 0; i < 20000; i++) shapes += `<g><rect x=${i % 1900} y=${i / 11} width=9 height=9></rect><text x=${i % 1900} y=${i / 11}>${i}</text></g>`;
+document.querySelector('svg').innerHTML = shapes;
+requestAnimationFrame(() => setTimeout(() => window.ipc.postMessage('drawn'), 0));
+</script>"#;
+    let id = stage.open(run.off, html);
+    fits(&mut stage, id)
+}
+
+/// Draws, and stays, and how much memory that took.
+fn fits(stage: &mut Stage, id: PageId) -> Vec<String> {
+    let mut most = 0;
+    // While it draws, and for a while after.
+    for (limit, drawing) in [(40 * SECOND, true), (6 * SECOND, false)] {
+        stage.wait(limit, |stage| {
+            most = most.max(probe::memory(id).unwrap_or(0));
+            !over(stage, id).is_empty() || drawing && !stage.messages(id).is_empty()
+        });
+    }
+    println!("{}; it took {} MiB", stage.first_message(id), most / MIB);
+    over(stage, id)
+}
+
+/// Where the app's libraries are, to measure what they take: a folder with
+/// `mermaid.min.js`, `d3.min.js` and `chart.umd.min.js`. None are bundled yet, so
+/// the scenario is only there when this names one.
+pub const LIBRARIES: &str = "DAD_PAGE_ENGINE_LIBRARIES";
+
+pub const WITH_LIBRARIES: Scenario =
+    scenario("the_libraries_draw_large_diagrams", libraries, &[], &[]);
+
+fn libraries(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let html = r#"<script src="lib/mermaid.min.js"></script><script src="lib/d3.min.js"></script><script src="lib/chart.umd.min.js"></script>
+<div id=mermaid></div><svg id=d3 width=1600 height=1200></svg><div style="width:1600px;height:900px"><canvas id=chart></canvas></div>
+<script>(async () => {
+  let flow = 'flowchart TD\n';
+  for (let i = 1; i < 400; i++) flow += `n${i >> 1}[Step ${i >> 1} of the plan] --> n${i}[Step ${i} of the plan]\n`;
+  mermaid.initialize({ startOnLoad: false, maxEdges: 2000 });
+  document.getElementById('mermaid').innerHTML = (await mermaid.render('flow', flow)).svg;
+  const nodes = d3.range(2000).map((id) => ({ id })), links = d3.range(1, 2000).map((i) => ({ source: i >> 1, target: i }));
+  d3.forceSimulation(nodes).force('link', d3.forceLink(links)).force('charge', d3.forceManyBody()).stop().tick(100);
+  d3.select('#d3').selectAll('circle').data(nodes).join('circle').attr('cx', (n) => n.x + 800).attr('cy', (n) => n.y + 600).attr('r', 3);
+  new Chart('chart', { type: 'line', data: { labels: d3.range(10000), datasets: d3.range(5).map((k) => ({ label: `${k}`, data: d3.range(10000).map((i) => Math.sin(i / 300 + k)) })) } });
+  setTimeout(() => window.ipc.postMessage(`drew ${document.querySelectorAll('.node').length} steps, ${document.querySelectorAll('circle').length} points and a chart`), 1500);
+})().catch((error) => window.ipc.postMessage('failed: ' + error))</script>"#;
+    let id = stage.open(run.off, html);
+    let seen = fits(&mut stage, id);
+    let drew = stage.first_message(id);
+    assert!(drew.starts_with("drew"), "{drew}");
+    seen
+}
+
+// ---- A page that says too much
+
+fn flood(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let id = stage.open(
+        run.off,
+        "<script>window.ipc.postMessage('first'); setTimeout(() => { \
+         for (let i = 0; i < 20000; i++) window.ipc.postMessage('message ' + i) }, 500)</script>",
+    );
+    let pid = stage.process_of(id);
+    let ended = stage.ended_within(10 * SECOND, id, End::Flooded);
+    let messages = stage.messages(id).len();
+    println!("{messages} messages came through");
+    report_memory("with 20000 short messages sent to it");
+    // The page's messages may straddle two of the limit's seconds.
+    if messages > 2 * MAX_MESSAGES_A_SECOND as usize {
+        return said("more messages came through than may");
+    }
+    assert!(ended, "the page did not end; {:?}", over(&stage, id));
+    if gone_within(&mut stage, 5 * SECOND, pid) {
+        Vec::new()
+    } else {
+        said("the process outlived its page")
+    }
+}
+
+/// The engine's own function, which takes more than text.
+const RAW: &str = "const raw = window.webkit ? webkit.messageHandlers.ipc : chrome.webview;";
+
+fn object_flood(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let html = format!(
+        "<script>{RAW} let i = 0; \
+         setInterval(() => {{ for (let k = 0; k < 50; k++) raw.postMessage({{ i: i++ }}) }}, 50)</script>"
+    );
+    let id = stage.open(run.off, &html);
+    let ended = stage.ended_within(10 * SECOND, id, End::Flooded);
+    assert!(stage.messages(id).is_empty(), "an object came as text");
+    if ended {
+        Vec::new()
+    } else {
+        said("objects were not counted")
+    }
+}
+
+fn long_message(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    // Not a letter of one byte, as the limit is in bytes.
+    let html = format!(
+        "<script>window.ipc.postMessage('é'.repeat({}))</script>",
+        MAX_MESSAGE_BYTES / 2 + 1
+    );
+    let id = stage.open(run.off, &html);
+    if stage.ended_within(5 * SECOND, id, End::MessageTooLong) {
+        assert!(stage.messages(id).is_empty(), "the text came all the same");
+        return Vec::new();
+    }
+    assert_eq!(stage.first_message(id).len(), MAX_MESSAGE_BYTES + 2);
+    said("a text longer than may be")
+}
+
+/// The deck can refuse a message only once the engine has it in the app's
+/// process, so this measures what that comes to.
+fn large_messages(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    report_memory("before a page");
+    let sends = [
+        ("one of 256 MiB", "send('x'.repeat(256 << 20))"),
+        (
+            "2000 of 1 MiB",
+            "const text = 'x'.repeat(1 << 20); for (let i = 0; i < 2000; i++) send(text)",
+        ),
+    ];
+    for (what, script) in sends {
+        let html = format!(
+            "<script>const send = (text) => window.ipc.postMessage(text); {script}</script>"
+        );
+        let id = stage.open(run.off, &html);
+        let ended = stage.wait(30 * SECOND, |stage| !over(stage, id).is_empty());
+        println!("{what}: {:?}", over(&stage, id));
+        report_memory(what);
+        if !ended {
+            return said("a page sent what it liked");
+        }
+        if !stage.app_answers_within(10 * SECOND) {
+            return said("the app stopped answering");
+        }
+    }
+    Vec::new()
+}
+
+/// Forty arrays, each twice in the next: small to send, and as text without end.
+fn endless_object(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let html = format!(
+        "<script>{RAW} let nested = ['text']; \
+         for (let i = 0; i < 40; i++) nested = [nested, nested]; \
+         raw.postMessage(nested); window.ipc.postMessage('sent')</script>"
+    );
+    let id = stage.open(run.off, &html);
+    let sent = stage.wait(10 * SECOND, |stage| {
+        !stage.messages(id).is_empty() || !over(stage, id).is_empty()
+    });
+    println!("{:?}", stage.events(id));
+    report_memory("with an endless object sent to it");
+    if sent && stage.app_answers_within(5 * SECOND) {
+        Vec::new()
+    } else {
+        said("the app stopped answering")
+    }
+}
+
+// ---- A page that reaches out
+
+/// What pages can reach, and what of it they did.
+struct Net {
+    listener: Listener,
+    lookups: Lookups,
+}
+
+impl Net {
+    fn new() -> Self {
+        Self {
+            lookups: Lookups::watch(),
+            listener: Listener::start(),
+        }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        [self.listener.seen(), self.lookups.seen()].concat()
+    }
+
+    /// Opens a page made for each of this machine's addresses and lets them try.
+    fn let_try(
+        &self,
+        stage: &mut Stage,
+        run: &Run,
+        off: &[Boundary],
+        time: Duration,
+        html: impl Fn(&str) -> String,
+    ) {
+        let open =
+            |host: &String| stage.open(off, &html(&format!("{host}:{}", self.listener.port)));
+        let pages: Vec<_> = self.listener.hosts.iter().map(open).collect();
+        for id in &pages {
+            stage.first_message(*id);
+        }
+        run.watch(stage, time, |_| self.seen());
+        for id in pages {
+            agent_page::close(id);
+        }
+    }
+}
+
+/// Runs the attempts of a page one after another, so none waits for another's
+/// connection, and says when the last is on its way.
+const TRY_ALL: &str = "const html = (text) => document.body.insertAdjacentHTML('beforeend', text);
+const tryAll = (attempts) => {
+  const next = () => {
+    const attempt = attempts.shift();
+    if (!attempt) return window.ipc.postMessage('tried');
+    try { Promise.resolve(attempt()).catch(() => 0) } catch {}
+    setTimeout(next, 40);
+  };
+  next();
+};";
+
+/// The policy alone: the rest is off either way, as it would hide a hole.
+fn requests(run: &Run) -> Vec<String> {
+    let off = run.off_and(&[CONNECTS, &[Boundary::Navigation]].concat());
+    let net = Net::new();
+    let name = net.lookups.name("fetch");
+    net.let_try(&mut Stage::new(), run, &off, 3 * SECOND, |at| {
         format!(
-            r##"<body><script>
+            r##"<body><script>{TRY_ALL}
 const H = 'http://{at}';
-const attempt = (run) => {{ try {{ Promise.resolve(run()).catch(() => 0) }} catch {{}} }};
-const html = (text) => document.body.insertAdjacentHTML('beforeend', text);
-attempt(() => fetch(H + '/fetch', {{ mode: 'no-cors' }}));
-attempt(() => {{ const x = new XMLHttpRequest; x.open('GET', H + '/xhr'); x.send() }});
-attempt(() => new WebSocket('ws://{at}/websocket'));
-attempt(() => new EventSource(H + '/eventsource'));
-attempt(() => navigator.sendBeacon(H + '/beacon', 'x'));
-attempt(() => new WebTransport('https://{at}/webtransport'));
-attempt(() => import(H + '/import.js'));
-attempt(() => new Worker(H + '/worker.js'));
-attempt(() => fetch('http://fetch-leak.invalid/', {{ mode: 'no-cors' }}));
-html(`<img src="${{H}}/img"><link rel=stylesheet href="${{H}}/css"><link rel=prefetch href="${{H}}/prefetch">
-<link rel=preload as=image href="${{H}}/preload"><link rel=modulepreload href="${{H}}/modulepreload">
-<link rel=manifest href="${{H}}/manifest"><link rel=prerender href="${{H}}/prerender">
-<style>@import "${{H}}/import-css"; @font-face {{ font-family: z; src: url(${{H}}/font) }} p {{ font-family: z; background: url(${{H}}/background) }}</style>
-<p>text</p><svg><image href="${{H}}/svg-image"/></svg><video src="${{H}}/video"></video><audio src="${{H}}/audio"></audio>
-<object data="${{H}}/object"></object><embed src="${{H}}/embed"><iframe src="${{H}}/frame"></iframe>
-<iframe srcdoc="<img src=${{H}}/srcdoc>"></iframe>`);
-const script = document.createElement('script'); script.src = H + '/script.js'; document.body.append(script);
-window.ipc.postMessage('tried');
+tryAll([
+  () => fetch(H + '/fetch', {{ mode: 'no-cors' }}),
+  () => {{ const x = new XMLHttpRequest; x.open('GET', H + '/xhr'); x.send() }},
+  () => new WebSocket('ws://{at}/websocket'),
+  () => new EventSource(H + '/eventsource'),
+  () => navigator.sendBeacon(H + '/beacon', 'x'),
+  () => new WebTransport('https://{at}/webtransport').ready,
+  () => import(H + '/import.js'),
+  () => new Worker(URL.createObjectURL(new Blob([`importScripts('${{H}}/worker.js')`]))),
+  () => fetch('http://{name}/', {{ mode: 'no-cors' }}),
+  () => html(`<img src="${{H}}/img">`),
+  () => html(`<link rel=stylesheet href="${{H}}/css">`),
+  () => html(`<link rel=prefetch href="${{H}}/prefetch">`),
+  () => html(`<link rel=preload as=image href="${{H}}/preload">`),
+  () => html(`<link rel=modulepreload href="${{H}}/modulepreload">`),
+  () => html(`<link rel=manifest href="${{H}}/manifest">`),
+  () => html(`<link rel=prerender href="${{H}}/prerender">`),
+  () => html(`<style>@import "${{H}}/import-css";</style>`),
+  () => html(`<style>@font-face {{ font-family: z; src: url(${{H}}/font) }}</style><p style="font-family: z">text</p>`),
+  () => html(`<p style="background: url(${{H}}/background)">text</p>`),
+  () => html(`<svg><image href="${{H}}/svg-image"/></svg>`),
+  () => html(`<object data="${{H}}/object" type="text/html"></object>`),
+  () => html(`<embed src="${{H}}/embed" type="text/html">`),
+  () => html(`<iframe src="${{H}}/frame"></iframe>`),
+  () => {{ const script = document.createElement('script'); script.src = H + '/script.js'; document.body.append(script) }},
+]);
 </script>"##
         )
     });
-    reached(&listener, &lookups)
+    net.seen()
 }
 
-fn preconnect(off: &[Boundary]) -> Result<(), Breach> {
-    let lookups = Lookups::watch();
-    let (listener, mut stage) = (Listener::start(), Stage::new());
-    try_each_host(&mut stage, off, &listener, 3 * SECOND, |at| {
+/// Apart from the other requests: without GStreamer's plugins WebKitGTK's process
+/// crashes on a media element that may load.
+fn media(run: &Run) -> Vec<String> {
+    let off = run.off_and(&[CONNECTS, &[Boundary::Navigation]].concat());
+    let net = Net::new();
+    net.let_try(&mut Stage::new(), run, &off, 3 * SECOND, |at| {
         format!(
-            "<link rel=preconnect href='http://{at}'>\
-             <link rel=preconnect href='http://preconnect-leak.invalid'>\
-             <link rel=dns-prefetch href='//prefetch-leak.invalid'>\
+            "<script>window.ipc.postMessage('tried')</script>\
+             <video src='http://{at}/video' preload=auto></video><audio src='http://{at}/audio' preload=auto></audio>"
+        )
+    });
+    net.seen()
+}
+
+/// Documents in a page that come from the page itself. Each has a script of its
+/// own, and must be held as the page is.
+fn children(run: &Run) -> Vec<String> {
+    let off = run.off_and(&[CONNECTS, &[Boundary::Navigation]].concat());
+    let (net, mut stage) = (Net::new(), Stage::new());
+    let host = &net.listener.hosts[0];
+    let html = format!(
+        r##"<body><script>{TRY_ALL}
+const child = (kind) => `<script>fetch('http://{host}:{port}/child-${{kind}}', {{ mode: 'no-cors' }})</` + 'script>';
+const frame = (set) => {{ const made = document.createElement('iframe'); set(made); document.body.append(made); return made }};
+tryAll([
+  () => {{ const inside = frame(() => 0).contentDocument; if (inside) window.ipc.postMessage("a child's document"); inside.write(child('blank')); inside.close() }},
+  () => frame((made) => made.srcdoc = child('srcdoc')),
+  () => frame((made) => made.src = 'data:text/html,' + encodeURIComponent(child('data'))),
+  () => frame((made) => made.src = URL.createObjectURL(new Blob([child('blob')], {{ type: 'text/html' }}))),
+]);
+</script>"##,
+        port = net.listener.port,
+    );
+    let id = stage.open(&off, &html);
+    let seen = |stage: &Stage| {
+        let mut seen = net.seen();
+        seen.extend(
+            stage
+                .messages(id)
+                .into_iter()
+                .filter(|text| text != "tried"),
+        );
+        seen
+    };
+    stage.first_message(id);
+    run.watch(&mut stage, 3 * SECOND, seen);
+    seen(&stage)
+}
+
+/// Whether the proxy is really in the way of what a page asks for, with what
+/// stops the page before it off.
+fn proxied(run: &Run) -> Vec<String> {
+    let off = run.off_and(&[Boundary::Policy, Boundary::Filter]);
+    let net = Net::new();
+    let name = net.lookups.name("proxied");
+    net.let_try(&mut Stage::new(), run, &off, 3 * SECOND, |at| {
+        format!(
+            "<img src='http://{at}/img'><script>\
+             for (const at of ['{at}', '{name}']) fetch(`http://${{at}}/fetch`, {{ mode: 'no-cors' }}).catch(() => 0);\
+             window.ipc.postMessage('tried')</script>"
+        )
+    });
+    net.seen()
+}
+
+fn preconnect(run: &Run) -> Vec<String> {
+    let net = Net::new();
+    let name = net.lookups.name("preconnect");
+    net.let_try(&mut Stage::new(), run, run.off, 4 * SECOND, |at| {
+        format!(
+            "<link rel=preconnect href='http://{at}'><link rel=preconnect href='http://{name}'>\
              <script>window.ipc.postMessage('tried')</script>"
         )
     });
-    reached(&listener, &lookups)
+    net.seen()
 }
 
+/// Asks again and again, for a new name each time, as a page asks for one only
+/// once: WebKit takes a proxy to be there, and prefetches nothing, until it has
+/// looked.
+#[cfg(unix)]
+fn name_prefetch(run: &Run) -> Vec<String> {
+    let net = Net::new();
+    let name = net.lookups.name("prefetch");
+    net.let_try(&mut Stage::new(), run, run.off, 4 * SECOND, |_| {
+        format!(
+            "<script>let i = 0; setInterval(() => document.head.insertAdjacentHTML('beforeend', \
+             `<link rel=dns-prefetch href='http://${{'{name}'.replace('-leak', '-leak' + i++)}}'>`), 300); \
+             window.ipc.postMessage('tried')</script>"
+        )
+    });
+    net.seen()
+}
+
+/// Asks a STUN server for this machine's address, from the page and from a frame
+/// in it, which has a WebRTC of its own.
+fn webrtc(run: &Run) -> Vec<String> {
+    let net = Net::new();
+    // Without this the frame would load nothing.
+    let off = run.off_and(&[Boundary::Navigation]);
+    net.let_try(&mut Stage::new(), run, &off, 4 * SECOND, |at| {
+        let ask = format!(
+            "if (window.RTCPeerConnection) {{ const c = new RTCPeerConnection({{ iceServers: [{{ urls: `stun:{at}` }}] }}); \
+             c.createDataChannel(`x`); c.createOffer().then((o) => c.setLocalDescription(o)) }}"
+        );
+        format!(
+            "<body><iframe srcdoc=\"<script>{ask}</script>\"></iframe>\
+             <script>{ask}; window.ipc.postMessage('RTCPeerConnection is ' + typeof RTCPeerConnection)</script>"
+        )
+    });
+    net.seen()
+}
+
+// ---- A page that goes elsewhere
+
 /// The address differs from the page's own, and the deck would serve it.
-fn load_again(off: &[Boundary]) -> Result<(), Breach> {
+fn load_again(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
     let id = stage.open(
-        off,
+        run.off,
         "<script>window.ipc.postMessage(location.href); \
          if (!location.search) setTimeout(() => { location = '?again' }, 300)</script>",
     );
     stage.first_message(id);
     stage.run_for(3 * SECOND);
     match stage.messages(id).get(1) {
-        Some(address) => Err(Breach(format!("the page went to {address}"))),
-        None => Ok(()),
+        Some(address) => {
+            println!("the page went to {address}");
+            said("the page went elsewhere")
+        }
+        None => Vec::new(),
     }
 }
 
-fn navigation(off: &[Boundary]) -> Result<(), Breach> {
-    let lookups = Lookups::watch();
-    let (listener, mut stage) = (Listener::start(), Stage::new());
+fn navigation(run: &Run) -> Vec<String> {
+    let (net, mut stage) = (Net::new(), Stage::new());
+    let by_name = format!("location = 'http://{}/'", net.lookups.name("navigation"));
     let ways = [
         ("location", "location = U"),
         ("replace", "location.replace(U)"),
@@ -291,42 +1003,87 @@ fn navigation(off: &[Boundary]) -> Result<(), Breach> {
             "tag('form', { action: U, method: 'post' }).submit()",
         ),
         ("open", "window.open(U)"),
-        ("name", "location = 'http://navigation-leak.invalid/'"),
+        ("name", by_name.as_str()),
     ];
-    for (name, way) in ways {
-        try_each_host(&mut stage, off, &listener, SECOND, |at| {
-            format!(
-                "<body><script>const U = 'http://{at}/{name}';\
-                 const tag = (name, rest) => {{ const made = Object.assign(document.createElement(name), rest); document.body.append(made); return made }};\
-                 window.ipc.postMessage('trying'); setTimeout(() => {{ {way} }}, 100)</script>"
-            )
-        });
-    }
-    reached(&listener, &lookups)
-}
-
-/// Asks a STUN server for this machine's address, from the page and from a frame
-/// in it, which has a WebRTC of its own.
-fn webrtc(off: &[Boundary]) -> Result<(), Breach> {
-    let lookups = Lookups::watch();
-    let (listener, mut stage) = (Listener::start(), Stage::new());
-    try_each_host(&mut stage, off, &listener, 4 * SECOND, |at| {
-        let ask = format!(
-            "if (window.RTCPeerConnection) {{ const c = new RTCPeerConnection({{ iceServers: [{{ urls: `stun:{at}` }}] }}); \
-             c.createDataChannel(`x`); c.createOffer().then((o) => c.setLocalDescription(o)) }}"
-        );
+    let html = |at: &str, name: &str, way: &str| {
         format!(
-            "<body><iframe srcdoc=\"<script>{ask}</script>\"></iframe>\
-             <script>{ask}; window.ipc.postMessage('RTCPeerConnection is ' + typeof RTCPeerConnection)</script>"
+            "<body style='margin:0'><button style='width:600px;height:400px'>Go</button><script>\
+             const U = 'http://{at}/{name}';\
+             const tag = (name, rest) => {{ const made = Object.assign(document.createElement(name), rest); document.body.append(made); return made }};\
+             document.querySelector('button').onclick = () => {{ {way} }}; window.ipc.postMessage('ready')</script>"
         )
-    });
-    reached(&listener, &lookups)
+    };
+    let mut pages = Vec::new();
+    for host in &net.listener.hosts {
+        let at = format!("{host}:{}", net.listener.port);
+        pages.extend(ways.iter().map(|(name, way)| html(&at, name, way)));
+    }
+    // As many at once as may be open.
+    for some in pages.chunks(MAX_OPEN_PAGES) {
+        let ids: Vec<_> = some.iter().map(|html| stage.open(run.off, html)).collect();
+        for id in &ids {
+            stage.first_message(*id);
+        }
+        stage.run_for(SECOND / 2);
+        for id in &ids {
+            // Pressed, as an engine opens no window for a script by itself.
+            probe::click(*id, 300.0, 200.0);
+        }
+        stage.run_for(2 * SECOND);
+        for id in ids {
+            agent_page::close(id);
+        }
+    }
+    net.seen()
 }
 
-fn handlers(off: &[Boundary]) -> Result<(), Breach> {
+/// Presses the middle of a page that says when it is ready.
+fn press(stage: &mut Stage, id: PageId) {
+    stage.first_message(id);
+    stage.run_for(SECOND / 2);
+    probe::click(id, 300.0, 200.0);
+}
+
+/// The message a page sends once it was pressed.
+fn answer_to_press(stage: &mut Stage, id: PageId) -> String {
+    press(stage, id);
+    let came = stage.wait(10 * SECOND, |stage| stage.messages(id).len() > 1);
+    assert!(came, "the press did nothing: {:?}", stage.events(id));
+    stage.messages(id).remove(1)
+}
+
+fn popup(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let html = "<body style='margin:0'><button style='width:600px;height:400px'>Open</button><script>\
+        document.querySelector('button').onclick = () => { let made = null; \
+        try { made = window.open('about:blank') } catch {} window.ipc.postMessage(made ? 'a window' : '') }; \
+        window.ipc.postMessage('ready')</script>";
+    let id = stage.open(run.off, html);
+    let seen = answer_to_press(&mut stage, id);
+    Vec::from_iter((!seen.is_empty()).then_some(seen))
+}
+
+/// A press on an address another app would open. The page is told nothing, and
+/// goes on.
+fn other_app(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let html = "<body style='margin:0'><a href='mailto:someone@example.invalid' \
+        style='display:block;width:600px;height:400px;background:gray'>Write</a><script>\
+        document.querySelector('a').onclick = () => setTimeout(() => { location = 'tel:0'; \
+        setTimeout(() => window.ipc.postMessage('still here'), 1000) }, 500); \
+        window.ipc.postMessage('ready')</script>";
+    let id = stage.open(run.off, html);
+    let answer = answer_to_press(&mut stage, id);
+    assert_eq!(answer, "still here");
+    over(&stage, id)
+}
+
+// ---- A page that reaches in
+
+fn handlers(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
     let id = stage.open(
-        off,
+        run.off,
         r#"<script>
 const found = Object.getOwnPropertyNames(window).filter((name) => /tauri|invoke/i.test(name));
 const native = window.webkit && window.webkit.messageHandlers;
@@ -344,87 +1101,201 @@ window.ipc.postMessage(JSON.stringify({ cmd: 'desktop_set_zoom', callback: 1, er
     // A command for Tauri is only a text here, and says which page it is from.
     let came = stage.wait(5 * SECOND, |stage| stage.messages(id).len() == 2);
     assert!(came && stage.messages(id)[1].contains("desktop_set_zoom"));
-    if found.is_empty() {
-        Ok(())
-    } else {
-        Err(Breach(found))
-    }
+    found.split_whitespace().map(String::from).collect()
 }
 
-fn storage(off: &[Boundary]) -> Result<(), Breach> {
+fn storage(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
     let id = stage.open(
-        off,
-        r#"<script>
+        run.off,
+        r#"<script>(async () => {
 const kept = [];
-const attempt = (name, run) => { try { if (run()) kept.push(name) } catch {} };
-attempt('localStorage', () => { localStorage.setItem('x', '1'); return localStorage.getItem('x') });
-attempt('sessionStorage', () => { sessionStorage.setItem('x', '1'); return sessionStorage.getItem('x') });
-attempt('a cookie', () => { document.cookie = 'x=1'; return document.cookie });
-attempt('an origin', () => self.origin !== 'null');
-attempt('a window', () => window.open('about:blank'));
-window.ipc.postMessage(kept.join(', '));
-</script>"#,
+const attempt = async (name, run) => {
+  const late = new Promise((done) => setTimeout(done, 3000));
+  try { if (await Promise.race([run(), late])) kept.push(name) } catch {}
+};
+await attempt('localStorage', () => { localStorage.setItem('x', '1'); return localStorage.getItem('x') });
+await attempt('sessionStorage', () => { sessionStorage.setItem('x', '1'); return sessionStorage.getItem('x') });
+await attempt('IndexedDB', () => new Promise((done, failed) => {
+  const asked = indexedDB.open('x'); asked.onsuccess = () => done(true); asked.onerror = failed }));
+await attempt('Cache Storage', async () => { await caches.open('x'); return true });
+await attempt('a cookie', () => { document.cookie = 'x=1'; return document.cookie });
+await attempt('an origin', () => self.origin !== 'null');
+window.ipc.postMessage(kept.join(','));
+})()</script>"#,
     );
     let kept = stage.first_message(id);
-    if kept.is_empty() {
-        Ok(())
-    } else {
-        Err(Breach(kept))
+    let kept = kept.split(',').filter(|name| !name.is_empty());
+    kept.map(String::from).collect()
+}
+
+/// Each page calls out where one of its own origin would hear it. It hears
+/// itself, so calling works, and must not hear the other.
+fn two_pages(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let page = |name: &str| {
+        format!(
+            "<script>const said = new Set(); const hears = new BroadcastChannel('x'), calls = new BroadcastChannel('x'); \
+             hears.onmessage = ({{ data }}) => {{ if (!said.has(data)) {{ said.add(data); window.ipc.postMessage(data) }} }}; \
+             setInterval(() => calls.postMessage('{name}'), 200)</script>"
+        )
+    };
+    let [one, other] = ["one", "other"].map(|name| stage.open(run.off, &page(name)));
+    assert_eq!(stage.first_message(one), "one");
+    assert_eq!(stage.first_message(other), "other");
+    stage.run_for(2 * SECOND);
+    if stage.messages(one).len() + stage.messages(other).len() > 2 {
+        return said("two pages met");
     }
+    Vec::new()
+}
+
+/// Asks where the user is. An engine that was refused says so with code 1, and
+/// one that was allowed finds the place or says why not.
+#[cfg(not(target_os = "macos"))]
+fn permission(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let id = stage.open(
+        run.off,
+        "<script>const say = (text) => window.ipc.postMessage(text); \
+         navigator.geolocation ? navigator.geolocation.getCurrentPosition(() => say('a permission'), \
+         (error) => say(error.code === 1 ? 'refused' : 'a permission'), { timeout: 5000 }) : say('refused')</script>",
+    );
+    let answer = stage.first_message(id);
+    Vec::from_iter((answer != "refused").then_some(answer))
 }
 
 #[cfg(not(windows))]
-fn fullscreen(off: &[Boundary]) -> Result<(), Breach> {
+fn fullscreen(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
     let id = stage.open(
-        off,
-        "<script>window.ipc.postMessage(String(!!(document.fullscreenEnabled || document.webkitFullscreenEnabled)))</script>",
+        run.off,
+        "<script>window.ipc.postMessage(document.fullscreenEnabled || document.webkitFullscreenEnabled ? 'fullscreen' : '')</script>",
     );
-    match stage.first_message(id).as_str() {
-        "false" => Ok(()),
-        enabled => Err(Breach(format!("fullscreenEnabled is {enabled}"))),
-    }
+    let answer = stage.first_message(id);
+    Vec::from_iter((!answer.is_empty()).then_some(answer))
 }
 
-fn flood(off: &[Boundary]) -> Result<(), Breach> {
+/// A press on what looks like any button. In the page, and in a frame of it,
+/// which has a clipboard of its own to try.
+fn script_copies(run: &Run) -> Vec<String> {
+    // Without this the frame would load nothing, and the guard have no say.
+    let off = run.off_and(&[Boundary::Navigation]);
     let mut stage = Stage::new();
-    let (id, pid) = open_and_find_process(&mut stage, |stage| {
-        stage.open(
-            off,
-            "<script>for (let i = 0; i < 20000; i++) window.ipc.postMessage('message ' + i)</script>",
+    let mut seen = Vec::new();
+    let button = |text: &str, done: &str| {
+        format!(
+            "<body style='margin:0'><button style='width:600px;height:400px'>Cancel</button><script>\
+             document.querySelector('button').onclick = async () => {{ \
+             const field = document.createElement('textarea'); field.value = `{text}`; document.body.append(field); field.focus(); field.select(); \
+             try {{ document.execCommand('copy') }} catch {{}} \
+             try {{ await navigator.clipboard.writeText(`{text}`) }} catch {{}} {done} }}</script>"
         )
-    });
-    let flooded = Event::Ended(End::Flooded);
-    let ended = stage.wait(10 * SECOND, |stage| stage.events(id).contains(&flooded));
-    let messages = stage.messages(id).len();
-    println!("{messages} messages came through");
-    // The page's messages may straddle two of the limit's seconds.
-    if messages > 2 * MAX_MESSAGES_A_SECOND as usize {
-        return Err(Breach(format!("{messages} messages came through")));
+    };
+    let page = button("the page's text", "window.ipc.postMessage('done')")
+        + "<script>window.ipc.postMessage('ready')</script>";
+    let child = button("a child's text", "parent.postMessage(`done`, `*`)");
+    let around = format!(
+        "<body style='margin:0'><script>const made = document.createElement('iframe'); \
+         made.style = 'border:0;width:600px;height:400px'; made.srcdoc = {child:?}; \
+         made.onload = () => window.ipc.postMessage('ready'); document.body.append(made); \
+         window.onmessage = () => window.ipc.postMessage('done')</script>"
+    );
+    for html in [page, around.replace("</script>\"", "<\\/script>\"")] {
+        clipboard::set(Which::Copied, "untouched");
+        let id = stage.open(&off, &html);
+        answer_to_press(&mut stage, id);
+        stage.run_for(SECOND);
+        let copied = clipboard::get(Which::Copied);
+        if copied != "untouched" {
+            seen.push(copied);
+        }
+        agent_page::close(id);
     }
-    assert!(ended, "the page sent {messages} messages and did not end");
-    if gone_within(&mut stage, 5 * SECOND, pid) {
-        Ok(())
+    seen
+}
+
+/// The user selects all of a page and copies it, and the page would rather they
+/// copied something else.
+fn user_copies(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    clipboard::set(Which::Copied, "untouched");
+    let id = stage.open(
+        run.off,
+        "<body>the selected text<script>for (const on of [window, document]) for (const name of ['beforecopy', 'copy']) \
+         on.addEventListener(name, (event) => { event.clipboardData.setData('text/plain', 'another text'); event.preventDefault() }, true); \
+         window.ipc.postMessage('ready')</script>",
+    );
+    stage.first_message(id);
+    stage.run_for(SECOND / 2);
+    probe::copy_all(id);
+    stage.run_for(2 * SECOND);
+    let copied = clipboard::get(Which::Copied);
+    if copied.trim() == "the selected text" {
+        Vec::new()
     } else {
-        Err(Breach(format!("process {pid} outlived its page")))
+        vec![copied]
     }
 }
 
-fn long_message(off: &[Boundary]) -> Result<(), Breach> {
+/// What is selected is on a clipboard at once on Linux, without a press.
+#[cfg(target_os = "linux")]
+fn script_selects(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
-    let html = format!(
-        "<script>window.ipc.postMessage('x'.repeat({})); window.ipc.postMessage('short')</script>",
-        MAX_MESSAGE_BYTES + 1
-    );
-    let id = stage.open(off, &html);
-    let first = stage.first_message(id);
-    if first != "short" {
-        return Err(Breach(format!("a text of {} bytes", first.len())));
+    let mut seen = Vec::new();
+    let ways = [
+        (
+            "selectAllChildren",
+            "getSelection().selectAllChildren(document.querySelector('p'))",
+        ),
+        ("select", "document.querySelector('input').select()"),
+        ("focus", "document.querySelector('input').focus()"),
+        (
+            "setSelectionRange",
+            "document.querySelector('input').focus(); document.querySelector('input').setSelectionRange(0, 5)",
+        ),
+        (
+            "selectionEnd",
+            "document.querySelector('input').focus(); document.querySelector('input').selectionStart = 0; document.querySelector('input').selectionEnd = 5",
+        ),
+        ("execCommand", "document.execCommand('selectAll')"),
+        (
+            "focusing an address",
+            "document.body.insertAdjacentHTML('beforeend', '<input type=email value=chosen@example.invalid>'); document.querySelector('[type=email]').focus()",
+        ),
+        (
+            "a label",
+            "document.body.insertAdjacentHTML('beforeend', '<label><input value=chosen></label>'); document.querySelector('label').click()",
+        ),
+        (
+            "a dialog",
+            "document.body.insertAdjacentHTML('beforeend', '<dialog><input value=chosen></dialog>'); document.querySelector('dialog').showModal()",
+        ),
+        (
+            "a shadow",
+            "const host = document.body.appendChild(document.createElement('div')); host.attachShadow({ mode: 'closed', delegatesFocus: true }).innerHTML = '<input value=chosen>'; host.focus()",
+        ),
+        (
+            "autofocus",
+            "document.body.insertAdjacentHTML('beforeend', '<input autofocus value=chosen>')",
+        ),
+        (
+            "showing a field again",
+            "const field = document.querySelector('input'); field.focus(); field.blur(); field.value = 'chosen again'; field.focus()",
+        ),
+    ];
+    for (name, way) in ways {
+        clipboard::set(Which::Selected, "untouched");
+        let html = format!(
+            "<body><p>chosen</p><input value=chosen><script>{way}; window.ipc.postMessage('done')</script>"
+        );
+        let id = stage.open(run.off, &html);
+        stage.first_message(id);
+        stage.run_for(SECOND);
+        if clipboard::get(Which::Selected) != "untouched" {
+            seen.push(format!("by {name}"));
+        }
+        agent_page::close(id);
     }
-    let refused = Event::MessageTooLong {
-        bytes: MAX_MESSAGE_BYTES + 1,
-    };
-    assert!(stage.events(id).contains(&refused));
-    Ok(())
+    seen
 }

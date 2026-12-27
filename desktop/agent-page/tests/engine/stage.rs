@@ -1,13 +1,21 @@
 //! A window with the app's stand-in in it, and pages opened over that.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use agent_page::{Boundary, Bounds, Event, MainThread, Page, PageId};
+use agent_page::{Boundary, Bounds, End, Event, MainThread, Page, PageId, probe};
 
 use window::Window;
+
+/// A library out of the folder [`LIBRARIES`](crate::scenarios::LIBRARIES) names.
+fn library(name: &str) -> Option<Cow<'static, [u8]>> {
+    let folder = std::env::var_os(crate::scenarios::LIBRARIES)?;
+    let library = std::fs::read(std::path::Path::new(&folder).join(name));
+    library.ok().map(Cow::Owned)
+}
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -56,7 +64,7 @@ impl Stage {
             self.window.host(),
             Page {
                 html: html.into(),
-                libraries: Arc::new(|_| None),
+                libraries: Arc::new(library),
                 bounds: Bounds {
                     x: 100.0,
                     y: 100.0,
@@ -123,6 +131,22 @@ impl Stage {
         texts.collect()
     }
 
+    /// The process an opened page runs in, once it has started.
+    pub fn process_of(&mut self, id: PageId) -> u32 {
+        let found = Cell::new(None);
+        self.wait(Duration::from_secs(20), |_| {
+            found.set(probe::process_id(id));
+            found.get().is_some()
+        });
+        found.get().expect("the page's process")
+    }
+
+    /// Whether a page ended for that reason, within that time.
+    pub fn ended_within(&mut self, limit: Duration, id: PageId, why: End) -> bool {
+        let ended = Event::Ended(why);
+        self.wait(limit, |stage| stage.events(id).contains(&ended))
+    }
+
     /// The first message of a page that sends one.
     pub fn first_message(&mut self, id: PageId) -> String {
         let came = self.wait(Duration::from_secs(20), |stage| {
@@ -137,21 +161,6 @@ impl Stage {
     }
 }
 
-/// The process a page opened by `open` runs in.
-pub fn open_and_find_process(
-    stage: &mut Stage,
-    open: impl FnOnce(&Stage) -> PageId,
-) -> (PageId, u32) {
-    let before = processes::web();
-    let id = open(stage);
-    let found = Cell::new(None);
-    stage.wait(Duration::from_secs(20), |_| {
-        found.set(processes::of_page(id, &before));
-        found.get().is_some()
-    });
-    (id, found.get().expect("the page's process"))
-}
-
 #[cfg(target_os = "linux")]
 mod window {
     //! Plain GTK: tao's loop blocks when it is entered a second time.
@@ -159,14 +168,19 @@ mod window {
     use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
     pub struct Window {
-        _window: gtk::Window,
+        _window: gtk::ApplicationWindow,
         overlay: gtk::Overlay,
     }
 
     impl Window {
         pub fn over(app: WebViewBuilder) -> (Self, WebView) {
             gtk::init().expect("a display: run this under `xvfb-run -a`");
-            let window = gtk::Window::new(gtk::WindowType::Toplevel);
+            // With an application, which Wry wants of a page's new window.
+            let alone = gtk::gio::ApplicationFlags::NON_UNIQUE;
+            let application = gtk::Application::new(None, alone);
+            let nothing: Option<&gtk::gio::Cancellable> = None;
+            application.register(nothing).expect("an application");
+            let window = gtk::ApplicationWindow::new(&application);
             window.set_default_size(900, 600);
             let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
             window.add(&content);
@@ -232,82 +246,98 @@ mod window {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub mod processes {
-    //! WebKitGTK does not say which process is a view's, but it is a child of
-    //! ours that was not there before.
-    use agent_page::PageId;
-
-    fn stat(pid: u32) -> Option<(String, u32)> {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let name = stat[stat.find('(')? + 1..stat.rfind(')')?].to_string();
-        let mut rest = stat[stat.rfind(')')? + 1..].split_whitespace();
-        let state = rest.next()?;
-        let parent = rest.next()?.parse().ok()?;
-        (state != "Z").then_some((name, parent))
+/// The system clipboard, read and written past the engine. Running these tests on
+/// your own desktop replaces what you had on it.
+pub mod clipboard {
+    /// Which clipboard: the one the copy key fills, or on Linux the one that
+    /// holds what is selected and a middle click pastes.
+    #[derive(Clone, Copy)]
+    pub enum Which {
+        Copied,
+        #[cfg(target_os = "linux")]
+        Selected,
     }
 
-    fn is_ours(mut pid: u32) -> bool {
-        while let Some((_, parent)) = stat(pid) {
-            if parent == std::process::id() {
-                return true;
-            }
-            pid = parent;
-        }
-        false
+    #[cfg(target_os = "linux")]
+    fn of(which: Which) -> gtk::Clipboard {
+        gtk::Clipboard::get(match which {
+            Which::Copied => &gtk::gdk::SELECTION_CLIPBOARD,
+            Which::Selected => &gtk::gdk::SELECTION_PRIMARY,
+        })
     }
 
-    pub fn web() -> Vec<u32> {
-        let processes = std::fs::read_dir("/proc").unwrap().flatten();
-        let pids = processes.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
-        // The kernel keeps fifteen bytes of a name.
-        pids.filter(|pid| stat(*pid).is_some_and(|(name, _)| name.contains("WebKitWebPr")))
-            .filter(|pid| is_ours(*pid))
-            .collect()
+    #[cfg(target_os = "linux")]
+    pub fn set(which: Which, text: &str) {
+        of(which).set_text(text);
     }
 
-    pub fn of_page(_: PageId, before: &[u32]) -> Option<u32> {
-        web().into_iter().find(|pid| !before.contains(pid))
+    #[cfg(target_os = "linux")]
+    pub fn get(which: Which) -> String {
+        of(which).wait_for_text().unwrap_or_default().into()
     }
 
-    pub fn alive(pid: u32) -> bool {
-        stat(pid).is_some()
+    #[cfg(not(target_os = "linux"))]
+    fn run(program: &str, arguments: &[&str], input: &str) -> String {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(program)
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the system's own clipboard command");
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set(_: Which, text: &str) {
+        run("pbcopy", &[], text);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn get(_: Which) -> String {
+        run("pbpaste", &[], "")
+    }
+
+    #[cfg(windows)]
+    pub fn set(_: Which, text: &str) {
+        let command = "$input | Set-Clipboard";
+        run("powershell", &["-NoProfile", "-Command", command], text);
+    }
+
+    #[cfg(windows)]
+    pub fn get(_: Which) -> String {
+        run(
+            "powershell",
+            &["-NoProfile", "-Command", "Get-Clipboard -Raw"],
+            "",
+        )
     }
 }
 
-#[cfg(target_os = "macos")]
 pub mod processes {
-    use agent_page::PageId;
-
-    /// The engine names a page's process itself, so none need ruling out.
-    pub fn web() -> Vec<u32> {
-        Vec::new()
+    #[cfg(target_os = "linux")]
+    pub fn alive(pid: u32) -> bool {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        // One that ended is `Z` until this process collects it.
+        let state = stat
+            .rfind(')')
+            .and_then(|end| stat[end + 1..].trim().chars().next());
+        state.is_some_and(|state| state != 'Z')
     }
 
-    pub fn of_page(id: PageId, _: &[u32]) -> Option<u32> {
-        agent_page::process_id(id)
-    }
-
+    #[cfg(target_os = "macos")]
     pub fn alive(pid: u32) -> bool {
         // SAFETY: signal 0 sends nothing; it asks whether the process is there.
         unsafe { libc::kill(pid as i32, 0) == 0 }
     }
-}
 
-#[cfg(windows)]
-pub mod processes {
-    use agent_page::PageId;
-
-    pub fn web() -> Vec<u32> {
-        Vec::new()
-    }
-
-    /// The page's browser process; its renderer is a child of it.
-    pub fn of_page(id: PageId, _: &[u32]) -> Option<u32> {
-        agent_page::process_id(id)
-    }
-
-    /// Whether the browser process or a child of it runs.
+    /// Whether the page's browser process or a child of it runs.
+    #[cfg(windows)]
     pub fn alive(pid: u32) -> bool {
         let script = format!(
             "@(Get-CimInstance Win32_Process | \
@@ -318,5 +348,32 @@ pub mod processes {
             .output()
             .expect("powershell");
         String::from_utf8_lossy(&output.stdout).trim() != "0"
+    }
+
+    /// The most memory this process, the app's stand-in, ever had, in MiB.
+    #[cfg(target_os = "linux")]
+    pub fn peak_of_this() -> Option<u64> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))?;
+        let kilobytes: u64 = line.split_whitespace().next()?.parse().ok()?;
+        Some(kilobytes / 1024)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn peak_of_this() -> Option<u64> {
+        // SAFETY: a struct of numbers, of the kind asked for.
+        unsafe {
+            let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
+            let this = std::process::id() as i32;
+            let read = libc::proc_pid_rusage(this, libc::RUSAGE_INFO_V4, (&raw mut usage).cast());
+            (read == 0).then_some(usage.ri_lifetime_max_phys_footprint / (1024 * 1024))
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn peak_of_this() -> Option<u64> {
+        None
     }
 }

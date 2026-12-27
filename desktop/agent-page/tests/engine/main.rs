@@ -2,8 +2,8 @@
 //!
 //! Every scenario in `scenarios.rs` looks for one way out of a page. It runs
 //! twice: under its own name with the view as the app opens it, where it must
-//! find nothing, and as `<name>::opened` with one protection off, where it must
-//! find the way out. A check that finds nothing either way would prove nothing.
+//! find nothing, and as `<name>::opened` with its protections off, where it must
+//! see every route it names. One it does not see there proves nothing.
 //!
 //! These need a window system, put windows on it and let pages spin, so they run
 //! only when `DAD_PAGE_ENGINE_TESTS=1` asks for them. Without it they are listed
@@ -26,7 +26,7 @@ mod stage;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
-use scenarios::{Breach, SCENARIOS, Scenario};
+use scenarios::{LIBRARIES, NO_CONTROL, Run, SCENARIOS, Scenario, WITH_LIBRARIES};
 
 const ASKED: &str = "DAD_PAGE_ENGINE_TESTS";
 
@@ -47,28 +47,38 @@ impl Test {
     }
 
     fn run(&self) -> Result<(), String> {
-        let off = if self.opened {
-            self.scenario.opened
+        let Scenario { opened, ways, .. } = self.scenario;
+        let (off, ways) = if self.opened {
+            (*opened, *ways)
         } else {
-            &[]
+            Default::default()
         };
-        match ((self.scenario.check)(off), self.opened) {
-            (Ok(()), false) => Ok(()),
-            (Err(Breach(what)), false) => Err(format!("a page got out: {what}")),
-            (Err(Breach(what)), true) => {
-                println!("with {off:?} off, as it should be: {what}");
+        let seen = (self.scenario.check)(&Run { off, ways });
+        if !self.opened {
+            return if seen.is_empty() {
                 Ok(())
-            }
-            (Ok(()), true) => Err(format!(
-                "with {off:?} off this check still found nothing, so it proves nothing"
-            )),
+            } else {
+                Err(format!("a page got out: {}", seen.join(", ")))
+            };
+        }
+        println!("with {off:?} off: {}", seen.join(", "));
+        let missed = |way: &&&str| !seen.iter().any(|seen| seen == *way);
+        let missed: Vec<&str> = ways.iter().filter(missed).copied().collect();
+        if missed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "with {off:?} off this check still did not see {}, so it proves nothing about that",
+                missed.join(", ")
+            ))
         }
     }
 }
 
 fn tests() -> Vec<Test> {
     let mut tests = Vec::new();
-    for scenario in SCENARIOS {
+    let with_libraries = std::env::var_os(LIBRARIES).map(|_| &WITH_LIBRARIES);
+    for scenario in SCENARIOS.iter().chain(with_libraries) {
         tests.push(Test {
             scenario,
             opened: false,
@@ -148,6 +158,11 @@ fn main() -> ExitCode {
         let took = started.elapsed().as_secs_f32();
         println!("test {} ... {verdict} ({took:.1}s)", test.name());
         failed += usize::from(verdict != "ok");
+    }
+    if filter.is_none() {
+        for (what, why) in NO_CONTROL {
+            println!("not proven, {what}: {why}");
+        }
     }
     println!("{} run, {failed} failed", chosen.len());
     ExitCode::from(u8::from(failed > 0))

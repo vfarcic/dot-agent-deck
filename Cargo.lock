@@ -15,6 +15,7 @@ dependencies = [
  "agent-page",
  "block2",
  "gtk",
+ "javascriptcore-rs",
  "libc",
  "objc2",
  "objc2-foundation",

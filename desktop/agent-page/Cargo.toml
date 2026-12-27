@@ -27,6 +27,8 @@ wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
+javascriptcore = { version = "2", package = "javascriptcore-rs" }
+libc = "0.2"
 webkit2gtk = { version = "3", features = ["v2_40"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -37,15 +39,22 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
     "NSError",
+    "NSGeometry",
     "NSKeyValueCoding",
     "NSObject",
     "NSString",
+    "objc2-core-foundation",
 ] }
 objc2-web-kit = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
     "objc2-app-kit",
+    "WKContentRuleList",
+    "WKContentRuleListStore",
     "WKPreferences",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
+    "WKUserContentController",
     "WKWebView",
     "WKWebViewConfiguration",
     "WKWebsiteDataStore",
@@ -55,6 +64,8 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
 

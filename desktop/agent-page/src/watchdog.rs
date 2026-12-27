@@ -7,6 +7,14 @@ use std::time::Duration;
 /// How often a page is asked to answer.
 pub(crate) const BEAT: Duration = Duration::from_secs(1);
 
+/// How often a page's memory is measured. A script can take a good part of a
+/// gigabyte in a second, so well below that.
+pub(crate) const SAMPLE: Duration = Duration::from_millis(100);
+
+/// How many measurements in a row may fail before a page is ended, as one that
+/// cannot be measured has no limit. Its process takes a while to start.
+pub(crate) const UNSEEN: u32 = 200;
+
 /// How many beats a page may leave unanswered. Beats are counted, not seconds,
 /// and each waits for the app's main thread, so a page is not blamed for the
 /// app being busy or the machine asleep.

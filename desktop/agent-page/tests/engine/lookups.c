@@ -14,7 +14,9 @@ int getaddrinfo(const char *name, const char *service, const struct addrinfo *hi
     const char *log = getenv("DAD_PAGE_ENGINE_LOOKUPS");
     if (name && log) {
         char line[512];
-        int length = snprintf(line, sizeof line, "%s\n", name);
+        /* `snprintf` returns the length it wanted, not the one that fitted. */
+        size_t length = snprintf(line, sizeof line, "%s\n", name);
+        if (length >= sizeof line) length = sizeof line - 1;
         int file = open(log, O_WRONLY | O_APPEND);
         if (file >= 0) {
             if (write(file, line, length) < 0) {}

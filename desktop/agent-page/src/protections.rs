@@ -10,8 +10,19 @@ pub enum Boundary {
     Sandbox,
     /// The proxy that answers nothing, for what a policy does not stop.
     DeadProxy,
+    /// The content rules that drop every address, before its name is looked up.
+    Filter,
+    /// WebKit's connecting ahead of a request, which its proxy does not stop on
+    /// macOS, being off there.
+    Preconnect,
     /// Refusing every navigation but the one to the page itself.
     Navigation,
+    /// Refusing every new window.
+    NewWindow,
+    /// Refusing every permission a page asks for.
+    Permissions,
+    /// The script that keeps a page's script off the clipboard.
+    Clipboard,
     /// WebRTC, which sends UDP past a proxy, being off.
     WebRtc,
     /// Element fullscreen, with which a page covers the window, being off.
@@ -20,6 +31,8 @@ pub enum Boundary {
     Watchdog,
     /// Ending the process of a page that is closed.
     EndOnClose,
+    /// How much memory a page's process may take.
+    Memory,
     /// How long and how frequent a page's messages may be.
     MessageLimits,
     /// The deck's handler being the only native one in the page.
