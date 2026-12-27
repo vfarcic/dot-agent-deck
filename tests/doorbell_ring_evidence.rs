@@ -95,6 +95,7 @@ fn doorbell_046_the_hook_fetch_carries_the_ring() {
                 consumer: InboxFetchConsumer::DoorbellHook,
                 rung: Some(rung),
                 ring,
+                prompt_key: None,
                 envelope: &envelope,
                 framing: "framing",
             },

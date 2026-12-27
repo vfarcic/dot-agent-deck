@@ -54,7 +54,7 @@ Messages waiting for an agent that restarts or exits are not handed to its repla
 
 ### After you interrupt an agent
 
-When you interrupt an agent's turn with `Esc` or `Ctrl+C`, its card turns **Idle** and the deck gives you a minute to say what you want instead: messages waiting for that agent are not handed over until 60 seconds after the interrupt. If you send a prompt within that minute, it goes first, and the messages follow that turn as usual. It works the same in the desktop app and the TUI, with nothing to set.
+When you interrupt an agent's turn with `Esc` or `Ctrl+C`, its card turns **Idle** and the deck gives you a minute to say what you want instead: messages waiting for that agent are not handed over until 60 seconds after the interrupt. If you send a prompt within that minute, it goes first, and the messages follow that turn as usual (a Claude Code whose own wake-up is not installed gets them together with your prompt). It works the same in the desktop app and the TUI, with nothing to set.
 
 - It covers Claude Code, Codex, OpenCode and Pi. **Antigravity** reports an interrupted turn the same way as a finished one, and **Devin** documents no signal for one, so a message waiting for either can arrive sooner.
 - If you stop Claude Code before it has answered anything, it puts your prompt back in its input box. The deck does not type over it, so messages can wait past the 60 seconds, until you send that prompt or another one.
