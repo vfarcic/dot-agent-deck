@@ -103,12 +103,19 @@ test("agent_page_001 a page with scripts talks to the user through the deck, and
     };
     await pressed({ x: left + width / 2, y: top + height / 2 });
 
-    // F6, from the page that the press gave the keyboard to.
-    const focused = () => deck.session.execute<string>("return document.activeElement ? document.activeElement.className : ''");
-    await waitFor("the keyboard to be back in the app", async () => {
-      await deck.onScreen({ keys: "F6" });
-      return (await focused()).includes("agent-page-enter");
-    });
+    // F6, from the page that the press gave the keyboard to. By its code: by name,
+    // Ubuntu's xdotool presses Alt with it, as its keymap has F6 on such a level too.
+    const F6 = "72";
+    let where = "";
+    try {
+      await waitFor("the keyboard", async () => {
+        await deck.onScreen({ keys: F6 });
+        where = await deck.session.execute<string>("return [document.activeElement?.className, document.hasFocus(), document.querySelector('#agent-page-under-test')?.outerHTML].join(' | ')");
+        return where.startsWith("agent-page-enter");
+      }, 30_000);
+    } catch {
+      throw new Error(`F6 in the page did not bring the keyboard back to the app; it is at: ${where}`);
+    }
 
     // At 150% the page's corner is where nothing of it was before.
     const zoom = (level: number) => deck.session.execute("window.__TAURI_INTERNALS__.invoke('desktop_set_zoom', { level: arguments[0] })", [level]);

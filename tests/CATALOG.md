@@ -19763,6 +19763,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** a real agent or a real devbox, macOS, a start the daemon refuses (`desktop/add-deck/002`), or the agent's own output in the dialog, which it does not show.
 - **Platform coverage:** Linux WebKitGTK only.
 
+##### desktop/agent-page/028 — A page with scripts talks to the user through the deck, and ends with the app's document.
+
+- **Test:** `desktop/driver/agent-page.test.ts`, `agent_page_001`.
+- **Layer:** native Tauri/WebKitGTK driver with a real daemon. Nothing in the app opens such a page yet, so the scenario bundles the app's own host component and mounts it in the window, on the app's own commands and native view.
+- **Agent:** none; an HTML string.
+- **Asserts:** the page has a process of its own, loads D3 from the app and sends a text the deck asks about; Send passes it on and the page hears that it was sent; a real press on the display reaches the page's button, at 100% and where the page only is at 150% zoom; F6 pressed in the page brings the keyboard back to the app, and Ctrl+N there opens New agent; reloading the app ends the page's process and leaves nothing of it.
+- **Does not assert:** the Brief tab choosing the view, the app's own web process dying, or what holds the page in (`desktop/agent-page/tests/engine`).
+- **Platform coverage:** Linux WebKitGTK only.
+
 ## Desktop configuration generation scenarios
 
 These desktop Rust and Vitest tests live outside the root Rust spec scanner, as do the native desktop scenarios below.
@@ -20780,7 +20789,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** a page that sets another cursor on purpose, or the cursor the system draws.
 - **Platform coverage:** Chromium and WebKit.
 
-## Test Case Catalog — Native agent pages
+## Desktop agent pages (webview)
 
 ##### desktop/agent-page/001 — Executable page content selects the separate native view.
 
