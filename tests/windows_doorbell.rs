@@ -778,11 +778,14 @@ fn windows_doorbell_014_nothing_is_typed_where_a_paste_arrives_as_keys() {
     assert_press_cannot_be_typed(&agent, &press);
 
     std::fs::write(agent.dir.join("takes-pastes"), "").expect("order the mode");
-    let pasted = format!("\x1b[200~{text}\x1b[201~");
-    assert!(
-        wait_until(WAIT, || agent.file("keys").contains(&pasted)),
-        "the text never came as one paste: {:?}. {}",
-        press_status(&agent, &press),
+    assert_pressed(&agent, &press, text);
+    // The deck puts its own words on how to answer under the person's.
+    let typed = press_status(&agent, &press).typed_text.expect("the text");
+    assert!(typed.starts_with(text), "{typed:?}");
+    assert_eq!(
+        agent.file("keys"),
+        format!("\x1b[200~{typed}\x1b[201~\r"),
+        "{}",
         agent.state()
     );
 }
