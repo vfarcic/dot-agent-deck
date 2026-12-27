@@ -441,7 +441,7 @@ describe("DeckShell", () => {
     expect(screen.getByRole("radiogroup", { name: "Appearance" })).toBeVisible();
 
     // One row of chrome, then the setting (PRD #803, and the heading rule in
-    // `docs/develop/desktop-gui.md`). The sheet carries exactly one heading —
+    // `docs/develop/desktop-gui-settings.md`). The sheet carries exactly one heading —
     // its own title — and the panel carries none: the row's label is already
     // its visible label AND its accessible group name, which is what the
     // assertion above rides on, so a heading over it was the word "Appearance"

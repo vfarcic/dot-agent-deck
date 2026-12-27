@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
  * The house two-column settings row, measured in every panel and in both
  * engines (issue #1032).
  *
- * `docs/develop/desktop-gui.md`'s "Adding a setting" rule is a **132px label
+ * `docs/develop/desktop-gui-settings.md`'s "The layout of a row" rule is a **132px label
  * column, a 16px gutter, then the control**, so a panel of settings reads as two
  * columns rather than a ragged stack. That is geometry, and the vitest suite
  * runs under jsdom, which computes no boxes at all — the only thing it could

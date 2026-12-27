@@ -84,7 +84,7 @@ export function SettingsSheet({ open, onClose, settings, onSave, saveError, path
         {/* One line: the title and the close button. The `APPLICATION SETTINGS`
             eyebrow that used to sit over it was the same word twice, and the
             description under it went in the round before (see the text rule in
-            `docs/develop/desktop-gui.md`), which left the shared
+            `docs/develop/desktop-gui-settings.md`), which left the shared
             `.sheet-header` reserving 92px for a stack of three to hold one. The
             modifier is what scopes the override away from the four
             `ConfigurationPanels` sheets, which all still carry the full stack. */}

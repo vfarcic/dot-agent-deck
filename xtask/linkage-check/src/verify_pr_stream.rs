@@ -94,6 +94,11 @@ case "${pos[0]:-} ${pos[1]:-}" in
     case "${pos[1]:-}" in
       *files*) apply "${f}/files.json" ;;
       *actions/runs*) apply "${f}/runs.json" ;;
+      *pulls/*/comments*)
+        apply "${f}/inline.json"
+        # As when a later page fails: the first page is out, the exit is not 0.
+        [ ! -f "${f}/inline_error.txt" ] || { cat "${f}/inline_error.txt" >&2; exit 1; }
+        ;;
       *comments*) apply "${f}/comments.json" ;;
       *) apply "${f}/pr_rest.json" ;;
     esac
@@ -157,6 +162,11 @@ struct ScanFixture {
     /// When set, every `gh` call that succeeds also prints this on stderr, as
     /// gh 2.105.0 does when it detects an agent.
     gh_stderr_on_success: Option<String>,
+    /// How many inline review comments the first page returns.
+    inline_comments: usize,
+    /// When set, reading the inline review comments fails after that page and
+    /// prints this on stderr.
+    inline_error: Option<String>,
 }
 
 impl Default for ScanFixture {
@@ -177,6 +187,8 @@ impl Default for ScanFixture {
             view_error: None,
             reviewers_file: None,
             gh_stderr_on_success: None,
+            inline_comments: 0,
+            inline_error: None,
         }
     }
 }
@@ -257,6 +269,14 @@ impl ScanFixture {
         );
         write("runs.json", "{\"workflow_runs\": []}");
         write("comments.json", "[]");
+        let inline = (1..=self.inline_comments)
+            .map(|id| format!("{{\"id\": {id}}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        write("inline.json", &format!("[{inline}]"));
+        if let Some(err) = &self.inline_error {
+            write("inline_error.txt", err);
+        }
         write("checks.txt", &format!("{}\n", self.checks));
         if let Some(err) = &self.view_error {
             write("view_error.txt", err);
@@ -785,6 +805,34 @@ fn scan_reports_which_review_apps_finished_on_the_head() {
         "{out}"
     );
     assert_eq!(values(&recs, "REVIEWS_ERROR"), vec!["none"], "{out}");
+}
+
+/// Issue #3041: a failed read of the inline review comments used to be counted
+/// as 0, or as the pages that did arrive, because a pipe hid `gh`'s exit code.
+#[test]
+fn scan_reports_a_failed_inline_comment_read_as_unknown() {
+    for (count, error, want) in [
+        (0, None, "0"),
+        (2, None, "2"),
+        (0, Some("HTTP 502"), "unknown"),
+        (2, Some("HTTP 502"), "unknown"),
+    ] {
+        let fixture = ScanFixture {
+            inline_comments: count,
+            inline_error: error.map(str::to_string),
+            ..Default::default()
+        };
+        let Some(out) = fixture.run() else {
+            return;
+        };
+        let recs = records(&out);
+        assert_stream_completed(&recs, &out);
+        assert_eq!(
+            values(&recs, "INLINE_REVIEW_COMMENTS"),
+            vec![want],
+            "{count} comment(s), error {error:?}:\n{out}"
+        );
+    }
 }
 
 /// Qodo's and Greptile's findings on PR #1882: a failed review-status step

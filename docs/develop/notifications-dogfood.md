@@ -9,7 +9,7 @@
 - **A daemon-side idle-worker detector** (deck code) — the daemon tracks each outstanding delegation and, after `worker_response_timeout_minutes` (default 120, `0` disables) with no `work-done`, injects one self-describing prompt into the orchestrator. The daemon never notifies; it only reports the condition, and the orchestrator decides what to do.
 - **An orchestrator-only notification recipe** — the `orchestrator` role's `prompt_template` in `.dot-agent-deck.toml` sends a short, fire-and-forget Telegram message when the run needs the user: a decision it cannot go on without, or the merge go-ahead (issue #2897 cut it down to those, below). Workers never notify and never wait on the user: a blocked worker returns its question through `work-done` and the orchestrator escalates. (This originally went through a `telegram` MCP server declared in `.mcp.json`; since 2026-09-11 it goes through `scripts/notify.sh` instead, for the reason below.)
 
-The user-facing documentation for the feature lives in the published [Idle Workers & Notifications](../idle-workers-and-notifications.md) page; the full recipe, with placeholders, is [below](#the-orchestrator-notification-recipe). The orchestrator keeps a minimal expectation log at `.dot-agent-deck/notify-log.md` (gitignored) so that "reached a notify moment but never sent" stays detectable after a compaction drops the instruction (PRD #82).
+The user-facing documentation for the feature lives in the published [Idle Workers & Notifications](../idle-workers-and-notifications.md) page; the full recipe, with placeholders, is [below](#the-orchestrator-notification-recipe). `scripts/notify.sh` appends each send to an expectation log at `.dot-agent-deck/notify-log.md` (gitignored, created when missing), so that "reached a notify moment but never sent" stays detectable after a compaction drops the instruction (PRD #82). A row reads `| <UTC timestamp> | <message> | message_id=<id> |`, with `send=failed: <reason>` or `send=skipped: <reason>` in place of the id when nothing was delivered. The orchestrator does not write the log or parse the script's output.
 
 ## Why the history is worth keeping
 
@@ -89,7 +89,7 @@ Messages of this shape survive being read on a lock screen, which is the whole p
 
 ### Fire and forget
 
-**Send and continue.** Never wait for an acknowledgment, never poll for delivery, never retry, and never let the result of a send change what the agent does next. A failed send is a lost notification, not a workflow event — the run carries on exactly as it would have, and you find out at the terminal instead of on your phone.
+**Send and continue.** Never wait for an acknowledgment, never poll for delivery, never retry, and never let the result of a send change what the agent does next. (One exception: an agent that gives up on a red `main` reads what the script printed to choose its ownership mark, as [`merge-pr`](../../.claude/skills/merge-pr/SKILL.md) says, so that a message that was not sent leaves the red to the backstop.) A failed send is a lost notification, not a workflow event — the run carries on exactly as it would have, and you find out at the terminal instead of on your phone.
 
 The inverse is a trap that looks reasonable: an agent that verifies delivery, or retries a failing channel, has made your chat provider a dependency of your build. Notifications are an out-of-band convenience layered on a workflow that must remain correct without them.
 

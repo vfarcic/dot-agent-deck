@@ -6,9 +6,9 @@
 //! a directory a live process is working in must never be offered, a stray's
 //! unpushed commits must be named, and a worktree whose branch is still open
 //! must not appear at all. Every one of those is a runtime decision in a shell
-//! script, which no compile step sees — the argument `docs/develop/e2e-lanes.md`
-//! ("`--workspace` on all three aliases, and the fast-tier exceptions")
-//! records for `clean_tmp.rs`, and `reap_orphans.rs` makes for itself.
+//! script, which no compile step sees — the argument `docs/develop/fast-tier-tests.md`
+//! ("What belongs here") records for `clean_tmp.rs`, and `reap_orphans.rs`
+//! makes for itself.
 //!
 //! So these tests build a throwaway repository with sibling worktrees, tool
 //! caches and stray directories in a `tempfile::tempdir()`, park short-lived

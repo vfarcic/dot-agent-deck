@@ -616,8 +616,11 @@ pub fn parse_geometry_frame(bytes: &[u8]) -> Option<(u16, u16)> {
 /// attach classifies the daemon then answering.
 /// What it does **not** cover: the one-shot CLI subcommands (`delegate`,
 /// `work-done`, `agent-event`, `daemon status`, …), which send their request
-/// without that handshake, and the TUI's other requests (a listing, a resize,
-/// a start), which are sent on whatever answers without a check of their own.
+/// without that handshake, and the requests a gated client still sends
+/// unchecked, such as read-only discovery, focus, resize and the recovery
+/// verbs. The TUI's listings and starts are checked, as its attaches are. The
+/// comment on [`crate::daemon_client::DaemonClient`]'s `protocol_gate` field
+/// says which requests are gated.
 ///
 /// Before #491, [`crate::connect::probe_remote_protocol`] compared a remote's
 /// `server_version` against the laptop's and hard-failed on a difference, and
@@ -1312,7 +1315,7 @@ pub const CAP_ON_DEMAND_ORCHESTRATION: &str = "on-demand-orchestration";
 /// [`AttachRequest::FleetControl`]. Each is withheld by its
 /// [`crate::daemon_client::DaemonClient`] method unless the `Hello` on the
 /// same connection named this, so no [`PROTOCOL_VERSION`] bump: an older
-/// daemon is sent nothing, and a client shows no Fleet mode for it.
+/// daemon is sent nothing, and a client offers no fleet view for it.
 /// Advertised on every platform: none of the three arms is `#[cfg]`-gated.
 /// The first two serve desktops from before the Brief tab (PRD #3014,
 /// [`CAP_BRIEF`]), so they keep meaning dispatchers only.

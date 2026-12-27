@@ -34,7 +34,7 @@ Read `pyproject.toml`. It is the authority on the types: each `[[tool.towncrier.
 
 Create `changelog.d/<issue>.<type>.md` — a flat file, not a subdirectory (`changelog.d/329.feature.md`, never `changelog.d/feature/329.md`). `<issue>` is the issue number the change closes.
 
-Content: an optional `## Title` heading, then a paragraph saying what the user can now do and why it matters, then how they use or configure it, then a link to the docs page if one covers it. CLAUDE.md rule 21 applies: what the user does, sees and configures; no internal mechanisms or issue history.
+Content: an optional `## Title` heading, then a paragraph saying what the user can now do and why it matters, then how they use or configure it, then a link to the docs page if one covers it. Cover every major capability, not only the headline. Write in the present tense ("You can now…", "The status line now reads…"), not as a diary ("Added support for…"). CLAUDE.md rule 21 applies: what the user does, sees and configures; no internal mechanisms or issue history.
 
 Link docs as `https://deck.devopstoolkit.ai/docs/<slug>.md`, where `<slug>` is the page's path under `docs/` without `.md`, as listed in `docs/published.toml` (CLAUDE.md rule 11). Never link a `docs/develop/` page.
 
@@ -53,11 +53,3 @@ See [Closing Agents → Keep a worktree on purpose](https://deck.devopstoolkit.a
 ### Step 5: Confirm
 
 Show the fragment's path and content, and commit it with the change.
-
-## Guidelines
-
-- **User-focused**: what users gain, not how it was implemented.
-- **Specific and complete**: concrete examples, every major capability, not only the headline.
-- **Present tense, not diary style**: "You can now…" or "The status line now reads…", not "Added support for…".
-- **Include configuration**: the commands, keys, flags or settings a user needs.
-- **Link to docs** on `deck.devopstoolkit.ai` when a published page covers the change.

@@ -21,7 +21,7 @@
  *
  * # A select, not a segmented control
  *
- * `docs/develop/desktop-gui.md` picks the control by cardinality: a switch for
+ * `docs/develop/desktop-gui-settings.md` picks the control by cardinality: a switch for
  * a boolean, a segmented control for up to about four exclusive options, a
  * select beyond that. There are ten levels, so it is a select — the segmented
  * control the Appearance panel uses would be 700px of buttons.
@@ -58,7 +58,7 @@ export function ZoomPanel({ settings, onSave, saveError, mode }: SettingsPanelPr
       </div>
 
       {/* The one piece of panel prose in the app, and it clears
-          `docs/develop/desktop-gui.md`'s text bar on the stated exception —
+          `docs/develop/desktop-gui-settings.md`'s text bar on the stated exception —
           "an error, or a consequence the user has to act on". A browser preview
           cannot scale a webview, so the actionable half is telling the reader
           where the zoom they want actually is. It renders in fixture mode

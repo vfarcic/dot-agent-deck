@@ -85,6 +85,15 @@ The fixture preview (`pnpm dev`, and the vitest and Playwright suites) has no pr
 
 This lets work-in-progress code merge to `main` without exposing unfinished UI during normal use. Each gated surface is wired behind a small wrapper function so that, once the feature is finished ("graduates"), the gating is removed mechanically and the surface becomes visible to everyone. Until then, it stays behind `experimental`.
 
+## Gating a surface
+
+This is the procedure behind CLAUDE.md rule 9, for a surface a person has asked to gate. Without that recorded request, ship the surface visible.
+
+1. **Add one wrapper function per feature** in `src/features.rs`, e.g. `pub fn show_<feature>() -> bool { experimental_enabled() }`, and write every call site as `if features::show_<feature>() { … }`, so that `grep show_<feature>` finds them all when the feature graduates.
+2. **Gate only at the user-visible seam**, which is rendering and input binding. Do not scatter `experimental_enabled()` through implementation code, and never branch business logic, daemon protocols or hook handling on the flag.
+3. **Record the flag and who asked for it** in the PRD's issue body, in the changelog fragment, and in [Currently gated](#currently-gated) below.
+4. **When it ships, file a `graduate-<feature>` issue with the `graduation` label.** `.github/workflows/stale.yml` exempts that label; without it the stale bot closes the issue after 67 quiet days while the gate is still in the code (issue #2508). Closing the issue requires deleting the wrapper, inlining the `true` branches, and removing the flag's notes from the docs and the changelog.
+
 ## Currently gated
 
 | Wrapper (in `src/features.rs`) | Surface | PRD | Graduation |

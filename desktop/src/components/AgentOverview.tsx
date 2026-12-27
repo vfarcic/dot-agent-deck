@@ -3117,7 +3117,7 @@ function OverviewColumnPicker({ columns, onChange }: { columns: OverviewColumnId
     rather than a defect — no failure was seen while that tier was built, and
     none has been reported — and this listener removes the dependency rather
     than settling the question, which the manual macOS walkthrough in
-    `docs/develop/desktop-gui.md` or the driver-level tier in #953 would.
+    `docs/develop/desktop-gui-manual-checks.md` or the driver-level tier in #953 would.
 
     CAPTURE phase, and that is the difference between "wherever the key was
     raised" and "wherever nothing else reached it first". Sibling controls in
