@@ -647,7 +647,7 @@ describe("useDeckRuntime — one agent's Brief", () => {
     expect(within(panel()).getByText("REFRESHED-PAGE")).toBeVisible();
   });
 
-  /// Scenario: an agent has no page and the opening request is refused, declined without an outstanding request, or accepted. The empty state claims the deck asked only in the accepted case and preserves the refusal's explanation otherwise.
+  /// Scenario: an agent has no page and the opening request is refused, declined without an outstanding request, or accepted. The empty state waits for a page only in the accepted case and preserves the refusal's explanation otherwise.
   it.each(["refused", "not asked", "asked"] as const)("desktop/fleet-view/015: empty Brief reports actual request state (%s, F4)", async (outcome) => {
     stub.getBrief = vi.fn(async () => emptyRow("agent-a"));
     stub.requestBrief = outcome === "refused" ? vi.fn(async () => { throw new Error("REQUEST-REFUSED"); }) : vi.fn(async () => ({ asked: outcome === "asked", askedAt: outcome === "asked" ? ASKED_AT : null }));
@@ -655,7 +655,7 @@ describe("useDeckRuntime — one agent's Brief", () => {
     await waitFor(() => expect(stub.requestBrief).toHaveBeenCalledTimes(1));
     await act(async () => {});
     if (outcome === "refused") await waitFor(() => expect(within(panel()).getByText(/REQUEST-REFUSED/)).toBeVisible());
-    const affirmative = /The deck asked|asked it for one|page requested|update requested/i;
+    const affirmative = /Waiting for the agent's page|page requested|update requested/i;
     if (outcome === "asked") expect(panel()).toHaveTextContent(affirmative);
     else expect(panel()).not.toHaveTextContent(affirmative);
   });

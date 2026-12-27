@@ -1234,15 +1234,26 @@ desktopScenario("brief-terminal", async (page) => {
   await expect(pane.locator(".xterm-rows")).toContainText("The retry design is ready for your decision.");
 });
 
-// Brief just opened on an agent that has sent no page: what the deck asked for
-// and when, and that the page shows here when it arrives.
+// Brief just opened on an agent that has sent no page: the deck asked for one,
+// and the waiting picture stands where it will show.
 desktopScenario("brief-empty", async (page) => {
   const pane = await openBriefAgent(page, "empty");
   await relistBrief(page, { askedAt: "2026-09-01T12:00:00Z" });
   await pane.getByRole("tab", { name: "Brief", exact: true }).click();
-  await expect(pane.getByTestId("fleet-view-empty")).toBeVisible();
+  await expect(pane.getByTestId("brief-waiting")).toBeVisible();
   await expect(pane.getByTestId("fleet-view-header")).toContainText(/no page yet.*page requested \d\d:\d\d/);
   await expect(pane.getByRole("button", { name: "Refresh", exact: true })).toBeVisible();
+});
+
+// The same Brief once the agent stopped at a question in its terminal before it
+// sent its first page: no waiting picture, and the way to its terminal.
+desktopScenario("brief-empty-needs-you", async (page) => {
+  const pane = await openBriefAgent(page, "empty");
+  await relistBrief(page, { askedAt: "2026-09-01T12:00:00Z" });
+  await pane.getByRole("tab", { name: "Brief", exact: true }).click();
+  await relistBrief(page, { status: "needs_input" });
+  await expect(pane.getByTestId("brief-terminal-needs-you").getByRole("button", { name: "Open Terminal" })).toBeVisible();
+  await expect(pane.getByTestId("brief-waiting")).toHaveCount(0);
 });
 
 // The page the agent designed, under the deck's own line: when it was composed,

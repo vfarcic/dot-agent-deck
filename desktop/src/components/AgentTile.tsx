@@ -675,7 +675,7 @@ export function AgentTile({
           ref={terminalTab}
           type="button"
           id={`${tabsId}-terminal`}
-          className={[briefSelected ? "" : "is-active", terminalNeedsYou ? "needs-you" : ""].filter(Boolean).join(" ") || undefined}
+          className={["is-terminal", briefSelected ? "" : "is-active", terminalNeedsYou ? "needs-you" : ""].filter(Boolean).join(" ")}
           role="tab"
           aria-selected={!briefSelected}
           aria-controls={`${tabsId}-terminal-panel`}
@@ -686,9 +686,9 @@ export function AgentTile({
           onKeyDown={(event) => onTabKeyDown(event, openTerminal)}
           onClick={openTerminal}
         >
-          <SquareTerminal size={13} aria-hidden="true" />
+          <SquareTerminal size={16} aria-hidden="true" />
           <span>Terminal</span>
-          {terminalNeedsYou && <span className="agent-tab-needs-you"><BellRing size={12} aria-hidden="true" /> Needs you</span>}
+          {terminalNeedsYou && <span className="agent-tab-needs-you"><BellRing size={13} aria-hidden="true" /> Needs you</span>}
         </button>
         {brief && (
           <button
@@ -706,7 +706,7 @@ export function AgentTile({
             onKeyDown={(event) => onTabKeyDown(event, openBrief)}
             onClick={openBrief}
           >
-            <FileText size={13} aria-hidden="true" />
+            <FileText size={16} aria-hidden="true" />
             <span>Brief</span>
           </button>
         )}

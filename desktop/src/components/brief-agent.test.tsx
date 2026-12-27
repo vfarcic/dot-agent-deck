@@ -108,17 +108,104 @@ it.each(["at opening", "after a page was held"])("desktop/fleet-view/064: an old
   expect(runtime.requestBrief).not.toHaveBeenCalled();
 });
 
-/// Scenario: open an agent that has never composed a page. Its empty Brief explains that nothing has arrived and that an update was requested, with no legacy conversation UI.
-it("desktop/fleet-view/015: empty Brief says the agent has sent nothing and was asked", async () => {
-  const views = fleetViews(); views.dispatchers[0].view = null;
+/** An open Brief of an agent that has sent no page, as the deck then lists it. */
+function emptyBrief(change: Partial<FleetDispatcher> = {}, status: AgentStatus = "running", answer?: FleetViewRequestAnswer | Error) {
+  const views = fleetViews(); Object.assign(views.dispatchers[0], { view: null }, change);
   const runtime = briefRuntime(views);
-  draw(runtime); brief();
-  const panel = screen.getByRole("tabpanel", { name: "Brief" });
-  expect(panel).toHaveTextContent(/(?:no (?:brief|page)|has(?:n't| not) sent|nothing.*(?:sent|yet))/i);
-  expect(panel).toHaveTextContent(/asked|requested/i);
+  for (const deck of [runtime.snapshot, ...runtime.fleet]) deck.agents[0].status = status;
+  if (answer instanceof Error) runtime.requestBrief.mockRejectedValue(answer);
+  else if (answer !== undefined) runtime.requestBrief.mockResolvedValue(answer);
+  const drawn = draw(runtime); brief();
+  return { runtime, drawn, panel: screen.getByRole("tabpanel", { name: "Brief" }) };
+}
+const WAITING = "Waiting for the agent's page…";
+const announced = (panel: HTMLElement) => within(panel).queryAllByRole("status").filter((status) => status.textContent === WAITING);
+const NOT_ASKED: FleetViewRequestAnswer = { asked: false, askedAt: null };
+
+/// Scenario: open an agent that has never composed a page and was asked for one. Brief shows the waiting picture with one short line, says it as one status that later listings do not repeat, and has no legacy conversation UI.
+it("desktop/fleet-view/015: empty Brief waits for the page the agent was asked for", async () => {
+  const { runtime, drawn, panel } = emptyBrief({ askedAt: "2026-12-26T10:00:00Z" });
+  await waitFor(() => expect(within(panel).getByTestId("brief-waiting")).toBeVisible());
+  expect(within(panel).getByTestId("brief-waiting")).toHaveTextContent(WAITING);
+  expect(panel).not.toHaveTextContent(/has not sent a page/i);
+  expect(announced(panel)).toHaveLength(1);
+  const [status] = announced(panel);
+  const key = Object.keys(runtime.briefViews)[0];
+  drawn.rerender(<BriefShell runtime={{ ...runtime, briefViews: { ...runtime.briefViews, [key]: { ...runtime.briefViews[key] } } }} />);
+  expect(announced(panel), "the same status element, unchanged, so it is read out once").toEqual([status]);
   expect(screen.queryByRole("textbox", { name: "Message the dispatcher" })).toBeNull();
   expect(screen.queryByTestId("fleet-view-unowned")).toBeNull();
   await waitFor(() => expect(runtime.requestBrief).toHaveBeenCalledTimes(1));
+});
+
+/// Scenario: the deck says the agent was asked before its page record has arrived. The waiting status is already read out, and the record arriving keeps that same status rather than reading it out again.
+it("desktop/fleet-view/015: a page record arriving while waiting is not read out again", async () => {
+  const views = fleetViews(); views.dispatchers[0].view = null;
+  const runtime = briefRuntime(views);
+  const drawn = draw({ ...runtime, briefViews: {} }); brief();
+  const panel = screen.getByRole("tabpanel", { name: "Brief" });
+  await waitFor(() => expect(announced(panel)).toHaveLength(1));
+  const [status] = announced(panel);
+  drawn.rerender(<BriefShell runtime={runtime} />);
+  expect(within(panel).getByTestId("fleet-view-header")).toBeVisible();
+  expect(announced(panel)).toEqual([status]);
+});
+
+/// Scenario: open an empty Brief whose answer cannot come: the deck reports Not answering, nothing was asked, or the request failed. No waiting picture or status shows; a plain sentence says what is wrong and that Refresh asks again.
+it.each([
+  ["not answering", { askedAt: "2026-12-26T10:00:00Z", notAnswering: true }, undefined, /5 minutes.*terminal.*Refresh/],
+  ["nothing asked", { askedAt: null }, NOT_ASKED, /has not sent a page yet\. Press Refresh/],
+  ["request failed", { askedAt: null }, new Error("REQUEST-REFUSED"), /has not sent a page yet\. Press Refresh/],
+  ["request failed with an earlier one listed", { askedAt: "2026-12-26T10:00:00Z" }, new Error("REQUEST-REFUSED"), /has not sent a page yet\. Press Refresh/],
+] as const)("desktop/fleet-view/015: no waiting picture when no answer can come (%s)", async (_why, change, answer, words) => {
+  const { panel } = emptyBrief(change, "running", answer);
+  await waitFor(() => expect(within(panel).getByTestId("fleet-view-empty")).toHaveTextContent(words));
+  expect(within(panel).queryByTestId("brief-waiting")).toBeNull();
+  expect(announced(panel)).toHaveLength(0);
+});
+
+/// Scenario: while Brief waits for its first page, a Refresh is refused. The waiting picture goes and the refusal stays readable.
+it("desktop/fleet-view/015: a refused Refresh ends the waiting picture", async () => {
+  const { runtime, panel } = emptyBrief({ askedAt: "2026-12-26T10:00:00Z" });
+  await waitFor(() => expect(within(panel).getByTestId("brief-waiting")).toBeVisible());
+  runtime.requestBrief.mockRejectedValue(new Error("REFRESH-REFUSED"));
+  fireEvent.click(within(panel).getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(panel).toHaveTextContent("REFRESH-REFUSED"));
+  expect(within(panel).queryByTestId("brief-waiting")).toBeNull();
+});
+
+/// Scenario: an agent asked for its first page stops at a question or is blocked in its terminal. Brief says it needs the user there instead of showing the waiting picture, and Open Terminal goes to that agent's terminal.
+it.each(["needs_input", "blocked"] as const)("desktop/fleet-view/015: an empty Brief sends the user to a waiting terminal (%s)", async (status) => {
+  const { panel } = emptyBrief({ askedAt: "2026-12-26T10:00:00Z" }, status);
+  await waitFor(() => expect(within(panel).getByTestId("brief-terminal-needs-you")).toHaveTextContent(/needs you in its terminal/));
+  expect(within(panel).queryByTestId("brief-waiting")).toBeNull();
+  expect(announced(panel)).toHaveLength(0);
+  fireEvent.click(within(panel).getByRole("button", { name: "Open Terminal" }));
+  expect(terminal()).toHaveAttribute("aria-selected", "true");
+});
+
+/// Scenario: Brief waits for its first page when the deck stops answering, or the agent ends. The waiting picture goes in both cases and the existing explanation takes its place.
+it.each(["offline", "ended"] as const)("desktop/fleet-view/015: waiting stops with the deck or the agent (%s)", async (why) => {
+  const { runtime, drawn, panel } = emptyBrief({ askedAt: "2026-12-26T10:00:00Z" });
+  await waitFor(() => expect(within(panel).getByTestId("brief-waiting")).toBeVisible());
+  const deck = runtime.fleet[0];
+  const next = why === "offline"
+    ? { ...deck, connection: { ...deck.connection, status: "error" as const } }
+    : { ...deck, agents: deck.agents.map((agent) => (agent.id === "fleet-dispatcher" ? { ...agent, status: "stopped" as const } : agent)) };
+  drawn.rerender(<BriefShell runtime={{ ...runtime, snapshot: next, fleet: [next] }} />);
+  expect(screen.getByTestId(why === "offline" ? "brief-deck-silent" : "brief-agent-gone")).toBeVisible();
+  expect(screen.queryByTestId("brief-waiting")).toBeNull();
+});
+
+/// Scenario: an update is asked for while a page is on the screen. The page stays and no waiting picture or status shows.
+it("desktop/fleet-view/015: an update never replaces the page with the waiting picture", async () => {
+  const views = fleetViews(); Object.assign(views.dispatchers[0], { askedAt: "2026-12-26T10:00:00Z" });
+  const runtime = briefRuntime(views); draw(runtime); brief();
+  await waitFor(() => expect(runtime.requestBrief).toHaveBeenCalledTimes(1));
+  const panel = screen.getByRole("tabpanel", { name: "Brief" });
+  expect(screen.getByText("A decision only the dispatcher knows")).toBeVisible();
+  expect(within(panel).queryByTestId("brief-waiting")).toBeNull();
+  expect(announced(panel)).toHaveLength(0);
 });
 
 /// Scenario: a saved window remembered the removed Fleet mode and the older Cards setting. The dashboard opens its ordinary table, removes both obsolete keys, and has no view switch or Fleet button.
@@ -211,7 +298,7 @@ it.each(["another pane", "same pane, new agent", "same ids, new process"] as con
   visitBrief("Current agent B");
   const b = screen.getByRole("tabpanel", { name: "Brief" });
   if (replacement === "another pane") {
-    await waitFor(() => expect(within(b).getByTestId("fleet-view-empty")).toBeVisible());
+    await waitFor(() => expect(within(b).getByTestId("brief-waiting")).toBeVisible());
     expect(b).not.toHaveTextContent(CONTROL_TEXT);
     expect(lostNotices()).toHaveLength(0);
     expect(within(b).queryByRole("button", { name: /^Press again/ })).toBeNull();
@@ -300,7 +387,7 @@ it.each(["older deck", "empty page", "unavailable page"] as const)("desktop/flee
   visitBrief("Hand started agent");
   expect(lostNotices(), "another pane's Brief shows none of it").toHaveLength(0);
   visitBrief("Pageless owner B");
-  const reason = { "older deck": "brief-needs-update", "empty page": "fleet-view-empty", "unavailable page": "brief-not-asked" }[why];
+  const reason = { "older deck": "brief-needs-update", "empty page": "brief-waiting", "unavailable page": "brief-not-asked" }[why];
   await waitFor(() => expect(screen.getByTestId(reason)).toBeVisible());
   expect(lostNotices()).toHaveLength(1);
   const [notice] = lostNotices();

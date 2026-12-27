@@ -29,7 +29,10 @@ Everything inside the page is the agent's choice: what it shows, how it is laid 
 
 | Brief says | What it means | What you do |
 | --- | --- | --- |
-| **This agent has not sent a page yet.** | The deck asked it when you opened Brief. | Wait. If it turns **Not answering**, check its terminal. |
+| **Waiting for the agent's page…**, under a picture of a page | The deck asked the agent, and its first page can still come. | Wait. |
+| **The agent has not sent the page it was asked for more than 5 minutes ago.** | The agent is **Not answering**. | Check its terminal, or press **Refresh** to ask again. |
+| The agent's name and **needs you in its terminal before it can send a page** | It waits there for your answer. | Press **Open Terminal**. |
+| **This agent has not sent a page yet.** | No page was asked for, or the request failed; the reason is shown. | Press **Refresh**. |
 | **This deck does not support Brief yet.** | The daemon is from an earlier release. Nothing was sent to the agent. | Upgrade the deck ([a remote one](desktop/daemons.md#upgrade-a-remote-daemon) from the Dashboard). |
 | **This agent has ended or was replaced** | There is no Brief to show, and nothing can be asked. The pane stays open so you can read any warning about a press. | Choose **Terminal** to close the pane. |
 | The daemon's name and **is not answering** | The page may be out of date, and the agent cannot be asked. | Wait for the daemon, or see [When a daemon is not there](desktop/dashboard.md#when-a-daemon-is-not-there). |

@@ -70,6 +70,10 @@ export interface FleetDeckControls {
   refresh: (dispatcher: FleetDispatcher, by?: FleetRefreshBy) => string | undefined;
   /** PRD #3014 — whether the deck said, since this Brief was opened, that it asked the agent for a page and has no answer yet. */
   askedForPage?: boolean;
+  /** PRD #3014 — whether no answer can be waited for whatever was asked: the deck is silent or could not be read, the agent has no pane, or the latest attempt failed. */
+  pageOutOfReach?: boolean;
+  /** PRD #3014 — whether Refresh can ask the agent now, and no asking of this Brief is still unanswered by the deck. */
+  canAskForPage?: boolean;
   /**
    * Send a pressed control's exact text to its dispatcher, with what the user
    * chose or typed at each of its placeholders' paths (`values`): the deck
@@ -2859,7 +2863,7 @@ function DispatcherView({ dispatcher, arrived, behind, controls, values, setValu
   const latestOf = new Map(leftOver.map((delivery) => [delivery.sourceComponentId, delivery]));
   const orphaned = leftOver.filter((delivery) => fleetListedWaiting(delivery) || (!promptIds.has(delivery.sourceComponentId) && latestOf.get(delivery.sourceComponentId) === delivery));
   return (
-    <article className={`fleet-dispatcher${pages.length > 0 ? " has-page" : ""}`} data-testid={`fleet-view-dispatcher-${dispatcher.dispatcherPaneId}`} aria-label={`Brief of ${displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the agent"}`}>
+    <article className={`fleet-dispatcher${pages.length > 0 ? " has-page" : ""}${fleetBriefWaiting(dispatcher, controls) ? " is-waiting" : ""}`} data-testid={`fleet-view-dispatcher-${dispatcher.dispatcherPaneId}`} aria-label={`Brief of ${displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the agent"}`}>
       <DeckLine dispatcher={dispatcher} controls={controls} />
       <RestartLostLines entries={(controls.restartLost?.() ?? []).filter((entry) => entry.dispatcherPaneId === dispatcher.dispatcherPaneId)} dispatcher={dispatcher} values={values} controls={controls} pageElements={pageElements} testId={`fleet-view-restart-lost-${domIdentity(dispatcher.dispatcherPaneId)}`} />
       {typeof dispatcher.refused === "string" && dispatcher.view === null
@@ -2867,7 +2871,7 @@ function DispatcherView({ dispatcher, arrived, behind, controls, values, setValu
         : dispatcher.view
         /* What the dispatcher composed is drawn anew for each publication (keyed by view id and revision), except a view with a page: its frame stays, and each later page is merged into it (PRD #2737). */
         ? <div className="fleet-surface" key={pages.length > 0 ? "page" : `${dispatcher.view.viewId}\u0000${dispatcher.view.revision}`}><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Brief draws. Ask the agent for a smaller view.</p>}</div>
-        : <p className="fleet-empty" data-testid="fleet-view-empty">{fleetBriefEmptyWords(controls.askedForPage === true || fleetClock(dispatcher.askedAt) !== "")}</p>}
+        : <BriefEmpty dispatcher={dispatcher} controls={controls} />}
       <UnplacedPresses kept={unplaced} name={displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the agent"} clear={(press) => controls.clearKeptPress?.(press.requestId)} testId={`fleet-view-unplaced-${domIdentity(dispatcher.dispatcherPaneId)}`} />
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} controls={controls} />)}</div>}
       {/* PRD #2737 — the frame's own dock, outside what the dispatcher composed: a page press's progress, kept in view as the page scrolls. However many outcomes it keeps, the progress scrolls in its own area of at most a share of the window, newest at the foot, so it never covers the page (PR #2759 review). */}
@@ -2883,20 +2887,58 @@ function DispatcherView({ dispatcher, arrived, behind, controls, values, setValu
         )}
         {refusedElsewhere.map(([id, why]) => <PageRefused key={id} id={id} why={why} />)}
         {controls.openTerminal !== undefined && pressMayNeedUser(dispatcher, controls) && (
-          <div className="fleet-terminal-needs-you" role="status" data-testid="brief-terminal-needs-you">
-            <BellRing size={13} aria-hidden="true" />
-            <span>{displayText(dispatcher.name, DISPLAY_LIMITS.name) || "The agent"} needs you in its terminal.</span>
-            <button type="button" className="button secondary compact" onClick={() => controls.openTerminal?.()}>Open Terminal</button>
-          </div>
+          <TerminalNeedsYou openTerminal={controls.openTerminal}>{displayText(dispatcher.name, DISPLAY_LIMITS.name) || "The agent"} needs you in its terminal.</TerminalNeedsYou>
         )}
       </div>
     </article>
   );
 }
 
-/** What a Brief says while its agent has sent no page: that it was asked for one only when the deck said so. */
-export function fleetBriefEmptyWords(asked: boolean): string {
-  return `This agent has not sent a page yet.${asked ? " The deck asked it for one when you opened Brief; it shows here when it arrives." : ""}`;
+/** The agent waits for the user in its terminal: the words, and the way there. */
+function TerminalNeedsYou({ openTerminal, children }: { openTerminal: () => void; children: ReactNode }) {
+  return (
+    <div className="fleet-terminal-needs-you" role="status" data-testid="brief-terminal-needs-you">
+      <BellRing size={13} aria-hidden="true" />
+      <span>{children}</span>
+      <button type="button" className="button secondary compact" onClick={() => openTerminal()}>Open Terminal</button>
+    </div>
+  );
+}
+
+/** What a Brief says, and reads out, while its first page can still come. */
+export const BRIEF_WAITING_WORDS = "Waiting for the agent's page…";
+
+/**
+ * PRD #3014 — whether a Brief with no page waits for one: the agent was asked,
+ * and nothing says that its answer cannot come. It cannot while the agent waits
+ * for the user in its terminal, nor is it waited for once the deck reports it
+ * not answering. `dispatcher` is `undefined` until the deck's record of it is read.
+ */
+export function fleetBriefWaiting(dispatcher: FleetDispatcher | undefined, controls: FleetDeckControls): boolean {
+  return (dispatcher === undefined || (dispatcher.view === null && typeof dispatcher.refused !== "string" && !dispatcher.notAnswering))
+    && controls.pageOutOfReach !== true
+    && controls.openTerminal === undefined
+    && (controls.askedForPage === true || fleetClock(dispatcher?.askedAt) !== "");
+}
+
+/** What a Brief shows while its agent has sent no page: the wait for it, or why there is none and what to do. */
+export function BriefEmpty({ dispatcher, controls }: { dispatcher?: FleetDispatcher; controls: FleetDeckControls }) {
+  if (fleetBriefWaiting(dispatcher, controls)) {
+    /* The words are read out by the Brief's own status, which stays in place as this comes and goes (`useBriefTab`). */
+    return (
+      <div className="brief-waiting" data-testid="brief-waiting" aria-hidden="true">
+        <span className="brief-waiting-page"><i /><i /><i /><i /></span>
+        <p>{BRIEF_WAITING_WORDS}</p>
+      </div>
+    );
+  }
+  if (controls.openTerminal !== undefined) {
+    return <TerminalNeedsYou openTerminal={controls.openTerminal}>{displayText(dispatcher?.name ?? "", DISPLAY_LIMITS.name) || "The agent"} needs you in its terminal before it can send a page.</TerminalNeedsYou>;
+  }
+  const words = dispatcher?.notAnswering === true && controls.pageOutOfReach !== true
+    ? "The agent has not sent the page it was asked for more than 5 minutes ago. Check its terminal, or press Refresh to ask again."
+    : `This agent has not sent a page yet.${controls.canAskForPage === true ? " Press Refresh to ask it for one." : ""}`;
+  return <p className="fleet-empty" role="note" data-testid="fleet-view-empty">{words}</p>;
 }
 
 /**

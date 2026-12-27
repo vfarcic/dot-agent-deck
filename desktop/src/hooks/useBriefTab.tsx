@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentTileBrief } from "../components/AgentTile";
-import { fleetBriefEmptyWords, FleetDeckBody, type FleetDeckControls } from "../components/FleetView";
+import { BRIEF_WAITING_WORDS, BriefEmpty, FleetDeckBody, fleetBriefWaiting, type FleetDeckControls } from "../components/FleetView";
 import { fleetErrorWords, fleetRefusalCode } from "../lib/bridge";
 import { DISPLAY_LIMITS, deckName, displayText } from "../lib/displayText";
 import { fleetLostTo } from "../lib/fleetPresses";
@@ -34,6 +34,8 @@ interface BriefAttempt {
   opening: object;
   /** Whether the deck said the agent was asked and has not answered. */
   asked: boolean;
+  /** Whether a Refresh could not ask the agent; the Brief's notice says why. */
+  refused?: boolean;
   failure?: {
     /** Whether the agent was asked: only the reading failed. */
     asked: boolean;
@@ -148,12 +150,14 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
     const tabControls: FleetDeckControls = {
       ...controls,
       askedForPage: outcome?.asked === true,
+      pageOutOfReach: !connected || paneId === undefined || failure !== undefined || outcome?.refused === true || row?.stale !== undefined,
+      canAskForPage: connected && paneId !== undefined && outcome !== undefined,
       /* Refresh is the opening's latest attempt, whatever an earlier one still says. */
       refresh: (dispatcher) => {
         if (opening === undefined || agentId === undefined) return controls.refresh(dispatcher);
         const at = attempts.current += 1;
         const current = () => attempts.current === at;
-        return controls.refresh(dispatcher, { agentId, incarnation, current, answered: (answer) => { if (current()) setAttempt({ opening, asked: answer !== undefined && outstanding(answer) }); } });
+        return controls.refresh(dispatcher, { agentId, incarnation, current, answered: (answer) => { if (current()) setAttempt({ opening, asked: answer !== undefined && outstanding(answer), refused: answer === undefined }); } });
       },
       /* This pane's own, whichever agent has it now: no other pane's Brief shows them. One made to an earlier agent of the pane names it. */
       restartLost: () => (controls.restartLost?.() ?? [])
@@ -165,8 +169,11 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
     const setValue = briefs.setValueFor(deckId);
     /* No page, but still what the user pressed in this pane that may or may not have arrived: the Dashboard shows that only once the pane is gone. No agent's row is drawn, so nothing offers to press it again. */
     if (noPage !== undefined) return <>{noPage}{(gone || (tabControls.restartLost?.() ?? []).length > 0) && <FleetDeckBody behind={!selected} views={{ dispatchers: [] }} controls={tabControls} values={values} setValue={setValue} />}</>;
+    const waiting = fleetBriefWaiting(row, tabControls);
     return (
       <>
+        {/* One element while there is no page, before and after the deck's record of the agent arrives, so the wait is read out once. */}
+        {!row?.view && <p className="overview-sr-only" role="status">{waiting ? BRIEF_WAITING_WORDS : ""}</p>}
         {!connected && (
           <p className="overview-banner fleet-notice" role="status" data-testid="brief-deck-silent">
             <span>{deck ? deckName(deck.connection) : "This agent's deck"} is not answering, so {row ? "this Brief may be out of date and" : "its Brief cannot be read and"} the agent cannot be asked. It updates when the deck answers again.</span>
@@ -180,8 +187,8 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
           behind={!selected}
           views={{ dispatchers: row ? [row] : [], ...(row?.stale !== undefined && connected ? { stale: row.stale } : {}) }}
           empty={connected && paneId !== undefined && (
-            <div className="brief-empty">
-              {failure === undefined && <BriefNote testId="fleet-view-empty">{fleetBriefEmptyWords(outcome?.asked === true)}</BriefNote>}
+            <div className={`brief-empty${waiting ? " is-waiting" : ""}`}>
+              {(failure === undefined || needsYou) && <BriefEmpty controls={tabControls} />}
               <button
                 type="button"
                 className="button secondary compact"

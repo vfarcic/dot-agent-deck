@@ -383,7 +383,12 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "brief-empty",
-        description: "The same agent's Brief just opened, before it has sent a page: the deck's line says no page yet and when one was requested, with Refresh, and the text under it says the page shows here when it arrives (PRD #3014).",
+        description: "The same agent's Brief just opened, before it has sent a page: the deck's line says no page yet and when one was requested, with Refresh, over the picture shown while Brief waits for the agent's page (PRD #3014).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "brief-empty-needs-you",
+        description: "The same empty Brief after the agent stopped at a question in its terminal: the Terminal tab reads Needs you, and Brief says the agent needs you there before it can send a page, with Open Terminal (PRD #3014).",
         clients: &[Client::Desktop],
     },
     Scenario {

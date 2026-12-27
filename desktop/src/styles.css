@@ -49,6 +49,11 @@
   --line-strong: #bdb9af;
   --dialog-edge: #59615e;
 
+  /* PRD #3014 — the row the agent pane's tabs stand on, and their outline. A
+     step below every ground a selected tab joins, so that tab stands out. */
+  --tab-row: #dfdbd0;
+  --tab-edge: #79766b;
+
   /* Teal: the primary accent. */
   --teal: #0f7167;
   --teal-deep: #075f56;
@@ -137,7 +142,7 @@
   --status-error: #d57971;
 
   /* Instrument chrome — the dark surfaces wrapped around the terminals: the
-     rail, the tab strip, the agent footer and the output panels. Per PRD #743 these stay dark in both appearances. */
+     rail, the agent footer and the output panels. Per PRD #743 these stay dark in both appearances. */
   --terminal: #141817;
   --shell-deep: #14201d;
   --shell-line-deep: #131816;
@@ -245,6 +250,9 @@
     /* This one rims a floating dialog whose surface just went dark, so it has to */
     /* get lighter to keep defining the dialog's edge. */
     --dialog-edge: #8b9490;
+    /* The agent pane's tab row: lighter than the grounds its selected tab joins. */
+    --tab-row: #2e3834;
+    --tab-edge: #7f8b85;
     /* Teal: the primary accent. Text and fills, so it must read as text on a dark */
     /* surface -- which is what forces --on-accent dark above. */
     --teal: #4fc3ae;
@@ -364,6 +372,9 @@
   /* This one rims a floating dialog whose surface just went dark, so it has to */
   /* get lighter to keep defining the dialog's edge. */
   --dialog-edge: #8b9490;
+  /* The agent pane's tab row: lighter than the grounds its selected tab joins. */
+  --tab-row: #2e3834;
+  --tab-edge: #7f8b85;
   /* Teal: the primary accent. Text and fills, so it must read as text on a dark */
   /* surface -- which is what forces --on-accent dark above. */
   --teal: #4fc3ae;
@@ -696,16 +707,18 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .agent-instruments > div:last-child { border: 0; }
 .agent-instruments span { color: var(--faint); font-size: var(--text-xs); font-weight: 800; letter-spacing: .1em; }
 .agent-instruments strong { font-size: var(--text-base); }
-.agent-tabs { height: 32px; padding: 0 5px; display: flex; align-items: stretch; gap: 1px; border-bottom: 1px solid var(--shell-line); background: var(--shell); }
-.agent-tabs button { min-width: 30px; padding: 0 7px; display: flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-bottom: 2px solid transparent; color: var(--shell-faint); background: transparent; cursor: pointer; font-size: var(--text-sm); }
-.agent-tabs button span { display: none; }
-.agent-tabs button em { min-width: 14px; padding: 1px 3px; border-radius: 8px; color: var(--shell-ink-soft); background: var(--shell-raised); font-size: var(--text-xs); font-style: normal; }
-.agent-tabs button:hover, .agent-tabs button.is-active { color: var(--shell-ink); }
-.agent-tabs button.is-active { border-bottom-color: var(--shell-teal); }
-/* PRD #3014 — the Terminal tab while its agent waits for the user there: the words and the colour, on the dark strip in both themes. */
-.agent-tabs button.needs-you, .agent-tabs button.needs-you:hover { color: var(--status-warn); }
-.agent-tabs button:focus-visible { outline: 2px solid var(--shell-teal); outline-offset: -2px; }
-[data-presentation="overlay"] .agent-tabs button .agent-tab-needs-you { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; }
+/* PRD #3014 — the pane's tabs, in the app's own theme. The selected one has the ground of the panel under it and covers the row's bottom line, so the two read as one: Terminal's is the terminal's, dark in both themes, and Brief's is the page's. The other keeps an outline. */
+.agent-tabs { height: 42px; padding: 6px 8px 0; display: flex; align-items: stretch; gap: 6px; box-shadow: inset 0 -1px var(--tab-edge); background: var(--tab-row); }
+.agent-tabs button { min-width: 0; padding: 0 14px; display: flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--tab-edge); border-radius: 7px 7px 0 0; color: var(--ink-soft); background: transparent; cursor: pointer; font-size: var(--text-lg); font-weight: 600; white-space: nowrap; }
+.agent-tabs button svg { flex: none; }
+.agent-tabs button:hover { color: var(--ink); background: var(--paper-strong); }
+.agent-tabs button.is-active, .agent-tabs button.is-active:hover { border-bottom-color: transparent; color: var(--ink); background: var(--canvas); box-shadow: inset 0 3px var(--teal); }
+.agent-tabs button.is-terminal.is-active, .agent-tabs button.is-terminal.is-active:hover { color: var(--shell-ink-bright); background: var(--terminal); box-shadow: inset 0 3px var(--shell-teal); }
+/* The Terminal tab while its agent waits for the user there: an amber tab with a filled mark, which brings its own ground, so it reads the same on either tab state. */
+.agent-tabs button.needs-you, .agent-tabs button.needs-you:hover { border-color: var(--amber); color: var(--amber-ink); }
+.agent-tabs button.needs-you.is-active, .agent-tabs button.needs-you.is-active:hover { border-bottom-color: transparent; color: var(--status-warn); }
+.agent-tab-needs-you { padding: 3px 8px; display: inline-flex; align-items: center; gap: 4px; border-radius: 99px; color: var(--on-accent); background: var(--amber); font-size: var(--text-sm); font-weight: 700; }
+.agent-tabs button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -3px; }
 /* Issue #2000: the 26px the inline labels saved above the terminal go to the
    terminal, so a tile keeps its height and shows more of it. The overlay's
    panel flexes and needs no such sum. */
@@ -1202,8 +1215,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .toast button { width: 22px; height: 22px; display: grid; place-items: center; border: 0; background: transparent; cursor: pointer; }
 
 @media (min-width: 1450px) {
-  .agent-tabs button span { display: inline; }
-  .agent-tabs button { min-width: 61px; }
   .agent-panel { height: calc(36vh + 26px); max-height: 546px; }
 }
 
@@ -1626,15 +1637,22 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .agent-panel.is-behind, .agent-brief.is-behind { visibility: hidden; }
 .agent-brief { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; padding: 10px 12px 0; background: var(--canvas); color: var(--ink); }
 .agent-brief .fleet-view { min-height: 100%; box-sizing: border-box; padding: 0; }
+/* PRD #3014 — the wait for the first page: a sheet of paper whose lines breathe, in the middle of what is left of the Brief. */
+.agent-brief .fleet-dispatcher.is-waiting, .brief-empty.is-waiting { flex: 1 1 auto; }
+.brief-waiting { flex: 1 1 auto; min-height: 150px; align-self: stretch; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; }
+.brief-waiting p { margin: 0; color: var(--muted); font-size: var(--text-lg); text-align: center; }
+.brief-waiting-page { width: 68px; height: 86px; box-sizing: border-box; padding: 20px 12px 0; display: flex; flex-direction: column; gap: 8px; border: 2px solid var(--teal-rim); border-radius: 8px; background: var(--paper-strong); }
+.brief-waiting-page i { height: 5px; border-radius: 3px; background: var(--teal); opacity: .6; animation: brief-line 2.4s ease-in-out infinite; }
+.brief-waiting-page i:nth-child(1) { width: 55%; }
+.brief-waiting-page i:nth-child(2) { animation-delay: .3s; }
+.brief-waiting-page i:nth-child(3) { width: 85%; animation-delay: .6s; }
+.brief-waiting-page i:nth-child(4) { width: 65%; animation-delay: .9s; }
+.agent-brief.is-behind .brief-waiting-page i { animation: none; }
+@keyframes brief-line { 0%, 100% { opacity: .22; } 50% { opacity: .85; } }
+@media (prefers-reduced-motion: reduce) { .brief-waiting-page i { animation: none; } }
 .brief-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .fleet-terminal-needs-you { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 8px; border: 1px solid var(--amber-rim); border-radius: var(--radius); color: var(--amber-ink); background: var(--amber-soft); font-size: var(--text-sm); font-weight: 600; }
 .fleet-terminal-needs-you .button { margin-left: auto; }
-/* The tab labels. They are hidden by a `min-width: 1450px` media query, which
-   asks how wide the WINDOW is when the question is how wide this PANE is — a
-   pane-width question a media query structurally cannot answer, and the overlay
-   is the case where the two answers differ. */
-[data-presentation="overlay"] .agent-tabs button span { display: inline; }
-[data-presentation="overlay"] .agent-tabs button { min-width: 61px; }
 /* The base rule's two-line clamp is lifted: the pane has the width for the
    whole assignment. Nothing else in the header is removed or compacted. */
 [data-presentation="overlay"] .agent-assignment p { display: block; -webkit-line-clamp: none; }

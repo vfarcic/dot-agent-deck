@@ -387,6 +387,66 @@ test("desktop/fleet-view/062 — Brief is available without a flag and opening T
   expect(await page.evaluate(() => window.__dadFixtureBrief.calls())).toEqual({ reads: [], requests: [], controls: [], inputs: [] });
 });
 
+/** What a tab shows: the contrast of each of its texts with the ground it is drawn on, its own ground, and whether its words are cut off. */
+const tabLook = (page: Page, name: RegExp) => page.getByRole("tab", { name }).evaluate((tab) => {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
+  const pen = canvas.getContext("2d", { willReadFrequently: true })!;
+  const painted = (colours: string[]) => {
+    pen.clearRect(0, 0, 1, 1);
+    for (const colour of colours) { pen.fillStyle = colour; pen.fillRect(0, 0, 1, 1); }
+    return [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const grounds = (node: Element | null): string[] => (node === null ? [] : [...grounds(node.parentElement), getComputedStyle(node).backgroundColor]);
+  const light = (rgb: number[]) => rgb.map((c) => c / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+  const contrast = (a: number[], b: number[]) => { const [low, high] = [light(a), light(b)].sort((x, y) => x - y); return (high + 0.05) / (low + 0.05); };
+  const texts = [...tab.querySelectorAll("span")].map((span) => {
+    const ground = grounds(span);
+    return { text: span.textContent!.trim(), shown: span.getBoundingClientRect().width > 0, contrast: contrast(painted([...ground, getComputedStyle(span).color]), painted(ground)) };
+  });
+  const row = tab.parentElement!.getBoundingClientRect();
+  const box = tab.getBoundingClientRect();
+  return { texts, ground: painted(grounds(tab)), row: painted(grounds(tab.parentElement)), edge: contrast(painted([...grounds(tab.parentElement), getComputedStyle(tab).borderLeftColor]), painted(grounds(tab.parentElement))), weight: Number(getComputedStyle(tab).fontWeight), inRow: box.left >= row.left && box.right <= row.right && tab.scrollWidth <= tab.clientWidth, joined: Math.abs(box.bottom - row.bottom) < 1 };
+});
+
+for (const width of [375, 1280]) {
+  /// Scenario: open an agent in a narrow and a wide window, in the light and the dark theme, with Terminal and then Brief selected, idle and needing the user. Both tabs always show their names, uncut and with at least 4.5:1 contrast; the selected one has the ground of the panel it opens, the other a visible outline, and the terminal still fits its box under the row.
+  test(`desktop/fleet-view/062 — both tabs are named and readable in both themes at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await dashboard(page, false, "page");
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      for (const status of ["idle", "needs_input"] as const) {
+        await page.evaluate((next) => window.__dadFixtureBrief.setStatus(next), status);
+        for (const selected of ["Terminal", "Brief"]) {
+          const at = `${colorScheme}, ${status}, ${selected} selected`;
+          await page.getByRole("tab", { name: new RegExp(`^${selected}`) }).click();
+          await page.mouse.move(0, 0);
+          const ground = await page.evaluate((brief) => { const pane = document.querySelector(brief ? ".agent-brief" : ".agent-panel")!; return getComputedStyle(pane).backgroundColor.match(/\d+/g)!.slice(0, 3).map(Number); }, selected === "Brief");
+          for (const name of ["Terminal", "Brief"]) {
+            const look = await tabLook(page, new RegExp(`^${name}`));
+            expect(look.texts.map(({ text }) => text), at).toEqual(name === "Terminal" && status === "needs_input" ? ["Terminal", "Needs you"] : [name]);
+            for (const { text, shown, contrast } of look.texts) {
+              expect(shown, `${at}: ${text} is shown`).toBe(true);
+              expect(contrast, `${at}: ${text} on its ground`).toBeGreaterThanOrEqual(4.5);
+            }
+            expect(look.weight, at).toBeGreaterThanOrEqual(600);
+            expect(look.inRow, `${at}: ${name} fits the row`).toBe(true);
+            if (name === selected) { expect(look.ground, `${at}: joins its panel`).toEqual(ground); expect(look.joined, at).toBe(true); }
+            else expect(look.edge, `${at}: ${name} has a visible outline`).toBeGreaterThanOrEqual(3);
+          }
+        }
+      }
+    }
+    await page.getByRole("tab", { name: /^Terminal/ }).click();
+    await expect.poll(() => page.evaluate(() => {
+      const box = document.querySelector(".agent-pane-overlay .agent-panel")!.getBoundingClientRect();
+      const screen = document.querySelector(".agent-pane-overlay .xterm-screen")!.getBoundingClientRect();
+      const row = document.querySelector(".agent-tabs")!.getBoundingClientRect();
+      return screen.height > 200 && screen.top >= row.bottom - 1 && screen.bottom <= box.bottom + 1;
+    }), { message: "the terminal's rows fit between the tab row and the footer" }).toBe(true);
+  });
+}
+
 /// Scenario: open Fleet, make the fixture dispatcher busy and press the round-three Hold prompt. Exactly its displayed text, source id and revision reach the fixture dispatcher once; the receipt says it was typed into its input box and waits because the dispatcher is busy, with that same text, its time and a Cancel, and a pushed acknowledgement changes it to delivered.
 test("desktop/fleet-view/016 — a PromptButton sends its label exactly and shows delivery", async ({ page }) => {
   await dashboard(page, true);
@@ -438,19 +498,65 @@ test("desktop/fleet-view/016 — a PromptButton sends its label exactly and show
   expect((await calls(page)).controls).toHaveLength(1);
 });
 
-/// Scenario: open an ordinary agent's empty Brief. It explains that no page has arrived and that the deck asked, and Refresh requests a whole page for that one agent without showing conversation or unowned-agent UI.
+/// Scenario: open an ordinary agent's empty Brief. It waits for the page the deck asked for, and Refresh requests a whole page for that one agent without showing conversation or unowned-agent UI.
 test("desktop/fleet-view/015 — an ordinary empty Brief asks once and Refresh forces its whole page", async ({ page }) => {
   await dashboard(page, false, "empty");
   await page.getByRole("tab", { name: "Brief", exact: true }).click();
   const panel = page.getByRole("tabpanel", { name: "Brief" });
-  await expect(panel).toContainText(/(?:no (?:brief|page)|has(?:n't| not) sent|nothing.*(?:sent|yet))/i);
-  await expect(panel).toContainText(/asked|requested/i);
+  await expect(panel).toContainText(/no page yet/i);
+  await expect(page.getByTestId("brief-waiting")).toContainText("Waiting for the agent's page…");
   const row = await page.evaluate(() => window.__dadFixtureBrief.snapshot());
   await expect.poll(async () => (await calls(page)).requests).toEqual([{ paneId: row.dispatcherPaneId, agentId: row.agentId, force: false }]);
   await panel.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect.poll(async () => (await calls(page)).requests).toEqual([{ paneId: row.dispatcherPaneId, agentId: row.agentId, force: false }, { paneId: row.dispatcherPaneId, agentId: row.agentId, force: true }]);
   await expect(page.getByRole("textbox", { name: "Message the dispatcher" })).toHaveCount(0);
   await expect(page.getByTestId("fleet-view-unowned")).toHaveCount(0);
+});
+
+/** The lines of the waiting picture that move now. */
+const movingLines = (page: Page) => page.getByTestId("brief-waiting").evaluate((node) => node.getAnimations({ subtree: true }).filter((one) => one.playState === "running").length);
+
+/// Scenario: open Brief on an agent with no page yet. The picture moves in the middle of the empty area, stops while Terminal is selected, stands still with the same words when the system asks for reduced motion, and gives way to a sentence once the deck reports Not answering or the agent needs the user.
+test("desktop/fleet-view/015 — the waiting picture moves only while an answer can come and is seen", async ({ page }) => {
+  await dashboard(page, false, "empty");
+  await page.getByRole("tab", { name: "Brief", exact: true }).click();
+  const relist = (change: Partial<FleetDispatcher>) => page.evaluate((next) => { const hook = window.__dadFixtureBrief; hook.push({ ...hook.snapshot(), ...next }); }, change);
+  // The deck lists the request it sent, whichever tab is selected.
+  await relist({ askedAt: "2026-12-26T10:00:00Z" });
+  const waiting = page.getByTestId("brief-waiting");
+  await expect(waiting).toBeVisible();
+  await expect.poll(() => movingLines(page)).toBe(4);
+  const at = await page.evaluate(() => {
+    const middle = (box: DOMRect) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    const panel = document.querySelector(".agent-brief")!.getBoundingClientRect();
+    const line = document.querySelector(".fleet-deck-line")!.getBoundingClientRect();
+    const sheet = document.querySelector(".brief-waiting-page")!.getBoundingClientRect();
+    const words = document.querySelector(".brief-waiting p")!.getBoundingClientRect();
+    return { sheet: middle(new DOMRect(sheet.x, sheet.y, sheet.width, words.bottom - sheet.y)), area: middle(new DOMRect(panel.x, line.bottom, panel.width, panel.bottom - line.bottom)) };
+  });
+  expect(Math.abs(at.sheet.x - at.area.x)).toBeLessThan(4);
+  expect(Math.abs(at.sheet.y - at.area.y)).toBeLessThan(24);
+
+  await page.getByRole("tab", { name: "Terminal", exact: true }).click();
+  await expect.poll(() => movingLines(page), { message: "nothing runs behind the terminal" }).toBe(0);
+  await page.getByRole("tab", { name: "Brief", exact: true }).click();
+  await expect.poll(() => movingLines(page)).toBe(4);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(() => movingLines(page)).toBe(0);
+  await expect(waiting).toBeVisible();
+  await expect(waiting).toContainText("Waiting for the agent's page…");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+
+  await relist({ notAnswering: true });
+  await expect(page.getByTestId("fleet-view-empty")).toContainText(/more than 5 minutes ago/);
+  await expect(waiting).toHaveCount(0);
+  await relist({ notAnswering: false });
+  await expect(waiting).toBeVisible();
+  await page.evaluate(() => window.__dadFixtureBrief.setStatus("needs_input"));
+  await expect(waiting).toHaveCount(0);
+  await page.getByTestId("brief-terminal-needs-you").getByRole("button", { name: "Open Terminal" }).click();
+  await expect(page.getByRole("tab", { name: /^Terminal/ })).toHaveAttribute("aria-selected", "true");
 });
 
 /// Scenario: the agent has an older page and has not answered the current request. Brief keeps the page's age and controls and says not answering; a fresh publication arrives through the normal fixture push and replaces that state without navigation.
