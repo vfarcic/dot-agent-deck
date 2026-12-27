@@ -1134,7 +1134,7 @@ fn startup_trust_windows_001_the_decks_answer_reaches_claude_code() {
     agent.assert_delivered(&message, body);
 }
 
-/// Scenario: A Codex asks a question as it starts, and a person answers it in the pane with Enter. The deck can't check the box of a Codex on Windows, so it types no notice for the message that comes then, and the card says that the message waits for the agent to fetch it, instead of showing Idle with no reason. A prompt typed in the pane hands the message over.
+/// Scenario: A Codex asks a question as it starts, and a person answers it in the pane with Enter. The deck can't check the box of a Codex on Windows, so it types no notice for the message that comes then, and the card says that the message waits for the agent to fetch it, instead of showing Idle with no reason. A prompt typed in the pane hands the message over when its turn ends, once: the next turn brings nothing more.
 #[spec("inbox/windows-doorbell/018")]
 #[test]
 fn windows_doorbell_018_the_card_says_why_after_a_startup_question_was_answered() {
@@ -1174,13 +1174,16 @@ fn windows_doorbell_018_the_card_says_why_after_a_startup_question_was_answered(
         "{}",
         agent.state()
     );
-    // The message settles while the prompt hook still runs; the agent has its
-    // text once the hook has ended.
-    assert!(
-        wait_until(WAIT, || agent.file("taken").contains(body)),
-        "{}",
-        agent.state()
-    );
-    assert_eq!(agent.file("taken").matches(body).count(), 1);
+    // Codex takes a waiting message from its turn-end hook, whose record the
+    // stand-in writes once the hook has ended. A second whole turn hands over
+    // nothing more.
+    let turns = |n| {
+        wait_until(WAIT, || agent.file("hooks").matches("Stop: ").count() == n)
+            && agent.file("hooks").matches(body).count() == 1
+    };
+    assert!(turns(1), "{}", agent.state());
+    person.type_bytes(b"and on\r");
+    assert!(turns(2), "{}", agent.state());
+    assert_eq!(agent.message(&message).deliveries, 1, "{}", agent.state());
     assert_eq!(agent.notices(&message), 0, "{}", agent.state());
 }

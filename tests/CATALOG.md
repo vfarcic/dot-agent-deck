@@ -16146,7 +16146,7 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 ##### inbox/windows-doorbell/018 — The card says why a message waits after a startup question was answered.
 - **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_doorbell.rs`, Windows only): as `/007`. The stand-in plays Codex and waits for a key before its first screen.
 - **Agent:** none (a stand-in; no agent executable or credential).
-- **Asserts:** once a person answered the question with Enter, the deck types nothing for a posted message, the card holds with `cannot_type` and no detail, and a prompt typed in the pane hands the message over once.
+- **Asserts:** once a person answered the question with Enter, the deck types nothing for a posted message, the card holds with `cannot_type` and no detail, and a prompt typed in the pane hands the message over once, from the turn-end hook, and a second turn brings nothing more.
 - **Does not assert:** the real Codex's trust question.
 - **Platform coverage:** windows.
 
