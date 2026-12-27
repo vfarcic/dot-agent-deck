@@ -141,7 +141,7 @@ not_owned() {
       grep -vE '^(tests|xtask/[^/]+/tests|desktop/src-tauri/tests|desktop/driver|desktop/e2e)/|^desktop/src/.*\.test\.tsx?$|^\.config/nextest\.toml$' "$2"
       ;;
     instructions)
-      grep -vE '^CLAUDE\.md$|^docs/develop/|^\.claude/skills/[^/]+/[^/]+\.md$' "$2"
+      grep -vE '^CLAUDE\.md$|^\.dot-agent-deck\.toml$|^docs/develop/|^\.claude/skills/[^/]+/[^/]+\.md$' "$2"
       ;;
   esac
   return 0
@@ -205,9 +205,9 @@ case "$mode" in
   instructions)
     # Skill Markdown one level down only (a SKILL.md and its siblings), the
     # same rule --check applies: nested Markdown under a skill is a test
-    # fixture, not an instruction.
-    git ls-files -- CLAUDE.md .claude/skills docs/develop \
-      | grep -E '^CLAUDE\.md$|^docs/develop/.*\.md$|^\.claude/skills/[^/]+/[^/]+\.md$' >"$tmp/owned"
+    # fixture, not an instruction. .dot-agent-deck.toml holds the role prompts.
+    git ls-files -- CLAUDE.md .dot-agent-deck.toml .claude/skills docs/develop \
+      | grep -E '^CLAUDE\.md$|^\.dot-agent-deck\.toml$|^docs/develop/.*\.md$|^\.claude/skills/[^/]+/[^/]+\.md$' >"$tmp/owned"
     ;;
 esac
 [ -s "$tmp/owned" ] || die "the $mode owned set is empty; has the layout moved?"

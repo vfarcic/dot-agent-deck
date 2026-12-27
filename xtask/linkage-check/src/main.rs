@@ -193,6 +193,10 @@ mod gh_aw_lock_consistency;
 /// sources. Like `desktop_project_boundary` this carries a live rule — rule 13
 /// in [`RULES`] — as well as its own tests.
 mod git_program_literal;
+/// Issue #3041: size limits for `CLAUDE.md` and each skill's Markdown, so the
+/// agent instructions do not grow back after a trim. Tests only.
+#[cfg(test)]
+mod instruction_size_limits;
 /// Issue #2381: the claim on an issue (assignee plus the `in-progress` label)
 /// is defined once, in the `issue-claim` skill; the skills that claim, select
 /// or release link to it, and no other skill writes a claim itself. Tests only
@@ -255,8 +259,8 @@ mod prd_skills;
 /// parsing `/proc`, and every property that makes that safe — the never-kill
 /// list, the two-part MCP identification, the stat-field arithmetic past a comm
 /// containing spaces, and the pid-reuse check before escalating — is a RUNTIME
-/// one that no compile step sees. Same argument `docs/develop/e2e-lanes.md` ("`--workspace`
-/// on all three aliases, and the fast-tier exceptions") records for
+/// one that no compile step sees. Same argument `docs/develop/fast-tier-tests.md`
+/// ("What belongs here") records for
 /// `clean_tmp.rs`. Tests only; driven against a synthetic `PROC_ROOT` with
 /// signals recorded rather than sent, so no test ever signals a real process.
 ///
@@ -3801,16 +3805,16 @@ let y = 2;"###;
         let text = "\
 ## Desktop agent cards (webview)
 
-##### desktop/agent-cards/031 — One thing.
+##### desktop/example/031 — One thing.
 - **Test:** vitest.
 
-##### desktop/agent-cards/031 — Another thing.
+##### desktop/example/031 — Another thing.
 - **Test:** vitest.
 ";
         assert!(parse_catalog_ids(text).is_empty());
         let failures = duplicate_heading_failures(&catalog_headings(text));
         assert_eq!(failures.len(), 1, "{failures:#?}");
-        assert!(failures[0].contains("`desktop/agent-cards/031` heads 2 entries"));
+        assert!(failures[0].contains("`desktop/example/031` heads 2 entries"));
     }
 
     /// A mention of an id that is not an entry heading — a deeper or shallower

@@ -795,10 +795,10 @@ command = "cat"
 }
 
 /// **What is deliberately NOT bound, and this test is the reason to keep it that
-/// way.** Per-launch command override is an existing, documented feature —
-/// `docs/develop/desktop-gui.md`: "The submitted command overrides the matching
-/// project role for that launch only" — and it is how the desktop's agent
-/// profiles reach a launch at all.
+/// way.** `StartPreparedAgent` may carry a command of the caller's own, and a
+/// peer that wants to run an arbitrary command can call `StartAgent` with no
+/// token, so comparing it here would protect nothing. The desktop sends none: it
+/// sets `use_configured_command`, and the daemon runs the approved config's.
 ///
 /// The request type therefore carries no command at all, which is what makes
 /// "the command is not bound" a property of the seam rather than of an omitted
@@ -810,9 +810,9 @@ fn the_submitted_command_is_not_part_of_what_a_prepared_start_binds() {
     let (_guard, project) = project();
     let (_token, binding) = prepare(&project, "A brief.");
 
-    // The config's `planner` command is `cat`; a launch that overrides it — as
-    // every desktop profile launch does — presents the same identity and is
-    // accepted, because identity is what is bound and content is not.
+    // The config's `planner` command is `cat`; a launch that overrides it
+    // presents the same identity and is accepted, because identity is what is
+    // bound and content is not.
     verify_prepared_start(&binding, &matching_request(&project))
         .expect("a launch that overrides the role command must still start");
 

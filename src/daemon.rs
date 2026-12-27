@@ -942,13 +942,10 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     pty_registry.inbox().set_broadcast(event_tx.clone());
     // Issue #1965: an orchestration role's exit reaches attached clients.
     pty_registry.set_ended_role_broadcast(event_tx.clone());
-    // PRD #2374: agent cards ring their doorbells on the same fan-out, and
-    // offer "close, keeping the worktree" for agents with a dispatched one.
-    pty_registry
-        .agent_cards()
-        .install(event_tx.clone(), daemon.worktree_registry.clone());
-    let agent_cards_watcher =
-        crate::agent_cards::spawn_watcher(Arc::clone(&pty_registry), state.clone());
+    // PRD #2557: the fleet views ring their doorbells on the same fan-out.
+    pty_registry.fleet_views().install(event_tx.clone());
+    let fleet_view_watcher =
+        crate::fleet_view_store::spawn_watcher(Arc::clone(&pty_registry), state.clone());
     // Issue #2620: types each press the user made into its agent's input box
     // once the agent is idle and the box is proved empty.
     let typed_driver =
@@ -1379,9 +1376,9 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         // share; a clone goes to each monitor that runs `git` or `gh` for one.
         let github_jobs = crate::pull_request::new_job_bound();
         // Issue #2418 (D4): the deck's own check of the pull requests and
-        // issues agents report on their cards, on the same bound and
+        // issues a fleet view names, on the same bound and
         // interval. It runs `git` for a folder and `gh` for a reference only
-        // while a card names one.
+        // while a view names one.
         let references = tokio::spawn(crate::reference_check::run_reference_monitor(
             registry.clone(),
             interval,
@@ -1466,7 +1463,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     reference_check_handle.abort();
     scheduler_handle.abort();
     inbox_ticker.abort();
-    agent_cards_watcher.abort();
+    fleet_view_watcher.abort();
     typed_driver.abort();
     offer_assigner.abort();
     doorbell.abort();
@@ -6528,10 +6525,10 @@ fn hook_line_for_log(line: &str) -> String {
 /// (`serde_json` writes members in sorted order), so what is logged of such a
 /// line is still the part a diagnostic needs.
 ///
-/// PRD #2374 (audit F7): an agent card's report is withheld the same two ways
+/// PRD #2374 (audit F7): an agent's report that it waits is withheld the same two ways
 /// under [`CARD_REPORT_LINE_KEY`] — a `card_publish` the daemon could not
 /// decode (an unknown key, a wrong value shape) must not copy the agent's
-/// summary, questions or prompts into `deck.log`. What is logged of it is
+/// question into `deck.log`. What is logged of it is
 /// its identifiers and how many bytes were withheld.
 fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
     if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(line) {
@@ -7263,6 +7260,174 @@ fn receiver_instance(
     claimed
 }
 
+/// Issue #2971: whether `req` is the fetch Claude Code's prompt hook makes for
+/// a prompt the user typed, which names no message and no ring.
+fn typed_prompt_fetch(
+    req: &crate::event::InboxFetchRequest,
+    component: crate::event::InboxComponent,
+) -> bool {
+    component == crate::event::InboxComponent::ClaudeHooks
+        && req.consumer == crate::event::InboxFetchConsumer::DoorbellHook
+        && req.doorbell.is_none()
+        && req.doorbell_ring.is_none()
+}
+
+/// Issue #2971: why a typed prompt's fetch `req` ([`typed_prompt_fetch`]) takes
+/// no messages, as a refusal's code and message, or `None` when the prompt is
+/// the user's: one the agent scheduled for itself would hand over what the
+/// user's interrupt holds back (issue #2944), and a nested agent's is not the
+/// pane's.
+async fn typed_prompt_refusal(
+    state: &SharedState,
+    req: &crate::event::InboxFetchRequest,
+    peer: Option<u32>,
+    root: Option<u32>,
+) -> Option<(&'static str, &'static str)> {
+    if let Some(key) = req.prompt_key.as_deref()
+        && state.read().await.is_scheduled_prompt(&req.pane_id, key)
+    {
+        return Some((
+            "inbox_scheduled_prompt",
+            "the agent scheduled this prompt for itself, so it takes none of the waiting messages",
+        ));
+    }
+    let peer = peer?;
+    // Reads the process table, so not on a runtime worker.
+    crate::inbox_hub::off_the_executor(|| {
+        prompt_from_nested_agent(
+            peer,
+            root,
+            crate::platform::proc::parent_pid_of,
+            // Not the deck's own shim: on Windows it stays above the agent,
+            // under the agent's name.
+            crate::telemetry::shim::agent_program_of,
+            crate::opencode_mode::arguments_of,
+        )
+    })
+    .then(|| {
+        let refusal = ComponentRefusal::NestedAgent;
+        (refusal.code(), refusal.message())
+    })
+}
+
+/// Issue #2971: whether the hook `peer` was run by a Claude Code nested in the
+/// pane's own, such as a `claude -p` the pane's agent runs in its tool shell.
+/// Its prompts are the outer agent's, not the user's, so they must not take
+/// the outer agent's messages. A doorbell names the message it hands over and
+/// a waiter is held to the pinned receiver; a typed prompt's fetch has
+/// neither.
+///
+/// The hook's own agent is the first process above it that is not a shell; the
+/// walk from there ends at the pane's process `root`. An outer agent is a
+/// process that runs Claude Code ([`runs_claude_code`]: the nested one can be
+/// a release installed since the pane's started) or the same executable,
+/// unless that is a JavaScript runtime, which a launcher such as `npx` runs
+/// too. A conversation Claude Code itself moved to a background session is the
+/// pane's own, although its foreground sits above it
+/// ([`claude_background_origin`]). A process whose executable `executable_of`
+/// does not give is passed over. A walk that cannot say answers `false`, as
+/// the pin's nesting check does ([`nested_between`]).
+fn prompt_from_nested_agent(
+    peer: u32,
+    root: Option<u32>,
+    parent_of: impl Fn(u32) -> Option<u32> + Copy,
+    executable_of: impl Fn(u32) -> Option<std::path::PathBuf> + Copy,
+    arguments_of: impl Fn(u32) -> Option<Vec<String>> + Copy,
+) -> bool {
+    /// More processes than sit between an agent and the pane's own.
+    const MAX_STEPS: usize = 64;
+    let (Some(root), Some(hook_parent)) = (root, parent_of(peer)) else {
+        return false;
+    };
+    let instance = receiver_instance(hook_parent, Some(root), parent_of, executable_of);
+    let Some(exe) = executable_of(instance).filter(|exe| !is_shell(exe)) else {
+        return false;
+    };
+    let mut current = claude_background_origin(instance, parent_of, executable_of, arguments_of)
+        .unwrap_or(instance);
+    for _ in 0..MAX_STEPS {
+        if current == root {
+            return false;
+        }
+        current = match parent_of(current) {
+            Some(parent) if parent > 1 => parent,
+            _ => return false,
+        };
+        let Some(above) = executable_of(current) else {
+            continue;
+        };
+        if runs_claude_code(&above, || arguments_of(current))
+            || (above == exe && !is_javascript_runtime(&above))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Issue #2971: whether a process running `exe` is Claude Code: its native
+/// build, by name or as `…/claude/versions/<version>`, or a JavaScript runtime
+/// running its script, whose arguments read `claude` once Claude Code has
+/// titled the process.
+fn runs_claude_code(
+    exe: &std::path::Path,
+    arguments: impl FnOnce() -> Option<Vec<String>>,
+) -> bool {
+    let named = |path: &std::path::Path, name: &str| {
+        path.file_name().and_then(|file| file.to_str()) == Some(name)
+    };
+    let name = executable_name(exe);
+    // What an update on Windows is said to rename a running one to (not
+    // measured). Taken for Claude Code, it can only refuse more.
+    if name == "claude" || name.to_ascii_lowercase().starts_with("claude.exe.old.") {
+        return true;
+    }
+    if exe.parent().is_some_and(|versions| {
+        named(versions, "versions") && versions.parent().is_some_and(|dir| named(dir, "claude"))
+    }) {
+        return true;
+    }
+    if !is_javascript_runtime(exe) {
+        return false;
+    }
+    let Some(arguments) = arguments() else {
+        return false;
+    };
+    let mut arguments = arguments.iter();
+    let titled = arguments
+        .next()
+        .and_then(|first| first.split_whitespace().next())
+        .is_some_and(|first| named(std::path::Path::new(first), "claude"));
+    titled
+        || arguments
+            .find(|arg| !arg.starts_with('-'))
+            .is_some_and(|script| {
+                let script = std::path::Path::new(script);
+                named(script, "claude") || script.ends_with("claude-code/cli.js")
+            })
+}
+
+/// Whether `exe` runs JavaScript programs, so that it says nothing about which
+/// program a process is.
+fn is_javascript_runtime(exe: &std::path::Path) -> bool {
+    matches!(
+        executable_name(exe).as_str(),
+        "node" | "nodejs" | "bun" | "deno"
+    )
+}
+
+/// `exe`'s file name, without what Linux adds for one deleted since. One with
+/// Windows' `.exe`, which has it in any case, is answered without it and in
+/// lower case.
+fn executable_name(exe: &std::path::Path) -> String {
+    let name = exe.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    match name.to_ascii_lowercase().strip_suffix(".exe") {
+        Some(program) => program.to_string(),
+        None => name.to_string(),
+    }
+}
+
 /// Issue #2342: the foreground Claude Code process whose background session
 /// the receiver instance `instance` runs, read from its ancestry; `None` when
 /// `instance` is not placed as one.
@@ -7367,18 +7532,14 @@ fn waiter_background_origin(
 /// Whether `exe` is a shell, by its file name: a POSIX-style one, or with
 /// `.exe` after it, in any case, also one of Windows' own.
 fn is_shell(exe: &std::path::Path) -> bool {
-    let name = exe.file_name().and_then(|name| name.to_str()).unwrap_or("");
-    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
-    let lower = name.to_ascii_lowercase();
-    let name = match lower.strip_suffix(".exe") {
-        Some("cmd" | "powershell" | "pwsh") => return true,
-        Some(name) => name,
-        None => name,
-    };
-    matches!(
-        name,
-        "sh" | "dash" | "bash" | "zsh" | "ksh" | "mksh" | "ash" | "fish" | "busybox"
-    )
+    let of_windows = exe
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    match executable_name(exe).as_str() {
+        "sh" | "dash" | "bash" | "zsh" | "ksh" | "mksh" | "ash" | "fish" | "busybox" => true,
+        "cmd" | "powershell" | "pwsh" => of_windows,
+        _ => false,
+    }
 }
 
 /// Audit F3: whether a process strictly between `peer` and `claimed` — one of
@@ -8749,6 +8910,41 @@ async fn run_hook_loop_with_limits(
                                             }
                                             continue;
                                         }
+                                        let typed_refusal = if typed_prompt_fetch(&req, component) {
+                                            typed_prompt_refusal(
+                                                &state,
+                                                &req,
+                                                peer_pid.map(|peer| peer.pid),
+                                                pty_registry.child_pid(&agent_id),
+                                            )
+                                            .await
+                                        } else {
+                                            None
+                                        };
+                                        if let Some((code, message)) = typed_refusal {
+                                            info!(
+                                                pane_id = %escape_id_for_log(&req.pane_id),
+                                                reason = code,
+                                                "inbox: a prompt that is not the user's takes none \
+                                                 of the pane's messages"
+                                            );
+                                            let reply =
+                                                crate::event::InboxWaitReply::refused(code, message);
+                                            if let Ok(json) = serde_json::to_string(&reply) {
+                                                let line = format!("{json}\n");
+                                                if write_hook_reply(
+                                                    &mut write_half,
+                                                    &line,
+                                                    idle_timeout,
+                                                )
+                                                    .await
+                                                    .is_err()
+                                                {
+                                                    break;
+                                                }
+                                            }
+                                            continue;
+                                        }
                                         let hub = Arc::clone(pty_registry.inbox());
                                         info!(
                                             pane_id = %escape_id_for_log(&req.pane_id),
@@ -9366,7 +9562,7 @@ async fn run_hook_loop_with_limits(
                                         .await;
                                 }
                                 DaemonMessage::CardPublish(request) => {
-                                    // PRD #2374: held to the agent it names, as
+                                    // Held to the agent it names, as
                                     // a raw event is, and refused without a
                                     // token whatever the policy: no CLI that
                                     // predates the token sends this verb.
@@ -9381,14 +9577,12 @@ async fn run_hook_loop_with_limits(
                                             agent_id,
                                             ..
                                         } => {
-                                            crate::agent_cards::publish(
+                                            crate::agent_waiting::publish(
                                                 &pty_registry,
-                                                &state,
                                                 &request.pane_id,
                                                 &agent_id,
-                                                request.report,
+                                                &request.report,
                                             )
-                                            .await
                                         }
                                         crate::hook_provenance::Provenance::Refused(refusal) => {
                                             crate::event::CardPublishReply::refused(
@@ -9404,7 +9598,7 @@ async fn run_hook_loop_with_limits(
                                             };
                                             crate::event::CardPublishReply::refused(
                                                 refusal.code(),
-                                                "refused: an agent card can be published only \
+                                                "refused: this can be sent only \
                                                  from a pane this deck started, with the hook \
                                                  capability token it was given.",
                                             )
@@ -9415,7 +9609,7 @@ async fn run_hook_loop_with_limits(
                                             verb = "card_publish",
                                             claimed_pane = %escape_id_for_log(&request.pane_id),
                                             reason = reply.code.as_deref().unwrap_or_default(),
-                                            "hook socket: refused an agent card"
+                                            "hook socket: refused an agent's report that it waits"
                                         );
                                     }
                                     if let Ok(json) = serde_json::to_string(&reply) {
@@ -9454,7 +9648,7 @@ async fn run_hook_loop_with_limits(
                                 }
                                 DaemonMessage::FleetViewSend(request) => {
                                     // PRD #2557: held to the agent it names,
-                                    // as a card publish is, then to a
+                                    // as the others are, then to a
                                     // dispatcher by `fleet_view_store::store`.
                                     let verdict = crate::hook_provenance::classify_event(
                                         Some(&request.pane_id),
@@ -9620,7 +9814,7 @@ async fn run_hook_loop_with_limits(
                                         dispatch_launch: Some(
                                             crate::event::DISPATCH_LAUNCH,
                                         ),
-                                        // PRD #2374: agent cards are stored.
+                                        // An agent's word that it waits is taken.
                                         agent_card: Some(crate::event::AGENT_CARD),
                                         // PRD #2557: fleet views are stored.
                                         fleet_view: Some(crate::event::FLEET_VIEW),
@@ -10250,7 +10444,7 @@ async fn run_hook_loop_with_limits(
                             // PRD #1401: a pull request report is the
                             // daemon's alone — its URL is what a card's badge
                             // opens — so a producer's copy goes no further.
-                            // PRD #2374: and so is an agent card's doorbell.
+                            // PRD #2557: and so is a fleet view's doorbell.
                             if matches!(
                                 event.event_type,
                                 crate::event::EventType::PullRequest
@@ -11277,6 +11471,113 @@ mod quota_admission_tests {
         assert_eq!(
             state.sessions["s"].status,
             crate::state::SessionStatus::Blocked
+        );
+    }
+}
+
+/// PRD #2828: [`typed_prompt_refusal`] over real processes, since on Windows the
+/// deck's shim stays above the agent it started.
+#[cfg(all(test, windows))]
+mod typed_prompt_on_windows_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+
+    /// The test's folder, and the programs still to be started, each by the one
+    /// before it.
+    const CHAIN: &str = "DAD_TEST_PROMPT_CHAIN";
+
+    fn start(dir: &Path, programs: &[PathBuf]) -> Child {
+        let module = module_path!().split_once("::").unwrap().1;
+        let rest = std::iter::once(dir).chain(programs[1..].iter().map(PathBuf::as_path));
+        Command::new(&programs[0])
+            .args(["--exact", &format!("{module}::runs_the_next_program")])
+            .arg("--nocapture")
+            .env(CHAIN, std::env::join_paths(rest).unwrap())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Not a test of its own: one program of the chain. The last one says which
+    /// process it is. Each stays until the test ends it.
+    #[test]
+    fn runs_the_next_program() {
+        let Some(chain) = std::env::var_os(CHAIN) else {
+            return;
+        };
+        let chain: Vec<PathBuf> = std::env::split_paths(&chain).collect();
+        let (dir, programs) = chain.split_first().unwrap();
+        let next = (!programs.is_empty()).then(|| start(dir, programs));
+        if next.is_none() {
+            let written = dir.join("hook.tmp");
+            std::fs::write(&written, std::process::id().to_string()).unwrap();
+            std::fs::rename(&written, dir.join("hook")).unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while !dir.join("end").exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(mut next) = next {
+            let _ = next.wait();
+        }
+    }
+
+    struct Running(Child, tempfile::TempDir);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.1.path().join("end"), "");
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The refusal of a prompt whose hook is below `agents`, each a Claude Code
+    /// or the deck's shim for it, under a daemon.
+    async fn refusal_below(agents: &[&str]) -> Option<&'static str> {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for made in ["bin", "real"] {
+            std::fs::create_dir(at(made)).unwrap();
+        }
+        std::fs::write(at("bin/about-these-programs.txt"), "").unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), at("deck.exe")).unwrap();
+        std::fs::hard_link(at("deck.exe"), at("bin/claude.exe")).unwrap();
+        std::fs::copy(at("deck.exe"), at("real/claude.exe")).unwrap();
+        let programs: Vec<PathBuf> = std::iter::once(&"deck.exe")
+            .chain(agents)
+            .chain(["deck.exe"].iter())
+            .map(|name| at(name))
+            .collect();
+        let daemon = start(dir.path(), &programs);
+        let running = Running(daemon, dir);
+        let hook = running.1.path().join("hook");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !hook.exists() {
+            assert!(std::time::Instant::now() < deadline, "no hook ran");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let peer = std::fs::read_to_string(&hook).unwrap().parse().unwrap();
+        let request = serde_json::from_value(serde_json::json!({
+            "pane_id": "p", "consumer": "doorbell_hook"
+        }))
+        .unwrap();
+        let state = SharedState::default();
+        typed_prompt_refusal(&state, &request, Some(peer), Some(running.0.id()))
+            .await
+            .map(|(code, _)| code)
+    }
+
+    #[tokio::test]
+    async fn a_prompt_below_the_decks_shim_is_the_users() {
+        const SHIM: &str = "bin/claude.exe";
+        const CLAUDE: &str = "real/claude.exe";
+        assert_eq!(refusal_below(&[SHIM, CLAUDE]).await, None);
+        assert_eq!(
+            refusal_below(&[SHIM, CLAUDE, SHIM, CLAUDE]).await,
+            Some(ComponentRefusal::NestedAgent.code())
         );
     }
 }
@@ -13813,7 +14114,7 @@ mod hook_ingestion_tests {
     }
 
     /// PRD #2374 (audit F7): a `card_publish` the daemon cannot decode — one
-    /// whose report has an unknown key, and one cut off inside the report —
+    /// whose timestamp is not one, and one cut off inside the report —
     /// reaches the malformed-line warning, which names the line but never
     /// copies the agent's report text into the log.
     #[tokio::test]
@@ -13850,18 +14151,18 @@ mod hook_ingestion_tests {
         let subscriber_guard = crate::test_isolation::capture_tracing_on_this_thread(subscriber);
         let fixture = HookLoopFixture::start();
 
-        let unknown_key = serde_json::json!({
+        let undecodable = serde_json::json!({
             "message_type": "card_publish", "pane_id": "card-log-pane",
-            "report": {"summary": format!("{SENTINEL} secret plan"), "bogus": 1},
-            "timestamp": "2026-11-17T12:00:00Z",
+            "report": {"summary": format!("{SENTINEL} secret plan")},
+            "timestamp": 1,
         })
         .to_string();
-        let cut = unknown_key[..unknown_key.find(SENTINEL).unwrap() + SENTINEL.len()].to_owned();
+        let cut = undecodable[..undecodable.find(SENTINEL).unwrap() + SENTINEL.len()].to_owned();
 
         let mut stream = UnixStream::connect(&fixture.socket)
             .await
             .expect("connect hook socket");
-        for line in [&unknown_key, &cut] {
+        for line in [&undecodable, &cut] {
             stream
                 .write_all(format!("{line}\n").as_bytes())
                 .await
@@ -17116,6 +17417,160 @@ mod hook_ingestion_tests {
             receiver(Some(16), Some(15), Some(10), &|_| None),
             Ok(Some(15))
         );
+    }
+
+    /// Issue #2971: a typed prompt's fetch is refused for an agent nested in
+    /// another of its kind, and for no other shape the pane's agent runs in.
+    #[test]
+    fn a_nested_agents_prompt_is_told_from_the_panes_own() {
+        // 1 ── 9 deck ── 10 claude ── 11 bash ── 12 claude -p ── 13 sh ── 14 hook
+        //            │            └── 15 sh ── 16 hook
+        //            └── 20 bash (launcher) ── 21 claude ── 22 hook
+        //                                       └── 23 bash ── 24 claude ── 25 hook
+        // 10 claude ── 30 daemon run ── 31 bg-pty-host ── 32 claude ── 33 hook
+        let parents = |pid: u32| match pid {
+            9 => Some(1),
+            10 | 20 => Some(9),
+            11 | 15 | 30 => Some(10),
+            31..=33 => Some(pid - 1),
+            12..=14 | 16 | 21 | 22 | 24 | 25 => Some(pid - 1),
+            23 => Some(21),
+            _ => None,
+        };
+        let executables = |pid: u32| {
+            let exe = match pid {
+                9 | 14 | 16 | 22 | 25 | 33 => "/opt/dot-agent-deck",
+                10 | 12 | 21 | 24 | 30..=32 => "/opt/claude",
+                11 | 13 | 15 | 20 | 23 => "/bin/bash",
+                _ => return None,
+            };
+            Some(std::path::PathBuf::from(exe))
+        };
+        let arguments = |pid: u32| {
+            let line = match pid {
+                30 => "claude daemon run --origin transient",
+                31 => "claude bg-pty-host -- claude",
+                _ => "claude",
+            };
+            Some(line.split(' ').map(str::to_string).collect())
+        };
+        let nested =
+            |peer, root| prompt_from_nested_agent(peer, root, parents, executables, arguments);
+        assert!(
+            !nested(33, Some(10)),
+            "a conversation the pane's claude moved to its background session"
+        );
+        assert!(nested(14, Some(10)), "a claude -p under the pane's claude");
+        assert!(nested(25, Some(20)), "and under one a launcher started");
+        assert!(
+            !nested(16, Some(10)),
+            "the pane's own hook, through a shell"
+        );
+        assert!(!nested(22, Some(20)), "and one run without a shell");
+        assert!(!nested(14, None), "no pane process to walk to");
+        assert!(
+            !prompt_from_nested_agent(14, Some(10), parents, |_| None, arguments),
+            "a process table that cannot say refuses nothing"
+        );
+    }
+
+    /// Issue #2971 (PR #3040 review): a nested Claude Code is told from the
+    /// pane's own across installed releases and on a JavaScript runtime, where
+    /// a launcher runs the same executable without being Claude Code.
+    #[test]
+    fn a_nested_claude_is_told_by_what_it_runs() {
+        // 1 ── 10 outer ── 11 sh ── 12 inner ── 13 hook
+        let nested = |outer: (&str, &str), inner: (&str, &str)| {
+            let parents = |pid: u32| (10..=13).contains(&pid).then(|| pid - 1);
+            let executables = |pid: u32| {
+                Some(std::path::PathBuf::from(match pid {
+                    10 => outer.0,
+                    11 => "/bin/sh",
+                    12 => inner.0,
+                    13 => "/opt/dot-agent-deck",
+                    _ => return None,
+                }))
+            };
+            let arguments = |pid: u32| {
+                let line = match pid {
+                    10 => outer.1,
+                    12 => inner.1,
+                    _ => return None,
+                };
+                Some(line.split(' ').map(str::to_string).collect())
+            };
+            prompt_from_nested_agent(13, Some(10), parents, executables, arguments)
+        };
+        let release = |n: u32| format!("/home/u/.local/share/claude/versions/2.1.{n}");
+        let (older, newer) = (release(328), release(329));
+        let removed = format!("{older} (deleted)");
+        let node = "/usr/bin/node";
+        let script = "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js";
+        let native = (newer.as_str(), "claude -p hi");
+        assert!(nested((&older, "claude"), native), "an older release");
+        assert!(nested((&removed, "claude"), native), "one removed since");
+        assert!(nested(("/opt/homebrew/bin/claude", "claude"), native));
+        assert!(nested((node, script), native), "npm's, on node");
+        assert!(nested((node, script), (node, "claude")), "both on node");
+        assert!(nested((node, "claude"), (node, script)), "a titled one");
+        assert!(nested(("/opt/fork", "fork"), ("/opt/fork", "fork -p")));
+        for launcher in [
+            "npm exec @anthropic-ai/claude-code",
+            "node /usr/bin/npx @anthropic-ai/claude-code",
+            "node /usr/lib/node_modules/router/cli.js code",
+        ] {
+            assert!(
+                !nested((node, launcher), (node, "claude")),
+                "a launcher is no outer agent: {launcher}"
+            );
+        }
+        assert!(!nested(("/usr/bin/python3", "python3 run.py"), native));
+        // Windows' own spelling of the same programs.
+        let windows = ("Claude.EXE", "claude -p hi");
+        assert!(nested(("claude.exe", "claude"), windows));
+        assert!(nested(("Node.exe", script), windows), "npm's, on node");
+        assert!(!nested(
+            ("node.exe", "node npx-cli.js claude"),
+            ("node.exe", "claude")
+        ));
+        let updated = ("claude.exe.old.1798312992404", "claude");
+        assert!(nested(updated, windows), "one updated while it runs");
+    }
+
+    /// PRD #2828: the deck's shim stays above the agent it started on Windows.
+    /// The lookup gives no program for it
+    /// ([`crate::telemetry::shim::agent_program_of`]), so a prompt typed into
+    /// the pane's Claude Code is the user's, and one below another is not.
+    #[test]
+    fn a_shim_above_claude_does_not_make_it_a_nested_one() {
+        // 10 shim ── 11 claude ── 12 hook
+        //                     └── 13 bash ── 14 shim ── 15 claude ── 16 cmd ── 17 hook
+        let parents = |pid: u32| match pid {
+            10 | 11 | 12 | 14..=17 => Some(pid - 1),
+            13 => Some(11),
+            _ => None,
+        };
+        let arguments = |_| Some(vec!["claude".to_string()]);
+        for claude in ["claude.exe", "node.exe"] {
+            let executables = |pid: u32| {
+                let exe = match pid {
+                    11 | 15 => claude,
+                    12 | 17 => "dot-agent-deck.exe",
+                    13 => "bash.exe",
+                    16 => "cmd.exe",
+                    _ => return None,
+                };
+                Some(std::path::PathBuf::from(exe))
+            };
+            // The pane's process is the shim, or what started it.
+            for root in [10, 9] {
+                let nested = |peer| {
+                    prompt_from_nested_agent(peer, Some(root), parents, executables, arguments)
+                };
+                assert!(!nested(12), "{claude} below the shim, from {root}");
+                assert!(nested(17), "{claude} below another, from {root}");
+            }
+        }
     }
 
     /// Review nit 1: a chain of shells deeper than the walk reads, below the

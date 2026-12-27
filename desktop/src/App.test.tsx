@@ -428,9 +428,9 @@ describe("DeckShell", () => {
     // still that the real registry reaches the real sheet. The column's own two
     // states stay pinned with stub sections in
     // `components/SettingsSheet.test.tsx`, so this does not become their only
-    // coverage. It holds six now: Appearance, Daemons, Zoom, Notifications,
-    // GitHub and What's new.
-    expect(SETTINGS_SECTIONS).toHaveLength(6);
+    // coverage. It holds five now: Appearance, Daemons, Zoom, Notifications
+    // and What's new.
+    expect(SETTINGS_SECTIONS).toHaveLength(5);
     expect(screen.getByTestId("settings-layout")).not.toHaveClass("is-single");
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
 
@@ -442,7 +442,7 @@ describe("DeckShell", () => {
     expect(screen.getByRole("radiogroup", { name: "Appearance" })).toBeVisible();
 
     // One row of chrome, then the setting (PRD #803, and the heading rule in
-    // `docs/develop/desktop-gui.md`). The sheet carries exactly one heading —
+    // `docs/develop/desktop-gui-settings.md`). The sheet carries exactly one heading —
     // its own title — and the panel carries none: the row's label is already
     // its visible label AND its accessible group name, which is what the
     // assertion above rides on, so a heading over it was the word "Appearance"

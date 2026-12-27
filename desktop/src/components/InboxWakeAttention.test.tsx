@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import words from "../../../tests/fixtures/inbox-display.json";
 import { DeckShell } from "../App";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, mapDesktopSnapshot, TauriDeckBridge, type DesktopSnapshotDto } from "../lib/bridge";
-import type { DeckFleet, DeckRuntimeState, DeckSnapshot, PanelTab } from "../types";
+import type { DeckFleet, DeckRuntimeState, DeckSnapshot } from "../types";
 import { AgentTile } from "./AgentTile";
 
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
@@ -48,9 +48,8 @@ function runtime(snapshot: DeckSnapshot): DeckRuntimeState {
   };
 }
 
-function tile(mapped: DeckSnapshot, tab: PanelTab = "terminal") {
+function tile(mapped: DeckSnapshot) {
   return <AgentTile agent={mapped.agents[0]} mode="live"
-    tab={tab} onTabChange={vi.fn()}
     onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />;
 }
 

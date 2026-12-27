@@ -140,7 +140,24 @@ const FIXTURE_SAVED_TASK_AGENT = "planner";
 const FIXTURE_DOCS_SAVED_TASK_AGENT = "4";
 
 /** The fixture's automatic-restore scenes. */
-export type FixtureAutomatic = "held" | "started-over" | "docs" | "team" | "idle";
+export type FixtureAutomatic = "held" | "started-over" | "docs" | "team" | "idle" | "waiting";
+
+/** Issue #3029 — the item of the `interrupted=auto-waiting` scene: its agent, Contract review, was started again and waits at its folder-trust question. */
+function fixtureWaitingItems(): InterruptedItem[] {
+  return [{
+    id: "w-abcdefgh-0000000000000004",
+    kind: "agent",
+    name: "Contract review",
+    worktree: "/home/dev/storefront",
+    last_entry: { kind: "attempt_ended", ts_ms: LAST_TS },
+    reports: [],
+    progress: { attempts: 1, delegations: 0, delegations_done: 0 },
+    agents: [{
+      attempt: "fixture-run/3", name: "Contract review", agent_type: "claude_code", folder: "/home/dev/storefront", restore: { kind: "resume" },
+      waiting: { attempt: "fixture-run/3", agent_id: "3", pane_id: "3", name: "Contract review" },
+    }],
+  }];
+}
 
 /** The agent a scene holds a saved task for. */
 function savedTaskAgent(automatic: FixtureAutomatic | undefined): string | undefined {
@@ -159,7 +176,8 @@ function savedTaskAgent(automatic: FixtureAutomatic | undefined): string | undef
  * `release-team` back in their seats: the orchestrator with its
  * conversation, and its two workers, which start fresh for each task and
  * were between tasks, started over; or `idle`, an on-demand team whose idle
- * reviewer-1 the restart left stopped (issue #2951).
+ * reviewer-1 the restart left stopped (issue #2951); or `waiting`, Contract
+ * review started and waiting at its folder-trust question (issue #3029).
  */
 function fixtureAutoRestore(automatic: FixtureAutomatic, process: string, sent: boolean): AutoRestoreStatus {
   if (automatic === "held") return { process, phase: "held", claimed: [], outcomes: [], held: { reason: "crash-after-restore", of_run: "fixture-crashed-run" } };
@@ -184,6 +202,17 @@ function fixtureAutoRestore(automatic: FixtureAutomatic, process: string, sent: 
         { attempt: "fixture-run/1", name: "orchestrator", outcome: "restored", successor_agent: "1" },
         { attempt: "fixture-run/2", name: "reviewer-1", outcome: "not_restored", reason: "idle-instance" },
         { attempt: "fixture-run/3", name: "reviewer-2", outcome: "restored", successor_agent: "3" },
+      ],
+    };
+  }
+  if (automatic === "waiting") {
+    return {
+      process,
+      phase: "settled",
+      claimed: ["fixture-run/1", "fixture-run/3"],
+      outcomes: [
+        { attempt: "fixture-run/1", name: "Plan / architecture", outcome: "restored", successor_agent: "1" },
+        { attempt: "fixture-run/3", name: "Contract review", outcome: "waiting", successor_agent: "3" },
       ],
     };
   }
@@ -218,7 +247,7 @@ export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = fal
     let held = decks.get(target.deckId);
     if (!held) {
       /* The `team` scene's restore brought everything back: nothing is left interrupted. */
-      held = unread || automatic === "team" ? [] : docsRestore ? fixtureRestoreDocsItems() : restorable ? (longName ? fixtureRestoreItemsLong() : fixtureRestoreItems()) : [...fixtureInterruptedItems(), ...extraUnits(extra)];
+      held = unread || automatic === "team" ? [] : automatic === "waiting" ? fixtureWaitingItems() : docsRestore ? fixtureRestoreDocsItems() : restorable ? (longName ? fixtureRestoreItemsLong() : fixtureRestoreItems()) : [...fixtureInterruptedItems(), ...extraUnits(extra)];
       decks.set(target.deckId, held);
     }
     return held;

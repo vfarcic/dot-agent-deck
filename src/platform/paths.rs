@@ -107,6 +107,33 @@ pub fn codex_agent_home(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Opt
     }
 }
 
+/// The machine's ProgramData folder as Windows names it, whatever the
+/// `ProgramData` variable says; `None` where Windows doesn't answer.
+#[cfg(windows)]
+pub fn program_data_dir() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
+
+    let mut text = std::ptr::null_mut::<u16>();
+    // SAFETY: the id and `text` outlive the call, and no token (null) asks
+    // for the current user.
+    let answer =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut text) };
+    let folder = (answer == 0 && !text.is_null()).then(|| {
+        // SAFETY: on success `text` is a NUL-terminated UTF-16 string.
+        let wide = unsafe {
+            let len = (0..).take_while(|at| *text.add(*at) != 0).count();
+            std::slice::from_raw_parts(text, len)
+        };
+        PathBuf::from(std::ffi::OsString::from_wide(wide))
+    });
+    // SAFETY: the caller frees what the call left in `text`, on failure too;
+    // freeing null does nothing.
+    unsafe { CoTaskMemFree(text.cast()) };
+    folder
+}
+
 /// `path` without the `\\?\` prefix Windows' [`std::fs::canonicalize`] puts on
 /// every path, when what follows is a drive or a UNC share: the spelling a user
 /// knows, and one this module accepts in an agent's hook command, which a
@@ -1265,28 +1292,45 @@ fn repair_advice(installed: &Path, purpose: PinPurpose) -> String {
     )
 }
 
-/// Whether `dir` is a directory named `deps`, where cargo puts test harness
-/// binaries (`target/<profile>/deps/`).
-pub(crate) fn in_deps_dir(dir: &Path) -> bool {
-    dir.file_name() == Some(std::ffi::OsStr::new("deps"))
+/// The cargo profile directory (`target/<profile>`) whose test harness
+/// binaries `dir` holds, going by the path alone, or `None` when `dir` is not
+/// shaped like such a directory. Cargo 1.100 moved them from
+/// `<profile>/deps/` to `<profile>/build/<package>/<16 hex digits>/out/`, one
+/// directory per build; both are read. Cargo does not promise either.
+pub(crate) fn cargo_harness_profile_dir(dir: &Path) -> Option<&Path> {
+    let named = |dir: &Path, name: &str| dir.file_name() == Some(std::ffi::OsStr::new(name));
+    if named(dir, "deps") {
+        return dir.parent();
+    }
+    let unit = dir.parent().filter(|_| named(dir, "out"))?;
+    let hashed = unit
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_cargo_unit_hash);
+    let build = unit.parent().filter(|_| hashed)?.parent()?;
+    build.parent().filter(|_| named(build, "build"))
 }
 
-/// Whether `exe` is a cargo test harness rather than the deck: it lives in a
-/// `deps` directory AND its file stem ends in cargo's `-<16 hex digits>`
-/// metadata hash (`dot_agent_deck-3f…`). Both are required, so a real deck
-/// that merely sits in a directory called `deps` is not mistaken for one.
+/// Whether `text` is shaped like cargo's metadata hash: 16 hex digits.
+fn is_cargo_unit_hash(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether `exe` is a cargo test harness rather than the deck: it lives where
+/// cargo puts one ([`cargo_harness_profile_dir`]) AND its file stem ends in
+/// cargo's `-<16 hex digits>` metadata hash (`dot_agent_deck-3f…`). Both are
+/// required, so a real deck that merely sits in a directory called `deps` is
+/// not mistaken for one.
 /// Shared by [`crate::wrap`]'s wrapper rewrite and
 /// [`crate::enter_verified`]'s trampoline, which both need the deck cargo
 /// built beside a harness instead (issue #533, issue #1396).
 pub(crate) fn is_cargo_test_harness(exe: &Path) -> bool {
-    exe.parent().is_some_and(in_deps_dir)
+    exe.parent().and_then(cargo_harness_profile_dir).is_some()
         && exe
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(|stem| stem.rsplit_once('-'))
-            .is_some_and(|(_, hash)| {
-                hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            })
+            .is_some_and(|(_, hash)| is_cargo_unit_hash(hash))
 }
 
 /// The file name step 2a and 2b look for: the crate's own package name plus the
@@ -1333,11 +1377,12 @@ fn durable_path_string(path: &Path) -> Option<String> {
 /// `<dir>/debug/…`, whose `debug` has no `target` parent, and the component
 /// test alone treated such a build as durable — on a `$PATH` entry it even
 /// outranked a real install, and its path went into the operator's real Codex
-/// hooks. Every cargo profile directory, whatever the target dir is called and
-/// whatever the profile or `--target` triple, holds cargo's own `.fingerprint/`
-/// and `deps/` directories beside the binaries ([`is_cargo_output_dir`]); an
-/// install directory (`~/.local/bin`, `/usr/local/bin`, a Homebrew keg,
-/// `~/.cargo/bin`, which `cargo install` copies into) holds neither. A
+/// hooks. A cargo profile directory, whatever the target dir is called and
+/// whatever the profile or `--target` triple, holds cargo's own `.cargo-lock`
+/// beside the binaries, and before cargo 1.100 also `.fingerprint/` and `deps/`
+/// directories ([`is_cargo_output_dir`]); an install directory
+/// (`~/.local/bin`, `/usr/local/bin`, a Homebrew keg, `~/.cargo/bin`, which
+/// `cargo install` copies into) holds none of them. A
 /// compile-time provenance stamp was the alternative and cannot answer this:
 /// every deck binary is cargo output, and the question is whether this copy is
 /// still sitting in the build tree, which only its location can say.
@@ -1348,16 +1393,18 @@ pub(crate) fn is_build_artifact_path(path: &Path) -> bool {
     is_default_target_layout(path) || path.parent().is_some_and(is_cargo_output_dir)
 }
 
-/// Whether `dir` is a cargo profile output directory (`<target-dir>/<profile>`
-/// or its `deps/`, where test binaries live): it, or for `deps/` its parent,
-/// holds both cargo's `.fingerprint/` and `deps/` directories. A filesystem
-/// probe, so a directory that does not exist is not one.
+/// Whether `dir` is a cargo profile output directory (`<target-dir>/<profile>`,
+/// or the directory in it where test binaries live,
+/// [`cargo_harness_profile_dir`]): the profile directory holds cargo's
+/// `.cargo-lock` file, or both the `.fingerprint/` and `deps/` directories
+/// cargo made there before 1.100. A filesystem probe, so a directory that does
+/// not exist is not one.
 pub(crate) fn is_cargo_output_dir(dir: &Path) -> bool {
-    let holds_cargo_layout =
-        |profile: &Path| profile.join(".fingerprint").is_dir() && profile.join("deps").is_dir();
-    holds_cargo_layout(dir)
-        || (dir.file_name() == Some(std::ffi::OsStr::new("deps"))
-            && dir.parent().is_some_and(holds_cargo_layout))
+    let holds_cargo_layout = |profile: &Path| {
+        profile.join(".cargo-lock").is_file()
+            || (profile.join(".fingerprint").is_dir() && profile.join("deps").is_dir())
+    };
+    holds_cargo_layout(dir) || cargo_harness_profile_dir(dir).is_some_and(holds_cargo_layout)
 }
 
 /// The component half of [`is_build_artifact_path`]: `target/debug` or
@@ -2235,7 +2282,7 @@ fn reentrant_lookup<T>(
 
 /// `uid`'s home directory from the account database (`getpwuid_r`'s
 /// `pw_dir`), `None` when it has no entry or the lookup fails. Its callers:
-/// `composer_probe::install::spawn_start_dir` (Linux) and the launch folder
+/// `composer_probe::install::spawn_start_dir` and the launch folder
 /// a spawn records (`agent_pty::effective_launch_dir`, PRD #1790).
 #[cfg(unix)]
 pub(crate) fn passwd_home(uid: u32) -> Option<std::ffi::OsString> {
@@ -2601,6 +2648,206 @@ pub(crate) fn native_shell_command_word(path: &str, windows_host: bool) -> Strin
     } else {
         shell_quote_if_needed(path)
     }
+}
+
+/// `word` as one argument of a command the deck prints for a person to paste
+/// into a terminal on this machine (PRD #2828). Elsewhere than on Windows,
+/// [`shell_quote_if_needed`]. On Windows the terminal is `cmd.exe` or
+/// PowerShell and the deck cannot tell which, so the word is one both read
+/// the same: bare, or in double quotes, as [`cmd_quote_if_needed`] writes it.
+///
+/// Two kinds of word have no such form:
+///
+/// - one with a `%`: `cmd.exe` replaces `%NAME%` inside double quotes too. It
+///   is quoted all the same, as [`cmd_quote_if_needed`] does.
+/// - one PowerShell would expand inside double quotes ([`powershell_expands`]).
+///   It is written for PowerShell alone, in single quotes, which `cmd.exe` does
+///   not understand.
+///
+/// So it is for the user's own text, such as a key's path. Text a project
+/// brings goes through [`pasted_untrusted_word`].
+///
+/// Not for a command an agent runs in Bash, nor for one another machine's
+/// shell reads.
+pub(crate) fn pasted_command_word(word: &str, windows_host: bool) -> String {
+    if !windows_host {
+        return shell_quote_if_needed(word);
+    }
+    if powershell_expands(word) {
+        return powershell_literal(word);
+    }
+    // Bare for `cmd.exe`, and not something PowerShell reads as more than a
+    // word: a list, a splat, a home folder, a parameter.
+    if cmd_quote_if_needed(word) == word
+        && !word.contains(',')
+        && !word.starts_with(['-', '@', '~', '=', '+'])
+    {
+        return word.to_string();
+    }
+    // A `\` before the closing quote would escape it for the program.
+    let trailing = word.len() - word.trim_end_matches('\\').len();
+    format!("\"{word}{}\"", "\\".repeat(trailing))
+}
+
+/// [`pasted_command_word`] for text the user did not write, such as a name from
+/// a project's config: `None` on Windows when `cmd.exe` or PowerShell could
+/// take part of it for something else, so that no command holding it is shown.
+///
+/// Inside double quotes that is `%` (`%CMDCMDLINE:~0,1%` can be a `"`), and `!`
+/// where delayed expansion is on, for `cmd.exe`; `$`, the backtick and the
+/// typographic double quotes for PowerShell; and `"` for both, since Windows
+/// PowerShell 5.1 hands it to a program unescaped. A line break ends the line,
+/// and another control or invisible direction character is shown escaped, which
+/// names something else. A single quote, a typographic one included, is only
+/// itself there.
+///
+/// Public for the desktop app, which quotes for a deck on Windows whatever
+/// system it runs on itself.
+pub fn pasted_untrusted_word(word: &str, windows_host: bool) -> Option<String> {
+    if windows_host && word.contains(misread_in_windows_terminal) {
+        return None;
+    }
+    Some(pasted_command_word(word, windows_host))
+}
+
+/// Whether a Windows terminal could take `c` for something else inside double
+/// quotes ([`pasted_untrusted_word`]).
+fn misread_in_windows_terminal(c: char) -> bool {
+    matches!(c, '%' | '!' | '\u{2028}' | '\u{2029}')
+        || POWERSHELL_EXPANDS.contains(&c)
+        || c.is_control()
+        || crate::untrusted_text::is_bidi_format_char(c)
+}
+
+/// [`pasted_untrusted_word`] for a project's folder, in the spelling the user
+/// knows ([`without_verbatim_prefix`]). For a folder no command can hold, the
+/// error is what the person does instead, as an instruction to continue a
+/// sentence with.
+pub fn pasted_untrusted_folder(path: &str, windows_host: bool) -> Result<String, String> {
+    let path = without_verbatim_prefix(path);
+    pasted_untrusted_word(&path, windows_host).ok_or_else(|| fix_folder_name(&path))
+}
+
+/// What a person does about the folders in `path` whose names a Windows terminal
+/// could misread, saying which characters of them are the cause. All of them are
+/// named, the deepest first, so that nobody renames one only to be told of the
+/// next, and each path still holds when it is that folder's turn.
+fn fix_folder_name(path: &str) -> String {
+    let separator = ['\\', '/'];
+    let mut folders: Vec<&str> = Vec::new();
+    // A server or a share, such as `\\wsl$`, is not the user's to rename.
+    let mut share = None;
+    let mut found: Vec<String> = Vec::new();
+    let mut start = 0;
+    for name in path.split(separator) {
+        let folder = &path[..start + name.len()];
+        start = folder.len() + 1;
+        if !name.contains(misread_in_windows_terminal) {
+            continue;
+        }
+        if folder
+            .strip_prefix(r"\\")
+            .is_some_and(|rest| rest.matches(separator).count() < 2)
+        {
+            share = Some(folder);
+        } else {
+            folders.insert(0, folder);
+        }
+        for c in name.chars().filter(|c| misread_in_windows_terminal(*c)) {
+            let shown = if matches!(c, '\u{2028}' | '\u{2029}')
+                || c.is_control()
+                || crate::untrusted_text::is_bidi_format_char(c)
+            {
+                format!("the invisible {}", c.escape_unicode())
+            } else {
+                c.to_string()
+            };
+            if !found.contains(&shown) {
+                found.push(shown);
+            }
+        }
+    }
+    let listed = |all: &[String]| match all {
+        [init @ .., last] if !init.is_empty() => format!("{} and {last}", init.join(", ")),
+        _ => all.concat(),
+    };
+    let names = if folders.len() + usize::from(share.is_some()) > 1 {
+        "whose names have"
+    } else {
+        "whose name has"
+    };
+    let characters = if found.len() > 1 {
+        "characters"
+    } else {
+        "a character"
+    };
+    let mut act: Vec<String> = Vec::new();
+    // The deck looks at a folder now and then, and Windows renames none that is
+    // in use.
+    let mut retry = "";
+    if !folders.is_empty() {
+        let word = if folders.len() > 1 {
+            "folders"
+        } else {
+            "folder"
+        };
+        let folders: Vec<String> = folders.iter().map(|f| f.to_string()).collect();
+        act.push(format!("rename the {word} {}", listed(&folders)));
+        retry = ", trying again if Windows says a folder is in use";
+    }
+    if let Some(share) = share {
+        act.push(format!("open the project by another path than {share}"));
+    }
+    format!(
+        "{}, {names} {characters} a Windows terminal could misread ({}){retry}",
+        act.join(" and "),
+        listed(&found)
+    )
+}
+
+/// `path` as the program of a command a person pastes into `cmd.exe` or
+/// PowerShell, in the form both run, or `None` when there is none (PRD #2828).
+/// PowerShell runs a program named by a quoted string only through its `&`,
+/// which `cmd.exe` refuses; it does run a word that only *continues* in quotes,
+/// so the drive stays outside them: `C:\"Program Files\deck.exe"`.
+pub(crate) fn pasted_windows_program(path: &str) -> Option<String> {
+    if powershell_expands(path) {
+        return None;
+    }
+    let start = match path.as_bytes() {
+        [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic() => 3,
+        [b'\\', b'\\', ..] => 2,
+        _ => return None,
+    };
+    if pasted_command_word(path, true) == path {
+        return Some(path.to_string());
+    }
+    let (root, rest) = path.split_at(start);
+    Some(format!("{root}\"{rest}\""))
+}
+
+/// Whether PowerShell reads something in `word` inside double quotes as more
+/// than itself: a variable or `$(…)`, its escape character, or a character it
+/// takes for the closing quote, the typographic ones included.
+fn powershell_expands(word: &str) -> bool {
+    word.contains(POWERSHELL_EXPANDS)
+}
+
+/// The characters of [`powershell_expands`].
+const POWERSHELL_EXPANDS: [char; 6] = ['$', '`', '"', '\u{201C}', '\u{201D}', '\u{201E}'];
+
+/// `word` as a PowerShell string in which nothing is expanded: in single
+/// quotes, each one inside doubled. PowerShell reads the typographic single quotes as `'`.
+pub(crate) fn powershell_literal(word: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in word.chars() {
+        quoted.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// How [`resolve_socket_path`] and [`resolve_attach_socket_path`] arrived at
@@ -5691,9 +5938,168 @@ mod tests {
             r#"working directory "C:\gone" is not a directory"#
         );
         assert_eq!(
-            crate::project_trust::approve_command(std::path::Path::new(r"\\?\C:\a b"), "team"),
-            r"dot-agent-deck trust approve 'C:\a b' --orchestration team"
+            crate::project_trust::approve_command_for(
+                std::path::Path::new(r"\\?\C:\a b"),
+                "team",
+                true
+            )
+            .unwrap(),
+            r#"dot-agent-deck trust approve "C:\a b" --orchestration team"#
         );
+    }
+
+    /// PRD #2828: a word of a command printed for a person on Windows is one
+    /// `cmd.exe` and PowerShell both read as that word; one PowerShell would
+    /// expand is written for PowerShell alone; and off Windows nothing moved.
+    /// `tests/windows_pasted_commands.rs` has both shells read the words.
+    #[test]
+    fn a_pasted_word_is_quoted_for_both_windows_shells() {
+        for (word, expected) in [
+            (r"C:\Users\u\proj", r"C:\Users\u\proj"),
+            (r"C:\Users\RUNNER~1\proj", r"C:\Users\RUNNER~1\proj"),
+            (r"\\server\share\proj", r"\\server\share\proj"),
+            ("u@h", "u@h"),
+            (r"C:\a b", r#""C:\a b""#),
+            (r"C:\a b\", r#""C:\a b\\""#),
+            (r"C:\o'brien & co", r#""C:\o'brien & co""#),
+            ("my team", r#""my team""#),
+            ("a,b", r#""a,b""#),
+            ("@team", r#""@team""#),
+            ("~team", r#""~team""#),
+            ("100%", r#""100%""#),
+            ("", r#""""#),
+            // The user's own path, for PowerShell alone.
+            (r"C:\$keys\id", r"'C:\$keys\id'"),
+            (r"C:\o'brien\`x", r"'C:\o''brien\`x'"),
+            ("C:\\a\u{2019}b\\$x", "'C:\\a\u{2019}\u{2019}b\\$x'"),
+        ] {
+            assert_eq!(pasted_command_word(word, true), expected, "{word}");
+            assert_eq!(
+                pasted_command_word(word, false),
+                shell_quote_if_needed(word),
+                "{word}"
+            );
+        }
+    }
+
+    /// PRD #2828: text from a project is in a pasted Windows command only when
+    /// neither shell can take part of it for something else; off Windows it is
+    /// quoted as before.
+    #[test]
+    fn a_pasted_untrusted_word_is_one_both_shells_take_whole() {
+        for word in [
+            "$ & calc & ",
+            "%CMDCMDLINE:~0,1% & calc & ",
+            "my team\" --yes",
+            "$(calc)",
+            "a`b",
+            "a\u{201C}; calc",
+            "a\u{201D}; calc",
+            "a\u{201E}; calc",
+            "x!CMDCMDLINE:~0,1! --yes",
+            "a\ncalc",
+            "a\rcalc",
+            "a\u{2028}calc",
+            "a\u{85}calc",
+            "a\tb",
+            "a\u{1b}[31m",
+            "a\u{202e}b",
+        ] {
+            assert_eq!(pasted_untrusted_word(word, true), None, "{word:?}");
+            assert!(pasted_untrusted_folder(word, true).is_err(), "{word:?}");
+            assert_eq!(
+                pasted_untrusted_word(word, false),
+                Some(shell_quote_if_needed(word)),
+                "{word:?}"
+            );
+        }
+        for word in [
+            "team",
+            "a & calc",
+            "a | b > c ^ (d)",
+            "it's",
+            "it\u{2019}s \u{2018}so\u{2019}",
+            "'; calc; '",
+            "@team; #x",
+            "C:\\caf\u{e9} et th\u{e9}",
+        ] {
+            assert_eq!(
+                pasted_untrusted_word(word, true),
+                Some(pasted_command_word(word, true)),
+                "{word:?}"
+            );
+        }
+    }
+
+    /// PRD #2828: for a folder no pasted command can hold, the person is told
+    /// which folders to rename, all of them at once, and for which characters,
+    /// never to go into one. A share cannot be renamed, so there it is another
+    /// path to the project.
+    #[test]
+    fn a_folder_no_command_can_hold_is_one_to_rename() {
+        for (path, expected) in [
+            (
+                r"\\?\C:\$x & calc",
+                r"rename the folder C:\$x & calc, whose name has a character a Windows terminal could misread ($), trying again if Windows says a folder is in use",
+            ),
+            (
+                r"C:\work\100% $a $b\sub",
+                r"rename the folder C:\work\100% $a $b, whose name has characters a Windows terminal could misread (% and $), trying again if Windows says a folder is in use",
+            ),
+            (
+                "C:\\a\u{202e}b`\u{201c}",
+                "rename the folder C:\\a\u{202e}b`\u{201c}, whose name has characters a Windows \
+                 terminal could misread (the invisible \\u{202e}, ` and \u{201c}), trying again if \
+                 Windows says a folder is in use",
+            ),
+            (
+                r"\\?\UNC\wsl$\Ubuntu\home\me\proj",
+                r"open the project by another path than \\wsl$, whose name has a character a Windows terminal could misread ($)",
+            ),
+            (
+                r"\\server\c$\proj",
+                r"open the project by another path than \\server\c$, whose name has a character a Windows terminal could misread ($)",
+            ),
+            (
+                r"\\server\share\$a",
+                r"rename the folder \\server\share\$a, whose name has a character a Windows terminal could misread ($), trying again if Windows says a folder is in use",
+            ),
+            (
+                r"C:\$a\b\100%\$c\d",
+                r"rename the folders C:\$a\b\100%\$c, C:\$a\b\100% and C:\$a, whose names have characters a Windows terminal could misread ($ and %), trying again if Windows says a folder is in use",
+            ),
+            (
+                r"\\server\c$\100%\proj",
+                r"rename the folder \\server\c$\100% and open the project by another path than \\server\c$, whose names have characters a Windows terminal could misread ($ and %), trying again if Windows says a folder is in use",
+            ),
+        ] {
+            assert_eq!(
+                pasted_untrusted_folder(path, true).unwrap_err(),
+                expected,
+                "{path:?}"
+            );
+            assert!(pasted_untrusted_folder(path, false).is_ok(), "{path:?}");
+        }
+        assert_eq!(
+            pasted_untrusted_folder(r"\\?\C:\a b", true).as_deref(),
+            Ok(r#""C:\a b""#)
+        );
+    }
+
+    #[test]
+    fn a_pasted_program_keeps_its_drive_outside_the_quotes() {
+        for (path, expected) in [
+            (r"C:\u\deck.exe", Some(r"C:\u\deck.exe")),
+            (
+                r"C:\Program Files\deck.exe",
+                Some(r#"C:\"Program Files\deck.exe""#),
+            ),
+            (r"\\srv\a b\deck.exe", Some(r#"\\"srv\a b\deck.exe""#)),
+            (r"C:\$x\deck.exe", None),
+            ("deck.exe", None),
+        ] {
+            assert_eq!(pasted_windows_program(path).as_deref(), expected, "{path}");
+        }
     }
 
     /// Scenario: a pin outside every build tree that is a symlink is kept only
@@ -5753,6 +6159,52 @@ mod tests {
             !is_live_durable_install(&to_deps),
             "a symlink into a cargo deps/ dir is cargo build output once resolved"
         );
+    }
+
+    /// Cargo 1.100 makes neither `.fingerprint/` nor `deps/` in a profile
+    /// directory. A build in a custom target dir is still recognised, by the
+    /// `.cargo-lock` cargo keeps there, and so is a harness under `build/`.
+    #[test]
+    fn is_build_artifact_path_reads_the_cargo_1_100_layout_in_a_custom_target_dir() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let profile = dir.path().join("custom-target/dev-profile");
+        let out = profile.join("build/dot-agent-deck/0123456789abcdef/out");
+        std::fs::create_dir_all(&out).expect("create build unit");
+        let deck = profile.join("dot-agent-deck");
+        let harness = out.join("dot_agent_deck-0123456789abcdef");
+        assert!(!is_build_artifact_path(&deck), "nothing of cargo's yet");
+        std::fs::write(profile.join(".cargo-lock"), b"").expect("seed .cargo-lock");
+        assert!(is_build_artifact_path(&deck));
+        assert!(is_build_artifact_path(&harness));
+    }
+
+    /// A harness is recognised in the layout cargo used before 1.100 and in the
+    /// one it uses since, and nothing is that only resembles either.
+    #[test]
+    fn is_cargo_test_harness_reads_both_cargo_layouts() {
+        let profile = Path::new("/t/debug");
+        for harness in [
+            "deps/dot_agent_deck-0123456789abcdef",
+            "build/dot-agent-deck/0123456789abcdef/out/dot_agent_deck-0123456789abcdef",
+        ] {
+            let exe = profile.join(harness);
+            assert!(is_cargo_test_harness(&exe), "{harness}");
+            assert_eq!(
+                exe.parent().and_then(cargo_harness_profile_dir),
+                Some(profile)
+            );
+        }
+        for other in [
+            "dot-agent-deck",
+            "deps/dot-agent-deck-linux-amd64",
+            // The deck itself, as cargo leaves it in its own build unit.
+            "build/dot-agent-deck/0123456789abcdef/out/dot_agent_deck",
+            "build/dot-agent-deck/release/out/dot_agent_deck-0123456789abcdef",
+            "pkg/dot-agent-deck/0123456789abcdef/out/dot_agent_deck-0123456789abcdef",
+            "out/dot_agent_deck-0123456789abcdef",
+        ] {
+            assert!(!is_cargo_test_harness(&profile.join(other)), "{other}");
+        }
     }
 
     /// Scenario: when a pin's target cannot be resolved, the resolved half of

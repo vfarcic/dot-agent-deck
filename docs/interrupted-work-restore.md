@@ -8,13 +8,13 @@ Restore is offered for an item with an agent: one you started, a unit, or an orc
 
 - **Restore and continue**: the agent comes back and picks up where it stopped, first checking what already happened if its last turn was cut off.
 - **Restore only**: the agent comes back and waits until you tell it to continue.
-- **Start over in this worktree**: offered when the agent cannot be restored with its conversation. The deck starts its command again in the same folder as a new agent with no memory of the conversation. A dispatched unit, or the lead of a dispatched team, gets its saved task again as its first message; your own agent gets no task. Read the branch before you let it repeat anything.
+- **Start over in this worktree**: offered when the agent cannot be restored with its conversation. The deck runs its command again in the same folder, as a new agent without that conversation. A dispatched unit gets its saved task again, and a dispatched team's lead also its role and team; a team's worker and your own agent get no task. Read the branch before you let it repeat anything.
 
 The agent appears under the same name, as a row on the desktop dashboard and a card in the TUI, and the item leaves the list once all its agents are back.
 
 ### What the restored agent is told
 
-The deck sends a restored agent one message saying the deck restarted and resumed its session. After **Restore and continue** it asks the agent to check the current state (`git status`, `git log`, and whether anything was already pushed, opened or sent) and continue without repeating work; after **Restore only**, to do nothing until you tell it to continue. A team member is also told its pane, role, who it reports to and what it still owes. A started-over agent gets no such message.
+The deck sends a restored agent one message saying the deck restarted and resumed its session. After **Restore and continue** it asks the agent to check the current state first and continue without repeating work; after **Restore only**, to do nothing until you tell it to continue. A team member is also told its pane, role, who it reports to and what it still owes. A started-over agent gets no such message.
 
 ### Desktop app and TUI
 
@@ -28,7 +28,7 @@ Both clients use the same keys in the **Interrupted work** list (`I`):
 | `w` | **Start over in this worktree**, when offered |
 | `Esc`, `q` or `n` | Leave without restoring |
 
-The question names the agent, says why one can only start over, and warns `Its branch has an open pull request, which the agent may change.` when it found one. When the restore works the list closes; when it does not, the list says why ([When an agent is not restored](#when-an-agent-is-not-restored)). The desktop dialog also has a **Restore** button, and the question shows its choices and **Back** as buttons.
+The question names the agent, says why one can only start over, and warns when its branch has an open pull request. When the restore works the list closes; when it does not, the list says why ([When an agent is not restored](#when-an-agent-is-not-restored)). The desktop dialog has buttons for the same choices.
 
 ### From a shell
 
@@ -74,24 +74,34 @@ When the deck can tell an agent was started in a way a restore cannot use, its r
 
 > Won't come back after a restart: it was started outside the deck's launcher.
 
-It warns when your command or script calls the agent by its full path, replaces `PATH`, or puts a folder holding the agent in front of the others on `PATH`, and when the deck program that put its folder on `PATH` is gone. It cannot see a wrapper that drops arguments or changes the agent's home, so an agent without the warning can still fail to come back. To clear the warning, exit the agent and start it again by its name, without changing `PATH` first.
+It warns when your command or script calls the agent by its full path or changes `PATH` so that another copy is found first, and when the deck program that set `PATH` is gone. It cannot see a wrapper that drops arguments or changes the agent's home, so an agent without the warning can still fail to come back. To clear the warning, exit the agent and start it again by its name, without changing `PATH` first.
 
 The warning can also name the program the deck starts your agents through:
 
 > Won't come back after a restart: the deck's launcher could not be set up or was removed; the deck's log says more. Restart the deck to set it up again.
 
-The agent works, but the deck cannot bring it back with its conversation, so while it runs `dot-agent-deck daemon restart` refuses and names it: `daemon has 1 managed agent(s) running:`, then the agent's number and name. Exit or close that agent first, then run `dot-agent-deck daemon restart`, and start the agent again. `dot-agent-deck daemon restart --force` restarts anyway and ends every agent that would not come back, so use it only once their work is saved. If the warning returns, read the [deck log](troubleshooting.md#enabling-debug-logs): it says why the launcher could not be set up, for example because the disk is full.
+The agent works, but the deck cannot bring it back with its conversation, so while it runs `dot-agent-deck daemon restart` refuses and names it. Exit or close that agent, run `dot-agent-deck daemon restart`, and start the agent again. `--force` restarts anyway and ends every agent that would not come back, so save their work first. If the warning returns, the [deck log](troubleshooting.md#enabling-debug-logs) says why, for example a full disk.
 
 ### Things to know
 
 - **A restored unit reports only to the agent that dispatched it.** If that agent is gone, the report is kept and listed with the unit in Interrupted work.
 - **Claude Code may ask for permissions again** after a restore, even when started to skip them. Answer them in its pane.
 - **Antigravity is restored with a debug log**: the deck empties the file your command names with `--log-file` (or uses one of its own) before the restore.
-- **A prompt on the agent's command line is sent again**, such as `claude "fix the login tests"`.
-- **The old agent must be gone.** The deck restores only once it confirms the old agent stopped, so two copies do not share a conversation.
+- **A prompt on the agent's command line is sent again.**
+- **The old agent must be gone**, so two copies do not share a conversation.
 - **The deck checks again when you choose**: the worktree must still be there and no newer agent may work in the folder. Start over is refused while the branch has an open pull request.
 - **Start over must start a new conversation.** A command with `--continue`, `--resume` or `codex resume` is refused for Start over; remove that option, or restore instead.
 - **One at a time.** While one is starting its agent, another is refused.
+
+### When an agent asks you something first
+
+Claude Code and Codex can ask whether to trust the folder before a conversation starts; Codex can also ask about an update or its hooks. A restored or started-over agent that asks keeps running until you answer, while other agents come back.
+
+The desktop app, the TUI and `interrupted restore` answer `Started <agent>, and it is waiting for your answer in its pane, …`. Open its pane and answer. The agent then gets its message about the restart and carries on as after any restore.
+
+- Until then the item stays listed, and its details say `Started again, and waiting for your answer in its pane.` `interrupted show` and `daemon status` say so too. The item cannot be restored, dismissed or reclaimed meanwhile.
+- If you say no, exit the agent, close its pane or stop the deck, the item offers what it offered before.
+- The deck does not recognise other agents' startup questions: one not back in its conversation in 30 seconds is stopped and reported as not restored.
 
 ### When an agent is not restored
 
@@ -99,11 +109,11 @@ When a check fails, the deck starts nothing. An agent that started but did not c
 
 | What it says | What to do |
 |---|---|
-| The agent cannot be restored with its conversation yet | Use **Start over in this worktree**. |
-| The deck does not know which conversation the agent was in | Use Start over. |
+| The agent cannot be restored with its conversation yet, or the deck does not know which conversation it was in | Use **Start over in this worktree**. |
 | The deck tried to restore the agent's conversation and could not | Use Start over, or dismiss the item. |
 | The deck could not start the agent's program: it may be missing, moved or blocked | Make it start in a terminal again, then restore. |
-| The deck has no record of how the agent was started, or which folder it ran in | Dismiss the item, and start the agent yourself in its folder. |
+| The agent asked you something as it started, and ended before its conversation came back | Try again, and answer the question in its pane ([When an agent asks you something first](#when-an-agent-asks-you-something-first)). |
+| The deck has no record of the agent's command or folder | Dismiss the item, and start the agent yourself in its folder. |
 | The deck cannot confirm the old agent has stopped | Use Start over, or dismiss the item. |
 | The old agent is still running, or another agent is in this conversation now | Stop that agent, then restore again. |
 | The agent's folder was moved, is gone, or others can write to it (`Refused: the agent's folder was moved away, or its path now leads to a different folder.`) | Move the folder or symlink back, or remove others' write access; otherwise dismiss the item and start the agent yourself. |
@@ -114,7 +124,7 @@ When a check fails, the deck starts nothing. An agent that started but did not c
 | The deck could not confirm that the agent started a new conversation | Start the agent yourself, or dismiss the item. |
 | The deck could not confirm that all of it stopped | Find and stop that agent's processes, then try again. |
 | The unit's saved task is not there, or cannot be read safely | Start the agent yourself and give it the task. |
-| `Refused: the team's lead was not started.` | Do what the reason after it says (approve the team with the command it shows, or put the team back in `.dot-agent-deck.toml`), then try again. |
+| `Refused: the lead's team cannot be used.` or `Refused: the team's lead was not started.` | The reason follows. [Approve the team](project-trust.md), or put it back in `.dot-agent-deck.toml` or correct that file, then try again. |
 | The worktree is no longer there | Dismiss the item. |
 | The restart did not stop this agent | Read the report, then dismiss the item. |
 | An older version of the deck started this team member without recording its role, so it cannot come back in its team. | Reclaim or dismiss it, and start the orchestration again. |

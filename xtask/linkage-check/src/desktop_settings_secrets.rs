@@ -69,7 +69,7 @@
 //!
 //! It lives here rather than in vitest for the reason the palette guards do:
 //! these tests run under `cargo test-fast` (via `--workspace`, CLAUDE.md rule
-//! 5) and in the CI `build` job, which is one of the four **required** checks.
+//! 5) and in the CI `build` job, which is one of the **required** checks.
 //! `desktop-web`, where a vitest guard would run, is advisory — so a guard
 //! there can be merged past, which is the failure mode a credential boundary
 //! cannot afford. The runtime behaviour of `normalizeDesktopSettings` *is* also
@@ -475,7 +475,7 @@ const PINNED_STORAGE_KEYS: [(&str, &str, bool); 7] = [
         "dot-agent-deck.desktop.dashboard-filter.v1",
         true,
     ),
-    // PRD #2374 — the agent dashboard's Table | Cards choice, remembered per
+    // PRD #2374 — the agent dashboard's Table | Fleet choice, remembered per
     // window as the column choice is: it describes this display, holds one of
     // two fixed words, and no credential or project content. Unscoped because
     // the PRD names the key exactly; a fixture preview sharing it with a live
@@ -485,12 +485,13 @@ const PINNED_STORAGE_KEYS: [(&str, &str, bool); 7] = [
         "dot-agent-deck.overview.mode",
         false,
     ),
-    // Issue #2418 — which cards' trees are open in the Cards view, per window,
-    // mirroring the mode key above: it describes this display and holds the
-    // cards' identities (a deck's opaque token, a daemon instance id and a card
-    // key of pane and agent ids), no credential and no project content. Keys
-    // of cards their daemon no longer lists are pruned.
-    ("CARDS_OPEN_STORAGE_KEY", "dot-agent-deck.cards.open", false),
+    // Issue #3013 — what the removed Cards view stored. The app only deletes
+    // it, so a window that had the view keeps nothing of it.
+    (
+        "REMOVED_CARDS_OPEN_STORAGE_KEY",
+        "dot-agent-deck.cards.open",
+        false,
+    ),
     // Issue #2663 — the agent last chosen in Add a deck's picker, so it is
     // pre-selected next time: one agent registry id (`claude`, `codex`, …),
     // no credential and no project content. Unscoped: a fixture preview
@@ -1469,8 +1470,8 @@ pub struct SampleSettings {
              (issue #827):\n\n{}\n\nPRD #803's rule is that a secret goes in neither \
              `desktop.toml` nor `localStorage`. If this key is legitimate, add it to \
              PINNED_STORAGE_KEYS — and read the criterion in \
-             `docs/develop/desktop-gui.md` first, because an app preference belongs in \
-             `desktop.toml` and project content is waiting on #819.",
+             `docs/develop/desktop-gui-ownership.md` first, because an app preference \
+             belongs in `desktop.toml` and project content belongs to the daemon.",
             offenders.join("\n")
         );
 

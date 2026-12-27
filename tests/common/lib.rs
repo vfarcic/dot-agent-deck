@@ -1204,9 +1204,8 @@ impl TuiDeck {
         // free — this used to say it costs one failed substring search, and the
         // matcher can instead drive repeated bounded continuation scans
         // wherever the value shares a prefix with rendered bytes. Realistic
-        // artifacts stay in the hundreds of milliseconds; the adversarial shape
-        // measured in `docs/develop/e2e-lanes.md` is ~25 s for 1.6 MB, and
-        // #810 carries the indexed rewrite and the fail-closed cost budget.
+        // artifacts stay in the hundreds of milliseconds, and a scan that
+        // exhausts the per-artifact cost budget (#810) withholds the artifact.
         if let Some(key) = anthropic_api_key() {
             recording_redactions.extend(api_key_recording_redactions(&key));
         }
@@ -6915,8 +6914,8 @@ pub(crate) fn claude_scratch_login(
 /// stricter than the CLI, exactly as claude's was.
 ///
 /// It is offered ONLY for an `anthropic/…` test model, and that restriction is
-/// load-bearing rather than cautious: `inherit_pass` forwards
-/// `ANTHROPIC_API_KEY` and nothing else, so accepting an Anthropic key for an
+/// load-bearing rather than cautious: `inherit_pass` forwards the Anthropic
+/// and Gemini keys and no OpenAI one, so accepting an Anthropic key for an
 /// OpenAI-backed model would open the gate on a credential the spawned agent
 /// could not use — turning a clean skip into a failure deep in a PTY wait,
 /// which is the outcome this whole family of checks exists to prevent. What
@@ -7250,6 +7249,97 @@ pub fn codex_test_model() -> &'static str {
 pub(crate) fn codex_probe_refused_model(lower_output: &str) -> bool {
     lower_output.contains("model is not supported when using codex")
         || lower_output.contains("model not found")
+}
+
+/// What [`check_codex_available`]'s one-turn probe showed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CodexProbeOutcome {
+    /// Codex exited 0 and gave the requested reply.
+    Answered,
+    /// Codex refused the model ([`codex_probe_refused_model`]).
+    ModelRefused,
+    /// Anything else: a rejected login, the network, a quota.
+    Failed,
+}
+
+/// The reply [`check_codex_available`]'s probe asks for.
+pub(crate) const CODEX_PROBE_ANSWER: &str = "CODEX_AUTH_OK";
+
+/// Judge a finished probe from whether it exited 0, its last message and its
+/// whole output.
+///
+/// **An exit of 0 with the requested reply is a working login, whatever else
+/// the output says.** The output carries a random session id, and until
+/// 2026-12-25 a `401` anywhere in it read as a rejected login. Of 36 probes
+/// started twelve at a time that day, all 36 answered, and that match would
+/// have refused one, for session id `01a2ace8-997d-7401-874d-e4dd2d788ce3`. No status is matched for
+/// the other outcomes either: they are one skip, whose reason shows the output
+/// ([`probe_failure_evidence`]).
+pub(crate) fn codex_probe_outcome(
+    exited_ok: bool,
+    model_reply: &str,
+    output: &str,
+) -> CodexProbeOutcome {
+    match (exited_ok, model_reply.contains(CODEX_PROBE_ANSWER)) {
+        (true, true) => CodexProbeOutcome::Answered,
+        (_, false) if codex_probe_refused_model(&output.to_ascii_lowercase()) => {
+            CodexProbeOutcome::ModelRefused
+        }
+        _ => CodexProbeOutcome::Failed,
+    }
+}
+
+/// What a failed preflight probe showed, for its skip reason: the exit status
+/// and the last lines of its output, at most [`PROBE_EVIDENCE_LINES`] and
+/// [`PROBE_EVIDENCE_BYTES`].
+///
+/// Credentials go before the bounds are applied, since a bound that cut one
+/// first would leave a piece that matches nothing: the registered values
+/// ([`redact_credentials_for_output`]), then anything shaped like a key
+/// ([`redact_key_shaped`]), because a CLI can print a value no importer read.
+pub(crate) fn probe_failure_evidence(status: &str, output: &str) -> String {
+    let clean = redact_key_shaped(&redact_credentials_for_output(output));
+    let lines: Vec<&str> = clean
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return format!("The probe ended with {status} and no output.");
+    }
+    let tail = lines[lines.len().saturating_sub(PROBE_EVIDENCE_LINES)..].join("\n");
+    let mut start = tail.len().saturating_sub(PROBE_EVIDENCE_BYTES);
+    while !tail.is_char_boundary(start) {
+        start += 1;
+    }
+    format!(
+        "The probe ended with {status}. The end of its output:\n{}",
+        &tail[start..]
+    )
+}
+
+const PROBE_EVIDENCE_LINES: usize = 12;
+const PROBE_EVIDENCE_BYTES: usize = 1200;
+
+/// Replace every word that starts like an API key (`sk-`) or a JWT (`eyJ`). A
+/// word is a run of the characters those are written in, plus the `*` a
+/// provider masks one with.
+fn redact_key_shaped(text: &str) -> String {
+    let in_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '*');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let word = in_word(first);
+        let end = rest.find(|c| in_word(c) != word).unwrap_or(rest.len());
+        let (run, after) = rest.split_at(end);
+        if run.starts_with("sk-") || run.starts_with("eyJ") {
+            out.push_str("[REDACTED-CREDENTIAL]");
+        } else {
+            out.push_str(run);
+        }
+        rest = after;
+    }
+    out
 }
 
 /// Env var that overrides [`pi_test_model`], as `<provider>/<model>` — e.g.
@@ -7650,7 +7740,8 @@ pub fn check_pi_available() -> Result<(), String> {
     if !status.success() || !output.contains("PI_AUTH_OK") {
         return Err(format!(
             "Pi could not complete a one-turn probe on {model} (expired login, network or \
-             quota); run `pi` and `/login`, or set {PI_TEST_MODEL_ENV}"
+             quota); run `pi` and `/login`, or set {PI_TEST_MODEL_ENV}. {}",
+            probe_failure_evidence(&status.to_string(), &output)
         ));
     }
     Ok(())
@@ -7690,8 +7781,8 @@ pub fn check_pi_available() -> Result<(), String> {
 ///   red above stops recurring.
 /// * It is the only provider the harness can authorise **from the environment
 ///   alone**, with no credential file on the host. [`INHERIT_PASS`] is
-///   `["PATH", ANTHROPIC_API_KEY_ENV]` — that key and nothing else crosses the
-///   `TuiDeck` `env_clear` — so with an `anthropic/…` default a host holding
+///   `PATH`, that key and `GEMINI_API_KEY`, and it is what crosses the
+///   `TuiDeck` `env_clear`, so with an `anthropic/…` default a host holding
 ///   just that key can now RUN this coverage where it previously skipped. See
 ///   [`opencode_env_key_authorises`], whose provider match this default now
 ///   satisfies instead of being the case it excludes. An `openai/…` or
@@ -8244,13 +8335,14 @@ pub fn check_codex_available() -> Result<(), String> {
         ])
         .arg("--output-last-message")
         .arg(final_message.path())
-        .arg("Reply with exactly CODEX_AUTH_OK and do not use tools.")
+        .arg(format!(
+            "Reply with exactly {CODEX_PROBE_ANSWER} and do not use tools."
+        ))
         .env("CODEX_HOME", &codex_home);
     let (probe_status, probe_text) = run_codex_preflight(&mut probe, deadline)?;
     let Some(probe_status) = probe_status else {
         return Err(timed_out("codex exec"));
     };
-    let lower = probe_text.to_ascii_lowercase();
     let model_reply = std::fs::read_to_string(final_message.path()).unwrap_or_default();
     // Issue #656: a refused MODEL fails the test instead of skipping it. By this
     // point Codex is installed and logged in, so the developer has what these
@@ -8259,7 +8351,8 @@ pub fn check_codex_available() -> Result<(), String> {
     // skipped test as passed and hides its `SKIP:` line, which is how the
     // previous default ran no Codex coverage on every ChatGPT-login host while
     // reporting green. A credential, network or quota failure still skips below.
-    if !model_reply.contains("CODEX_AUTH_OK") && codex_probe_refused_model(&lower) {
+    let outcome = codex_probe_outcome(probe_status.success(), &model_reply, &probe_text);
+    if outcome == CodexProbeOutcome::ModelRefused {
         discard_previous_recording(&current_test_name());
         panic!(
             "Codex is installed and logged in (auth_mode {:?}), but it refused model {:?}, so \
@@ -8273,23 +8366,14 @@ pub fn check_codex_available() -> Result<(), String> {
             CODEX_TEST_MODEL_API_KEY_DEFAULT,
         );
     }
-    if !probe_status.success()
-        || !model_reply.contains("CODEX_AUTH_OK")
-        || [
-            "401",
-            "unauthorized",
-            "not logged in",
-            "authentication required",
-        ]
-        .iter()
-        .any(|marker| lower.contains(marker))
-    {
+    if outcome != CodexProbeOutcome::Answered {
         return Err(format!(
             "Codex could not complete a one-turn probe on model {} with the current \
              authentication (expired login, network or quota). Run `codex login status`, \
-             and if the model is the problem set {} to one these credentials can reach",
+             and if the model is the problem set {} to one these credentials can reach. {}",
             codex_test_model(),
             CODEX_TEST_MODEL_ENV,
+            probe_failure_evidence(&probe_status.to_string(), &probe_text),
         ));
     }
     Ok(())
@@ -9552,7 +9636,7 @@ pub(crate) enum CredentialScope {
     /// values out of every artifact a developer reads, which is a certain harm
     /// against a narrow one; the residual is real and is covered by the
     /// blocklist framing in
-    /// `docs/develop/e2e-lanes.md` rather than argued away. The way out, if it
+    /// `docs/develop/e2e-credentials.md` rather than argued away. The way out, if it
     /// is ever worth taking, is to widen the high-confidence name fragments or
     /// to treat short values exact-only when the surrounding context is strong
     /// — not to drop the floor globally.
@@ -13011,12 +13095,6 @@ impl EventSub {
     /// once the subscription is provably live, like that one.
     pub fn subscribe(attach_socket: &Path) -> Self {
         Self::open(attach_socket, false).expect("open SubscribeEvents stream")
-    }
-
-    /// [`Self::subscribe`], opted into the agent-card doorbells (PRD #2374),
-    /// which a plain subscription is never sent.
-    pub fn subscribe_with_agent_cards(attach_socket: &Path) -> Self {
-        Self::open(attach_socket, true).expect("open SubscribeEvents stream")
     }
 
     /// Send a `SubscribeEvents` request, read the `KIND_RESP` ack synchronously

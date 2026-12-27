@@ -8,7 +8,7 @@ import { expect, test, type Page } from "@playwright/test";
  * answer them at all:
  *
  * - **The two-column row convention** is GEOMETRY. The house rule
- *   (`docs/develop/desktop-gui.md`) is a fixed 132px label column, a 16px
+ *   (`docs/develop/desktop-gui-settings.md`) is a fixed 132px label column, a 16px
  *   gutter, then the control — so every row's control starts at the same x and a
  *   panel of settings reads as two columns rather than a ragged stack. jsdom
  *   computes no boxes, so the only thing it could assert is that a class name

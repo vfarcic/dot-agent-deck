@@ -23,7 +23,7 @@ import { defineConfig, devices } from "@playwright/test";
  * WebKit source tree (the binary it launches on Linux is `minibrowser-gtk`,
  * WebKit's GTK port), so it answers WebCore and JavaScriptCore questions the
  * way WebKit answers them. It is NOT the distribution's WebKitGTK, not
- * WKWebView, and not a Tauri window; see `docs/develop/desktop-gui.md` for what
+ * WKWebView, and not a Tauri window; see `docs/develop/desktop-gui-browser-tier.md` for what
  * that leaves uncovered.
  *
  * **No retries, on purpose.** A retry turns a flake into a green tick and

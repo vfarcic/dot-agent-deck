@@ -1704,10 +1704,11 @@ mod tests {
         let cmd = crate::platform::exe_lookup::system_program("cmd.exe").unwrap();
         assert_eq!(untrusted_path_writer(&cmd), None, "what Windows ships");
 
-        let drive = std::path::PathBuf::from(std::env::var_os("SystemDrive").unwrap());
+        let mut drive = std::env::var_os("SystemDrive").unwrap();
+        drive.push(r"\");
         for parent in [
             std::path::PathBuf::from(std::env::var_os("ProgramData").unwrap()),
-            drive.join(r"\"),
+            std::path::PathBuf::from(drive),
         ] {
             let dir = parent.join(format!("dad-test-{}", std::process::id()));
             let _remove = Remove(dir.clone());

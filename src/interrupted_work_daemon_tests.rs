@@ -1977,6 +1977,7 @@ fn a_dismissal_of_items_with_oversized_names_fits_its_reply() {
                     boot: None,
                     elevated: None,
                     launch_nonce: None,
+                    restore_of: None,
                     outside_launcher: false,
                     seat: None,
                 },
@@ -2064,6 +2065,7 @@ fn a_teams_agent_on_a_disk_that_suits_no_team_is_not_said_to_come_back() {
                     boot: None,
                     elevated: None,
                     launch_nonce: None,
+                    restore_of: None,
                     outside_launcher: false,
                     seat: of_a_team.then(|| crate::launch_records::RoleSeat {
                         role_index: 0,
@@ -2112,6 +2114,7 @@ fn a_silent_folder_costs_only_its_own_row_the_verdict() {
         let disk_answers = seams::arm_silent(&folders[1]);
         let verdicts = async |within| {
             let mut agents = folders.each_ref().map(|folder| ItemAgent {
+                waiting: None,
                 attempt: AttemptId::new(RUN, 1).unwrap(),
                 name: None,
                 agent_type: None,
@@ -3043,6 +3046,7 @@ fn journal_restore_291_an_agent_a_person_dealt_with_is_not_called_not_brought_ba
                     how,
                     session: None,
                     auto: false,
+                    task_held: false,
                 },
             );
         }

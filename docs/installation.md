@@ -178,7 +178,7 @@ To pin a release, append its tag: `github:vfarcic/dot-agent-deck/<tag>`. Tags fr
 {
   inputs.dot-agent-deck.url = "github:vfarcic/dot-agent-deck";
   # Optional: build against your nixpkgs instead of the one this flake pins.
-  # Your nixpkgs must then carry rustc 1.99.1 or newer.
+  # Your nixpkgs must then carry rustc 1.100.1 or newer.
   inputs.dot-agent-deck.inputs.nixpkgs.follows = "nixpkgs";
 
   # NixOS
@@ -189,7 +189,7 @@ To pin a release, append its tag: `github:vfarcic/dot-agent-deck/<tag>`. Tags fr
 }
 ```
 
-**Via the overlay**, to reach it as `pkgs.dot-agent-deck` (it builds against your nixpkgs, which needs rustc 1.99.1 or newer):
+**Via the overlay**, to reach it as `pkgs.dot-agent-deck` (it builds against your nixpkgs, which needs rustc 1.100.1 or newer):
 
 ```nix
 {
@@ -238,7 +238,7 @@ Change `settings` and `keybindings` rather than editing the files or running `do
 
 ## Build from Source
 
-Requires Rust 1.99.1 or newer.
+Requires Rust 1.100.1 or newer.
 
 ```bash
 git clone https://github.com/vfarcic/dot-agent-deck.git
@@ -325,6 +325,8 @@ The columns are tab-separated (`column -t -s $'\t'` aligns them). `-` means no v
 | `LABEL` | The pane's display name. |
 | `CWD` | The directory the agent was started in. |
 
+An agent the deck started again that [waits for your answer](interrupted-work-restore.md#when-an-agent-asks-you-something-first) gets a line under the table: its pane id, then `Started again, and waiting for your answer in its pane.`
+
 With no agents it prints `no managed agents` and exits 0.
 
 ### JSON for scripts
@@ -347,6 +349,7 @@ dot-agent-deck daemon status --json
 
 - `schema_version` increases when a field is removed or changes meaning; new fields can appear without it, so ignore keys you do not recognise.
 - Every field except `agent_id` is omitted when it has no value, so read with a fallback, for example `jq -r '.agents[] | "\(.pane_id)\t\(.status // "unknown")\t\(.active_tool.name // "-")"'`.
+- `restore_waiting` is `true` for an agent the deck started again that waits for your answer in its pane, and omitted otherwise.
 - With no agents it prints `{"schema_version":2,"agents":[]}` and exits 0. Neither form includes prompt text or tool arguments.
 
 ### When the daemon is unreachable

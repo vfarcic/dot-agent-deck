@@ -5,12 +5,13 @@
 // under `desktop/e2e` structurally cannot reach — it drives the built web
 // bundle with fixture data, so it has no IPC, no `desktop://` event stream, no
 // daemon and no PTY — and nothing is here that the browser tier already
-// answers. `docs/develop/desktop-gui.md` ("The driver tier") has what these
+// answers. `docs/develop/desktop-gui-driver-tier.md` has what these
 // cover and, at the same length, what they do not.
 
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { type Deck, waitFor, withDeck } from "./harness.ts";
 import { CONTROL, ENTER, type Element, META, SHIFT } from "./webdriver.ts";
@@ -20,9 +21,11 @@ const connected = '[data-testid="daemon-group"][data-deck-connected="yes"]';
 /// Scenario: open the real window with no daemon on its socket and see the
 /// overview say the deck is disconnected, then start a real daemon on that
 /// socket and see the same window connect to it by itself — deck counter 1/1,
-/// connected lamp, a daemon identity and the empty-deck note.
+/// connected lamp, a daemon identity and the empty-deck note. The GitHub
+/// sign-in an older version left in the app's data directory is gone by then.
 test("handshake_001 the window connects to a daemon that appears after it opened", async () => {
-  await withDeck("handshake_001", { daemonFirst: false }, async (deck) => {
+  const oldSignIn = "pr-browser/cookies";
+  await withDeck("handshake_001", { daemonFirst: false, appData: { [oldSignIn]: "user_session" } }, async (deck) => {
     // The disconnected screen is the answer to a real `desktop_bootstrap`
     // connect-only probe over IPC, which found nothing on the sandbox socket.
     await deck.element('[data-testid="overview-disconnected"]', "the overview's disconnected note");
@@ -42,6 +45,9 @@ test("handshake_001 the window connects to a daemon that appears after it opened
     // The daemon's own snapshot says it runs no agents, and the window says so.
     await deck.element('[data-testid="overview-first-run"]', "the no-agents-yet note from the daemon's snapshot");
     assert.equal(await deck.session.find('[data-testid="overview-disconnected"]'), null);
+
+    // Issue #3015: the start deleted the old in-app GitHub sign-in.
+    await waitFor("the old GitHub sign-in to be deleted", async () => !existsSync(dirname(join(deck.appDataDir, oldSignIn))));
   });
 });
 

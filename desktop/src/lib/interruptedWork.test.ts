@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as words from "./interruptedWork";
-import type { InterruptedItem, ItemAgent, RestoreVerdict, StartOverOutcome } from "./interruptedWork";
+import type { InterruptedItem, InterruptedList, ItemAgent, RestoreVerdict, StartOverOutcome } from "./interruptedWork";
 
 /**
  * PRD #1790 stage 2 (decision D2, CLAUDE.md rule 22) — the desktop's copy of
@@ -29,7 +29,7 @@ const COPIED = [
   "REFUSED_AGENT_CALLER", "REFUSED_BAD_REQUEST", "REFUSED_TOO_LARGE", "REFUSED_UNREADABLE", "REFUSED_INCOMPLETE_READ", "REFUSED_NOT_LISTED",
   "REFUSED_AMBIGUOUS", "REFUSED_PLAIN_AGENT", "REFUSED_NO_WORKTREE", "REFUSED_NOT_LINKED_WORKTREE", "REFUSED_BRANCH_MISMATCH", "REFUSED_NOT_OWNED", "REFUSED_NEWER_RUN",
   "REFUSED_OWNER_UNCONFIRMED",
-  "REFUSED_STILL_IN_USE", "REFUSED_IN_USE_UNKNOWN", "REFUSED_NOT_RECORDED", "REFUSED_BEING_RESTORED", "REFUSED_UNKNOWN",
+  "REFUSED_STILL_IN_USE", "REFUSED_IN_USE_UNKNOWN", "REFUSED_NOT_RECORDED", "REFUSED_BEING_RESTORED", "REFUSED_WAITING_FOR_ANSWER", "REFUSED_UNKNOWN",
   "NOTHING_INTERRUPTED", "LIST_INCOMPLETE", "LIST_REFRESH_FAILED", "INTERRUPTED_UNREAD", "LABEL_BRANCH", "LABEL_WORKTREE", "LABEL_FOLDER", "LABEL_STARTED_BY", "LABEL_LAST_ENTRY",
   "LABEL_GIT", "LABEL_REPORT", "LABEL_PROGRESS", "ITEM_CUT", "LABEL_NESTED_WORKTREE", "REPORT_CUT", "REPORT_UNREADABLE", "NOTHING_DISMISSED",
   "UNSUPPORTED", "DAEMON_FAILED", "DISMISS_STOPPED_REPLACED", "DISMISS_STOPPED_FAILED",
@@ -38,7 +38,7 @@ const COPIED = [
   "RESTORE_VERDICT_RESUME", "RESTORE_UNSUPPORTED", "RESTART_NOTE_NOT_SENT",
   "SAVED_TASK_NOT_SENT", "RESTORE_NOT_RECORDED", "NOTHING_RESTORED",
   "RESTORE_WOULD", "START_OVER_WOULD", "LABEL_AGENT", "LABEL_ATTEMPT",
-  "RESTORE_PR_OPEN", "NO_AGENT_TO_RESTORE",
+  "RESTORE_PR_OPEN", "NO_AGENT_TO_RESTORE", "AGENT_WAITING",
 ] as const;
 
 describe("the interrupted work wording", () => {
@@ -228,9 +228,10 @@ describe("the interrupted work wording", () => {
     // command-reopens, not-fresh, not-stopped, pr-open, directory-in-use,
     // note-refused, note-not-delivered) + not-recorded (round 3, audit B1)
     // + restore-busy (round 5) + task-not-delivered (PR #2497 review)
-    // + command-prompt (PRD #1790 review R1)
-    // + program-not-started, folder-on-network, team-folder and team-brief (PRD #2828).
-    expect(arms).toHaveLength(45);
+    // + command-prompt (PRD #1790 review R1) + startup-question (issue #3023)
+    // + program-not-started, folder-on-network, team-folder and team-brief (PRD #2828)
+    // + team-not-approved (issue #3025).
+    expect(arms).toHaveLength(47);
     for (const [, variant, literal, constant] of arms) {
       const code = variant.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
       const sentence = literal === undefined ? rustStrings().get(constant) : JSON.parse(`"${literal}"`) as string;
@@ -242,17 +243,37 @@ describe("the interrupted work wording", () => {
 
   /** Scenario: Start over of a dispatched team's lead is refused because the team is not approved, or is gone from the project's configuration. The message is the daemon's own, whole, with the command that approves the team; a control character in it is escaped, and one without end is cut. */
   it("journal/restore/302 shows why a team's lead was not started over", () => {
-    const opening = words.restoreRefusalSentence("team-brief");
-    const said = (message: string) => words.startOverMessage({ refused: { attempt: "runold/1", reason: "team-brief", message } } as StartOverOutcome);
+    const opening = words.restoreRefusalSentence("team-not-approved");
+    const said = (message: string, reason = "team-not-approved") => words.startOverMessage({ refused: { attempt: "runold/1", reason, message } } as StartOverOutcome);
     const command = "dot-agent-deck trust approve /home/dev/code/shop-dispatch-login --orchestration team";
     const unapproved = `${opening} Reason: orchestration 'team' of project /home/dev/code/shop was never approved, so nothing from it was started. Review and approve it from a terminal outside the deck with: ${command}`;
     expect(said(unapproved)).toBe(unapproved);
     expect(said(unapproved)).toContain(command);
     const gone = `${opening} Reason: no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login`;
     expect(said(gone)).toBe(gone);
+    expect(gone).not.toContain("not approved");
+    const unwritten = `${words.restoreRefusalSentence("team-brief")} Reason: the disk is full`;
+    expect(said(unwritten, "team-brief")).toBe(unwritten);
     const long = said(`why\u001b[2J${"x".repeat(5_000)}`);
     expect(long).toContain("why\\u{1b}[2J");
     expect([...long]).toHaveLength(Number(rust.match(/pub const MAX_MESSAGE_CHARS: usize = ([\d_]+);/)?.[1].replace("_", "")) + 1);
     expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("restorePollMs", () => {
+  const list = (phase: string, outcomes: unknown[] = [], agents: unknown[] = []) =>
+    ({ items: [{ agents }], auto_restore: { process: "p", phase, outcomes } }) as unknown as InterruptedList;
+
+  /** Scenario: while the daemon brings agents back the list is read each second; while only an agent waiting for an answer is left, every five; for a settled restore, or another process's, not again. */
+  it("reads a list that only waits for a person less often", () => {
+    const waiting = { attempt: "r/1", agent_id: "1", pane_id: "p1" };
+    expect(words.restorePollMs(list("running"), "p")).toBe(1000);
+    expect(words.restorePollMs(list("running", [{ outcome: "waiting" }], [{ waiting }]), "p")).toBe(1000);
+    expect(words.restorePollMs(list("settled", [{ outcome: "waiting" }]), "p")).toBe(5000);
+    expect(words.restorePollMs(list("settled", [], [{ waiting }]), "p")).toBe(5000);
+    expect(words.restorePollMs(list("settled"), "p")).toBeUndefined();
+    expect(words.restorePollMs(list("running"), "other")).toBeUndefined();
+    expect(words.restorePollMs(undefined, "p")).toBeUndefined();
   });
 });

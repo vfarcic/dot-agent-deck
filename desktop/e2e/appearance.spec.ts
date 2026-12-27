@@ -4,8 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
  * The appearance resolves in the engine that ships, not only in Chromium.
  *
  * PRD #743 verified the dark palette by resolving 399 declarations in
- * `chrome-headless-shell` over CDP, and `docs/develop/desktop-gui.md` records
- * what that could not reach: `color-scheme: light dark` on `<meta>` and
+ * `chrome-headless-shell` over CDP, which left two things unanswered: `color-scheme: light dark` on `<meta>` and
  * `theme-color` with a `media` attribute, "the concrete things Chromium cannot
  * answer for WebKitGTK/WKWebView" (issue #823).
  *
@@ -19,7 +18,7 @@ import { expect, test, type Page } from "@playwright/test";
  * remains answered by NOTHING automated. Issue #953's real-window rung settled
  * why that is not a gap: nothing in this app's Tauri stack reads the page's
  * theme colour, so the packaged app has no such behaviour to test --
- * `docs/develop/desktop-gui.md` ("The driver tier") has the evidence.
+ * `docs/develop/desktop-gui-driver-tier.md` has the evidence.
  *
  * It is deliberately NOT a re-implementation of the palette comparison. The 399
  * declarations are still checked where they were, and the two static guards in

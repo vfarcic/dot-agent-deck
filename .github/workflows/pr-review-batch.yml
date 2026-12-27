@@ -112,10 +112,11 @@ env:
   # authors you trust. Renovate is included because its major bumps are read by
   # a human today, and a verdict lets that read be skipped.
   REVIEW_AUTHORS: vfarcic prageethw app/renovate
-  # Whose pull requests the App will VOTE on. Renovate is a ruleset bypass actor
-  # and merges without any approval, so a vote on its PRs changes no mechanism —
-  # it is a visible signal, nothing more. Kept deliberately separate from the
-  # review list so widening one never silently widens the other.
+  # Whose pull requests the App will VOTE on. Renovate is a ruleset bypass actor,
+  # so its automerge groups merge without any approval. The updates renovate.json
+  # holds as `manual-review` do not automerge: this vote is the approval they
+  # wait for (issue #3031). Kept deliberately separate from the review list so
+  # widening one never silently widens the other.
   VOTE_AUTHORS: vfarcic prageethw app/renovate
 
 jobs:

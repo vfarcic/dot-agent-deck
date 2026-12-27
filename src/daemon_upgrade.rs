@@ -1619,12 +1619,23 @@ impl DaemonPort for WireDaemonPort {
         &self,
         req: &RestartDaemonRequest,
     ) -> Result<GatedQuery<RestartDaemonReply>, PortError> {
-        // PRD #2828: asked before anything stops.
-        if req.successor == RestartSuccessor::ClientSpawns
+        // PRD #2828: asked before anything stops, and only on Windows, where
+        // the answer can refuse. A daemon that gives no pid in time lets the
+        // restart go on, as one whose pid can't be read does: this only spares
+        // a program in one of the daemon's own panes from ending with it, and
+        // refusing here would keep every other program from restarting a
+        // daemon that is slow to accept.
+        if cfg!(windows)
+            && req.successor == RestartSuccessor::ClientSpawns
             && let Some(local) = &self.local
             && let Some(why) = self
                 .handle
-                .block_on(crate::daemon_stop::serving_pid(local))
+                .block_on(async {
+                    let pid = crate::daemon_stop::serving_pid(local);
+                    tokio::time::timeout(LOCAL_PROBE_TIMEOUT, pid).await
+                })
+                .ok()
+                .flatten()
                 .and_then(crate::daemon_stop::would_end_with_daemon)
         {
             return Err(PortError::Other(why.to_string()));
@@ -2656,6 +2667,50 @@ mod tests {
             matches!(&restarted, Err(PortError::ReplyUnreadable(_))),
             "{restarted:?}"
         );
+        drop(port);
+        rt.shutdown_background();
+    }
+
+    /// PRD #2828 (PR #2945 review): on Unix the check whether this program would
+    /// end with the daemon can't refuse, so it opens no connection of its own.
+    /// The first one the daemon gets carries a request.
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_on_unix_asks_the_daemon_nothing_beforehand() {
+        use crate::daemon_client::LocalEndpoint;
+        use crate::daemon_protocol::{KIND_REQ, read_frame};
+        use std::os::unix::fs::PermissionsExt;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("first.sock");
+        let listener = {
+            let _guard = rt.enter();
+            crate::daemon_protocol::bind_attach_listener(&path).expect("bind the daemon")
+        };
+        let first = rt.spawn(async move {
+            let mut stream = listener.accept().await.expect("a connection");
+            // Its answer is lost, which ends the restart.
+            matches!(read_frame(&mut stream).await, Ok(Some((KIND_REQ, _))))
+        });
+        let port = WireDaemonPort::new(
+            &Endpoint::Local(LocalEndpoint::at(path)),
+            rt.handle().clone(),
+            Box::new(|| Ok(())),
+        )
+        .unwrap();
+        let request = RestartDaemonRequest {
+            successor: RestartSuccessor::ClientSpawns,
+            ..Default::default()
+        };
+        let restarted = DaemonPort::restart(&port, &request);
+        assert!(restarted.is_err(), "{restarted:?}");
+        assert!(rt.block_on(first).unwrap(), "it carried no request");
         drop(port);
         rt.shutdown_background();
     }

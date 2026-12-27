@@ -1697,6 +1697,20 @@ pub fn is_shim_file(path: &Path) -> bool {
     head(path).is_some_and(|h| is_shim_script(&h))
 }
 
+/// PRD #2828: whether a process that runs `program` is a shim waiting for the
+/// agent it started, and so not that agent, although it has its name. Only on
+/// Windows: elsewhere the shim becomes the agent.
+pub(crate) fn waits_for_an_agent(program: &Path) -> bool {
+    cfg!(windows) && is_shim_file(program)
+}
+
+/// PRD #2828: the program process `pid` runs, for whoever tells an agent by
+/// its program's name. `None` also for a shim that waits for its agent
+/// ([`waits_for_an_agent`]).
+pub(crate) fn agent_program_of(pid: u32) -> Option<PathBuf> {
+    crate::platform::proc::executable_of(pid).filter(|program| !waits_for_an_agent(program))
+}
+
 /// What a file says of itself to [`read_script`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Script {

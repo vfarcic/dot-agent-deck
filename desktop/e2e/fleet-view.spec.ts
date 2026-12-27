@@ -23,7 +23,7 @@ async function dashboard(page: Page, experimental: boolean) {
   const response = await page.goto(`/?fixture=1&state=docs&fleet-view=1${experimental ? "&experimental=1" : ""}`);
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-overview").click();
-  await expect(page.getByRole("radiogroup", { name: "Dashboard view" })).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Dashboard view" })).toHaveCount(experimental ? 1 : 0);
   return response;
 }
 
@@ -372,13 +372,11 @@ test("desktop/fleet-view/042 — the page policy allows the bridge and blocks ag
   expect(resources, "the page must not fetch app-origin scripts, frames, images, styles or fetch endpoints").toEqual([]);
 });
 
-/// Scenario: load the Fleet-capable fixture without experimental enabled and switch between Table and Cards. Fleet is absent and no agent is asked to compose a view.
-test("desktop/fleet-view/014 — Fleet is hidden without the flag and Table/Cards ask no agent", async ({ page }) => {
+/// Scenario: load the Fleet-capable fixture without experimental enabled. The Dashboard shows the Table with no view switch, so Fleet is absent, and no agent is asked to compose a view.
+test("desktop/fleet-view/014 — Fleet is hidden without the flag and the Table asks no agent", async ({ page }) => {
   await dashboard(page, false);
   await expect(page.getByRole("radio", { name: "Fleet", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("radiogroup", { name: "Dashboard view" }).getByRole("radio")).toHaveText(["Table", "Cards"]);
-  await page.getByRole("radio", { name: "Cards", exact: true }).click();
-  await page.getByRole("radio", { name: "Table", exact: true }).click();
+  await expect(page.locator(".overview-row").first()).toBeVisible();
   // Polling/listing can happen while Table is shown; neither may compose.
   expect(await page.evaluate(() => typeof (window as Window & { __dadFixtureFleetView?: FleetHook }).__dadFixtureFleetView?.calls)).toBe("function");
   expect(await calls(page)).toEqual({ requests: [], controls: [] });
@@ -648,6 +646,24 @@ async function publishPage(page: Page, html: string) {
     ];
     hook.push(next);
   }, html);
+}
+
+/// Scenario: a page that says nothing about cursors, or whose own reset clears them, has buttons, a link button, a disabled button and one held by a pressed choice. In Chromium and WebKit the pointer shows a hand over those that work and not-allowed over those that do not (issue #3010).
+for (const [name, reset] of [["no cursor rules", ""], ["a reset", "<style>button { all: unset; }</style>"]] as const) {
+  test(`desktop/fleet-view/057 — a page's buttons show the hand without asking for it (${name})`, async ({ page }) => {
+    await dashboard(page, true);
+    await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+    await publishPage(page, `${reset}<p id="text">Words</p><button id="merge" data-fleet-prompt="Merge #41" data-fleet-decision="pr-41">Merge</button> <button id="hold" data-fleet-prompt="Hold #41" data-fleet-decision="pr-41">Hold</button> <button id="open" data-fleet-open="pr:41">Open</button> <button id="off" data-fleet-prompt="Rerun CI" disabled>Rerun</button> <details><summary id="more">More</summary></details>`);
+    const frame = page.frameLocator("iframe.fleet-page-frame");
+    await pageRead(page);
+    const cursor = (id: string) => frame.locator(`#${id}`).evaluate((el) => getComputedStyle(el).cursor);
+    for (const id of ["merge", "hold", "open", "more"]) expect(await cursor(id), id).toBe("pointer");
+    expect(await cursor("off"), "a disabled button").toBe("not-allowed");
+    expect(await cursor("text"), "text is no control").toBe("auto");
+    await frame.locator("#merge").click();
+    await expect(frame.locator("#hold")).toHaveAttribute("aria-disabled", "true");
+    expect(await cursor("hold"), "a button its decision holds").toBe("not-allowed");
+  });
 }
 
 /** Lists the last press the page made as the deck would while it waits behind a busy dispatcher. */

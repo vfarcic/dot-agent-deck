@@ -234,6 +234,7 @@ fn kept_reports_follow_at_most_max_lineage_works() {
                 how: crate::work_journal::RestoredHow::Resumed,
                 session: None,
                 auto: false,
+                task_held: false,
             },
         );
         let report = format!("r-{n}");
@@ -292,6 +293,7 @@ fn launch(work: &WorkId, attempt: &AttemptId, role: Option<&str>, start: bool) -
         boot: None,
         elevated: None,
         launch_nonce: None,
+        restore_of: None,
         outside_launcher: false,
         seat: role.map(|_| crate::launch_records::RoleSeat {
             role_index: usize::from(!start),
@@ -705,6 +707,7 @@ fn worker_after_unrelinked_restarts() -> (Journal, LaunchRecord) {
                 how: crate::work_journal::RestoredHow::Resumed,
                 session: None,
                 auto: false,
+                task_held: false,
             },
         );
     }

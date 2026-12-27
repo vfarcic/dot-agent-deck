@@ -6,7 +6,7 @@
  */
 import type { FleetDelivery } from "../types";
 import { fleetListedDelivered, fleetPageAnswers, type FleetPageAnswerable } from "./fleetPageAnswer";
-import { DISPLAY_LIMITS, displayText } from "./displayText";
+import { DISPLAY_LIMITS, codePointPrefix, displayText } from "./displayText";
 import { typedFailWords, typedStatus, typedWaitWords } from "./typedDelivery";
 
 /**
@@ -46,7 +46,19 @@ function firstSentence(words: string): string {
 export const FLEET_PAGE_SENDING: FleetPagePressStage = { stage: "sending", words: "", reason: "Sending: waiting for the deck's answer." };
 export const FLEET_PAGE_NOT_CONFIRMED: FleetPagePressStage = { stage: "not-confirmed", words: "Not confirmed", reason: "Not confirmed: the deck's answer was lost, so it may have reached the dispatcher. Check its pane before you press again." };
 const DELIVERED: FleetPagePressStage = { stage: "delivered", words: "", reason: "Delivered to the dispatcher." };
-const NOT_SENT: FleetPagePressStage = { stage: "not-sent", words: "Not sent", reason: "Not sent." };
+
+/** The most characters a button's own words take: a page's button holds a line or two of them. */
+const BUTTON_WORDS_MAX = 120;
+
+/**
+ * A press that was not sent, for `reason`: the button says why in the reason's first part, up to its first sentence or
+ * semicolon, cut when that is long (issue #3007). The whole reason is the button's description, and is in the dock.
+ */
+function notSentStage(reason: string): FleetPagePressStage {
+  const first = firstSentence(reason.split("; ")[0]);
+  const { head, cut } = codePointPrefix(first, BUTTON_WORDS_MAX);
+  return { stage: "not-sent", words: cut ? `${head.trimEnd()}…` : first, reason };
+}
 
 /** `words` with its first letter in capitals: words on a button read as a state, not as part of the button's text. */
 function capitalised(words: string): string {
@@ -88,7 +100,7 @@ export function fleetTypedNotSent(typedState: string | undefined): string | unde
   return typedState === "failed" ? "Not sent: the deck could not deliver it. Check the dispatcher's pane before you send it again." : undefined;
 }
 
-/** Why a press was refused, as its button says it: the reason given for it, cleaned as the deck's other text is. */
+/** Why a press was not sent, as its button says it: the reason given for it, cleaned as the deck's other text is. */
 function refusedReason(why: string | undefined): string {
   const shown = displayText(why ?? "", DISPLAY_LIMITS.title).trim();
   if (shown === "") return "Not sent: the deck refused it.";
@@ -101,14 +113,14 @@ function refusedReason(why: string | undefined): string {
  * `undefined` when the deck did not refuse it and the listing does not carry it: the listing says nothing of it.
  */
 export function fleetPageListedStage(press: Pick<FleetPageListable, "answer" | "refusedWhy">, listed: FleetDelivery | undefined): FleetPagePressStage | undefined {
-  if (press.answer === "refused") return { ...NOT_SENT, reason: refusedReason(press.refusedWhy) };
+  if (press.answer === "refused") return notSentStage(refusedReason(press.refusedWhy));
   if (listed !== undefined) {
     /* One rule with `fleetPageAnswers`: a typed state this build does not know reads by its `state`. */
     if (fleetListedDelivered(listed)) return DELIVERED;
     switch (listed.typedState) {
       case "waiting": return waitingStage(listed.waitReason);
       case "typing": return { ...FLEET_PAGE_SENDING, reason: `Sending: ${typedStatus(listed, "the dispatcher")?.text ?? "Typing into its input box…"}` };
-      case "failed": return { ...NOT_SENT, reason: typedFailWords(listed.failReason, "the dispatcher") };
+      case "failed": return notSentStage(typedFailWords(listed.failReason, "the dispatcher"));
       case "cancelled": return { stage: "not-sent", words: "Not sent: cancelled", reason: "Not sent: cancelled before anything was typed." };
       case "unconfirmed": {
         const text = typedStatus(listed, "the dispatcher")?.text ?? "";
@@ -116,7 +128,7 @@ export function fleetPageListedStage(press: Pick<FleetPageListable, "answer" | "
       }
       default: break;
     }
-    if (listed.state === "not_delivered") return NOT_SENT;
+    if (listed.state === "not_delivered") return notSentStage(listed.detail ? refusedReason(listed.detail) : "Not sent.");
     if (listed.state === "uncertain") return FLEET_PAGE_NOT_CONFIRMED;
     if (listed.state === "queued") return { stage: "waiting", words: "", reason: "Waiting in the dispatcher's inbox." };
     /* A state this build does not know, from a newer deck: the press is listed, so it is neither dropped nor settled. It reads as on its way, in the deck's own words where it has some, and its button sends nothing twice. */

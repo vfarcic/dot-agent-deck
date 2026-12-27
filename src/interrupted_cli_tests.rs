@@ -1154,6 +1154,7 @@ fn refused_attempt(reason: words::RestoreRefusal) -> words::RestoreRefused {
 fn show_prints_each_agent_its_attempt_and_its_verdict() {
     let mut unit = item(UNIT_ID, ItemKind::Unit, "fix-login");
     unit.agents.push(words::ItemAgent {
+        waiting: None,
         attempt: crate::work_journal::AttemptId::parse(ATTEMPT).unwrap(),
         name: Some("fix-login".into()),
         agent_type: Some(crate::event::AgentType::ClaudeCode),
@@ -1163,6 +1164,7 @@ fn show_prints_each_agent_its_attempt_and_its_verdict() {
         restore: words::RestoreVerdict::Resume,
     });
     unit.agents.push(words::ItemAgent {
+        waiting: None,
         attempt: crate::work_journal::AttemptId::parse("r-restorecli/8").unwrap(),
         name: Some("other".into()),
         agent_type: Some(crate::event::AgentType::Pi),
@@ -1359,7 +1361,7 @@ fn a_refused_start_over_of_a_teams_lead_says_why() {
     let said = |why: &str| {
         let attempt = crate::work_journal::AttemptId::parse(ATTEMPT);
         let out = render_start_over(&words::StartOverOutcome {
-            refused: Some(words::RestoreRefused::team_brief(attempt, why)),
+            refused: Some(words::RestoreRefused::team_not_approved(attempt, why)),
             ..Default::default()
         });
         assert_eq!(out.code, EXIT_REFUSED);
@@ -1372,7 +1374,7 @@ fn a_refused_start_over_of_a_teams_lead_says_why() {
         "team",
         &crate::project_trust::TrustVerdict::NeverApproved,
     );
-    let command = crate::project_trust::approve_command(folder, "team");
+    let command = crate::project_trust::approve_command(folder, "team").unwrap();
     let shown = said(&unapproved);
     assert!(
         shown.trim_end().ends_with(&format!(" with: {command}")),
@@ -1387,11 +1389,15 @@ fn a_refused_start_over_of_a_teams_lead_says_why() {
     let gone = "no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login";
     let shown = said(gone);
     assert!(shown.trim_end().ends_with(gone), "{shown}");
+    assert!(
+        !shown.contains("not approved"),
+        "approving is not what is missing: {shown}"
+    );
 
     let hostile = words::StartOverOutcome {
         refused: Some(words::RestoreRefused {
             message: format!("why\x1b[2J{}", "x".repeat(5_000)),
-            ..refused_attempt(words::RestoreRefusal::TeamBrief)
+            ..refused_attempt(words::RestoreRefusal::TeamNotApproved)
         }),
         ..Default::default()
     };
@@ -1490,6 +1496,7 @@ fn a_held_saved_task_names_the_command_that_sends_it() {
     let command = "dot-agent-deck send-saved-task 42";
     let mut unit = item(UNIT_ID, ItemKind::Unit, "fresh-unit");
     unit.agents.push(words::ItemAgent {
+        waiting: None,
         attempt: crate::work_journal::AttemptId::parse(ATTEMPT).unwrap(),
         name: Some("fresh-unit".into()),
         agent_type: Some(crate::event::AgentType::ClaudeCode),

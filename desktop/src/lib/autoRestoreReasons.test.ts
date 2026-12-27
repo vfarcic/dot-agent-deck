@@ -73,6 +73,9 @@ describe("the automatic restore's reasons", () => {
       + `${identity.AUTO_RESTORE_NOT_RESTORED}: coder, tester, reviewer, newer — ${identity.AUTO_RESTORE_SEE_LIST}. `
       + `coder, tester: ${words.AUTO_RESTORE_COMPUTER_RESTARTED} reviewer: ${words.restoreReasonSentence("not-resumed")} newer: A newer daemon's sentence.`,
     );
+    // Issue #3029: an agent waiting for an answer is named in a list of its own, with no reason.
+    expect(identity.autoRestoreNotice({ phase: "settled", outcomes: [{ attempt: "r/asks", name: "asks", outcome: "waiting", reason: "ignored" }] }))
+      .toBe(`${identity.AUTO_RESTORE_DECK_RESTARTED} ${identity.AUTO_RESTORE_WAITING}: asks.`);
     // The Rust notice joins names and sentence the same way.
     expect(rust).toContain('parts.push(format!("{}: {sentence}", who.join(", ")));');
     expect(identity.autoRestoreNotice({ phase: "held", reason: "auto-held" })).toBe(words.AUTO_RESTORE_HELD);

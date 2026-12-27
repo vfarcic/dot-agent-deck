@@ -54,7 +54,7 @@
  * # Layout
  *
  * The house convention is one setting, one row, two columns — a 132px label
- * column, a 16px gutter, the control (`docs/develop/desktop-gui.md`). The deck
+ * column, a 16px gutter, the control (`docs/develop/desktop-gui-settings.md`). The deck
  * *chooser* is exactly that, and uses `.settings-row` unchanged. A deck's own
  * fields are not one setting, so they live in a disclosure under the chosen row
  * — six two-column rows of the same shape, so a reader scanning down sees one

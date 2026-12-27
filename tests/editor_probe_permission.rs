@@ -361,11 +361,11 @@ fn probe_012_production_reader_ignores_set_editor_assumption() {
 /// The cargo features of the deck binary this process actually runs: the
 /// harness's frozen, contained copy ([`common::contained_deck_binary`]), not
 /// the mutable `target/<profile>/dot-agent-deck` a concurrent build may
-/// replace (PRD #1790 review R13). Cargo's records give them: the build in
-/// `deps/` that the contained copy is a hard link to (the same inode), or,
-/// where the harness had to copy it to another filesystem, the one build in
-/// `deps/` with the same bytes; then that build's fingerprint. `None` when
-/// the records do not say, so the caller goes on as without the check.
+/// replace (PRD #1790 review R13). Cargo's records give them: the build of the
+/// deck that the contained copy is a hard link to (the same inode), or, where
+/// the harness had to copy it to another filesystem, the one build with the
+/// same bytes; then that build's fingerprint. `None` when the records do not
+/// say, so the caller goes on as without the check.
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 fn deck_under_test_features() -> Option<Vec<String>> {
     let built = std::path::Path::new(common::deck_binary_path());
@@ -379,12 +379,12 @@ const DECK_RECORD: &str = "bin-dot-agent-deck.json";
 /// [`deck_under_test_features`] with cargo's profile directory and the deck
 /// given.
 ///
-/// The builds come from `.fingerprint/`, one directory per build, and are then
-/// opened in `deps/` by name. `deps/` is not listed: in a long-lived checkout it
-/// held 2.1 million files, nearly all split debug files (`.dwo`), and one
-/// listing took 27 seconds in a `cargo test-fast` while other builds used the
-/// disk. The test makes this check three times, and has run into its 180 second
-/// limit.
+/// Since cargo 1.100 each build of the package has a directory of its own,
+/// `build/dot-agent-deck/<hash>/`, with its record in `fingerprint/` and what it
+/// produced in `out/`. The binary is opened in `out/` by name. `out/` is not
+/// listed: it also holds the split debug files (`.dwo`), and listing the one
+/// directory cargo kept them all in before took 27 seconds in a long-lived
+/// checkout, which ran this test into its 180 second limit.
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 fn recorded_features(
     profile: &std::path::Path,
@@ -392,28 +392,23 @@ fn recorded_features(
 ) -> Option<Vec<String>> {
     use std::os::unix::fs::MetadataExt;
     let frozen = contained.metadata().ok()?;
-    let deps = profile.join("deps");
-    let candidates: Vec<(String, std::fs::Metadata, std::path::PathBuf)> =
-        std::fs::read_dir(profile.join(".fingerprint"))
+    let candidates: Vec<(std::path::PathBuf, std::fs::Metadata, std::path::PathBuf)> =
+        std::fs::read_dir(profile.join("build/dot-agent-deck"))
             .ok()?
             .filter_map(Result::ok)
             .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                let hash = name.strip_prefix("dot-agent-deck-")?;
                 // Only a build of the deck itself has this record.
-                let record = entry.path().join(DECK_RECORD);
-                record.is_file().then(|| hash.to_string())
+                let record = entry.path().join("fingerprint").join(DECK_RECORD);
+                let deck = entry.path().join("out/dot_agent_deck");
+                record.is_file().then_some((record, deck))
             })
-            .filter_map(|hash| {
-                let path = deps.join(format!("dot_agent_deck-{hash}"));
-                Some((hash, path.metadata().ok()?, path))
-            })
+            .filter_map(|(record, deck)| Some((record, deck.metadata().ok()?, deck)))
             .collect();
     let same_bytes = |path: &std::path::Path| {
         let read = |p: &std::path::Path| std::fs::read(p).ok();
         read(path).is_some_and(|theirs| read(contained).is_some_and(|ours| ours == theirs))
     };
-    let hash = candidates
+    let record = candidates
         .iter()
         .find(|(_, meta, _)| meta.dev() == frozen.dev() && meta.ino() == frozen.ino())
         .or_else(|| {
@@ -425,50 +420,52 @@ fn recorded_features(
                 _ => None,
             }
         })
-        .map(|(hash, _, _)| hash.clone())?;
-    let fingerprint = profile
-        .join(".fingerprint")
-        .join(format!("dot-agent-deck-{hash}"))
-        .join(DECK_RECORD);
-    let record: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(fingerprint).ok()?).ok()?;
+        .map(|(record, _, _)| record)?;
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(record).ok()?).ok()?;
     serde_json::from_str(record["features"].as_str()?).ok()
 }
 
 /// The check `inbox/probe/012` makes of the deck it runs reads cargo's records
-/// and the builds they name, never the list of `deps/`, which can hold millions
-/// of files. So it works here with a `deps/` nobody may list, for a deck that is
-/// a hard link of its build and for one that is a copy.
+/// and the builds they name, never the list of a build's `out/`, which also
+/// holds its debug files. So it works here with an `out/` nobody may list, for a
+/// deck that is a hard link of its build and for one that is a copy.
 #[test]
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 fn the_deck_under_test_is_identified_without_listing_every_build_file() {
     use std::os::unix::fs::PermissionsExt;
     let dir = common::harness_tempdir().unwrap();
     let profile = dir.path();
-    let deps = profile.join("deps");
-    std::fs::create_dir(&deps).unwrap();
+    let unit = |hash: &str| profile.join("build/dot-agent-deck").join(hash);
+    let deck = |hash: &str| unit(hash).join("out/dot_agent_deck");
     for (hash, bytes, features) in [
         ("aaaa", "plain deck", r#"["default"]"#),
         ("bbbb", "e2e deck..", r#"["default","e2e"]"#),
     ] {
-        std::fs::write(deps.join(format!("dot_agent_deck-{hash}")), bytes).unwrap();
-        let record = profile.join(format!(".fingerprint/dot-agent-deck-{hash}"));
+        std::fs::create_dir_all(unit(hash).join("out")).unwrap();
+        std::fs::write(deck(hash), bytes).unwrap();
+        let record = unit(hash).join("fingerprint");
         std::fs::create_dir_all(&record).unwrap();
         let json = serde_json::json!({ "features": features });
         std::fs::write(record.join("bin-dot-agent-deck.json"), json.to_string()).unwrap();
     }
     // Another target of the package: a directory without the deck's record.
-    std::fs::create_dir(profile.join(".fingerprint/dot-agent-deck-cccc")).unwrap();
+    std::fs::create_dir_all(unit("cccc").join("fingerprint")).unwrap();
     let linked = profile.join("linked");
-    std::fs::hard_link(deps.join("dot_agent_deck-bbbb"), &linked).unwrap();
+    std::fs::hard_link(deck("bbbb"), &linked).unwrap();
     let copied = profile.join("copied");
-    std::fs::copy(deps.join("dot_agent_deck-aaaa"), &copied).unwrap();
+    std::fs::copy(deck("aaaa"), &copied).unwrap();
     let unknown = profile.join("unknown");
     std::fs::write(&unknown, "other deck").unwrap();
     // Files in it can be opened by name; the directory cannot be listed.
-    std::fs::set_permissions(&deps, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let allow = |mode: u32| {
+        for hash in ["aaaa", "bbbb"] {
+            let out = unit(hash).join("out");
+            std::fs::set_permissions(out, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    allow(0o300);
     let found = [&linked, &copied, &unknown].map(|deck| recorded_features(profile, deck));
-    std::fs::set_permissions(&deps, std::fs::Permissions::from_mode(0o700)).unwrap();
+    allow(0o700);
     let list = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
     assert_eq!(
         found,

@@ -268,6 +268,14 @@ impl Osc7501Scanner {
         self.startup.is_some()
     }
 
+    /// Whether the agent says it is past its startup questions: it reported a
+    /// state of its own with none up. Not what [`Self::session_started`] says:
+    /// the hook of an agent that was declined and exited says that too. `None`
+    /// when this does not read an agent's startup questions.
+    pub fn startup_over(&self) -> Option<bool> {
+        self.startup.as_ref().map(|startup| startup.ready)
+    }
+
     /// The agent's session started, as its first hook says: no further startup
     /// question is read and no query answered. A question still up is read to
     /// its end, so this ends none.
@@ -444,6 +452,8 @@ struct StartupQuestion {
     waiting: Vec<(Option<String>, OscSignal)>,
     /// The session started.
     over: bool,
+    /// The agent's own state said so, no hook.
+    ready: bool,
 }
 
 /// The most questions a [`StartupQuestion`] remembers; a further one takes the
@@ -477,7 +487,8 @@ impl StartupQuestion {
         self.waiting
             .retain(|(asked, _)| !ends_question(signal.state, id.as_deref(), asked.as_deref()));
         if self.waiting.is_empty() {
-            self.over |= signal.state != OscState::Clear;
+            self.ready |= signal.state != OscState::Clear;
+            self.over |= self.ready;
         }
         if self.waiting.len() == asked {
             return None;
@@ -1103,12 +1114,24 @@ mod tests {
             updates(&mut scanner, FORGED),
             vec![StatusUpdate::Permission(None)]
         );
+        assert_eq!(scanner.startup_over(), Some(false));
         assert_eq!(updates(&mut scanner, IDLE), vec![StatusUpdate::Idle]);
+        assert_eq!(scanner.startup_over(), Some(true));
         assert!(updates(&mut scanner, CODEX_TRUST).is_empty());
+
+        // Answered, and not yet at its session: another question may follow.
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        updates(&mut scanner, CODEX_TRUST);
+        updates(
+            &mut scanner,
+            b"\x1b]7501;state=clear:id=startup/trust\x1b\\",
+        );
+        assert_eq!(scanner.startup_over(), Some(false));
 
         let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
         updates(&mut scanner, CODEX_TRUST);
         scanner.session_started();
+        assert_eq!(scanner.startup_over(), Some(false), "a hook does not say");
         assert!(updates(&mut scanner, FORGED).is_empty());
         assert_eq!(
             updates(

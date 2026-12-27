@@ -551,6 +551,17 @@ pub fn stand_in(name: &str) -> String {
     )
 }
 
+/// [`stand_in`] in a copy of this test binary called `name`, which this makes
+/// in `folder`: the deck tells the Codex in a pane by its program.
+pub fn stand_in_called(name: &str, folder: &Path, test: &str) -> String {
+    std::fs::create_dir_all(folder).expect("create the program's folder");
+    let program = folder.join(name);
+    if !program.exists() {
+        std::fs::copy(std::env::current_exe().unwrap(), &program).expect("copy the program");
+    }
+    format!("\"{}\" --exact {test} --nocapture", program.display())
+}
+
 /// The `stand_in_*` test of a file that calls [`Daemon::start_installed`], which
 /// is [`answer_as_codexs_app_server`].
 pub const CODEX_APP_SERVER: &str = "stand_in_codex_app_server";

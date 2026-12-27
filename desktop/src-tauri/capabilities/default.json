@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Core permissions for the app's own webview only. Scoped to the main WEBVIEW by label, not the main window: the in-app pull request browser is a child webview of that window and must match no capability (PRD #1401). Never add `remote` here.",
+  "description": "Core permissions for the app's own webview only, by its label rather than its window's, so a webview added to that window would match no capability. Never add `remote` here.",
   "webviews": ["main"],
   "permissions": ["core:default", "clipboard-manager:allow-write-text", "clipboard-manager:allow-read-text", "notification:allow-notify"]
 }

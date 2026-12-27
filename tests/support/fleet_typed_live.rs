@@ -68,7 +68,6 @@ fn added_line(deck: &TuiDeck, press: &PressSource) -> &'static str {
                 lines::MESSAGE_PAGE
             }
         }
-        PressSource::CardAction { .. } => panic!("a card action gets no Fleet line: {press:?}"),
     }
 }
 

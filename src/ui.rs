@@ -7524,7 +7524,7 @@ fn ctrl_c0_byte(c: char) -> Option<u8> {
 /// app's agent terminal sends for them (`desktop/src/lib/terminalKeys.ts`), so
 /// the same shortcut does the same thing in an agent whichever client it was
 /// typed into. Each is readline's binding for the edit, and every supported
-/// agent was measured to act on it (`docs/develop/desktop-gui.md`, "Keys in an
+/// agent was measured to act on it (`docs/develop/desktop-gui-terminal-keys.md`, "Keys in an
 /// agent's terminal").
 ///
 /// Without this the encoder below dropped the modifier on every one of them:
@@ -15794,16 +15794,30 @@ fn dispatch_action(
                     true
                 }
                 Ok(crate::daemon_client::GatedQuery::Unsupported) => {
+                    use crate::project_trust::{COVERS_EVERY, FromTerminal, THEN_APPROVE};
                     // The command names the config's path and orchestration:
                     // shown, never obeyed.
+                    let dir = std::path::Path::new(&view.config_dir);
+                    let name = &view.orchestration;
+                    let how = match crate::project_trust::from_terminal(dir, name) {
+                        FromTerminal::Run {
+                            command,
+                            every: false,
+                        } => {
+                            format!("run `{command}` from a terminal outside the deck.")
+                        }
+                        FromTerminal::Run {
+                            command,
+                            every: true,
+                        } => format!(
+                            "run `{command}`, {COVERS_EVERY}, from a terminal outside the deck."
+                        ),
+                        FromTerminal::First(first) => format!("first {first}, {THEN_APPROVE}"),
+                    };
                     ui.status_message = Some((
                         crate::untrusted_text::escape_control_and_bidi(&format!(
-                            "{} Not approved: run `{}` from a terminal outside the deck.",
+                            "{} Not approved: {how}",
                             crate::trust_prompt::OLDER_DAEMON_NOTE,
-                            crate::project_trust::approve_command(
-                                std::path::Path::new(&view.config_dir),
-                                &view.orchestration
-                            )
                         )),
                         std::time::Instant::now(),
                     ));
@@ -29848,8 +29862,7 @@ fn render_help_overlay(
             &n(KbAction::InboxAttention),
             "Deck messages: Retry or Cancel",
         ),
-        // PRD #1401: the terminal has no in-app browser, so this hands the PR
-        // to the system browser.
+        // PRD #1401: hands the PR to the system browser.
         help_key_line(&n(KbAction::OpenPullRequest), "Open pull request"),
         // Issue #1635: opens the upgrade dialog while the footer's update
         // badge shows.
@@ -57261,7 +57274,10 @@ mod tests {
     /// Scenario: approve, with `a`, an orchestration whose config name
     /// carries ESC, BEL and RIGHT-TO-LEFT OVERRIDE, against a daemon too old to
     /// approve and against one whose refusal carries the same characters. The
-    /// status line shows every one of them escaped (Qodo #8 on PR #2256).
+    /// status line shows every one of them escaped (Qodo #8 on PR #2256). The
+    /// project's folder has the override in its name too, which Windows allows:
+    /// there no command to paste is shown, and the folder is still shown,
+    /// escaped, as the one to rename (PRD #2828).
     #[test]
     fn prompt_007_an_approval_refusal_shows_hostile_text_escaped() {
         const HOSTILE: &str = "\u{1b}[2J\u{7}\u{202e}";
@@ -57271,12 +57287,15 @@ mod tests {
         ];
         for answer in answers {
             let tmp = tempdir().expect("tempdir");
+            let project = tmp.path().join("pro\u{202e}ject");
+            std::fs::create_dir(&project).expect("create the project");
             let config = make_orchestration(&format!("review{HOSTILE}"));
-            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let pc = Arc::new(TrustingPaneController::new(&project, &config));
+            let command_shown = answer.is_ok();
             let mut tm = TabManager::new(pc.clone());
             let mut ui = default_ui();
             dispatch_against(
-                open_request(tmp.path(), &config),
+                open_request(&project, &config),
                 &mut ui,
                 pc.as_ref(),
                 &mut tm,
@@ -57300,8 +57319,27 @@ mod tests {
                     .any(|c| c.is_control() || crate::untrusted_text::is_bidi_format_char(c)),
                 "{label}: a raw control or bidi character reached the status line: {status:?}"
             );
+            assert_eq!(
+                status.contains("review\\u{1b}"),
+                !(cfg!(windows) && command_shown),
+                "{label}: the hostile name is shown escaped, and only a command to paste \
+                 on Windows leaves it out: {status:?}"
+            );
+            if cfg!(windows) && command_shown {
+                assert!(
+                    status.contains("Not approved: first rename the folder ")
+                        && status.ends_with("then start the orchestration again and approve it.")
+                        && !status.contains("trust approve"),
+                    "{label}: {status:?}"
+                );
+            }
+            let shown = if command_shown {
+                "pro\\u{202e}ject"
+            } else {
+                "\\u{202e}"
+            };
             assert!(
-                status.contains("review\\u{1b}") && status.contains("\\u{202e}"),
+                status.contains(shown),
                 "{label}: the hostile text is shown escaped, not dropped: {status:?}"
             );
         }

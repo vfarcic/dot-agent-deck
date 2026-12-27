@@ -429,14 +429,6 @@ impl Default for DaemonLinks {
 }
 
 impl DaemonLinks {
-    /// The gate [`DaemonLinks::trusted`] waits on for `endpoint`, so a test
-    /// can hold it and make acquiring the link slow.
-    #[cfg(test)]
-    #[cfg(unix)]
-    pub(crate) fn establishment_gate_for_test(&self, endpoint: &Endpoint) -> Arc<AsyncMutex<()>> {
-        self.gate(&endpoint.identity())
-    }
-
     #[cfg(test)]
     #[cfg(unix)]
     pub(crate) fn pin_cache_age_for_test(&self, age: Duration) {
@@ -2135,19 +2127,15 @@ fn mark_instances(mut snapshot: DesktopSnapshot, instances: &[String]) -> Deskto
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         path.metadata()
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
     }
     #[cfg(windows)]
     {
-        true
+        path.is_file()
     }
 }
 

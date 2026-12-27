@@ -84,6 +84,18 @@ pub enum RingOutcome {
     Txn(txn::Outcome),
 }
 
+/// Why the deck's own line isn't rung into a generation it may otherwise type
+/// into ([`AgentPtyRegistry::doorbell_ring_refusal`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RingRefusal {
+    pub clause: &'static str,
+    /// It holds until the generation ends. Otherwise the next ring asks
+    /// again, so nothing here keeps one from being tried.
+    pub lasting: bool,
+    /// What the card says beside `cannot_type`.
+    pub detail: Option<crate::inbox_display::HoldDetail>,
+}
+
 /// A ring's report to the doorbell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RingReport {
@@ -283,7 +295,10 @@ impl Generation {
     #[cfg_attr(windows, allow(unused_variables))]
     fn mode_now(&self, store: &crate::input_mode::InputModeStore) -> Result<(), &'static str> {
         #[cfg(windows)]
-        return self.doorbell.unwrapped_mode();
+        return self
+            .doorbell
+            .newest_mode(crate::console_mode::WHILE_WAITING, self.takes_pastes())
+            .unwrap_or(Err(crate::input_mode::ModeClause::Unverified.as_str()));
         #[cfg(unix)]
         if self.mode_is_reported(store) {
             let now = crate::input_mode::monotonic_ns()
@@ -295,6 +310,17 @@ impl Generation {
         } else {
             self.doorbell.unwrapped_mode()
         }
+    }
+
+    /// Whether the agent's own console has to show that a paste reaches it as
+    /// one ([`crate::console_mode::Input::pastes`]). Codex turns bracketed
+    /// paste on in its output on every Windows console, also on one that hands
+    /// it a paste as keys, where a letter of the deck's line could act in a
+    /// dialog (issue #2955). Claude Code was measured running with
+    /// that mode on.
+    #[cfg(windows)]
+    fn takes_pastes(&self) -> bool {
+        self.agent == Some(AgentType::Codex)
     }
 
     /// Whether the mode comes from a wrapper's reports.
@@ -324,7 +350,8 @@ impl Generation {
         #[cfg(windows)]
         {
             let _ = store;
-            self.doorbell.mode_for_step(&mut step.asked)
+            self.doorbell
+                .mode_for_step(&mut step.asked, self.takes_pastes())
         }
     }
 
@@ -341,7 +368,7 @@ impl Generation {
         {
             let _ = store;
             self.doorbell
-                .newest_mode(crate::console_mode::BETWEEN_STEPS)
+                .newest_mode(crate::console_mode::BETWEEN_STEPS, self.takes_pastes())
                 != Some(Err(crate::input_mode::ModeClause::Cooked.as_str()))
         }
     }
@@ -369,7 +396,7 @@ impl Generation {
         {
             let mut asked = None;
             loop {
-                if let Some(read) = self.doorbell.mode_for_step(&mut asked) {
+                if let Some(read) = self.doorbell.mode_for_step(&mut asked, self.takes_pastes()) {
                     return read;
                 }
                 real_sleep(txn::SEAM_RETRY).await;
@@ -488,6 +515,8 @@ impl txn::Seam for DaemonSeam<'_> {
                 }
             },
             mode: read,
+            // Under the bus's lock, with the frame.
+            paste_mode: bus.output_hook.paste_mode().on(),
             open: self.generation.open(),
         };
         self.held = Some((ledger, bus, mode));
@@ -508,6 +537,8 @@ struct AdmissionReads {
     /// ([`crate::doorbell_screen::ComposerShown`]).
     shown: Option<crate::doorbell_screen::ComposerShown>,
     mode: Result<(), &'static str>,
+    /// Issue #2955: the agent has bracketed paste on, read with the frame.
+    paste_mode: bool,
     anchor: Option<u64>,
     nudge_in_flight: bool,
     /// The generation's query-wait estimate stands ahead of now
@@ -799,6 +830,14 @@ impl AgentPtyRegistry {
             } => (*profile, *staged, *settle),
             Activation::NoGo(no_go) => return Err(no_go.clause()),
         };
+        if cfg!(windows)
+            && agent == Some(AgentType::Codex)
+            && released.as_ref().is_some_and(|release| {
+                !crate::doorbell_activation::codex_reads_pastes_on_windows(release)
+            })
+        {
+            return Err(crate::input_mode::ModeClause::PasteAsKeys.as_str());
+        }
         // `Go` names the profile of the agent's own facts; the screen must
         // be read under that profile too, which it is once the evidence has
         // taken up the agent's type.
@@ -878,6 +917,7 @@ impl AgentPtyRegistry {
             ready,
             shown,
             mode: generation.mode_now(&store),
+            paste_mode: state.output_hook.paste_mode().on(),
             anchor: generation.anchor(&store),
             nudge_in_flight: false,
             redraw_waiting,
@@ -918,7 +958,10 @@ impl AgentPtyRegistry {
         #[cfg(windows)]
         let mode = generation
             .doorbell
-            .newest_mode(crate::console_mode::WHILE_WAITING)
+            .newest_mode(
+                crate::console_mode::WHILE_WAITING,
+                generation.takes_pastes(),
+            )
             .unwrap_or(Ok(()));
         #[cfg(unix)]
         let mode = generation.mode_now(&generation.mode.lock().unwrap());
@@ -933,6 +976,84 @@ impl AgentPtyRegistry {
             return Some("no_submit_route");
         }
         None
+    }
+
+    /// Issues #2955, #2956: why the deck's own line, naming message
+    /// `message`, isn't rung into `agent_id`'s generation in `pane_id`, for a
+    /// reason a typed press doesn't share: a press is one paste, whose text
+    /// the driver judges itself, so [`Self::doorbell_refusal`], which both
+    /// paths ask, says nothing of these. Reads no file: a key binding is what
+    /// the rings' own reads found.
+    pub fn doorbell_ring_refusal(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        message: &str,
+    ) -> Option<RingRefusal> {
+        use crate::composer_probe::ring_keys::RingKeysHold;
+        let generation = self.doorbell_generation(pane_id, agent_id)?;
+        if generation.agent != Some(AgentType::Codex) {
+            return None;
+        }
+        if let Some(hold) = generation.doorbell.ring_keys().and_then(|k| k.hold()) {
+            use crate::inbox_display::{HoldCause, HoldDetail};
+            let bound = matches!(hold, RingKeysHold::Bound(_));
+            let cause = match hold {
+                RingKeysHold::Bound(_) => Some(HoldCause::KeyBinding),
+                // On Windows this can last as long as the pane does.
+                RingKeysHold::Unreadable => cfg!(windows).then_some(HoldCause::BindingsUnreadable),
+            };
+            return Some(RingRefusal {
+                clause: hold.clause(),
+                lasting: bound,
+                detail: cause.map(|cause| HoldDetail::new(cause, None, None)),
+            });
+        }
+        let rest = crate::doorbell::doorbell_line_naming(message, &doorbell_command());
+        txn::paste_refusal(&rest).map(|clause| RingRefusal {
+            clause,
+            lasting: true,
+            detail: None,
+        })
+    }
+
+    /// Issue #2956: read a Codex generation's key bindings now, before a ring
+    /// takes the writer, and say whether one of them, or not being able to
+    /// read them, refuses it. The files are read on a thread of the check's
+    /// own with no lock held, and a read that outlasts `bound` counts as
+    /// unreadable, now and for the card.
+    async fn ring_keys_refuse(
+        &self,
+        generation: &Generation,
+        bound: Duration,
+    ) -> Option<&'static str> {
+        use crate::composer_probe::ring_keys::RingKeysHold;
+        if generation.agent != Some(AgentType::Codex) {
+            return None;
+        }
+        let unreadable = Some(RingKeysHold::Unreadable.clause());
+        let Some(keys) = generation.doorbell.ring_keys().cloned() else {
+            return unreadable;
+        };
+        let held = keys.hold();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let read = keys.start(&generation.agent_id, generation.child_pid, move |answer| {
+            let _ = tx.send(answer);
+        });
+        let answer = match read {
+            Err(hold) => Err(hold),
+            Ok(read) => match within_real_time(bound, rx).await {
+                Some(Ok(answer)) => answer,
+                _ => {
+                    keys.give_up(read);
+                    Err(RingKeysHold::Unreadable)
+                }
+            },
+        };
+        if keys.hold() != held {
+            self.request_reprojection(&generation.pane_id, &generation.agent_id);
+        }
+        answer.err().map(|hold| hold.clause())
     }
 
     /// PRD #1666 part 3 (Q35-21, R3 §3.6): why the doorbell holds for
@@ -1271,6 +1392,14 @@ impl AgentPtyRegistry {
                 txn::NotTyped::OffGround,
             )));
         }
+        // Issue #2956: the last thing before the writer. A binding changed
+        // after this read and before the head is written isn't seen: the wait
+        // for the writer and admission's reads are what lies between.
+        if let Some(clause) = self.ring_keys_refuse(&generation, stall).await {
+            return RingReport::before_admission(RingOutcome::Txn(txn::Outcome::NothingWritten(
+                txn::NotTyped::CannotType(clause),
+            )));
+        }
         let Some(guard) =
             within_real_time(stall, Arc::clone(&generation.writer).lock_owned()).await
         else {
@@ -1322,6 +1451,7 @@ impl AgentPtyRegistry {
         F: Fn() -> Fut + Send + Sync,
         Fut: std::future::Future<Output = bool> + Send,
     {
+        generation.doorbell.ring_took_writer();
         let pane = generation.pane_id.clone();
         let agent = generation.agent_id.clone();
         let left = || deadline.saturating_duration_since(Instant::now());
@@ -1363,6 +1493,7 @@ impl AgentPtyRegistry {
             marks,
             frame,
             mode,
+            paste_mode,
             anchor,
             nudge_in_flight,
             redraw_waiting,
@@ -1400,6 +1531,7 @@ impl AgentPtyRegistry {
         let admission = txn::Admission {
             activation: typing.as_ref().map(|_| ()).map_err(|clause| *clause),
             mode,
+            paste_mode,
             ledger_idle,
             watermark: marks.watermark,
             job_mark: marks.job_mark,
@@ -1805,17 +1937,14 @@ impl AgentPtyRegistry {
         };
         let mut wake: Option<Instant> = None;
         let mut released = None;
+        #[cfg(test)]
+        let pasted = actions
+            .iter()
+            .any(|action| matches!(action, txn::Action::Enqueue(txn::Job::Paste(_), _)));
         for action in actions {
             match action {
                 txn::Action::Enqueue(next, claim) => {
-                    let bytes = match next {
-                        txn::Job::Line(text) => text.into_bytes(),
-                        txn::Job::Cr => b"\r".to_vec(),
-                        txn::Job::Deletes(n) => vec![0x7f; n],
-                        // `Txn::serve_keys` sets the clear key only where it
-                        // is Ctrl+U.
-                        txn::Job::Clears(n) => vec![0x15; n],
-                    };
+                    let bytes = next.bytes();
                     tracing::debug!(
                         target: "doorbell",
                         pane_id = %generation.pane_id,
@@ -1826,7 +1955,13 @@ impl AgentPtyRegistry {
                         "doorbell seam"
                     );
                     let ring = crate::composer_probe::epoch::DeckJobId::ring(txn.attempt());
-                    match guard.queue_ring_job(bytes, claim, ring) {
+                    generation.doorbell.ring_queues(&claim);
+                    let queued = if matches!(next, txn::Job::Paste(_)) {
+                        guard.queue_ring_paste(bytes, claim, ring)
+                    } else {
+                        guard.queue_ring_job(bytes, claim, ring)
+                    };
+                    match queued {
                         Some(queued) => {
                             *job = Some(JobSlot {
                                 job: queued,
@@ -1848,6 +1983,10 @@ impl AgentPtyRegistry {
             }
         }
         seam.release();
+        #[cfg(test)]
+        if pasted && let Some(seam) = self.rest_seam.lock().unwrap().take() {
+            seam();
+        }
         if job
             .as_mut()
             .is_some_and(|slot| slot.job.reconcile_take_back())
@@ -1997,6 +2136,15 @@ impl AgentPtyRegistry {
                     .counter()
                     .exhausted()
                     .then_some("attempt_exhausted")
+            })
+            .or_else(|| {
+                let hold = generation.doorbell.ring_keys()?.hold()?;
+                (generation.agent == Some(AgentType::Codex)
+                    && matches!(
+                        hold,
+                        crate::composer_probe::ring_keys::RingKeysHold::Bound(_)
+                    ))
+                .then(|| hold.clause())
             });
         #[cfg(test)]
         self.publisher_write_gate_wait();
@@ -2100,6 +2248,15 @@ impl AgentPtyRegistry {
     #[cfg(all(test, windows))]
     pub fn set_mode_reader_for_test(&self, reader: crate::console_mode::Reader) {
         *self.mode_reader.lock().unwrap() = reader;
+    }
+
+    /// Test seam: run `seam` once, right after the next seam that queues a
+    /// staged line's paste, with none of its locks held: what opens on the
+    /// agent's screen just after the deck read it.
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(crate) fn set_rest_seam(&self, seam: impl FnOnce() + Send + 'static) {
+        *self.rest_seam.lock().unwrap() = Some(Box::new(seam));
     }
 
     #[cfg(test)]
@@ -2213,12 +2370,17 @@ pub(super) enum TypedJob {
     /// when the paste was queued (issue #2620): the agent put something into
     /// its box with no input, a restored draft.
     BoxChanged,
+    /// None of its text written: the PTY took nothing of the paste, or, with
+    /// `begun`, only bytes of its start marker. The writer thread owes such a
+    /// paste its end before it writes anything else (issue #2955), so the
+    /// agent sees at most an empty one and the press can be typed again.
+    NoText { begun: bool },
     /// A failed or unfinished write that may have put some of it in.
     Partial,
 }
 
 impl TypedJob {
-    /// Whether none of the job was written.
+    /// Whether none of the job's text was written.
     fn wrote_nothing(self) -> bool {
         !matches!(self, Self::Written | Self::Partial)
     }
@@ -2964,7 +3126,23 @@ impl AgentPtyRegistry {
             None => Arc::clone(admitted),
         };
         let claim = Arc::new(txn::JobClaim::default());
-        let queued = guard.queue_typed_job(bytes, Arc::clone(&claim), ring, admitted);
+        // The first job of a press is its paste; the other is its Enter.
+        let is_paste = first_byte.is_some();
+        // What a write that failed after `accepted` bytes left behind.
+        let cut = |accepted: usize| {
+            if is_paste && accepted <= txn::PASTE_START.len() {
+                TypedJob::NoText {
+                    begun: accepted > 0,
+                }
+            } else {
+                TypedJob::Partial
+            }
+        };
+        let queued = if is_paste {
+            guard.queue_typed_paste(bytes, Arc::clone(&claim), ring, admitted)
+        } else {
+            guard.queue_typed_job(bytes, Arc::clone(&claim), ring, admitted)
+        };
         drop(hold);
         let Some(mut job) = queued else {
             tracing::debug!(target: "doorbell", "typed press job not queued");
@@ -2991,7 +3169,8 @@ impl AgentPtyRegistry {
                 }
                 return match job.try_done() {
                     Some((_, true)) => TypedJob::Written,
-                    _ => TypedJob::Partial,
+                    Some((accepted, false)) => cut(accepted),
+                    None => TypedJob::Partial,
                 };
             }
             tokio::select! {
@@ -2999,7 +3178,7 @@ impl AgentPtyRegistry {
                 done = job.done() => {
                     return match done {
                         Some((_, true)) => TypedJob::Written,
-                        Some(_) => TypedJob::Partial,
+                        Some((accepted, false)) => cut(accepted),
                         // No answer: the writer refused the job at its start
                         // check (a closed fence, input off a line start, the
                         // admission lost) or it was taken back, and none of
@@ -3088,7 +3267,12 @@ impl AgentPtyRegistry {
             TypedJob::HumanInput | TypedJob::BoxChanged => {
                 return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
             }
-            TypedJob::NotWritten => return TypeOutcome::NotTyped(WaitReason::AgentBusy),
+            TypedJob::NotWritten | TypedJob::NoText { begun: false } => {
+                return TypeOutcome::NotTyped(WaitReason::AgentBusy);
+            }
+            TypedJob::NoText { begun: true } => {
+                return TypeOutcome::NotTyped(WaitReason::PasteOpen);
+            }
             TypedJob::AdmissionLost | TypedJob::Contended => return TypeOutcome::AdmissionLost,
             TypedJob::Partial => return TypeOutcome::LeftInInput,
         }
@@ -3238,5 +3422,37 @@ mod typed_supervision_tests {
             supervise_typed(progress, async { TypeOutcome::Submitted }).await,
             TypeOutcome::Submitted
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A switch that is off is the reason a person can do something about, so
+    /// it is given before the release of an old Codex.
+    #[test]
+    fn an_old_codex_with_its_doorbell_off_is_turned_off() {
+        let registry = AgentPtyRegistry::new();
+        let clause = |codex, minor| {
+            let switch = crate::doorbell_switch::DoorbellSwitch {
+                codex,
+                ..Default::default()
+            };
+            let release = semver::Version::new(0, minor, 0);
+            let latch = crate::doorbell_activation::LatchedRelease::Known(release);
+            registry
+                .typing_for(false, Some(AgentType::Codex), latch, None, &switch)
+                .err()
+        };
+        assert_eq!(clause(false, 170), Some("turned_off"));
+        // With no screen read yet, the profile is what holds one that may run.
+        let old = if cfg!(windows) {
+            "paste_as_keys"
+        } else {
+            "unknown_agent"
+        };
+        assert_eq!(clause(true, 170), Some(old));
+        assert_eq!(clause(true, 178), Some("unknown_agent"));
     }
 }
