@@ -31,54 +31,12 @@ fn stored_view(deck: &TuiDeck, pane: &str) -> Option<FleetViewSnapshot> {
         .and_then(|entry| entry.view)
 }
 
-/// The line the deck must add under `press`. A press goes by what was
-/// pressed: a button of a page, which names its `HtmlPage`, or any other
-/// control. A message goes by whether the dispatcher's view has a page.
-fn added_line(deck: &TuiDeck, press: &PressSource) -> &'static str {
-    let pages = |pane: &str| -> Vec<String> {
-        let messages = stored_view(deck, pane).map(|view| view.messages);
-        messages
-            .iter()
-            .filter_map(|messages| messages.as_array())
-            .flatten()
-            .filter_map(|message| message["updateComponents"]["components"].as_array())
-            .flatten()
-            .filter(|component| component["component"] == "HtmlPage")
-            .filter_map(|page| page["id"].as_str().map(str::to_owned))
-            .collect()
-    };
-    match press {
-        PressSource::FleetControl {
-            dispatcher_pane_id,
-            source_component_id,
-            ..
-        } => {
-            if pages(dispatcher_pane_id).contains(source_component_id) {
-                lines::PRESS_PAGE
-            } else {
-                lines::PRESS_WHOLE_VIEW
-            }
-        }
-        PressSource::FleetMessage {
-            dispatcher_pane_id, ..
-        } => {
-            if pages(dispatcher_pane_id).is_empty() {
-                lines::MESSAGE_WHOLE_VIEW
-            } else {
-                lines::MESSAGE_PAGE
-            }
-        }
-    }
-}
-
 pub fn press(
     deck: &TuiDeck,
     request: TypedPressRequest,
     route: Route,
     shown: &str,
 ) -> TypedPressResult {
-    // Read before the press: the dispatcher can send a new view right after it.
-    let line = added_line(deck, &request.press);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -104,8 +62,31 @@ pub fn press(
     if route != Route::Inbox {
         assert_eq!(
             result.typed_text.as_deref(),
-            Some(format!("{shown}\n{line}").as_str()),
+            Some(shown),
             "the receipt must name the exact user turn, without inbox framing: {result:?}"
+        );
+    } else {
+        let pane = match &request.press {
+            PressSource::FleetControl {
+                dispatcher_pane_id, ..
+            }
+            | PressSource::FleetMessage {
+                dispatcher_pane_id, ..
+            } => dispatcher_pane_id,
+        };
+        let id = result
+            .delivery_id
+            .as_deref()
+            .expect("accepted inbox delivery id");
+        let message = crate::inbox_view::messages(deck.attach_socket_path(), pane)
+            .into_iter()
+            .find(|message| message.id.to_string() == id)
+            .expect("the matching inbox press exists");
+        let text = message.text.as_deref().expect("the inbox body is included");
+        assert_eq!(
+            lines::inbox_body(text, id),
+            shown,
+            "the inbox envelope preserves the entire previewed instruction with nothing appended"
         );
     }
     result

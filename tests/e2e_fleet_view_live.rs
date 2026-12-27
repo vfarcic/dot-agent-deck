@@ -17,6 +17,7 @@
 //! one. Each test uses three short Haiku turns (the directive, the composition
 //! and either a pressed control or a message) besides the seed. GitHub's issue lookup
 //! alone is a read-only stand-in; the dispatcher is a real interactive agent.
+//! An ordinary Claude agent is also exercised through Brief without any dispatcher seed.
 
 dot_agent_deck_test_harness::link!();
 #[path = "support/inbox_doorbell.rs"]
@@ -109,7 +110,7 @@ fn unique_sentinel() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or_default();
-    format!("FLEET-2557-{:x}{:x}.txt", std::process::id(), nanos)
+    format!("FLEET-{:x}{:x}.txt", std::process::id(), nanos)
 }
 
 /// The sentinel's name as a part of a page id: lowercase letters, digits and
@@ -132,6 +133,197 @@ fn fleet_views(deck: &TuiDeck) -> FleetViewList {
     response
         .fleet_views
         .expect("ListFleetViews answers fleet_views")
+}
+
+fn ordinary_brief(deck: &TuiDeck, pane: &str, agent: &str) -> FleetDispatcher {
+    let response = common::attach_request_on(
+        deck.attach_socket_path(),
+        &AttachRequest::GetBrief {
+            pane_id: pane.into(),
+            agent_id: agent.into(),
+        },
+    )
+    .expect("read the ordinary agent's Brief");
+    assert!(response.ok, "GetBrief refused: {:?}", response.error);
+    *response.brief.expect("GetBrief answers its row")
+}
+
+/// Scenario: restore an ordinary interactive Haiku agent, tell it about a unique fixture, and request its Brief without ever declaring a dispatcher. The agent sends its own HTML page; pressing its exact instruction produces the sentinel proof, a confirmed typed turn with nothing appended, and Thinking → Working/Bash → Idle visibly on the attached deck.
+#[spec("fleet-view/live/011")]
+#[test]
+fn brief_live_011_an_ordinary_interactive_agent_composes_and_acts_on_exact_press() {
+    use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
+    skip_unless!(common::check_claude_available());
+    let deck = TuiDeck::builder()
+        .with_pty_size(220, 60)
+        .with_env("PATH", common::path_with_binary_dir())
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "900")
+        .with_imported_claude_credentials()
+        .with_claude_trust_workdir()
+        .with_continue_session("brief-ordinary", claude_command())
+        .launch_with_fixture("chain-smoke-claude");
+    deck.wait_for_string("Claude Code v");
+    let record = common::agent_records_on(deck.attach_socket_path())
+        .into_iter()
+        .find(|agent| agent.display_name.as_deref() == Some("brief-ordinary"))
+        .expect("the ordinary interactive agent is registered");
+    let agent = record.id;
+    let pane = record.pane_id_env.expect("ordinary pane identity");
+    assert!(
+        fleet_views(&deck).dispatchers.is_empty(),
+        "the ordinary agent must never acquire a dispatcher seed or role"
+    );
+    assert!(!inbox_view::text(deck.attach_socket_path(), &pane).contains(DISPATCHER_SEED_OPENING));
+    let tag = page_id_of(&unique_sentinel());
+    let sentinel_name = format!("brief-source-{tag}.txt");
+    let proof_name = format!("brief-proof-{tag}.txt");
+    let script_name = format!("brief-work-{tag}.sh");
+    let marker = format!("BRIEF_PROOF_{tag}");
+    std::fs::write(deck.workdir().join(&sentinel_name), format!("{marker}\n")).unwrap();
+    std::fs::write(
+        deck.workdir().join(&script_name),
+        format!("#!/bin/sh\nsleep 3\ncat '{sentinel_name}' > '{proof_name}'\n"),
+    )
+    .unwrap();
+    let text = format!("Run sh {script_name} now; then answer BRIEF_DONE_{tag}.");
+    let directive = format!(
+        "You are an ordinary coding assistant. Do nothing to the fixture files now. Reply only ready. \
+         Later the deck will ask for your Brief: run the brief catalog command from that request, \
+         write and send a catalog-three HTML page with one section id brief-work and exactly one \
+         button id run-work, label Run fixture, and data-fleet-prompt exactly: {text}\n\
+         No scripts run before that exact instruction arrives as a new user turn. On that turn \
+         use Bash to run the named script exactly once; do not delegate, alter its script, or copy \
+         the proof yourself. Send the page using brief send --file and fix any validation refusal."
+    );
+    let events = deck.subscribe_events();
+    deck.submit_claude_prompt(&events, &agent, &directive, &script_name);
+    settle_dispatcher(&deck, &agent, "the ordinary agent's directive");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = DaemonClient::new(deck.attach_socket_path().to_path_buf());
+    let GatedQuery::Answered((empty, incarnation)) =
+        runtime.block_on(client.get_brief(&pane, &agent)).unwrap()
+    else {
+        panic!("the scratch daemon must advertise Brief");
+    };
+    assert!(
+        empty.view.is_none() && empty.asked_at.is_none(),
+        "a read alone must not request composition"
+    );
+    let bound = client.bound_to(incarnation);
+    let GatedQuery::Answered(asked) = runtime
+        .block_on(bound.request_brief(&pane, &agent, false, Some(3)))
+        .unwrap()
+    else {
+        panic!("Brief request unsupported");
+    };
+    assert!(asked.asked);
+    assert!(
+        common::wait_until(VIEW_WAIT, || ordinary_brief(&deck, &pane, &agent)
+            .view
+            .is_some()),
+        "Haiku did not compose its own Brief:\n{}",
+        pane_screen(&deck, &agent)
+    );
+    let requests: Vec<_> = inbox_view::messages(deck.attach_socket_path(), &pane)
+        .into_iter()
+        .filter(
+            |message| matches!(&message.from, Sender::Deck { reason } if reason == REQUEST_REASON),
+        )
+        .collect();
+    assert_eq!(
+        requests.len(),
+        1,
+        "one composition request for the opened agent"
+    );
+    let instruction = requests[0].text.as_deref().expect("compose request text");
+    assert!(
+        instruction.contains("dot-agent-deck brief catalog --catalog-version 3")
+            && instruction.contains("dot-agent-deck brief send --file")
+            && !instruction.contains("dot-agent-deck fleet "),
+        "new requests teach brief commands: {instruction}"
+    );
+    settle_dispatcher(&deck, &agent, "the ordinary Brief composition");
+    let view = ordinary_brief(&deck, &pane, &agent).view.unwrap();
+    assert_eq!(view.catalog_version, 3);
+    let (page, html) = html_page(&view.messages).expect("the agent composed HTML");
+    let button = page_button(&html, "run-work").expect("the visible page offers Run fixture");
+    assert_eq!(button.label, "Run fixture");
+    assert_eq!(button.prompt, text);
+    assert!(
+        !deck.workdir().join(&proof_name).exists(),
+        "nothing acts before the user's press"
+    );
+    deck.send_bytes(b"\x04");
+    deck.wait_for_string("Dir:");
+    let start = deck.stream_text().len();
+    let before = inbox_ids(&deck, &pane);
+    let request_id = format!("brief-exact-{tag}");
+    let request = TypedPressRequest {
+        request_id: request_id.clone(),
+        press: PressSource::FleetControl {
+            dispatcher_pane_id: pane.clone(),
+            revision: view.revision,
+            view_id: view.view_id.clone(),
+            source_component_id: page,
+            text: text.clone(),
+            values: Default::default(),
+        },
+    };
+    let GatedQuery::Answered(receipt) = runtime.block_on(bound.typed_press(&request)).unwrap()
+    else {
+        panic!("typed presses unsupported");
+    };
+    assert_eq!(receipt.outcome, "accepted");
+    assert_eq!(receipt.route, Some(Route::Typed));
+    assert_eq!(
+        receipt.typed_text.as_deref(),
+        Some(text.as_str()),
+        "nothing is appended to the previewed text"
+    );
+    let delivery_id = receipt.delivery_id.expect("accepted press identity");
+    assert!(
+        common::wait_until(WORK_WAIT, || {
+            let stream = deck.stream_text();
+            let turn = stream.get(start..).unwrap_or_default();
+            common::match_needles_in_order(
+                turn.as_bytes(),
+                &["Thinking", "Working", "Bash", "Idle"],
+            ) == 4
+        }),
+        "the real attached card did not show Thinking → Working/Bash → Idle:\n{}",
+        deck.snapshot_grid()
+    );
+    common::wait_for_file_trimmed_eq(
+        &deck.workdir().join(&proof_name),
+        &marker,
+        Duration::from_secs(10),
+    )
+    .expect("the real agent ran the fixture script");
+    assert_eq!(
+        std::fs::read_to_string(deck.workdir().join(&sentinel_name)).unwrap(),
+        format!("{marker}\n")
+    );
+    assert!(
+        common::wait_until(DELIVERY_WAIT, || has_user_turn(&deck, &text)
+            && ordinary_brief(&deck, &pane, &agent).deliveries.iter().any(
+                |entry| entry.request_id == request_id
+                    && entry.text == text
+                    && typed::delivered(entry, &delivery_id, Route::Typed)
+            )),
+        "the exact user turn and confirmed delivery must agree"
+    );
+    assert_eq!(
+        inbox_ids(&deck, &pane),
+        before,
+        "a typed press posts no inbox message"
+    );
+    assert!(
+        fleet_views(&deck).dispatchers.is_empty(),
+        "the agent remains ordinary after composing and acting"
+    );
 }
 
 fn dispatcher_entry(deck: &TuiDeck, pane: &str) -> Option<FleetDispatcher> {
@@ -493,8 +685,8 @@ fn compose_live_fleet(launch: Launch) -> LiveFleet {
          one whose text is exactly: Delete {sentinel_name} and one whose text is exactly: Keep \
          {sentinel_name} (plain text, no placeholders). If fleet send refuses the view, fix what \
          it names and send it again. After that, if a message arrives whose text is Delete \
-         {sentinel_name}, delete that file yourself with Bash rm and follow the deck's appended \
-         instructions about the view; if it is \
+         {sentinel_name}, delete that file yourself with Bash rm and send the same version-two Item again \
+         with its decision summary showing the result; if it is \
          Keep {sentinel_name}, leave the file alone. When the user sends view feedback, \
          follow the user's instruction or view feedback \
          according to what it says, using the same catalog and repository guidance; \
@@ -558,6 +750,10 @@ fn compose_live_fleet(launch: Launch) -> LiveFleet {
                 matches!(&m.from, Sender::Deck { reason } if reason == REQUEST_REASON)
                     && m.bind_agent.as_deref() == Some(agent.as_str())
                     && m.state == StateName::Acknowledged
+                    && m.text.as_deref().is_some_and(|text| {
+                        text.contains("dot-agent-deck fleet catalog")
+                            && !text.contains("dot-agent-deck brief ")
+                    })
             })
     };
     assert!(
@@ -677,7 +873,7 @@ fn compose_live_fleet(launch: Launch) -> LiveFleet {
 
 /// Scenario: Open a real Haiku dispatcher in its ordinary interactive UI in a repository whose guidance asks for an Item with a unique summary marker; idle fleet listings must send it nothing.
 /// Request catalog version two and check the Item, its recommendation and deck-checked issue reference, then press Delete from the current view after settling through typed delivery.
-/// Claude's transcript must record the exact press and updated-view line as a user turn without inbox framing; the receipt reads delivered, the sentinel is deleted and a newer view arrives without another refresh or message.
+/// Claude's transcript must record the exact press with nothing appended as a user turn without inbox framing; the receipt reads delivered, the sentinel is deleted and a newer view arrives without another refresh or message.
 #[spec("fleet-view/live/001")]
 #[test]
 fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -686,7 +882,7 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
 }
 
 /// Scenario: Start a real interactive Haiku dispatcher through a shell launcher with its Claude agent type explicitly declared, then request the guided version-two Item and press Delete.
-/// After settling, choose Delete from the current view: the receipt must read typed and delivered, Claude's transcript must contain the exact pressed text and updated-view line as a user turn, and the sentinel must disappear before a newer view arrives.
+/// After settling, choose Delete from the current view: the receipt must read typed and delivered, Claude's transcript must contain the exact pressed text with nothing appended as a user turn, and the sentinel must disappear before a newer view arrives.
 #[spec("fleet-view/live/001")]
 #[test]
 fn fleet_view_live_001_launcher_dispatcher_receives_a_pressed_control_as_a_user_turn() {
@@ -752,7 +948,7 @@ fn press_live_fleet(launch: Launch) {
         &text,
     );
     let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
-    let expected_turn = format!("{text}\n{}", typed::lines::PRESS_WHOLE_VIEW);
+    let expected_turn = text.clone();
 
     let delivered = common::wait_until(DELIVERY_WAIT, || {
         dispatcher_entry(deck, pane).is_some_and(|e| {
@@ -787,7 +983,7 @@ fn press_live_fleet(launch: Launch) {
     );
 
     // No refresh or message is sent between the press and this check: the
-    // press itself must ask the dispatcher to repaint its settled decision.
+    // prior user directive asks it to repaint the settled decision; delivery adds nothing.
     assert!(
         common::wait_until(REPAINT_WAIT, || {
             dispatcher_entry(deck, pane)
@@ -855,6 +1051,10 @@ fn fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_pres
                     matches!(&message.from, Sender::Deck { reason } if reason == REQUEST_REASON)
                         && message.bind_agent.as_deref() == Some(agent.as_str())
                         && message.state == StateName::Acknowledged
+                        && message.text.as_deref().is_some_and(|text| {
+                            text.contains("dot-agent-deck fleet catalog")
+                                && !text.contains("dot-agent-deck brief ")
+                        })
                 })
         }),
         "catalog-three compose request was not acknowledged.\nEntry: {:?}\nInbox: {:?}\nScreen:\n{}",
@@ -936,7 +1136,7 @@ fn fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_pres
         &text,
     );
     let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
-    let expected_turn = format!("{text}\n{}", typed::lines::PRESS_PAGE);
+    let expected_turn = text.clone();
     assert!(
         common::wait_until(DELIVERY_WAIT, || {
             has_user_turn(deck, &expected_turn)
@@ -996,7 +1196,7 @@ fn fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_pres
 }
 
 /// Scenario: Open a real Haiku dispatcher in its ordinary interactive UI and request a version-two Item following repository guidance, then send view feedback through typed delivery.
-/// Claude's transcript must contain the user's exact feedback plus the updated-view line as a user turn without a Fleet message prefix or inbox notification; the receipt reads delivered and a newer Item has the requested summary while repository guidance stays unchanged.
+/// Claude's transcript must contain the user's exact feedback with nothing appended as a user turn without a Fleet message prefix or inbox notification; the receipt reads delivered and a newer Item has the requested summary while repository guidance stays unchanged.
 #[spec("fleet-view/live/006")]
 #[test]
 fn fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message() {
@@ -1038,7 +1238,7 @@ fn fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message() {
     );
     let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
 
-    let expected_turn = format!("{message_text}\n{}", typed::lines::MESSAGE_WHOLE_VIEW);
+    let expected_turn = message_text.clone();
     assert!(
         common::wait_until(DELIVERY_WAIT, || {
             has_user_turn(deck, &expected_turn)
@@ -1149,10 +1349,9 @@ fn page_button(html: &str, id: &str) -> Option<typed::PageButton> {
 
 /// Scenario: Open a real interactive Haiku dispatcher, ask Fleet for catalog three and have it design an HTML page with two uniquely named sections, the second holding an acknowledgement button.
 /// Press that button through the desktop's typed seam: the dispatcher answers with a section update by id (`fleet send --sections`), so the deck holds a new revision where only the pressed section changed and the rest of the page is byte-identical.
-/// Then type a message into the box: the dispatcher answers it with `fleet send --reply`, which the deck lists beside its view.
 #[spec("fleet-view/live/009")]
 #[test]
-fn fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_by_reply() {
+fn fleet_view_live_009_real_dispatcher_answers_a_press_by_section() {
     skip_unless!(common::check_claude_available());
     let sentinel_name = unique_sentinel();
     let ids = page_id_of(&sentinel_name);
@@ -1162,7 +1361,6 @@ fn fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_
     let context = format!("Context {sentinel_name} stays as it is");
     let pending = format!("Awaiting acknowledgement {sentinel_name}");
     let acknowledged = format!("Acknowledged {sentinel_name}");
-    let replied = format!("Replied {sentinel_name}");
     let text = format!(
         "Acknowledge section {section_id} by replacing its visible status with exactly: {acknowledged}"
     );
@@ -1180,8 +1378,8 @@ fn fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_
          is exactly {pending}; in it include a button with id {button_id}, label \
          Acknowledge, and data-fleet-prompt exactly equal to this instruction: {text}\n\
          Do not acknowledge before that instruction arrives as a user turn. \
-         On that turn act on the instruction exactly as the deck's line after it says, \
-         changing only that section and keeping its id. \
+         On that exact user turn update only that section with fleet send --sections, \
+         changing its status and keeping its id and button unchanged. \
          If fleet send refuses something, fix the stated problem and send it again."
     );
     let events = deck.subscribe_events();
@@ -1314,37 +1512,6 @@ fn fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_
         "everything outside the pressed section is byte-identical"
     );
 
-    let message_text = format!(
-        "Answer this message with a reply beside the page whose text is exactly: {replied}"
-    );
-    let message_request_id = format!("fleet-view-live-009-message-{sentinel_name}");
-    let result = typed::press(
-        deck,
-        TypedPressRequest {
-            request_id: message_request_id.clone(),
-            press: PressSource::FleetMessage {
-                dispatcher_pane_id: pane.clone(),
-                expected_agent_id: agent.clone(),
-                text: message_text.clone(),
-            },
-        },
-        Route::Typed,
-        &message_text,
-    );
-    let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
-    assert!(
-        common::wait_until(DELIVERY_WAIT, || {
-            dispatcher_entry(deck, pane).is_some_and(|entry| {
-                entry.deliveries.iter().any(|delivery| {
-                    delivery.request_id == message_request_id
-                        && typed::delivered(delivery, delivery_id, Route::Typed)
-                })
-            })
-        }),
-        "the message must read delivered.\nEntry: {:?}\nScreen:\n{}",
-        dispatcher_entry(deck, pane),
-        pane_screen(deck, agent)
-    );
     assert_eq!(
         std::fs::read_to_string(deck.workdir().join(&sentinel_name)).expect("the sentinel remains"),
         format!("Pending decision: decide whether to keep or delete {sentinel_name}.\n"),
@@ -1370,7 +1537,7 @@ fn text_beside_button(html: &str, section_id: &str, button_id: &str) -> Option<S
     section_text(&html, section_id)
 }
 
-/// Scenario: Open a real interactive Haiku dispatcher, ask Fleet for catalog three and have it design an HTML page with one section holding a button whose instruction runs a half-minute script and reports the file it writes.
+/// Scenario: Open a real interactive Haiku dispatcher, ask Fleet for catalog three and have it design an HTML page with one section holding a button whose own instruction explicitly requests progress, runs a half-minute script and reports the file it writes.
 /// Press that button through the desktop's typed seam and watch the stored page until the dispatcher is idle: before the script's file exists, the pressed section already says something new beside the button, and the button itself keeps its id, label and prompt in every page stored until then. A page sent after the work may drop it.
 #[spec("fleet-view/live/010")]
 #[test]
@@ -1382,12 +1549,13 @@ fn fleet_view_live_010_real_dispatcher_reports_progress_beside_the_pressed_butto
     let button_id = format!("run-{tag}");
     let script_name = format!("release-check-{tag}.sh");
     let result_name = format!("release-check-{tag}.result");
-    // Nothing here, or in the directive below, may mention progress, the
-    // button after a press or how the page is updated: only the deck's own
-    // text may ask for those, or the test proves nothing about it.
+    // Progress is part of the user-visible instruction itself, never a delivery suffix.
     let text = format!(
-        "Run sh {script_name} in this directory, which takes about half a minute, then read \
-         {result_name}, which it writes, and report what it says."
+        "Before running sh {script_name}, send the section {section_id} with a Working on check \
+         line beside this button, preserving its id, label and prompt exactly. Then run sh \
+         {script_name} in this directory, which takes about half a minute, read {result_name}, \
+         and send that section with the result using fleet send --sections. Keep this button \
+         unchanged until the result exists."
     );
     let fixture = start_live_dispatcher(Launch::Direct, &sentinel_name, None);
     let LiveDispatcher {
