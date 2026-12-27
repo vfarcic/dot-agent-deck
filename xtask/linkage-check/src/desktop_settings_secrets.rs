@@ -69,7 +69,7 @@
 //!
 //! It lives here rather than in vitest for the reason the palette guards do:
 //! these tests run under `cargo test-fast` (via `--workspace`, CLAUDE.md rule
-//! 5) and in the CI `build` job, which is one of the four **required** checks.
+//! 5) and in the CI `build` job, which is one of the **required** checks.
 //! `desktop-web`, where a vitest guard would run, is advisory — so a guard
 //! there can be merged past, which is the failure mode a credential boundary
 //! cannot afford. The runtime behaviour of `normalizeDesktopSettings` *is* also
@@ -1492,8 +1492,8 @@ pub struct SampleSettings {
              (issue #827):\n\n{}\n\nPRD #803's rule is that a secret goes in neither \
              `desktop.toml` nor `localStorage`. If this key is legitimate, add it to \
              PINNED_STORAGE_KEYS — and read the criterion in \
-             `docs/develop/desktop-gui.md` first, because an app preference belongs in \
-             `desktop.toml` and project content is waiting on #819.",
+             `docs/develop/desktop-gui-ownership.md` first, because an app preference \
+             belongs in `desktop.toml` and project content belongs to the daemon.",
             offenders.join("\n")
         );
 

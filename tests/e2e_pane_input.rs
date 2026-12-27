@@ -61,7 +61,7 @@ struct KeyCase {
 /// bytes an agent receives are the deck's, not the terminal's. Each `received`
 /// below is what the desktop app sends for the same shortcut
 /// (`desktop/src/lib/terminalKeys.ts`), which every supported agent was
-/// measured to act on (`docs/develop/desktop-gui.md`, "Keys in an agent's
+/// measured to act on (`docs/develop/desktop-gui-terminal-keys.md`, "Keys in an agent's
 /// terminal"). The `typed` side is the encoding a terminal emits: CSI u where
 /// the chord only exists under the kitty keyboard protocol (Ctrl+Backspace,
 /// Super chords), the xterm modifier form everywhere else.

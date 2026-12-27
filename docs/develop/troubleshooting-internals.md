@@ -46,7 +46,7 @@ The role maps live in daemon memory only; [`daemon-teardown-paths.md`](daemon-te
 
 ## Pane size and replay
 
-A PTY has one window size, so two clients cannot see one live agent at different sizes. The daemon's focus-then-smallest policy is described in [`rendering-contract.md`](rendering-contract.md) (PRD #882, #1105) and, from the desktop's side, in [`desktop-gui.md`](desktop-gui.md), including `FOCUS_REAPPLY_INTERVAL` (250 ms). On a size change the daemon drops the replay ring, because those bytes were drawn for the old grid and replaying them into a differently sized screen produces overlapping text and stray strips at the right edge; a missing history was preferred to a scrambled one.
+A PTY has one window size, so two clients cannot see one live agent at different sizes. The daemon's focus-then-smallest policy is described in [`rendering-contract.md`](rendering-contract.md) (PRD #882, #1105) and, from the desktop's side, in [`desktop-gui-agent-pane.md`](desktop-gui-agent-pane.md#who-decides-a-terminals-size), including `FOCUS_REAPPLY_INTERVAL` (250 ms). On a size change the daemon drops the replay ring, because those bytes were drawn for the old grid and replaying them into a differently sized screen produces overlapping text and stray strips at the right edge; a missing history was preferred to a scrambled one.
 
 ## Card grid overflow
 

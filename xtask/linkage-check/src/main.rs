@@ -199,6 +199,10 @@ mod git_program_literal;
 /// PRD #2662 M9b: `cargo xtask images`, which builds the deck's two images
 /// into the development KinD cluster through `scripts/substrate-kind.sh`.
 mod images;
+/// Issue #3041: size limits for `CLAUDE.md` and each skill's Markdown, so the
+/// agent instructions do not grow back after a trim. Tests only.
+#[cfg(test)]
+mod instruction_size_limits;
 /// Issue #2381: the claim on an issue (assignee plus the `in-progress` label)
 /// is defined once, in the `issue-claim` skill; the skills that claim, select
 /// or release link to it, and no other skill writes a claim itself. Tests only
@@ -261,8 +265,8 @@ mod prd_skills;
 /// parsing `/proc`, and every property that makes that safe — the never-kill
 /// list, the two-part MCP identification, the stat-field arithmetic past a comm
 /// containing spaces, and the pid-reuse check before escalating — is a RUNTIME
-/// one that no compile step sees. Same argument `docs/develop/e2e-lanes.md` ("`--workspace`
-/// on all three aliases, and the fast-tier exceptions") records for
+/// one that no compile step sees. Same argument `docs/develop/fast-tier-tests.md`
+/// ("What belongs here") records for
 /// `clean_tmp.rs`. Tests only; driven against a synthetic `PROC_ROOT` with
 /// signals recorded rather than sent, so no test ever signals a real process.
 ///

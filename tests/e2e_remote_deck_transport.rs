@@ -13,9 +13,10 @@
 //! [`Endpoint::Remote`] end to end: not the `ssh` child, not the forwarded
 //! socket, not the tunnel's lifetime or its teardown, not
 //! `EndpointConnection::open`'s real arm, and not
-//! `DaemonClient::for_connection`. `docs/develop/desktop-gui.md` records the
-//! remote leg as verified by a single manual run whose *display* half was
-//! never checked.
+//! `DaemonClient::for_connection`. What a window *draws* for a far
+//! host's paths still needs a second machine
+//! (`docs/develop/desktop-gui-remote-decks.md`, "Configuring a remote deck by
+//! hand").
 //!
 //! A loopback tunnel tests the **transport** completely. The daemon genuinely
 //! is reached through a forwarded Unix socket that a real `ssh` client bound,

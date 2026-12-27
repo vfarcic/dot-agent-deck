@@ -9,7 +9,7 @@ The command-line deck (the TUI, the daemon and the CLI) builds, runs and is test
 ## Try a Windows build
 
 - **Build it** on Windows: `cargo build --release`, then `target\release\dot-agent-deck.exe`. A clone needs its symlinks first ([Windows symlinks](windows-symlinks.md)).
-- **Or take one from CI**, without a Rust toolchain: `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_macos=false`, then `gh run download <run-id> -n dot-agent-deck-x86_64-pc-windows-msvc-attempt-1` (or `aarch64`). It is kept for 7 days and reports the version `0.0.0-windows-release-check.<run-id>` ([Where `build-windows-release` runs](ci-on-demand.md#where-build-windows-release-runs)).
+- **Or take one from CI**, without a Rust toolchain: `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_macos=false`, then `gh run download <run-id> -n dot-agent-deck-x86_64-pc-windows-msvc-attempt-<n>` (or `aarch64`), where `<n>` is the run attempt that built it: 1, or higher if the job was rerun. It is kept for 7 days and reports the version `0.0.0-windows-release-check.<run-id>` ([Where `build-windows-release` runs](ci-on-demand.md#where-build-windows-release-runs)).
 
 ## Turning publishing on
 
@@ -32,7 +32,7 @@ One pull request, because the check above refuses a part of it. The exact workfl
 4. `.github/workflows/ci.yml`: `build-windows-release` on pushes to `main` again.
 5. The comments that say nothing is published: those two workflows, `.github/actions/windows-release-build/action.yml`, `.github/scripts/verify-baked-version.sh`, `Taskfile.yml`, `xtask/linkage-check/src/release_channel_vars.rs`, `src/platform/fsperm/mod.rs` and the `daemon install` help in `src/main.rs`.
 6. The user docs: move [the user page below](#the-user-page-for-a-release-that-has-windows-builds) to `docs/windows.md`, with its service and upgrade parts in `docs/daemon-service.md` and `docs/upgrading.md`, and add it to `docs/published.toml`, `xtask/site/src/bundles.rs` and `xtask/docs-eval/questions.toml`. Then the platform statements in `README.md`, `site/landing/index.html`, `docs/installation.md`, `docs/getting-started.md`, `docs/remote-environments.md`, `docs/remote-requirements.md`, `docs/interrupted-work.md`, `docs/interrupted-work-restore.md`, `docs/session-management.md`, `docs/configuration-environment.md`, `docs/agent-hooks.md` and `docs/troubleshooting-agents.md`. Commit [`2d6214ac1`](https://github.com/vfarcic/dot-agent-deck/commit/2d6214ac1) in PR #2857 has all of them as they were written for a published preview.
-7. The maintainer docs: this page, [`ci-on-demand.md`](ci-on-demand.md), [`self-upgrade.md`](self-upgrade.md#windows), [`desktop-gui.md`](desktop-gui.md), [`windows-symlinks.md`](windows-symlinks.md), CLAUDE.md rule 5, and the `tag-release` and `publish-docs` skills where they list what a release publishes.
+7. The maintainer docs: this page, [`ci-on-demand.md`](ci-on-demand.md), [`self-upgrade.md`](self-upgrade.md#windows), [`desktop-gui-packaging.md`](desktop-gui-packaging.md), [`windows-symlinks.md`](windows-symlinks.md), CLAUDE.md rule 5, and the `tag-release` and `publish-docs` skills where they list what a release publishes.
 8. `changelog.d/164.feature.md`: the Windows builds are new to users then, and so are the parts of the deck made to work there.
 
 ## The user page, for a release that has Windows builds

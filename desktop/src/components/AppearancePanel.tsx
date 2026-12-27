@@ -6,7 +6,7 @@
  * this is about themes, and this file does not know how the document is stored.
  *
  * It is also the worked example of the density rule in
- * `docs/develop/desktop-gui.md`: **one setting is one row**, laid out as two
+ * `docs/develop/desktop-gui-settings.md`: **one setting is one row**, laid out as two
  * columns — a 132px label column, then the control immediately beside it. This
  * was three full-width cards carrying a sentence of hint each — 195px of a
  * ~700px panel for a single setting, against 27px as one row — and the hints
@@ -42,7 +42,7 @@
  * used to carry a paragraph explaining *why* the agent terminals stay dark in
  * both appearances. That is an engineering constraint, it is true, and it
  * changed nothing a reader does next — so it now lives only in
- * `docs/develop/desktop-gui.md` and `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/743-desktop-light-dark-appearance.md`.
+ * `docs/develop/desktop-gui-appearance.md` and `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/743-desktop-light-dark-appearance.md`.
  * The failed-save alert below stays, because it is a consequence the user has to
  * act on.
  *

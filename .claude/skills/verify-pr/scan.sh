@@ -294,8 +294,13 @@ fi
 
 # CLAUDE.md rule 8: the findings live ONLY in the inline review comments, for every app.
 # A finished review, or a green `Greptile Review` check-run, is NOT the review.
-inline=$(gh api "repos/{owner}/{repo}/pulls/${pr}/comments" --paginate --jq '.[].id' 2>/dev/null | wc -l | tr -d ' ')
-emit INLINE_REVIEW_COMMENTS "${inline:-unknown}"
+# Counted only once the whole read succeeded: a page that failed is `unknown`,
+# never a count of 0 or of the pages before it.
+if capture inline_ids gh api "repos/{owner}/{repo}/pulls/${pr}/comments" --paginate --jq '.[].id'; then
+  emit INLINE_REVIEW_COMMENTS "$(printf '%s' "$inline_ids" | grep -c '')"
+else
+  emit INLINE_REVIEW_COMMENTS unknown
+fi
 emit READ_INLINE_WITH "gh api repos/{owner}/{repo}/pulls/${pr}/comments --paginate"
 
 emit SUCCESS true

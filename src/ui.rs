@@ -7665,7 +7665,7 @@ fn ctrl_c0_byte(c: char) -> Option<u8> {
 /// app's agent terminal sends for them (`desktop/src/lib/terminalKeys.ts`), so
 /// the same shortcut does the same thing in an agent whichever client it was
 /// typed into. Each is readline's binding for the edit, and every supported
-/// agent was measured to act on it (`docs/develop/desktop-gui.md`, "Keys in an
+/// agent was measured to act on it (`docs/develop/desktop-gui-terminal-keys.md`, "Keys in an
 /// agent's terminal").
 ///
 /// Without this the encoder below dropped the modifier on every one of them:
