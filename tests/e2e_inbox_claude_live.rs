@@ -426,6 +426,29 @@ impl Claude {
     }
 
     fn done(&self, id: &str, name: &str, native: bool) {
+        self.acted_once(id, name);
+        assert!(
+            self.deck
+                .wait_for_grid_string_within(&format!("✉ {SUBJECT}"), Duration::from_secs(15)),
+            "card must label deck content; {}",
+            self.evidence()
+        );
+        if native {
+            assert!(
+                !self.log().contains("doorbell rang"),
+                "native wake typed a doorbell; {}",
+                self.evidence()
+            );
+            assert!(
+                !inbox::screen(&self.deck, &self.pane)
+                    .contains(dot_agent_deck::doorbell::LINE_WAITING.trim_end())
+            );
+        }
+    }
+
+    /// Haiku did the task `id` posted for `name` once, its message is settled
+    /// after one hand-over, and it is not in the prompt history.
+    fn acted_once(&self, id: &str, name: &str) {
         let path = self.deck.workdir().join(name);
         // The shell creates the file for `>>` before printf writes the line:
         // wait for a whole line, not only for the file.
@@ -470,23 +493,6 @@ impl Claude {
                 .to_string()
                 .contains(name)
         );
-        assert!(
-            self.deck
-                .wait_for_grid_string_within(&format!("✉ {SUBJECT}"), Duration::from_secs(15)),
-            "card must label deck content; {}",
-            self.evidence()
-        );
-        if native {
-            assert!(
-                !self.log().contains("doorbell rang"),
-                "native wake typed a doorbell; {}",
-                self.evidence()
-            );
-            assert!(
-                !inbox::screen(&self.deck, &self.pane)
-                    .contains(dot_agent_deck::doorbell::LINE_WAITING.trim_end())
-            );
-        }
     }
 }
 
@@ -1102,6 +1108,106 @@ fn claude_050_live_turned_off_doorbell_is_held_and_a_prompt_delivers() {
         .send_keys(b"Check for new messages and do what they say.");
     claude.deck.send_keys(b"\r");
     claude.done(&id, name, false);
+}
+
+/// Scenario: Take the deck's waiter out of Claude Code's settings, as an install for a Claude Code before 2.1.296 has none, and start interactive Haiku in a pane whose input box the deck does not check, as on macOS (SKIP when the deck's Claude Code facts are not Go). A task posted while nobody has typed into the pane is rung for and done. A prompt is then typed and its turn ends; the next task stays queued with no ring, since the pane was typed into. Typing one more prompt hands that task to Haiku in the same turn, through its prompt hook, and it is done once (issue #2971).
+#[spec("inbox/claude/061")]
+#[test]
+#[cfg(target_os = "linux")]
+fn claude_061_live_without_a_waiter_the_doorbell_and_a_typed_prompt_deliver() {
+    skip_unless!(common::check_claude_available());
+    skip_unless!(claude_facts_admit_installed_release());
+    let first = Claude::new();
+    let settings_path = first.deck.home_dir().join(".claude/settings.json");
+    let mut settings: Value =
+        serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+    for (_, rules) in settings["hooks"].as_object_mut().unwrap().iter_mut() {
+        for rule in rules.as_array_mut().unwrap() {
+            rule["hooks"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|h| !h["command"].as_str().unwrap_or("").contains(" inbox wait "));
+        }
+    }
+    std::fs::write(&settings_path, settings.to_string()).unwrap();
+    let pane = start_claude_as(&first.deck, "waiterless-haiku", None);
+    let claude = Claude {
+        pane,
+        deck: first.deck,
+        log_name: first.log_name,
+    };
+    assert!(
+        common::wait_until(budget(), || live_status(&claude) == "idle"),
+        "the pane must report idle; {}",
+        claude.evidence()
+    );
+
+    // Nobody has typed into the pane: the deck rings.
+    let name = "waiterless-rung-6e20b4.txt";
+    let id = claude.post(&claude.directive(name));
+    claude.done(&id, name, false);
+    assert_eq!(
+        claude.listing()["armed"],
+        0,
+        "nothing native was armed; {}",
+        claude.evidence()
+    );
+    claude.assert_witnessed(&id, false);
+    assert!(
+        common::wait_until(budget(), || live_status(&claude) == "idle"),
+        "the rung turn must end; {}",
+        claude.evidence()
+    );
+
+    // A person's turn leaves the box touched, and nothing here checks it.
+    let mut keys =
+        common::AttachInput::attach(claude.deck.attach_socket_path(), &claude.pane.agent);
+    keys.write("Reply with the single word READY.");
+    claude.expect_composer("Reply with the single word READY.");
+    keys.write("\r");
+    assert!(
+        common::wait_until(budget(), || {
+            claude.record()["live"]["last_user_prompt"] == "Reply with the single word READY."
+                && live_status(&claude) == "idle"
+        }),
+        "the typed turn must run and end; {}",
+        claude.evidence()
+    );
+    let rings = |log: &str| log.matches("doorbell rang").count();
+    let before = rings(&claude.log());
+    let name = "waiterless-typed-6e20b4.txt";
+    let id = claude.post(&claude.directive(name));
+    assert!(
+        !common::wait_until(Duration::from_secs(10), || {
+            rings(&claude.log()) != before || deliveries(&claude, &id) != 0
+        }),
+        "a pane someone typed into is not rung where its box is not checked; {}",
+        claude.evidence()
+    );
+
+    let prompt = "Do what the new deck message says.";
+    keys.write(prompt);
+    claude.expect_composer(prompt);
+    keys.write("\r");
+    claude.acted_once(&id, name);
+    claude.assert_witnessed(&id, false);
+    // The card lists the turn as the person's prompt; the one message label on
+    // it is the earlier task's.
+    assert!(
+        common::wait_until(Duration::from_secs(15), || {
+            let grid = claude.deck.snapshot_grid();
+            grid.contains(prompt) && grid.matches(&format!("✉ {SUBJECT}")).count() == 1
+        }),
+        "the card shows the typed prompt, not a second message label; {}",
+        claude.evidence()
+    );
+    assert_eq!(rings(&claude.log()), before, "{}", claude.evidence());
+    assert_eq!(
+        claude.record()["live"]["last_user_prompt"],
+        prompt,
+        "the prompt is still the person's own; {}",
+        claude.evidence()
+    );
 }
 
 /// Scenario: Complete a fallback-delivered task in interactive Haiku, then post a second task and hold the deck's ring just after its line reaches the input box, before its Enter, while the user types into the pane. The deck submits its own line alone, Haiku acts on the task, and the user's text then sits in the input box exactly as typed, unsubmitted.
@@ -2460,12 +2566,20 @@ fn claude_046_live_outside_the_recorded_tree_takes_and_acknowledges() {
 /// PRD #1666 part 3 (R-3): start another interactive Haiku in `deck`, as
 /// `name`, and return its pane once the deck has recorded it.
 fn start_claude(deck: &common::TuiDeck, name: &str) -> inbox::Pane {
-    let reply = attach(
-        deck,
-        json!({"op":"start-agent","command":common::capability_export_command(&format!("exec {}", claude_command())),
-               "cwd":deck.workdir(),"rows":40,"cols":140,"display_name":name,"agent_type":"claude_code",
-               "env":[["DOT_AGENT_DECK_PANE_ID",name]]}),
-    );
+    start_claude_as(deck, name, Some("claude_code"))
+}
+
+/// [`start_claude`] declared as `agent_type`. With `None` its shell-wrapped
+/// command names no agent, so the deck never checks its input box, as on
+/// macOS.
+fn start_claude_as(deck: &common::TuiDeck, name: &str, agent_type: Option<&str>) -> inbox::Pane {
+    let mut start = json!({"op":"start-agent","command":common::capability_export_command(&format!("exec {}", claude_command())),
+               "cwd":deck.workdir(),"rows":40,"cols":140,"display_name":name,
+               "env":[["DOT_AGENT_DECK_PANE_ID",name]]});
+    if let Some(agent_type) = agent_type {
+        start["agent_type"] = json!(agent_type);
+    }
+    let reply = attach(deck, start);
     assert_eq!(reply["ok"], true, "start {name}: {reply}");
     let agent = reply["id"].as_str().unwrap().to_string();
     let record = std::cell::RefCell::new(Value::Null);

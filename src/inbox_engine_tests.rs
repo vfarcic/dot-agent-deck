@@ -5678,6 +5678,7 @@ fn codex_hand_overs() -> Vec<(
                     consumer,
                     rung: None,
                     ring: None,
+                    prompt_key: None,
                     envelope: &envelope,
                     framing: AGENT_FRAMING,
                 },

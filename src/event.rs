@@ -3911,7 +3911,7 @@ pub struct InboxNotice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_hold: Option<crate::inbox_display::WakeHold>,
     /// PRD #1666 part 3 (Q35, OQ1): with [`Self::wake_hold`] `cannot_check`,
-    /// why; sent and cleared with it, so a later hold never inherits an
+    /// or `cannot_type` for a Codex key binding (issue #2956), why; sent and cleared with it, so a later hold never inherits an
     /// earlier one's path. Additive: a client that does not know it ignores
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4601,6 +4601,12 @@ pub struct InboxFetchRequest {
     /// The shape of the prompt that carried [`Self::doorbell_ring`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doorbell_prompt: Option<PromptShape>,
+    /// Issue #2971: the [`crate::injected_prompt::submitted_prompt_key`] of
+    /// the prompt a Claude Code with no waiter fetches for, so the deck can
+    /// tell one the agent scheduled for itself, which takes no messages, from
+    /// the user's. Additive: an older daemon ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_key: Option<String>,
     /// PRD #1666 §11: the integration of the component that runs the fetch
     /// (OpenCode's doorbell substitution), as on [`InboxWaitRequest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]

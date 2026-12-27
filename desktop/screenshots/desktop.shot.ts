@@ -261,6 +261,28 @@ desktopScenario("auto-restore-notice", async (page) => {
   await expect(page.locator(".overview-row")).toHaveCount(4);
 });
 
+// Issue #3029 — the daemon brought the `docs` agents back after a restart and
+// Contract review asked whether to trust its folder
+// (`interrupted=auto-waiting`): the corner notice says it waits, as the TUI's
+// footer does.
+desktopScenario("restore-waiting", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-waiting");
+  const toast = page.getByTestId("restart-toast");
+  await expect(toast).toContainText("Back with their conversations, waiting for you: Plan / architecture.");
+  await expect(toast).toContainText("Started, and waiting for your answer in their panes before they continue: Contract review.");
+});
+
+// Issue #3029 — the same agent's item in Interrupted work: its details say it
+// was started again and waits for an answer.
+desktopScenario("restore-waiting-details", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-waiting");
+  await page.getByTestId("interrupted-banner-show").click();
+  const dialog = page.getByTestId("interrupted-dialog");
+  await dialog.getByTestId("interrupted-row").filter({ hasText: "Contract review" }).click();
+  await dialog.getByTestId("interrupted-details").click();
+  await expect(dialog.getByTestId("interrupted-agent")).toContainText("Started again, and waiting for your answer in its pane.");
+});
+
 // PRD #1790 Stage 4 — the daemon brought a team back on its own after a
 // restart (`interrupted=auto-team`): `release-team`'s three roles in their
 // seats, the orchestrator with its conversation and the two workers, idle
@@ -850,6 +872,14 @@ desktopScenario("inbox-attention", async (page) => {
   await expect(pane).toBeVisible();
   await expect(pane.getByTestId("inbox-attention-m-k3xzq2ab-0000000000000001")).toBeVisible();
   await expect(pane.getByTestId("inbox-attention-tui-1")).toBeVisible();
+});
+
+desktopScenario("key-binding-hold", async (page) => {
+  await overview(page, "docs", "&messaging=key-binding");
+  await page.getByRole("row", { name: "Open builder agent" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByText("waiting: a Codex key binding uses a letter the deck types.").first()).toBeVisible();
 });
 
 desktopScenario("settings-daemons", async (page) => {

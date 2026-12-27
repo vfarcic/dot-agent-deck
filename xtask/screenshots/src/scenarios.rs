@@ -282,6 +282,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "key-binding-hold",
+        description: "A Codex card with a message waiting because a key binding in the user's Codex config uses a letter the deck types.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "agent-pane",
         description: "The desktop agent pane over the Dashboard.",
         clients: &[Client::Desktop],
@@ -465,6 +470,16 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "launcher-warning-pane",
         description: "The same agent, started by its full path, opened from its dashboard row in the desktop app: its pane's header says it won't come back after a restart because it was started outside the deck's launcher (PRD #1790). Desktop only: the TUI shows the card beside its open pane, in `launcher-warning`.",
         clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "restore-waiting",
+        description: "The daemon brought its agents back after a restart, and one asked whether to trust its folder: the notice in the TUI's footer row and the desktop's corner says it waits for an answer in its pane (issue #3029).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restore-waiting-details",
+        description: "The same agent in Interrupted work: its item's details, saying it was started again and waits for an answer in its pane, instead of that it can be restored (issue #3029).",
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "auto-restore-held",

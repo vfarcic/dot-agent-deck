@@ -772,6 +772,22 @@ function sceneParam(name: string, value: string): boolean {
 }
 
 /**
+ * Issue #3029 — two of the `docs` agents just after the deck brought them
+ * back (`interrupted=auto-waiting`): Plan / architecture in its conversation,
+ * and Contract review, a Claude Code here, asking whether to trust its folder.
+ */
+function restoreWaitingDocsAgents(): AgentSession[] {
+  return autoRestoredDocsAgents()
+    .filter((agent) => agent.displayName === "Plan / architecture" || agent.displayName === "Contract review")
+    .map((agent) => agent.displayName !== "Contract review" ? agent : {
+      ...agent,
+      cli: "claude",
+      ...fixtureAgentIdentity("claude"),
+      status: "needs_input",
+    });
+}
+
+/**
  * PRD #1790 — the `docs` agents just after the deck brought them back on its
  * own (`interrupted=auto-docs`), each idle and up a minute: the Claude Code
  * and Codex agents in their conversations, and the unit started over, a Devin
@@ -960,6 +976,19 @@ const docsAttentionAgents: AgentSession[] = [
       component: "pi_extension",
       attention: [{ messageId: "m-k3xzq2ab-0000000000000001", revision: 1, kind: "not_started", fromLabel: "dot-agent-deck (the prompt this session was started with)", subject: "first prompt" }],
     },
+    transcript: "",
+  },
+];
+
+/**
+ * Issue #2956: a Codex the deck types nothing into because the user bound one
+ * of the letters it types (`messaging=key-binding`), matching the TUI's
+ * key-binding-hold capture.
+ */
+const docsKeyBindingAgents: AgentSession[] = [
+  {
+    ...crowdedAgent({ id: "1", displayName: "builder", role: "builder", cli: "codex", status: "idle", cwd: "/home/dev/demo-project", toolCount: 0, upForMinutes: 4, quietForMinutes: 3, tab: { kind: "dashboard" } }),
+    inbox: { queued: 1, fetched: 0, undeliverable: 0, wake: "none", wakeStalled: true, wakeHold: "cannot_type", holdDetail: { cause: "key_binding" } },
     transcript: "",
   },
 ];
@@ -1595,6 +1624,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
         ? onDemandAgents(onDemand)
       : state === "docs" && sceneParam("interrupted", "auto-docs")
         ? autoRestoredDocsAgents()
+      : state === "docs" && sceneParam("interrupted", "auto-waiting")
+        ? restoreWaitingDocsAgents()
       : state === "docs" && sceneParam("interrupted", "auto-team")
         ? autoRestoredTeamAgents()
       : state === "docs" && sceneParam("interrupted", "auto-idle")
@@ -1603,7 +1634,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
         : state === "docs" && sceneParam("interrupted", "auto-held")
           ? []
           : docsAgents;
-  const fleet = messagingParam === "attention" ? docsAttentionAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
+  const fleet = messagingParam === "attention" ? docsAttentionAgents : messagingParam === "key-binding" ? docsKeyBindingAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
   // The docs scenario carries only what its screenshots show, so nothing from
   // the demo run (its worktree, stages, handoffs, evidence) leaks into one.
   const docs = state === "docs" || state === "docs-question" || state === "docs-restart";

@@ -381,7 +381,7 @@ fn claude_007_waiter_exits_when_its_parent_dies() {
     armed(&daemon, &pane, 0);
 }
 
-/// Scenario: Give scripted Claude a leading-space-trimmed doorbell and then the original fixed line as UserPromptSubmit input. Each hook must fetch and acknowledge the queued message, inject its framed content via additionalContext, and leave ordinary human prompts without an injected context.
+/// Scenario: Give scripted Claude a leading-space-trimmed doorbell and then the original fixed line as UserPromptSubmit input. Each hook must fetch and acknowledge the queued message, inject its framed content via additionalContext. An ordinary human prompt injects nothing while nothing waits; with a message queued and no turn-end waiter in the settings of the Claude running the hook it hands that message over and stays the person's own prompt on the card. A turn Claude opened itself, for a finished background command or a prompt it had scheduled, leaves the message queued, and so does a human prompt with the waiter installed.
 #[spec("inbox/claude/008")]
 #[test]
 fn claude_008_doorbell_injects_content_even_when_leading_space_is_trimmed() {
@@ -408,13 +408,100 @@ fn claude_008_doorbell_injects_content_even_when_leading_space_is_trimmed() {
             index + 1
         );
     }
-    let mut ordinary = payload(&pane, "UserPromptSubmit");
-    ordinary["prompt"] = json!(HUMAN);
-    let output = run_hook(&pane, "human", ordinary);
+    let human = |tag: &str| {
+        let mut ordinary = payload(&pane, "UserPromptSubmit");
+        ordinary["prompt"] = json!(HUMAN);
+        run_hook(&pane, tag, ordinary)
+    };
     assert_eq!(
-        output["stdout"], "",
-        "ordinary prompts have no deck injection"
+        human("human")["stdout"],
+        "",
+        "an ordinary prompt with nothing waiting has no deck injection"
     );
+
+    // Issue #2971: this Claude's settings carry no waiter, so nothing else
+    // hands the message over once its pane was typed into.
+    let body = format!("{NATIVE_BODY}-typed");
+    let id = post(&daemon, &pane, &body);
+    let output = human("human-waiting");
+    assert_ne!(
+        output["stdout"], "",
+        "a prompt typed into a Claude Code with no waiter must hand over the message waiting for it"
+    );
+    let content = context(&output, "UserPromptSubmit");
+    assert!(
+        content.contains(&body) && content.contains(&format!("[dot-agent-deck message {id}")),
+        "the typed prompt must carry the queued content: {content}"
+    );
+    state(&daemon, &pane, &id, "acknowledged");
+    let live = record(&daemon, &pane)["live"].clone();
+    assert_eq!(
+        live["last_user_prompt"], HUMAN,
+        "the prompt is still the person's own: {live}"
+    );
+
+    // Turns nobody typed: what an interrupt holds back must not follow them.
+    const SCHEDULED: &str = "check whether the build finished";
+    let mut stop = payload(&pane, "Stop");
+    stop["session_crons"] = json!([{"id":"4136fac5","prompt":SCHEDULED}]);
+    run_hook(&pane, "stop-scheduled", stop);
+    let id = post(&daemon, &pane, &format!("{NATIVE_BODY}-own-turns"));
+    for (tag, prompt) in [
+        ("scheduled", SCHEDULED),
+        (
+            "harness",
+            "<task-notification>\n<summary>Background command completed</summary>\n</task-notification>",
+        ),
+    ] {
+        let mut hook = payload(&pane, "UserPromptSubmit");
+        hook["prompt"] = json!(prompt);
+        assert_eq!(
+            run_hook(&pane, tag, hook)["stdout"],
+            "",
+            "a turn Claude opened itself ({tag}) takes no message"
+        );
+        state(&daemon, &pane, &id, "queued");
+    }
+
+    // A waiter that only the session's start arms takes nothing after a turn.
+    seed_waiter_settings_on(daemon.home(), &["SessionStart"]);
+    assert!(
+        context(&human("human-start-only"), "UserPromptSubmit")
+            .contains(&format!("[dot-agent-deck message {id}")),
+        "settings that lost the turn-end waiter leave the message to the prompt"
+    );
+    state(&daemon, &pane, &id, "acknowledged");
+
+    // The settings that count are those of the Claude that runs the hook.
+    seed_waiter_settings_on(daemon.home(), &["SessionStart", "Stop"]);
+    let own = daemon.home().join("own-claude-config");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("settings.json"), "{}").unwrap();
+    let id = post(&daemon, &pane, &format!("{NATIVE_BODY}-own-config"));
+    let mut hook = payload(&pane, "UserPromptSubmit");
+    hook["prompt"] = json!(HUMAN);
+    command_with(
+        &pane,
+        "human-own-config",
+        json!({"kind":"hook","payload":hook,"env":{"CLAUDE_CONFIG_DIR":own}}),
+    );
+    assert!(
+        context(&result(&pane, "human-own-config"), "UserPromptSubmit")
+            .contains(&format!("[dot-agent-deck message {id}")),
+        "a Claude with its own settings and no waiter there gets the message"
+    );
+    state(&daemon, &pane, &id, "acknowledged");
+
+    // The control: with the deck's waiter in the settings, the waiter that
+    // arms when the turn ends takes the message, so the person's prompt goes
+    // first and carries nothing.
+    let id = post(&daemon, &pane, &format!("{NATIVE_BODY}-waiter"));
+    assert_eq!(
+        human("human-waiter")["stdout"],
+        "",
+        "an ordinary prompt leaves the message to an installed waiter"
+    );
+    state(&daemon, &pane, &id, "queued");
 }
 
 /// Scenario: Submit a human prompt in an attached scripted Claude pane, then deliver a framed native waiter notification. The notification must commit the message's exact attempt, settling it, and display its subject with an envelope while preserving the human prompt history instead of recording task-notification markup as a user prompt.
@@ -530,13 +617,21 @@ fn record_session_start(home: &std::path::Path) -> (std::process::Output, Vec<Ve
 /// The Claude settings a supported install leaves: SessionStart's status
 /// handler and the deck's native waiter.
 fn seed_waiter_settings(home: &std::path::Path) {
+    seed_waiter_settings_on(home, &["SessionStart"]);
+}
+
+/// [`seed_waiter_settings`] with the waiter on each of `hooks`.
+fn seed_waiter_settings_on(home: &std::path::Path, hooks: &[&str]) {
     let dir = home.join(".claude");
     std::fs::create_dir_all(&dir).unwrap();
-    let settings = json!({"hooks":{"SessionStart":[{"hooks":[
-        {"type":"command","command":"/opt/dot-agent-deck hook --agent claude-code"},
-        {"type":"command","command":"/opt/dot-agent-deck inbox wait --agent claude-code",
-         "asyncRewake":true,"timeout":86400}
-    ]}]}});
+    let mut settings = json!({"hooks":{}});
+    for hook in hooks {
+        settings["hooks"][hook] = json!([{"hooks":[
+            {"type":"command","command":"/opt/dot-agent-deck hook --agent claude-code"},
+            {"type":"command","command":"/opt/dot-agent-deck inbox wait --agent claude-code",
+             "asyncRewake":true,"timeout":86400}
+        ]}]);
+    }
     std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
 }
 
