@@ -785,6 +785,17 @@ mod tests {
     }
 
     #[test]
+    fn codex_reads_a_paste_on_windows_from_0_175_0() {
+        use crate::doorbell_activation::codex_reads_pastes_on_windows;
+        for minor in [141, 144, 174] {
+            assert!(!codex_reads_pastes_on_windows(&Version::new(0, minor, 0)));
+        }
+        for minor in [175, 178, 199] {
+            assert!(codex_reads_pastes_on_windows(&Version::new(0, minor, 0)));
+        }
+    }
+
+    #[test]
     fn a_generation_with_no_agent_type_has_no_profile_to_type_under() {
         let facts = &crate::doorbell_activation::AGENT_FACTS;
         let on = DoorbellSwitch::default();

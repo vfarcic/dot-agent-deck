@@ -50,6 +50,14 @@ use crate::event::AgentType;
 /// hiding a hold for long.
 pub const SETTLE_CAP: Duration = Duration::from_secs(30);
 
+/// Whether Codex `release` can read a paste as one on Windows. Releases before
+/// 0.175.0 read each character as a key there. Its console shows which it does
+/// (`console_mode`'s `Input::pastes`), except that 0.141.0 and 0.144.0 leave
+/// that setting as a shell before them had it (PRD #2828).
+pub fn codex_reads_pastes_on_windows(release: &Version) -> bool {
+    *release >= Version::new(0, 175, 0)
+}
+
 /// The state of one fact.
 ///
 /// Anything but [`Measurement::Verified`] in a required field keeps the

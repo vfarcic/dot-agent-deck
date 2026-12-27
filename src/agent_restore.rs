@@ -5049,8 +5049,10 @@ async fn confirm_fresh(
                     seen: None,
                 });
             }
-            // It did start, and has ended since: a fresh start all the same,
-            // but for one that never said it was past its startup questions.
+            // It did start, and has ended since: a fresh start all the same.
+            // Not for an agent whose startup questions the deck reads (Codex):
+            // it ended before this confirmed it, at a question the deck didn't
+            // see or in the first moment after them.
             if applied_at.is_some() && !reads_questions {
                 return Ok(None);
             }

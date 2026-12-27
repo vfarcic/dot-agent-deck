@@ -7298,7 +7298,9 @@ async fn typed_prompt_refusal(
             peer,
             root,
             crate::platform::proc::parent_pid_of,
-            crate::platform::proc::executable_of,
+            // Not the deck's own shim: on Windows it stays above the agent,
+            // under the agent's name.
+            crate::telemetry::shim::agent_program_of,
             crate::opencode_mode::arguments_of,
         )
     })
@@ -7322,7 +7324,8 @@ async fn typed_prompt_refusal(
 /// unless that is a JavaScript runtime, which a launcher such as `npx` runs
 /// too. A conversation Claude Code itself moved to a background session is the
 /// pane's own, although its foreground sits above it
-/// ([`claude_background_origin`]). A walk that cannot say answers `false`, as
+/// ([`claude_background_origin`]). A process whose executable `executable_of`
+/// does not give is passed over. A walk that cannot say answers `false`, as
 /// the pin's nesting check does ([`nested_between`]).
 fn prompt_from_nested_agent(
     peer: u32,
@@ -7373,7 +7376,10 @@ fn runs_claude_code(
     let named = |path: &std::path::Path, name: &str| {
         path.file_name().and_then(|file| file.to_str()) == Some(name)
     };
-    if executable_name(exe) == "claude" {
+    let name = executable_name(exe);
+    // What an update on Windows is said to rename a running one to (not
+    // measured). Taken for Claude Code, it can only refuse more.
+    if name == "claude" || name.to_ascii_lowercase().starts_with("claude.exe.old.") {
         return true;
     }
     if exe.parent().is_some_and(|versions| {
@@ -17420,6 +17426,44 @@ mod hook_ingestion_tests {
             ("node.exe", "node npx-cli.js claude"),
             ("node.exe", "claude")
         ));
+        let updated = ("claude.exe.old.1798312992404", "claude");
+        assert!(nested(updated, windows), "one updated while it runs");
+    }
+
+    /// PRD #2828: the deck's shim stays above the agent it started on Windows.
+    /// The lookup gives no program for it
+    /// ([`crate::telemetry::shim::agent_program_of`]), so a prompt typed into
+    /// the pane's Claude Code is the user's, and one below another is not.
+    #[test]
+    fn a_shim_above_claude_does_not_make_it_a_nested_one() {
+        // 10 shim ── 11 claude ── 12 hook
+        //                     └── 13 bash ── 14 shim ── 15 claude ── 16 cmd ── 17 hook
+        let parents = |pid: u32| match pid {
+            10 | 11 | 12 | 14..=17 => Some(pid - 1),
+            13 => Some(11),
+            _ => None,
+        };
+        let arguments = |_| Some(vec!["claude".to_string()]);
+        for claude in ["claude.exe", "node.exe"] {
+            let executables = |pid: u32| {
+                let exe = match pid {
+                    11 | 15 => claude,
+                    12 | 17 => "dot-agent-deck.exe",
+                    13 => "bash.exe",
+                    16 => "cmd.exe",
+                    _ => return None,
+                };
+                Some(std::path::PathBuf::from(exe))
+            };
+            // The pane's process is the shim, or what started it.
+            for root in [10, 9] {
+                let nested = |peer| {
+                    prompt_from_nested_agent(peer, Some(root), parents, executables, arguments)
+                };
+                assert!(!nested(12), "{claude} below the shim, from {root}");
+                assert!(nested(17), "{claude} below another, from {root}");
+            }
+        }
     }
 
     /// Review nit 1: a chain of shells deeper than the walk reads, below the

@@ -822,6 +822,14 @@ impl AgentPtyRegistry {
             crate::doorbell_activation::LatchedRelease::Known(release) => Some(release.clone()),
             _ => None,
         };
+        if cfg!(windows)
+            && agent == Some(AgentType::Codex)
+            && released.as_ref().is_some_and(|release| {
+                !crate::doorbell_activation::codex_reads_pastes_on_windows(release)
+            })
+        {
+            return Err(crate::input_mode::ModeClause::PasteAsKeys.as_str());
+        }
         let (profile_id, staged, settle) = match &verdict {
             Activation::Go {
                 profile,

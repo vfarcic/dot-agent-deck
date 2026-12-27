@@ -1217,7 +1217,11 @@ fn every_codex(child: u32) -> Result<Vec<Launch>, std::io::ErrorKind> {
     use std::io::ErrorKind;
     let listed = proc::listed_processes().ok_or(ErrorKind::WouldBlock)?;
     let mut launches = Vec::new();
-    for pid in codexes_below(child, &listed) {
+    let shim = |pid| {
+        proc::executable_of(pid)
+            .is_some_and(|program| crate::telemetry::shim::waits_for_an_agent(&program))
+    };
+    for pid in codexes_below(child, &listed, shim) {
         let start = proc::process_start_of(pid).ok_or(ErrorKind::WouldBlock)?;
         let argv = proc::command_line_of(pid).ok_or(ErrorKind::WouldBlock)?;
         let args = argv.get(1..).unwrap_or_default();
@@ -1269,18 +1273,21 @@ pub(crate) struct Listed {
 /// below `child` is followed, however deep, and what a Codex runs for its own
 /// work counts too where that is a Codex.
 ///
+/// `shim` says which process is the deck's own launch shim. That is never the
+/// Codex, so it is followed and not named: below it alone, no Codex was found.
+///
 /// A recorded parent that started after its child is another process that got
 /// the parent's number. Where either start isn't known, it counts as the
 /// parent: one process too many can hold a notice, one too few can let it into
 /// a Codex the deck never read.
 #[cfg(any(test, windows))]
-fn codexes_below(child: u32, listed: &[Listed]) -> Vec<u32> {
+fn codexes_below(child: u32, listed: &[Listed], shim: impl Fn(u32) -> bool) -> Vec<u32> {
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::from([child]);
     let mut queue = std::collections::VecDeque::from([child]);
     while let Some(pid) = queue.pop_front() {
         let this = listed.iter().find(|process| process.pid == pid);
-        if this.is_some_and(|process| is_codex_program(&process.program)) {
+        if this.is_some_and(|process| is_codex_program(&process.program)) && !shim(pid) {
             found.push(pid);
         }
         let started = this.and_then(|process| process.started);

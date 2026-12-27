@@ -340,15 +340,9 @@ pub fn sample(roots: &[i32]) -> Option<Vec<ProcRow>> {
         let Ok(pid) = u32::try_from(row.pid) else {
             continue;
         };
-        row.exe = crate::platform::proc::executable_of(pid);
-        #[cfg(windows)]
-        if let Some(exe) = &row.exe
-            && exe_is_opencode(exe)
-            && crate::telemetry::shim::is_shim_file(exe)
-        {
-            row.exe = None;
-            continue;
-        }
+        row.exe = crate::platform::proc::executable_of(pid).filter(|exe| {
+            !(exe_is_opencode(exe) && crate::telemetry::shim::waits_for_an_agent(exe))
+        });
         if row
             .exe
             .as_deref()

@@ -240,7 +240,7 @@ fn a_childs_variables_are_its_own_over_the_daemons() {
 /// A pane's processes on Windows, each with its parent and its program,
 /// started in the order of their numbers.
 fn found_in(processes: &[(u32, u32, &str)]) -> Vec<u32> {
-    codexes_below(1, &listed(processes))
+    codexes_below(1, &listed(processes), |_| false)
 }
 
 fn listed(processes: &[(u32, u32, &str)]) -> Vec<Listed> {
@@ -301,6 +301,33 @@ fn a_codex_that_a_launcher_starts_through_another_program_is_found() {
     assert_eq!(found_in(&three), [1, 2, 5]);
 }
 
+/// The deck's own shim has Codex's name and is not it. Where a person's wrapper
+/// starts a program the deck doesn't know below it, no Codex is found, and none
+/// found is not rung.
+#[test]
+fn the_decks_shim_is_not_taken_for_the_codex_below_it() {
+    let found = |processes: &[(u32, u32, &str)], shims: &[u32]| {
+        codexes_below(1, &listed(processes), |pid| shims.contains(&pid))
+    };
+    let nightly = [
+        (1, 0, "codex.exe"),
+        (2, 1, "cmd.exe"),
+        (3, 2, "codex-nightly.exe"),
+    ];
+    let wsl = [(1, 0, "codex.exe"), (2, 1, "cmd.exe"), (3, 2, "wsl.exe")];
+    for wrapper in [&nightly, &wsl] {
+        assert_eq!(found(wrapper, &[1]), [0_u32; 0], "{wrapper:?}");
+    }
+    let nested = [
+        (1, 0, "codex.exe"),
+        (2, 1, "codex.exe"),
+        (3, 2, "cmd.exe"),
+        (4, 3, "codex.exe"),
+        (5, 4, "codex.exe"),
+    ];
+    assert_eq!(found(&nested, &[1, 4]), [2, 5]);
+}
+
 /// Windows may not say when a process started, such as one with other rights.
 /// It is followed all the same; only a process that is known to have started
 /// before its recorded parent is not that parent's.
@@ -310,11 +337,11 @@ fn a_process_windows_says_little_of_is_still_followed() {
     for unknown in 0..mise.len() {
         let mut listed = listed(&mise);
         listed[unknown].started = None;
-        assert_eq!(codexes_below(1, &listed), [1, 3], "{unknown}");
+        assert_eq!(codexes_below(1, &listed, |_| false), [1, 3], "{unknown}");
     }
     let mut reused = listed(&mise);
     reused[2].started = Some(1);
-    assert_eq!(codexes_below(1, &reused), [1]);
+    assert_eq!(codexes_below(1, &reused, |_| false), [1]);
 }
 
 /// Whichever of a pane's two Codexes binds a letter, or can't be read, the
@@ -444,13 +471,23 @@ mod of_a_process {
         /// This test binary under the name `name`, in the folder `repo`, with
         /// `home` as its Codex home.
         fn start(name: &str, more: &[&str]) -> Self {
-            Self::start_with(name, more, false)
+            Self::start_with(name, more, None)
         }
 
         /// [`Self::start`] as a launcher: it starts another `codex.exe`
         /// through `cmd.exe`, with `real-home` as that one's Codex home.
         fn start_launcher() -> Self {
-            let codex = Self::start_with("codex.exe", &[], true);
+            Self::start_above("codex.exe", "codex.exe")
+        }
+
+        /// [`Self::start_launcher`] where the launcher is the deck's shim: a
+        /// hard link in a folder a deck marked. What it starts is `real`.
+        fn start_shim(real: &str) -> Self {
+            Self::start_above(r"bin\codex.exe", real)
+        }
+
+        fn start_above(launcher: &str, real: &str) -> Self {
+            let codex = Self::start_with(launcher, &[], Some(real));
             let deadline = Instant::now() + Duration::from_secs(30);
             while !codex.1.path().join("started").exists() {
                 assert!(Instant::now() < deadline, "the real Codex never started");
@@ -459,20 +496,23 @@ mod of_a_process {
             codex
         }
 
-        fn start_with(name: &str, more: &[&str], launcher: bool) -> Self {
+        fn start_with(name: &str, more: &[&str], starts: Option<&str>) -> Self {
             let dir = crate::test_temp::tempdir().unwrap();
-            for made in ["home", "repo", "real-home"] {
+            for made in ["home", "repo", "real-home", "bin"] {
                 std::fs::create_dir(dir.path().join(made)).unwrap();
             }
             let program = dir.path().join(name);
-            std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+            let copy = dir.path().join("copy.exe");
+            std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+            std::fs::hard_link(&copy, &program).unwrap();
+            std::fs::write(dir.path().join("bin/about-these-programs.txt"), "").unwrap();
             let module = module_path!().split_once("::").unwrap().1;
             let mut command = std::process::Command::new(&program);
-            if launcher {
+            if let Some(name) = starts {
                 let real = dir.path().join("real");
                 std::fs::create_dir(&real).unwrap();
-                let real = real.join("codex.exe");
-                std::fs::copy(&program, &real).unwrap();
+                let real = real.join(name);
+                std::fs::copy(&copy, &real).unwrap();
                 let run = format!("--exact {module}::waits_as_codex --nocapture");
                 command.env(STARTS, format!("\"\"{}\" {run}\"", real.display()));
             }
@@ -540,6 +580,21 @@ mod of_a_process {
             "[tui.keymap.list]\naccept = \"b\"\n",
         );
         assert!(matches!(codex.asked(), Err(RingKeysHold::Bound(_))));
+    }
+
+    /// The shim's own Codex home binds a letter, which a shim that counted
+    /// would hold the ring for.
+    #[test]
+    fn a_ring_passes_over_the_decks_shim() {
+        let bound = "[tui.keymap.list]\naccept = \"b\"\n";
+        let codex = Codex::start_shim("codex.exe");
+        codex.write("home/config.toml", bound);
+        assert_eq!(codex.asked(), Ok(()), "the real one binds nothing");
+        codex.write("real-home/config.toml", bound);
+        assert!(matches!(codex.asked(), Err(RingKeysHold::Bound(_))));
+
+        let codex = Codex::start_shim("codex-nightly.exe");
+        assert_eq!(codex.asked(), Err(RingKeysHold::Unreadable));
     }
 
     #[test]
