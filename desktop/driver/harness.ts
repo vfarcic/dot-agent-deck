@@ -378,6 +378,8 @@ export class Deck {
   /** Issue #1457 — the app window whose focus this page follows, once `setWindowFocus` has found it. */
   private appWindow?: string;
   private credentials?: CredentialEvidence;
+  /** Set only after this run creates its evidence, before any capture can fail. */
+  private preservedEvidence?: string;
   private closing?: Promise<void>;
   private interrupted = false;
   private interruptHandlers: [NodeJS.Signals, () => void][] = [];
@@ -993,11 +995,13 @@ export class Deck {
         try { await this.reapSandboxProcesses(); }
         finally {
           // Auth cleanup also runs if preservation or a shutdown step failed.
-          for (const dir of [this.sandbox, this.evidenceDirectory(name)]) {
+          for (const dir of [this.sandbox, ...(this.preservedEvidence ? [this.preservedEvidence] : [])]) {
             try { this.credentials!.scrub(dir); } catch (error) { problem ??= error; }
           }
-          const screenshot = join(this.evidenceDirectory(name), "screenshot.png");
-          if (existsSync(screenshot)) rmSync(screenshot, { force: true });
+          if (this.preservedEvidence) {
+            const screenshot = join(this.preservedEvidence, "screenshot.png");
+            if (existsSync(screenshot)) rmSync(screenshot, { force: true });
+          }
           for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) delete this.env[key];
         }
       }
@@ -1058,7 +1062,13 @@ export class Deck {
   private async preserve(name: string, failure: unknown, captureWindow = true): Promise<void> {
     const redact = (text: string) => this.credentials?.redact(text) ?? text;
     const dir = this.evidenceDirectory(name);
-    mkdirSync(dir, { recursive: true });
+    if (this.credentials) {
+      mkdirSync(paths.results, { recursive: true });
+      // A collision is not ours to overwrite or scrub. Cleanup still removes
+      // the copied login from our sandbox if this creation fails.
+      mkdirSync(dir);
+      this.preservedEvidence = dir;
+    } else mkdirSync(dir, { recursive: true });
     const text = (file: string, value: string) => writeFileSync(join(dir, file), redact(value));
     if (this.credentials) {
       rmSync(join(dir, "screenshot.png"), { force: true });

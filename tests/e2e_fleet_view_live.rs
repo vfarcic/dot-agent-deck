@@ -151,7 +151,7 @@ fn ordinary_brief(deck: &TuiDeck, pane: &str, agent: &str) -> FleetDispatcher {
 /// Scenario: restore an ordinary interactive Haiku agent, tell it about a unique fixture, and request its Brief without ever declaring a dispatcher. The agent sends its own HTML page; pressing its exact instruction produces the sentinel proof, a confirmed typed turn with nothing appended, and Thinking → Working/Bash → Idle visibly on the attached deck.
 #[spec("fleet-view/live/011")]
 #[test]
-fn brief_live_011_an_ordinary_interactive_agent_composes_and_acts_on_exact_press() {
+fn fleet_view_live_011_an_ordinary_interactive_agent_composes_and_acts_on_exact_press() {
     use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
     skip_unless!(common::check_claude_available());
     let deck = TuiDeck::builder()

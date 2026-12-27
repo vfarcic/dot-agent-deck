@@ -20559,7 +20559,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
 ##### fleet-view/live/011 — An ordinary interactive agent composes Brief and acts on exactly its button text.
-- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `brief_live_011_an_ordinary_interactive_agent_composes_and_acts_on_exact_press`).
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `fleet_view_live_011_an_ordinary_interactive_agent_composes_and_acts_on_exact_press`).
 - **Agent:** real interactive Claude Code on pinned Haiku, with the Rust harness's credential import, onboarding and folder trust; no dispatcher mode, authoring seed or print-mode shortcut.
 - **Asserts:** the ordinary agent never enters the legacy dispatcher list; a read alone leaves its page and asked time empty; one bound RequestBrief teaches only brief commands; the real agent sends its own catalog-three HTML page containing the exact declared button. Pressing through the bound typed seam sends only that instruction; its receipt and transcript match the entire previewed text, the attached TUI visibly shows Thinking → Working/Bash → Idle, and a uniquely named source/proof pair proves the agent ran the fixture command. The source remains intact, the delivery is confirmed and the typed press adds no inbox message.
 - **Does not assert:** the desktop tab or pointer path; desktop/fleet-view/016's native lane-2 case covers those.

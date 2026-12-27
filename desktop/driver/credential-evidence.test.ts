@@ -4,14 +4,20 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { test } from "node:test";
-import { Deck, withDeck, type DeckOptions } from "./harness.ts";
-import { type Session } from "./webdriver.ts";
+import { basename, dirname, join } from "node:path";
+import { after, test } from "node:test";
+import type { DeckOptions } from "./harness.ts";
+import type { Session } from "./webdriver.ts";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const results = process.env.DAD_DRIVER_RESULTS ?? join(root, "desktop", "driver-results");
+// Set the harness's captured results path before importing its runtime. These
+// regressions must never create or modify the operator's unnamed evidence.
+const results = mkdtempSync(join(tmpdir(), "dad-credential-evidence-"));
+after(() => rmSync(results, { recursive: true, force: true }));
+const previousResults = process.env.DAD_DRIVER_RESULTS;
+process.env.DAD_DRIVER_RESULTS = results;
+const { Deck, withDeck } = await import("./harness.ts");
+if (previousResults === undefined) delete process.env.DAD_DRIVER_RESULTS;
+else process.env.DAD_DRIVER_RESULTS = previousResults;
 
 function files(dir: string): string[] {
   if (!existsSync(dir)) return [];
@@ -66,10 +72,14 @@ function fixture(protectedRun = true) {
 test("brief_credentials_001 a failed driver keeps sanitized evidence without its copied login (desktop/fleet-view/016)", async (t) => {
   const run = fixture();
   t.mock.method(Deck, "open", async () => run.deck);
+  const closeSession = run.deck.session.close.bind(run.deck.session);
+  t.mock.method(run.deck.session, "close", async () => {
+    // A late file in this run's own evidence must still be removed.
+    writeFileSync(join(run.evidence, "screenshot.png"), Buffer.from(run.payload));
+    await closeSession();
+  });
   let failure = "";
   try {
-    mkdirSync(run.evidence, { recursive: true });
-    writeFileSync(join(run.evidence, "screenshot.png"), Buffer.from(run.payload));
     try { await withDeck(run.name, run.options, async () => { throw new Error(`deliberate fixture failure ${run.payload}`); }); }
     catch (error) { failure = error instanceof Error ? error.stack ?? error.message : String(error); }
     assert.equal(run.stopped(), true, "the session stopped before authentication was removed");
@@ -92,16 +102,29 @@ test("brief_credentials_001 a failed driver keeps sanitized evidence without its
   }
 });
 
-/// Scenario: a credentialed driver completes normally with a fabricated login. The session stops while its login is still present, then successful teardown removes the entire private sandbox.
+/// Scenario: a credentialed driver completes normally with a fabricated login while an isolated results root contains another run's unnamed text and screenshot evidence. The session stops before its private sandbox is removed, and the unrelated evidence remains byte for byte unchanged.
 test("brief_credentials_002 successful teardown removes its private login and sandbox (desktop/fleet-view/016)", async (t) => {
   const run = fixture();
+  const unrelated = join(results, "unnamed");
+  mkdirSync(unrelated);
+  const screenshot = Buffer.concat([Buffer.from([0]), Buffer.from(run.payload)]);
+  writeFileSync(join(unrelated, "screenshot.png"), screenshot);
+  writeFileSync(join(unrelated, "notes.txt"), run.payload);
   t.mock.method(Deck, "open", async () => run.deck);
   try {
     await withDeck(run.name, run.options, async () => {});
     assert.equal(run.stopped(), true);
     assert.equal(existsSync(run.sandbox), false, "successful teardown removes the sandbox");
     assert.equal(run.deck.env.ANTHROPIC_API_KEY === undefined, true);
-  } finally { rmSync(run.sandbox, { recursive: true, force: true }); }
+    assert.equal(existsSync(join(unrelated, "screenshot.png")), true, "successful cleanup must leave unrelated unnamed evidence intact");
+    assert.equal(readFileSync(join(unrelated, "screenshot.png")).equals(screenshot), true);
+    assert.equal(readFileSync(join(unrelated, "notes.txt"), "utf8") === run.payload, true, "another run's evidence must not be redacted");
+    assert.deepEqual(readdirSync(unrelated).sort(), ["notes.txt", "screenshot.png"]);
+    assert.equal(existsSync(run.evidence), false, "success creates no failure evidence");
+  } finally {
+    rmSync(run.sandbox, { recursive: true, force: true });
+    rmSync(unrelated, { recursive: true, force: true });
+  }
 });
 
 /// Scenario: an ordinary driver without credential protection fails while its stub page and logs contain fixture text. It keeps its original error, screenshot and unchanged text evidence, just as before the opt-in policy was added.
@@ -141,22 +164,44 @@ test("brief_credentials_004 capture errors are sanitized without bypassing clean
   }
 });
 
-/// Scenario: a failed credentialed driver cannot create its evidence directory. Teardown still stops the session, removes login files and sanitizes the retained sandbox before reporting that preservation failed.
+/// Scenario: preserving a credentialed failure encounters another run's evidence or fails partway through its own capture. Teardown still removes the copied login and sanitizes its owned files, while the unrelated evidence remains unchanged.
 test("brief_credentials_005 a preservation error still removes copied authentication (desktop/fleet-view/016)", async () => {
-  const run = fixture();
-  mkdirSync(results, { recursive: true });
-  writeFileSync(run.evidence, "not a directory");
-  let rejected = false;
-  try {
-    try { await run.deck.close(new Error("deliberate preservation failure"), run.name); } catch { rejected = true; }
-    assert.equal(rejected, true);
-    assert.equal(run.stopped(), true);
-    assert.equal(existsSync(run.login) || existsSync(run.accountFile), false);
-    const retained = files(run.sandbox).map((path) => readFileSync(path, "utf8")).join("\n");
-    assert.equal(containsPrivate(retained, run.secrets), false);
-  } finally {
-    rmSync(run.sandbox, { recursive: true, force: true });
-    rmSync(run.evidence, { recursive: true, force: true });
+  for (const stage of ["file", "directory", "partial"]) {
+    const partial = stage === "partial";
+    const run = fixture();
+    const screenshot = Buffer.concat([Buffer.from([0]), Buffer.from(run.payload)]);
+    if (partial) {
+      run.deck.session.execute = async () => {
+        writeFileSync(join(run.evidence, "partial.txt"), run.payload);
+        writeFileSync(join(run.evidence, "screenshot.png"), screenshot);
+        mkdirSync(join(run.evidence, "capture-error.txt"));
+        throw new Error(`capture failed ${run.payload}`);
+      };
+    } else if (stage === "directory") {
+      mkdirSync(run.evidence);
+      writeFileSync(join(run.evidence, "notes.txt"), run.payload);
+      writeFileSync(join(run.evidence, "screenshot.png"), screenshot);
+    } else writeFileSync(run.evidence, run.payload);
+    let rejected = false;
+    try {
+      try { await run.deck.close(new Error("deliberate preservation failure"), run.name); } catch { rejected = true; }
+      assert.equal(rejected, true);
+      assert.equal(run.stopped(), true);
+      assert.equal(existsSync(run.login) || existsSync(run.accountFile), false);
+      const retained = [...files(run.sandbox), ...(partial ? files(run.evidence) : [])].map((path) => readFileSync(path, "utf8")).join("\n");
+      assert.equal(containsPrivate(retained, run.secrets), false);
+      if (partial) {
+        assert.equal(readFileSync(join(run.evidence, "partial.txt"), "utf8").includes("[REDACTED]"), true);
+        assert.equal(existsSync(join(run.evidence, "screenshot.png")), false);
+      } else if (stage === "directory") {
+        assert.equal(readFileSync(join(run.evidence, "notes.txt"), "utf8") === run.payload, true);
+        assert.equal(readFileSync(join(run.evidence, "screenshot.png")).equals(screenshot), true);
+        assert.deepEqual(readdirSync(run.evidence).sort(), ["notes.txt", "screenshot.png"]);
+      } else assert.equal(readFileSync(run.evidence, "utf8") === run.payload, true, "a pre-existing evidence path belongs to another run");
+    } finally {
+      rmSync(run.sandbox, { recursive: true, force: true });
+      rmSync(run.evidence, { recursive: true, force: true });
+    }
   }
 });
 
