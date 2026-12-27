@@ -440,20 +440,15 @@ mod tests {
         }
     }
 
-    /// Issue #2330: the three sentences a request's review leaves behind are
-    /// the TUI's status lines. `projectTrust.ts` writes each as a template
-    /// literal over `orchestration` and `askedBy`, so the TUI's sentence with
-    /// those placeholders put in must appear there verbatim; the key guard is
-    /// the TUI's too.
+    /// Issue #2330: the sentences a request's review leaves behind are the
+    /// TUI's status lines. `projectTrust.ts` writes each as a template literal
+    /// over `orchestration`, so the TUI's sentence with that placeholder put
+    /// in must appear there verbatim; the key guard is the TUI's too.
     #[test]
     fn a_requests_notices_use_the_tui_status_lines() {
         let words = include_str!("../../src/lib/projectTrust.ts");
-        let (name, asker) = ("${orchestration}", "${askedBy}");
+        let name = "${orchestration}";
         for (what, sentence) in [
-            (
-                "approved",
-                dot_agent_deck::trust_prompt::request_approved_message(name, asker),
-            ),
             (
                 "declined",
                 dot_agent_deck::trust_prompt::request_denied_message(name),

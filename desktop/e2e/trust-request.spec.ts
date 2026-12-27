@@ -136,7 +136,7 @@ function review(page: Page) {
 }
 
 test.describe("An in-deck approval request (issue #2330)", () => {
-  /** Scenario: the remote deck lists a request after a refused dispatch. The review comes up on its own naming that deck and what asked, with Deny and Approve; Approve sends the approval of the text shown to that deck, the review closes, and the app says the dispatch starts when it is retried. */
+  /** Scenario: the remote deck lists a request after a refused dispatch. The review comes up on its own naming that deck and what asked, with Deny and Approve; Approve sends the approval of the text shown to that deck, the review closes, and no message follows. */
   test("Approve sends the approval to the deck that asked", async ({ page }) => {
     await open(page, [REQUEST]);
     const dialog = review(page);
@@ -151,8 +151,8 @@ test.describe("An in-deck approval request (issue #2330)", () => {
     await dialog.getByRole("button", { name: "Approve", exact: true }).click();
 
     await expect(dialog).toBeHidden();
-    await expect(page.getByTestId("trust-request-toast")).toContainText("Approved orchestration 'team'. It starts when dispatch tries again.");
     expect(await calls(page, "desktop_approve_project_trust")).toEqual([{ deckId: REMOTE, path: "/srv/demo", orchestration: "team", digest: "ab12" }]);
+    await expect(page.getByTestId("trust-request-toast")).toHaveCount(0);
     expect(await calls(page, "desktop_deny_trust_request")).toEqual([]);
   });
 

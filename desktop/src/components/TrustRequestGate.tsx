@@ -34,7 +34,7 @@ import { RepositoryReviewDialog } from "./RepositoryReviewDialog";
  * Its own component, like `StarPromptGate`, so that only it re-renders as
  * overlays come and go.
  */
-export function TrustRequestGate({ runtime, fleet, ready, onNotice }: { runtime: TrustRequestRuntime; fleet: DeckFleet; ready: boolean; onNotice: (notice: TrustRequestNotice) => void }) {
+export function TrustRequestGate({ runtime, fleet, ready, onNotice }: { runtime: TrustRequestRuntime; fleet: DeckFleet; ready: boolean; onNotice: (notice: TrustRequestNotice | undefined) => void }) {
   const nothingOpen = useOverlayStackEmpty();
   const clear = useStartupClear("trust");
   const free = ready && nothingOpen && clear;

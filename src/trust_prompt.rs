@@ -154,13 +154,6 @@ pub fn approvals_waiting_label(count: usize) -> String {
     }
 }
 
-/// Issue #2330: the status line after approving a request.
-pub fn request_approved_message(orchestration: &str, asked_by: &str) -> String {
-    escape_control_and_bidi(&format!(
-        "Approved orchestration '{orchestration}'. It starts when {asked_by} tries again."
-    ))
-}
-
 /// Issue #2330: the status line after denying a request.
 pub fn request_denied_message(orchestration: &str) -> String {
     escape_control_and_bidi(&format!(

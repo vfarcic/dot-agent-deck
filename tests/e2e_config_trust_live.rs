@@ -124,6 +124,27 @@ fn role_record(
     })
 }
 
+/// The roles of `trust-request-live` the daemon has registered for routing, the
+/// role map `delegate` resolves through, or why they could not be read. A start
+/// publishes a role's record ([`role_record`]) before it registers the role, so
+/// a delegate sent once the record appears can still be answered "reached no
+/// worker" (issue #2816; the lane-1 file's `registered_for_routing`).
+fn routed_roles(attach: &std::path::Path) -> Result<Vec<String>, String> {
+    let resp = common::attach_request_on(
+        attach,
+        &dot_agent_deck::daemon_protocol::AttachRequest::ListAgents,
+    )
+    .map_err(|e| format!("ListAgents failed: {e}"))?;
+    let roles = resp
+        .orchestration_roles
+        .ok_or_else(|| "ListAgents answered without `orchestration_roles`".to_string())?;
+    Ok(roles
+        .into_iter()
+        .filter(|r| r.orchestration == "trust-request-live")
+        .map(|r| r.role)
+        .collect())
+}
+
 /// Run the real deck CLI `args` from `caller_pane`'s identity, as that pane's
 /// agent would.
 fn agent_verb(deck: &TuiDeck, caller_pane: &str, args: &[&str]) -> std::process::Output {
@@ -141,7 +162,8 @@ fn agent_verb(deck: &TuiDeck, caller_pane: &str, args: &[&str]) -> std::process:
 /// Claude Code on Haiku, then change the worker's description on disk. The
 /// coordinator's `delegate` to the worker is refused, saying the approval was
 /// requested in the deck, and the TUI opens `Review project commands` on its
-/// own with `Asked by: delegate`. Pressing `a` approves it; the retried
+/// own with `Asked by: delegate`. Pressing `a` approves it: the review closes
+/// with no message and `trust list` reads the new text current. The retried
 /// delegate is accepted and the real worker creates the uniquely named
 /// sentinel file the task asks for.
 #[spec("config-trust/live/002")]
@@ -171,10 +193,13 @@ fn live_002_a_refused_delegate_is_approved_in_the_deck_and_the_retry_reaches_a_r
     deck.send_keys(b"\r"); // submit
     assert!(
         common::wait_until(common::load_scaled(Duration::from_secs(30)), || {
-            role_record(&attach, "orchestrator").is_some()
-                && role_record(&attach, "writer").is_some()
+            let routed = routed_roles(&attach).unwrap_or_default();
+            ["orchestrator", "writer"].iter().all(|role| {
+                role_record(&attach, role).is_some() && routed.iter().any(|r| r == role)
+            })
         }),
-        "precondition: the approved orchestration opens with no prompt.\nGrid:\n{}",
+        "precondition: the approved orchestration opens with both roles registered, no prompt.\nRegistered for routing: {:?}\nGrid:\n{}",
+        routed_roles(&attach),
         deck.snapshot_grid()
     );
     let orchestrator = role_record(&attach, "orchestrator")
@@ -218,7 +243,26 @@ fn live_002_a_refused_delegate_is_approved_in_the_deck_and_the_retry_reaches_a_r
         |grid| grid.contains("a approve · Esc deny"),
     );
     deck.send_keys(b"a");
-    deck.wait_for_string("Approved orchestration 'trust-request-live'");
+    deck.wait_for_absence("a approve · Esc deny");
+    // `changed` until the approval of the V2 text is stored.
+    let listed = || {
+        let out = deck.run_deck_cli(deck.workdir(), &["trust", "list"]);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+            listed().lines().any(|l| {
+                l.contains("trust-request-live") && l.split_whitespace().any(|w| w == "current")
+            })
+        }),
+        "the approval made in the deck is the stored one:\n{}",
+        listed()
+    );
+    let grid = deck.snapshot_grid();
+    assert!(
+        !grid.contains("Approved orchestration"),
+        "approving says nothing (issue #3052).\nGrid:\n{grid}"
+    );
 
     let accepted = delegate();
     assert!(
