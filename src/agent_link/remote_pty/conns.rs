@@ -323,8 +323,18 @@ impl Core {
                     link.synced(n);
                 }
             }
-            Mail::Peer { conn, root, chain } => {
-                self.to_conn(conn, FromHost::Peer(RemotePeer { root, chain }))
+            Mail::Peer {
+                conn,
+                root,
+                chain,
+                nested,
+            } => {
+                let peer = RemotePeer {
+                    root,
+                    chain,
+                    nested,
+                };
+                self.to_conn(conn, FromHost::Peer(peer))
             }
             Mail::Copied {
                 generation,
@@ -1209,24 +1219,26 @@ mod tests {
                     ppid,
                     exe: None,
                     start_ticks: Some(u64::from(pid) * 10),
-                    args: None,
                 })
                 .collect::<Vec<_>>()
         };
         let peer = RemotePeer {
             root: Some(10),
             chain: chain(&[(61, 60), (60, 10), (10, 1)]),
+            nested: None,
         };
         let waiter = deck_waiter(&peer).expect("a waiter under the agent");
         assert_eq!(waiter.pids().collect::<Vec<_>>(), vec![61, 60]);
         let foreign = RemotePeer {
             root: Some(10),
             chain: chain(&[(61, 60), (60, 1)]),
+            nested: None,
         };
         assert!(deck_waiter(&foreign).is_none());
         let unnamed = RemotePeer {
             root: None,
             chain: chain(&[(61, 60), (60, 10)]),
+            nested: None,
         };
         assert!(deck_waiter(&unnamed).is_none());
     }

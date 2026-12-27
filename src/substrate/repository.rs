@@ -174,55 +174,31 @@ pub struct PreparedRepositoryStart {
     pub news: Vec<String>,
 }
 
-/// PRD #2662 M9f: the branches a team's run is known to have created in its
-/// repository, which stay when it is closed, and those it may have. One the
-/// orchestrator deleted already is among them.
+/// PRD #2662 M9f: the branches a team's run has in its repository, which stay
+/// when it is closed. They are known by name alone: one that was deleted, or
+/// that a failed start may not have created, is among them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftBranches {
     pub url: String,
-    /// The one with the finished work, when it is among `branches`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base: Option<String>,
+    /// The team's base branch first.
     pub branches: Vec<String>,
-    /// Those nobody could confirm: in no command.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unconfirmed: Vec<String>,
 }
 
 impl LeftBranches {
     /// What a close says about them, before [`Self::delete_command`].
     pub fn note(&self) -> String {
-        let url = visible(&self.url);
-        let mut said = Vec::new();
-        if !self.unconfirmed.is_empty() {
-            let names: Vec<_> = self.unconfirmed.iter().map(|b| visible(b)).collect();
-            said.push(format!(
-                "The deck could not confirm whether these branches were created in {url}, so \
-                 look for them there: {}.",
-                names.join(", ")
-            ));
-        }
-        if !self.branches.is_empty() {
-            let (work, once) = match &self.base {
-                Some(base) => (
-                    format!("; the finished work is on {}", visible(base)),
-                    "Once you have it, this",
-                ),
-                None => (String::new(), "This"),
-            };
-            said.push(format!(
-                "The team's branches stay in {url}{work}. {once} deletes them, run in a clone:"
-            ));
-        }
-        said.join(" ")
+        let base = self.branches.first().map(|base| visible(base));
+        format!(
+            "The team's branches may still be in {}. Take the finished work from {} first. This then \
+             deletes them, run in a clone:",
+            visible(&self.url),
+            base.unwrap_or_default()
+        )
     }
 
-    /// The command that deletes those the run created, a line for each; empty
-    /// for none. Full names, so that one that is gone already stops nothing.
+    /// The command that deletes them, a line for each. Full names, so that
+    /// one that is gone already stops nothing.
     pub fn delete_command(&self) -> Vec<String> {
-        if self.branches.is_empty() {
-            return Vec::new();
-        }
         let quoted = |word: &str| crate::platform::paths::shell_quote_if_needed(&visible(word));
         let mut lines = vec![format!("git push {} --delete", quoted(&self.url))];
         for branch in &self.branches {
@@ -360,6 +336,70 @@ pub fn holds_credential(value: &str) -> bool {
         }
     }
     true
+}
+
+/// What stands for a word [`guarded`] hides.
+pub const HIDDEN: &str = "(a value that looks like a credential)";
+
+/// `text` with each word that looks like a credential
+/// ([`holds_credential`]), and who an address
+/// signs in as, replaced by [`HIDDEN`]: the deck refuses such a URL, branch
+/// or subdirectory before it is sent, and the host checks again what it
+/// prints.
+pub fn guarded(text: &str) -> String {
+    let text = without_user_information(text);
+    let token =
+        |c: char| c.is_ascii_graphic() && !matches!(c, '\'' | '"' | '`' | '(' | ')' | '<' | '>');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find(token) {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(|c: char| !token(c)).unwrap_or(rest.len());
+        let word = &rest[..end];
+        if holds_credential(word) {
+            out.push_str(HIDDEN);
+        } else {
+            out.push_str(word);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` with what stands between the slashes of an address and the `@`
+/// before its host, each plain or percent-escaped, replaced by [`HIDDEN`]. It
+/// may hold any other character, a quote included. In an address with a slash
+/// of its own only another one, a `?` or a `#` ends it, since a password may
+/// hold an escaped slash; in one that is escaped whole, an escaped one does
+/// too.
+fn without_user_information(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let (mut out, mut from) = (String::with_capacity(text.len()), 0);
+    let opening = |from: usize| {
+        let marks = ["//", "/%2f", "%2f/", "%2f%2f"].into_iter();
+        let found = marks.filter_map(|mark| Some((from + lower[from..].find(mark)?, mark)));
+        found.min()
+    };
+    while let Some((at, mark)) = opening(from) {
+        let start = at + mark.len();
+        let rest = &lower[start..];
+        let ends = |c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace();
+        let whole = &rest[..rest.find(ends).unwrap_or(rest.len())];
+        let escaped = match whole.find("%2f") {
+            Some(end) if mark == "%2f%2f" => &whole[..end],
+            _ => whole,
+        };
+        out.push_str(&text[from..start]);
+        from = start;
+        if let Some(at) = whole.rfind('@').max(escaped.rfind("%40")) {
+            out.push_str(HIDDEN);
+            from += at;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// How many times [`holds_credential`] decodes a value's percent-escapes

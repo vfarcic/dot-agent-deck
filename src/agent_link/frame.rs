@@ -460,6 +460,12 @@ pub enum Mail {
         root: Option<u32>,
         #[serde(default)]
         chain: Vec<PeerProc>,
+        /// Whether it is of a Claude Code nested in the agent's own, as the
+        /// host decided from the whole of its process table
+        /// ([`crate::daemon::prompt_from_nested_agent`]). With no answer a
+        /// prompt of its takes no waiting message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nested: Option<bool>,
     },
     /// Daemon→host: send every receipt record the agent published so far
     /// in `generation`'s spool, then [`Mail::Synced`] with the same `n`.
@@ -502,10 +508,6 @@ pub struct PeerProc {
     /// connection for a command, not the deck's own waiter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_ticks: Option<u64>,
-    /// The first of its arguments, each cut, which say what an interpreter
-    /// runs. Absent when they could not be read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub args: Option<Vec<String>>,
 }
 
 /// What a `MAIL` entry other than a peer's evidence or a copy weighs in the
@@ -521,15 +523,13 @@ impl Sequenced {
             Sequenced::In(bytes) | Sequenced::Out { bytes, .. } => bytes.len() + 16,
             Sequenced::Event(Event::Hook { data, .. }) => data.len() + 32,
             Sequenced::ConnData { bytes, .. } => bytes.len() + 16,
-            // The executables' paths and the arguments are counted too
-            // (re-audit N1): they are the part of the evidence whose length
-            // the agent decides.
+            // The executables' paths are counted too (re-audit N1): they
+            // are the part of the evidence whose length the agent decides.
             Sequenced::Mail(Mail::Peer { chain, .. }) => {
-                let text = |p: &PeerProc| {
-                    let args = p.args.iter().flatten().map(|arg| arg.len() + 16);
-                    p.exe.as_ref().map_or(0, String::len) + args.sum::<usize>()
-                };
-                64 + chain.iter().map(|p| 96 + text(p)).sum::<usize>()
+                64 + chain
+                    .iter()
+                    .map(|p| 96 + p.exe.as_ref().map_or(0, String::len))
+                    .sum::<usize>()
             }
             Sequenced::Mail(Mail::Copy { text, .. }) => text.len() + MAIL_WEIGHT,
             Sequenced::Mail(_) => MAIL_WEIGHT,
@@ -724,21 +724,6 @@ pub struct NewBranches {
     pub from: Option<String>,
 }
 
-/// PRD #2662 M9f: what the host knows of the [`NewBranches`] it was asked for
-/// ([`Event::Branches`]). A branch in no list is as it was.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BranchReport {
-    /// There, and the run's.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub created: Vec<String>,
-    /// Pushed, with no answer yet.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unsure: Vec<String>,
-    /// Not created, or somebody else's.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub not_ours: Vec<String>,
-}
-
 fn is_zero(value: &u64) -> bool {
     *value == 0
 }
@@ -789,13 +774,6 @@ pub enum Event {
         signal: Option<String>,
         #[serde(default)]
         error: Option<String>,
-    },
-    /// PRD #2662 M9f: what became of the branches that generation
-    /// `generation`'s checkout creates.
-    Branches {
-        generation: u32,
-        #[serde(flatten)]
-        report: BranchReport,
     },
     /// The host's outbound log overflowed while nobody acked it: the
     /// entries numbered `lost_from..=lost_to` were dropped.
@@ -1415,8 +1393,8 @@ mod tests {
                         ppid: 10,
                         exe: Some("/bin/sh".into()),
                         start_ticks: Some(4242),
-                        args: None,
                     }],
+                    nested: Some(true),
                 }),
             ),
             Frame::Seq(

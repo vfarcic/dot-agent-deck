@@ -29230,19 +29230,10 @@ fn left_branches_rows(left: &LeftBranches, width: usize, room: usize) -> Vec<Lin
     let fits = room.saturating_sub(1 + note.len());
     // No room for even the command's beginning.
     let tiny = fits < command.len().min(3);
-    if command.is_empty() {
-        let shown = room.saturating_sub(1);
-        if note.len() > shown {
-            note.truncate(shown);
-            if let Some(last) = note.last_mut() {
-                let kept: String = last.chars().take(inner - 1).collect();
-                *last = format!("{kept}\u{2026}");
-            }
-        }
-    } else if tiny {
+    if tiny {
         note = match room {
             0 | 1 => Vec::new(),
-            _ => vec!["The team's branches stay: c copies how to delete them.".into()],
+            _ => vec!["c copies how to delete the team's branches.".into()],
         };
     }
     let note = note.into_iter();
@@ -29278,8 +29269,8 @@ fn left_branches_rows(left: &LeftBranches, width: usize, room: usize) -> Vec<Lin
 /// What `c` copies in the close question: the whole command that deletes the
 /// branches the closing team leaves.
 fn close_copy_text(state: &CloseConfirmState) -> Option<String> {
-    let command = state.left_branches.as_ref()?.delete_command();
-    (!command.is_empty()).then(|| command.join("\n"))
+    let left = state.left_branches.as_ref()?;
+    Some(left.delete_command().join("\n"))
 }
 
 /// PRD #241 M3: the close confirmation dialog. Same shape as
@@ -66655,7 +66646,6 @@ mod config_drift_tests {
         let left = LeftBranches {
             url: "https://github.com/acme/widgets".into(),
             branches: vec![branch.clone()],
-            ..Default::default()
         };
         let state: SharedState = Default::default();
         for (left, copied) in [

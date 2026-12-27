@@ -32,9 +32,19 @@ struct State {
 
 impl KeysAsker {
     pub(crate) fn new(end: Arc<LinkEnd>) -> Self {
+        // The host outlives a daemon, and may still answer the last one: its
+        // answer must not fit a question of this one.
+        let mut first = [0u8; 4];
+        if let Err(e) = getrandom::fill(&mut first) {
+            tracing::warn!(error = %e, "agent link: key questions are numbered from 1");
+        }
+        let state = State {
+            next_req: u32::from_ne_bytes(first),
+            ..State::default()
+        };
         Self {
             end,
-            state: Mutex::default(),
+            state: Mutex::new(state),
         }
     }
 
@@ -73,5 +83,44 @@ impl KeysAsker {
         self.lock().waiting.remove(&req);
         let reply = reply.ok()?;
         (reply.generation == Some(generation)).then_some(reply.keys)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_link::log::Bound;
+    use spec::spec;
+
+    /// Scenario: A daemon asks a host about its Codex's key bindings and is replaced before the answer. The next daemon asks the same, and the host's answer to the first one reaches it. It is not taken for the answer to the question of the second.
+    #[spec("substrate/doorbell/006")]
+    #[test]
+    fn doorbell_006_an_answer_to_the_last_daemon_is_not_the_next_ones() {
+        let asks = || {
+            let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+            let keys = Arc::new(KeysAsker::new(Arc::clone(&end)));
+            keys.connected(true);
+            let asking = Arc::clone(&keys);
+            let answer = std::thread::spawn(move || asking.ask(1));
+            let req = loop {
+                if let Some(req) = keys.lock().waiting.keys().next() {
+                    break *req;
+                }
+                std::thread::yield_now();
+            };
+            (keys, req, answer)
+        };
+        let clear = |req| RingKeysReply {
+            req,
+            generation: Some(1),
+            keys: RingKeys::Clear,
+        };
+        let (last, old, _) = asks();
+        last.connected(false);
+        let (next, new, answer) = asks();
+        next.reply(clear(old));
+        assert_eq!(next.lock().waiting.len(), 1, "it still waits");
+        next.reply(clear(new));
+        assert_eq!(answer.join().unwrap(), Some(RingKeys::Clear));
     }
 }

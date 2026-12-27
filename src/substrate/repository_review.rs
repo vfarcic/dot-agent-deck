@@ -2,15 +2,23 @@
 //! repository, as both clients draw it (CLAUDE.md rule 22): the TUI's New
 //! agent form (`src/ui_repository_form.rs`) and the desktop app's.
 //!
-//! Every text of the repository's arrives cleaned by the deck, and is escaped
-//! once more here, since the deck may be on another machine.
+//! The names in it arrive as they are, since a client names them back to the
+//! deck, so every text goes through the deck's guard here ([`escaped`]).
 
 use serde::Serialize;
 
-use super::repository::{RepositoryRole, RepositoryStart, RepositoryTrust, ResolvedRepository};
+use super::repository::{
+    RepositoryRole, RepositoryStart, RepositoryTrust, ResolvedRepository, guarded,
+};
 use super::team_branches;
 use crate::project_config::BranchPatterns;
-use crate::untrusted_text::visible as escaped;
+use crate::untrusted_text::visible;
+
+/// `text` as it is drawn: what looks like a credential hidden, and what would
+/// not be seen written out.
+fn escaped(text: &str) -> String {
+    visible(&guarded(text))
+}
 
 /// While the deck reads the repository.
 pub const READING_NOTE: &str = "The deck reads it in a sandbox of its own, which can take a few \
@@ -273,4 +281,48 @@ fn role(role: &RepositoryRole) -> Role {
         facts.push(fact("Asks again", why));
     }
     Role { title, facts }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::substrate::repository::HIDDEN;
+    use spec::spec;
+
+    /// Scenario: A repository's default branch, a team and its role are named like an address with a user name and a password, percent-escaped. The review a person reads hides them in each place it shows one, and the start it is of still has the names as they are.
+    #[spec("substrate/trust/007")]
+    #[test]
+    fn trust_007_the_review_hides_a_name_that_holds_who_signs_in() {
+        let name = "https%3A%2F%2Falice%3As3cret%40git.example.com/acme";
+        let role = |start| RepositoryRole {
+            name: name.into(),
+            start,
+            agent: String::new(),
+            command: "claude".into(),
+            description: None,
+            credentials: Vec::new(),
+            files: Vec::new(),
+            any_change: None,
+        };
+        let start = RepositoryStart {
+            orchestration: Some(name.into()),
+            roles: vec![role(true), role(false)],
+            ..RepositoryStart::default()
+        };
+        let of = ResolvedRepository {
+            url: "https://github.com/acme/widgets".into(),
+            branch: Some(name.into()),
+            commit: "a".repeat(40),
+            starts: Vec::new(),
+        };
+        let shown = review(&of, &start);
+        let said = serde_json::to_string(&shown).unwrap();
+        assert!(!said.contains("s3cret"), "{said}");
+        let branch = shown.facts.iter().find(|fact| fact.label == "Branch");
+        assert!(branch.unwrap().value.contains(HIDDEN), "{said}");
+        assert!(shown.team.unwrap().contains(HIDDEN), "{said}");
+        assert!(shown.roles[0].title.contains(HIDDEN), "{said}");
+        assert!(!approved(name).contains("s3cret"));
+        assert_eq!(start.orchestration.as_deref(), Some(name));
+    }
 }

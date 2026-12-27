@@ -70,11 +70,6 @@ const PASSES_PER_FLUSH: usize = 32;
 /// The longest ancestry [`peer_evidence`] reads.
 const MAX_CHAIN: usize = 64;
 
-/// The most of one process's arguments [`peer_evidence`] sends: past an
-/// interpreter's options to its script.
-const MAX_ARGS: usize = 16;
-const ARG_CHARS: usize = 256;
-
 /// The host's side of the agent's mail: a thread of its own that owns the
 /// spool.
 pub struct Mailroom {
@@ -706,7 +701,11 @@ pub(crate) fn become_agent(agent_uid: Option<u32>) -> Result<(), String> {
 /// `None` when no peer can be read: on macOS that includes a peer that has
 /// already closed its end, whose pid `LOCAL_PEERPID` no longer gives.
 pub fn peer_evidence(fd: std::os::fd::RawFd, root: Option<u32>) -> Option<Mail> {
-    let pid = crate::platform::peercred::peer_pid_raw(fd).ok()?;
+    evidence_of(crate::platform::peercred::peer_pid_raw(fd).ok()?, root)
+}
+
+/// [`peer_evidence`] of the peer `pid`.
+fn evidence_of(pid: u32, root: Option<u32>) -> Option<Mail> {
     let mut chain = Vec::new();
     let mut current = pid;
     for _ in 0..MAX_CHAIN {
@@ -719,10 +718,6 @@ pub fn peer_evidence(fd: std::os::fd::RawFd, root: Option<u32>) -> Option<Mail> 
             exe: crate::platform::proc::executable_of(current)
                 .map(|p| p.to_string_lossy().into_owned()),
             start_ticks: super::procs::start_ticks_of(current),
-            args: crate::opencode_mode::arguments_of(current).map(|args| {
-                let cut = |arg: String| arg.chars().take(ARG_CHARS).collect();
-                args.into_iter().take(MAX_ARGS).map(cut).collect()
-            }),
         });
         if ppid <= 1 || ppid == current {
             break;
@@ -736,6 +731,13 @@ pub fn peer_evidence(fd: std::os::fd::RawFd, root: Option<u32>) -> Option<Mail> 
         conn: 0,
         root,
         chain,
+        nested: Some(crate::daemon::prompt_from_nested_agent(
+            pid,
+            root,
+            crate::platform::proc::parent_pid_of,
+            crate::platform::proc::executable_of,
+            crate::opencode_mode::arguments_of,
+        )),
     })
 }
 
@@ -745,6 +747,68 @@ mod tests {
     use crate::agent_link::log::Bound;
     use crate::inbox_receipt::RecordStage;
     use spec::spec;
+
+    /// Scenario: The pane's Claude Code is npm's, a script on node, and runs another one, on real processes. Its script is node's first argument, then comes after sixteen options, then has a path longer than 256 characters. A prompt of the inner one is told from the outer one's own, by the deck's check of its own machine and in what the host of a sandbox sends.
+    #[cfg(target_os = "linux")]
+    #[spec("substrate/mail/021")]
+    #[test]
+    fn mail_021_a_nested_agent_is_told_on_a_machine_and_in_a_sandbox() {
+        use crate::platform::proc::{executable_of, parent_pid_of};
+        use crate::test_isolation::write_script;
+        use std::io::{BufRead as _, BufReader};
+        let dir = crate::test_temp::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["node", "claude"] {
+            std::fs::copy("/bin/sh", at(name)).unwrap();
+        }
+        let hook = "sleep 60 & echo $!\n";
+        write_script(at("inner"), format!("{hook}wait\n")).unwrap();
+        let long = "x".repeat(200);
+        for (options, folder) in [
+            (0, "a".into()),
+            (17, "b".into()),
+            (0, format!("{long}/{long}")),
+        ] {
+            let folder = at(&folder).join("claude-code");
+            std::fs::create_dir_all(&folder).unwrap();
+            let script = folder.join("cli.js");
+            let (claude, inner) = (at("claude"), at("inner"));
+            let runs = format!("{hook}'{}' '{}'\nwait\n", claude.display(), inner.display());
+            write_script(&script, runs).unwrap();
+            let mut outer = std::process::Command::new(at("node"))
+                .args(std::iter::repeat_n("-u", options))
+                .arg(&script)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let root = Some(outer.id());
+            let mut hooks = BufReader::new(outer.stdout.take().unwrap()).lines();
+            let mut next = || hooks.next().unwrap().unwrap().parse::<u32>().unwrap();
+            let (own, nested) = (next(), next());
+            let read = [(own, false), (nested, true)].map(|(hook, expected)| {
+                let arguments = crate::opencode_mode::arguments_of;
+                let local = crate::daemon::prompt_from_nested_agent(
+                    hook,
+                    root,
+                    parent_pid_of,
+                    executable_of,
+                    arguments,
+                );
+                let Some(Mail::Peer { nested, .. }) = evidence_of(hook, root) else {
+                    panic!("no evidence of {hook}");
+                };
+                (local, nested, expected)
+            });
+            for hook in [own, nested] {
+                // SAFETY: the `sleep`s this test's own processes started.
+                unsafe { libc::kill(hook as libc::pid_t, libc::SIGKILL) };
+            }
+            let _ = outer.wait();
+            for (local, sandbox, expected) in read {
+                assert_eq!((local, sandbox), (expected, Some(expected)), "{script:?}");
+            }
+        }
+    }
 
     fn mails(link: &LinkEnd) -> Vec<Mail> {
         link.with_out(|out| {

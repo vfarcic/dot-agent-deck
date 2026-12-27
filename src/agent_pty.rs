@@ -2332,19 +2332,13 @@ impl SavedStart<'_> {
 /// `launch`, saved under `key`, while it runs (review of M9a part 2, finding
 /// 7): the sites allowed for it alone, and how its card stands. A write that
 /// fails is logged, and the map then holds what it held before; an allow
-/// whose sites could not be kept answers so (re-review finding 6). Beside the
-/// map, what its host reports of the branches it creates for the run that
-/// `membership` names (PRD #2662 M9f).
+/// whose sites could not be kept answers so (re-review finding 6).
 #[cfg(unix)]
 fn keep_in_map(
     launch: &crate::agent_link::remote_pty::RemoteLaunch,
     state: &Arc<crate::substrate::cluster_state::ClusterState>,
     key: &str,
-    membership: Option<&TabMembership>,
 ) {
-    if let Some(saver) = crate::substrate::repository_runs::branch_saver(state.dir(), membership) {
-        launch.on_branches(saver);
-    }
     let (own, own_key) = (Arc::clone(state), key.to_string());
     launch.on_own_hosts(Arc::new(move |hosts| {
         own.update(&own_key, |kept| kept.allowed = hosts.to_vec())
@@ -16706,7 +16700,7 @@ impl AgentPtyRegistry {
             })
         }));
         settle_in_map(launch, &state, &key);
-        keep_in_map(launch, &state, &key, saved.membership);
+        keep_in_map(launch, &state, &key);
         launch.start(start).inspect_err(|_| {
             // A session never opened asked nothing of the host, nor of
             // Substrate; one that was opened settles the entry in its cleanup.
@@ -16939,8 +16933,7 @@ impl AgentPtyRegistry {
         });
         if let Some(state) = self.cluster_state() {
             settle_in_map(&launch, &state, &saved.session_key);
-            let membership = saved.tab_membership.as_ref();
-            keep_in_map(&launch, &state, &saved.session_key, membership);
+            keep_in_map(&launch, &state, &saved.session_key);
             // Named by the clients once its host greets the adoption
             // ([`crate::agent_link::remote_pty::RemoteLaunch::with_unconfirmed`]),
             // and kept in the map as long as this run of the agent lasts:

@@ -7516,15 +7516,19 @@ async fn typed_prompt_refusal(
         ));
     }
     let nested = match remote {
-        // PRD #2662: the processes of the agent's own host, as it read them,
+        // PRD #2662: the agent's own host asked the same of its processes,
         // where this machine's pids mean nothing.
-        Some(remote) => prompt_from_nested_agent(
-            remote.pid()?,
-            remote.root,
-            |pid| remote.parent_of(pid),
-            |pid| remote.executable_of(pid),
-            |pid| remote.arguments_of(pid),
-        ),
+        Some(remote) => match remote.nested {
+            Some(nested) => nested,
+            // A host too old to say. The messages keep waiting for the
+            // agent's own receiver.
+            None => {
+                return Some((
+                    "inbox_unknown_prompt",
+                    "the agent's host did not say whether a nested agent sent this prompt, so it takes none of the waiting messages",
+                ));
+            }
+        },
         // Reads the process table, so not on a runtime worker.
         None => {
             let peer = peer?;
@@ -7561,7 +7565,7 @@ async fn typed_prompt_refusal(
 /// pane's own, although its foreground sits above it
 /// ([`claude_background_origin`]). A walk that cannot say answers `false`, as
 /// the pin's nesting check does ([`nested_between`]).
-fn prompt_from_nested_agent(
+pub(crate) fn prompt_from_nested_agent(
     peer: u32,
     root: Option<u32>,
     parent_of: impl Fn(u32) -> Option<u32> + Copy,
@@ -11748,27 +11752,25 @@ mod remote_admission_tests {
         assert!(root > 1 && hook_shell > 1 && root != daemon && hook_shell != daemon);
         let remote = RemotePeer {
             root: Some(root),
+            nested: None,
             chain: vec![
                 PeerProc {
                     pid: daemon,
                     ppid: hook_shell,
                     exe: Some("/usr/local/bin/dot-agent-deck".into()),
                     start_ticks: None,
-                    args: None,
                 },
                 PeerProc {
                     pid: hook_shell,
                     ppid: root,
                     exe: Some("/bin/sh".into()),
                     start_ticks: None,
-                    args: None,
                 },
                 PeerProc {
                     pid: root,
                     ppid: 1,
                     exe: Some("/usr/local/bin/claude".into()),
                     start_ticks: None,
-                    args: None,
                 },
             ],
         };
@@ -11794,65 +11796,24 @@ mod remote_admission_tests {
         assert_eq!(local, Err(ComponentRefusal::Unidentified));
     }
 
-    /// Scenario: The pane's Claude Code runs `claude -p` in its tool shell, on a deck's own machine and in a sandbox, with the same processes, the outer one npm's on node. On both, a prompt of the nested one takes none of the pane's messages and one of the pane's own takes them; a sandbox whose host sent no process says nothing against a prompt.
+    /// Scenario: The host of a sandbox says that a prompt came from an agent nested in the pane's own, then that it did not, then nothing, as a host too old to be asked. Only the second prompt may take the pane's waiting messages.
     #[spec("substrate/mail/021")]
     #[tokio::test]
-    async fn mail_021_a_nested_agents_prompt_takes_nothing_in_a_sandbox_either() {
-        use crate::agent_link::frame::PeerProc;
-        use crate::agent_link::mail::RemotePeer;
-        // 10 node claude ── 11 sh ── 12 claude -p ── 13 hook
-        //               └── 14 hook
-        let script = "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js";
-        let table = [
-            (10, 1, "/usr/bin/node", vec!["node", script]),
-            (11, 10, "/bin/sh", vec!["sh"]),
-            (12, 11, "/opt/claude/bin/claude", vec!["claude", "-p"]),
-            (13, 12, "/opt/dot-agent-deck", vec!["dot-agent-deck"]),
-            (14, 10, "/opt/dot-agent-deck", vec!["dot-agent-deck"]),
-        ];
-        let row = |pid: u32| table.iter().find(|row| row.0 == pid);
+    async fn mail_021_the_hosts_word_on_a_nested_agent_decides() {
         let state = SharedState::default();
         let req: crate::event::InboxFetchRequest = serde_json::from_value(
             serde_json::json!({"pane_id": "p", "consumer": "doorbell_hook"}),
         )
         .unwrap();
-        for (peer, nested) in [(13, true), (14, false)] {
-            let local = prompt_from_nested_agent(
-                peer,
-                Some(10),
-                |pid| row(pid).map(|row| row.1),
-                |pid| row(pid).map(|row| row.2.into()),
-                |pid| row(pid).map(|row| row.3.iter().map(|arg| arg.to_string()).collect()),
-            );
-            assert_eq!(local, nested, "{peer} on the deck's machine");
-
-            let mut chain = Vec::new();
-            let mut at = row(peer);
-            while let Some((pid, ppid, exe, args)) = at {
-                chain.push(PeerProc {
-                    pid: *pid,
-                    ppid: *ppid,
-                    exe: Some(exe.to_string()),
-                    start_ticks: None,
-                    args: Some(args.iter().map(|arg| arg.to_string()).collect()),
-                });
-                at = row(*ppid);
-            }
-            let remote = RemotePeer {
+        for (nested, refused) in [(Some(true), true), (Some(false), false), (None, true)] {
+            let remote = crate::agent_link::mail::RemotePeer {
                 root: Some(10),
-                chain,
+                chain: Vec::new(),
+                nested,
             };
-            // This process's own number: not asked about.
-            let here = Some(std::process::id());
-            let refused = typed_prompt_refusal(&state, &req, here, None, Some(&remote)).await;
-            assert_eq!(refused.is_some(), nested, "{peer} in a sandbox");
+            let why = typed_prompt_refusal(&state, &req, Some(12), None, Some(&remote)).await;
+            assert_eq!(why.is_some(), refused, "{nested:?}: {why:?}");
         }
-        let silent = RemotePeer {
-            root: None,
-            chain: Vec::new(),
-        };
-        let refused = typed_prompt_refusal(&state, &req, None, None, Some(&silent)).await;
-        assert_eq!(refused, None);
     }
 }
 

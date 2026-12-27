@@ -252,6 +252,11 @@ pub fn hands_over(socket: &Path, starts: Duration, git: &dyn Fn(&[&str]) -> Stri
     );
     let left: LeftBranches = serde_json::from_value(left["left_branches"].clone()).unwrap();
     assert_eq!(left.branches, [base, &own]);
+    // One that is gone already stops nothing.
+    lead.runs(
+        &format!("git push origin --delete refs/heads/{own}"),
+        "GONE",
+    );
     let delete = left.delete_command().join("").replace('\\', "");
     lead.runs(&delete, "CLEANED");
     assert!(made().is_empty(), "{:?}", made());

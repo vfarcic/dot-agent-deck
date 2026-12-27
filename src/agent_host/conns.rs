@@ -290,11 +290,18 @@ pub(crate) async fn serve(
         kind,
         generation,
     });
-    if let Some(crate::agent_link::frame::Mail::Peer { root, chain, .. }) = peer {
+    if let Some(crate::agent_link::frame::Mail::Peer {
+        root,
+        chain,
+        nested,
+        ..
+    }) = peer
+    {
         host.push(Sequenced::Mail(crate::agent_link::frame::Mail::Peer {
             conn,
             root,
             chain,
+            nested,
         }));
     }
     let flush = kind == ConnKind::Hook;

@@ -163,6 +163,9 @@ fn branches_008_a_refused_claim_is_the_orchestrators_failed_start() {
     assert!(why.contains("git said: \""), "{why}");
     let refs = git(&["for-each-ref", "refs/heads/deck/"]).unwrap();
     assert!(refs.stdout.is_empty());
+    let asks = json!({"op":"dispatch-worktree-close-preview","pane_ids":["lead"]});
+    let left = &request(socket, asks)["left_branches"];
+    assert_eq!(left["branches"].as_array().unwrap().len(), 2, "{left}");
 }
 
 /// Scenario: The lead of a team from a repository delegates a task to its coder, who confirms it. The deck's daemon is killed and started again. The coder, still running, reports the task and the lead gets the report once; the deck is killed again before the lead read it, and the lead gets the same report again under its own id. Then the lead gives the coder a second task, as before the restarts.

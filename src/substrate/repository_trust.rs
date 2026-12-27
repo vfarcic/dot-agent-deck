@@ -588,7 +588,7 @@ fn whose(role: &str) -> String {
 /// a credential hidden, and the rest written so that no two texts read alike
 /// ([`crate::untrusted_text::lossless`]).
 pub(crate) fn shown(text: &str) -> String {
-    use crate::agent_host::repo::{HIDDEN, guarded};
+    use super::repository::{HIDDEN, guarded};
     let text = guarded(text);
     // Beside a colour code, say, where no word of it is one.
     if super::repository::holds_credential(&text) {

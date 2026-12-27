@@ -8223,9 +8223,7 @@ command = "configured-planner"
             left_branches: Some(
                 dot_agent_deck::substrate::repository::LeftBranches {
                     url: "https://github.com/acme/widgets".into(),
-                    base: Some("deck/build/1a2b3c4d/base".into()),
                     branches: vec!["deck/build/1a2b3c4d/base".into()],
-                    unconfirmed: Vec::new(),
                 }
                 .into(),
             ),

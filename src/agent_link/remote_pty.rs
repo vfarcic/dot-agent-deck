@@ -288,9 +288,6 @@ pub struct RemoteLaunch {
     saved_host: Option<crate::substrate::cluster_state::SavedHost>,
     /// PRD #2662 M9a: told how the agent's card stands ([`Self::on_status`]).
     statuses: Mutex<Option<StatusSaver>>,
-    /// PRD #2662 M9f: told what became of the branches the agent's host
-    /// creates ([`Self::on_branches`]); shared with its session.
-    branches: BranchSavers,
     /// PRD #2662 M9a (final review, finding 3): the revision of the last
     /// status saved ([`Self::save_status`]); held while one is saved.
     status_revision: Mutex<u64>,
@@ -528,7 +525,6 @@ impl RemoteLaunch {
             on_attached: Mutex::new(None),
             saved_host: None,
             statuses: Mutex::default(),
-            branches: BranchSavers::default(),
             status_revision: Mutex::new(0),
             unconfirmed: Vec::new(),
             restarted: Restarted::default(),
@@ -598,12 +594,6 @@ impl RemoteLaunch {
     /// ([`Self::save_status`]).
     pub fn on_status(&self, saver: StatusSaver) {
         *self.statuses.lock().unwrap_or_else(|e| e.into_inner()) = Some(saver);
-    }
-
-    /// PRD #2662 M9f: told each report of the agent's host on the branches it
-    /// creates ([`crate::agent_link::frame::Checkout::new_branches`]).
-    pub(crate) fn on_branches(&self, saver: BranchSaver) {
-        *self.branches.lock().unwrap_or_else(|e| e.into_inner()) = Some(saver);
     }
 
     /// PRD #2662 M9a (re-review of M9a part 2, finding 1): the agent's card
@@ -933,7 +923,6 @@ impl RemoteLaunch {
                 adopt_unconfirmed: self.unconfirmed.clone(),
                 restarted: Arc::clone(&self.restarted),
                 start_failure: Arc::clone(&self.start_failure),
-                branches: Arc::clone(&self.branches),
                 fate: Arc::clone(&self.fate),
                 #[cfg(test)]
                 start_steps: self.start_steps.clone(),
@@ -1402,7 +1391,6 @@ impl RemoteLaunch {
                 adopt_unconfirmed: Vec::new(),
                 restarted: Arc::clone(&self.restarted),
                 start_failure: Arc::clone(&self.start_failure),
-                branches: Arc::clone(&self.branches),
                 fate: Arc::clone(&self.fate),
                 #[cfg(test)]
                 start_steps: self.start_steps.clone(),
@@ -1647,8 +1635,6 @@ struct Core {
     /// ([`RemoteLaunch::start_error`]). Set and cleared under [`Self::gens`]'s
     /// lock, so it speaks of the newest generation.
     start_failure: StartFailure,
-    /// PRD #2662 M9f: its launch's ([`RemoteLaunch::on_branches`]).
-    branches: BranchSavers,
     /// PRD #2662 M9b: its launch's ([`Fate`]).
     fate: Arc<Fate>,
     /// Test seam ([`StartStep`]).
@@ -1711,10 +1697,6 @@ type OnAttached = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
 pub type StatusSaver =
     Arc<dyn Fn(&str, &crate::substrate::cluster_state::SavedStatus) + Send + Sync>;
 
-/// PRD #2662 M9f: keeps what a host reports of the branches it creates.
-pub(crate) type BranchSaver = Arc<dyn Fn(&super::frame::BranchReport) + Send + Sync>;
-type BranchSavers = Arc<Mutex<Option<BranchSaver>>>;
-
 /// PRD #2662 M9a: the generation taken back after the deck restarted, and its
 /// unconfirmed messages ([`RemoteLaunch::restarted`]).
 type Restarted = Arc<Mutex<Option<(u32, crate::agent_pty::RestartedView)>>>;
@@ -1736,8 +1718,6 @@ struct OpenExtras {
     restarted: Restarted,
     /// Where the session records why the agent never started.
     start_failure: StartFailure,
-    /// Who keeps what the host reports of its branches.
-    branches: BranchSavers,
     /// What decides whether the host is kept ([`Fate`]).
     fate: Arc<Fate>,
     #[cfg(test)]
@@ -2076,7 +2056,6 @@ impl LinkSession {
             on_attached: Mutex::new(extras.on_attached),
             adopt_generation: extras.adopt_generation,
             start_failure: extras.start_failure,
-            branches: extras.branches,
             fate: extras.fate,
             #[cfg(test)]
             start_steps: extras.start_steps,
@@ -3677,13 +3656,6 @@ impl Core {
                     signal,
                     error,
                 })) => self.exited(generation, code, signal, error).await,
-                Inbound::Seq(Sequenced::Event(Event::Branches { report, .. })) => {
-                    let saver = self.branches.lock().unwrap_or_else(|e| e.into_inner());
-                    let saver = saver.clone();
-                    if let Some(saver) = saver {
-                        saver(&report);
-                    }
-                }
                 Inbound::Seq(Sequenced::Event(event @ Event::Hook { .. })) => {
                     self.hook_from_host(event).await
                 }
@@ -3996,7 +3968,7 @@ impl Reason {
     fn of(why: &str) -> Self {
         let text = crate::state::normalise_untrusted_text(why).replace(['\n', '\t'], " ");
         // Before the cut, which could leave a credential's beginning.
-        let text = crate::agent_host::repo::guarded(&text);
+        let text = crate::substrate::repository::guarded(&text);
         let text = crate::untrusted_text::cut_keeping_substrate_frame(text.trim(), REASON_CHARS);
         Self(if text.is_empty() {
             "no reason was given".to_string()

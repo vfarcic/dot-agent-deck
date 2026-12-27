@@ -5699,7 +5699,7 @@ fn docs_screenshot_substrate_close_team() {
         });
     scene.deck.send_keys(b"\x17");
     capture(&scene.deck, "substrate-close-team", |grid| {
-        grid.contains("The team's branches stay in") && grid.contains("/coder")
+        grid.contains("The team's branches may still be in") && grid.contains("/coder")
     });
 }
 
@@ -6717,6 +6717,7 @@ fn substrate_team_idle(deck: &TuiDeck, role: &str) {
 fn docs_screenshot_substrate_team_asleep() {
     html_dir();
     let deck = substrate_team_with(false, true);
+    let _hosts = substrate_restart::EndsHosts::of(&deck);
     substrate_team_working(&deck, "orchestrator");
     substrate_team_working(&deck, "coder");
     focus_substrate_role(&deck, "coder");

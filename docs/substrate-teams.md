@@ -40,7 +40,7 @@ A name can hold letters, digits, `.`, `_`, `-` and `/`; anything else in a team'
 
 **When the branches cannot be created**, for example because the credential may not push, or because the repository already has a branch of that name, the orchestrator does not start: its badge reads `Substrate · start failed`, and its card or row and its pane say why, with what git answered. Fix that, close the team and start it again, which gives it new branches. If the connection was lost before the repository answered, the reason says that the deck could not confirm whether the branches were created: look for them in the repository.
 
-**When you close the team**, the question lists the branches it created and the command that deletes them; in the TUI, `c` copies the whole command. They stay in the repository until you run it, so take the finished work first. Branches the deck could not confirm are named too, but not in the command: check whose they are before you delete them.
+**When you close the team**, the question gives the command that deletes its branches, one line for each; in the TUI, `c` copies the whole command. They stay in the repository until you run it, so take the finished work from the base branch first. Some may be gone already, such as a worker's that was merged; the command works all the same.
 
 ## What asks you again, and what is only listed
 

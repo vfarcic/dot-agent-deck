@@ -508,6 +508,9 @@ impl Drop for MailLink {
 pub struct RemotePeer {
     pub root: Option<u32>,
     pub chain: Vec<PeerProc>,
+    /// The host's own answer ([`Mail::Peer`]'s `nested`).
+    #[serde(default)]
+    pub nested: Option<bool>,
 }
 
 /// The `message_type` of the line a relay writes first on a hook
@@ -554,11 +557,6 @@ impl RemotePeer {
             .find(|p| p.pid == pid)
             .and_then(|p| p.exe.as_deref())
             .map(PathBuf::from)
-    }
-
-    /// The first of `pid`'s arguments, as the host read them.
-    pub fn arguments_of(&self, pid: u32) -> Option<Vec<String>> {
-        self.chain.iter().find(|p| p.pid == pid)?.args.clone()
     }
 }
 
