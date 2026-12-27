@@ -881,29 +881,41 @@ pub(crate) async fn reseat_adopted(
     let registry = std::sync::Arc::clone(registry);
     let restored = tokio::task::spawn_blocking(move || {
         crate::substrate::repository_runs::prune(&registry);
-        let live = |pane: &str, agent: &str| registry.agent_is_live_on_pane(agent, pane);
-        let here: std::collections::HashSet<_> = registry.live_pane_agents().into_iter().collect();
-        let owing = registry
-            .dispatched_units()
-            .keep_in(cluster.dir(), &|pane, agent| {
-                here.contains(&(pane.to_string(), agent.to_string()))
-            });
-        for unit in owing {
-            let (pane, agent) = unit.kind.terminal();
-            let caller = crate::dispatch_return::DispatchCaller {
-                pane_id: unit.dispatcher.pane_id.clone(),
-                agent_id: unit.dispatcher.agent_id.clone(),
-                unit_name: unit.name.clone(),
-            };
-            registry.register_dispatch_return(pane, agent, &unit.id, caller, None);
-        }
-        registry
-            .inbox()
-            .restore_team_work(cluster.dir(), &orchestrators, &live);
+        restore_work(&registry, cluster.dir(), &orchestrators);
     });
     if let Err(e) = restored.await {
         tracing::warn!(error = %e, "the team's open tasks could not be carried over");
     }
+}
+
+/// The dispatched units, open tasks and unread messages kept in `dir`, as the
+/// daemon process before this one left them. Blocking.
+#[cfg(unix)]
+pub(crate) fn restore_work(
+    registry: &crate::agent_pty::AgentPtyRegistry,
+    dir: &std::path::Path,
+    orchestrators: &[crate::inbox::Recipient],
+) {
+    let live = |pane: &str, agent: &str| registry.agent_is_live_on_pane(agent, pane);
+    let here: std::collections::HashSet<_> = registry.live_pane_agents().into_iter().collect();
+    let finished = crate::inbox_hub::finished_units(dir);
+    let owing = registry.dispatched_units().keep_in(
+        dir,
+        &|pane, agent| here.contains(&(pane.to_string(), agent.to_string())),
+        &|unit| finished.contains(unit),
+    );
+    for unit in owing {
+        let (pane, agent) = unit.kind.terminal();
+        let caller = crate::dispatch_return::DispatchCaller {
+            pane_id: unit.dispatcher.pane_id.clone(),
+            agent_id: unit.dispatcher.agent_id.clone(),
+            unit_name: unit.name.clone(),
+        };
+        registry.register_dispatch_return(pane, agent, &unit.id, caller, None);
+    }
+    registry
+        .inbox()
+        .restore_team_work(dir, orchestrators, &live);
 }
 
 #[cfg(unix)]

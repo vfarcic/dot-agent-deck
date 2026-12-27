@@ -185,7 +185,7 @@ mod claims;
 #[path = "inbox_team_work.rs"]
 mod team_work;
 #[cfg(unix)]
-pub(crate) use team_work::unread_reports;
+pub(crate) use team_work::{FIRST_PROMPT, finished_units, unread_messages};
 
 #[cfg(all(test, unix))]
 pub(crate) use claims::claim_seams;
@@ -7719,7 +7719,7 @@ fn clean_label(raw: &str) -> String {
 /// reads like the deck's ([`PROVENANCE_PREFIX`]). Normalises first, then
 /// neutralises in every case and spacing (hardening M1), with the one helper
 /// saved report files use.
-fn defuse_markers(text: &str) -> String {
+pub(crate) fn defuse_markers(text: &str) -> String {
     crate::state::neutralise_message_markers(&crate::state::normalise_untrusted_text(text))
 }
 

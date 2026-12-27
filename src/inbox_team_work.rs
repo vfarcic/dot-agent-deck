@@ -1,16 +1,18 @@
-//! PRD #2662 M9f: a cluster deck's open tasks and unread reports, kept on its
-//! volume so a restart of the deck does not lose them.
+//! PRD #2662 M9f: a cluster deck's open tasks, unread reports and first
+//! prompts, and what its dispatched units reported, kept on its volume so a
+//! restart of the deck does not lose them.
 //!
 //! The agents of a cluster deck go on working while the deck restarts, but
-//! what joins them, the task ledger and the reports the inbox holds, is in
-//! memory. This keeps both in one file, as they stand: a task before its
+//! what joins them, the task ledger and the messages the inbox holds, is in
+//! memory. This keeps them in one file, as they stand: a task before its
 //! worker can have it, a report before its worker's `work-done` is answered,
-//! and what either comes to when the inbox says it changed. The next daemon
-//! process binds the tasks again and posts the reports again.
+//! an agent's first prompt before its start is, and what each comes to when
+//! the inbox says it changed. The next daemon process binds the tasks again,
+//! posts the messages again, and answers a finished unit as before.
 //!
-//! A report is posted at least once. What the inbox says is written after it
-//! was said, so a deck that dies right after an orchestrator confirmed a
-//! report posts it again, under the id it had.
+//! A message is posted at least once. What the inbox says is written after it
+//! was said, so a deck that dies right after an agent confirmed one posts it
+//! again, under the id it had.
 
 // No Windows deck is a cluster deck, so none restores anything.
 #![cfg_attr(not(unix), allow(dead_code))]
@@ -22,10 +24,13 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 use crate::report_recovery::{
-    AcceptedReport, Destination, TaskBinding, TaskDelivery, TaskLookup, Tombstone,
+    AcceptedReport, Destination, TaskBinding, TaskDelivery, TaskLookup, Tombstone, UnitEntry,
 };
 
 const FILE: &str = "team-work.json";
+
+/// The subject of an agent's first prompt, by which it is kept.
+pub(crate) const FIRST_PROMPT: &str = "first prompt";
 
 /// The subject of what an orchestrator is told about a task its worker had
 /// not confirmed when the deck restarted.
@@ -54,9 +59,9 @@ impl OpenTask {
     }
 }
 
-/// A report its recipient has not confirmed, as it is posted.
+/// A report or first prompt its recipient has not confirmed, as it is posted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct UnreadReport {
+struct UnreadMessage {
     message_id: String,
     to: Recipient,
     from: crate::inbox::Sender,
@@ -67,17 +72,53 @@ struct UnreadReport {
     spill_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preface: Option<String>,
-    report: AcceptedReport,
+    /// `None` for a first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report: Option<AcceptedReport>,
     /// The task's binding and the report's digest, for a worker that runs
     /// `work-done` again because the restart cut its answer off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<[u8; 32]>,
 }
 
+impl UnreadMessage {
+    /// `message`, while it waits for an agent.
+    fn of(message: &crate::inbox::Message) -> Option<Self> {
+        if message.state.is_terminal() {
+            return None;
+        }
+        Some(Self {
+            message_id: message.id.to_string(),
+            to: message.recipient.clone()?,
+            from: message.from.clone(),
+            subject: message.subject.clone(),
+            body: message.body.to_string(),
+            body_trust: message.body_trust,
+            spill_path: message.spill_path.clone(),
+            preface: message.preface.clone(),
+            report: None,
+            digest: None,
+        })
+    }
+}
+
+/// A dispatched unit that reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FinishedUnit {
+    id: String,
+    /// The pane and agent it reports from.
+    terminals: Vec<(String, String)>,
+    outcome: UnitEntry,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct TeamWork {
     tasks: Vec<OpenTask>,
-    reports: Vec<UnreadReport>,
+    /// The reports and first prompts nobody confirmed.
+    #[serde(rename = "reports")]
+    unread: Vec<UnreadMessage>,
+    #[serde(default)]
+    units: Vec<FinishedUnit>,
 }
 
 /// The file, and what it holds.
@@ -116,10 +157,16 @@ impl TeamWorkFile {
     }
 }
 
-/// The ids of the reports the deck in `dir` posts again once it is back.
-pub(crate) fn unread_reports(dir: &Path) -> HashSet<String> {
-    let reports = load(dir).unwrap_or_default().reports.into_iter();
-    reports.map(|report| report.message_id).collect()
+/// The ids of the messages the deck in `dir` posts again once it is back.
+pub(crate) fn unread_messages(dir: &Path) -> HashSet<String> {
+    let unread = load(dir).unwrap_or_default().unread.into_iter();
+    unread.map(|message| message.message_id).collect()
+}
+
+/// The ids of the units whose reports the deck in `dir` took.
+pub(crate) fn finished_units(dir: &Path) -> HashSet<String> {
+    let units = load(dir).unwrap_or_default().units.into_iter();
+    units.map(|unit| unit.id).collect()
 }
 
 /// What was left in `dir`, or why it cannot be read, without its words.
@@ -223,9 +270,7 @@ impl InboxHub {
             });
             let unread = reports.accepted.iter().filter_map(|(id, report)| {
                 let message = st.inbox.get(id, &report.original.pane_id)?;
-                if message.state.is_terminal() {
-                    return None;
-                }
+                let unread = UnreadMessage::of(message)?;
                 let settled = report
                     .task_id
                     .as_deref()
@@ -237,26 +282,34 @@ impl InboxHub {
                     },
                     _ => None,
                 };
-                Some(UnreadReport {
-                    message_id: id.clone(),
-                    to: message.recipient.clone()?,
-                    from: message.from.clone(),
-                    subject: message.subject.clone(),
-                    body: message.body.to_string(),
-                    body_trust: message.body_trust,
-                    spill_path: message.spill_path.clone(),
-                    preface: message.preface.clone(),
-                    report: report.clone(),
+                Some(UnreadMessage {
+                    report: Some(report.clone()),
                     digest,
+                    ..unread
                 })
+            });
+            let first = st.inbox.messages().filter(|message| {
+                matches!(message.from, crate::inbox::Sender::Deck { .. })
+                    && message.subject == FIRST_PROMPT
+            });
+            let units = reports.units.completed().map(|(id, entry)| {
+                let mut terminals = reports.units.generations_of(id);
+                terminals.sort();
+                FinishedUnit {
+                    id: id.clone(),
+                    terminals,
+                    outcome: entry.clone(),
+                }
             });
             let coming = st.coming_tasks.iter().cloned();
             let mut work = TeamWork {
                 tasks: tasks.chain(coming).collect(),
-                reports: unread.collect(),
+                unread: unread.chain(first.filter_map(UnreadMessage::of)).collect(),
+                units: units.collect(),
             };
             work.tasks.sort_by(|a, b| a.id.cmp(&b.id));
-            work.reports.sort_by(|a, b| a.message_id.cmp(&b.message_id));
+            work.unread.sort_by(|a, b| a.message_id.cmp(&b.message_id));
+            work.units.sort_by(|a, b| a.id.cmp(&b.id));
             work
         });
         work.ok()
@@ -264,8 +317,9 @@ impl InboxHub {
 
     /// Keep the open tasks and unread reports in `dir` from now on, starting
     /// with what the daemon process before this one left there: each task is
-    /// owed by its worker again, each report is posted to its orchestrator
-    /// again, and an orchestrator is told of a task its worker had not
+    /// owed by its worker again, each unread message is posted again, each
+    /// unit that reported and owes nothing is answered as one that did, and an
+    /// orchestrator is told of a task its worker had not
     /// confirmed. When what was left cannot be read, it is kept under another
     /// name and each of `orchestrators` is told. Only for agents that `live`
     /// says are still here: pane, then agent. Blocking.
@@ -316,11 +370,22 @@ impl InboxHub {
                     .push((orchestrator, UNCONFIRMED_SUBJECT, told));
             }
         }
-        for report in &left.reports {
-            if lives(&report.to) {
-                self.post_report_again(report.clone());
+        for message in &left.unread {
+            if lives(&message.to) {
+                self.post_again(message.clone());
             }
         }
+        let _ = self.lock().guarded_section(|_, reports| {
+            for unit in &left.units {
+                for (pane, agent) in &unit.terminals {
+                    // One registered to report again keeps that.
+                    if live(pane, agent) && reports.units.unit_of(pane, agent).is_none() {
+                        reports.units.index(pane, agent, &unit.id);
+                        reports.units.set(&unit.id, unit.outcome.clone());
+                    }
+                }
+            }
+        });
         *self.team_work.lock().unwrap_or_else(|e| e.into_inner()) = Some(TeamWorkFile {
             dir: dir.to_path_buf(),
             written: Some(left),
@@ -332,7 +397,7 @@ impl InboxHub {
         self.post_owed_notices();
     }
 
-    fn post_report_again(&self, unread: UnreadReport) {
+    fn post_again(&self, unread: UnreadMessage) {
         let to = unread.to.clone();
         let report = unread.report;
         let content = Content {
@@ -343,11 +408,13 @@ impl InboxHub {
             spill_path: unread.spill_path,
             id: MessageId::parse(&unread.message_id),
             preface: unread.preface,
-            provenance: Some(report.provenance.clone()),
+            provenance: report.as_ref().map(|report| report.provenance.clone()),
         };
         let mut st = self.lock();
         let posted = st.guarded_section(|st, reports| {
-            if let (Some(task), Some(digest)) = (&report.task_id, unread.digest) {
+            if let Some(report) = &report
+                && let (Some(task), Some(digest)) = (&report.task_id, unread.digest)
+            {
                 let binding = TaskBinding {
                     worker_pane: report.producer.pane_id.clone(),
                     worker_agent: report.producer.agent_id.clone(),
@@ -374,7 +441,9 @@ impl InboxHub {
                 .post_reserved_reply(Instant::now(), to.clone(), content);
             match posted {
                 Ok(id) => {
-                    reports.accepted.insert(id.to_string(), report);
+                    if let Some(report) = report {
+                        reports.accepted.insert(id.to_string(), report);
+                    }
                     Ok(())
                 }
                 Err(e) => {
@@ -390,7 +459,7 @@ impl InboxHub {
                 None => self.dispatch_pane(&to.pane_id),
             },
             Ok(Err(e)) => {
-                tracing::warn!(message_id = %unread.message_id, error = %e, "a report could not be posted again after the restart; it stays among the deck's kept reports");
+                tracing::warn!(message_id = %unread.message_id, error = %e, "a message could not be posted again after the restart");
             }
             Err(_) => self.lock().log_torn_once("restore_team_work"),
         }

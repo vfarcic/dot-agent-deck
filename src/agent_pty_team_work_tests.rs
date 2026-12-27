@@ -8,10 +8,10 @@ use std::path::Path;
 
 use spec::spec;
 
-use super::dispatch_lifecycle_tests::deck;
+use super::dispatch_lifecycle_tests::{Deck, deck, dispatch_single, spawn_cat};
 use super::report_tests::{Team, reply, team_on};
 use super::*;
-use crate::event::WorkDoneDisposition;
+use crate::event::{WorkDoneDisposition, WorkDoneMode};
 use crate::inbox::StateName;
 
 /// The next daemon process of the deck in `dir`, with the same team.
@@ -101,7 +101,7 @@ async fn restart_072_a_report_is_posted_again_until_its_orchestrator_read_it() {
     assert_eq!(taken.disposition, WorkDoneDisposition::Accepted);
     let posted = waiting(&first, &first.orch_pane);
     assert_eq!(posted.len(), 1);
-    let kept = crate::inbox_hub::unread_reports(dir.path());
+    let kept = crate::inbox_hub::unread_messages(dir.path());
     assert!(kept.contains(&posted[0].0), "saved before the answer");
     drop(first);
 
@@ -140,7 +140,7 @@ async fn restart_072_nothing_is_kept_for_an_agent_that_is_gone() {
     inbox.restore_team_work(dir.path(), &[], &|_, _| false);
     assert!(inbox.open_tasks_of(&next.worker_pane).is_empty());
     assert_eq!(waiting(&next, &next.orch_pane), []);
-    assert!(crate::inbox_hub::unread_reports(dir.path()).is_empty());
+    assert!(crate::inbox_hub::unread_messages(dir.path()).is_empty());
 }
 
 /// Scenario: The deck saves a task and dies before its worker is sent it. After the restart the worker owes it, and the orchestrator is told that it may not have arrived. Where the task cannot be saved, that is an error and nothing is kept of it, and the next save writes what there is.
@@ -243,4 +243,153 @@ async fn restart_075_an_unreadable_task_file_is_kept_and_the_orchestrator_told()
     let open = next.registry().inbox().open_tasks_of(&next.worker_pane);
     assert_eq!(open, [task]);
     assert_eq!(waiting(&next, &next.orch_pane), []);
+}
+
+/// The dispatcher's pane in the tests of a dispatched unit.
+const BOSS: &str = "boss";
+
+/// The next daemon process of the deck in `dir`, whose dispatcher and unit,
+/// dispatched by the first of them, kept their ids.
+async fn units(dir: &Path, unit: Option<&str>) -> (Deck, String) {
+    let deck = deck();
+    let boss = spawn_cat(&deck.registry, BOSS);
+    if let Some(pane) = unit {
+        spawn_cat(&deck.registry, pane);
+    }
+    crate::team_restore::restore_work(&deck.registry, dir, &[]);
+    let pane = match unit {
+        Some(pane) => pane.to_string(),
+        None => {
+            let started = dispatch_single(&deck, "widget", BOSS, &boss).await;
+            started.delivery_pane_id
+        }
+    };
+    (deck, pane)
+}
+
+/// What waits for the agent in `pane`: ids, not only that there is something.
+fn mail(deck: &Deck, pane: &str) -> Vec<(String, String)> {
+    let messages = deck.registry.inbox().list(pane);
+    let waiting = messages
+        .into_iter()
+        .filter(|m| m.state == StateName::Queued);
+    waiting.map(|m| (m.id.to_string(), m.subject)).collect()
+}
+
+async fn report(deck: &Deck, pane: &str, text: &str) -> crate::event::WorkDoneTaskReply {
+    let agent = deck.registry.pane_current_agent_id(pane).unwrap();
+    let facts = deck.registry.attest_facts(&agent).unwrap_or_default();
+    let done = crate::task_completion::complete_with_state(
+        &crate::state::AppState::default(),
+        &deck.registry,
+        crate::task_completion::CompletionRequest {
+            pane_id: pane.to_string(),
+            mode: WorkDoneMode::Terminal,
+            report: text.to_string(),
+        },
+        &crate::hook_provenance::Provenance::Attested {
+            agent_id: agent,
+            facts,
+        },
+    )
+    .await;
+    reply(done)
+}
+
+/// Scenario: An agent is dispatched with a task, and the deck restarts, twice, before the agent fetched it. Each time the task waits for the agent again, once and under the id it had. After the agent confirmed it, a restart brings nothing back.
+#[spec("substrate/restart/076")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_076_a_first_task_waits_again_until_its_agent_confirmed_it() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let (first, pane) = units(dir.path(), None).await;
+    let task = mail(&first, &pane);
+    assert_eq!(task.len(), 1, "{task:?}");
+    drop(first);
+    for _ in 0..2 {
+        let (next, _) = units(dir.path(), Some(&pane)).await;
+        assert_eq!(mail(&next, &pane), task);
+    }
+
+    let (read, _) = units(dir.path(), Some(&pane)).await;
+    let agent = read.registry.pane_current_agent_id(&pane).unwrap();
+    read.registry.inbox().test_take_acked(&pane, &agent);
+    read.registry.inbox().keep_team_work();
+    drop(read);
+    let (last, _) = units(dir.path(), Some(&pane)).await;
+    assert_eq!(mail(&last, &pane), []);
+    assert_eq!(
+        report(&last, &pane, "Done.").await.disposition,
+        WorkDoneDisposition::Accepted
+    );
+}
+
+/// Scenario: A dispatched agent's report is being taken in when the deck dies: the unit was marked as finished, and the report was not saved yet. After the restart the agent runs `work-done` again, and its dispatcher gets the report, once.
+#[spec("substrate/restart/077")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_077_a_report_cut_off_by_the_restart_can_be_sent_again() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let (first, pane) = units(dir.path(), None).await;
+    let marked = crate::task_completion::PAUSE_MARKED;
+    let (reached, release) = first.registry.pause_at_for_test(marked);
+    let left = crate::test_temp::tempdir().unwrap();
+    // What is on the volume while the report is taken in.
+    let dies = async {
+        reached.await.unwrap();
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), left.path().join(file.file_name())).unwrap();
+        }
+        release.send(()).unwrap();
+    };
+    tokio::join!(report(&first, &pane, "It is done."), dies);
+
+    let (next, _) = units(left.path(), Some(&pane)).await;
+    assert_eq!(
+        report(&next, &pane, "It is done.").await.disposition,
+        WorkDoneDisposition::Accepted
+    );
+    assert_eq!(mail(&next, BOSS).len(), 1);
+}
+
+/// Scenario: A dispatched agent reports, and the deck restarts before its dispatcher read the report. The agent running `work-done` again is told the report was taken already, and nothing is added. It then sends a corrected report, which its dispatcher gets as an update. After another restart both are answered as taken, and each still waits once under its own id.
+#[spec("substrate/restart/078")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_078_a_finished_unit_is_answered_and_can_correct_its_report() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let (first, pane) = units(dir.path(), None).await;
+    let taken = report(&first, &pane, "It is done.").await;
+    assert_eq!(taken.disposition, WorkDoneDisposition::Accepted);
+    let posted = mail(&first, BOSS);
+    assert_eq!(posted.len(), 1);
+    drop(first);
+
+    let (second, _) = units(dir.path(), Some(&pane)).await;
+    assert!(
+        second
+            .registry
+            .dispatched_units()
+            .live()
+            .all(|u| u.is_reported())
+    );
+    let again = report(&second, &pane, "It is done.").await;
+    assert_eq!(again.disposition, WorkDoneDisposition::AlreadyAccepted);
+    assert_eq!(again.report_id, taken.report_id);
+    assert_eq!(mail(&second, BOSS), posted);
+    let update = report(&second, &pane, "It is done, and tested.").await;
+    assert_eq!(update.disposition, WorkDoneDisposition::Accepted);
+    assert_eq!(update.update, Some(1));
+    let both = mail(&second, BOSS);
+    assert_eq!(both.len(), 2);
+    drop(second);
+
+    let (third, _) = units(dir.path(), Some(&pane)).await;
+    for text in ["It is done.", "It is done, and tested."] {
+        let again = report(&third, &pane, text).await;
+        assert_eq!(again.disposition, WorkDoneDisposition::AlreadyAccepted);
+    }
+    let mut left = mail(&third, BOSS);
+    left.sort();
+    let mut both = both;
+    both.sort();
+    assert_eq!(left, both);
 }

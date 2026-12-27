@@ -439,14 +439,14 @@ pub enum Destination {
 }
 
 /// Whether the unit's completion was marked before its report was published.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnitMark {
     Marked,
     UnitEndedFirst,
 }
 
 /// How a unit ended without a report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EndedHow {
     Exited,
     Closed,
@@ -464,8 +464,8 @@ impl EndedHow {
     }
 }
 
-/// A unit's result.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A unit's result. A cluster deck keeps a completed one on its volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnitEntry {
     /// A report from its terminal generation is being saved.
     Claimed { claim_id: u64 },
@@ -485,6 +485,7 @@ pub enum UnitEntry {
         /// `n` is at index `n - 1`. At most [`MAX_REPORT_UPDATES`].
         updates: Vec<ReportUpdate>,
         /// The claim saving an update now, which a repeat waits on.
+        #[serde(skip)]
         updating: Option<u64>,
     },
     /// It ended without a report.
@@ -493,7 +494,7 @@ pub enum UnitEntry {
 
 /// Issue #2260: one update a unit sent to its report, as it was committed:
 /// what a repeat of it is answered with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportUpdate {
     pub digest: [u8; 32],
     pub report_id: String,
@@ -598,6 +599,12 @@ impl UnitTable {
         if !self.order.iter().any(|u| u == unit_id) {
             self.order.push_back(unit_id.to_string());
         }
+    }
+
+    /// Every unit that reported, by id.
+    pub fn completed(&self) -> impl Iterator<Item = (&String, &UnitEntry)> {
+        let units = self.units.iter();
+        units.filter(|(_, entry)| matches!(entry, UnitEntry::Completed { .. }))
     }
 
     /// Every generation indexed to `unit_id`.

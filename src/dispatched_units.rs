@@ -475,13 +475,15 @@ impl DispatchedUnits {
 
     /// Keep the live units in `dir` from now on, starting with those the
     /// daemon process before this one left there whose agent `live` says is
-    /// still here (pane, then agent). Answers the ones that still owe a
-    /// report. Blocking.
+    /// still here (pane, then agent). `reported` says which units' reports are
+    /// kept: a mark without one is of a report the restart cut off. Answers
+    /// the ones that still owe a report. Blocking.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn keep_in(
         &mut self,
         dir: &Path,
         live: &dyn Fn(&str, &str) -> bool,
+        reported: &dyn Fn(&str) -> bool,
     ) -> Vec<DispatchedUnit> {
         let read = match crate::substrate::cluster_state::read_trusted(&dir.join(FILE)) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -501,8 +503,8 @@ impl DispatchedUnits {
             unit.state = UnitState::Running;
             // The way back for the answer to a follow-up is gone, so the unit
             // answers with a report, as to its first task.
-            if !unit.pending_follow_ups.is_empty() {
-                unit.pending_follow_ups.clear();
+            let answered = std::mem::take(&mut unit.pending_follow_ups).is_empty();
+            if !(answered && reported(&unit.id)) {
                 unit.completed_at_ms = None;
             }
             self.live.push(unit);
@@ -1256,38 +1258,44 @@ mod tests {
 
     /// PRD #2662 M9g: what a cluster deck finds of its units after a restart:
     /// those whose agent is still here, one that was closing as running, and
-    /// one with an unanswered follow-up as owing a report again.
+    /// one with an unanswered follow-up, or whose report was not kept, as
+    /// owing a report again.
     #[test]
     fn a_cluster_deck_finds_its_units_again() {
         let dir = tempfile::tempdir().unwrap();
         let mut units = DispatchedUnits::with_epoch("a");
-        assert!(units.keep_in(dir.path(), &|_, _| true).is_empty());
+        assert!(
+            units
+                .keep_in(dir.path(), &|_, _| true, &|_| true)
+                .is_empty()
+        );
         let mut ids = Vec::new();
         for (name, agent) in [
             ("done", "1"),
             ("asked", "2"),
             ("closing", "3"),
             ("gone", "4"),
+            ("cut off", "6"),
         ] {
             ids.push(units.register(single(name, "boss", name, agent)));
         }
         let ended = units.register(single("ended", "boss", "ended", "5"));
         units.end(&ended, EndReason::ClosedByVerb, 2);
-        for id in &ids[..2] {
-            units.mark_completed_unit(id, 2);
+        for at in [0, 1, 4] {
+            units.mark_completed_unit(&ids[at], 2);
         }
         assert!(units.admit_follow_up(&ids[1], "m-1"));
         units.begin_closing(&ids[2]);
 
         let mut next = DispatchedUnits::with_epoch("b");
-        let owing = next.keep_in(dir.path(), &|_, agent| agent != "4");
+        let owing = next.keep_in(dir.path(), &|_, agent| agent != "4", &|id| id != ids[4]);
         let names = |units: &[DispatchedUnit]| {
             let names = units.iter().map(|unit| unit.name.clone());
             names.collect::<Vec<_>>()
         };
-        assert_eq!(names(&owing), ["asked", "closing"]);
+        assert_eq!(names(&owing), ["asked", "closing", "cut off"]);
         let here: Vec<_> = next.live().cloned().collect();
-        assert_eq!(names(&here), ["done", "asked", "closing"]);
+        assert_eq!(names(&here), ["done", "asked", "closing", "cut off"]);
         assert!(here.iter().all(|unit| unit.state == UnitState::Running));
         assert_eq!(here[0].id, ids[0]);
     }

@@ -5597,7 +5597,7 @@ fn restart_048_a_pane_restarted_before_the_adoption_greeting_is_not_reported_tak
     }
 }
 
-/// Scenario: A daemon starts an agent, which has one message it had not confirmed when the daemon goes; the next daemon takes it back and names the message, then its pane is restarted. The deck's saved state no longer holds the message, a count read before the restart cannot put it back, and the daemon after that takes the new run back naming nothing.
+/// Scenario: A daemon starts a dispatcher, which has one message it had not confirmed when the daemon goes; the next daemon takes it back and names the message, then its pane is restarted. The deck's saved state no longer holds the message, a count read before the restart cannot put it back, and the daemon after that takes the new run back naming nothing, as an ordinary agent.
 #[spec("substrate/restart/049")]
 #[test]
 fn restart_049_a_pane_restart_retires_the_old_runs_unconfirmed_messages() {
@@ -5642,6 +5642,7 @@ fn restart_049_a_pane_restart_retires_the_old_runs_unconfirmed_messages() {
     first
         .spawn_agent(SpawnOptions {
             command: Some("exec cat"),
+            authoring_kind: Some(crate::authoring_seeds::AuthoringKind::Dispatcher),
             env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "r049".into())],
             ..SpawnOptions::default()
         })
@@ -5668,6 +5669,8 @@ fn restart_049_a_pane_restart_retires_the_old_runs_unconfirmed_messages() {
         Box::new(|| restarted_of(&next).is_some()),
     );
     assert_eq!(restarted_of(&next).unwrap().unconfirmed, [old]);
+    let kind_of = |registry: &AgentPtyRegistry| registry.agent_records()[0].authoring_kind;
+    assert!(kind_of(&next).is_some());
     let before = state.agents()[0].clone();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -5700,6 +5703,10 @@ fn restart_049_a_pane_restart_retires_the_old_runs_unconfirmed_messages() {
     wait(
         "the new run was never taken back by the next daemon",
         Box::new(|| restarted_of(&third).is_some()),
+    );
+    assert!(
+        kind_of(&third).is_none(),
+        "a restarted dispatcher is an ordinary agent"
     );
     assert!(
         restarted_of(&third).unwrap().unconfirmed.is_empty(),

@@ -1635,6 +1635,11 @@ impl Inbox {
         &self.messages
     }
 
+    /// Every message, of every pane, oldest first.
+    pub fn messages(&self) -> impl Iterator<Item = &Message> {
+        self.messages.iter()
+    }
+
     /// The copy of `id` held for `pane_id`, or the offer with that id.
     pub fn get(&self, id: &str, pane_id: &str) -> Option<&Message> {
         self.messages.iter().find(|m| {

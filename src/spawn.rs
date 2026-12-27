@@ -690,7 +690,7 @@ fn register_dispatched_unit(
         // overwrites the one being written and a bidi override reorders whatever
         // renders it.
         unit = %crate::config_validation::escape_field_for_log(
-            &caller.unit_name,
+            &crate::substrate::repository::guarded(&caller.unit_name),
             crate::config_validation::MAX_QUOTED_VALUE_CHARS,
         ),
         "dispatch: recorded the unit and retained the caller for its completion report"
@@ -839,10 +839,7 @@ async fn spawn_with_unit(
                     // `task_name` is `dispatch-<name>` on the dispatch path, so it
                     // carries a producer-supplied name into a tracing field — the
                     // class PR #1081 review (Greptile finding 3) swept for.
-                    task = %crate::config_validation::escape_field_for_log(
-                        &req.task_name,
-                        crate::config_validation::MAX_QUOTED_VALUE_CHARS,
-                    ),
+                    task = %task_for_log(&req.task_name),
                     dir = %dir.display(),
                     "{note}"
                 );
@@ -2044,10 +2041,14 @@ pub(crate) fn post_seed(
     match crate::inbox_hub::post_to_live(
         registry,
         crate::inbox::Recipient::bound(pane_id, agent_id),
-        crate::inbox::Content::from_deck(reason, "first prompt", prompt),
+        crate::inbox::Content::from_deck(reason, crate::inbox_hub::FIRST_PROMPT, prompt),
     ) {
         Ok(id) => {
             tracing::info!(pane_id, agent_id, message_id = %id, "spawn: first prompt posted");
+            // PRD #2662 M9g: on a cluster deck, before the start is answered.
+            if !registry.is_shutting_down() {
+                crate::inbox_hub::off_the_executor(|| registry.inbox().keep_team_work());
+            }
             Ok(Some(id))
         }
         Err(error) => {
@@ -2080,14 +2081,23 @@ pub(crate) fn admit_seed(
         .map_err(|error| error.to_string())
 }
 
+/// `task` as the log has it: bounded and escaped, and, for a dispatch's
+/// `dispatch-<name>`, without a name that looks like a credential.
+fn task_for_log(task: &str) -> String {
+    let guarded = crate::substrate::repository::guarded;
+    let task = match task.strip_prefix("dispatch-") {
+        Some(name) => format!("dispatch-{}", guarded(name)),
+        None => guarded(task),
+    };
+    let most = crate::config_validation::MAX_QUOTED_VALUE_CHARS;
+    crate::config_validation::escape_field_for_log(&task, most)
+}
+
 /// PR #2431 round 5: the spawn error for a spawn this daemon's shutdown cut
 /// short, logged and not announced as a failed spawn.
 fn shutdown_while_starting(task: &str) -> SpawnError {
     tracing::info!(
-        task = %crate::config_validation::escape_field_for_log(
-            task,
-            crate::config_validation::MAX_QUOTED_VALUE_CHARS,
-        ),
+        task = %task_for_log(task),
         "spawn: the deck is shutting down while this spawn was starting; leaving its agents to \
          the shutdown and its work recorded as interrupted"
     );

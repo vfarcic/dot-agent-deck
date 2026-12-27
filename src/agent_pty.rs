@@ -16659,6 +16659,8 @@ impl AgentPtyRegistry {
                     kept.env = entry.env;
                     kept.work_id = entry.work_id;
                     kept.credentials = entry.credentials;
+                    // A dispatcher that was restarted is one no more.
+                    kept.authoring_kind = entry.authoring_kind;
                     kept.generation = last + 1;
                     // Recheck 6 of M9a, R2: the messages the run before had
                     // not confirmed were sent to it, not to this one; a
@@ -16770,9 +16772,9 @@ impl AgentPtyRegistry {
         };
         let registry = Arc::clone(self);
         let mut statuses = Vec::new();
-        // PRD #2662 M9f: the reports this process posts again are not among
+        // PRD #2662 M9f: the messages this process posts again are not among
         // the messages an agent may have missed.
-        let posted_again = crate::inbox_hub::unread_reports(state.dir());
+        let posted_again = crate::inbox_hub::unread_messages(state.dir());
         // PRD #2662 M9e: creates are noted on the volume from here on, and
         // the ones an earlier process left unanswered are taken back.
         if let Err(why) = crate::substrate::removal::init(state.dir()) {
