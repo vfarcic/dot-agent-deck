@@ -154,7 +154,7 @@ A worker in an orchestration never notifies. It does steps 1 and 2 and reports t
 - **In doubt**, whoever writes the task gives the unit the stop instruction.
 - **Check the class again yourself before you merge**, because the work can turn into something else. If it needs a new user-visible behaviour, a `.breaking.md` fragment or a `PROTOCOL_VERSION` bump (CLAUDE.md rule 12), stop at the PR and say why.
 
-**Sensitive files do not stop a non-feature PR** (the maintainer's decision of 2026-12-13, issue #2793). A change to a path in `DENY_PATHS`, or to one of the skills that run review and merge (`issue-queue`, `issue-claim`, `merge-pr`, `pr-create`, `land-prs`, `verify-pr`, `pr-review-queue`, `prd-queue`, `code-cleanup`, `dispatch-base`, `dispatch-shape`, `unit-task`), merges once the PR is `APPROVED` and its required checks are green, with or without the `needs-human-eye` label. The report names every such file, because that is how the maintainer gets to read them.
+**Sensitive files do not stop a non-feature PR** (the maintainer's decision of 2026-12-13, issue #2793). A change to a path in `DENY_PATHS`, or to one of the skills that run review and merge (`issue-queue`, `issue-claim`, `merge-pr`, `pr-create`, `land-prs`, `verify-pr`, `pr-review-queue`, `prd-queue`, `code-cleanup`, `dispatch-base`, `dispatch-shape`), merges once the PR is `APPROVED` and its required checks are green, with or without the `needs-human-eye` label. The report names every such file, because that is how the maintainer gets to read them.
 
 ### Step 1: Request the agent review
 
