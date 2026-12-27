@@ -189,8 +189,12 @@ fn brief_live_011_an_ordinary_interactive_agent_composes_and_acts_on_exact_press
     let directive = format!(
         "You are an ordinary coding assistant. Do nothing to the fixture files now. Reply only ready. \
          Later the deck will ask for your Brief: run the brief catalog command from that request, \
-         write and send a catalog-three HTML page with one section id brief-work and exactly one \
-         button id run-work, label Run fixture, and data-fleet-prompt exactly: {text}\n\
+         write and send a catalog-three HTML page with one section id brief-work and exactly this \
+         button markup: <button id=\"run-work\" data-fleet-prompt=\"{text}\">Run fixture</button>\n\
+         Copy that entire data-fleet-prompt value byte for byte, including its semicolon, the \
+         then-answer clause, BRIEF_DONE marker and final period. Do not shorten or paraphrase it, \
+         including when repairing a validation refusal. Before sending, check the literal HTML \
+         attribute against this exact value: {text}\n\
          No scripts run before that exact instruction arrives as a new user turn. On that turn \
          use Bash to run the named script exactly once; do not delegate, alter its script, or copy \
          the proof yourself. Send the page using brief send --file and fix any validation refusal."

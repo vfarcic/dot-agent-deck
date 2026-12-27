@@ -122,7 +122,7 @@ async function seed(deck: Deck, auth: Auth): Promise<void> {
   deck.env.ANTHROPIC_AUTH_TOKEN = undefined;
   deck.env.CLAUDE_CODE_OAUTH_TOKEN = undefined;
   deck.env.DOT_AGENT_DECK_TEST_CONFIG_WRITE = "1";
-  deck.env.DOT_AGENT_DECK_TEST_CONFIG_ROOT = deck.project;
+  deck.env.DOT_AGENT_DECK_TEST_CONFIG_ROOT = deck.sandbox;
   const permissions = { defaultMode: "default", allow: ["Read", "Write", "Edit", "Bash(sh:*)", "Bash(dot-agent-deck:*)", `Bash(${daemon}:*)`], ask: ["Bash(touch:*)"] };
   writeFileSync(join(folder, "settings.json"), JSON.stringify({ permissions }), { mode: 0o600 });
   const config: Json = { hasCompletedOnboarding: true, theme: "dark", projects: { [deck.project]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, projectOnboardingSeenCount: 1 } } };
@@ -130,7 +130,7 @@ async function seed(deck: Deck, auth: Auth): Promise<void> {
   if (auth.key) config.customApiKeyResponses = { approved: [auth.key.slice(-20)], rejected: [] };
   writeFileSync(join(home, ".claude.json"), JSON.stringify(config), { mode: 0o600 });
   if (auth.credentials) writeFileSync(join(folder, ".credentials.json"), JSON.stringify(auth.credentials), { mode: 0o600 });
-  await run(daemon, ["hooks", "install", "--agent", "claude"], { env: deck.env, cwd: deck.project, timeout: WAIT_MS });
+  await run(daemon, ["hooks", "install", "--agent", "claude-code"], { env: deck.env, cwd: deck.project, timeout: WAIT_MS });
 }
 
 /// Scenario: in the real Linux Tauri window, start an ordinary interactive Haiku through New agent, open Brief and let it compose and send its own page. Click its real iframe button: the exact text reaches Claude once, the page shows working, and a unique sentinel proves the work; a second button stops at a genuine permission prompt and marks Terminal as Needs you.
@@ -171,7 +171,8 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
     assert.ok(directive.length < 800, "keep this directive small enough for ordinary typing");
     const input = await deck.element(`${pane} textarea.xterm-helper-textarea:not([disabled])`);
     await deck.session.type(input, directive);
-    await waitFor("the directive to be drawn before Enter", async () => (await deck.terminalTexts()).some(({ text }) => text.includes("both buttons unchanged")));
+    const drawnDirective = directive.replace(/\s+/g, " ");
+    await waitFor("the complete directive to be drawn before Enter", async () => (await deck.terminalTexts()).some(({ text }) => text.replace(/\s+/g, " ").includes(drawnDirective)));
     await deck.session.type(input, ENTER);
     await waitFor("the directive's real user turn and end of turn", async () => turnTexts(deck.env.HOME as string).some((text) => text.includes(directive)) && (await read()).status === "idle");
     assert.equal((await read()).view, null, "Terminal alone never asks for Brief");
