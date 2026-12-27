@@ -3,7 +3,7 @@ import { FLEET_MESSAGE_SOURCE_ID, parsedFleetView, type FleetPageButtonPress } f
 import { agentKey } from "./agentKey";
 import { FLEET_LIMITS } from "./fleetLimits";
 import { FLEET_PAGE_COMPONENT, fleetPageDecisionOf } from "./fleetPage";
-import { fleetListedDelivered, fleetListedMayArrive } from "./fleetPageAnswer";
+import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedDelivered, fleetListedMayArrive } from "./fleetPageAnswer";
 import { createFleetNotSent, fleetNotSentDelivery, sameFleetOutcome, type FleetNotSentState } from "./fleetNotSent";
 import { fleetPageListedStage, fleetPageListing, fleetPageNotSentView, fleetPressMayArrive } from "./fleetPageListing";
 import { fleetPressButton, fleetStructuredKey, type FleetKeptPress } from "./fleetPressHold";
@@ -320,6 +320,8 @@ export function createFleetPressStore(): FleetPressStore {
     rememberId(clearedIds, requestId);
     warnNoMore(requestId);
   };
+  /* PRD #3014 — the request ids of the presses the lists have shown that were kept, or already delivered when first seen: none is followed (`followed`) a second time. */
+  const seenIds = new Set<string>();
   /* The standing warning about a request goes; answers whether there was one. */
   const dropLost = (deckId: string, requestId: string): boolean => {
     const left = lostPresses.filter((entry) => entry.deckId !== deckId || entry.requestId !== requestId);
@@ -628,24 +630,35 @@ export function createFleetPressStore(): FleetPressStore {
        * pressed it before it started, or another window did. It is kept as any other, so it holds the buttons that send
        * its text. The deck does not say which button of a page it was made on, so on a page it holds each that sends it,
        * and the other choices of its decision when those buttons agree on one (`listedDecision`). One already delivered in
-       * the view shown is kept for its decision alone, which holds until the next view.
+       * the view shown is kept for its decision, which holds until the next view.
+       *
+       * PRD #3014 — one already delivered that names no decision is kept too, as `followed`, for the needs-you line under
+       * the page: only when it is first seen in the view it was made in, while the agent is busy or waits on the user, and
+       * only until the agent has finished with it. It holds nothing. An agent first seen doing neither has finished with
+       * what it was sent.
        */
       for (const [deckId, views] of Object.entries(fleetViews ?? {})) {
         for (const row of views.dispatchers) {
           const incarnation = row.incarnation;
+          const engaged = fleetDispatcherBusy(row.status) || fleetDispatcherBlocked(row.status) !== undefined;
           const known = new Set(keptOf(deckId, row.dispatcherPaneId, row.agentId, incarnation).map(({ press }) => press.requestId));
           for (const delivery of row.deliveries) {
             const { requestId, sourceComponentId, text, revision, sentAt } = delivery;
+            const seen = seenIds.delete(requestId);
+            rememberId(seenIds, requestId);
             /* A message typed in the Fleet view of an older app is in the deck's list under an id of its own; no button sent it. */
             if (known.has(requestId) || clearedIds.has(requestId) || sourceComponentId === FLEET_MESSAGE_SOURCE_ID) continue;
             const decision = listedDecision(row, delivery);
-            if (!fleetListedMayArrive(delivery) && (decision === undefined || !fleetListedDelivered(delivery))) continue;
+            const arrived = !fleetListedMayArrive(delivery);
+            if (arrived && !fleetListedDelivered(delivery)) continue;
+            const followed = arrived && decision === undefined;
+            if (followed && (seen || !engaged || !row.view || row.view.revision !== revision)) continue;
             const page = fleetPageKey(deckId, row.dispatcherPaneId, row.agentId, incarnation, sourceComponentId);
             const key = fleetStructuredKey(requestId);
             const pressedAt = Date.parse(sentAt);
             /* A listing names the revision only: in any but the one shown, the press is an earlier view's. */
             const view = row.view && row.view.revision === revision ? `${row.view.viewId}\u0000${revision}` : `\u0000${revision ?? ""}`;
-            placePage(page, new Map(pageButtons.get(page) ?? []).set(key, { key, requestId, text, ...(decision !== undefined ? { decision } : {}), view, answer: "sent", listed: true, learned: learned += 1, ...(Number.isNaN(pressedAt) ? {} : { pressedAt }) }));
+            placePage(page, new Map(pageButtons.get(page) ?? []).set(key, { key, requestId, text, ...(decision !== undefined ? { decision } : {}), view, answer: "sent", listed: true, learned: learned += 1, ...(followed ? { followed: true as const } : {}), ...(arrived && !engaged ? { answered: true as const } : {}), ...(Number.isNaN(pressedAt) ? {} : { pressedAt }) }));
             dirty = true;
           }
           /* The oldest learned that this listing no longer has go past the bound ({@link LEARNED_KEPT}); what this app pressed itself never does. */
@@ -673,8 +686,14 @@ export function createFleetPressStore(): FleetPressStore {
         /* A structured view's press the deck took, whose view is gone, and which the listing lacks: the deck takes a press only in the view it shows, and lists it as it takes it, so this listing is the later one and nothing more is known of it. It holds nothing. One Check again heard of was taken some time before, so the deck may have dropped it from its list since: it stays, not confirmed. A page's own press stays marked instead (`FLEET_PAGE_UNLISTED_MS`). */
         const over = [...next].filter(([, press]) => fleetPressButton(press) === undefined && press.answer === "sent" && press.checked !== true && press.listed !== true && press.view !== view && view !== "");
         if (over.length > 0) next = new Map([...next].filter((entry) => !over.some(([key]) => key === entry[0])));
+        /* One only followed goes once the agent has finished with it. */
+        const finished = [...next.values()].some((press) => press.followed === true && press.answered === true);
+        if (finished) next = new Map([...next].filter(([, press]) => press.followed !== true || press.answered !== true));
         if (next === value) continue;
-        pageButtons.set(page, next);
+        if (finished && next.size === 0) {
+          pageButtons.delete(page);
+          pageViews.delete(page);
+        } else pageButtons.set(page, next);
         dirty = true;
       }
       if (dirty) changed();

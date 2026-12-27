@@ -5,7 +5,7 @@ import { boundAgentKey } from "../lib/agentKey";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { BriefShell, briefRuntime, DECK, PANE, visitBrief } from "../test/briefView";
-import { CONTROL_TEXT, fleetViews, htmlPageViews, livePage } from "../test/fleetView";
+import { CONTROL_TEXT, fleetViews, HTML_PROMPT, htmlPageViews, livePage } from "../test/fleetView";
 import type { AgentStatus, FleetDispatcher, FleetViewRequestAnswer } from "../types";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>Retained terminal contents</pre> }));
@@ -410,27 +410,80 @@ it.each(["needs_input", "blocked"] as AgentStatus[])("desktop/fleet-view/058: da
   expect(runtime.requestBrief.mock.calls.length).toBe(requests + 1);
 });
 
-/** A Brief whose agent took the press just made in it: `show` gives the agent's status, as the Dashboard and its Brief's row have it, and the page's revision. */
-async function pressTaken(kind: "designed page" | "built-in button") {
-  const runtime = briefRuntime(kind === "designed page" ? htmlPageViews() : fleetViews());
+type PressKind = "designed page" | "built-in button";
+/** A listing of the Brief of `runtime`, with the agent's status as the Dashboard and its Brief's row have it, `pages` pages after the first, and the presses the deck lists. */
+function briefListing(runtime: ReturnType<typeof briefRuntime>, status: AgentStatus, listed: string, pages: number, deliveries: unknown[]) {
   const key = boundAgentKey({ deckId: DECK, agentId: "fleet-dispatcher", incarnation: runtime.snapshot.connection.incarnation });
   const row = runtime.briefViews[key] as unknown as FleetDispatcher;
+  const snapshot = { ...runtime.snapshot, agents: runtime.snapshot.agents.map((agent) => (agent.id === "fleet-dispatcher" ? { ...agent, status } : agent)) };
+  const view = { ...row.view!, revision: row.view!.revision + pages, viewId: pages === 0 ? row.view!.viewId : `${row.view!.viewId}-later-${pages}` };
+  const briefViews = { ...runtime.briefViews, [key]: { ...row, status: listed, view, deliveries } } as unknown as typeof runtime.briefViews;
+  return { ...runtime, snapshot, fleet: [snapshot], briefViews };
+}
+const deliveredPress = (requestId: string, sourceComponentId: string, text: string, revision: number) => ({ requestId, sourceComponentId, text, revision, sentAt: "2026-12-01T10:00:00Z", state: "delivered", route: "typed", typedState: "delivered", messageId: `t-${requestId}` });
+const briefPage = () => livePage(screen.getByRole("tabpanel", { name: "Brief" }).querySelector<HTMLIFrameElement>("iframe.fleet-page-frame")!);
+
+/** A Brief whose agent took the press just made in it. */
+async function pressTaken(kind: PressKind) {
+  const runtime = briefRuntime(kind === "designed page" ? htmlPageViews() : fleetViews());
   const drawn = draw(runtime); brief();
   await act(async () => {
-    if (kind === "designed page") livePage(screen.getByRole("tabpanel", { name: "Brief" }).querySelector<HTMLIFrameElement>("iframe.fleet-page-frame")!).click("#hold");
+    if (kind === "designed page") briefPage().click("#hold");
     else fireEvent.click(screen.getByRole("button", { name: CONTROL_TEXT }));
   });
   expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   const { requestId, sourceComponentId, text, revision } = runtime.sendFleetControl.mock.calls[0][0];
-  const deliveries = [{ requestId, sourceComponentId, text, revision, sentAt: "2026-12-01T10:00:00Z", state: "delivered", route: "typed", typedState: "delivered", messageId: `t-${requestId}` }];
   const show = async (status: AgentStatus, listed: string, pages = 0) => {
-    const snapshot = { ...runtime.snapshot, agents: runtime.snapshot.agents.map((agent) => (agent.id === "fleet-dispatcher" ? { ...agent, status } : agent)) };
-    const view = { ...row.view!, revision: row.view!.revision + pages, viewId: pages === 0 ? row.view!.viewId : `${row.view!.viewId}-later-${pages}` };
-    const briefViews = { ...runtime.briefViews, [key]: { ...row, status: listed, view, deliveries } as unknown as FleetDispatcher };
-    await act(async () => { drawn.rerender(<BriefShell runtime={{ ...runtime, snapshot, fleet: [snapshot], briefViews }} />); });
+    await act(async () => { drawn.rerender(<BriefShell runtime={briefListing(runtime, status, listed, pages, [deliveredPress(requestId, sourceComponentId, text, revision)])} />); });
   };
   return { show };
 }
+
+/** A Brief whose agent took a press this window never made: the deck's list has it from the first listing (before a restart), or from the next one (another window's). */
+async function pressMadeElsewhere(kind: PressKind, where: "another window" | "before a restart", status: AgentStatus, listed: string) {
+  const views = kind === "designed page" ? htmlPageViews() : fleetViews();
+  const runtime = briefRuntime(views);
+  const press = deliveredPress("not-this-window", kind === "designed page" ? "page" : "send-control", kind === "designed page" ? HTML_PROMPT : CONTROL_TEXT, views.dispatchers[0].view!.revision);
+  const drawn = draw(where === "before a restart" ? briefListing(runtime, status, listed, 0, [press]) : runtime);
+  brief();
+  const show = async (now: AgentStatus, row: string, pages = 0, deliveries: unknown[] = [press]) => {
+    await act(async () => { drawn.rerender(<BriefShell runtime={briefListing(runtime, now, row, pages, deliveries)} />); });
+  };
+  await show(status, listed);
+  return { runtime, show };
+}
+
+/// Scenario: a button with no decision was pressed in another window, or before the app restarted, and the deck lists it as delivered while the agent works. The agent acknowledges it on a new page and then asks a question: the line with Open Terminal shows. The press marks no button, and pressing that button here sends.
+it.each(["another window", "before a restart"] as const)("desktop/fleet-view/058: Open Terminal follows a delivered press made in %s across a new page", async (where) => {
+  const { runtime, show } = await pressMadeElsewhere("designed page", where, "running", "working");
+  const page = briefPage();
+  await show("running", "working", 1);
+  expect(screen.queryByTestId("brief-terminal-needs-you")).toBeNull();
+  await show("needs_input", "waiting_for_input", 1);
+  expect(screen.getByTestId("brief-terminal-needs-you")).toBeVisible();
+  expect(page.doc.querySelectorAll("[data-fleet-stage]"), "no button is marked").toHaveLength(0);
+  await act(async () => { page.click("#hold"); });
+  expect(runtime.sendFleetControl, "nor held").toHaveBeenCalledTimes(1);
+});
+
+/// Scenario: a button was pressed in another window, or before the app restarted, and the deck lists it as delivered. The agent is seen to finish its work, or is already idle when this window first sees the press. Later it asks about something else on the same page: no line ties that question to the old press, and the Terminal tab reads Needs you.
+it.each([
+  ["another window", "running", "working"], ["before a restart", "running", "working"], ["before a restart", "idle", "idle"],
+] as const)("desktop/fleet-view/058: a finished press made in %s (first seen %s) does not claim a later question", async (where, status, listed) => {
+  const { show } = await pressMadeElsewhere("designed page", where, status, listed);
+  await show("idle", "idle");
+  await show("needs_input", "waiting_for_input");
+  expect(screen.queryByTestId("brief-terminal-needs-you")).toBeNull();
+  expect(terminal()).toHaveAccessibleName(/Needs you/i);
+});
+
+/// Scenario: a built-in button was pressed in another window and delivered, and the deck then drops the press from its list while the agent still works. The button here is free again, as before: following the press holds nothing.
+it("desktop/fleet-view/058: a press followed from another window does not hold its button", async () => {
+  const { runtime, show } = await pressMadeElsewhere("built-in button", "another window", "running", "working");
+  await show("running", "working", 0, []);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: CONTROL_TEXT })); });
+  expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+});
 
 /// Scenario: press a button; the agent works on it, first publishes a page that acknowledges it, then stops at a question or is blocked. The line under the new page offers Open Terminal. It goes while the agent works again and returns at its next question about the same press. Once the agent has finished and later asks something else, only the Terminal tab says Needs you.
 it.each([

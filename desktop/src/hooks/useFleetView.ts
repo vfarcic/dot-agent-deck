@@ -202,7 +202,7 @@ export function useFleetView({ runtime, openAgent, openReference }: {
     if (store.takenOf(control).some(held)) return true;
     /* PRD #2737 (issue #2876) — nor does a press known only from the deck's list (made before the app started, or in another window) let go once the list has dropped it: nothing says it did not arrive. */
     const view = `${control.viewId}\u0000${control.revision}`;
-    if (store.keptOf(deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, dispatcher.incarnation).some(({ componentId, press }) => componentId === sourceComponentId && press.view === view && press.listed === true && press.settled?.stage !== "not-sent" && stateOf(press.requestId) === undefined)) return true;
+    if (store.keptOf(deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, dispatcher.incarnation).some(({ componentId, press }) => componentId === sourceComponentId && press.view === view && press.listed === true && press.followed !== true && press.settled?.stage !== "not-sent" && stateOf(press.requestId) === undefined)) return true;
     return dispatcher.deliveries.some((delivery) => !store.cleared(delivery.requestId) && delivery.sourceComponentId === sourceComponentId && delivery.revision === control.revision && (delivery.state === "queued" || delivery.state === "delivered" || delivery.state === "uncertain"));
   }, [controlOf, store]);
 

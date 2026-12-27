@@ -44,6 +44,8 @@ An agent's questions and permission prompts are answered in its terminal, never 
 
 If the agent needs you before it has finished with a button you pressed, a line under the page says that it **needs you in its terminal**, with **Open Terminal**, which takes you there. The line stays when the agent updates its page meanwhile, and goes when the agent stops waiting.
 
+For a button you pressed before you restarted the app, or in another window, the app cannot always tell whether the agent has finished with it, so the line can be missing, or show for another question. The **Terminal** tab reads **Needs you** either way.
+
 **Needs you** follows the agent's status: **Needs input** or **Blocked** ([Which agents report which status](session-management.md#which-agents-report-which-status)). Agents report these differently, so for some of them check the terminal yourself:
 
 | Agent | Shows Needs you for | Does not show it for |

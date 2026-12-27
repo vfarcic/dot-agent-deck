@@ -1055,6 +1055,19 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     expect(ids("pane-other", "other-dispatcher")).toEqual(["other"]);
   });
 
+  /// Scenario: the deck lists a press nobody here made as delivered while its agent works, and the agent then ends. The store followed the press, and warns of nothing: it had arrived.
+  it("desktop/fleet-view/049: a press followed from the deck's list leaves no warning when its agent ends", () => {
+    const store = createFleetPressStore();
+    const agent = listing([]).dispatchers[0].agentId;
+    const working = listing(pageOf("b"), 7, [press("elsewhere", "page", "Ship B", LISTED.delivered)]);
+    working.dispatchers[0].status = "working";
+    store.reconcile({ [DECK]: working } as never);
+    expect(store.keptOf(DECK, PANE, agent, "daemon-1").map(({ press: one }) => [one.requestId, one.worked])).toEqual([["elsewhere", true]]);
+    store.reconcile({ [DECK]: { ...working, dispatchers: [] } } as never);
+    expect(store.keptOf(DECK, PANE, agent, "daemon-1")).toHaveLength(0);
+    expect(store.lost()).toHaveLength(0);
+  });
+
   const GUARDED = `<button id="b" data-fleet-prompt="Ship B">B</button><button id="r" data-fleet-review data-fleet-decision="pr-41" data-fleet-prompt="Merge">M</button><button id="h" data-fleet-decision="pr-41" data-fleet-prompt="Hold">H</button>`;
   /** A message of the page's own frame that is not what its bridge would post for a click. */
   async function forge(data: Record<string, unknown>) {

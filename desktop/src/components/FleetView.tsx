@@ -10,7 +10,7 @@ import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingComm
 import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, fleetPageButtons, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTooLarge, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
 import { FLEET_REFUSED_STALE_VIEW, newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
-import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedDelivered, fleetListedMayArrive, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
+import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
 import { fleetListedDeliveries } from "../lib/fleetNotSent";
 import { fleetPressButton, fleetPressHolding, fleetPressOnButton, fleetStructuredKey, type FleetKeptPress, type FleetPressedButton } from "../lib/fleetPressHold";
 import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, fleetPressTaken, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
@@ -1283,6 +1283,8 @@ export interface FleetPageButtonPress {
   checked?: true;
   /** Learned from the deck's list, not pressed here: the order it was learned in, by which the press store bounds them. */
   learned?: number;
+  /** Learned already delivered and with no decision: kept only to know whether the agent is still on it (`pressMayNeedUser`). It holds nothing. */
+  followed?: true;
   /** Whether a listing of the deck has shown the press. */
   listed?: true;
   /** The settled stage (delivered or not sent) a listing last showed, kept once the deck's ledger drops the press. */
@@ -2745,18 +2747,12 @@ function keyedSet<T>(current: ReadonlyMap<string, T>, key: string, value: T | un
  * PRD #3014 — whether a press may be why the agent now waits for the user: one
  * still on its way, or that the agent took and has not stopped working on
  * since, whatever pages it sent meanwhile. A press it finished with, or that
- * was not sent, is not. One only the deck's list knows (made before the app
- * started, or in another window) counts while the page it was made in is shown.
+ * was not sent, is not. One made before the app started, or in another window,
+ * is followed the same way from the first listing that shows it.
  */
 function pressMayNeedUser(dispatcher: FleetDispatcher, controls: FleetDeckControls): boolean {
-  if (!dispatcher.view) return false;
-  const { revision } = dispatcher.view;
-  const kept = controls.keptPressesFor?.(dispatcher) ?? [];
-  if (kept.some(({ press, stage }) => press.answered !== true && stage !== undefined && stage.stage !== "not-sent")) return true;
-  const known = new Set(kept.map(({ press }) => press.requestId));
-  return dispatcher.deliveries.some((delivery) => delivery.sourceComponentId !== FLEET_MESSAGE_SOURCE_ID && delivery.revision === revision
-    && !known.has(delivery.requestId) && controls.pressCleared?.(delivery.requestId) !== true
-    && (fleetListedDelivered(delivery) || fleetListedMayArrive(delivery)));
+  return dispatcher.view !== null
+    && (controls.keptPressesFor?.(dispatcher) ?? []).some(({ press, stage }) => press.answered !== true && stage !== undefined && stage.stage !== "not-sent");
 }
 
 /** One agent's Brief: the deck's line, then the page it composed. `arrived` when it came into a Brief the user already had open. */
