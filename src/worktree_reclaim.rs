@@ -1577,8 +1577,8 @@ mod tests {
         /// `crate::worktree` and `dispatch` pass.
         ///
         /// Real `git` and real repositories rather than a stub, for the reason
-        /// `docs/develop/e2e-lanes.md` ("`--workspace` on all three aliases, and the
-        /// fast-tier exceptions") records for that file's `mod real_git` and for
+        /// `docs/develop/fast-tier-tests.md` ("When a test may do more")
+        /// records for that file's `mod real_git` and for
         /// `clean_tmp.rs`: what is being asserted is which repository
         /// a deletion lands in, and no fixture short of a real one can answer
         /// that. Two empty-commit repositories in a `test_temp::tempdir()`, no

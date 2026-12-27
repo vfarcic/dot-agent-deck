@@ -6,46 +6,14 @@ user-invocable: true
 
 # Get All PRDs
 
-Fetch all open GitHub issues from this project that have the 'PRD' label.
+List the open PRDs. A PRD is its GitHub issue ([`issue-prd.md`](../prd-start/issue-prd.md)).
 
-A PRD is its GitHub issue: the body is the PRD (issue #1591) — see [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md).
+1. **Fetch them:**
 
-**Note**: If any `gh` command fails with "command not found", inform the user that GitHub CLI is required and provide the installation link: https://cli.github.com/
-
-## Process
-
-1. **Fetch Issues**: Use GitHub CLI to get all open issues with PRD label
    ```bash
-   gh issue list --label PRD --state open --json number,title,url,labels,assignees,createdAt,updatedAt
+   gh issue list --label PRD --state open --limit 300 --json number,title,url,labels,assignees,createdAt,updatedAt
    ```
 
-2. **Format Results**: Present the issues in a clear, organized format showing:
-   - Issue number and title
-   - Creation and last update dates  
-   - Current assignees (if any)
-   - Direct link to the issue
-   - Whether it is a PRD yet: `bash .claude/skills/prd-start/prd-source.sh <number>` prints `SOURCE=issue`, or `SOURCE=none` with the `REASON=` the issue is not a PRD yet. Show `none` rows as "no PRD yet — `/prd-create <number>`" rather than dropping them; a stub issue is still a planned PRD
-
-3. **Meaningful Categorization**: Group PRDs by their actual purpose and impact, not generic labels:
-   - **Architecture & Infrastructure**: Core system changes, API designs, major refactors
-   - **User Experience**: Features that directly impact how users interact with the system
-   - **Developer Experience**: Tools, workflows, testing, documentation that help developers
-   - **AI & Intelligence**: Machine learning, AI-powered features, recommendation engines
-   - **Operations & Monitoring**: Deployment, scaling, observability, performance
-   - **Integration & Extensibility**: Third-party integrations, plugin systems, APIs
-   
-   Each category should briefly explain what the PRDs in that group will accomplish for users or the system.
-
-4. **Priority Analysis**: If multiple PRDs exist, help identify:
-   - Which PRDs are most recently updated or have active discussion
-   - Which PRDs have dependencies on other PRDs
-   - Which PRDs are foundational vs. incremental improvements
-   - Which PRDs might be blocked or need clarification
-
-5. **Next Steps Suggestion**: Based on the PRD list, suggest logical next actions:
-   - Which PRD to work on next based on dependencies and impact
-   - PRDs that need attention, updates, or clarification
-   - Opportunities for parallel work on independent PRDs
-
-This provides a complete view of all active product requirements and helps with project planning and prioritization.
-
+2. **Check whether each one is a PRD yet:** `bash .claude/skills/prd-start/prd-source.sh <n>` prints `SOURCE=issue`, or `SOURCE=none` with a `REASON=`. Keep the `none` rows and show them as "no PRD yet: `/prd-create <n>`", because a stub is still a planned PRD.
+3. **Present them grouped by what they change for the user**, each with its number, title, link, creation and update dates, assignees, and whether it carries `in-progress` (claimed) or `decision-needed` (waiting for the user's answer).
+4. **Suggest what to do next**: which PRD to start, judged by its dependencies and impact, which ones could run in parallel, and which need the user's attention first.

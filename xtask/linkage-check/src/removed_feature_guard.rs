@@ -896,7 +896,7 @@ consumed_by_release = true
     /// The live checkout, which is what the rule is for: no tracked file names
     /// voice outside the allowlist, and no allowlist entry is stale. This runs
     /// `git ls-files` on the real checkout, because the tracked set IS the
-    /// rule's input (`docs/develop/e2e-lanes.md` records why that earns the
+    /// rule's input (`docs/develop/fast-tier-tests.md` records why that earns the
     /// fast tier).
     #[test]
     fn the_checkout_is_clean() {

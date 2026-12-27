@@ -435,7 +435,7 @@ export class Deck {
   /** Build the sandbox, start what `options` asks for, and open the real window on it. */
   static async open(options: DeckOptions, name: string): Promise<Deck> {
     if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
-      throw new Error("no display: run the driver tier under `xvfb-run -a` (see docs/develop/desktop-gui.md)");
+      throw new Error("no display: run the driver tier under `xvfb-run -a` (see docs/develop/desktop-gui-driver-tier.md)");
     }
     const deck = new Deck(realpathSync(mkdtempSync(join(tmpdir(), "dad-driver-"))), options);
     try {
@@ -573,7 +573,7 @@ export class Deck {
       "return window.__dadDriver ? window.__dadDriver.terminalTexts() : null",
     );
     if (texts === null) {
-      throw new Error("the bundle carries no driver seam: build it with VITE_DAD_DRIVER_SEAM=1 (docs/develop/desktop-gui.md)");
+      throw new Error("the bundle carries no driver seam: build it with VITE_DAD_DRIVER_SEAM=1 (docs/develop/desktop-gui-driver-tier.md)");
     }
     return texts;
   }
@@ -742,7 +742,7 @@ export class Deck {
       "return window.__dadDriver ? window.__dadDriver.terminalScreens() : null",
     );
     if (screens === null) {
-      throw new Error("the bundle carries no driver seam: build it with VITE_DAD_DRIVER_SEAM=1 (docs/develop/desktop-gui.md)");
+      throw new Error("the bundle carries no driver seam: build it with VITE_DAD_DRIVER_SEAM=1 (docs/develop/desktop-gui-driver-tier.md)");
     }
     return screens;
   }
@@ -1100,7 +1100,7 @@ export class FarDeck {
     if (!nssWrapper) {
       throw new Error(
         `no libnss_wrapper.so at ${NSS_WRAPPER_CANDIDATES.join(", ")} (apt: libnss-wrapper, or set ` +
-          "DAD_DRIVER_NSS_WRAPPER; docs/develop/desktop-gui.md's driver tier says how to get one without root)",
+          "DAD_DRIVER_NSS_WRAPPER; docs/develop/desktop-gui-driver-tier.md says how to get one without root)",
       );
     }
     const far = new FarDeck(sandbox, deckEnv, { sshd, ssh, nssWrapper });

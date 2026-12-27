@@ -1057,7 +1057,7 @@ mod tests {
     // Against a real socket
     //
     // The tier that can actually exercise a connection (see
-    // `docs/develop/desktop-gui.md`): a scripted daemon on a Unix socket, the
+    // `docs/develop/desktop-gui-remote-decks.md`): a scripted daemon on a Unix socket, the
     // real `Hello` frame, and the real classifier. The browser tiers cannot see
     // any of this, which is why the properties that matter live here and run in
     // the required `build` job.

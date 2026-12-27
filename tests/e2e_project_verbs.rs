@@ -393,9 +393,10 @@ fn project_resolve_001_enumeration_offers_only_projects_that_resolve() {
 ///
 /// # Why this retires a claim, and what the claim got right
 ///
-/// `docs/develop/desktop-gui.md` says a loopback ssh tunnel is not a substitute
+/// The developer docs used to say that a loopback ssh tunnel is not a substitute
 /// for a second machine "because locally the client's filesystem *is* the
-/// daemon's and every path assertion passes whichever side resolved it". That
+/// daemon's and every path assertion passes whichever side resolved it"
+/// (`docs/develop/desktop-gui-remote-decks.md` now names this test instead). That
 /// is true of a naive test and it is **not** a proof that the property is
 /// untestable on one machine: what has to differ is not the filesystem but the
 /// **resolution inputs**. Two directories on one disk, and a daemon and a

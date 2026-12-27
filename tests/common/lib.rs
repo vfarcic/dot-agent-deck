@@ -1204,9 +1204,8 @@ impl TuiDeck {
         // free — this used to say it costs one failed substring search, and the
         // matcher can instead drive repeated bounded continuation scans
         // wherever the value shares a prefix with rendered bytes. Realistic
-        // artifacts stay in the hundreds of milliseconds; the adversarial shape
-        // measured in `docs/develop/e2e-lanes.md` is ~25 s for 1.6 MB, and
-        // #810 carries the indexed rewrite and the fail-closed cost budget.
+        // artifacts stay in the hundreds of milliseconds, and a scan that
+        // exhausts the per-artifact cost budget (#810) withholds the artifact.
         if let Some(key) = anthropic_api_key() {
             recording_redactions.extend(api_key_recording_redactions(&key));
         }
@@ -6915,8 +6914,8 @@ pub(crate) fn claude_scratch_login(
 /// stricter than the CLI, exactly as claude's was.
 ///
 /// It is offered ONLY for an `anthropic/…` test model, and that restriction is
-/// load-bearing rather than cautious: `inherit_pass` forwards
-/// `ANTHROPIC_API_KEY` and nothing else, so accepting an Anthropic key for an
+/// load-bearing rather than cautious: `inherit_pass` forwards the Anthropic
+/// and Gemini keys and no OpenAI one, so accepting an Anthropic key for an
 /// OpenAI-backed model would open the gate on a credential the spawned agent
 /// could not use — turning a clean skip into a failure deep in a PTY wait,
 /// which is the outcome this whole family of checks exists to prevent. What
@@ -7782,8 +7781,8 @@ pub fn check_pi_available() -> Result<(), String> {
 ///   red above stops recurring.
 /// * It is the only provider the harness can authorise **from the environment
 ///   alone**, with no credential file on the host. [`INHERIT_PASS`] is
-///   `["PATH", ANTHROPIC_API_KEY_ENV]` — that key and nothing else crosses the
-///   `TuiDeck` `env_clear` — so with an `anthropic/…` default a host holding
+///   `PATH`, that key and `GEMINI_API_KEY`, and it is what crosses the
+///   `TuiDeck` `env_clear`, so with an `anthropic/…` default a host holding
 ///   just that key can now RUN this coverage where it previously skipped. See
 ///   [`opencode_env_key_authorises`], whose provider match this default now
 ///   satisfies instead of being the case it excludes. An `openai/…` or
@@ -9637,7 +9636,7 @@ pub(crate) enum CredentialScope {
     /// values out of every artifact a developer reads, which is a certain harm
     /// against a narrow one; the residual is real and is covered by the
     /// blocklist framing in
-    /// `docs/develop/e2e-lanes.md` rather than argued away. The way out, if it
+    /// `docs/develop/e2e-credentials.md` rather than argued away. The way out, if it
     /// is ever worth taking, is to widen the high-confidence name fragments or
     /// to treat short values exact-only when the surrounding context is strong
     /// — not to drop the floor globally.

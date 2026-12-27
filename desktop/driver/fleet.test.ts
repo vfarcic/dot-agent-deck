@@ -6,7 +6,7 @@
 // Every other multi-deck assertion in the repository is against fixtures
 // (`?fixture=1&state=fleet` in the browser tier); this is the one that watches
 // the real window fold two real daemons' snapshots into one screen.
-// `docs/develop/desktop-gui.md` ("The driver tier") has what it covers and
+// `docs/develop/desktop-gui-driver-tier.md` has what it covers and
 // what it does not.
 
 import assert from "node:assert/strict";
