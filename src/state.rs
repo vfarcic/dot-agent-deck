@@ -5525,6 +5525,20 @@ impl AppState {
             })
     }
 
+    /// Issue #2971: whether the prompt keyed `key`
+    /// ([`crate::injected_prompt::submitted_prompt_key`]) is one the agent in
+    /// `pane` has scheduled for itself, as its last `Stop` listed them.
+    pub fn is_scheduled_prompt(&self, pane: &str, key: &str) -> bool {
+        self.pane_session_id(pane)
+            .and_then(|session| self.background_tracks.get(&session))
+            .is_some_and(|track| {
+                track
+                    .scheduled_prompts
+                    .split(',')
+                    .any(|listed| listed == key)
+            })
+    }
+
     /// Issue #2944: whether `event` is a prompt the person sent
     /// ([`AgentEvent::is_person_prompt`]), and not one the agent scheduled for
     /// itself. Asked before the event is applied.

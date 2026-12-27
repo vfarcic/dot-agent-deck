@@ -7260,6 +7260,168 @@ fn receiver_instance(
     claimed
 }
 
+/// Issue #2971: whether `req` is the fetch Claude Code's prompt hook makes for
+/// a prompt the user typed, which names no message and no ring.
+fn typed_prompt_fetch(
+    req: &crate::event::InboxFetchRequest,
+    component: crate::event::InboxComponent,
+) -> bool {
+    component == crate::event::InboxComponent::ClaudeHooks
+        && req.consumer == crate::event::InboxFetchConsumer::DoorbellHook
+        && req.doorbell.is_none()
+        && req.doorbell_ring.is_none()
+}
+
+/// Issue #2971: why a typed prompt's fetch `req` ([`typed_prompt_fetch`]) takes
+/// no messages, as a refusal's code and message, or `None` when the prompt is
+/// the user's: one the agent scheduled for itself would hand over what the
+/// user's interrupt holds back (issue #2944), and a nested agent's is not the
+/// pane's.
+async fn typed_prompt_refusal(
+    state: &SharedState,
+    req: &crate::event::InboxFetchRequest,
+    peer: Option<u32>,
+    root: Option<u32>,
+) -> Option<(&'static str, &'static str)> {
+    if let Some(key) = req.prompt_key.as_deref()
+        && state.read().await.is_scheduled_prompt(&req.pane_id, key)
+    {
+        return Some((
+            "inbox_scheduled_prompt",
+            "the agent scheduled this prompt for itself, so it takes none of the waiting messages",
+        ));
+    }
+    let peer = peer?;
+    // Reads the process table, so not on a runtime worker.
+    crate::inbox_hub::off_the_executor(|| {
+        prompt_from_nested_agent(
+            peer,
+            root,
+            crate::platform::proc::parent_pid_of,
+            crate::platform::proc::executable_of,
+            crate::opencode_mode::arguments_of,
+        )
+    })
+    .then(|| {
+        let refusal = ComponentRefusal::NestedAgent;
+        (refusal.code(), refusal.message())
+    })
+}
+
+/// Issue #2971: whether the hook `peer` was run by a Claude Code nested in the
+/// pane's own, such as a `claude -p` the pane's agent runs in its tool shell.
+/// Its prompts are the outer agent's, not the user's, so they must not take
+/// the outer agent's messages. A doorbell names the message it hands over and
+/// a waiter is held to the pinned receiver; a typed prompt's fetch has
+/// neither.
+///
+/// The hook's own agent is the first process above it that is not a shell; the
+/// walk from there ends at the pane's process `root`. An outer agent is a
+/// process that runs Claude Code ([`runs_claude_code`]: the nested one can be
+/// a release installed since the pane's started) or the same executable,
+/// unless that is a JavaScript runtime, which a launcher such as `npx` runs
+/// too. A conversation Claude Code itself moved to a background session is the
+/// pane's own, although its foreground sits above it
+/// ([`claude_background_origin`]). A walk that cannot say answers `false`, as
+/// the pin's nesting check does ([`nested_between`]).
+fn prompt_from_nested_agent(
+    peer: u32,
+    root: Option<u32>,
+    parent_of: impl Fn(u32) -> Option<u32> + Copy,
+    executable_of: impl Fn(u32) -> Option<std::path::PathBuf> + Copy,
+    arguments_of: impl Fn(u32) -> Option<Vec<String>> + Copy,
+) -> bool {
+    /// More processes than sit between an agent and the pane's own.
+    const MAX_STEPS: usize = 64;
+    let (Some(root), Some(hook_parent)) = (root, parent_of(peer)) else {
+        return false;
+    };
+    let instance = receiver_instance(hook_parent, Some(root), parent_of, executable_of);
+    let Some(exe) = executable_of(instance).filter(|exe| !is_shell(exe)) else {
+        return false;
+    };
+    let mut current = claude_background_origin(instance, parent_of, executable_of, arguments_of)
+        .unwrap_or(instance);
+    for _ in 0..MAX_STEPS {
+        if current == root {
+            return false;
+        }
+        current = match parent_of(current) {
+            Some(parent) if parent > 1 => parent,
+            _ => return false,
+        };
+        let Some(above) = executable_of(current) else {
+            continue;
+        };
+        if runs_claude_code(&above, || arguments_of(current))
+            || (above == exe && !is_javascript_runtime(&above))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Issue #2971: whether a process running `exe` is Claude Code: its native
+/// build, by name or as `…/claude/versions/<version>`, or a JavaScript runtime
+/// running its script, whose arguments read `claude` once Claude Code has
+/// titled the process.
+fn runs_claude_code(
+    exe: &std::path::Path,
+    arguments: impl FnOnce() -> Option<Vec<String>>,
+) -> bool {
+    let named = |path: &std::path::Path, name: &str| {
+        path.file_name().and_then(|file| file.to_str()) == Some(name)
+    };
+    if executable_name(exe) == "claude" {
+        return true;
+    }
+    if exe.parent().is_some_and(|versions| {
+        named(versions, "versions") && versions.parent().is_some_and(|dir| named(dir, "claude"))
+    }) {
+        return true;
+    }
+    if !is_javascript_runtime(exe) {
+        return false;
+    }
+    let Some(arguments) = arguments() else {
+        return false;
+    };
+    let mut arguments = arguments.iter();
+    let titled = arguments
+        .next()
+        .and_then(|first| first.split_whitespace().next())
+        .is_some_and(|first| named(std::path::Path::new(first), "claude"));
+    titled
+        || arguments
+            .find(|arg| !arg.starts_with('-'))
+            .is_some_and(|script| {
+                let script = std::path::Path::new(script);
+                named(script, "claude") || script.ends_with("claude-code/cli.js")
+            })
+}
+
+/// Whether `exe` runs JavaScript programs, so that it says nothing about which
+/// program a process is.
+fn is_javascript_runtime(exe: &std::path::Path) -> bool {
+    matches!(
+        executable_name(exe).as_str(),
+        "node" | "nodejs" | "bun" | "deno"
+    )
+}
+
+/// `exe`'s file name, without what Linux adds for one deleted since. One with
+/// Windows' `.exe`, which has it in any case, is answered without it and in
+/// lower case.
+fn executable_name(exe: &std::path::Path) -> String {
+    let name = exe.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    match name.to_ascii_lowercase().strip_suffix(".exe") {
+        Some(program) => program.to_string(),
+        None => name.to_string(),
+    }
+}
+
 /// Issue #2342: the foreground Claude Code process whose background session
 /// the receiver instance `instance` runs, read from its ancestry; `None` when
 /// `instance` is not placed as one.
@@ -7364,18 +7526,14 @@ fn waiter_background_origin(
 /// Whether `exe` is a shell, by its file name: a POSIX-style one, or with
 /// `.exe` after it, in any case, also one of Windows' own.
 fn is_shell(exe: &std::path::Path) -> bool {
-    let name = exe.file_name().and_then(|name| name.to_str()).unwrap_or("");
-    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
-    let lower = name.to_ascii_lowercase();
-    let name = match lower.strip_suffix(".exe") {
-        Some("cmd" | "powershell" | "pwsh") => return true,
-        Some(name) => name,
-        None => name,
-    };
-    matches!(
-        name,
-        "sh" | "dash" | "bash" | "zsh" | "ksh" | "mksh" | "ash" | "fish" | "busybox"
-    )
+    let of_windows = exe
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    match executable_name(exe).as_str() {
+        "sh" | "dash" | "bash" | "zsh" | "ksh" | "mksh" | "ash" | "fish" | "busybox" => true,
+        "cmd" | "powershell" | "pwsh" => of_windows,
+        _ => false,
+    }
 }
 
 /// Audit F3: whether a process strictly between `peer` and `claimed` — one of
@@ -8731,6 +8889,41 @@ async fn run_hook_loop_with_limits(
                                                 refusal.code(),
                                                 refusal.message(),
                                             );
+                                            if let Ok(json) = serde_json::to_string(&reply) {
+                                                let line = format!("{json}\n");
+                                                if write_hook_reply(
+                                                    &mut write_half,
+                                                    &line,
+                                                    idle_timeout,
+                                                )
+                                                    .await
+                                                    .is_err()
+                                                {
+                                                    break;
+                                                }
+                                            }
+                                            continue;
+                                        }
+                                        let typed_refusal = if typed_prompt_fetch(&req, component) {
+                                            typed_prompt_refusal(
+                                                &state,
+                                                &req,
+                                                peer_pid.map(|peer| peer.pid),
+                                                pty_registry.child_pid(&agent_id),
+                                            )
+                                            .await
+                                        } else {
+                                            None
+                                        };
+                                        if let Some((code, message)) = typed_refusal {
+                                            info!(
+                                                pane_id = %escape_id_for_log(&req.pane_id),
+                                                reason = code,
+                                                "inbox: a prompt that is not the user's takes none \
+                                                 of the pane's messages"
+                                            );
+                                            let reply =
+                                                crate::event::InboxWaitReply::refused(code, message);
                                             if let Ok(json) = serde_json::to_string(&reply) {
                                                 let line = format!("{json}\n");
                                                 if write_hook_reply(
@@ -17111,6 +17304,122 @@ mod hook_ingestion_tests {
             receiver(Some(16), Some(15), Some(10), &|_| None),
             Ok(Some(15))
         );
+    }
+
+    /// Issue #2971: a typed prompt's fetch is refused for an agent nested in
+    /// another of its kind, and for no other shape the pane's agent runs in.
+    #[test]
+    fn a_nested_agents_prompt_is_told_from_the_panes_own() {
+        // 1 ── 9 deck ── 10 claude ── 11 bash ── 12 claude -p ── 13 sh ── 14 hook
+        //            │            └── 15 sh ── 16 hook
+        //            └── 20 bash (launcher) ── 21 claude ── 22 hook
+        //                                       └── 23 bash ── 24 claude ── 25 hook
+        // 10 claude ── 30 daemon run ── 31 bg-pty-host ── 32 claude ── 33 hook
+        let parents = |pid: u32| match pid {
+            9 => Some(1),
+            10 | 20 => Some(9),
+            11 | 15 | 30 => Some(10),
+            31..=33 => Some(pid - 1),
+            12..=14 | 16 | 21 | 22 | 24 | 25 => Some(pid - 1),
+            23 => Some(21),
+            _ => None,
+        };
+        let executables = |pid: u32| {
+            let exe = match pid {
+                9 | 14 | 16 | 22 | 25 | 33 => "/opt/dot-agent-deck",
+                10 | 12 | 21 | 24 | 30..=32 => "/opt/claude",
+                11 | 13 | 15 | 20 | 23 => "/bin/bash",
+                _ => return None,
+            };
+            Some(std::path::PathBuf::from(exe))
+        };
+        let arguments = |pid: u32| {
+            let line = match pid {
+                30 => "claude daemon run --origin transient",
+                31 => "claude bg-pty-host -- claude",
+                _ => "claude",
+            };
+            Some(line.split(' ').map(str::to_string).collect())
+        };
+        let nested =
+            |peer, root| prompt_from_nested_agent(peer, root, parents, executables, arguments);
+        assert!(
+            !nested(33, Some(10)),
+            "a conversation the pane's claude moved to its background session"
+        );
+        assert!(nested(14, Some(10)), "a claude -p under the pane's claude");
+        assert!(nested(25, Some(20)), "and under one a launcher started");
+        assert!(
+            !nested(16, Some(10)),
+            "the pane's own hook, through a shell"
+        );
+        assert!(!nested(22, Some(20)), "and one run without a shell");
+        assert!(!nested(14, None), "no pane process to walk to");
+        assert!(
+            !prompt_from_nested_agent(14, Some(10), parents, |_| None, arguments),
+            "a process table that cannot say refuses nothing"
+        );
+    }
+
+    /// Issue #2971 (PR #3040 review): a nested Claude Code is told from the
+    /// pane's own across installed releases and on a JavaScript runtime, where
+    /// a launcher runs the same executable without being Claude Code.
+    #[test]
+    fn a_nested_claude_is_told_by_what_it_runs() {
+        // 1 ── 10 outer ── 11 sh ── 12 inner ── 13 hook
+        let nested = |outer: (&str, &str), inner: (&str, &str)| {
+            let parents = |pid: u32| (10..=13).contains(&pid).then(|| pid - 1);
+            let executables = |pid: u32| {
+                Some(std::path::PathBuf::from(match pid {
+                    10 => outer.0,
+                    11 => "/bin/sh",
+                    12 => inner.0,
+                    13 => "/opt/dot-agent-deck",
+                    _ => return None,
+                }))
+            };
+            let arguments = |pid: u32| {
+                let line = match pid {
+                    10 => outer.1,
+                    12 => inner.1,
+                    _ => return None,
+                };
+                Some(line.split(' ').map(str::to_string).collect())
+            };
+            prompt_from_nested_agent(13, Some(10), parents, executables, arguments)
+        };
+        let release = |n: u32| format!("/home/u/.local/share/claude/versions/2.1.{n}");
+        let (older, newer) = (release(328), release(329));
+        let removed = format!("{older} (deleted)");
+        let node = "/usr/bin/node";
+        let script = "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js";
+        let native = (newer.as_str(), "claude -p hi");
+        assert!(nested((&older, "claude"), native), "an older release");
+        assert!(nested((&removed, "claude"), native), "one removed since");
+        assert!(nested(("/opt/homebrew/bin/claude", "claude"), native));
+        assert!(nested((node, script), native), "npm's, on node");
+        assert!(nested((node, script), (node, "claude")), "both on node");
+        assert!(nested((node, "claude"), (node, script)), "a titled one");
+        assert!(nested(("/opt/fork", "fork"), ("/opt/fork", "fork -p")));
+        for launcher in [
+            "npm exec @anthropic-ai/claude-code",
+            "node /usr/bin/npx @anthropic-ai/claude-code",
+            "node /usr/lib/node_modules/router/cli.js code",
+        ] {
+            assert!(
+                !nested((node, launcher), (node, "claude")),
+                "a launcher is no outer agent: {launcher}"
+            );
+        }
+        assert!(!nested(("/usr/bin/python3", "python3 run.py"), native));
+        // Windows' own spelling of the same programs.
+        let windows = ("Claude.EXE", "claude -p hi");
+        assert!(nested(("claude.exe", "claude"), windows));
+        assert!(nested(("Node.exe", script), windows), "npm's, on node");
+        assert!(!nested(
+            ("node.exe", "node npx-cli.js claude"),
+            ("node.exe", "claude")
+        ));
     }
 
     /// Review nit 1: a chain of shells deeper than the walk reads, below the

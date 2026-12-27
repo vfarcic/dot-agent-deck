@@ -14,7 +14,7 @@ The agent appears under the same name, as a row on the desktop dashboard and a c
 
 ### What the restored agent is told
 
-The deck sends a restored agent one message saying the deck restarted and resumed its session. After **Restore and continue** it asks the agent to check the current state (`git status`, `git log`, and whether anything was already pushed, opened or sent) and continue without repeating work; after **Restore only**, to do nothing until you tell it to continue. A team member is also told its pane, role, who it reports to and what it still owes. A started-over agent gets no such message.
+The deck sends a restored agent one message saying the deck restarted and resumed its session. After **Restore and continue** it asks the agent to check the current state first and continue without repeating work; after **Restore only**, to do nothing until you tell it to continue. A team member is also told its pane, role, who it reports to and what it still owes. A started-over agent gets no such message.
 
 ### Desktop app and TUI
 
@@ -28,7 +28,7 @@ Both clients use the same keys in the **Interrupted work** list (`I`):
 | `w` | **Start over in this worktree**, when offered |
 | `Esc`, `q` or `n` | Leave without restoring |
 
-The question names the agent, says why one can only start over, and warns `Its branch has an open pull request, which the agent may change.` when it found one. When the restore works the list closes; when it does not, the list says why ([When an agent is not restored](#when-an-agent-is-not-restored)). The desktop dialog also has a **Restore** button, and the question shows its choices and **Back** as buttons.
+The question names the agent, says why one can only start over, and warns when its branch has an open pull request. When the restore works the list closes; when it does not, the list says why ([When an agent is not restored](#when-an-agent-is-not-restored)). The desktop dialog has buttons for the same choices.
 
 ### From a shell
 
@@ -72,20 +72,20 @@ When the deck can tell an agent was started in a way a restore cannot use, its r
 
 > Won't come back after a restart: it was started outside the deck's launcher.
 
-It warns when your command or script calls the agent by its full path, replaces `PATH`, or puts a folder holding the agent in front of the others on `PATH`, and when the deck program that put its folder on `PATH` is gone. It cannot see a wrapper that drops arguments or changes the agent's home, so an agent without the warning can still fail to come back. To clear the warning, exit the agent and start it again by its name, without changing `PATH` first.
+It warns when your command or script calls the agent by its full path or changes `PATH` so that another copy is found first, and when the deck program that set `PATH` is gone. It cannot see a wrapper that drops arguments or changes the agent's home, so an agent without the warning can still fail to come back. To clear the warning, exit the agent and start it again by its name, without changing `PATH` first.
 
 The warning can also name the program the deck starts your agents through:
 
 > Won't come back after a restart: the deck's launcher could not be set up or was removed; the deck's log says more. Restart the deck to set it up again.
 
-The agent works, but the deck cannot bring it back with its conversation, so while it runs `dot-agent-deck daemon restart` refuses and names it: `daemon has 1 managed agent(s) running:`, then the agent's number and name. Exit or close that agent first, then run `dot-agent-deck daemon restart`, and start the agent again. `dot-agent-deck daemon restart --force` restarts anyway and ends every agent that would not come back, so use it only once their work is saved. If the warning returns, read the [deck log](troubleshooting.md#enabling-debug-logs): it says why the launcher could not be set up, for example because the disk is full.
+The agent works, but the deck cannot bring it back with its conversation, so while it runs `dot-agent-deck daemon restart` refuses and names it. Exit or close that agent, run `dot-agent-deck daemon restart`, and start the agent again. `--force` restarts anyway and ends every agent that would not come back, so save their work first. If the warning returns, the [deck log](troubleshooting.md#enabling-debug-logs) says why, for example a full disk.
 
 ### Things to know
 
 - **A restored unit reports only to the agent that dispatched it.** If that agent is gone, the report is kept and listed with the unit in Interrupted work.
 - **Claude Code may ask for permissions again** after a restore, even when started to skip them. Answer them in its pane.
 - **Antigravity is restored with a debug log**: the deck empties the file your command names with `--log-file` (or uses one of its own) before the restore.
-- **A prompt on the agent's command line is sent again**, such as `claude "fix the login tests"`.
+- **A prompt on the agent's command line is sent again.**
 - **The old agent must be gone**, so two copies do not share a conversation.
 - **The deck checks again when you choose**: the worktree must still be there and no newer agent may work in the folder. Start over is refused while the branch has an open pull request.
 - **Start over must start a new conversation.** A command with `--continue`, `--resume` or `codex resume` is refused for Start over; remove that option, or restore instead.

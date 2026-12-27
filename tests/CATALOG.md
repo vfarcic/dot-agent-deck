@@ -17846,7 +17846,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/claude/008 — Doorbell prompts fetch and inject queued content with or without the leading space.
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_claude.rs`), real UserPromptSubmit hook and daemon.
 - **Agent:** none (synthetic Claude parent; no credential).
-- **Asserts:** Both exact and leading-space-trimmed fixed doorbells produce UserPromptSubmit additionalContext containing the framed full body and acknowledge the right message; ordinary human prompts emit no injection.
+- **Asserts:** Both exact and leading-space-trimmed fixed doorbells produce UserPromptSubmit additionalContext containing the framed full body and acknowledge the right message. An ordinary human prompt emits no injection while nothing waits. With a message queued and no waiter in Claude's settings it injects that message, which is acknowledged, and stays the last user prompt on the card (issue #2971); so it does with a waiter on SessionStart alone, and with the waiter only in the default settings of a Claude that has its own `CLAUDE_CONFIG_DIR`. A finished background command's turn, a prompt Claude had scheduled, and a human prompt with the turn-end waiter installed inject nothing and the message stays queued.
 - **Does not assert:** Codex wiring or a real model turn; the trimmed spelling pins the shared scanner requirement for S7.
 - **Platform coverage:** mac+linux.
 
@@ -17937,7 +17937,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** L2 lane 2 (`tests/e2e_inbox_claude_live.rs`), the real TUI in a PTY with the deck run under `DOT_AGENT_DECK_DOORBELL_CLAUDE=0`, the Claude Code doorbell turned off.
 - **Agent:** Claude Code (Haiku).
 - **Asserts:** the cause is proved before the hold is read: the deck's log has a `pane release` line naming the installed release as latched, and, after the scratch pane's armed waiter is killed by its captured pid and none is armed, a `doorbell off` line naming `turned_off`; a missing latch line prints `SKIP:` naming what it saw, which `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` turns into a failure, and a missing `turned_off` line fails the test. For 20 seconds after that, no `doorbell rang` is logged and no doorbell line shows on the pane's screen, the last user prompt carries none, the directive task stays queued, and the card shows the cannot_type words. A short prompt typed into the pane with Enter then starts a turn, after which Haiku is handed the task: the sentinel is written once and the task acknowledged after one hand-over, not recorded as human history.
-- **Does not assert:** the doorbell switched on (`inbox/claude/014`), macOS process discovery, or which route hands the task over: an ordinary prompt's hook hands nothing over; the waiter armed when the typed prompt's turn ends did in issue #2390's runs (Claude Code 2.1.328, 2026-11-19), and Haiku may also fetch the task itself in that turn.
+- **Does not assert:** the doorbell switched on (`inbox/claude/014`), macOS process discovery, or which route hands the task over: with the waiter installed, an ordinary prompt's hook hands nothing over (without it, it does: `inbox/claude/061`); the waiter armed when the typed prompt's turn ends did in issue #2390's runs (Claude Code 2.1.328, 2026-11-19), and Haiku may also fetch the task itself in that turn.
 - **Platform coverage:** linux.
 - **Cost:** one or two cheap model turns.
 
@@ -18163,6 +18163,15 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** a pasted prompt or a slash command (Fast, `src/claude_interrupt.rs`, on recorded forms); the message hold (`inbox/claude/059`, `inbox/doorbell/071`); other agents.
 - **Platform coverage:** linux.
 - **Cost:** two cheap model turns, both cut short.
+
+##### inbox/claude/061 — Live: a Claude Code with no waiter gets its messages from the doorbell and from a typed prompt (issue #2971).
+- **Layer:** L2 real agent, lane 2 (PTY-attached, `tests/e2e_inbox_claude_live.rs`).
+- **Agent:** Claude Code, Haiku.
+- **Asserts:** with the deck's `inbox wait` handlers removed from Claude Code's settings, in a pane whose input box the deck doesn't check, a task posted before anyone typed is rung for and done. After a typed prompt's turn, the next task stays queued for ten seconds with no ring; one more typed prompt hands it over in that turn, with no ring, and it is done once. Both are in the transcript as the prompt hook's context, delivery 1.1, and the typed prompt stays the last user prompt and is what the card lists for that turn, not a second message label.
+- **Test:** `claude_061_live_without_a_waiter_the_doorbell_and_a_typed_prompt_deliver` in `tests/e2e_inbox_claude_live.rs`.
+- **Does not assert:** macOS itself (the unchecked box is stood in for by a command that names no agent), a schedule's launch, a nested `claude -p` (Fast, `a_nested_agents_prompt_is_told_from_the_panes_own` in `src/daemon.rs`), or a Claude Code from before 2.1.296.
+- **Platform coverage:** linux.
+- **Cost:** three cheap model turns.
 
 ##### inbox/claude/046 — Claude Code outside the deck's recorded process tree still takes and acknowledges its messages.
 - **Layer:** L2 real agent, lane 2 (PTY-attached).
