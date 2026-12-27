@@ -2389,6 +2389,7 @@ desktopScenario("substrate-close", async (page) => {
 desktopScenario("substrate-close-team", async (page) => {
   await substrateTeamTable(page, "reconnecting");
   await page.locator(".overview-row").filter({ hasText: "orchestrator" }).getByTestId("overview-stop-agent").click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Close orchestration", exact: true }).click();
   await expect(page.getByTestId("left-branches")).toContainText("refs/heads/deck/checkout-team/1a2b3c4d/reviewer");
 });
 
