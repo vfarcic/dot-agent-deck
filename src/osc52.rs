@@ -13,7 +13,7 @@
 //! The desktop app applies the same rules to the same request in its own
 //! terminal (`desktop/src/lib/osc52.ts`). Its parser, xterm.js, also accepts
 //! the 8-bit C1 introducer that the TUI's filter does not (see
-//! `docs/develop/desktop-gui.md`, "Copying out of an agent's terminal").
+//! `docs/develop/desktop-gui-terminal-keys.md`, "Copying out of an agent's terminal").
 
 /// The largest copy passed on, in bytes of text. Dropped rather than
 /// truncated above it: a copy that silently lost its tail pastes as if whole.

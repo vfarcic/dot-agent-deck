@@ -146,7 +146,7 @@ export DAD_DRIVER_XDOTOOL=$xdotool
 if [ "$build" = 1 ]; then
   (cd "$REPO_ROOT" && cargo build --locked --bin dot-agent-deck)
   # `--no-bundle`: the binary is what tauri-driver launches, and a .deb would
-  # only add the bundling prerequisites desktop-gui.md says nothing else needs.
+  # only add the bundling prerequisites desktop-gui-packaging.md says no gate uses.
   # The seam variable is what compiles `window.__dadDriver` into THIS bundle.
   VITE_DAD_DRIVER_SEAM=1 pnpm tauri build --debug --no-bundle
 fi

@@ -243,6 +243,50 @@ fn code_cleanup_003_a_skill_script_stays_outside_the_instructions_mode() {
     );
 }
 
+/// Issue #3041: the role prompts are instructions every agent of a team loads.
+const DECK_CONFIG: &str = ".dot-agent-deck.toml";
+
+/// Scenario: Check and then draw in a checkout whose one file is the deck's
+/// config. Instructions mode must accept the change and pick the file, and the
+/// other two modes must report it as outside their set.
+#[test]
+fn code_cleanup_018_the_instructions_mode_alone_owns_the_role_prompts() {
+    if !tools_present() {
+        return;
+    }
+    let sb = Sandbox::new(&[DECK_CONFIG], &[DECK_CONFIG]);
+    let out = sb.run("pick-area.sh", &["instructions", "--check"]);
+    assert!(
+        out.status.success() && !stdout(&out).contains("OUTSIDE="),
+        "a change to the role prompts must be inside the instructions mode\n{}",
+        report(&out)
+    );
+    let out = sb.run("pick-area.sh", &["instructions"]);
+    assert!(
+        out.status.success()
+            && stdout(&out).contains(&format!("FILE={DECK_CONFIG}\n"))
+            && stdout(&out).contains("CANDIDATES=1\n"),
+        "the role prompts must be in the instructions mode's draw\n{}",
+        report(&out)
+    );
+    for mode in ["code", "tests"] {
+        let out = sb.run("pick-area.sh", &[mode, "--check"]);
+        assert!(
+            !out.status.success() && stdout(&out).contains(&format!("OUTSIDE={DECK_CONFIG}\n")),
+            "the role prompts must stay outside the {mode} mode, so the modes stay disjoint\n{}",
+            report(&out)
+        );
+    }
+    // Only the config at the root holds the role prompts.
+    let nested = "tests/fixtures/.dot-agent-deck.toml";
+    let out = Sandbox::new(&[], &[nested]).run("pick-area.sh", &["instructions", "--check"]);
+    assert!(
+        !out.status.success() && stdout(&out).contains(&format!("OUTSIDE={nested}\n")),
+        "a config in a test fixture is not an instruction\n{}",
+        report(&out)
+    );
+}
+
 /// The manifests a cargo-shear or knip finding is fixed in, and where a false
 /// positive is recorded.
 const MANIFESTS: &[&str] = &[

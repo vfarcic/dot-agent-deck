@@ -4,108 +4,27 @@ description: Update PRD based on design decisions and strategic changes made dur
 user-invocable: true
 ---
 
-# PRD Update Decisions Slash Command
+# PRD Update Decisions
 
-## Instructions
+Record in the PRD's issue the decisions made in this conversation that change its requirements, scope or approach, including those no code reflects yet. This needs no commit.
 
-You are updating a PRD based on design decisions, strategic changes, and architectural choices made during conversations. This command captures conceptual changes that may not yet be reflected in code but affect requirements, approach, or scope.
+## Step 1: Find the PRD
 
-**Where the PRD lives.** A PRD is its GitHub issue — the body is the PRD, the comments are its record (issue #1591). `bash .claude/skills/prd-start/prd-source.sh <n>` says whether an issue is a PRD to work on, and [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) is how to read and write it. **Recording a decision needs no commit.**
+Find it as [`prd-start`](../prd-start/SKILL.md) Steps 0, 1 and 1b say. On `SOURCE=none`, say why, suggest `/prd-create <n>` and stop. Read the body and the collaborator comments.
 
-## Process Overview
+## Step 2: Collect the decisions
 
-1. **Identify Target PRD** - Determine which PRD to update
-2. **Analyze Conversation Context** - Review discussions for design decisions and strategic changes
-3. **Identify Decision Points** - Find architecture, workflow, requirement, or scope changes
-4. **Map to PRD Sections** - Determine which parts of the PRD need updates
-5. **Propose Updates** - Suggest changes to requirements, approaches, and constraints
-6. **Update Decision Log** - Record new decisions with rationale and impact
+Go through the conversation for anything the user settled that differs from the PRD or that the PRD leaves open: scope added, deferred or dropped, a requirement or a workflow changed, a technical approach chosen, a risk accepted. An idea that was only discussed is not a decision. Show the user the decisions and the sections each one changes before you write.
 
-## Step 1: PRD Analysis
+## Step 3: Record each one in two places, in this order
 
-Ask the user which PRD to update, then locate it with `bash .claude/skills/prd-start/prd-source.sh [issue-id]`:
-- **`SOURCE=issue`**: read the issue body and its collaborator comments, as [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) shows
-- **`SOURCE=none`**: there is no PRD to update — say why (`REASON=`) and suggest `/prd-create [issue-id]`
-- Understand current requirements, approach, and constraints
-- Identify areas most likely to be affected by design decisions
+[`issue-prd.md`](../prd-start/issue-prd.md) has the commands for both.
 
-## Step 2: Conversation Analysis
+1. **The record, as a comment.** Post one `### PRD decision — YYYY-MM-DD` comment per decision, with:
+   - **Decision**: what was decided;
+   - **Rationale**: why;
+   - **Impact**: what it changes in the requirements, scope, approach or risks, including names the user sees and constraints the PRD enforces;
+   - **Owner**: who made or approved it.
+2. **The plan, in the body.** Add the decision's one-line summary to `## Decisions`, linking the comment. Then change **every** section the decision affects, so that none still requires what it removed: Problem and Solution, Scope, Success Criteria, Milestones (add, change, reorder, defer with `[~]` or remove), Risks and Dependencies.
 
-Review the conversation context for decision-making patterns:
-
-### Design Decision Indicators
-Look for conversation elements that suggest strategic changes:
-- **Workflow changes**: "Let's simplify this to..." "What if we instead..."
-- **Architecture decisions**: "I think we should use..." "The better approach would be..."
-- **Requirement modifications**: "Actually, we don't need..." "We should also include..."
-- **Scope adjustments**: "Let's defer this..." "This is more complex than we thought..."
-- **User experience pivots**: "Users would prefer..." "This workflow makes more sense..."
-
-### Specific Decision Types
-- **Technical Architecture**: Framework choices, design patterns, data structures
-- **User Experience**: Workflow changes, interface decisions, interaction models
-- **Requirements**: New requirements, modified requirements, removed requirements
-- **Scope Management**: Features added, deferred, or eliminated
-- **Implementation Strategy**: Phasing changes, priority adjustments, approach modifications
-
-## Step 3: Decision Impact Assessment
-
-For each identified decision, assess:
-
-### Impact Categories
-- **Requirements Impact**: What requirements need to be added, modified, or removed?
-- **Scope Impact**: Does this expand or contract the project scope?
-- **Timeline Impact**: Does this affect project phases or delivery dates?
-- **Architecture Impact**: Does this change technical constraints or approaches?
-- **Code Example Impact**: Which examples, interfaces, or snippets become outdated?
-- **Risk Impact**: Does this introduce new risks or mitigate existing ones?
-
-### Decision Documentation Format
-For each decision, record:
-- **Decision**: What was decided
-- **Date**: When the decision was made
-- **Rationale**: Why this approach was chosen
-- **Impact**: How this affects the PRD requirements, scope, or approach
-- **Code Impact**: Which interfaces the user sees, or constraints the PRD enforces, change
-- **Owner**: Who made or approved the decision
-
-## Step 4: PRD Updates
-
-Update the appropriate PRD sections.
-
-A decision is written in two places, in this order, following [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md):
-1. **The record, as a comment** — one `### PRD decision — YYYY-MM-DD` comment per decision, carrying the full Decision Documentation Format above. Comments are append-only, so two agents recording decisions at once cannot overwrite each other.
-2. **The plan, in the body** — add the decision's one-line summary, linking its comment, to `## Decisions`, and change the sections it changes (requirements, scope, milestones, risks) as below. Fetch the body immediately before editing it and change only those sections ("Editing the body").
-
-Nothing is committed.
-
-### Decision Log Updates
-- Add new resolved decisions with date and rationale (the comment, plus its one-line summary in the body's `## Decisions`)
-- Mark open questions as resolved if decisions were made
-- Update decision impact on requirements and scope
-
-### Requirements Updates
-- Modify functional requirements based on design changes
-- Update non-functional requirements if performance/quality criteria changed
-- Adjust success criteria if measurements or targets changed
-
-### Implementation Approach Updates
-- Update phases if sequencing or priorities changed
-- Modify architecture decisions if technical approach evolved
-- Adjust scope management if features were added, deferred, or removed
-
-### Code-Level Decisions
-A PRD's body carries no code examples, file paths or type and function names outside the two exceptions in [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) ("The body"), names the user sees and constraints the PRD exists to enforce. Record a decision about the code-level approach in its decision comment, and update the body when the decision changes the user-facing plan or a constraint the PRD exists to enforce.
-
-### Task and Milestone Updates
-- **Create new tasks** when decisions introduce work not covered by existing tasks (e.g., a new integration, migration step, or validation requirement)
-- **Add new milestones** when decisions significantly change project scope or phasing (e.g., a new phase for a deferred feature, or an additional delivery checkpoint)
-- **Update existing tasks** when decisions change what a task requires or how it should be implemented
-- **Remove or defer tasks** that are no longer relevant due to scope changes or eliminated requirements
-- **Reorder priorities** when decisions shift what should be delivered first
-
-### Risk and Dependency Updates
-- Add new risks introduced by design decisions
-- Update mitigation strategies if approach changed
-- Modify dependencies if architectural changes affect integrations
-
+A decision about code only goes in its comment. The body changes when the decision changes what the user gets or a constraint the PRD enforces ([`issue-prd.md`](../prd-start/issue-prd.md#the-body)).

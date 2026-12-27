@@ -2154,17 +2154,14 @@ impl std::fmt::Display for PreparedStartRefusal {
 ///
 /// # What is deliberately NOT bound
 ///
-/// **The `command`.** Per-launch command override is an existing, documented
-/// feature — `docs/develop/desktop-gui.md`: "The submitted command overrides the
-/// matching project role for that launch only" — and it is how the desktop's
-/// agent profiles reach a launch at all. Requiring the submitted command to
-/// match the config's role command would break every profile, so what is bound
-/// here is **identity** (project, orchestration, role) and not **content**.
-/// Binding the command would also buy nothing this socket protects: a peer that
-/// wants to run an arbitrary command calls `StartAgent` and presents no token.
-/// PRD #1223 M6 added the other direction rather than a binding: a start that
-/// opts into `use_configured_command` sends no command at all and runs the one
-/// [`verify_prepared_start_role`] read from the approved config.
+/// **The `command`.** `StartPreparedAgent` may carry a command of the caller's
+/// own, and it is not compared with the config's: what is bound here is
+/// **identity** (project, orchestration, role) and not **content**. Binding it
+/// would buy nothing this socket protects, because a peer that wants to run an
+/// arbitrary command calls `StartAgent` and presents no token. The desktop does
+/// not use that freedom. Since PRD #1223 M6 it sets `use_configured_command`,
+/// sends no command, and the daemon runs the one [`verify_prepared_start_role`]
+/// read from the approved config.
 ///
 /// Nor are `rows`, `cols`, `display_name`, `env`, `agent_type`, `seed`,
 /// `role_index`, `display_title` or `orchestration_id`: each is either

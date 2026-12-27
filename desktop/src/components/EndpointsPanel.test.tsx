@@ -897,7 +897,7 @@ describe("EndpointsPanel", () => {
    * `settings` — while three separate comments said every write in this panel
    * goes through `endpointSectionToSave`: the doc on `saveSection`, the doc on
    * the gate itself (which *named* this write-back among the sites it covers),
-   * and the M6 section of `docs/develop/desktop-gui.md`.
+   * and the developer page, now `docs/develop/desktop-gui-remote-decks.md`.
    *
    * **What this proves:** that the claim is now true, at the one site that
    * falsified it.

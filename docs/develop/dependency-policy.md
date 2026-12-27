@@ -77,7 +77,7 @@ This sample is biased toward success: it holds only merged PRs. The declared dep
 | eliminate in-flight work; cluster duplicates; dispatch coupled issues as one unit | `/issue-queue` steps 3–4, carried into `/prd-queue` | 2026-08-11 | C14, plus the duplicate pairs #470/#489 and #452/#490 |
 | fast-forward the dispatch base | `/dispatch-base` (then inside the queues) | 2026-08-31 | C12 |
 | simulate merge order with `git merge-tree`; spot duplicated fixes; land a sweep last; build `main` after a batch | `/land-prs` step 3 | 2026-09-27 | C4, C8, C13, C15 |
-| bug-fix units merge their own PR so later units start from an updated base; widened to every non-feature issue unit on 2026-11-28 | `/issue-queue` step 8 | 2026-10-03 | maintainer decision |
+| bug-fix units merge their own PR so later units start from an updated base; widened to every non-feature issue unit on 2026-11-28 | `/merge-pr`, "Review, fix and merge your own PR" (then in `/issue-queue` step 8) | 2026-10-03 | maintainer decision |
 | overlap check before every merge | `/merge-pr`, CLAUDE.md rule 8 | 2026-10-07 | C6, C7 (#1610) |
 | one base step for every dispatch; read the `cut from` clause | `/dispatch-base` | 2026-10-11 | C11 (#1638) |
 | disjoint file sets per cleanup mode; off-limits list | `/code-cleanup` | 2026-10-04, 2026-10-22 | C17 |
@@ -85,7 +85,7 @@ This sample is biased toward success: it holds only merged PRs. The declared dep
 
 ### The `/land-prs` Step 3 incidents (2026-09-26 and 27)
 
-`/land-prs` Step 3 keeps the instructions; these are the runs each one came from.
+`/land-prs` Step 3 keeps the instructions; these are the runs each one came from. The incidents behind its other steps are in [`merge-procedure-history.md`](merge-procedure-history.md#landing-a-batch).
 
 - **Simulate, do not guess from file lists.** Guessing the order from file overlap held six approved PRs back for no reason on 2026-09-26.
 - **Stack the awaiting-review PRs together.** On 2026-09-26 #1338 and #1331 each merged cleanly on top of the ready stack, and #1331 went `CONFLICTING` the moment #1338 landed.

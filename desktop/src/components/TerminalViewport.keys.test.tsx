@@ -15,7 +15,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
  * The expected bytes are the TUI's (`keyevent_to_bytes` in `src/ui.rs`). A bare
  * CR submits in every supported agent; `ESC[13;2u` inserts a newline in every
  * one; `ESC[13;5u` is whatever each agent binds Ctrl+Enter to, which differs
- * (`docs/develop/desktop-gui.md` has the measured table).
+ * (`docs/develop/desktop-gui-terminal-keys.md` has the measured table).
  */
 vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: class {
@@ -232,7 +232,7 @@ describe("TerminalViewport editing and paste shortcuts (issue #1422)", () => {
    * agent's prompt and use that platform's own editing shortcuts — jump to the
    * start or end of the line, move by word, delete a word or the whole line.
    * Each reaches the agent as bytes every supported agent's input box acts on
-   * (the per-agent measurements are in `docs/develop/desktop-gui.md`), rather
+   * (the per-agent measurements are in `docs/develop/desktop-gui-terminal-keys.md`), rather
    * than nothing at all or a single-character delete.
    */
   it.each<[string, "mac" | "windows" | "linux", Key, string]>([
