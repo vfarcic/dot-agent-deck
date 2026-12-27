@@ -172,6 +172,57 @@ impl Pumped {
     }
 }
 
+/// Scenario: A Codex runs on an agent host with settings of its own in the sandbox. The host is asked what its keys do to the doorbell's line: nothing while they bind none of its characters, unreadable while the file cannot be parsed, and once `b` accepts a list row, that binding, also after the file is mended.
+#[spec::spec("substrate/doorbell/006")]
+#[test]
+fn doorbell_006_the_host_reads_the_sandboxs_own_codex_keys() {
+    use crate::agent_link::frame::RingKeys;
+    let served = serve_host();
+    let own = served.dir.path().join("codex-home");
+    std::fs::create_dir(&own).unwrap();
+    let config = own.join("config.toml");
+    let codex = served.dir.path().join("codex");
+    crate::test_isolation::write_script(&codex, "#!/bin/sh\necho ready\nread line\n").unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let pty = launch
+        .start(RemoteStart {
+            agent_type: Some("codex".into()),
+            command: Some(codex.to_string_lossy().into_owned()),
+            shell: Some("/bin/sh".into()),
+            cwd: None,
+            env: vec![("CODEX_HOME".into(), own.to_string_lossy().into_owned())],
+            rows: 24,
+            cols: 80,
+            role: None,
+            receipt_spool: None,
+        })
+        .expect("starts");
+    let reader = Pumped::new(pty.reader);
+    reader.until(&mut String::new(), "ready");
+    let terminal = launch.terminal().expect("its terminal");
+    let binding = "[tui.keymap.list]\naccept = \"b\"\n";
+    let bound = RingKeys::Bound {
+        context: "list".into(),
+        action: Some("accept".into()),
+    };
+    for (text, keys) in [
+        ("", RingKeys::Clear),
+        ("not toml [", RingKeys::Unreadable),
+        (binding, bound.clone()),
+        ("", bound),
+    ] {
+        std::fs::write(&config, text).unwrap();
+        assert_eq!(terminal.ring_keys(), Some(keys), "{text}");
+    }
+}
+
 /// Scenario: Start a Claude pane on an in-process agent host, resize it and type a command, then send its Thinking hook alongside a hook claiming to be Codex. Output and the genuine status arrive, no relayed status claims another agent type, and stopping the pane ends its output and cleans up the launch.
 #[test]
 fn a_remote_pty_runs_an_agent_on_its_host() {

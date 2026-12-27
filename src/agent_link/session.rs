@@ -429,6 +429,8 @@ fn frame_name(frame: &Frame) -> &'static str {
         Frame::InputDiscarded(_) => "input_discarded",
         Frame::Mode(_) => "mode",
         Frame::ModeReply(_) => "mode_reply",
+        Frame::RingKeys { .. } => "ring_keys",
+        Frame::RingKeysReply(_) => "ring_keys_reply",
         _ => "other",
     }
 }

@@ -69,6 +69,9 @@ pub trait RemoteTerminal: Send + Sync {
     /// Whether the host has written everything up to `mark` into the
     /// agent's terminal, on the same connection.
     fn input_settled(&self, mark: InputMark) -> InputSettled;
+    /// What the host finds of this generation's Codex key bindings when it
+    /// is asked now; `None` where it gives no answer. It waits for one.
+    fn ring_keys(&self) -> Option<crate::agent_link::frame::RingKeys>;
 }
 
 /// The keystrokes sent to a remote terminal so far, and the connection they
@@ -299,18 +302,18 @@ impl GenerationDoorbell {
     }
 
     /// The key-binding check a ring of a Codex runs first; `None` for a
-    /// generation built without one, whose bindings nobody can read, and for one
-    /// on an agent host.
+    /// generation built without one, whose bindings nobody can read.
     pub fn ring_keys(&self) -> Option<&Arc<CodexRingKeys>> {
         self.ring_keys.as_ref()
     }
 
     /// PRD #2662 M3: this generation's terminal is `remote`'s, on an agent
     /// host: its input-mode evidence and its writes are the host's, and the
-    /// key bindings in this machine's files are not its agent's.
+    /// key bindings its Codex loads are read there.
     pub fn with_remote(mut self, remote: Option<std::sync::Arc<dyn RemoteTerminal>>) -> Self {
-        if remote.is_some() {
-            self.ring_keys = None;
+        if let Some(remote) = remote.clone() {
+            let keys = CodexRingKeys::of_host(move || remote.ring_keys());
+            self.ring_keys = Some(Arc::new(keys));
         }
         self.remote = remote;
         self

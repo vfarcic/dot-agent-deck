@@ -21097,6 +21097,10 @@ fn handle_key_event(
                 open_quit_confirm(ui, false);
                 Action::Continue
             }
+            UiMode::CloseConfirm if key.code == KeyCode::Char('c') => {
+                ui.pending_copy = close_copy_text(&ui.close_confirm);
+                Action::Continue
+            }
             UiMode::CloseConfirm => handle_close_confirm_key(&mut ui.close_confirm, key),
             UiMode::ScheduledTasks => handle_scheduled_tasks_key(key, ui),
             UiMode::HostMetrics => handle_host_metrics_key(key, ui, &kb),
@@ -29216,35 +29220,66 @@ fn render_quit_confirm(
 }
 
 /// What a close says about the branches its team leaves, in at most `room` rows
-/// of `width` cells; nothing where not even the first fits.
+/// of `width` cells. The command is never shown in part without saying so:
+/// [`close_copy_text`] has it whole.
 fn left_branches_rows(left: &LeftBranches, width: usize, room: usize) -> Vec<Line<'static>> {
+    let inner = width.saturating_sub(6).max(1);
     let mut rows = vec![Line::default()];
-    let note = repository_view::wrapped(&left.note(), width.saturating_sub(6).max(1));
-    rows.extend(
-        note.into_iter()
-            .map(|row| Line::styled(format!("  {row}"), text_primary())),
-    );
-    let mut command = left.delete_command();
-    let fits = room.saturating_sub(rows.len());
-    if command.len() > fits {
-        // The command as far as it goes, and what it leaves out.
-        let shown = fits.saturating_sub(1);
-        if shown < 2 {
-            return Vec::new();
+    let mut note = repository_view::wrapped(&left.note(), inner);
+    let command = left.delete_command();
+    let fits = room.saturating_sub(1 + note.len());
+    // No room for even the command's beginning.
+    let tiny = fits < command.len().min(3);
+    if command.is_empty() {
+        let shown = room.saturating_sub(1);
+        if note.len() > shown {
+            note.truncate(shown);
+            if let Some(last) = note.last_mut() {
+                let kept: String = last.chars().take(inner - 1).collect();
+                *last = format!("{kept}\u{2026}");
+            }
         }
-        let more = command.len() - shown;
-        command.truncate(shown);
-        if let Some(last) = command.last_mut() {
-            *last = last.trim_end_matches(" \\").to_string();
-        }
-        command.push(format!("\u{2026} and {more} more of the team's branches"));
+    } else if tiny {
+        note = match room {
+            0 | 1 => Vec::new(),
+            _ => vec!["The team's branches stay: c copies how to delete them.".into()],
+        };
     }
-    rows.extend(
-        command
-            .into_iter()
-            .map(|row| Line::styled(format!("    {row}"), text_dim())),
-    );
+    let note = note.into_iter();
+    rows.extend(note.map(|row| Line::styled(format!("  {row}"), text_primary())));
+    if tiny {
+        return if rows.len() > 1 { rows } else { Vec::new() };
+    }
+    let wide = |row: &String| row.len() > width.saturating_sub(6);
+    let cut = command.len() > fits || command.iter().any(wide);
+    let shown = if cut && command.len() + 1 > fits {
+        fits - 1
+    } else {
+        command.len()
+    };
+    let more = command.len() - shown;
+    rows.extend(command.into_iter().take(shown).map(|row| {
+        let row = truncate_with_ellipsis(&row, inner);
+        Line::styled(format!("    {row}"), text_dim())
+    }));
+    if cut {
+        let what = match more {
+            0 => "cut to fit".to_string(),
+            more => format!("and {more} more of the team's branches"),
+        };
+        rows.push(Line::styled(
+            format!("    \u{2026} {what}: c copies it whole"),
+            text_primary(),
+        ));
+    }
     rows
+}
+
+/// What `c` copies in the close question: the whole command that deletes the
+/// branches the closing team leaves.
+fn close_copy_text(state: &CloseConfirmState) -> Option<String> {
+    let command = state.left_branches.as_ref()?.delete_command();
+    (!command.is_empty()).then(|| command.join("\n"))
 }
 
 /// PRD #241 M3: the close confirmation dialog. Same shape as
@@ -29374,9 +29409,13 @@ fn render_close_confirm(
     }
     text.extend(left);
 
+    let copy = match close_copy_text(state) {
+        Some(_) => "  c: copy",
+        None => "",
+    };
     text.push(Line::from(""));
     text.push(Line::styled(
-        "  Up/Down: navigate  Enter: confirm  Esc: cancel",
+        format!("  Up/Down: navigate  Enter: confirm  Esc: cancel{copy}"),
         text_primary(),
     ));
 
@@ -66606,6 +66645,46 @@ mod config_drift_tests {
             )
             .is_some()
         );
+    }
+
+    /// Scenario: The close question of a team that leaves branches is up. Pressing c copies the whole command that deletes them, however long, and the question stays; with no branches it copies nothing.
+    #[spec::spec("substrate/branches/006")]
+    #[test]
+    fn branches_006_c_copies_the_whole_command_and_closes_nothing() {
+        let branch = format!("deck/build/1a2b3c4d/{}", "x".repeat(150));
+        let left = LeftBranches {
+            url: "https://github.com/acme/widgets".into(),
+            branches: vec![branch.clone()],
+            ..Default::default()
+        };
+        let state: SharedState = Default::default();
+        for (left, copied) in [
+            (
+                Some(left),
+                Some(format!(
+                    "git push https://github.com/acme/widgets --delete \\\n  refs/heads/{branch}"
+                )),
+            ),
+            (None, None),
+        ] {
+            let mut ui = UiState::new(DashboardConfig::default(), Default::default());
+            ui.mode = UiMode::CloseConfirm;
+            ui.close_confirm.left_branches = left;
+            let pc = Arc::new(SeamPanes);
+            let mut tabs = TabManager::new(pc.clone());
+            let _ = handle_key_event(
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+                &mut ui,
+                pc.as_ref(),
+                &state,
+                &mut tabs,
+                &AppState::default(),
+                &[],
+                Rect::new(0, 0, 100, 24),
+            );
+            assert_eq!(ui.pending_copy, copied);
+            assert_eq!(ui.mode, UiMode::CloseConfirm);
+        }
     }
 
     /// Issue #929: the close dialog says an instance closes alone.

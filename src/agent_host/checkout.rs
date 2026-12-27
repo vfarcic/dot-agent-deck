@@ -22,9 +22,9 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
 use tokio::sync::watch;
 
 use super::Host;
-use super::repo::{Job, Request};
+use super::repo::{Job, Request, Said};
 use crate::agent_link::frame::{
-    Checkout, MAX_FRAME_BYTES, RepositoryAsk, RepositoryReply, Sequenced, StartSpec,
+    Checkout, Event, MAX_FRAME_BYTES, RepositoryAsk, RepositoryReply, Sequenced, StartSpec,
 };
 
 /// How long one clone may take.
@@ -131,7 +131,14 @@ async fn make(host: &Arc<Host>, spec: &StartSpec, helper: &HelperGroup) -> Resul
     let (child, stdout) = Helper::spawn(host, &spec.env, &request, helper)?;
     let mut lines = tokio::io::BufReader::new(stdout).lines();
     while let Ok(Some(line)) = lines.next_line().await {
-        say(&line);
+        match serde_json::from_str(&line) {
+            Ok(Said::Line(line)) => say(&line),
+            Ok(Said::Branches(report)) => host.push(Sequenced::Event(Event::Branches {
+                generation: spec.generation,
+                report,
+            })),
+            Err(_) => {}
+        }
     }
     child.finish().await
 }

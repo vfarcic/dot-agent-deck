@@ -57,6 +57,8 @@ const T_NET_BLOCKED: u8 = 23;
 const T_NET_ALLOW: u8 = 24;
 const T_REPOSITORY: u8 = 25;
 const T_REPOSITORY_REPLY: u8 = 26;
+const T_RING_KEYS: u8 = 27;
+const T_RING_KEYS_REPLY: u8 = 28;
 
 /// The most of a logical connection's bytes one [`Sequenced::ConnData`]
 /// carries.
@@ -126,6 +128,11 @@ pub enum Frame {
     Mode(ModeAsk),
     /// Host→daemon, optional: the answer to [`Frame::Mode`].
     ModeReply(ModeReply),
+    /// Daemon→host, optional: whether a key binding of the running
+    /// generation's Codex acts on the doorbell's line, question `req`.
+    RingKeys { req: u32 },
+    /// Host→daemon, optional: the answer to [`Frame::RingKeys`].
+    RingKeysReply(RingKeysReply),
     /// Host→daemon, optional (PRD #2662 M5a): the names the agent looked up
     /// that its network refused, as the host's DNS stub counted them since
     /// it started — the whole table each time, so a lost frame is made good
@@ -338,6 +345,33 @@ pub struct ModeReply {
     pub echo: Option<bool>,
 }
 
+/// PRD #2662 M9f: the host's answer to a [`Frame::RingKeys`], from the
+/// command, the environment and the files of the generation it runs
+/// ([`crate::composer_probe::ring_keys`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RingKeysReply {
+    pub req: u32,
+    /// The generation that runs, `None` when none does.
+    #[serde(default)]
+    pub generation: Option<u32>,
+    pub keys: RingKeys,
+}
+
+/// [`RingKeysReply::keys`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "found", rename_all = "snake_case")]
+pub enum RingKeys {
+    /// No binding acts on the line.
+    Clear,
+    /// This one does, by the names of Codex's own keymap.
+    Bound {
+        context: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+    },
+    Unreadable,
+}
+
 /// The frames of a direction's ordered log. Host→daemon: `Out` and `Event`.
 /// Daemon→host: `Start`, `In` and `Signal`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -468,6 +502,10 @@ pub struct PeerProc {
     /// connection for a command, not the deck's own waiter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_ticks: Option<u64>,
+    /// The first of its arguments, each cut, which say what an interpreter
+    /// runs. Absent when they could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
 }
 
 /// What a `MAIL` entry other than a peer's evidence or a copy weighs in the
@@ -483,13 +521,15 @@ impl Sequenced {
             Sequenced::In(bytes) | Sequenced::Out { bytes, .. } => bytes.len() + 16,
             Sequenced::Event(Event::Hook { data, .. }) => data.len() + 32,
             Sequenced::ConnData { bytes, .. } => bytes.len() + 16,
-            // The executables' paths are counted too (re-audit N1): they
-            // are the part of the evidence whose length the agent decides.
+            // The executables' paths and the arguments are counted too
+            // (re-audit N1): they are the part of the evidence whose length
+            // the agent decides.
             Sequenced::Mail(Mail::Peer { chain, .. }) => {
-                64 + chain
-                    .iter()
-                    .map(|p| 96 + p.exe.as_ref().map_or(0, String::len))
-                    .sum::<usize>()
+                let text = |p: &PeerProc| {
+                    let args = p.args.iter().flatten().map(|arg| arg.len() + 16);
+                    p.exe.as_ref().map_or(0, String::len) + args.sum::<usize>()
+                };
+                64 + chain.iter().map(|p| 96 + text(p)).sum::<usize>()
             }
             Sequenced::Mail(Mail::Copy { text, .. }) => text.len() + MAIL_WEIGHT,
             Sequenced::Mail(_) => MAIL_WEIGHT,
@@ -674,14 +714,29 @@ pub struct Checkout {
 /// not at all ([`Checkout::new_branches`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewBranches {
-    /// What names the run in the message of the commit its branches start
-    /// with, so a host that asks again finds them to be its own.
+    /// What names the run in the message of the commit each of its branches
+    /// starts with, so a host that asks again finds them to be its own.
     pub run: String,
     pub names: Vec<String>,
     /// The branch of the run they start from, for a role that joins it.
     /// Absent for the orchestrator, whose branches start the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+}
+
+/// PRD #2662 M9f: what the host knows of the [`NewBranches`] it was asked for
+/// ([`Event::Branches`]). A branch in no list is as it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchReport {
+    /// There, and the run's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created: Vec<String>,
+    /// Pushed, with no answer yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsure: Vec<String>,
+    /// Not created, or somebody else's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_ours: Vec<String>,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -734,6 +789,13 @@ pub enum Event {
         signal: Option<String>,
         #[serde(default)]
         error: Option<String>,
+    },
+    /// PRD #2662 M9f: what became of the branches that generation
+    /// `generation`'s checkout creates.
+    Branches {
+        generation: u32,
+        #[serde(flatten)]
+        report: BranchReport,
     },
     /// The host's outbound log overflowed while nobody acked it: the
     /// entries numbered `lost_from..=lost_to` were dropped.
@@ -932,6 +994,9 @@ impl Frame {
             // and the daemon then has no evidence and does not type.
             Frame::Mode(ask) => optional_json_frame(&mut out, T_MODE, ask),
             Frame::ModeReply(reply) => optional_json_frame(&mut out, T_MODE_REPLY, reply),
+            // Optional both ways: with no answer the daemon does not ring.
+            Frame::RingKeys { req } => optional_json_frame(&mut out, T_RING_KEYS, req),
+            Frame::RingKeysReply(reply) => optional_json_frame(&mut out, T_RING_KEYS_REPLY, reply),
             // Optional both ways (PRD #2662 M5a): a peer that does not know
             // them drops them, and the deck shows no blocked hosts.
             Frame::NetBlocked(table) => optional_json_frame(&mut out, T_NET_BLOCKED, table),
@@ -1082,6 +1147,10 @@ impl Frame {
             T_ERROR => Frame::Error(json_body(ty, body)?),
             T_MODE => Frame::Mode(json_body(ty, body)?),
             T_MODE_REPLY => Frame::ModeReply(json_body(ty, body)?),
+            T_RING_KEYS => Frame::RingKeys {
+                req: json_body(ty, body)?,
+            },
+            T_RING_KEYS_REPLY => Frame::RingKeysReply(json_body(ty, body)?),
             T_NET_BLOCKED => Frame::NetBlocked(json_body(ty, body)?),
             T_NET_ALLOW => Frame::NetAllow(json_body(ty, body)?),
             T_REPOSITORY => Frame::Repository(json_body(ty, body)?),
@@ -1276,6 +1345,15 @@ mod tests {
             Frame::InputDone(1 << 40),
             Frame::InputDiscarded(1 << 33),
             Frame::Mode(ModeAsk { req: 9 }),
+            Frame::RingKeys { req: 11 },
+            Frame::RingKeysReply(RingKeysReply {
+                req: 11,
+                generation: Some(2),
+                keys: RingKeys::Bound {
+                    context: "list".into(),
+                    action: Some("accept".into()),
+                },
+            }),
             Frame::ModeReply(ModeReply {
                 req: 9,
                 generation: Some(2),
@@ -1337,6 +1415,7 @@ mod tests {
                         ppid: 10,
                         exe: Some("/bin/sh".into()),
                         start_ticks: Some(4242),
+                        args: None,
                     }],
                 }),
             ),

@@ -807,10 +807,7 @@ impl AgentPtyRegistry {
             return None;
         }
         let Some(keys) = generation.doorbell.ring_keys().cloned() else {
-            // PRD #2662: an agent host's Codex reads its own files, not the
-            // deck machine's, so none of them says anything of its rings.
-            let here = generation.doorbell.remote().is_none();
-            return here.then(|| RingKeysHold::Unreadable.clause());
+            return Some(RingKeysHold::Unreadable.clause());
         };
         let held = keys.hold();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -3028,9 +3025,14 @@ pub(crate) mod remote_job_tests {
         sent: AtomicU64,
         done: AtomicU64,
         discarded: AtomicU64,
+        /// Its answer about its Codex's key bindings.
+        pub(crate) keys: Mutex<Option<crate::agent_link::frame::RingKeys>>,
     }
 
     impl RemoteTerminal for HostCounts {
+        fn ring_keys(&self) -> Option<crate::agent_link::frame::RingKeys> {
+            self.keys.lock().unwrap().clone()
+        }
         fn mode_now(&self) -> Result<(), crate::input_mode::ModeClause> {
             Ok(())
         }

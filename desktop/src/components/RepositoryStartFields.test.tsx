@@ -81,7 +81,7 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, task: "Fix the build." }, expect.any(String), expect.objectContaining({ orchestration: "build" }), true);
   });
 
-  /** Scenario: Review a team, whose base branch and coder's branch are shown. Advanced, opened with b, holds both patterns; Escape leaves them as they are. One without {run} is refused there with the rule, and a letter typed there starts nothing. A usable one is used: the review shows the branches it makes, and Start sends them. A single agent has no Advanced. */
+  /** Scenario: Review a team, whose base branch and coder's branch are shown. Advanced, opened with b, holds both patterns; Escape leaves them as they are. Enter goes from the first field to the second and uses them there: one without {run} is refused with the rule, and a usable one is what the review shows and Start sends. */
   it("substrate/branches/005: Advanced names the branches of one start", async () => {
     const runtime = runtimeWith();
     const start = vi.spyOn(runtime.repositoryStart, "start");
@@ -104,6 +104,11 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     fireEvent.change(base, { target: { value: "mine" } });
     fireEvent.keyDown(base, { key: "Enter" });
     fireEvent.keyUp(base, { key: "Enter" });
+    const workers = screen.getByLabelText("Worker branches");
+    expect(workers).toHaveFocus();
+    expect(screen.queryByTestId("repository-review-said")).toBeNull();
+    fireEvent.keyDown(workers, { key: "Enter" });
+    fireEvent.keyUp(workers, { key: "Enter" });
     expect(await screen.findByTestId("repository-review-said")).toHaveTextContent("needs {run}");
     expect(start).not.toHaveBeenCalled();
     fireEvent.change(base, { target: { value: "mine/{run}" } });

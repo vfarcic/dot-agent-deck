@@ -267,9 +267,6 @@ struct Snapshot {
     /// Issue #929: the on-demand instance the reporting pane holds, if any,
     /// so its report says it stays open until the orchestrator closes it.
     on_demand_instance: Option<String>,
-    /// PRD #2662 M9f: the folder its team was started in, as its tasks read
-    /// it.
-    project: Option<String>,
 }
 
 async fn snapshot(state: &RwLock<AppState>, pane_id: &str) -> Snapshot {
@@ -290,7 +287,6 @@ impl Snapshot {
                 .on_demand_instances
                 .of_pane(pane_id)
                 .map(|instance| instance.name.clone()),
-            project: state.pane_cwd_map.get(pane_id).cloned(),
         }
     }
 }
@@ -457,6 +453,16 @@ async fn transact(
             return Completion::refused(code::DECK_UNAVAILABLE, text::deck_unavailable(&dir));
         }
     };
+    // PRD #2662 M9f: its own team's folder too, for the report's git steps.
+    let project = match registry.agent_record_any(&worker_agent) {
+        Some(record) => record.tab_membership.and_then(|seat| match seat {
+            crate::agent_pty::TabMembership::Orchestration {
+                orchestration_cwd, ..
+            } => orchestration_cwd,
+            crate::agent_pty::TabMembership::Mode { .. } => None,
+        }),
+        None => None,
+    };
     let deadline = tokio::time::Instant::now() + claim_wait();
     loop {
         let admission = match &request.mode {
@@ -566,7 +572,7 @@ async fn transact(
                         cwd: cwd.clone(),
                         worker_agent,
                         on_demand_instance: snap.on_demand_instance.clone(),
-                        project: snap.project.clone(),
+                        project: project.clone(),
                     },
                 )
                 .await;

@@ -21768,6 +21768,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a pushed (non-waiter) hand-over, a fetch, a `clear = true` worker, or a real model reading the file.
 - **Platform coverage:** mac+linux.
 
+##### substrate/mail/021 — A prompt of an agent nested in the pane's own takes none of its messages, in Substrate as on a machine.
+- **Layer:** L1/fast unit (`src/daemon.rs`).
+- **Agent:** none; one process table, read as the deck's own and as an agent host's word.
+- **Asserts:** a `claude -p` below npm's Claude Code on node is refused on both, the pane's own prompt on neither, and a host that sent no process refuses nothing.
+- **Does not assert:** the host's reading of real processes (`substrate/mail/001`), or a real Claude Code.
+- **Platform coverage:** mac+linux.
+
 #### substrate/doorbell
 
 ##### substrate/doorbell/001 — A stale host answer about the terminal's mode keeps the doorbell shut until a fresh one comes.
@@ -21805,11 +21812,11 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the real `LinkEnd::peer_input_through` (`substrate/doorbell/004`; the stand-in reads the counts the same way), the ring's queueing in `ring_step`, or a connection change between queueing and the answer.
 - **Platform coverage:** mac+linux.
 
-##### substrate/doorbell/006 — The deck machine's own Codex key bindings do not hold the doorbell of a Codex in Substrate.
-- **Layer:** L1/fast unit (`src/agent_pty.rs`), the key-binding check a ring runs first (`ring_keys_refuse`), on a recorded Codex 0.164.0 pane and on the same generation with a stand-in `RemoteTerminal`.
-- **Agent:** none; recorded Codex output.
-- **Asserts:** a `config.toml` that cannot be parsed, then one binding `b` in the list, refuses the machine deck's generation (`keymap_unreadable`, `key_binding`) and does not refuse the one on an agent host, which keeps no key-binding check at all, so neither the card nor the projection can hold on one.
-- **Does not assert:** a binding made inside the sandbox's own Codex settings, which nothing reads; a ring into a real Codex in Substrate.
+##### substrate/doorbell/006 — The doorbell of a Codex in Substrate is held by the key bindings in its own sandbox, not by the deck machine's.
+- **Layer:** L1/fast unit: the key-binding check a ring runs first (`ring_keys_refuse`, `src/agent_pty.rs`) on a recorded Codex 0.164.0 pane and on the same generation with a stand-in `RemoteTerminal`; and an in-process agent host over a Unix socket (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none; recorded Codex output, and a script named `codex`.
+- **Asserts:** a binding `b` in the deck machine's `config.toml` refuses the machine deck's generation and not the one on an agent host, which is judged by the host's answer: no binding lets it ring, one holds it for the generation (`key_binding`), and no answer holds it as an unreadable file does (`keymap_unreadable`). The host answers from the sandbox's own `CODEX_HOME`, read again for each question.
+- **Does not assert:** a ring into a real Codex in Substrate.
 - **Platform coverage:** mac+linux.
 
 #### substrate/pane
@@ -22565,7 +22572,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/work/001 — An agent starts from a repository's chosen branch and subdirectory.
 - **Layer:** fast unit (`src/substrate/repository.rs`, `src/agent_host/repo.rs`, `src/agent_link/remote_pty/tests.rs`), fast integration over a Unix socket (`tests/substrate_work.rs`), and L2 on the direct host stand-in (`tests/e2e_substrate_repository.rs`).
 - **Agent:** none; shell scripts and local git repositories, with no credential.
-- **Asserts:** the L2 test starts from a repository URL, selects a non-default branch and subdirectory, and reads a sentinel committed only there through the attached terminal. The agent's writes stay in its clone. A second agent, started through the client with a command of two lines, runs both. The unit tests check that the repository is turned into an HTTPS address without credentials, or refused without repeating it; the host clones the branch asked for, follows no redirect, and leaves nothing when a clone fails. Over the socket: a clone that fails ends the start with git's reason, stopping an agent ends a clone that hangs, what is typed during the clone reaches the agent, and an agent is not put to sleep while it clones.
+- **Asserts:** the L2 test starts from a repository URL, selects a non-default branch and subdirectory, and reads a sentinel committed only there through the attached terminal. The agent's writes stay in its clone. A second agent, started through the client with a command of two lines, runs both. The unit tests check that the repository is turned into an HTTPS address without credentials, or refused without repeating it; what git says hides a token and who an address signs in as; the host clones the branch asked for, follows no redirect, and leaves nothing when a clone fails. Over the socket: a clone that fails ends the start with git's reason, stopping an agent ends a clone that hangs, what is typed during the clone reaches the agent, and an agent is not put to sleep while it clones.
 - **Does not assert:** an actor cloning through Substrate's gateway (`substrate/kind/004`), or a private repository on a real git host.
 - **Platform coverage:** mac+linux; `src/substrate/repository.rs` also on windows; the L2 test on linux.
 
@@ -22588,21 +22595,21 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/branches/001 — Every agent of a run has a branch of its own, and a pattern the deck cannot use names the rule.
 - **Layer:** fast unit (`src/substrate/team_branches.rs`).
 - **Agent:** none.
-- **Asserts:** the base branch and each worker's, from the deck's patterns and from a person's; other names for another run; characters git and a shell take; the names of on-demand workers and of one that joins; each refusal, one that looks like a token without repeating it.
+- **Asserts:** the base branch and each worker's, from the deck's patterns and from a person's; other names for another run; characters git and a shell take; the names of on-demand workers and of one that joins; each refusal, one that looks like a token without repeating it; `validate` says so only for a file that names its branches.
 - **Does not assert:** git (`substrate/branches/002`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/branches/002 — A run's branches are created all together or not at all.
 - **Layer:** fast unit with git in disposable repositories (`src/agent_host/repo.rs`).
 - **Agent:** none.
-- **Asserts:** the branches start with the run's own commit on the approved one, and a host that takes over moves none; a name that is taken, one that stands where a folder is needed and a repository that takes no push each leave no branch and no clone, with git's words escaped, cut and a token withheld; of two claims at once one gets every branch.
+- **Asserts:** each branch starts with a commit that names the run and the branch, on the approved one, and a host that takes over moves none, starts without a worker's branch that was merged and deleted, and refuses one that somebody made again; a push whose answer is lost is said to be unconfirmed; what the host reports to the deck of each branch; a name that is taken, one that stands where a folder is needed and a repository that takes no push each leave no branch and no clone, with git's words escaped, cut and a token withheld; of two claims at once one gets every branch.
 - **Does not assert:** where the refusal shows (`substrate/branches/008`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/branches/003 — A prepared run gives each of its agents its branches.
 - **Layer:** fast unit (`src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** which host creates what, for a declared, a joined and an on-demand worker; the patterns of one start; the names in the lead's first message and in a task; what the close question lists; an unusable pattern approves nothing.
+- **Asserts:** which host creates what, for a declared, a joined and an on-demand worker; the patterns of one start; the names in the lead's first message and in a task; two workers never get one branch, and one that comes back gets its own; a role added to the project file later belongs to the next start, not to the running team; the close question lists what the hosts reported as created, names what they could not confirm outside the command, and nothing of a refused claim; an unusable pattern approves nothing.
 - **Does not assert:** a push (`substrate/branches/002`).
 - **Platform coverage:** mac+linux.
 
@@ -22616,14 +22623,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/branches/005 — Advanced, in the review, names the branches of one start in both clients.
 - **Layer:** fast unit with a rendered form (`src/ui_repository_form.rs`) and Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`).
 - **Agent:** none.
-- **Asserts:** the review shows the base branch and each worker's; a refused pattern stays in its field with the rule; a used one changes the names shown; leaving Advanced changes nothing.
+- **Asserts:** the review shows the base branch and each worker's; Enter goes from the base branch's field to the workers' and uses them there; a refused pattern stays in its field with the rule; a used one changes the names shown; leaving Advanced changes nothing.
 - **Does not assert:** the branches in a repository (`substrate/branches/002`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/branches/006 — Closing a team says which branches stay and how to delete them, in both clients.
-- **Layer:** L1 TUI render (`tests/render_close_confirmation.rs`) and Vitest (`desktop/src/components/ConfirmDialog.test.tsx`).
+- **Layer:** L1 TUI render (`tests/render_close_confirmation.rs`), fast unit (`src/ui.rs`) and Vitest (`desktop/src/components/ConfirmDialog.test.tsx`).
 - **Agent:** none.
-- **Asserts:** the note, every branch and the command; on a low terminal, how many are left out, with Cancel and Close still there.
+- **Asserts:** the note, every branch and the command; in the TUI, a command cut in height or width says so, and `c` copies it whole and closes nothing; branches nobody confirmed come with no command.
 - **Does not assert:** that the command works (`substrate/branches/007`).
 - **Platform coverage:** mac+linux+windows.
 

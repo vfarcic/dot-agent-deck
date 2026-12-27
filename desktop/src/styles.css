@@ -1282,14 +1282,14 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* Below 1440px the counters button shows its counts without their words,
    which its accessible name and each count's tooltip still carry. Measured:
    with the widest button the fixtures make, the words fit beside the title
-   down to about 1220px, and down to about 1390px since the Table | Cards
+   down to about 1220px, and down to about 1390px since the dashboard's view
    switch joined the actions (PRD #2374). */
 @media (max-width: 1439px) {
   .dashboard-counters-button .dashboard-counters-word { display: none; }
 }
 /* From 1240px down to the phone layout the dashboard's actions do not fit
    beside its title with room to spare (measured locally they fit to about
-   990px; CI's wider fallback font overflowed at 961px; with the Table | Cards
+   990px; CI's wider fallback font overflowed at 961px; with the view
    switch, PRD #2374, to about 1135px; and 1180px became 1240px for an Open
    daemons button that issue #1308 later removed with the Daemons screen; the
    breakpoint stayed at 1240px), so they take a row of their own under it. */
@@ -1318,7 +1318,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
   .branch-line span:last-child, .top-actions .secondary { display: none; }
   .top-actions .button span { display: none; }
   .deck-attention-name { max-width: 9ch; }
-  /* PRD #2374: the Table | Cards switch shows its icons only; each button's
+  /* PRD #2374: the dashboard's view switch shows its icons only; each button's
      aria-label and title still name it. */
   .overview-mode-switch button span { display: none; }
   /* The counters stay: they are the only place the totals are shown. */

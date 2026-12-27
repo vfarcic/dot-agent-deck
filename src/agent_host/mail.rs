@@ -70,6 +70,11 @@ const PASSES_PER_FLUSH: usize = 32;
 /// The longest ancestry [`peer_evidence`] reads.
 const MAX_CHAIN: usize = 64;
 
+/// The most of one process's arguments [`peer_evidence`] sends: past an
+/// interpreter's options to its script.
+const MAX_ARGS: usize = 16;
+const ARG_CHARS: usize = 256;
+
 /// The host's side of the agent's mail: a thread of its own that owns the
 /// spool.
 pub struct Mailroom {
@@ -714,6 +719,10 @@ pub fn peer_evidence(fd: std::os::fd::RawFd, root: Option<u32>) -> Option<Mail> 
             exe: crate::platform::proc::executable_of(current)
                 .map(|p| p.to_string_lossy().into_owned()),
             start_ticks: super::procs::start_ticks_of(current),
+            args: crate::opencode_mode::arguments_of(current).map(|args| {
+                let cut = |arg: String| arg.chars().take(ARG_CHARS).collect();
+                args.into_iter().take(MAX_ARGS).map(cut).collect()
+            }),
         });
         if ppid <= 1 || ppid == current {
             break;

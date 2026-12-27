@@ -1682,7 +1682,7 @@ pub struct WorktreeCloseReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LeftBranchesReport {
     pub note: String,
-    /// The command that deletes them.
+    /// The command that deletes those the team created; empty for none.
     pub command: String,
 }
 

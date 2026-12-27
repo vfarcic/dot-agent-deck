@@ -2332,13 +2332,19 @@ impl SavedStart<'_> {
 /// `launch`, saved under `key`, while it runs (review of M9a part 2, finding
 /// 7): the sites allowed for it alone, and how its card stands. A write that
 /// fails is logged, and the map then holds what it held before; an allow
-/// whose sites could not be kept answers so (re-review finding 6).
+/// whose sites could not be kept answers so (re-review finding 6). Beside the
+/// map, what its host reports of the branches it creates for the run that
+/// `membership` names (PRD #2662 M9f).
 #[cfg(unix)]
 fn keep_in_map(
     launch: &crate::agent_link::remote_pty::RemoteLaunch,
     state: &Arc<crate::substrate::cluster_state::ClusterState>,
     key: &str,
+    membership: Option<&TabMembership>,
 ) {
+    if let Some(saver) = crate::substrate::repository_runs::branch_saver(state.dir(), membership) {
+        launch.on_branches(saver);
+    }
     let (own, own_key) = (Arc::clone(state), key.to_string());
     launch.on_own_hosts(Arc::new(move |hosts| {
         own.update(&own_key, |kept| kept.allowed = hosts.to_vec())
@@ -16700,7 +16706,7 @@ impl AgentPtyRegistry {
             })
         }));
         settle_in_map(launch, &state, &key);
-        keep_in_map(launch, &state, &key);
+        keep_in_map(launch, &state, &key, saved.membership);
         launch.start(start).inspect_err(|_| {
             // A session never opened asked nothing of the host, nor of
             // Substrate; one that was opened settles the entry in its cleanup.
@@ -16933,7 +16939,8 @@ impl AgentPtyRegistry {
         });
         if let Some(state) = self.cluster_state() {
             settle_in_map(&launch, &state, &saved.session_key);
-            keep_in_map(&launch, &state, &saved.session_key);
+            let membership = saved.tab_membership.as_ref();
+            keep_in_map(&launch, &state, &saved.session_key, membership);
             // Named by the clients once its host greets the adoption
             // ([`crate::agent_link::remote_pty::RemoteLaunch::with_unconfirmed`]),
             // and kept in the map as long as this run of the agent lasts:
@@ -35126,39 +35133,47 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: Recorded Codex runs beside a `config.toml` that binds `b` to accept a list row, so a ring on a machine deck is refused. The same generation with its terminal on an agent host is not refused by it: the file is not in that agent's sandbox. Neither an earlier read's verdict nor a file nobody can read holds it there.
+    /// Scenario: Recorded Codex runs beside a `config.toml` that binds `b` to accept a list row, so a ring on a machine deck is refused. The same generation on an agent host is judged by what that host answers for its sandbox: no binding lets it ring, a binding there holds it for good, and with no answer it is held as with a file nobody can read.
     #[spec("substrate/doorbell/006")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-    async fn doorbell_006_the_decks_own_codex_files_do_not_hold_a_sandboxs_doorbell() {
+    async fn doorbell_006_a_sandboxs_doorbell_is_held_by_its_own_codex_keys() {
         use super::doorbell_ring::remote_job_tests::HostCounts;
+        use crate::agent_link::frame::RingKeys;
         use crate::doorbell_generation::GenerationDoorbell;
         const PANE: &str = "pane-codex-sandbox";
         const BOUND: Duration = Duration::from_secs(10);
         let registry = Arc::new(AgentPtyRegistry::new());
         let (id, _typed, dir) = codex_empty_composer(&registry, PANE);
         let config = dir.path().join("config.toml");
-        for (text, clause) in [
-            ("not toml [", "keymap_unreadable"),
-            ("[tui.keymap.list]\naccept = \"b\"\n", "key_binding"),
-        ] {
-            std::fs::write(&config, text).unwrap();
-            let mut generation = registry.doorbell_generation(PANE, &id).unwrap();
-            let refused = registry.ring_keys_refuse(&generation, BOUND).await;
-            assert_eq!(refused, Some(clause), "a machine deck's Codex");
+        std::fs::write(&config, "[tui.keymap.list]\naccept = \"b\"\n").unwrap();
+        let mut generation = registry.doorbell_generation(PANE, &id).unwrap();
+        let refused = registry.ring_keys_refuse(&generation, BOUND).await;
+        assert_eq!(refused, Some("key_binding"), "a machine deck's Codex");
 
-            let keys = generation.doorbell.ring_keys().unwrap().clone();
-            generation.doorbell = Arc::new(
-                GenerationDoorbell::new(
-                    false,
-                    #[cfg(unix)]
-                    None,
-                )
-                .with_ring_keys(keys)
-                .with_remote(Some(Arc::new(HostCounts::default()))),
-            );
+        let keys = generation.doorbell.ring_keys().unwrap().clone();
+        let host = Arc::new(HostCounts::default());
+        generation.doorbell = Arc::new(
+            GenerationDoorbell::new(
+                false,
+                #[cfg(unix)]
+                None,
+            )
+            .with_ring_keys(keys)
+            .with_remote(Some(host.clone())),
+        );
+        let binding = RingKeys::Bound {
+            context: "list".into(),
+            action: Some("accept".into()),
+        };
+        for (answer, clause) in [
+            (None, Some("keymap_unreadable")),
+            (Some(RingKeys::Clear), None),
+            (Some(binding), Some("key_binding")),
+            (Some(RingKeys::Clear), Some("key_binding")),
+        ] {
+            *host.keys.lock().unwrap() = answer.clone();
             let refused = registry.ring_keys_refuse(&generation, BOUND).await;
-            assert_eq!(refused, None, "{clause}: a sandbox's Codex");
-            assert!(generation.doorbell.ring_keys().is_none(), "{clause}");
+            assert_eq!(refused, clause, "{answer:?}");
         }
         registry.shutdown_all();
     }

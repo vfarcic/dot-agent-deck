@@ -6,12 +6,12 @@
 //! ([`super::checkout`] starts it, dropped to the agent's user when the host
 //! is root, with the agent's environment and nothing else), and this module
 //! is what that child does. Its request is JSON in its argument; what it says
-//! goes to stdout, one line each, and why it failed to stderr.
+//! goes to stdout, one line each ([`Said`]), and why it failed to stderr.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::agent_link::frame::{Checkout, NewBranches, RepositoryQuestion};
+use crate::agent_link::frame::{BranchReport, Checkout, NewBranches, RepositoryQuestion};
 
 /// What the host asks of the child, in the folder `work`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -30,6 +30,16 @@ pub enum Job {
     Read(RepositoryQuestion),
 }
 
+/// What the child says while it clones, each one line of JSON.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Said {
+    /// For the agent's pane.
+    Line(String),
+    /// For the deck.
+    Branches(BranchReport),
+}
+
 /// The identity of a commit the agent makes when nothing else names one: the
 /// deck sends no name or address of the person's, and without any git
 /// refuses to commit.
@@ -44,8 +54,9 @@ pub fn run(request: &str) -> Result<(), String> {
         serde_json::from_str(request).map_err(|e| format!("not a git request: {e}"))?;
     let mut stdout = std::io::stdout();
     match job {
-        Job::CheckOut(checkout) => check_out(&work, &checkout, &mut |line| {
-            let _ = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
+        Job::CheckOut(checkout) => check_out(&work, &checkout, &mut |said| {
+            let said = serde_json::to_string(&said).unwrap_or_default();
+            let _ = writeln!(stdout, "{said}").and_then(|()| stdout.flush());
         }),
         Job::Read(question) => {
             let contents = super::repo_read::read(&work, &question).map_err(|e| guarded(&e))?;
@@ -60,11 +71,16 @@ pub fn run(request: &str) -> Result<(), String> {
 pub fn check_out(
     work: &Path,
     checkout: &Checkout,
-    say: &mut dyn FnMut(&str),
+    say: &mut dyn FnMut(Said),
 ) -> Result<(), String> {
     // PRD #2662 M9a audit 1: nothing it says, git's words included, carries
     // a value shaped like a credential.
-    let mut say = |line: &str| say(&guarded(line));
+    let mut say = |said: Said| {
+        say(match said {
+            Said::Line(line) => Said::Line(guarded(&line)),
+            branches => branches,
+        })
+    };
     make(work, checkout, &mut say).map_err(|why| guarded(&why))
 }
 
@@ -72,14 +88,16 @@ pub fn check_out(
 pub const HIDDEN: &str = "(a value that looks like a credential)";
 
 /// `text` with each word that looks like a credential
-/// ([`crate::substrate::repository::holds_credential`]) replaced by
-/// [`HIDDEN`]: the deck refuses such a URL, branch or subdirectory before it
-/// is sent, and the host checks again what it prints.
+/// ([`crate::substrate::repository::holds_credential`]), and who an address
+/// signs in as, replaced by [`HIDDEN`]: the deck refuses such a URL, branch
+/// or subdirectory before it is sent, and the host checks again what it
+/// prints.
 pub fn guarded(text: &str) -> String {
+    let text = without_user_information(text);
     let token =
         |c: char| c.is_ascii_graphic() && !matches!(c, '\'' | '"' | '`' | '(' | ')' | '<' | '>');
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = text.as_str();
     while let Some(start) = rest.find(token) {
         out.push_str(&rest[..start]);
         rest = &rest[start..];
@@ -96,7 +114,41 @@ pub fn guarded(text: &str) -> String {
     out
 }
 
-fn make(work: &Path, checkout: &Checkout, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+/// `text` with what stands between `//` and the `@` before a host, each plain
+/// or percent-escaped, replaced by [`HIDDEN`]. It may hold any other
+/// character, a quote included, but those that end it in an address.
+fn without_user_information(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    // Where the first of `marks` in `text[from..to]` starts and ends.
+    let first = |from: usize, to: usize, marks: &[&str]| {
+        let found = marks.iter().filter_map(|mark| {
+            let at = from + lower[from..to].find(mark)?;
+            Some((at, at + mark.len()))
+        });
+        found.min()
+    };
+    let (mut out, mut from) = (String::with_capacity(text.len()), 0);
+    while let Some((_, start)) = first(from, text.len(), &["//", "%2f%2f"]) {
+        let end =
+            first(start, text.len(), &["/", "%2f", "?", "#"]).map_or(text.len(), |(at, _)| at);
+        let end = lower[start..end]
+            .find(char::is_whitespace)
+            .map_or(end, |at| start + at);
+        let at = ["@", "%40"]
+            .iter()
+            .filter_map(|at| lower[start..end].rfind(at));
+        out.push_str(&text[from..start]);
+        from = start;
+        if let Some(at) = at.max() {
+            out.push_str(HIDDEN);
+            from += at;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+fn make(work: &Path, checkout: &Checkout, say: &mut dyn FnMut(Said)) -> Result<(), String> {
     let at = work.join(&checkout.name);
     if std::fs::symlink_metadata(&at).is_ok() {
         return Ok(());
@@ -131,9 +183,9 @@ fn clone(
     made: &Path,
     beside: &Path,
     checkout: &Checkout,
-    say: &mut dyn FnMut(&str),
+    say: &mut dyn FnMut(Said),
 ) -> Result<(), String> {
-    say(&format!("cloning {}", checkout.url));
+    say(Said::Line(format!("cloning {}", checkout.url)));
     let at = made.to_string_lossy().into_owned();
     let mut args = vec!["clone", "--quiet"];
     if let Some(branch) = &checkout.branch {
@@ -163,15 +215,14 @@ fn clone(
         git(made, &["config", "--local", key, value])?;
     }
     if let Some(new) = &checkout.new_branches {
-        create(made, new)?;
-        say(&format!("created {}", new.names.join(", ")));
+        create(made, new, say)?;
     }
     // A repository with no commit yet has nothing to name.
     if let (Ok(commit), Ok(branch)) = (
         git(made, &["rev-parse", "--short=12", "HEAD"]),
         git(made, &["rev-parse", "--abbrev-ref", "HEAD"]),
     ) {
-        say(&format!("checked out {branch} at {commit}"));
+        say(Said::Line(format!("checked out {branch} at {commit}")));
     }
     Ok(())
 }
@@ -179,60 +230,138 @@ fn clone(
 /// The most of git's own words in the reason [`create`] gives.
 const MAX_SAID: usize = 600;
 
+/// The first line of the commit that `branch` of the run `run` starts with.
+fn start_of(run: &str, branch: &str) -> String {
+    format!("Start of DOT Deck run {run}: {branch}")
+}
+
 /// PRD #2662 M9f: create the branches `new` in the repository `made` was
-/// cloned from: all of them, each new there, or none. The ones that start a
-/// run start with a commit of its own, so a run whose host was lost after
-/// they were created finds them again. The clone stays where it is: the agent
-/// starts from the files that were approved, and changes branch itself.
-fn create(made: &Path, new: &NewBranches) -> Result<(), String> {
+/// cloned from: all of them, each new there, or none. Each starts with a
+/// commit of its own that names the run and the branch, so a host that takes
+/// the place of a lost one knows which are the run's: a branch that somebody
+/// else made again under a name of the run's has no such commit, unless it
+/// was made from work of the run's that has it. The clone stays where it is:
+/// the agent starts from the files that were approved, and changes branch
+/// itself.
+///
+/// `say` is told what is known of each branch as it becomes known, and that
+/// nothing is before the push, which can be the last thing this host does.
+fn create(made: &Path, new: &NewBranches, say: &mut dyn FnMut(Said)) -> Result<(), String> {
     let fetched = |branch: &str| {
         let head = format!("refs/heads/{branch}");
-        git(made, &["fetch", "--quiet", "--no-tags", "origin", &head])
+        git(made, &["fetch", "--quiet", "--no-tags", "origin", &head])?;
+        git(made, &["rev-parse", "FETCH_HEAD"])
     };
-    let message = format!("Start of DOT Deck run {}", new.run);
-    let started = match &new.from {
-        None => {
-            let commit = ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", &message];
-            git(made, &commit)
+    let starts = || {
+        // The base's on the approved commit, each worker's on the base's.
+        let mut on = match &new.from {
+            None => git(made, &["rev-parse", "HEAD"])?,
+            Some(base) => fetched(base)?,
+        };
+        let mut starts = Vec::new();
+        for (at, name) in new.names.iter().enumerate() {
+            let (tree, message) = (format!("{on}^{{tree}}"), start_of(&new.run, name));
+            let start = git(made, &["commit-tree", &tree, "-p", &on, "-m", &message])?;
+            if at == 0 {
+                on.clone_from(&start);
+            }
+            starts.push(start);
         }
-        Some(base) => fetched(base).and_then(|_| git(made, &["rev-parse", "FETCH_HEAD"])),
+        Ok::<_, String>(starts)
     };
-    let created = started.and_then(|start| {
+    let head = |name: &String| format!("refs/heads/{name}");
+    let mut pushed = false;
+    let created = starts().and_then(|starts| {
+        say(Said::Branches(BranchReport {
+            unsure: new.names.clone(),
+            ..BranchReport::default()
+        }));
+        pushed = true;
         let mut args = vec!["push".to_string(), "--quiet".into(), "--atomic".into()];
-        let heads = || new.names.iter().map(|name| format!("refs/heads/{name}"));
         // Nothing expected there: a branch of the name refuses them all.
-        args.extend(heads().map(|head| format!("--force-with-lease={head}:")));
+        let leases = new.names.iter().map(head);
+        args.extend(leases.map(|head| format!("--force-with-lease={head}:")));
         args.push("origin".into());
-        args.extend(heads().map(|head| format!("{start}:{head}")));
+        let all = new.names.iter().zip(starts);
+        args.extend(all.map(|(name, start)| format!("{start}:{}", head(name))));
         git(made, &args.iter().map(String::as_str).collect::<Vec<_>>())
     });
     let Err(why) = created else {
+        say(Said::Branches(BranchReport {
+            created: new.names.clone(),
+            ..BranchReport::default()
+        }));
         return Ok(());
     };
-    let ours = |branch: &String| {
-        fetched(branch)?;
-        let of_the_run = ["log", "--format=%H", "--fixed-strings", "--grep", &message];
-        git(made, &[&of_the_run[..], &["HEAD..FETCH_HEAD"]].concat())
+    let is_ours = |name: &String| {
+        fetched(name)?;
+        let said = git(made, &["log", "--format=%s", "HEAD..FETCH_HEAD"])?;
+        let start = start_of(&new.run, name);
+        Ok::<_, String>(said.lines().any(|line| line == start))
     };
-    if new
-        .names
-        .first()
-        .is_some_and(|b| ours(b).is_ok_and(|found| !found.is_empty()))
-    {
-        return Ok(());
-    }
-    let next = match new.from {
-        None => {
-            "the team's branches could not be created in the repository, so its orchestrator \
-                 was not started. Close the team and start it again: it gets new branches"
+    let found = || {
+        let heads: Vec<String> = new.names.iter().map(head).collect();
+        let mut args = vec!["ls-remote", "origin"];
+        args.extend(heads.iter().map(String::as_str));
+        let there = git(made, &args)?;
+        let there: Vec<&str> = there
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(1))
+            .collect();
+        let (mut ours, mut taken, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+        for (name, head) in new.names.iter().zip(&heads) {
+            let state = match there.contains(&head.as_str()) {
+                false => &mut missing,
+                true if is_ours(name)? => &mut ours,
+                true => &mut taken,
+            };
+            state.push(name.clone());
         }
-        Some(_) => "its branch could not be created in the repository",
+        Ok::<_, String>((ours, taken, missing))
     };
+    let (its, failed) = match new.from {
+        None => (
+            "the team's branches",
+            "so its orchestrator was not started. Close the team and start it again: it gets new \
+             branches",
+        ),
+        Some(_) => ("its branch", "so it was not started"),
+    };
+    let mut ended = format!("{its} could not be created in the repository, {failed}");
+    match found() {
+        Ok((ours, taken, missing)) => {
+            let first = new.names.first();
+            let started = taken.is_empty() && first.is_some_and(|first| ours.contains(first));
+            // One that a started run no longer has was merged and deleted.
+            let not_ours = if started { Vec::new() } else { missing };
+            say(Said::Branches(BranchReport {
+                created: ours,
+                not_ours: [taken.clone(), not_ours].concat(),
+                ..BranchReport::default()
+            }));
+            if started {
+                return Ok(());
+            }
+            if !taken.is_empty() {
+                ended = format!(
+                    "the repository already has {}, which this run did not create, {failed}",
+                    taken.join(", ")
+                );
+            }
+        }
+        Err(_) if pushed => {
+            ended = format!(
+                "the deck could not confirm whether {its} were created in the repository, where \
+                 they may be now, {failed}"
+            );
+        }
+        Err(_) => {}
+    }
     let said: String = crate::untrusted_text::visible(&guarded(&why))
         .chars()
         .take(MAX_SAID)
         .collect();
-    Err(format!("{next}. git said: \"{said}\""))
+    Err(format!("{ended}. git said: \"{said}\""))
 }
 
 /// Run git in `dir`: what it printed, or why it failed. It asks nobody for
@@ -305,6 +434,8 @@ mod tests {
         work: PathBuf,
         main: String,
         feature: String,
+        /// What the last [`Self::clone`] told the deck of its branches.
+        told: std::sync::Mutex<Vec<BranchReport>>,
     }
 
     impl Fixture {
@@ -326,6 +457,7 @@ mod tests {
                 work,
                 main,
                 feature,
+                told: Default::default(),
             }
         }
 
@@ -343,8 +475,13 @@ mod tests {
 
         fn clone(&self, checkout: &Checkout) -> Result<Vec<String>, String> {
             let mut said = Vec::new();
-            check_out(&self.work, checkout, &mut |l| said.push(l.to_string()))?;
-            Ok(said)
+            let mut told = Vec::new();
+            let made = check_out(&self.work, checkout, &mut |one| match one {
+                Said::Line(line) => said.push(line),
+                Said::Branches(report) => told.push(report),
+            });
+            *self.told.lock().unwrap() = told;
+            made.map(|()| said)
         }
 
         fn holds(&self) -> Vec<std::ffi::OsString> {
@@ -453,7 +590,7 @@ mod tests {
         }
     }
 
-    /// Scenario: The host of a team's orchestrator creates the run's branches: both start with one commit of the run's own, on the approved one, and its clone stays at the approved commit. The host is lost and another takes its place: it finds them to be its own and moves neither. A worker that joins later, after the orchestrator pushed work, gets a branch that starts with that work, asked for twice as well.
+    /// Scenario: The host of a team's orchestrator creates the run's branches: each starts with a commit of its own, on the approved one, and its clone stays at the approved commit. The host is lost and another takes its place: it finds them to be its own and moves neither. A worker that joins later, after the orchestrator pushed work, gets a branch that starts with that work, asked for twice as well.
     #[spec("substrate/branches/002")]
     #[test]
     fn branches_002_a_runs_branches_are_created_once() {
@@ -463,10 +600,10 @@ mod tests {
         f.clone(&team).expect("created");
         let made = f.branches();
         assert_eq!(made.len(), 2);
-        assert_eq!(made[0].1, made[1].1);
         let of = |rev: &str| git(&remote, &f.root, &["rev-parse", rev]);
         assert_eq!(of("deck/1/base^"), f.main);
-        assert_eq!(of("deck/1/base^{tree}"), of("main^{tree}"));
+        assert_eq!(of("deck/1/coder^"), of("deck/1/base"));
+        assert_eq!(of("deck/1/coder^{tree}"), of("main^{tree}"));
         assert_eq!(git(&at, &f.root, &["rev-parse", "HEAD"]), f.main);
         assert_eq!(git(&at, &f.root, &["branch", "--show-current"]), "main");
 
@@ -481,7 +618,7 @@ mod tests {
             std::fs::remove_dir_all(&at).unwrap();
             f.clone(&claim(&f, "run-1", &["deck/1/late"], Some("deck/1/base")))
                 .expect("joined");
-            assert_eq!(of("deck/1/late"), work);
+            assert_eq!(of("deck/1/late^"), work);
         }
     }
 
@@ -525,6 +662,83 @@ mod tests {
         assert!(why.chars().count() < 2 * MAX_SAID, "{why}");
     }
 
+    /// Scenario: The orchestrator's host is replaced while its run works. A worker's branch that was merged and deleted stops nothing and stays deleted; one that somebody deleted and made again, from the approved commit or from the run's own base branch, is refused by its name and left as it is.
+    #[spec("substrate/branches/002")]
+    #[test]
+    fn branches_002_a_replaced_host_takes_only_the_branches_of_its_run() {
+        let f = Fixture::new();
+        let (remote, at) = (f.root.join("remote"), f.work.join("widgets"));
+        let names = ["deck/1/base", "deck/1/coder", "deck/1/tester"];
+        let team = claim(&f, "run-1", &names, None);
+        let on_remote = |args: &[&str]| git(&remote, &f.root, args);
+        f.clone(&team).expect("created");
+        git(&at, &f.root, &["fetch", "-q", "origin"]);
+        git(&at, &f.root, &["switch", "-q", "deck/1/base"]);
+        commit(&at, &f.root, "merged.txt");
+        git(&at, &f.root, &["push", "-q", "origin", "deck/1/base"]);
+        for from in ["main", "deck/1/base"] {
+            on_remote(&["branch", "-f", "deck/1/coder", from]);
+            let before = f.branches();
+            std::fs::remove_dir_all(&at).unwrap();
+            let why = f.clone(&team).unwrap_err();
+            assert!(
+                why.contains("already has deck/1/coder, which this run did not create"),
+                "{why}"
+            );
+            assert_eq!(f.branches(), before);
+            let told = f.told.lock().unwrap();
+            let last = told.last().unwrap();
+            assert_eq!(last.created, ["deck/1/base", "deck/1/tester"]);
+            assert_eq!(last.not_ours, ["deck/1/coder"]);
+            // The next round's host has a clone to lose.
+            std::fs::create_dir(&at).unwrap();
+        }
+        on_remote(&["branch", "-D", "deck/1/coder"]);
+        std::fs::remove_dir_all(&at).unwrap();
+        f.clone(&team).expect("its own");
+        assert_eq!(f.branches().len(), 2);
+        let last = f.told.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last.created, ["deck/1/base", "deck/1/tester"]);
+        assert!(last.not_ours.is_empty());
+    }
+
+    /// Scenario: The repository takes the push that creates a run's branches, and the connection is lost before it says so; nothing can be asked of it afterwards. The start fails saying that the deck could not confirm whether the branches were created, and not that they could not be. The same for a worker that joins.
+    #[spec("substrate/branches/002")]
+    #[test]
+    fn branches_002_a_push_nobody_can_confirm_is_said_to_be_unconfirmed() {
+        let f = Fixture::new();
+        let (remote, gone) = (f.root.join("remote"), f.root.join("gone"));
+        f.clone(&claim(&f, "run-1", &["deck/1/base"], None))
+            .expect("created");
+        let hook = remote.join(".git/hooks/post-receive");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let script = format!(
+            "#!/bin/sh\nmv '{}' '{}'\nkill -9 $PPID\n",
+            remote.display(),
+            gone.display()
+        );
+        crate::test_isolation::write_script(&hook, script).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (names, from) in [
+            (&["deck/2/base", "deck/2/coder"][..], None),
+            (&["deck/1/late"], Some("deck/1/base")),
+        ] {
+            let _ = std::fs::remove_dir_all(f.work.join("widgets"));
+            let why = f.clone(&claim(&f, "run-2", names, from)).unwrap_err();
+            assert!(why.contains("could not confirm whether"), "{why}");
+            assert!(!why.contains("could not be created"), "{why}");
+            let unsure = BranchReport {
+                unsure: names.iter().map(|name| name.to_string()).collect(),
+                ..BranchReport::default()
+            };
+            assert_eq!(*f.told.lock().unwrap(), [unsure]);
+            std::fs::rename(&gone, &remote).unwrap();
+            let made = f.branches();
+            assert!(made.iter().any(|(name, _)| name == names[0]), "{made:?}");
+        }
+    }
+
     /// Scenario: Two runs ask for the same names at the same moment, again and again. One gets them all and the other none, and every branch is the winner's.
     #[spec("substrate/branches/002")]
     #[test]
@@ -549,14 +763,12 @@ mod tests {
             assert_ne!(won[0], won[1], "round {round}");
             let made = f.branches();
             assert_eq!(made.len(), 3, "{made:?}");
-            assert!(made.iter().all(|(_, commit)| *commit == made[0].1));
             let winner = if won[0] { "run-a" } else { "run-b" };
-            let said = git(
-                &f.root.join("remote"),
-                &f.root,
-                &["log", "-1", "--format=%s", "deck/1/base"],
-            );
-            assert!(said.ends_with(winner), "{said}");
+            for name in names {
+                let log = ["log", "-1", "--format=%s", name];
+                let said = git(&f.root.join("remote"), &f.root, &log);
+                assert_eq!(said, start_of(winner, name));
+            }
         }
     }
 
@@ -593,7 +805,7 @@ mod tests {
         ] {
             let mut said = Vec::new();
             let refused =
-                check_out(&f.work, &checkout, &mut |l| said.push(l.to_string())).unwrap_err();
+                check_out(&f.work, &checkout, &mut |l| said.push(format!("{l:?}"))).unwrap_err();
             for text in said.iter().chain([&refused]) {
                 assert!(!text.contains("ghp_"), "{text}");
             }
@@ -622,6 +834,47 @@ mod tests {
             let shown = guarded(&line);
             assert!(!shown.contains(&"C".repeat(40)), "{shown}");
             assert!(shown.contains(HIDDEN), "{shown}");
+        }
+    }
+
+    /// Scenario: git repeats an address that holds a user name, or a user name and a password, plainly, in quotes or with percent-escapes. What the host prints and why it failed hide them and keep the rest of the address; a long error is cut only after that.
+    #[spec("substrate/work/001")]
+    #[test]
+    fn work_001_the_host_hides_who_an_address_signs_in_as() {
+        for (user, line) in [
+            ("alice", "cloning https://alice@github.com/acme/widgets"),
+            (
+                "s3cret",
+                "fatal: unable to access 'https://alice:s3cret@github.com/acme/widgets/': 401",
+            ),
+            (
+                "s3cret",
+                "fatal: https://alice:s3cret(1)@github.com/acme/widgets",
+            ),
+            (
+                "s3cret",
+                "fatal: https://al'ice:\"s3cret@github.com/acme/widgets",
+            ),
+            (
+                "s3cret",
+                "fatal: https%3A%2F%2Falice%3As3cret%40github.com/acme/widgets",
+            ),
+            (
+                "s3cret",
+                "fatal: https://alice:p@s3cret@github.com/acme/widgets",
+            ),
+        ] {
+            let shown = guarded(line);
+            assert!(!shown.contains(user) && !shown.contains("alice"), "{shown}");
+            assert!(shown.contains(HIDDEN), "{shown}");
+            assert!(shown.contains("github.com/acme/widgets"), "{shown}");
+        }
+        for plain in [
+            "https://github.com/acme/widgets: mail dev@example.com",
+            "https://github.com/acme/widgets/tree/a@b",
+            "git@github.com:acme/widgets",
+        ] {
+            assert_eq!(guarded(plain), plain);
         }
     }
 

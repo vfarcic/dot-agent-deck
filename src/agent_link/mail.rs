@@ -555,6 +555,11 @@ impl RemotePeer {
             .and_then(|p| p.exe.as_deref())
             .map(PathBuf::from)
     }
+
+    /// The first of `pid`'s arguments, as the host read them.
+    pub fn arguments_of(&self, pid: u32) -> Option<Vec<String>> {
+        self.chain.iter().find(|p| p.pid == pid)?.args.clone()
+    }
 }
 
 type Registry = HashMap<(String, String), Weak<MailLink>>;

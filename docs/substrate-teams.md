@@ -36,11 +36,11 @@ role = "team/{run}/{role}"
 | `{role}` | The worker's name. `role` needs it, and `base` cannot have it. |
 | `{orchestration}` | The team's name. |
 
-A name can hold letters, digits, `.`, `_`, `-` and `/`; anything else in a team's or a role's name becomes `-`. A pattern that breaks a rule, or gives two agents the same branch, is refused with the rule it breaks.
+A name can hold letters, digits, `.`, `_`, `-` and `/`; anything else in a team's or a role's name becomes `-`. A pattern that breaks a rule, or gives two agents the same branch, is refused with the rule it breaks. So is a worker that joins later under a name that gives it another's branch.
 
-**When the branches cannot be created**, for example because the credential may not push, none of them is, and the orchestrator does not start: its badge reads `Substrate · start failed`, and its card or row and its pane say what git answered. Fix that, close the team and start it again, which gives it new branches.
+**When the branches cannot be created**, for example because the credential may not push, or because the repository already has a branch of that name, the orchestrator does not start: its badge reads `Substrate · start failed`, and its card or row and its pane say why, with what git answered. Fix that, close the team and start it again, which gives it new branches. If the connection was lost before the repository answered, the reason says that the deck could not confirm whether the branches were created: look for them in the repository.
 
-**When you close the team**, the question lists the branches it made and the command that deletes them. They stay in the repository until you run it, so take the finished work first.
+**When you close the team**, the question lists the branches it created and the command that deletes them; in the TUI, `c` copies the whole command. They stay in the repository until you run it, so take the finished work first. Branches the deck could not confirm are named too, but not in the command: check whose they are before you delete them.
 
 ## What asks you again, and what is only listed
 

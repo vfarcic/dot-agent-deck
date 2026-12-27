@@ -9,6 +9,7 @@
 //! is the last thing the daemon sees of it.
 
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,8 +17,9 @@ use std::time::Duration;
 use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
 
 use super::Host;
-use crate::agent_link::frame::{Event, HostState, Sequenced, StartSpec};
+use crate::agent_link::frame::{Event, HostState, RingKeys, RingKeysReply, Sequenced, StartSpec};
 use crate::agent_link::session::LinkEnd;
+use crate::composer_probe::ring_keys::CodexRingKeys;
 
 /// How long the exit waits for the output reader to drain once the child
 /// has exited: a grandchild holding the PTY open must not hold the exit.
@@ -108,6 +110,8 @@ struct Running {
     master: Box<dyn portable_pty::MasterPty + Send>,
     input: Input,
     done: Arc<std::sync::atomic::AtomicBool>,
+    /// What a Codex it runs binds its keys to, for the daemon's doorbell.
+    ring_keys: Arc<CodexRingKeys>,
 }
 
 /// The running generation's keystroke queue, bounded to [`INPUT_BYTES`]:
@@ -560,6 +564,35 @@ impl AgentSlot {
         }
     }
 
+    /// PRD #2662 M9f: hand `answer` what a key binding of the running
+    /// generation's Codex would do to the doorbell's line, for the daemon's
+    /// question `req`. The files are read on a thread of the check's own.
+    pub fn ring_keys(&self, req: u32, answer: impl Fn(RingKeysReply) + Clone + Send + 'static) {
+        let running = {
+            let inner = self.lock();
+            let running = inner.running.as_ref();
+            running
+                .filter(|r| !r.done.load(std::sync::atomic::Ordering::SeqCst))
+                .map(|r| (r.generation, r.pgid, Arc::clone(&r.ring_keys)))
+        };
+        let reply = move |generation, keys| RingKeysReply {
+            req,
+            generation,
+            keys,
+        };
+        let Some((generation, pgid, keys)) = running else {
+            return answer(reply(None, RingKeys::Unreadable));
+        };
+        let child = pgid.and_then(|pid| u32::try_from(pid).ok());
+        let read = answer.clone();
+        let started = keys.start("", child, move |found| {
+            read(reply(Some(generation), found.into()));
+        });
+        if let Err(hold) = started {
+            answer(reply(Some(generation), Err(hold).into()));
+        }
+    }
+
     /// Resize the running generation's PTY.
     pub fn resize(&self, rows: u16, cols: u16) {
         if rows == 0 || cols == 0 {
@@ -980,13 +1013,19 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
         })
         .map_err(|e| format!("cannot open a PTY: {e}"))?;
     let path = std::env::var("PATH").unwrap_or_else(|_| SYSTEM_PATH.to_string());
-    let cmd = command(
-        spec,
-        agent_env(&spec.env, &host_env(host), Some(path.clone())),
-        host.options.agent_uid,
-        &running_cwd(host, spec),
-        &path,
-    )?;
+    let env = agent_env(&spec.env, &host_env(host), Some(path.clone()));
+    let cwd = running_cwd(host, spec);
+    let ring_keys = {
+        let (env, cwd) = (env.clone(), PathBuf::from(&cwd));
+        let of = move |name: &str| {
+            let found = env.iter().find(|(set, _)| set == name);
+            found.map(|(_, value)| std::ffi::OsString::from(value))
+        };
+        let system = crate::composer_probe::ring_keys::system_dir(&of);
+        let start = move || std::fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
+        CodexRingKeys::for_launch(spec.command.as_deref(), of, start, system)
+    };
+    let cmd = command(spec, env, host.options.agent_uid, &cwd, &path)?;
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -1117,6 +1156,7 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
         master: pair.master,
         input,
         done,
+        ring_keys: Arc::new(ring_keys),
     })
 }
 

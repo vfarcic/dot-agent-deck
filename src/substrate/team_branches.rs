@@ -115,15 +115,20 @@ fn named(team: &Team<'_>, patterns: &BranchPatterns, run: &str) -> Result<TeamBr
 }
 
 /// The branches of `worker`, which may have joined the team after it started,
-/// in the run `key` names.
+/// in the run `key` names. `joined` are the workers that did, each with its
+/// branch: no other may have it.
 pub fn of_worker(
     team: &Team<'_>,
     patterns: &BranchPatterns,
+    joined: Vec<(String, String)>,
     worker: &str,
     key: &str,
 ) -> Result<WorkerBranches, String> {
     let mut all = named(team, patterns, run_name(key))?;
     let own = filled(Some(worker), patterns, team.name, run_name(key))?;
+    all.workers
+        .retain(|(name, _)| joined.iter().all(|(joined, _)| joined != name));
+    all.workers.extend(joined);
     all.workers.retain(|(name, _)| name != worker);
     all.workers.push((worker.to_string(), own.clone()));
     let base = check(all)?.base;
@@ -352,7 +357,7 @@ mod tests {
         }
     }
 
-    /// Scenario: A team called "TDD team!" with a coder and a "code review" role runs with the patterns the deck has by itself, then with a person's. Each run has a base branch and one for each worker, named after the team, the run and the role, in characters git and a shell take. Another run has other names, none of which holds the run's id. A team that starts its workers on demand names them after its instances.
+    /// Scenario: A team called "TDD team!" with a coder and a "code review" role runs with the patterns the deck has by itself, then with a person's. Each run has new names for a base branch and one for each worker, after the team, the run and the role, in characters git and a shell take. A team that starts its workers on demand names them after its instances.
     #[spec("substrate/branches/001")]
     #[test]
     fn branches_001_a_run_has_a_base_and_one_for_each_worker() {
@@ -472,10 +477,10 @@ mod tests {
         let build = team("build", &["coder"], false);
         let default = BranchPatterns::default();
         let key = run_key("run");
-        let joined = of_worker(&build, &default, "coder-2", &key).unwrap();
+        let joined = of_worker(&build, &default, Vec::new(), "coder-2", &key).unwrap();
         assert!(joined.own.ends_with("/coder-2") && joined.base.ends_with("/base"));
-        let declared = of_worker(&build, &default, "coder", &key).unwrap();
+        let declared = of_worker(&build, &default, Vec::new(), "coder", &key).unwrap();
         assert!(declared.own.ends_with("/coder"));
-        assert!(of_worker(&build, &default, "base", &key).is_err());
+        assert!(of_worker(&build, &default, Vec::new(), "base", &key).is_err());
     }
 }

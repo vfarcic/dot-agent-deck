@@ -404,9 +404,11 @@ pub fn validate_config(config: &ProjectConfig) -> Vec<ValidationIssue> {
             });
         }
 
-        // PRD #2662 M9f: a team no deck in a cluster could start.
+        // PRD #2662 M9f: a team no deck in a cluster could start, in a file
+        // that names its branches: any other may be for no such deck.
         let team = crate::substrate::team_branches::Team::from(orch);
         if !orch.roles.is_empty()
+            && orch.branches != Default::default()
             && let Err(why) = crate::substrate::team_branches::preview(&team, &orch.branches)
         {
             issues.push(ValidationIssue {
@@ -613,6 +615,23 @@ mod tests {
             name: name.to_string(),
             roles,
         }
+    }
+
+    /// Scenario: `validate` reads a project file whose team has two roles that would share a branch. Nothing says so when the file has no `[orchestrations.branches]` table: only a deck in a cluster names branches. With one, the notice names the two roles.
+    #[spec::spec("substrate/branches/001")]
+    #[test]
+    fn branches_001_validate_speaks_of_branches_only_when_the_file_names_them() {
+        let roles = ["lead", "a b", "a-b"].map(|name| make_role(name, name == "lead"));
+        let mut team = make_orchestration("build", roles.to_vec());
+        let said = |team: &OrchestrationConfig| {
+            let issues = validate_config(&make_orch_config(vec![team.clone()]));
+            let mut said = issues.iter().map(|issue| issue.message.clone());
+            said.find(|said| said.contains("branch"))
+        };
+        assert_eq!(said(&team), None);
+        team.branches.base = "team/{run}".into();
+        let why = said(&team).unwrap();
+        assert!(why.contains("role a b and role a-b"), "{why}");
     }
 
     fn make_orch_config(orchestrations: Vec<OrchestrationConfig>) -> ProjectConfig {

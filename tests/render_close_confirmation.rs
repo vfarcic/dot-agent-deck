@@ -122,7 +122,47 @@ fn work_003_the_close_question_says_the_sandbox_is_deleted() {
     }
 }
 
-/// Scenario: Close a team started from a repository. The question says that its branches stay there, which one holds the finished work, and the command that deletes them, one line for each, below Cancel and Close. On a terminal too low for all of them it says how many it leaves out, and on one with no room for any it asks as ever.
+/// Scenario: Close a team whose branches or address are longer than the dialog is wide, on a terminal of ordinary height and on one with room for no part of the command. Each says that c copies the command, and no cut row looks whole. A team whose branches nobody could confirm names them, with no command and nothing to copy.
+#[spec("substrate/branches/006")]
+#[test]
+fn branches_006_a_command_that_is_cut_says_so_and_how_to_get_it_whole() {
+    let long = format!("deck/build/1a2b3c4d/{}", "x".repeat(150));
+    let state = |url: &str, branches: Vec<String>, unconfirmed: Vec<String>| CloseConfirmState {
+        scope: CloseScope::Tab,
+        in_substrate: true,
+        left_branches: Some(LeftBranches {
+            url: url.into(),
+            base: None,
+            branches,
+            unconfirmed,
+        }),
+        ..Default::default()
+    };
+    let address = format!("https://git.example.com/{}", "a".repeat(80));
+    for (url, branch) in [
+        ("https://github.com/acme/widgets", long.as_str()),
+        (address.as_str(), "deck/build/1a2b3c4d/base"),
+    ] {
+        let state = state(url, vec![branch.into()], Vec::new());
+        let text = buffer_to_text(&render_close_confirm_to_buffer(&state, 80, 30));
+        assert!(text.contains("cut to fit: c copies it whole"), "{text}");
+        assert!(text.contains("\u{2026} "), "{text}");
+        assert!(text.contains("c: copy"), "{text}");
+        let low = buffer_to_text(&render_close_confirm_to_buffer(&state, 80, 17));
+        assert!(!low.contains("git push"), "{low}");
+        assert!(low.contains("c copies how to delete them"), "{low}");
+        assert!(low.contains("> Cancel"), "{low}");
+    }
+    let unsure = state("https://github.com/acme/widgets", Vec::new(), vec![long]);
+    let text = buffer_to_text(&render_close_confirm_to_buffer(&unsure, 80, 30));
+    assert!(text.contains("could not confirm"), "{text}");
+    assert!(
+        !text.contains("git push") && !text.contains("c: copy"),
+        "{text}"
+    );
+}
+
+/// Scenario: Close a team started from a repository. The question says that its branches stay there, which one holds the finished work, and the command that deletes them, one line for each, below Cancel and Close. On a terminal too low for all of them it says how many it leaves out, and that c copies the whole command.
 #[spec("substrate/branches/006")]
 #[test]
 fn branches_006_the_close_question_names_the_branches_that_stay() {
@@ -132,7 +172,9 @@ fn branches_006_the_close_question_names_the_branches_that_stay() {
         in_substrate: true,
         left_branches: Some(LeftBranches {
             url: "https://github.com/acme/widgets".into(),
+            base: Some(branch("base")),
             branches: ["base", "coder", "tester", "reviewer"].map(branch).to_vec(),
+            unconfirmed: Vec::new(),
         }),
         ..Default::default()
     };

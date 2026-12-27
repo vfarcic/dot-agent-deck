@@ -174,30 +174,55 @@ pub struct PreparedRepositoryStart {
     pub news: Vec<String>,
 }
 
-/// PRD #2662 M9f: the branches a team made in its repository, which stay when
-/// it is closed. One the orchestrator deleted already is among them.
+/// PRD #2662 M9f: the branches a team's run is known to have created in its
+/// repository, which stay when it is closed, and those it may have. One the
+/// orchestrator deleted already is among them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftBranches {
     pub url: String,
-    /// The team's base branch first.
+    /// The one with the finished work, when it is among `branches`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     pub branches: Vec<String>,
+    /// Those nobody could confirm: in no command.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed: Vec<String>,
 }
 
 impl LeftBranches {
     /// What a close says about them, before [`Self::delete_command`].
     pub fn note(&self) -> String {
-        let base = self.branches.first().map(|base| visible(base));
-        format!(
-            "The team's branches stay in {}; the finished work is on {}. Once you have it, this \
-             deletes them, run in a clone:",
-            visible(&self.url),
-            base.unwrap_or_default()
-        )
+        let url = visible(&self.url);
+        let mut said = Vec::new();
+        if !self.unconfirmed.is_empty() {
+            let names: Vec<_> = self.unconfirmed.iter().map(|b| visible(b)).collect();
+            said.push(format!(
+                "The deck could not confirm whether these branches were created in {url}, so \
+                 look for them there: {}.",
+                names.join(", ")
+            ));
+        }
+        if !self.branches.is_empty() {
+            let (work, once) = match &self.base {
+                Some(base) => (
+                    format!("; the finished work is on {}", visible(base)),
+                    "Once you have it, this",
+                ),
+                None => (String::new(), "This"),
+            };
+            said.push(format!(
+                "The team's branches stay in {url}{work}. {once} deletes them, run in a clone:"
+            ));
+        }
+        said.join(" ")
     }
 
-    /// The command that deletes them, a line for each. Full names, so that
-    /// one that is gone already stops nothing.
+    /// The command that deletes those the run created, a line for each; empty
+    /// for none. Full names, so that one that is gone already stops nothing.
     pub fn delete_command(&self) -> Vec<String> {
+        if self.branches.is_empty() {
+            return Vec::new();
+        }
         let quoted = |word: &str| crate::platform::paths::shell_quote_if_needed(&visible(word));
         let mut lines = vec![format!("git push {} --delete", quoted(&self.url))];
         for branch in &self.branches {

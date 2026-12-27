@@ -194,6 +194,7 @@ fn usable(state: &State, generation: u32, now: Instant) -> Result<Seen, ModeClau
 /// One remote generation's terminal, as its doorbell reads it.
 pub(crate) struct Terminal {
     pub(super) mode: Arc<ModeEvidence>,
+    pub(super) keys: Arc<super::ring_keys::KeysAsker>,
     pub(super) core: Weak<super::Core>,
     pub(super) generation: u32,
 }
@@ -212,6 +213,10 @@ impl RemoteTerminal for Terminal {
             (Some(true), _) | (_, Some(true)) => Err(ModeClause::Cooked),
             _ => Err(ModeClause::Unverified),
         }
+    }
+
+    fn ring_keys(&self) -> Option<crate::agent_link::frame::RingKeys> {
+        self.keys.ask(self.generation)
     }
 
     fn canonical(&self) -> Option<bool> {

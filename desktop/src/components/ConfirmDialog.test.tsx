@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
@@ -54,7 +54,7 @@ describe("ConfirmDialog on the overlay stack", () => {
     expect(action).toHaveBeenCalledOnce();
   });
 
-  /** Scenario: close a team started from a repository. The question says what stays there and shows the command that deletes it; one with nothing left says neither. */
+  /** Scenario: close a team started from a repository. The question says what stays there and shows the command that deletes it. One with branches nobody could confirm shows no command, and one with nothing left says neither. */
   it("substrate/branches/006: says which branches a team leaves, and how to delete them", async () => {
     const command = "git push https://github.com/acme/widgets --delete \\\n  refs/heads/deck/build/1a2b3c4d/base";
     const left: ConfirmState = { ...STATE, worktreePreview: async () => ({ kept: null, keepWorktree: null, leftBranches: { note: "The team's branches stay.", command } }) };
@@ -62,6 +62,9 @@ describe("ConfirmDialog on the overlay stack", () => {
     const shown = await screen.findByTestId("left-branches");
     expect(shown).toHaveTextContent("The team's branches stay.");
     expect(shown.querySelector("pre")?.textContent).toBe(command);
+    rerender(<ConfirmDialog state={{ ...STATE, worktreePreview: async () => ({ kept: null, keepWorktree: null, leftBranches: { note: "Look for them.", command: "" } }) }} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("left-branches")).toHaveTextContent("Look for them."));
+    expect(screen.getByTestId("left-branches").querySelector("pre")).toBeNull();
     rerender(<ConfirmDialog state={{ ...STATE, worktreePreview: async () => ({ kept: null, keepWorktree: null, leftBranches: null }) }} onClose={vi.fn()} />);
     expect(await screen.findByRole("button", { name: "Close agent" })).toBeEnabled();
     expect(screen.queryByTestId("left-branches")).toBeNull();

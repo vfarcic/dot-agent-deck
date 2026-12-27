@@ -1209,6 +1209,7 @@ mod tests {
                     ppid,
                     exe: None,
                     start_ticks: Some(u64::from(pid) * 10),
+                    args: None,
                 })
                 .collect::<Vec<_>>()
         };

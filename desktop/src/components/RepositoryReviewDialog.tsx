@@ -198,7 +198,12 @@ export function RepositoryReviewDialog({ deckName, url, read: readIt, start: sta
     event.stopPropagation();
     event.preventDefault();
     if (event.repeat || busy !== undefined) return;
-    if (naming) (event.key === "Enter" ? applyNames : closeNaming)();
+    /* As in the TUI: Enter goes to the next field, and in the last one uses them. */
+    const next = event.key === "Enter" && (event.target as HTMLElement).dataset.branch === "base"
+      ? ref.current?.querySelector<HTMLInputElement>('input[data-branch="role"]')
+      : undefined;
+    if (next) next.focus();
+    else if (naming) (event.key === "Enter" ? applyNames : closeNaming)();
     else if (event.key === "Escape") onBack();
   };
 
@@ -236,7 +241,7 @@ export function RepositoryReviewDialog({ deckName, url, read: readIt, start: sta
       {naming && <div className="trust-body branch-names" data-testid="repository-branches">
         <p className="trust-intro">{BRANCHES_NOTE}</p>
         {([["base", BASE_BRANCH], ["role", WORKER_BRANCHES]] as const).map(([key, text]) => (
-          <label className="new-agent-field" key={key}><span>{text}</span><input autoFocus={key === "base"} spellCheck={false} autoCapitalize="off" autoComplete="off" value={naming[key]} onChange={(event) => setNaming({ ...naming, [key]: event.target.value })} /></label>
+          <label className="new-agent-field" key={key}><span>{text}</span><input data-branch={key} autoFocus={key === "base"} spellCheck={false} autoCapitalize="off" autoComplete="off" value={naming[key]} onChange={(event) => setNaming({ ...naming, [key]: event.target.value })} /></label>
         ))}
       </div>}
       {found && shown && !naming && <div ref={body} className="trust-body" tabIndex={0} data-testid="repository-review-body" onScroll={noteRead}>

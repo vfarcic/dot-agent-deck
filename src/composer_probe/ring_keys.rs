@@ -22,6 +22,8 @@
 //! it runs on a thread of its own, one at a time per generation
 //! ([`CodexRingKeys`]), and whoever asked stops waiting at a bound.
 
+use crate::agent_link::frame::RingKeys;
+
 use super::keymap::{CODEX_KEYMAP, Hold, SOURCE_BYTES, read_contents};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -61,6 +63,18 @@ pub struct FirstStageBinding {
     pub action: Option<&'static str>,
 }
 
+impl FirstStageBinding {
+    /// The binding of `action` in `context`, by [`CODEX_KEYMAP`]'s own names:
+    /// an action it doesn't list is `None`, as where the deck reads one, and
+    /// so is the whole for a context the first stage doesn't read.
+    fn named(context: &str, action: Option<&str>) -> Option<Self> {
+        let context = FIRST_STAGE_CONTEXTS.into_iter().find(|c| *c == context)?;
+        let (_, actions) = CODEX_KEYMAP.iter().find(|(c, _)| *c == context)?;
+        let action = action.and_then(|a| actions.iter().copied().find(|known| *known == a));
+        Some(Self { context, action })
+    }
+}
+
 impl std::fmt::Display for FirstStageBinding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}.{}", self.context, self.action.unwrap_or("(unknown)"))
@@ -80,6 +94,8 @@ pub enum Source {
     CommandLine,
     /// Codex's own process, which says which files it reads.
     Process,
+    /// The agent's host, which reads them in its sandbox and answers.
+    Host,
 }
 
 impl Source {
@@ -90,6 +106,7 @@ impl Source {
             Source::Project => "project",
             Source::CommandLine => "command line",
             Source::Process => "process",
+            Source::Host => "agent host",
         }
     }
 }
@@ -104,6 +121,19 @@ pub enum RingKeysHold {
     /// The last read couldn't tell, or none has answered yet. A later read
     /// can lift it.
     Unreadable,
+}
+
+impl From<Result<(), RingKeysHold>> for RingKeys {
+    fn from(answer: Result<(), RingKeysHold>) -> Self {
+        match answer {
+            Ok(()) => RingKeys::Clear,
+            Err(RingKeysHold::Bound(FirstStageBinding { context, action })) => RingKeys::Bound {
+                context: context.to_string(),
+                action: action.map(str::to_string),
+            },
+            Err(RingKeysHold::Unreadable) => RingKeys::Unreadable,
+        }
+    }
 }
 
 impl RingKeysHold {
@@ -218,6 +248,30 @@ impl CodexRingKeys {
                 }
             };
             launch.read(&system)
+        })
+    }
+
+    /// PRD #2662: the check of a Codex on an agent host: `ask` asks the host,
+    /// which runs [`Self::for_launch`]'s in the sandbox, and gives its answer,
+    /// or `None` where none came. It may block.
+    pub fn of_host(ask: impl Fn() -> Option<RingKeys> + Send + Sync + 'static) -> CodexRingKeys {
+        let unreadable = |why| {
+            let hold = Hold::Unreadable(super::keymap::Unreadable::Io(why));
+            Found::Unreadable(Source::Host, hold)
+        };
+        Self::reading(move |_| Reading {
+            found: match ask() {
+                Some(RingKeys::Clear) => Found::Clear,
+                Some(RingKeys::Bound { context, action }) => {
+                    match FirstStageBinding::named(&context, action.as_deref()) {
+                        Some(bound) => Found::Bound(bound, Source::Host),
+                        None => unreadable(std::io::ErrorKind::InvalidData),
+                    }
+                }
+                Some(RingKeys::Unreadable) => unreadable(std::io::ErrorKind::Other),
+                None => unreadable(std::io::ErrorKind::TimedOut),
+            },
+            resolved: true,
         })
     }
 

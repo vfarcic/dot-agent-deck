@@ -32,7 +32,7 @@ use super::repository_trust::{
     self as trust, Permissions, TeamSetup, Verdict, WaitingStart, shown,
 };
 use super::team_branches::{self, Team, TeamBranches, WorkerBranches, run_key};
-use crate::agent_link::frame::NewBranches;
+use crate::agent_link::frame::{BranchReport, NewBranches};
 use crate::agent_pty::{AgentPtyRegistry, SpawnOptions, TabMembership};
 use crate::event::AgentType;
 use crate::orchestrator_context::{Attendance, compose_orchestrator_context};
@@ -46,8 +46,8 @@ const FOLDER: &str = "repository-runs";
 /// What was approved, in a run's own folder. Hidden, as the clone's folder
 /// beside it, which is named after the repository, never is.
 const FILE: &str = ".run.json";
-/// The branches of the workers that joined a run, one a line, beside it.
-const JOINED: &str = ".branches";
+/// The branches the run's hosts were asked to create ([`Branch`]), beside it.
+const BRANCHES: &str = ".branches.json";
 /// How long a run nothing was started from is kept.
 const UNUSED_FOR: Duration = Duration::from_secs(60 * 60);
 
@@ -809,11 +809,114 @@ pub(crate) fn worker_branches(
     worker: &str,
 ) -> Option<WorkerBranches> {
     let (_, team, patterns, key) = branches_in(registry, project)?;
-    team_branches::of_worker(&(&team).into(), &patterns, worker, &key).ok()
+    let joined = joined(&kept_branches(project.parent()?).ok()?);
+    team_branches::of_worker(&(&team).into(), &patterns, joined, worker, &key).ok()
+}
+
+/// A branch of a run that its host was asked to create.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Branch {
+    name: String,
+    /// The worker that joined the run and has it; `None` for one of those the
+    /// orchestrator's host creates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    joined: Option<String>,
+    #[serde(default)]
+    standing: Standing,
+}
+
+/// What the hosts said of a [`Branch`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Standing {
+    /// Nothing, or that it is not the run's.
+    #[default]
+    Asked,
+    /// That it was pushed, with no answer.
+    Unsure,
+    Created,
+}
+
+/// Held while a run's [`BRANCHES`] are read and written.
+static KEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The branches kept in the run's own folder `run`.
+fn kept_branches(run: &Path) -> Result<Vec<Branch>, String> {
+    let why = match super::cluster_state::read_trusted(&run.join(BRANCHES)) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(branches) => return Ok(branches),
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => e.to_string(),
+    };
+    Err(format!(
+        "the deck cannot read the branches of this run ({why})"
+    ))
+}
+
+/// Change the branches kept in the run's own folder `run`.
+fn keep_branches<T>(
+    run: &Path,
+    change: impl FnOnce(&mut Vec<Branch>) -> Result<T, String>,
+) -> Result<T, String> {
+    let _keeping = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut branches = kept_branches(run)?;
+    let changed = change(&mut branches)?;
+    let bytes = serde_json::to_vec(&branches).map_err(|e| e.to_string())?;
+    super::cluster_state::write_owner_only(run, &run.join(BRANCHES), &bytes)
+        .map_err(|e| format!("the deck cannot keep the branches of this run ({e})"))?;
+    Ok(changed)
+}
+
+/// The workers that joined a run, each with its branch.
+fn joined(branches: &[Branch]) -> Vec<(String, String)> {
+    let named = |branch: &Branch| Some((branch.joined.clone()?, branch.name.clone()));
+    branches.iter().filter_map(named).collect()
+}
+
+/// Keeps what the host of `membership`'s agent reports of the branches it
+/// creates, for the close of its team; `None` for an agent of no run.
+#[cfg(unix)]
+pub(crate) fn branch_saver(
+    state: &Path,
+    membership: Option<&TabMembership>,
+) -> Option<crate::agent_link::remote_pty::BranchSaver> {
+    let Some(TabMembership::Orchestration {
+        orchestration_cwd: Some(project),
+        ..
+    }) = membership
+    else {
+        return None;
+    };
+    let project = Path::new(project);
+    let run = project.parent().filter(|_| is_run_in(state, project))?;
+    let run = run.to_path_buf();
+    Some(std::sync::Arc::new(move |report| {
+        if let Err(why) = keep_branches(&run, |branches| {
+            note(branches, report);
+            Ok(())
+        }) {
+            tracing::warn!(why, "what became of a team's branches was not kept");
+        }
+    }))
+}
+
+fn note(branches: &mut [Branch], report: &BranchReport) {
+    for branch in branches {
+        let in_ = |names: &[String]| names.contains(&branch.name);
+        if in_(&report.not_ours) {
+            branch.standing = Standing::Asked;
+        } else if in_(&report.created) {
+            branch.standing = Standing::Created;
+        } else if in_(&report.unsure) && branch.standing == Standing::Asked {
+            branch.standing = Standing::Unsure;
+        }
+    }
 }
 
 /// What closing `panes` leaves in the repository, when they hold the
-/// orchestrator of a team that has branches there. Blocking.
+/// orchestrator of a team that made branches there, or may have. Blocking.
 pub(crate) fn left_branches(
     registry: &AgentPtyRegistry,
     panes: &[String],
@@ -821,9 +924,10 @@ pub(crate) fn left_branches(
     let mut records = registry.agent_records().into_iter();
     let lead = records.find(|record| {
         is_start(record.tab_membership.as_ref())
-            && record.pane_id_env.as_ref().is_some_and(|pane| panes.contains(pane))
-            // The branches of one that did not start were not created.
-            && !record.placement.as_ref().is_some_and(|p| p.start_error.is_some())
+            && record
+                .pane_id_env
+                .as_ref()
+                .is_some_and(|pane| panes.contains(pane))
     })?;
     let Some(TabMembership::Orchestration {
         orchestration_cwd: Some(project),
@@ -834,25 +938,28 @@ pub(crate) fn left_branches(
     };
     let project = Path::new(&project);
     let (run, team, patterns, key) = branches_in(registry, project)?;
-    let team = Team::from(&team);
-    let mut branches = team_branches::of_run(&team, &patterns, &key)
+    let base = team_branches::of_run(&Team::from(&team), &patterns, &key)
         .ok()?
-        .claimed(team.on_demand);
-    let joined = std::fs::read_to_string(project.parent()?.join(JOINED)).unwrap_or_default();
-    for branch in joined.lines().map(str::to_string) {
-        if !branches.contains(&branch) {
-            branches.push(branch);
-        }
-    }
-    Some(super::repository::LeftBranches {
+        .base;
+    let kept = kept_branches(project.parent()?)
+        .inspect_err(|why| tracing::warn!(why, "a close cannot name its team's branches"))
+        .ok()?;
+    let that = |standing: Standing| {
+        let names = kept.iter().filter(|branch| branch.standing == standing);
+        names.map(|branch| branch.name.clone()).collect::<Vec<_>>()
+    };
+    let (branches, unconfirmed) = (that(Standing::Created), that(Standing::Unsure));
+    (branches.len() + unconfirmed.len() > 0).then(|| super::repository::LeftBranches {
         url: run.url,
+        base: branches.contains(&base).then_some(base),
         branches,
+        unconfirmed,
     })
 }
 
 /// The branches `membership`'s agent has its host create before it starts:
 /// the orchestrator all those of the run `id`, and a worker that joined it its
-/// own.
+/// own, which no other worker of the run has.
 fn new_branches(
     dir: &Path,
     run: &Run,
@@ -875,31 +982,34 @@ fn new_branches(
     let config = team_in(Path::new(project), name).ok_or(UNKNOWN_RUN)?;
     let (team, key) = (Team::from(&config), run_key(id));
     let claimed = usable(team_branches::of_run(&team, patterns, &key))?.claimed(team.on_demand);
-    if *is_start_role {
-        return Ok(Some(NewBranches {
-            run: key,
-            names: claimed,
-            from: None,
-        }));
-    }
-    let WorkerBranches { base, own } = team_branches::of_worker(&team, patterns, role_name, &key)
-        .map_err(|why| format!("{why}. Nothing was started."))?;
-    if claimed.contains(&own) {
-        return Ok(None);
-    }
-    // For the close, which names it once the worker may be gone.
-    let kept = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(FOLDER).join(id).join(JOINED))
-        .and_then(|mut file| std::io::Write::write_all(&mut file, format!("{own}\n").as_bytes()));
-    if let Err(e) = kept {
-        tracing::warn!(error = %e, "a worker's branch could not be noted for the team's close");
-    }
-    Ok(Some(NewBranches {
+    let asked = keep_branches(&dir.join(FOLDER).join(id), |kept| {
+        let (names, worker, from) = if *is_start_role {
+            (claimed, None, None)
+        } else {
+            let joined = joined(kept);
+            let WorkerBranches { base, own } =
+                team_branches::of_worker(&team, patterns, joined, role_name, &key)?;
+            if claimed.contains(&own) {
+                return Ok(None);
+            }
+            (vec![own], Some(role_name.clone()), Some(base))
+        };
+        for name in &names {
+            if !kept.iter().any(|branch| branch.name == *name) {
+                kept.push(Branch {
+                    name: name.clone(),
+                    joined: worker.clone(),
+                    standing: Standing::Asked,
+                });
+            }
+        }
+        Ok(Some((names, from)))
+    });
+    let asked = asked.map_err(|why| format!("{why}. Nothing was started."))?;
+    Ok(asked.map(|(names, from)| NewBranches {
         run: key,
-        names: vec![own],
-        from: Some(base),
+        names,
+        from,
     }))
 }
 
@@ -1389,23 +1499,24 @@ mod tests {
         assert!(coder.unwrap().unwrap().context.is_none());
     }
 
-    /// Scenario: A person starts a team with no name of its own for its branches, then with other patterns for that start. The lead's host creates the base branch and each worker's, a declared worker's nothing, and one that joined its own from the base; a worker of a team that starts them on demand gets its own too. The lead's first message and a worker's task name them, the other start has other ones, and closing the lead's team lists what the run made. A pattern the deck cannot use refuses the start before anything is approved.
+    const TEAM: &str = r#"
+        [[orchestrations]]
+        name = "feature"
+        [orchestrations.branches]
+        base = "ours/{run}/main"
+        [[orchestrations.roles]]
+        name = "lead"
+        command = "claude"
+        start = true
+        [[orchestrations.roles]]
+        name = "coder"
+        command = "codex"
+    "#;
+
+    /// Scenario: A pattern the deck cannot use refuses a team's start before anything is approved; a person then starts it as its project file names its branches, and once more with other names. The lead's host creates the base branch and each worker's, a declared worker's nothing, and one that joined, or that was started on demand, its own from the base. The lead's first message and a worker's task name them.
     #[spec("substrate/branches/003")]
     #[test]
     fn branches_003_each_agent_gets_the_branches_of_its_run() {
-        const TEAM: &str = r#"
-            [[orchestrations]]
-            name = "feature"
-            [orchestrations.branches]
-            base = "ours/{run}/main"
-            [[orchestrations.roles]]
-            name = "lead"
-            command = "claude"
-            start = true
-            [[orchestrations.roles]]
-            name = "coder"
-            command = "codex"
-        "#;
         let dir = crate::test_temp::tempdir().unwrap();
         let deck = crate::agent_pty::cluster_registry_for_test(dir.path());
         deck.set_cluster_state(ClusterState::open(&dir.path().join("state")).unwrap());
@@ -1451,18 +1562,6 @@ mod tests {
             None
         );
 
-        for (pane, lead) in [("lead", true), ("coder", false)] {
-            let id = deck.insert_idle_member_for_test(pane, "o-1", lead);
-            deck.set_test_member_orchestration_cwd(&id, run.project_dir.clone());
-        }
-        assert_eq!(left_branches(&deck, &["coder".into()]), None);
-        let left = left_branches(&deck, &["coder".into(), "lead".into()]).unwrap();
-        assert_eq!(left.url, "https://github.com/acme/branches");
-        assert_eq!(
-            left.branches,
-            [base.clone(), name("coder"), name("coder-2")]
-        );
-
         let trusted = view(&deck, &known, &feature());
         let mut other = ask("branches", &known, &feature(), &trusted, false);
         other.branches = Some(BranchPatterns {
@@ -1479,6 +1578,139 @@ mod tests {
         assert_eq!(new(&run, "claude", 0, "lead").unwrap().names.len(), 1);
         let first = new(&run, "codex", 1, "coder-1").unwrap();
         assert!(first.names[0].ends_with("/coder-1") && first.from.is_some());
+    }
+
+    /// Scenario: While a team runs, a role is added to its project file, and a person approves the new version. The new role is refused in the running team, whose own roles then wait for a person again, as it is no longer the approved version. A new start of the team has the role, with a branch of its own.
+    #[spec("substrate/branches/003")]
+    #[test]
+    fn branches_003_a_role_added_to_the_file_is_the_next_starts() {
+        let (_dir, deck) = deck();
+        let known = read("grows", 'a', &feature(), TEAM, &[]);
+        let shown = view(&deck, &known, &feature());
+        let old = prepared(&deck, ask("grows", &known, &feature(), &shown, true));
+        let lead = |run| {
+            let from = start(&deck, "claude", Some(seat_of(run, 0, "lead")), None)?;
+            Ok::<_, String>(from.unwrap().new_branches.unwrap().names)
+        };
+        let tester = |names: &[String]| names.iter().any(|name| name.ends_with("/tester"));
+        assert!(!tester(&lead(&old).unwrap()));
+
+        let (before, after) = TEAM.split_once("name = \"coder\"").unwrap();
+        let role = "name = \"tester\"\ncommand = \"codex\"\n[[orchestrations.roles]]\n";
+        let grown = format!("{before}{role}name = \"coder\"{after}");
+        let known = read("grows", 'b', &feature(), &grown, &[]);
+        let shown = view(&deck, &known, &feature());
+        let new = prepared(&deck, ask("grows", &known, &feature(), &shown, true));
+
+        let last = |run: &PreparedRepositoryStart| {
+            let file = Path::new(&run.project_dir);
+            team_in(file, "feature").unwrap().roles.len()
+        };
+        assert_eq!(last(&new), last(&old) + 1);
+        let refused = start(
+            &deck,
+            "codex",
+            Some(seat_of(&old, last(&old), "tester")),
+            None,
+        );
+        assert_eq!(refused, Err(NOT_THE_RUNS.into()));
+        let waits = lead(&old).unwrap_err();
+        assert!(waits.contains("role tester is gone"), "{waits}");
+        assert!(tester(&lead(&new).unwrap()));
+    }
+
+    /// Scenario: Two workers join a running team under names that give one branch: the first gets it, the second is refused and the refusal names both, and the first gets its own again when it comes back. A worker that joined and whose host said nothing yet is in no list at the close.
+    #[spec("substrate/branches/003")]
+    #[test]
+    fn branches_003_two_workers_never_share_a_branch() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let deck = crate::agent_pty::cluster_registry_for_test(dir.path());
+        deck.set_cluster_state(ClusterState::open(&dir.path().join("state")).unwrap());
+        let known = read("shared", 'a', &feature(), CONFIG, &[]);
+        let shown = view(&deck, &known, &feature());
+        let run = prepared(&deck, ask("shared", &known, &feature(), &shown, true));
+        let joins = |role: &str| start(&deck, "codex", Some(seat_of(&run, 1, role)), None);
+        let own = |role: &str| joins(role).unwrap().unwrap().new_branches.unwrap().names;
+        let first = own("coder 2");
+        let refused = joins("coder-2").unwrap_err();
+        assert!(
+            refused.contains("role coder 2 and role coder-2"),
+            "{refused}"
+        );
+        assert_eq!(own("coder 2"), first);
+
+        let id = deck.insert_idle_member_for_test("lead", "o-1", true);
+        deck.set_test_member_orchestration_cwd(&id, run.project_dir.clone());
+        assert_eq!(left_branches(&deck, &["lead".into()]), None);
+    }
+
+    /// Scenario: The hosts of a team report what became of their branches, and the close question lists only that. The orchestrator's push has no answer: its branches are named as possibly there, with no command, and once they are created the command names them and still does when a later host asks again. A late worker whose name is taken is in no list, nor is a branch somebody else made again, nor any of a claim that was refused.
+    #[spec("substrate/branches/003")]
+    #[test]
+    fn branches_003_the_close_lists_what_the_hosts_said_was_created() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let deck = crate::agent_pty::cluster_registry_for_test(dir.path());
+        deck.set_cluster_state(ClusterState::open(&dir.path().join("state")).unwrap());
+        let known = read("reports", 'a', &feature(), TEAM, &[]);
+        let shown = view(&deck, &known, &feature());
+        let run = prepared(&deck, ask("reports", &known, &feature(), &shown, true));
+        let asked = |command: &str, at, role: &str| {
+            let started = start(&deck, command, Some(seat_of(&run, at, role)), None);
+            started.unwrap().unwrap().new_branches.unwrap().names
+        };
+        let id = deck.insert_idle_member_for_test("lead", "o-1", true);
+        deck.set_test_member_orchestration_cwd(&id, run.project_dir.clone());
+        let state = dir.path().join("state");
+        let says = branch_saver(&state, Some(&seat_of(&run, 0, "lead"))).unwrap();
+        let left = || left_branches(&deck, &["lead".into()]);
+        let unsure = |names: &[String]| BranchReport {
+            unsure: names.to_vec(),
+            ..BranchReport::default()
+        };
+        let not_ours = |names: &[String]| BranchReport {
+            not_ours: names.to_vec(),
+            ..BranchReport::default()
+        };
+
+        let team = asked("claude", 0, "lead");
+        assert_eq!(left(), None);
+        says(&unsure(&team));
+        let now = left().unwrap();
+        assert_eq!(
+            (now.base.clone(), now.unconfirmed.clone()),
+            (None, team.clone())
+        );
+        assert!(now.delete_command().is_empty());
+        assert!(now.note().contains("could not confirm") && now.note().contains(&team[1]));
+        says(&not_ours(&team));
+        assert_eq!(left(), None);
+
+        says(&BranchReport {
+            created: team.clone(),
+            ..BranchReport::default()
+        });
+        says(&unsure(&team));
+        let late = asked("codex", 1, "late");
+        says(&unsure(&late));
+        assert_eq!(left().unwrap().unconfirmed, late);
+        says(&not_ours(&late));
+        let now = left().unwrap();
+        assert_eq!(now.url, "https://github.com/acme/reports");
+        assert_eq!(
+            (now.base, now.branches),
+            (Some(team[0].clone()), team.clone())
+        );
+        assert!(now.unconfirmed.is_empty());
+
+        says(&not_ours(&team[..1]));
+        let now = left().unwrap();
+        assert_eq!((now.base.clone(), &now.branches[..]), (None, &team[1..]));
+        assert!(!now.note().contains("finished work"));
+        // Closing a worker leaves the team's branches in use.
+        let coder = deck.insert_idle_member_for_test("coder", "o-1", false);
+        deck.set_test_member_orchestration_cwd(&coder, run.project_dir.clone());
+        assert_eq!(left_branches(&deck, &["coder".into()]), None);
+        assert!(branch_saver(&state, None).is_none());
     }
 
     /// Scenario: The lead of a team prepared from a repository lost its conversation. The deck tells it its role and its task again, from what it keeps with the run; the coder is told nothing, and neither is a lead whose folder is not a run's.

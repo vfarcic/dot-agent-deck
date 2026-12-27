@@ -123,7 +123,7 @@ fn trust_008_a_team_from_a_branch_starts_at_the_commit_a_person_approved() {
     no_agent(socket);
 }
 
-/// Scenario: A team from a repository works as its messages tell it, each command typed into its agents' panes as it is written there. The lead switches to the base branch and pushes a plan; the coder, which starts fresh for every task, fetches the plan as its task says, commits and pushes, and the report has the lead merge the work and delete the coder's branch. The lead then gives a second task: the coder, in the same clone, fetches the lead's new work, still has the file its first task left uncommitted, and its branch is there again. Closing the team lists the branches the run made, and the command shown deletes them.
+/// Scenario: A team from a repository works as its messages tell it, each command typed into its agents' panes as it is written there. The lead switches to the base branch and pushes a plan; the coder, which starts fresh for every task, fetches the plan as its task says, commits and pushes, and the report has the lead merge the work and delete the coder's branch. The lead then gives a second task, which the same clone does with its first task's uncommitted file still in it, and the command that closing the team shows deletes the run's branches.
 #[spec("substrate/branches/007")]
 #[test]
 fn branches_007_a_team_hands_its_work_over_as_its_messages_say() {

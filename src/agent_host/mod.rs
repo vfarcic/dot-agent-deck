@@ -666,6 +666,11 @@ impl Host {
                         });
                     }
                 }
+                Inbound::Control(Frame::RingKeys { req }) => {
+                    let link = Arc::clone(&self.link);
+                    self.agent
+                        .ring_keys(req, move |reply| link.control(Frame::RingKeysReply(reply)));
+                }
                 Inbound::Control(Frame::NetAllow(allow)) => self.net.set_allow(allow),
                 Inbound::Control(Frame::Repository(ask)) => {
                     // PRD #2662 M9f: a fetch can take minutes, so not here.

@@ -68,6 +68,7 @@ mod conns;
 mod mode;
 mod net;
 mod procs;
+mod ring_keys;
 
 pub use conns::AgentAttachService;
 #[cfg(test)]
@@ -287,6 +288,9 @@ pub struct RemoteLaunch {
     saved_host: Option<crate::substrate::cluster_state::SavedHost>,
     /// PRD #2662 M9a: told how the agent's card stands ([`Self::on_status`]).
     statuses: Mutex<Option<StatusSaver>>,
+    /// PRD #2662 M9f: told what became of the branches the agent's host
+    /// creates ([`Self::on_branches`]); shared with its session.
+    branches: BranchSavers,
     /// PRD #2662 M9a (final review, finding 3): the revision of the last
     /// status saved ([`Self::save_status`]); held while one is saved.
     status_revision: Mutex<u64>,
@@ -524,6 +528,7 @@ impl RemoteLaunch {
             on_attached: Mutex::new(None),
             saved_host: None,
             statuses: Mutex::default(),
+            branches: BranchSavers::default(),
             status_revision: Mutex::new(0),
             unconfirmed: Vec::new(),
             restarted: Restarted::default(),
@@ -593,6 +598,12 @@ impl RemoteLaunch {
     /// ([`Self::save_status`]).
     pub fn on_status(&self, saver: StatusSaver) {
         *self.statuses.lock().unwrap_or_else(|e| e.into_inner()) = Some(saver);
+    }
+
+    /// PRD #2662 M9f: told each report of the agent's host on the branches it
+    /// creates ([`crate::agent_link::frame::Checkout::new_branches`]).
+    pub(crate) fn on_branches(&self, saver: BranchSaver) {
+        *self.branches.lock().unwrap_or_else(|e| e.into_inner()) = Some(saver);
     }
 
     /// PRD #2662 M9a (re-review of M9a part 2, finding 1): the agent's card
@@ -922,6 +933,7 @@ impl RemoteLaunch {
                 adopt_unconfirmed: self.unconfirmed.clone(),
                 restarted: Arc::clone(&self.restarted),
                 start_failure: Arc::clone(&self.start_failure),
+                branches: Arc::clone(&self.branches),
                 fate: Arc::clone(&self.fate),
                 #[cfg(test)]
                 start_steps: self.start_steps.clone(),
@@ -1390,6 +1402,7 @@ impl RemoteLaunch {
                 adopt_unconfirmed: Vec::new(),
                 restarted: Arc::clone(&self.restarted),
                 start_failure: Arc::clone(&self.start_failure),
+                branches: Arc::clone(&self.branches),
                 fate: Arc::clone(&self.fate),
                 #[cfg(test)]
                 start_steps: self.start_steps.clone(),
@@ -1432,6 +1445,7 @@ impl RemoteLaunch {
         let reads_last_line = Some(Arc::clone(&reader.last_line));
         *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(mode::Terminal {
             mode: Arc::clone(&session.core.mode),
+            keys: Arc::clone(&session.core.keys),
             core: Arc::downgrade(&session.core),
             generation,
         }));
@@ -1575,6 +1589,8 @@ struct Core {
     /// PRD #2662 M3: the host's answers about its terminal, for the
     /// doorbell ([`mode::ModeEvidence`]).
     mode: Arc<mode::ModeEvidence>,
+    /// Its answers about its Codex's key bindings ([`ring_keys::KeysAsker`]).
+    keys: Arc<ring_keys::KeysAsker>,
     /// PRD #2662 M4: the daemon's questions about the host's processes, for
     /// the sleep check ([`procs::ProcsAsker`]).
     procs: Arc<procs::ProcsAsker>,
@@ -1631,6 +1647,8 @@ struct Core {
     /// ([`RemoteLaunch::start_error`]). Set and cleared under [`Self::gens`]'s
     /// lock, so it speaks of the newest generation.
     start_failure: StartFailure,
+    /// PRD #2662 M9f: its launch's ([`RemoteLaunch::on_branches`]).
+    branches: BranchSavers,
     /// PRD #2662 M9b: its launch's ([`Fate`]).
     fate: Arc<Fate>,
     /// Test seam ([`StartStep`]).
@@ -1693,6 +1711,10 @@ type OnAttached = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
 pub type StatusSaver =
     Arc<dyn Fn(&str, &crate::substrate::cluster_state::SavedStatus) + Send + Sync>;
 
+/// PRD #2662 M9f: keeps what a host reports of the branches it creates.
+pub(crate) type BranchSaver = Arc<dyn Fn(&super::frame::BranchReport) + Send + Sync>;
+type BranchSavers = Arc<Mutex<Option<BranchSaver>>>;
+
 /// PRD #2662 M9a: the generation taken back after the deck restarted, and its
 /// unconfirmed messages ([`RemoteLaunch::restarted`]).
 type Restarted = Arc<Mutex<Option<(u32, crate::agent_pty::RestartedView)>>>;
@@ -1714,6 +1736,8 @@ struct OpenExtras {
     restarted: Restarted,
     /// Where the session records why the agent never started.
     start_failure: StartFailure,
+    /// Who keeps what the host reports of its branches.
+    branches: BranchSavers,
     /// What decides whether the host is kept ([`Fate`]).
     fate: Arc<Fate>,
     #[cfg(test)]
@@ -2002,6 +2026,7 @@ impl LinkSession {
         };
         let end = Arc::new(LinkEnd::new(Bound::DAEMON));
         let mode = Arc::new(mode::ModeEvidence::new(Arc::clone(&end)));
+        let keys = Arc::new(ring_keys::KeysAsker::new(Arc::clone(&end)));
         let procs = Arc::new(procs::ProcsAsker::new(Arc::clone(&end)));
         let core = Arc::new(Core {
             transport,
@@ -2035,6 +2060,7 @@ impl LinkSession {
             #[cfg(test)]
             adopt_hook: Mutex::new(None),
             mode,
+            keys,
             procs,
             sleeper,
             sleep: Mutex::new(SleepState::default()),
@@ -2050,6 +2076,7 @@ impl LinkSession {
             on_attached: Mutex::new(extras.on_attached),
             adopt_generation: extras.adopt_generation,
             start_failure: extras.start_failure,
+            branches: extras.branches,
             fate: extras.fate,
             #[cfg(test)]
             start_steps: extras.start_steps,
@@ -3212,6 +3239,7 @@ impl Core {
                 Ok((ws, in_applied)) => {
                     attached_once = true;
                     self.mode.connected();
+                    self.keys.connected(true);
                     self.procs.connected();
                     self.set_pump_up(true);
                     self.set_link(LinkState::Connected);
@@ -3226,6 +3254,7 @@ impl Core {
                     };
                     self.set_pump_up(false);
                     self.mode.disconnected();
+                    self.keys.connected(false);
                     self.procs.disconnected();
                     match pumped {
                         Pumped::Stop => break,
@@ -3648,6 +3677,13 @@ impl Core {
                     signal,
                     error,
                 })) => self.exited(generation, code, signal, error).await,
+                Inbound::Seq(Sequenced::Event(Event::Branches { report, .. })) => {
+                    let saver = self.branches.lock().unwrap_or_else(|e| e.into_inner());
+                    let saver = saver.clone();
+                    if let Some(saver) = saver {
+                        saver(&report);
+                    }
+                }
                 Inbound::Seq(Sequenced::Event(event @ Event::Hook { .. })) => {
                     self.hook_from_host(event).await
                 }
@@ -3691,6 +3727,7 @@ impl Core {
                     );
                 }
                 Inbound::Control(Frame::ModeReply(reply)) => self.mode.reply(reply),
+                Inbound::Control(Frame::RingKeysReply(reply)) => self.keys.reply(reply),
                 Inbound::Control(Frame::NetBlocked(table)) => {
                     if self.net.set_blocked(table) {
                         self.poke_watcher();
