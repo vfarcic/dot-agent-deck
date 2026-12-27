@@ -79,12 +79,22 @@ It warns when your command or script calls the agent by its full path, replaces 
 
 - **A restored unit reports only to the agent that dispatched it.** If that agent is gone, the report is kept and listed with the unit in Interrupted work.
 - **Claude Code may ask for permissions again** after a restore, even when started to skip them. Answer them in its pane.
-- **Antigravity is restored with a debug log**: the deck empties the file your command names with `--log-file` (or uses one of its own) before the restore, as Antigravity does when it starts.
+- **Antigravity is restored with a debug log**: the deck empties the file your command names with `--log-file` (or uses one of its own) before the restore.
 - **A prompt on the agent's command line is sent again**, such as `claude "fix the login tests"`.
-- **The old agent must be gone.** The deck restores only when it can confirm the stopped agent is no longer running, so two copies do not write to one conversation.
+- **The old agent must be gone.** The deck restores only when it can confirm the stopped agent is no longer running.
 - **The deck checks again when you choose**: the worktree must still be there and no newer agent may work in the folder. Start over is refused while the branch has an open pull request.
 - **Start over must start a new conversation.** A command with `--continue`, `--resume` or `codex resume` is refused for Start over; remove that option, or restore instead.
 - **One at a time.** While one restore or start-over is starting its agent, another is refused with `Refused: another restore or start over is in progress. …`.
+
+### When an agent asks you something first
+
+Claude Code and Codex can ask whether to trust the folder before a conversation starts; Codex can also ask about an update or its hooks. A restored or started-over agent that asks keeps running until you answer, while other agents come back.
+
+The desktop app, the TUI and `interrupted restore` answer `Started <agent>, and it is waiting for your answer in its pane, …`. Open its pane and answer. The agent then gets its message about the restart and carries on as after any restore.
+
+- Until then the item stays listed, and its details say `Started again, and waiting for your answer in its pane.` `interrupted show` and `daemon status` say so too. The item cannot be restored, dismissed or reclaimed meanwhile.
+- If you say no, exit the agent, close its pane or stop the deck, the item offers what it offered before.
+- The deck does not recognise other agents' startup questions: one not back in its conversation in 30 seconds is stopped and reported as not restored.
 
 ### When an agent is not restored
 
@@ -95,7 +105,7 @@ When a check fails the deck starts nothing, and when the agent it started did no
 | The agent cannot be restored with its conversation yet | Use **Start over in this worktree**. |
 | The deck does not know which conversation the agent was in | Use Start over. |
 | The deck tried to restore the agent's conversation and could not | Use Start over, or dismiss the item. |
-| The agent stopped to ask you something as it started, such as whether to trust its folder | Start the agent yourself in that folder, answer the question and exit the agent, then choose the same action again: Restore is still offered. |
+| The agent asked you something as it started, and ended before its conversation came back | Try again, and answer the question in its pane ([When an agent asks you something first](#when-an-agent-asks-you-something-first)). |
 | The deck has no record of how the agent was started, or which folder it ran in | Dismiss the item, and start the agent yourself in its folder. |
 | The deck cannot confirm the old agent has stopped | Use Start over, or dismiss the item. |
 | The old agent is still running, or another agent is in this conversation now | Stop that agent, then restore again. |

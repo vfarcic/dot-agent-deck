@@ -324,39 +324,58 @@ pub const WAITER_REWAKE_SUMMARY: &str = "✉ dot-agent-deck message";
 /// by [`HOOK_COMMAND_SUFFIX`].
 const WAITER_COMMAND_SUFFIX: &str = "inbox wait --agent claude-code";
 
-/// PRD #1666 review SF-2: whether Claude Code's settings — the file the
-/// installer writes ([`settings_path`]) — carry the deck's native waiter on
+/// PRD #1666 review SF-2: whether the settings of the Claude Code running
+/// this hook ([`running_claude_settings`]) carry the deck's native waiter on
 /// `SessionStart`. Only then does a waiter arm, so only then does the
 /// `SessionStart` hook announce Native: below [`CLAUDE_ASYNC_REWAKE_MIN`] the
 /// installer writes no waiter, and an announcement would only hold the first
 /// doorbell for the arm grace. A missing, unreadable, oversized or malformed
 /// file reads as no waiter.
 pub fn claude_waiter_installed() -> bool {
+    running_claude_settings().is_some_and(|text| settings_have_waiter(&text, "SessionStart"))
+}
+
+/// Issue #2971: [`claude_waiter_installed`] for the waiter armed when a turn
+/// ends (`Stop`): the one that takes the messages waiting while a prompt the
+/// user typed runs. Settings can keep one of the two and lose the other.
+pub fn claude_turn_end_waiter_installed() -> bool {
+    running_claude_settings().is_some_and(|text| settings_have_waiter(&text, "Stop"))
+}
+
+/// The user settings of the Claude Code this process is a hook of: those in
+/// its `CLAUDE_CONFIG_DIR`, which a hook inherits, else the file the installer
+/// writes ([`settings_path`]). `None` when it cannot be read or is oversized.
+fn running_claude_settings() -> Option<String> {
     /// Claude Code's settings are small; anything larger is not read.
     const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
-    let Ok(file) = std::fs::File::open(settings_path()) else {
-        return false;
-    };
+    let path = claude_settings_in(std::env::var_os("CLAUDE_CONFIG_DIR"));
+    let file = std::fs::File::open(path).ok()?;
     let mut text = String::new();
-    if std::io::Read::read_to_string(
+    std::io::Read::read_to_string(
         &mut std::io::Read::take(file, MAX_SETTINGS_BYTES + 1),
         &mut text,
     )
-    .is_err()
-        || text.len() as u64 > MAX_SETTINGS_BYTES
-    {
-        return false;
-    }
-    settings_have_waiter(&text)
+    .ok()?;
+    (text.len() as u64 <= MAX_SETTINGS_BYTES).then_some(text)
 }
 
-/// [`claude_waiter_installed`] for the settings text `text`.
-fn settings_have_waiter(text: &str) -> bool {
+/// The settings file of a Claude Code whose `CLAUDE_CONFIG_DIR` is
+/// `config_dir`; an empty one counts as unset.
+fn claude_settings_in(config_dir: Option<std::ffi::OsString>) -> PathBuf {
+    config_dir
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(settings_path, |dir| {
+            PathBuf::from(dir).join("settings.json")
+        })
+}
+
+/// Whether the settings text `text` carries the deck's waiter on `hook`.
+fn settings_have_waiter(text: &str, hook: &str) -> bool {
     let Ok(mut settings) = serde_json::from_str::<Value>(text) else {
         return false;
     };
     read_exec_form_as_commands(&mut settings);
-    settings["hooks"]["SessionStart"]
+    settings["hooks"][hook]
         .as_array()
         .into_iter()
         .flatten()
@@ -2988,7 +3007,8 @@ mod tests {
             handlers.iter().filter(|h| **h == waiter).count(),
             WAITER_HOOK_TYPES.len()
         );
-        assert!(settings_have_waiter(&settings.to_string()));
+        assert!(settings_have_waiter(&settings.to_string(), "SessionStart"));
+        assert!(settings_have_waiter(&settings.to_string(), "Stop"));
         assert_eq!(settings["hooks"]["PreToolUse"][0], users[0]);
 
         let once = settings.clone();
@@ -3657,27 +3677,37 @@ mod tests {
         );
     }
 
-    /// PRD #1666 review SF-2: the waiter is found on SessionStart by its
-    /// command suffix, whatever executable spelling precedes it.
+    /// PRD #1666 review SF-2: the waiter is found by its command suffix,
+    /// whatever executable spelling precedes it, and only on the hook asked
+    /// about (issue #2971).
     #[test]
-    fn settings_have_waiter_reads_only_a_session_start_waiter() {
+    fn settings_have_waiter_reads_only_the_hook_it_is_asked_about() {
         let with = |event: &str, command: &str| {
             json!({"hooks":{event:[{"hooks":[{"type":"command","command":command}]}]}}).to_string()
         };
-        assert!(settings_have_waiter(&with(
-            "SessionStart",
-            "'/opt/my deck/dot-agent-deck' inbox wait --agent claude-code"
-        )));
-        assert!(!settings_have_waiter(&with(
-            "SessionStart",
-            "/opt/dot-agent-deck hook --agent claude-code"
-        )));
-        assert!(!settings_have_waiter(&with(
-            "Stop",
-            "/opt/dot-agent-deck inbox wait --agent claude-code"
-        )));
-        assert!(!settings_have_waiter("not json"));
-        assert!(!settings_have_waiter("{}"));
+        let waiter = "'/opt/my deck/dot-agent-deck' inbox wait --agent claude-code";
+        for (hook, other) in [("SessionStart", "Stop"), ("Stop", "SessionStart")] {
+            assert!(settings_have_waiter(&with(hook, waiter), hook));
+            assert!(!settings_have_waiter(&with(hook, waiter), other));
+            assert!(!settings_have_waiter(
+                &with(hook, "/opt/dot-agent-deck hook --agent claude-code"),
+                hook
+            ));
+            assert!(!settings_have_waiter("not json", hook));
+            assert!(!settings_have_waiter("{}", hook));
+        }
+    }
+
+    /// Issue #2971: a hook reads the settings of the Claude Code that runs it,
+    /// not the default ones, when that one was given its own directory.
+    #[test]
+    fn a_claude_with_its_own_config_dir_is_read_there() {
+        assert_eq!(
+            claude_settings_in(Some("/work/claude".into())),
+            PathBuf::from("/work/claude/settings.json")
+        );
+        assert_eq!(claude_settings_in(Some("".into())), settings_path());
+        assert_eq!(claude_settings_in(None), settings_path());
     }
 
     /// Issue #2663 review E: [`claude_presence_at`] tells a configuration

@@ -239,6 +239,14 @@ pub(crate) fn snapshot(
         &kept.reports,
     );
     list.incomplete |= kept.incomplete;
+    // Issue #3029: the agents a restore or start over started that wait at a
+    // question of their own.
+    let waiting = crate::agent_restore::waiting_agents();
+    if !waiting.is_empty() {
+        for agent in list.items.iter_mut().flat_map(|item| &mut item.agents) {
+            agent.waiting = waiting.get(&agent.attempt).cloned();
+        }
+    }
     Ok(Snapshot {
         list,
         read,
@@ -819,6 +827,9 @@ async fn reclaim_with(
     // Issue #2780: nor is a worktree the restart's own restore is about to
     // start agents in, this item's or (PR #2785 review) another's whose
     // folder is inside it.
+    if item.agents.iter().any(|agent| agent.waiting.is_some()) {
+        return refuse(RefusalReason::WaitingForAnswer);
+    }
     let bringing = registry.auto_restore().still_bringing_back();
     if bringing.holds(&item) || bringing.holds_folder(&worktree, identity.0) {
         return refuse(RefusalReason::BeingRestored);
@@ -1051,6 +1062,11 @@ pub async fn dismiss(
         for item in targets {
             if bringing.holds(item) {
                 outcome.push_refused(item.id.to_string(), RefusalReason::BeingRestored);
+                continue;
+            }
+            // Issue #3029: nor one whose agent waits for the person's answer.
+            if item.agents.iter().any(|agent| agent.waiting.is_some()) {
+                outcome.push_refused(item.id.to_string(), RefusalReason::WaitingForAnswer);
                 continue;
             }
             if close_all(&journal, &sets.works_under(&item.id), CloseHow::Dismissed) {

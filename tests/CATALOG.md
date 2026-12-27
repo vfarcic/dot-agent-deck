@@ -2774,20 +2774,20 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a real Codex (`journal/restore/017`), a lock held under `flock`, or the automatic restore (the confirmation is the same `confirm`).
 - **Platform coverage:** mac+linux (Unix).
 
-##### journal/restore/303 — A restore stopped at the agent's trust question can be tried again.
+##### journal/restore/303 — A restore waits at the agent's trust question until it is answered.
 
-- **Layer:** L2 headless `daemon serve`, restarted with an 8-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Layer:** L2 headless `daemon serve` and CLI, restarted with a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic `claude` with `trust-question`: it writes the OSC 7501 bytes measured at Claude Code 2.1.353's folder-trust question and reports no conversation until the sentinel is removed.
-- **Asserts:** a restore whose time runs out at the question answers `startup-question`, stops the agent, sends nothing and leaves the item with verdict `resume` (issue #3023); so does one whose question is answered with the conversation not reported in the time left; with the question answered, the same restore brings the agent back with its restart note and the item leaves the list.
-- **Does not assert:** a real Claude Code; Codex's startup questions; the agent being kept while it waits, which it is not.
+- **Asserts:** the restore answers `waiting` with the agent; the item stays listed with it, and `interrupted show` and `daemon status` say so; a second restore of it is refused `already-restoring` and a dismissal `waiting-for-answer`; another agent is restored meanwhile; after more than the bound, answering brings the same agent back with its restart note and the item leaves the list.
+- **Does not assert:** a real Claude Code; Codex's startup questions.
 - **Platform coverage:** mac+linux.
 
-##### journal/restore/304 — Automatic restore and Start over name the startup question too.
+##### journal/restore/304 — Automatic restore and Start over wait at the startup question too.
 
-- **Layer:** L2 headless `daemon serve` with automatic restore on and a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** the 303 stand-in, asking throughout.
-- **Asserts:** the automatic restore's outcome is `not_restored` with reason `startup-question` and the item's verdict stays `resume`; a Start over stopped at the question answers `startup-question`, sends nothing and leaves the verdict `resume`.
-- **Does not assert:** the notice either client shows for it (the shared sentence is pinned by `journal/restore/009`).
+- **Layer:** L2 headless `daemon serve`, with automatic restore on for the first test, and a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 303 stand-in, and a Codex stand-in for one Start over.
+- **Asserts:** the automatic restore settles with outcome `waiting`, which becomes `restored` once the question is answered; a Start over answers `waiting` and, once answered, runs in a conversation of its own; the item leaves the list in both. A Codex start over, which reports no conversation before a prompt, answers `waiting` too: declined, the item is offered as before; answered, the new agent runs and the item leaves the list.
+- **Does not assert:** the notice either client shows for it (the shared sentences are pinned by the desktop's word-for-word tests).
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/310 — A dispatched unit interrupted again keeps its task.
@@ -2813,6 +2813,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** the lead's outcome offers Send saved task, which is refused with its reason while the team's orchestration is not in the folder's configuration, and otherwise gives it its role, team and task once; a second send is refused, and the next restart does not offer the first lead again. Unsent and interrupted again, the lead is offered in one place, and Start over there gives it its task (issue #3025).
 - **Does not assert:** the clients' buttons, which read the same `saved_task_held` as for a single unit.
 - **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/313 — An unanswered startup question costs nothing.
+
+- **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 303 stand-in, which exits on `trust-declined`.
+- **Asserts:** declining the question, closing the pane, and stopping or killing the daemon at it each leave the one item listed with verdict `resume`, nothing sent and no second item for the agent that waited; after declining and after a restart, restoring again brings back one agent.
+- **Does not assert:** an agent that outlives the killed daemon (`journal/restore/034`).
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/314 — An agent waiting for an answer is said, and not offered.
+
+- **Layer:** L1 (`tests/render_interrupted_work.rs`), and the desktop's component test in `desktop/src/components/InterruptedWork.test.tsx`.
+- **Agent:** none; an item whose agent carries `waiting`.
+- **Asserts:** the details say the agent was started again and waits for an answer, instead of its verdict; `s` (Restore in the desktop app) says so on the list, asks nothing and sends nothing.
+- **Does not assert:** the daemon's part (`journal/restore/303`).
+- **Platform coverage:** mac+linux+windows.
+
+##### journal/restore/315 — Real Claude Code waits at its trust question during a restore.
+
+- **Layer:** L2 with an attached TUI and the real 30-second bound, lane 2 (`tests/e2e_agent_restore_live.rs`).
+- **Agent:** Claude Code on Haiku, whose trust in the folder is taken back while the deck is stopped.
+- **Asserts:** `interrupted restore` answers that it waits; the real question is on screen and the agent still runs more than 40 seconds later; after Yes in its pane the same agent is in its conversation, acknowledges the restart note, and the item leaves the list.
+- **Does not assert:** Codex's questions during a restore (`startup-trust/live/002` covers the deck recognising one).
+- **Platform coverage:** mac+linux, developer machine only.
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
@@ -17168,7 +17192,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/claude/008 — Doorbell prompts fetch and inject queued content with or without the leading space.
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_claude.rs`), real UserPromptSubmit hook and daemon.
 - **Agent:** none (synthetic Claude parent; no credential).
-- **Asserts:** Both exact and leading-space-trimmed fixed doorbells produce UserPromptSubmit additionalContext containing the framed full body and acknowledge the right message; ordinary human prompts emit no injection.
+- **Asserts:** Both exact and leading-space-trimmed fixed doorbells produce UserPromptSubmit additionalContext containing the framed full body and acknowledge the right message. An ordinary human prompt emits no injection while nothing waits. With a message queued and no waiter in Claude's settings it injects that message, which is acknowledged, and stays the last user prompt on the card (issue #2971); so it does with a waiter on SessionStart alone, and with the waiter only in the default settings of a Claude that has its own `CLAUDE_CONFIG_DIR`. A finished background command's turn, a prompt Claude had scheduled, and a human prompt with the turn-end waiter installed inject nothing and the message stays queued.
 - **Does not assert:** Codex wiring or a real model turn; the trimmed spelling pins the shared scanner requirement for S7.
 - **Platform coverage:** mac+linux.
 
@@ -17259,7 +17283,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** L2 lane 2 (`tests/e2e_inbox_claude_live.rs`), the real TUI in a PTY with the deck run under `DOT_AGENT_DECK_DOORBELL_CLAUDE=0`, the Claude Code doorbell turned off.
 - **Agent:** Claude Code (Haiku).
 - **Asserts:** the cause is proved before the hold is read: the deck's log has a `pane release` line naming the installed release as latched, and, after the scratch pane's armed waiter is killed by its captured pid and none is armed, a `doorbell off` line naming `turned_off`; a missing latch line prints `SKIP:` naming what it saw, which `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` turns into a failure, and a missing `turned_off` line fails the test. For 20 seconds after that, no `doorbell rang` is logged and no doorbell line shows on the pane's screen, the last user prompt carries none, the directive task stays queued, and the card shows the cannot_type words. A short prompt typed into the pane with Enter then starts a turn, after which Haiku is handed the task: the sentinel is written once and the task acknowledged after one hand-over, not recorded as human history.
-- **Does not assert:** the doorbell switched on (`inbox/claude/014`), macOS process discovery, or which route hands the task over: an ordinary prompt's hook hands nothing over; the waiter armed when the typed prompt's turn ends did in issue #2390's runs (Claude Code 2.1.328, 2026-11-19), and Haiku may also fetch the task itself in that turn.
+- **Does not assert:** the doorbell switched on (`inbox/claude/014`), macOS process discovery, or which route hands the task over: with the waiter installed, an ordinary prompt's hook hands nothing over (without it, it does: `inbox/claude/061`); the waiter armed when the typed prompt's turn ends did in issue #2390's runs (Claude Code 2.1.328, 2026-11-19), and Haiku may also fetch the task itself in that turn.
 - **Platform coverage:** linux.
 - **Cost:** one or two cheap model turns.
 
@@ -17485,6 +17509,15 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** a pasted prompt or a slash command (Fast, `src/claude_interrupt.rs`, on recorded forms); the message hold (`inbox/claude/059`, `inbox/doorbell/071`); other agents.
 - **Platform coverage:** linux.
 - **Cost:** two cheap model turns, both cut short.
+
+##### inbox/claude/061 — Live: a Claude Code with no waiter gets its messages from the doorbell and from a typed prompt (issue #2971).
+- **Layer:** L2 real agent, lane 2 (PTY-attached, `tests/e2e_inbox_claude_live.rs`).
+- **Agent:** Claude Code, Haiku.
+- **Asserts:** with the deck's `inbox wait` handlers removed from Claude Code's settings, in a pane whose input box the deck doesn't check, a task posted before anyone typed is rung for and done. After a typed prompt's turn, the next task stays queued for ten seconds with no ring; one more typed prompt hands it over in that turn, with no ring, and it is done once. Both are in the transcript as the prompt hook's context, delivery 1.1, and the typed prompt stays the last user prompt and is what the card lists for that turn, not a second message label.
+- **Test:** `claude_061_live_without_a_waiter_the_doorbell_and_a_typed_prompt_deliver` in `tests/e2e_inbox_claude_live.rs`.
+- **Does not assert:** macOS itself (the unchecked box is stood in for by a command that names no agent), a schedule's launch, a nested `claude -p` (Fast, `a_nested_agents_prompt_is_told_from_the_panes_own` in `src/daemon.rs`), or a Claude Code from before 2.1.296.
+- **Platform coverage:** linux.
+- **Cost:** three cheap model turns.
 
 ##### inbox/claude/046 — Claude Code outside the deck's recorded process tree still takes and acknowledges its messages.
 - **Layer:** L2 real agent, lane 2 (PTY-attached).

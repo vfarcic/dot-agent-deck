@@ -126,10 +126,9 @@
 //! agent before anything is posted to it ([`stop_proven`]), writes
 //! `restore_failed` for the attempt (so the list offers Start over from then
 //! on) and answers `not-resumed`, or `not-stopped` when the stop could not be
-//! confirmed. An agent that ran out of that time at a question it asks before
-//! its session starts, such as whether to trust its folder, is stopped the
-//! same way but answered `startup-question`, with no `restore_failed`: Restore
-//! stays offered (issue #3023). A confirmed restore posts the restart note
+//! confirmed. An agent that asks a question before its session starts, such as
+//! whether to trust its folder, is kept running instead (issue #3029, "An
+//! agent that waits for an answer" below). A confirmed restore posts the restart note
 //! as the agent's first inbox message (reason `restart note`), then writes
 //! `attempt_restored{how: resumed}`. Once every agent the request selected
 //! was handled, `closed how=restored` is written on the item's works when a
@@ -160,6 +159,18 @@
 //! agent again and leaves the item listed (`task-not-delivered`). Then
 //! `attempt_restored{how: started_over}` and, on the same terms as a
 //! restore's close ([`settle_item`]), `closed how=started_over`.
+//!
+//! **An agent that waits for an answer** (issue #3029). Once a started agent
+//! is seen at its own startup question, the request answers that it is
+//! waiting ([`Started::Waiting`]) and gives up the restore lock, while the
+//! confirmation goes on in the background with the attempt's and the
+//! conversation's claims and the fence still held. [`Clock`] does not count
+//! the time at the question against [`CONFIRM_TIMEOUT`]. Before anything is
+//! recorded for the agent, confirmed or stopped, the restore lock is taken
+//! again; a daemon that is stopping, or a lock that cannot be taken, does not
+//! keep a failure from being recorded. A question declined, an agent that exits and a pane that is closed
+//! end as a failed start does; a daemon that dies meanwhile leaves the fence
+//! for the next one to settle.
 //!
 //! **Stopping an agent it started** ([`stop_proven`], audit F4, F4a,
 //! round-4 F5) kills every process in the POSIX session its leader leads (a
@@ -212,7 +223,7 @@ use crate::event::{AgentType, BroadcastMsg};
 use crate::interrupted_work::{
     CloseSets, GitFacts, InterruptedItem, ItemKind, MAX_ITEM_AGENTS, PrFact, Resolved, RestoreMode,
     RestoreOutcome, RestoreReason, RestoreRefusal, RestoreRefused, RestoreVerdict, RestoredAgent,
-    StartOverOutcome, resolve, still_interrupted,
+    StartOverOutcome, WaitingAgent, resolve, still_interrupted,
 };
 use crate::launch_records::{LaunchRecord, ProcessNotGone};
 #[cfg(any(unix, test))]
@@ -328,6 +339,39 @@ static REQUESTS: LazyLock<tokio::sync::Semaphore> =
 struct Held {
     attempts: HashSet<AttemptId>,
     sessions: HashSet<String>,
+    /// Issue #3029: of `attempts`, the ones whose new agent waits at a
+    /// question of its own, with that agent. They stay held, for as long as
+    /// nobody answers, and do not count to [`MAX_PENDING_RESTORES`].
+    waiting: HashMap<AttemptId, Waiting>,
+}
+
+/// Issue #3029: an agent started for an attempt that waits at a question of
+/// its own, and the attempt it runs as.
+#[derive(Clone)]
+#[cfg_attr(not(unix), allow(dead_code))]
+struct Waiting {
+    agent: WaitingAgent,
+    to: Option<AttemptId>,
+}
+
+/// Issue #3029: the agent that waits at a question of its own for each
+/// attempt this daemon started one for.
+pub(crate) fn waiting_agents() -> HashMap<AttemptId, WaitingAgent> {
+    let held = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    held.waiting
+        .iter()
+        .map(|(attempt, waiting)| (attempt.clone(), waiting.agent.clone()))
+        .collect()
+}
+
+/// Issue #3029: each waiting agent's own attempt, and the one it was started
+/// for: the pairs an `attempt_restored` will name once it is confirmed.
+fn waiting_successors() -> Vec<(AttemptId, AttemptId)> {
+    let held = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    held.waiting
+        .iter()
+        .filter_map(|(from, waiting)| Some((waiting.to.clone()?, from.clone())))
+        .collect()
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -359,7 +403,7 @@ impl InFlight {
         {
             return Err(RestoreRefusal::SessionInUse);
         }
-        if held.attempts.len() >= MAX_PENDING_RESTORES {
+        if held.attempts.len() - held.waiting.len() >= MAX_PENDING_RESTORES {
             return Err(RestoreRefusal::TooManyPending);
         }
         held.attempts.insert(attempt.clone());
@@ -371,12 +415,19 @@ impl InFlight {
             session: session.map(str::to_string),
         })
     }
+
+    /// Issue #3029: the agent started for it waits at a question of its own.
+    fn wait(&self, waiting: Waiting) {
+        let mut held = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        held.waiting.insert(self.attempt.clone(), waiting);
+    }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
         let mut held = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
         held.attempts.remove(&self.attempt);
+        held.waiting.remove(&self.attempt);
         if let Some(session) = &self.session {
             held.sessions.remove(session);
         }
@@ -1368,7 +1419,14 @@ fn prepare(
     // Round 5 (R1, R2): the fences the journal could not hold.
     let markers = claim::Markers::read(state_dir);
     let works = CloseSets::build(&snap.read).works_under(&item.id);
-    let sessions = Sessions::of(&snap.read);
+    let waiting = waiting_successors();
+    let mut sessions = Sessions::of(&snap.read);
+    // Issue #3029: an agent waiting at its own question took the place of the
+    // one it was started for, as its successor link will say, so a teammate
+    // that worked beside that one is not refused for it.
+    for (to, from) in &waiting {
+        sessions.restored_from.entry(to).or_insert(from);
+    }
     let live = |run: &str| journal.run_is_live(run);
     // Issue #2751: a request naming no agent restores the ones a reply of
     // the item shows, its first [`MAX_ITEM_AGENTS`], the interrupted ones
@@ -1405,6 +1463,13 @@ fn prepare(
         .into_iter()
         .map(|agent| {
             let agent = agent?;
+            // Issue #3029: its new agent waits for the person's answer.
+            if waiting.iter().any(|(_, from)| *from == agent.attempt) {
+                return Err(RestoreRefused::new(
+                    Some(agent.attempt.clone()),
+                    RestoreRefusal::AlreadyRestoring,
+                ));
+            }
             let mut target = check_agent(
                 &sessions, &markers, &live, &launches, &works, &item, agent, want,
             )
@@ -2034,7 +2099,7 @@ pub async fn restore(
             .push(RestoreRefused::new(None, RestoreRefusal::AgentCaller));
         return outcome;
     }
-    restore_as(daemon, id, attempts, mode, dry_run, false).await
+    restore_as(daemon, id, attempts, mode, dry_run, false, None).await
 }
 
 /// PRD #1790: [`restore`] for the daemon's own automatic restore after its
@@ -2045,8 +2110,18 @@ pub(crate) async fn restore_automatically(
     daemon: Daemon<'_>,
     id: String,
     attempts: Vec<String>,
+    late: &Late,
 ) -> RestoreOutcome {
-    restore_as(daemon, id, attempts, RestoreMode::Only, false, true).await
+    restore_as(
+        daemon,
+        id,
+        attempts,
+        RestoreMode::Only,
+        false,
+        true,
+        Some(late),
+    )
+    .await
 }
 
 /// [`restore`] past its caller check; `auto` for the daemon's own restore.
@@ -2057,6 +2132,7 @@ async fn restore_as(
     mode: RestoreMode,
     dry_run: bool,
     auto: bool,
+    late: Option<&Late>,
 ) -> RestoreOutcome {
     let mut outcome = RestoreOutcome {
         dry_run,
@@ -2150,7 +2226,7 @@ async fn restore_as(
         {
             break;
         }
-        match start(
+        match start_or_wait(
             &daemon,
             &journal,
             &item.id,
@@ -2158,10 +2234,22 @@ async fn restore_as(
             Some(mode),
             dry_run,
             auto,
+            true,
         )
         .await
         {
             Started::Would(attempt) => outcome.would_restore.push(attempt),
+            Started::Waiting(agent, end) => {
+                // e2e only: as for one that is back, below.
+                #[cfg(feature = "e2e")]
+                if auto {
+                    crate::task_completion::e2e_seams::pause("auto-restore-member-started").await;
+                }
+                if let Some(late) = late {
+                    late.push(agent.attempt.clone(), end);
+                }
+                outcome.waiting.push(agent);
+            }
             Started::Done(agent, done) => {
                 outcome.restored.push(agent);
                 // e2e only: one agent of the batch is back, the next not begun.
@@ -2220,7 +2308,7 @@ pub async fn start_over(
             ..StartOverOutcome::default()
         };
     }
-    start_over_as(daemon, id, attempt, dry_run, false).await
+    start_over_as(daemon, id, attempt, dry_run, false, None).await
 }
 
 /// PRD #1790: [`start_over`] for the daemon's own automatic restore, never
@@ -2231,8 +2319,9 @@ pub(crate) async fn start_over_automatically(
     daemon: Daemon<'_>,
     id: String,
     attempt: String,
+    late: &Late,
 ) -> StartOverOutcome {
-    start_over_as(daemon, id, attempt, false, true).await
+    start_over_as(daemon, id, attempt, false, true, Some(late)).await
 }
 
 /// [`start_over`] past its caller check; `auto` for the daemon's own start.
@@ -2242,6 +2331,7 @@ async fn start_over_as(
     attempt: String,
     dry_run: bool,
     auto: bool,
+    late: Option<&Late>,
 ) -> StartOverOutcome {
     let refused = |refused: RestoreRefused, item: Option<String>| StartOverOutcome {
         dry_run,
@@ -2327,7 +2417,10 @@ async fn start_over_as(
     // PRD #1790 Stage 4: a team's worker started over between tasks is not
     // waiting for the unit's saved task; its one agent or its lead is.
     let held = auto && target.wants_task;
-    let started = start(&daemon, &journal, &item.id, target, None, dry_run, auto).await;
+    let started = start_or_wait(
+        &daemon, &journal, &item.id, target, None, dry_run, auto, !held,
+    )
+    .await;
     // PRD #1790 Stage 4: as after a restore.
     #[cfg(unix)]
     if matches!(started, Started::Done(..)) {
@@ -2341,6 +2434,17 @@ async fn start_over_as(
             item: item_id,
             ..StartOverOutcome::default()
         },
+        Started::Waiting(agent, end) => {
+            if let Some(late) = late {
+                late.push(agent.attempt.clone(), end);
+            }
+            StartOverOutcome {
+                dry_run,
+                waiting: Some(agent),
+                item: item_id,
+                ..StartOverOutcome::default()
+            }
+        }
         // PR #2646 review Q7: a dispatched unit started over on its own was
         // not sent its saved task, so it is closed only once a person sends
         // it ([`send_saved_task`]): should its agent exit first, the unit is
@@ -2731,7 +2835,191 @@ async fn acting_lock(_journal: &WorkJournal) -> Result<(), RestoreRefusal> {
 enum Started {
     Would(AttemptId),
     Done(RestoredAgent, Closing),
+    /// Issue #3029: the agent waits at a question of its own. The start goes
+    /// on in the background, and what it comes to is sent there.
+    Waiting(WaitingAgent, tokio::sync::oneshot::Receiver<Ended>),
     Refused(RestoreRefused),
+}
+
+/// Issue #3029: what a start whose agent waited at a question of its own came
+/// to.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) enum Ended {
+    Back(RestoredAgent),
+    Refused(RestoreRefusal),
+}
+
+/// Issue #3029: the starts of an automatic restore that wait at a question
+/// of their agent's own, each with where its end is sent.
+#[derive(Default)]
+pub(crate) struct Late(Mutex<HashMap<AttemptId, tokio::sync::oneshot::Receiver<Ended>>>);
+
+impl Late {
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn push(&self, attempt: AttemptId, end: tokio::sync::oneshot::Receiver<Ended>) {
+        let mut late = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        late.insert(attempt, end);
+    }
+
+    /// Where the end of `attempt`'s start is sent.
+    pub(crate) fn take(
+        &self,
+        attempt: &AttemptId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Ended>> {
+        let mut late = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        late.remove(attempt)
+    }
+}
+
+/// Off Unix nothing is started ([`start`]).
+#[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
+async fn start_or_wait(
+    daemon: &Daemon<'_>,
+    journal: &WorkJournal,
+    item: &WorkId,
+    target: Target,
+    mode: Option<RestoreMode>,
+    dry_run: bool,
+    auto: bool,
+    _settle: bool,
+) -> Started {
+    start(daemon, journal, item, target, mode, dry_run, auto).await
+}
+
+/// Issue #3029: [`start`], answered [`Started::Waiting`] as soon as the new
+/// agent is seen at a question it asks before its session starts. The start
+/// then goes on by itself, for as long as nobody answers, holding its claims
+/// and its fence but not the caller's restore lock, which it takes again to
+/// finish. When it ends confirmed it does what its caller does for any other:
+/// close the item (with `settle`) and join the agent to its team.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+async fn start_or_wait(
+    daemon: &Daemon<'_>,
+    journal: &WorkJournal,
+    item: &WorkId,
+    target: Target,
+    mode: Option<RestoreMode>,
+    dry_run: bool,
+    auto: bool,
+    settle: bool,
+) -> Started {
+    let (asked, waiting) = tokio::sync::oneshot::channel();
+    let park = Park::new(asked);
+    if dry_run {
+        return start(daemon, journal, item, target, mode, true, auto, &park).await;
+    }
+    let (ended, end) = tokio::sync::oneshot::channel();
+    let registry = Arc::clone(daemon.registry);
+    let state = daemon.state.clone();
+    let event_tx = daemon.event_tx.clone();
+    let journal = journal.clone();
+    let item = item.clone();
+    let mut task = tokio::spawn(async move {
+        let daemon = Daemon {
+            registry: &registry,
+            state: &state,
+            event_tx: &event_tx,
+        };
+        let started = start(&daemon, &journal, &item, target, mode, false, auto, &park).await;
+        if !park.waited() {
+            return Some(started);
+        }
+        let end = match started {
+            Started::Done(mut agent, closing) => {
+                agent.recorded = !settle || settle_item(&journal, &item, closing).await;
+                crate::team_restore::relink(&daemon, &journal).await;
+                tracing::info!(
+                    attempt = %agent.attempt,
+                    agent_id = %agent.agent_id,
+                    "restore: the agent that waited for an answer is back"
+                );
+                Ended::Back(agent)
+            }
+            Started::Refused(refused) => {
+                tracing::info!(
+                    attempt = ?refused.attempt,
+                    reason = ?refused.reason,
+                    "restore: the agent that waited for an answer did not come back"
+                );
+                Ended::Refused(refused.reason)
+            }
+            // Neither is an acting start's answer.
+            Started::Would(_) | Started::Waiting(..) => Ended::Refused(RestoreRefusal::Unknown),
+        };
+        // The restore lock `start` took again goes only now.
+        drop(park);
+        let _ = ended.send(end);
+        None
+    });
+    let refused = tokio::select! {
+        biased;
+        Ok(agent) = waiting => return Started::Waiting(agent, end),
+        done = &mut task => match done {
+            Ok(Some(started)) => return started,
+            Ok(None) => RestoreRefusal::Unknown,
+            Err(error) => match error.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(_) => RestoreRefusal::ShuttingDown,
+            },
+        },
+    };
+    Started::Refused(RestoreRefused::new(None, refused))
+}
+
+/// Issue #3029: how a start lets its caller go when its agent waits at a
+/// question of its own.
+#[cfg(unix)]
+struct Park {
+    asked: Mutex<Option<tokio::sync::oneshot::Sender<WaitingAgent>>>,
+    /// The restore lock, taken again to finish a start that waited.
+    lock: Mutex<Option<claim::RestoreLock>>,
+}
+
+#[cfg(unix)]
+impl Park {
+    fn new(asked: tokio::sync::oneshot::Sender<WaitingAgent>) -> Self {
+        Park {
+            asked: Mutex::new(Some(asked)),
+            lock: Mutex::new(None),
+        }
+    }
+
+    /// Whether its caller was let go.
+    fn waited(&self) -> bool {
+        self.asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+    }
+
+    /// Take the restore lock again for a start that waited, however long
+    /// other restores hold it. Nothing for one that did not, whose caller
+    /// holds the lock, nor for one that took it again already.
+    async fn relock(
+        &self,
+        registry: &AgentPtyRegistry,
+        journal: &WorkJournal,
+    ) -> Result<(), RestoreRefusal> {
+        let held = || self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.waited() || held().is_some() {
+            return Ok(());
+        }
+        loop {
+            if registry.is_shutting_down() {
+                return Err(RestoreRefusal::ShuttingDown);
+            }
+            match acting_lock(journal).await {
+                Err(RestoreRefusal::RestoreBusy) => tokio::time::sleep(CONFIRM_POLL).await,
+                Err(reason) => return Err(reason),
+                Ok(lock) => {
+                    *held() = Some(lock);
+                    return Ok(());
+                }
+            }
+        }
+    }
 }
 
 /// Start `target`: resumed when `mode` is set, started over otherwise. The
@@ -2759,7 +3047,8 @@ async fn start(
 /// every check runs again with them held ([`revalidate`]), Git and GitHub
 /// among them for a start that acts (audit S5); the folder is checked here,
 /// last before the spawn, and a dispatched unit's saved task is read through
-/// the held folder.
+/// the held folder. An agent seen at a question of its own lets the caller go
+/// through `park` ([`start_or_wait`]).
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn start(
@@ -2770,6 +3059,7 @@ async fn start(
     mode: Option<RestoreMode>,
     dry_run: bool,
     auto: bool,
+    park: &Park,
 ) -> Started {
     use std::os::fd::AsFd as _;
     let want = if mode.is_some() {
@@ -2958,6 +3248,10 @@ async fn start(
             nonce.clone(),
         ));
     }
+    env.push((
+        crate::launch_records::ENV_RESTORE_OF.to_string(),
+        target.attempt.to_string(),
+    ));
     if let Some(shell) = &record.shell {
         env.push(("SHELL".to_string(), shell.clone()));
     }
@@ -3223,6 +3517,12 @@ async fn start(
         let authority = authority.clone();
         async move {
             let stopped = stop_proven(daemon, started, leader, authority).await;
+            // Issue #3029: a start that waited gave the lock up. A daemon
+            // that is stopping, or a lock that cannot be taken, does not keep
+            // the failure from being recorded.
+            if let Err(reason) = park.relock(daemon.registry, journal).await {
+                tracing::warn!(%attempt, ?reason, "restore: recording a failed start without the restore lock");
+            }
             let fence = fence.of(kind.as_ref());
             let failure = match (failure, stopped) {
                 (Some(failure), _) => Some(failure),
@@ -3274,6 +3574,40 @@ async fn start(
         }
     };
 
+    // Issue #3029: the agent asks something before its session starts. Its
+    // caller is let go, and with it the restore lock. The shim gave it the
+    // conversation it was started for, so its fence narrows to that one (and,
+    // for a start over, the one it leaves): a fence of its whole kind would
+    // refuse every other restore of that kind until someone answered.
+    let mut at_question = || {
+        let Some(asked) = park.asked.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return;
+        };
+        if let Some(placed) = placed.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let marker = claim::Marker {
+                unknown: false,
+                ..marker.clone()
+            };
+            narrow_marker(placed, state_dir, &marker);
+        }
+        let agent = WaitingAgent {
+            attempt: target.attempt.clone(),
+            agent_id: agent_id.clone(),
+            pane_id: pane_id.clone(),
+            name: record.name.clone(),
+        };
+        tracing::info!(
+            attempt = %agent.attempt,
+            agent_id = %agent.agent_id,
+            "restore: the agent waits at a question of its own; going on without it until it is answered"
+        );
+        held.wait(Waiting {
+            agent: agent.clone(),
+            to: new_attempt.clone(),
+        });
+        let _ = asked.send(agent);
+    };
+
     // Issue #3025: the context file a lead was started over with.
     let mut brief = None;
     let mut briefed = true;
@@ -3294,6 +3628,7 @@ async fn start(
                     .and_then(|resume| resume.witness),
                 spawned_at,
                 confirm_timeout(),
+                &mut at_question,
             )
             .await;
             daemon.registry.unwatch_restore_session(&pane_id);
@@ -3332,6 +3667,9 @@ async fn start(
                 };
                 return fail(Some((failure, shim_outcome)), fence, refusal).await;
             }
+            if let Err(reason) = park.relock(daemon.registry, journal).await {
+                return fail(None, Fence::new([session.clone()]), reason).await;
+            }
             (
                 RestoredHow::Resumed,
                 CloseHow::Restored,
@@ -3366,6 +3704,7 @@ async fn start(
                     new_session.as_deref(),
                     old_session,
                     confirm_timeout(),
+                    &mut at_question,
                 )
                 .await;
                 daemon.registry.unwatch_restore_session(&pane_id);
@@ -3386,6 +3725,11 @@ async fn start(
                                 .unknown_unless(seen.is_some());
                         return fail(None, fence, reason).await;
                     }
+                }
+                if let Err(reason) = park.relock(daemon.registry, journal).await {
+                    let known = confirmed_session.is_some();
+                    let fence = Fence::new(confirmed_session).unknown_unless(known);
+                    return fail(None, fence, reason).await;
                 }
             }
             let mut task = task;
@@ -4156,45 +4500,74 @@ struct Unconfirmed {
     failure: RestoreFailure,
     shim: Option<ShimOutcome>,
     seen: Option<String>,
-    /// Issue #3023: the time ran out on an agent the shim had resumed and
-    /// that was seen at a question of its own ([`StartupQuestionSeen`]),
-    /// which says nothing of its conversation.
+    /// Issue #3023: the agent exited, or its time ran out, after the shim
+    /// had resumed it and it was seen at a question of its own
+    /// ([`Clock::asked`]), which says nothing of its conversation.
     at_question: bool,
 }
 
-/// Issue #3023: whether the agent a restore waits for was seen at a question
-/// it asks before its session starts, such as whether to trust its folder
-/// (PRD #2905). Kept once seen: one answered just before the time ran out
-/// took that time too.
+/// Issue #3029: how often the confirmation looks at an agent that waits at a
+/// question of its own, for as long as nobody answers it.
 #[cfg(unix)]
-struct StartupQuestionSeen<'a> {
+const QUESTION_POLL: Duration = Duration::from_millis(250);
+
+/// The time an agent has to confirm its start, and whether it waits at a
+/// question it asks before its session starts, such as whether to trust its
+/// folder (PRD #2905). Issue #3029: time at the question does not count, and
+/// the whole bound runs again once it is answered.
+#[cfg(unix)]
+struct Clock<'a> {
     state: &'a crate::state::SharedState,
     pane: &'a str,
     agent_id: &'a str,
-    seen: bool,
+    bound: Duration,
+    deadline: Instant,
+    /// It was seen at a question once the shim had applied its request. Kept
+    /// once seen: whatever ends the start after that, short of the agent
+    /// reporting another conversation or saying it lacks this one, may be the
+    /// person's answer (declining, say) and says nothing of the conversation
+    /// (issue #3023). A restore tried again asks nothing the person answered,
+    /// and then fails for its own reason.
+    asked: bool,
 }
 
 #[cfg(unix)]
-impl<'a> StartupQuestionSeen<'a> {
-    fn new(state: &'a crate::state::SharedState, pane: &'a str, agent_id: &'a str) -> Self {
+impl<'a> Clock<'a> {
+    fn new(
+        state: &'a crate::state::SharedState,
+        pane: &'a str,
+        agent_id: &'a str,
+        bound: Duration,
+    ) -> Self {
         Self {
             state,
             pane,
             agent_id,
-            seen: false,
+            bound,
+            deadline: Instant::now() + bound,
+            asked: false,
         }
     }
 
-    async fn look(&mut self) -> bool {
-        if !self.seen {
-            self.seen = self
+    /// Whether the agent waits at its question now; `applied` once the shim
+    /// applied its request, before which a question is not waited at.
+    async fn asking(&mut self, applied: bool) -> bool {
+        let asking = applied
+            && self
                 .state
                 .read()
                 .await
                 .startup_question_session(self.pane, self.agent_id)
                 .is_some();
+        if asking {
+            self.asked = true;
+            self.deadline = Instant::now() + self.bound;
         }
-        self.seen
+        asking
+    }
+
+    fn ran_out(&self) -> bool {
+        Instant::now() >= self.deadline
     }
 }
 
@@ -4221,8 +4594,10 @@ impl<'a> StartupQuestionSeen<'a> {
 /// written at or after `spawned_at`, when the agent was started, confirms
 /// too ([`crate::resume_witness::WriterLock`]).
 ///
-/// Issue #3023: running out of time at a question the agent asks before its
-/// session starts is told apart ([`Unconfirmed::at_question`]).
+/// Issue #3029: an agent seen at a question it asks before its session starts
+/// is waited for until it is answered ([`Clock`]); `at_question` is called
+/// each time it is seen there. One that ends after that is told apart
+/// ([`Unconfirmed::at_question`], issue #3023).
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn confirm(
@@ -4235,16 +4610,22 @@ async fn confirm(
     witness: Option<&'static crate::agent_registry::StoreWitness>,
     spawned_at: std::time::SystemTime,
     bound: Duration,
+    at_question: &mut (dyn FnMut() + Send),
 ) -> Result<(), Unconfirmed> {
     use crate::telemetry::shim::{AckState, ack_outcome, ack_state, ack_witness};
-    let deadline = Instant::now() + bound;
-    let give_up = |failure, seen| Unconfirmed {
+    // `asked`: the shim had applied the request then, and its files may have
+    // been retired since ([`crate::telemetry::shim::retire_expired`]).
+    let give_up = |asked: bool, failure, seen| Unconfirmed {
         failure,
-        shim: ack.map(|(acks, token)| ack_outcome(acks, token)),
+        shim: if asked {
+            Some(ShimOutcome::Resumed)
+        } else {
+            ack.map(|(acks, token)| ack_outcome(acks, token))
+        },
         seen,
         at_question: false,
     };
-    let mut question = StartupQuestionSeen::new(state, pane, agent_id);
+    let mut clock = Clock::new(state, pane, agent_id, bound);
     // Opened once, from the applied acknowledgement; `Some(None)` when it
     // named no file that could be watched.
     let mut watch: Option<Option<crate::resume_witness::WitnessWatch>> = None;
@@ -4257,17 +4638,24 @@ async fn confirm(
             return if seen == session {
                 Ok(())
             } else {
-                Err(give_up(RestoreFailure::SessionMismatch, Some(seen)))
+                Err(give_up(
+                    clock.asked,
+                    RestoreFailure::SessionMismatch,
+                    Some(seen),
+                ))
             };
         }
         if let Some((acks, token)) = ack
             && ack_state(acks, token) == AckState::Refused
         {
-            return Err(give_up(RestoreFailure::Refused, None));
+            return Err(give_up(clock.asked, RestoreFailure::Refused, None));
         }
         if registry.agent_record_any(agent_id).is_none() || registry.pane_occupant_has_exited(pane)
         {
-            return Err(give_up(RestoreFailure::Exited, None));
+            return Err(Unconfirmed {
+                at_question: clock.asked,
+                ..give_up(clock.asked, RestoreFailure::Exited, None)
+            });
         }
         if let (Some(witness), Some((acks, token))) = (witness, ack) {
             if watch.is_none() && ack_state(acks, token) == AckState::Resumed {
@@ -4319,7 +4707,11 @@ async fn confirm(
                     match said {
                         crate::resume_witness::Witnessed::Opened => return Ok(()),
                         crate::resume_witness::Witnessed::Lacks => {
-                            return Err(give_up(RestoreFailure::ConversationNotFound, None));
+                            return Err(give_up(
+                                clock.asked,
+                                RestoreFailure::ConversationNotFound,
+                                None,
+                            ));
                         }
                         crate::resume_witness::Witnessed::Nothing => *slot = Some(reading),
                     }
@@ -4333,13 +4725,18 @@ async fn confirm(
                 return Ok(());
             }
         }
-        let asked = question.look().await;
-        if Instant::now() >= deadline {
-            let applied =
-                ack.is_some_and(|(acks, token)| ack_state(acks, token) == AckState::Resumed);
+        let applied = clock.asked
+            || ack.is_some_and(|(acks, token)| ack_state(acks, token) == AckState::Resumed);
+        if clock.asking(applied).await {
+            at_question();
+            tokio::time::sleep(QUESTION_POLL).await;
+            continue;
+        }
+        if clock.ran_out() {
             return Err(Unconfirmed {
-                at_question: applied && asked,
+                at_question: clock.asked,
                 ..give_up(
+                    clock.asked,
                     if applied {
                         RestoreFailure::TimedOut
                     } else {
@@ -4370,9 +4767,10 @@ struct Unfresh {
 /// arguments select an existing conversation; `not-fresh` when the shim was
 /// not reached (the agent reported a conversation first, or nothing came in
 /// time), refused the new id, the agent exited, or it reported another
-/// conversation than the new one; `startup-question` when the time ran out
-/// on an agent seen at a question it asks before its session starts (issue
-/// #3023).
+/// conversation than the new one; `startup-question` when it exited or its
+/// time ran out after it was seen at a question it asks before its session
+/// starts (issue #3023), which is waited for as [`confirm`] does (issue
+/// #3029).
 ///
 /// Review (Qodo #4): for an agent started without a new id, `old_session`
 /// is the conversation the interrupted agent was last in, given when the
@@ -4383,6 +4781,11 @@ struct Unfresh {
 /// naming another conversation is the one confirmed. When none comes in
 /// time, the shim's acknowledgement settles it, as it does without
 /// `old_session`.
+///
+/// Issue #3029: Codex is started without a new id and reports no conversation
+/// before its first prompt, so its acknowledgement settles it only once it is
+/// past its startup questions, or, for a Codex that does not say so, when
+/// `bound` runs out.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn confirm_fresh(
@@ -4394,17 +4797,22 @@ async fn confirm_fresh(
     new_session: Option<&str>,
     old_session: Option<&str>,
     bound: Duration,
+    at_question: &mut (dyn FnMut() + Send),
 ) -> Result<Option<String>, Unfresh> {
     use crate::telemetry::shim::{AckState, ack_outcome, ack_state};
     let (acks, token) = ack;
-    let deadline = Instant::now() + bound;
     let not_fresh = |seen| Unfresh {
         reason: RestoreRefusal::NotFresh,
         seen,
     };
-    let mut question = StartupQuestionSeen::new(state, pane, agent_id);
+    let mut clock = Clock::new(state, pane, agent_id, bound);
     loop {
-        let state = ack_state(acks, token);
+        // As in [`confirm`], what it was when the question was seen.
+        let state = if clock.asked {
+            AckState::Resumed
+        } else {
+            ack_state(acks, token)
+        };
         // Round-4 B2: read before any answer, so a refusal keeps where the
         // agent went.
         let seen = registry
@@ -4428,8 +4836,17 @@ async fn confirm_fresh(
                 };
             }
             // Nothing to tell it from the old conversation by: the
-            // acknowledgement is the check.
-            (AckState::Resumed, None, None) if old_session.is_none() => return Ok(None),
+            // acknowledgement is the check, once an agent whose startup
+            // questions the deck reads (Codex) is past them (issue #3029).
+            // One that never says so settles on it when its time runs out.
+            (AckState::Resumed, None, None)
+                if old_session.is_none()
+                    && registry
+                        .startup_questions_over(agent_id)
+                        .is_none_or(|over| over && !registry.pane_occupant_has_exited(pane)) =>
+            {
+                return Ok(None);
+            }
             (AckState::Resumed, Some(new), Some(seen)) => {
                 return if seen == new {
                     Ok(Some(seen))
@@ -4446,10 +4863,21 @@ async fn confirm_fresh(
         }
         if registry.agent_record_any(agent_id).is_none() || registry.pane_occupant_has_exited(pane)
         {
-            return Err(not_fresh(None));
+            return Err(if clock.asked {
+                Unfresh {
+                    reason: RestoreRefusal::StartupQuestion,
+                    seen: None,
+                }
+            } else {
+                not_fresh(None)
+            });
         }
-        let asked = question.look().await;
-        if Instant::now() >= deadline {
+        if clock.asking(state == AckState::Resumed).await {
+            at_question();
+            tokio::time::sleep(QUESTION_POLL).await;
+            continue;
+        }
+        if clock.ran_out() {
             // Review (Qodo #4): an acknowledged start of an agent with no new
             // id that sent no report in time settles on the acknowledgement,
             // as it does when the old conversation is not known: whether
@@ -4458,9 +4886,9 @@ async fn confirm_fresh(
             if state == AckState::Resumed && new_session.is_none() {
                 return Ok(None);
             }
-            // Issue #3023: started under its new id, and not past a question
-            // of its own yet.
-            if state == AckState::Resumed && asked {
+            // Issue #3023: started under its new id, and never past its own
+            // question to a session.
+            if clock.asked {
                 return Err(Unfresh {
                     reason: RestoreRefusal::StartupQuestion,
                     seen: None,
@@ -5715,6 +6143,7 @@ mod tests {
             pid,
             pid_start,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         };
@@ -5857,6 +6286,7 @@ mod tests {
             pid,
             pid_start,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         };
@@ -5933,6 +6363,7 @@ mod tests {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         };
@@ -6210,6 +6641,7 @@ mod tests {
             pid: Some(pid),
             pid_start: start,
             launch_nonce: nonce.map(str::to_string),
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         }
@@ -6614,6 +7046,7 @@ mod tests {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: Some(crate::launch_records::RoleSeat {
                 role_index: 1,
@@ -7062,6 +7495,7 @@ mod tests {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         };
