@@ -124,6 +124,25 @@ fn role_record(
     })
 }
 
+/// Whether the daemon has registered `role` for routing, the role map
+/// `delegate` resolves through. A start publishes the role's record
+/// ([`role_record`]) before it registers the role, so a delegate sent once the
+/// record appears can still be answered "reached no worker" (issue #2816; the
+/// lane-1 file's `registered_for_routing`).
+fn registered_for_routing(attach: &std::path::Path, role: &str) -> bool {
+    common::attach_request_on(
+        attach,
+        &dot_agent_deck::daemon_protocol::AttachRequest::ListAgents,
+    )
+    .ok()
+    .and_then(|resp| resp.orchestration_roles)
+    .is_some_and(|roles| {
+        roles
+            .iter()
+            .any(|r| r.orchestration == "trust-request-live" && r.role == role)
+    })
+}
+
 /// Run the real deck CLI `args` from `caller_pane`'s identity, as that pane's
 /// agent would.
 fn agent_verb(deck: &TuiDeck, caller_pane: &str, args: &[&str]) -> std::process::Output {
@@ -172,10 +191,11 @@ fn live_002_a_refused_delegate_is_approved_in_the_deck_and_the_retry_reaches_a_r
     deck.send_keys(b"\r"); // submit
     assert!(
         common::wait_until(common::load_scaled(Duration::from_secs(30)), || {
-            role_record(&attach, "orchestrator").is_some()
-                && role_record(&attach, "writer").is_some()
+            ["orchestrator", "writer"].iter().all(|role| {
+                role_record(&attach, role).is_some() && registered_for_routing(&attach, role)
+            })
         }),
-        "precondition: the approved orchestration opens with no prompt.\nGrid:\n{}",
+        "precondition: the approved orchestration opens with both roles registered, no prompt.\nGrid:\n{}",
         deck.snapshot_grid()
     );
     let orchestrator = role_record(&attach, "orchestrator")
