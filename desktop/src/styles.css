@@ -1932,6 +1932,8 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 /* PR #2759 review — however many outcomes the dock keeps, its receipts scroll in their own area of at most a share of the window, opened at the newest (the foot), so the dock never covers the page and the message box below them stays in view. */
 /* Nothing pressed, previewed or to confirm: the dock keeps its place, so a preview does not move it, and draws no empty bar over the page's foot. */
 .fleet-dock.has-page:not(:has(> :not(.fleet-dock-receipts))):has(.fleet-dock-receipts-list:empty) { border-top-color: transparent; background: none; box-shadow: none; pointer-events: none; }
+/* With a preview and nothing else in it, the dock's own edge would show as two stubs beside the preview laid over it. */
+.fleet-dock.has-page:not(:has(> :not(.fleet-dock-receipts):not(.fleet-page-hover))):has(.fleet-dock-receipts-list:empty) { border-top-color: transparent; }
 .fleet-dock-receipts { display: flex; flex-direction: column-reverse; max-height: 20vh; overflow-y: auto; overscroll-behavior: contain; min-width: 0; }
 .fleet-dock-receipts:has(> .fleet-dock-receipts-list:empty) { display: none; }
 .fleet-dock-receipts-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
