@@ -377,7 +377,7 @@ test("desktop/fleet-view/042 — the page policy allows the bridge and blocks ag
 });
 
 /// Scenario: open an ordinary agent without any experimental URL parameter. Terminal starts selected, Brief is available, no Fleet mode exists, and merely opening the app or agent asks nobody for a page.
-test("desktop/fleet-view/014 — Brief is available without a flag and opening Terminal asks nobody", async ({ page }) => {
+test("desktop/fleet-view/062 — Brief is available without a flag and opening Terminal asks nobody", async ({ page }) => {
   await dashboard(page);
   await expect(page.getByRole("tab", { name: "Brief", exact: true })).toBeVisible();
   await expect(page.getByRole("radio", { name: "Fleet", exact: true })).toHaveCount(0);
@@ -604,7 +604,7 @@ test("desktop/fleet-view/059 — a retained hidden Brief takes no focus, keys or
 });
 
 /// Scenario: load a saved window that remembered Fleet and the older Cards setting. The dashboard opens the ordinary table, removes the obsolete keys and has no Fleet button or view-mode switch.
-test("desktop/fleet-view/010 — a remembered Fleet window opens the table without its retired switch", async ({ page }) => {
+test("desktop/fleet-view/063 — a remembered Fleet window opens the table without its retired switch", async ({ page }) => {
   await page.addInitScript(() => { localStorage.setItem("dot-agent-deck.overview.mode", "fleet"); localStorage.setItem("dot-agent-deck.cards.open", "true"); });
   await page.goto("/?fixture=1&state=docs&brief=1");
   await page.getByTestId("open-overview").click();

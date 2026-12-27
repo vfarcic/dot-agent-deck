@@ -81,8 +81,8 @@ fn typed_011_opencode_native_press_waits_and_arrives_unframed() {
 
 /// Scenario: Press a page or structured button and send an older-desktop message to a busy OpenCode dispatcher. When it becomes idle, its generated plugin receives exactly the previewed text without appended instructions.
 #[test]
-#[spec("fleet-view/typed/026")]
-fn typed_026_native_presses_preserve_exact_previewed_text() {
+#[spec("fleet-view/typed/032")]
+fn typed_032_native_presses_preserve_exact_previewed_text() {
     let mut wrong = Vec::new();
     for page in [true, false] {
         for (press, shown) in [

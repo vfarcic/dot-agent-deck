@@ -140,8 +140,8 @@ fn turns(f: &Fixture) -> Vec<String> {
 
 /// Scenario: Give a dispatcher a page or a structured view, then press its button or send an older-desktop message. Its real synthetic composer receives exactly the previewed text without an added instruction.
 #[test]
-#[spec("fleet-view/typed/026")]
-fn typed_026_typed_turns_preserve_exact_previewed_text() {
+#[spec("fleet-view/typed/032")]
+fn typed_032_typed_turns_preserve_exact_previewed_text() {
     let mut wrong = Vec::new();
     for (case, press, page) in CASES {
         let f = Fixture::dispatcher("claude", &[SCHEDULE]);
@@ -180,8 +180,8 @@ fn typed_026_typed_turns_preserve_exact_previewed_text() {
 
 /// Scenario: Start a dispatcher whose input box cannot be checked, publish a page or structured view, and press its button or send an older-desktop message. After the shortened fallback bound the inbox contains the previewed text with nothing appended, inside the normal message envelope; no turn was typed.
 #[test]
-#[spec("fleet-view/typed/026")]
-fn typed_026_inbox_fallback_preserves_exact_previewed_text() {
+#[spec("fleet-view/typed/032")]
+fn typed_032_inbox_fallback_preserves_exact_previewed_text() {
     let mut wrong = Vec::new();
     for (case, press, page) in CASES {
         let env = [
@@ -256,8 +256,8 @@ fn typed_026_inbox_fallback_preserves_exact_previewed_text() {
 
 /// Scenario: Publish a page beside a structured PromptButton. Press each button and send an older-desktop message; their typed receipts contain exactly the previewed text, independent of which component supplied it.
 #[test]
-#[spec("fleet-view/typed/026")]
-fn typed_026_page_and_structured_buttons_preserve_exact_previewed_text() {
+#[spec("fleet-view/typed/032")]
+fn typed_032_page_and_structured_buttons_preserve_exact_previewed_text() {
     const BESIDE: &str = "Hold the release";
     let f = Fixture::dispatcher("claude", &[SCHEDULE]);
     f.hook_event("session_start");
@@ -302,8 +302,8 @@ fn typed_026_page_and_structured_buttons_preserve_exact_previewed_text() {
 
 /// Scenario: Open Brief on an ordinary Claude stand-in, publish a page and press its button while it is busy. When it becomes idle, its synthetic composer receives exactly the page's previewed prompt without added instructions, and the per-agent read exposes the press receipt.
 #[test]
-#[spec("fleet-view/typed/026")]
-fn typed_026_an_ordinary_agents_page_reaches_its_composer_verbatim() {
+#[spec("fleet-view/typed/032")]
+fn typed_032_an_ordinary_agents_page_reaches_its_composer_verbatim() {
     let f = Fixture::with_env("claude", &[SCHEDULE]);
     f.hook_event("session_start");
     f.hook_event("thinking");

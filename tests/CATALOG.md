@@ -20089,14 +20089,9 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** the remaining validator limits, which belong to catalog unit tests.
 - **Platform coverage:** mac+linux.
 
-##### fleet-view/send/003 — Ordinary agents and orchestration workers compose their own pages, with authentication preserved.
-- **Layer:** L2 headless daemon, CLI, hooks and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_003_ordinary_agents_and_workers_compose_and_update`, `fleet_view_send_003_wrong_token_and_previous_agent_are_refused`).
-- **Agent:** Recording ordinary pane and orchestration worker.
-- **Asserts:** An ordinary agent can send before a Brief request; ordinary and worker agents then publish a catalog-three page and replace its b section through both brief and fleet, and both get spellings print the same merged page with a unchanged. The per-agent read exposes each page, while the older dispatcher list stays empty. Forged and previous-agent tokens are refused and store no page for the replacement.
-- **Does not assert:** A real agent's choice to send or desktop rendering.
-- **Platform coverage:** mac+linux.
+`fleet-view/send/003` is retired: the dispatcher-only rejection of an ordinary composition was removed in #3014. Its ID is not reused; the replacement journey is `fleet-view/send/014`.
 
-##### fleet-view/send/004 — The older listing keeps dispatcher rows even when ordinary agents publish.
+##### fleet-view/send/004 — Unowned agents exclude a dispatcher and its dispatched unit.
 - **Layer:** L2 headless daemon and real dispatch CLI, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** recording dispatcher, single unit, hand-started pane and hand-started orchestration roles.
 - **Asserts:** After an ordinary agent sends a composition, ListFleetViews.dispatchers still holds just the dispatcher. Its unowned_agents contains the hand-started pane and orchestration roles, excluding the dispatcher and its unit.
@@ -20131,12 +20126,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop drawing of the merged page, the user's place in it, or several sections in one update.
 - **Platform coverage:** mac+linux.
 
-##### fleet-view/send/009 — Retired replies change nothing and the current CLI explains retirement offline.
-- **Layer:** L2 headless daemon, raw hook and offline CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_009_old_reply_is_refused_without_storage_or_doorbell`, `fleet_view_send_009_reply_cli_is_a_notice_without_a_daemon`).
-- **Agent:** recording stand-in dispatcher.
-- **Asserts:** A raw old reply hook is refused with reply_removed and a sentence directing the agent to the conversation, leaving the row, inbox and recorded input unchanged. brief send --reply and fleet send --reply, with and without --answers, exit 0 with a retirement notice without a daemon; send help hides the retired options.
-- **Does not assert:** Changing the nonzero exit of an already-installed older CLI or desktop drawing.
-- **Platform coverage:** mac+linux.
+`fleet-view/send/009` is retired: the bounded stored-reply conversation surface was removed in #3014. Its ID is not reused; the replacement journey is `fleet-view/send/015`.
 
 ##### fleet-view/send/010 — A section update is checked whole, and 64 sections of a large page apply at once.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_010_a_section_update_is_checked_whole_and_scales`).
@@ -20164,6 +20154,20 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** recording stand-in dispatcher.
 - **Asserts:** a page with a button whose `data-fleet-prompt` starts with `/`, `!` or `#`, with and without spaces before it, is refused as a whole view and as a section of a held page, each time naming the button's `id` and the character, and what the deck holds is unchanged; a prompt with `#` in the middle is accepted both ways.
 - **Does not assert:** prompts written with character references or a button with no `id` (`src/fleet_view.rs`), or what a press of such a button from an older daemon's page shows (`desktop/fleet-view/049`).
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/014 — Ordinary agents and orchestration workers compose their own pages, with authentication preserved.
+- **Layer:** L2 headless daemon, CLI, hooks and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_014_ordinary_agents_and_workers_compose_and_update`, `fleet_view_send_014_wrong_token_and_previous_agent_are_refused`).
+- **Agent:** Recording ordinary pane and orchestration worker.
+- **Asserts:** An ordinary agent can send before a Brief request; ordinary and worker agents then publish a catalog-three page and replace its b section through both brief and fleet, and both get spellings print the same merged page with a unchanged. The per-agent read exposes each page, while the older dispatcher list stays empty. Forged and previous-agent tokens are refused and store no page for the replacement.
+- **Does not assert:** A real agent's choice to send or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/015 — Retired replies change nothing and the current CLI explains retirement offline.
+- **Layer:** L2 headless daemon, raw hook and offline CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_015_old_reply_is_refused_without_storage_or_doorbell`, `fleet_view_send_015_reply_cli_is_a_notice_without_a_daemon`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** A raw old reply hook is refused with reply_removed and a sentence directing the agent to the conversation, leaving the row, inbox and recorded input unchanged. brief send --reply and fleet send --reply, with and without --answers, exit 0 with a retirement notice without a daemon; send help hides the retired options.
+- **Does not assert:** Changing the nonzero exit of an already-installed older CLI or desktop drawing.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/refs
@@ -20409,8 +20413,16 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Layer:** L2 native composer, real daemon, hooks and attach, lane 1 (`tests/e2e_typed_delivery.rs`, test names starting `typed_031_`), with the pane's input held through the `e2e-composer-control` verb's `fence`.
 - **Agent:** synthetic Claude Code dispatcher with an empty box on screen.
 - **Asserts:** a message sent while the input is held waits as `cannot_check_input` for two seconds, is not taken up to type and given back meanwhile, and once the input is released arrives as one exact pasted turn and reads delivered. With the input never released and the bound shortened to 2 s, the message is in the dispatcher's inbox once, not before the bound, and nothing is typed.
+- **Pane-local diagnostics (PR #3045, finding 3):** the fast unit `a_held_press_is_logged_only_for_the_agents_own_pane` in `src/agent_pty.rs` checks that held-input diagnostics use only the named agent's current pane and do not borrow another pane's hold. This extends the same held-input journey without a new `#[spec]`.
 - **Does not assert:** why a real check might not end (the fence is closed by the test, not by a probe), or a real agent.
 - **Platform coverage:** linux.
+
+##### fleet-view/typed/032 — Presses and older-desktop messages preserve their previewed text across delivery routes.
+- **Layer:** L2 real daemon, hooks, CLI and attach, lane 1: typed composer and fallback (`tests/e2e_fleet_added_line.rs`), native generated plugin (`tests/e2e_inbox_opencode.rs`, `typed_032_native_presses_preserve_exact_previewed_text`) and legacy inbox verbs (`tests/e2e_fleet_view.rs`).
+- **Agent:** synthetic Claude Code dispatcher, with a composer probe for the typed route and behind a launcher that swaps its executable for the handoffs; a fake OpenCode running the generated plugin; a recording stand-in for the inbox verbs.
+- **Asserts:** Typed composer logs, OpenCode native turns and inbox bodies contain exactly the previewed prompt with no appended instruction. Legacy inbox messages retain their usual Message from the user in Fleet prefix and envelope. Coverage includes pages, views without pages, buttons beside pages, pages gaining or losing replaceable sections, typed-to-inbox fallback and an ordinary agent page press. Section validity, page_sections and whole-page versus catch-up requests stay covered.
+- **Does not assert:** Real model output or desktop drawing.
+- **Platform coverage:** linux for the typed route and the handoffs; mac+linux for the others.
 
 ##### fleet-view/typed/020 — Check again's status lookup reads a press and never sends it.
 - **Layer:** L2 native composer, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_press_status.rs`).
@@ -20419,12 +20431,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** an id forgotten by time or capacity (the store's unit test covers both), a restarted daemon, or the desktop's Check again controls (vitest).
 - **Platform coverage:** linux.
 
-##### fleet-view/typed/026 — Presses and older-desktop messages preserve their previewed text across delivery routes.
-- **Layer:** L2 real daemon, hooks, CLI and attach, lane 1: typed composer and fallback (`tests/e2e_fleet_added_line.rs`), native generated plugin (`tests/e2e_inbox_opencode.rs`, `typed_026_native_presses_preserve_exact_previewed_text`) and legacy inbox verbs (`tests/e2e_fleet_view.rs`).
-- **Agent:** synthetic Claude Code dispatcher, with a composer probe for the typed route and behind a launcher that swaps its executable for the handoffs; a fake OpenCode running the generated plugin; a recording stand-in for the inbox verbs.
-- **Asserts:** Typed composer logs, OpenCode native turns and inbox bodies contain exactly the previewed prompt with no appended instruction. Legacy inbox messages retain their usual Message from the user in Fleet prefix and envelope. Coverage includes pages, views without pages, buttons beside pages, pages gaining or losing replaceable sections, typed-to-inbox fallback and an ordinary agent page press. Section validity, page_sections and whole-page versus catch-up requests stay covered.
-- **Does not assert:** Real model output or desktop drawing.
-- **Platform coverage:** linux for the typed route and the handoffs; mac+linux for the others.
+`fleet-view/typed/026` is retired: the view-dependent instruction appended under presses and messages was removed in #3014. Its ID is not reused; exact preview-text delivery across the routes is `fleet-view/typed/032`.
 
 ##### fleet-view/typed/027 — What Claude Code draws above its empty box does not hold a press, and never lets one in over the user's text.
 - **Layer:** L2 native composer, composer probe, real daemon, hooks and human attach, lane 1 (`tests/e2e_typed_box_notice.rs`, test names starting `typed_027_`).
@@ -20569,10 +20576,9 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 
 The agent pane's Brief tab, including the page and press safety from Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–021 are in `desktop/src/components/fleet-view-items.test.tsx`, 026 is in `desktop/src/components/fleet-view-openers.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet brief-agent` and `pnpm test:browser fleet-view`. **Agent:** synthetic except the explicitly opt-in native lane-2 cases described below. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
 
-##### desktop/fleet-view/001 — Every live agent has Terminal and Brief without a feature flag.
+`desktop/fleet-view/001` and `desktop/fleet-view/014` are retired: they required the experimental Fleet gate in the old overview. Their IDs are not reused; ungated per-agent Terminal and Brief availability is `desktop/fleet-view/062`.
 
-- **Layer:** desktop jsdom (`desktop/src/components/brief-agent.test.tsx`), real DeckShell.
-- **Asserts:** Terminal starts selected, Brief is available with the old feature disabled, and the dashboard Fleet button and mode switch are absent. No read or request is sent on startup.
+`desktop/fleet-view/005` is retired with the overview's unowned-agent rows in #3014; the daemon's unowned-agent classification remains `fleet-view/send/004`. The removed conversation-field scenarios `desktop/fleet-view/022`, `desktop/fleet-view/023` and `desktop/fleet-view/037` are also retired, with no replacement conversation-field UI.
 
 ##### desktop/fleet-view/002 — Time and agent navigation never compose pages.
 
@@ -20584,27 +20590,21 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Layer:** desktop jsdom (`desktop/src/components/brief-agent.test.tsx`, `desktop/src/hooks/useDeckRuntime.test.ts`) and native bridge contract (`desktop/src/lib/fleet-view-bridge-unanswered.test.ts`).
 - **Asserts:** the saved page draws while the request waits; getBrief and requestBrief carry the pane, expected agent id and deck; clicking the active tab adds nothing; Refresh carries force=true. Native commands are get_brief and request_brief.
 - **Counted reads (review F2):** one read stays in flight per full agent identity while 100 doorbells collapse into one follow-up, another agent's read remains independent, and Refresh still sends its forced compose request while its read is coalesced.
+- **Refresh during a read (PR #3045, finding 4):** `Refreshes during a read share one follow-up read` issues each forced compose request while the current read stays in flight, then performs exactly one follow-up read for three Refresh presses and draws its latest page; reads remain bound to the same full agent identity.
 
-##### desktop/fleet-view/010 — A remembered Fleet window opens the table and removes obsolete settings.
+`desktop/fleet-view/010` is retired: restoring the experimental Fleet mode was removed in #3014. Its ID is not reused; migrating that obsolete preference to the table and removing its keys is `desktop/fleet-view/063`.
 
-- **Layer:** desktop jsdom and Playwright (`brief-agent.test.tsx`, `desktop/e2e/fleet-view.spec.ts`).
-- **Asserts:** old Fleet mode opens the table with no mode switch or error, and removes only the obsolete overview.mode and cards.open keys.
+##### desktop/fleet-view/013 — Fixture reads have no compose side effects.
 
-##### desktop/fleet-view/013 — An older deck explains that Brief needs an update and sends nothing.
-
-- **Layer:** desktop jsdom (`desktop/src/components/brief-agent.test.tsx`) and fixture bridge contract.
-- **Asserts:** the missing brief capability produces an update sentence, distinct from not-answering, without a read or compose request; repeated fixture reads compose nothing.
-
-##### desktop/fleet-view/014 — Brief needs no experimental preview parameter.
-
-- **Layer:** desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
-- **Asserts:** the ordinary Plan / architecture agent opens Terminal with Brief available; app startup and opening Terminal request nothing, and no Fleet mode exists.
+- **Layer:** desktop jsdom (`desktop/src/lib/fleet-view-bridge.test.ts`), production fixture bridge.
+- **Asserts:** repeated reads return the stored round-three composition without a compose request, control press or terminal input. The read now names the ordinary agent through getBrief; the read-only fixture journey is unchanged. The separate unsupported-deck UI scenario is `desktop/fleet-view/064`.
 
 ##### desktop/fleet-view/015 — Empty, asked and not-answering pages remain distinct.
 
 - **Layer:** desktop jsdom and Playwright (`brief-agent.test.tsx`, `desktop/src/hooks/useDeckRuntime.test.ts`, `desktop/e2e/fleet-view.spec.ts`).
 - **Asserts:** no saved page says nothing arrived, and claims an update was asked for only when a request was accepted or remains outstanding; Refresh forces that agent only; a non-answering agent preserves its saved page, age and controls, and a pushed update clears that state. No conversation field or unowned list remains.
 - **Recovery and truthful request state (review F4):** the real runtime and shell clear an opening failure after doorbell recovery, show no opening failure when a doorbell read recovered before the opening's request was answered, reject an older failure arriving after successful Refresh, and claim the deck asked only when the request actually succeeded or remained outstanding. In `brief-agent.test.tsx`, an older Refresh that fails after a later one was accepted shows no notice, and an older one accepted late does not take away the later one's failure.
+- **Refresh without another request (PR #3045, finding 4):** `Refresh reads the page again when the deck does not ask twice` recovers a held page after a failed read even when the compose answer is asked=false and no doorbell follows; the current page replaces the stale one, its read warning clears, and Brief truthfully says the agent was not asked again.
 
 ##### desktop/fleet-view/016 — Exact page presses and their progress survive tab and agent navigation.
 
@@ -20856,7 +20856,9 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 ##### desktop/fleet-view/058 — Daemon Needs-you status marks Terminal and press progress.
 
 - **Layer:** desktop jsdom and Playwright (`brief-agent.test.tsx`, `desktop/e2e/fleet-view.spec.ts`).
-- **Asserts:** needs_input and blocked, without a recomposed page, give Terminal a Needs you accessible name and colour; press progress offers Open Terminal; clearing status clears the marker and status alone composes nothing.
+- **Asserts:** needs_input and blocked give Terminal a Needs you accessible name and colour without composing a page. For a press this app observed, Open Terminal follows the unfinished press rather than the page revision: the line survives an acknowledgement page, opens the real Terminal tab, disappears while work resumes and returns for a later question about that same press. The three acknowledgement cases cover a designed page with needs_input or blocked, and a built-in button with needs_input.
+- **Completion:** after the press has worked and gone idle, a later unrelated question never resurrects its Open Terminal line, even with no new page; only Terminal's Needs you marker follows that new status. Clearing the status clears the line and marker without composing anything.
+- **Limits:** a whole turn missed between listings can leave the press counted as unfinished; after an app restart, a delivered press not observed by this app uses the listed page revision as its conservative fallback. An unconfirmed press remains open until explicitly cleared.
 
 - **Native lane 2:** `brief_016` in `desktop/driver/brief.live.test.ts` also presses a button whose Bash command requires permission. The genuine Claude prompt keeps its sentinel absent, marks Terminal Needs you and offers Open Terminal in Brief; the test selects Terminal and sees the actual question in xterm without granting permission.
 
@@ -20877,6 +20879,21 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Asserts:** the selected Brief explains that its agent stopped or was replaced and no Refresh reaches its successor.
 - **Daemon process binding (review F1):** `bridgeIncarnation.test.ts` checks the final incarnation argument and native IPC field, including unknown identity. `useDeckRuntime.test.ts` covers opening, forced Refresh, doorbell rereads and a late old-process answer for reused ids. `.dot-agent-deck/brief-native-binding.patch` adds the same-id successor and unknown-identity native endpoint cases once the callable bound action seam is available.
 - **Pending Refresh:** a Refresh of the earlier agent that fails after its pane went to another agent, or to the same ids in another daemon process, shows nothing in the next agent's Brief, whether it fails before or after that Brief opens.
+
+##### desktop/fleet-view/062 — Every live agent has Terminal and Brief without a feature flag.
+
+- **Layer:** desktop jsdom (`desktop/src/components/brief-agent.test.tsx`), real DeckShell, and Playwright (`desktop/e2e/fleet-view.spec.ts`).
+- **Asserts:** Terminal starts selected, Brief is available with the old feature disabled, and the dashboard Fleet button and mode switch are absent. No read or request is sent on startup. In the browser, the ordinary Plan / architecture agent opens Terminal with Brief available without an experimental preview parameter, and opening Terminal asks nobody.
+
+##### desktop/fleet-view/063 — A remembered Fleet window opens the table and removes obsolete settings.
+
+- **Layer:** desktop jsdom and Playwright (`brief-agent.test.tsx`, `desktop/e2e/fleet-view.spec.ts`).
+- **Asserts:** old Fleet mode opens the table with no mode switch or error, and removes only the obsolete overview.mode and cards.open keys.
+
+##### desktop/fleet-view/064 — An older deck explains that Brief needs an update and sends nothing.
+
+- **Layer:** desktop jsdom (`desktop/src/components/brief-agent.test.tsx`).
+- **Asserts:** the missing brief capability produces an update sentence, distinct from not-answering, without a read or compose request.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 

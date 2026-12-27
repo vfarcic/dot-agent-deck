@@ -998,8 +998,8 @@ fn fleet_view_send_010_a_section_update_is_checked_whole_and_scales() {
 
 /// Scenario: Send the old reply hook from an agent with a stored page. The daemon refuses with a retirement code and a sentence directing the agent to the conversation, leaves the page and replies unchanged, and rings no doorbell.
 #[test]
-#[spec("fleet-view/send/009")]
-fn fleet_view_send_009_old_reply_is_refused_without_storage_or_doorbell() {
+#[spec("fleet-view/send/015")]
+fn fleet_view_send_015_old_reply_is_refused_without_storage_or_doorbell() {
     let test = FleetDeck::new(&[]);
     let dispatcher = test.dispatcher("retired-reply");
     accepted(&test, &dispatcher, &view(), 1);
@@ -1049,8 +1049,8 @@ fn fleet_view_send_009_old_reply_is_refused_without_storage_or_doorbell() {
 
 /// Scenario: Run send --reply, with and without --answers, through brief and fleet in an isolated home without a daemon. Both spellings exit successfully with a notice directing the agent to the conversation and leave both sockets absent; help hides the retired options.
 #[test]
-#[spec("fleet-view/send/009")]
-fn fleet_view_send_009_reply_cli_is_a_notice_without_a_daemon() {
+#[spec("fleet-view/send/015")]
+fn fleet_view_send_015_reply_cli_is_a_notice_without_a_daemon() {
     let dir = common::harness_tempdir().unwrap();
     let hook = dir.path().join("absent-hook.sock");
     let attach = dir.path().join("absent-attach.sock");
@@ -1391,8 +1391,8 @@ fn fleet_view_send_002_invalid_components_are_explained_and_not_stored() {
 
 /// Scenario: An ordinary agent and an orchestration worker each send a page, revise one section, and read it back with both brief and fleet. Their own pages keep the other section intact, while the older fleet listing still contains just dispatchers.
 #[test]
-#[spec("fleet-view/send/003")]
-fn fleet_view_send_003_ordinary_agents_and_workers_compose_and_update() {
+#[spec("fleet-view/send/014")]
+fn fleet_view_send_014_ordinary_agents_and_workers_compose_and_update() {
     let test = FleetDeck::new(&[]);
     let plain = inbox::pane(&test.daemon, "hand-started");
     let (_orchestrator, worker) = route::team(&test.daemon, false);
@@ -1475,8 +1475,8 @@ fn fleet_view_send_003_ordinary_agents_and_workers_compose_and_update() {
 
 /// Scenario: Try sending a page with a forged token, then replace an ordinary agent in the same pane and reuse the previous agent's token. Both requests are refused and leave the dispatcher listing empty; the replacement receives no inbox message.
 #[test]
-#[spec("fleet-view/send/003")]
-fn fleet_view_send_003_wrong_token_and_previous_agent_are_refused() {
+#[spec("fleet-view/send/014")]
+fn fleet_view_send_014_wrong_token_and_previous_agent_are_refused() {
     let test = FleetDeck::new(&[]);
     let first = route::start(&test.daemon, "brief-auth", json!({}));
     let mut bad = inbox::request(&first, "fleet_view_send");
@@ -2471,8 +2471,8 @@ fn fleet_view_request_006_the_catch_up_names_a_section_the_deck_can_replace() {
 
 /// Scenario: A dispatcher publishes a page with sections, without sections, and with sections again. Each press and older-desktop message delivers its exact text without a suffix; page_sections still follows the saved page, and aged requests still ask for sections or the whole page as appropriate.
 #[test]
-#[spec("fleet-view/typed/026")]
-fn typed_026_page_replacement_keeps_exact_press_text_and_section_requests() {
+#[spec("fleet-view/typed/032")]
+fn typed_032_page_replacement_keeps_exact_press_text_and_section_requests() {
     let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS", "3")]);
     let dispatcher = test.dispatcher("fleet-sections-flip");
     assert_eq!(
@@ -2568,8 +2568,8 @@ fn typed_026_page_replacement_keeps_exact_press_text_and_section_requests() {
 
 /// Scenario: A dispatcher sends section updates that would destroy its last replaceable section and updates that preserve it. Invalid updates leave the page unchanged, valid ones advance its revision, and a page press delivers exactly its previewed prompt.
 #[test]
-#[spec("fleet-view/typed/026")]
-fn typed_026_a_section_update_never_leaves_a_page_without_a_section() {
+#[spec("fleet-view/typed/032")]
+fn typed_032_a_section_update_never_leaves_a_page_without_a_section() {
     const PAGE: &str = "<section id=\"train\"><h2>Train</h2><button data-fleet-prompt=\"Hold the release\">Hold</button></section>";
     let test = FleetDeck::new(&[]);
     let dispatcher = test.dispatcher("fleet-sections-stay");
@@ -2973,8 +2973,8 @@ fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
 
 /// Scenario: A dispatcher publishes a page with one button. A legacy page press and an older-desktop message each deliver the previewed text in the normal inbox envelope with no update instruction appended.
 #[test]
-#[spec("fleet-view/typed/026")]
-fn typed_026_page_inbox_bodies_preserve_exact_previewed_text() {
+#[spec("fleet-view/typed/032")]
+fn typed_032_page_inbox_bodies_preserve_exact_previewed_text() {
     let test = FleetDeck::new(&[]);
     let dispatcher = test.dispatcher("fleet-page-line");
     assert_eq!(
@@ -3042,8 +3042,8 @@ const PAGES_WITHOUT_SECTIONS: [(&str, &str); 3] = [
 
 /// Scenario: A dispatcher publishes pages without a replaceable section, then one with a section. The listing reports section availability correctly, and legacy presses and older-desktop messages deliver their text without appended instructions in either case.
 #[test]
-#[spec("fleet-view/typed/026")]
-fn typed_026_pages_without_sections_preserve_exact_previewed_text() {
+#[spec("fleet-view/typed/032")]
+fn typed_032_pages_without_sections_preserve_exact_previewed_text() {
     let test = FleetDeck::new(&[]);
     let mut wrong = Vec::new();
     for (case, (page, html)) in PAGES_WITHOUT_SECTIONS.iter().enumerate() {

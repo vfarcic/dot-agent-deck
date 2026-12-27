@@ -20,7 +20,7 @@ const terminal = () => screen.getByRole("tab", { name: /^Terminal/ });
 const draw = (runtime = briefRuntime()) => render(<BriefShell runtime={runtime} />);
 
 /// Scenario: open an ordinary agent with experimental disabled. Terminal is selected, Brief is available without a mode switch, and nothing reads or requests a page until Brief is selected.
-it.each([false, true])("desktop/fleet-view/001: every agent has Terminal and Brief independent of the retired flag (%s)", (oldFlag) => {
+it.each([false, true])("desktop/fleet-view/062: every agent has Terminal and Brief independent of the retired flag (%s)", (oldFlag) => {
   const runtime = briefRuntime();
   Object.assign(runtime, { desktopFeatures: { showFleetView: oldFlag } });
   draw(runtime);
@@ -90,7 +90,7 @@ it("desktop/fleet-view/003: a Brief belongs to its agent's deck rather than the 
 });
 
 /// Scenario: select Brief on an older deck, or lose Brief support after a page was held. The update sentence replaces the page, distinct from an unanswered agent, and nothing reads or composes while support is absent.
-it.each(["at opening", "after a page was held"])("desktop/fleet-view/013: an older deck explains Brief needs an update and sends nothing (%s)", async (when) => {
+it.each(["at opening", "after a page was held"])("desktop/fleet-view/064: an older deck explains Brief needs an update and sends nothing (%s)", async (when) => {
   const runtime = briefRuntime(fleetViews(), when !== "at opening");
   const drawn = draw(runtime);
   brief();
@@ -122,7 +122,7 @@ it("desktop/fleet-view/015: empty Brief says the agent has sent nothing and was 
 });
 
 /// Scenario: a saved window remembered the removed Fleet mode and the older Cards setting. The dashboard opens its ordinary table, removes both obsolete keys, and has no view switch or Fleet button.
-it("desktop/fleet-view/010: a remembered Fleet window opens the table and drops obsolete settings", () => {
+it("desktop/fleet-view/063: a remembered Fleet window opens the table and drops obsolete settings", () => {
   window.localStorage.setItem("dot-agent-deck.overview.mode", "fleet");
   window.localStorage.setItem("dot-agent-deck.cards.open", "true");
   const runtime = briefRuntime();
