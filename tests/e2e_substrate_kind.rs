@@ -359,7 +359,17 @@ fn kind_058_a_team_hands_its_work_over_through_its_branches() {
         let reply = repository_team::start(socket, &from, &reply["prepared_repository"], role);
         assert_eq!(reply["ok"], true, "{role}: {reply}");
         let id = reply["id"].as_str().unwrap();
-        repository_team::Pane::of(socket, id).shows(&format!("AT:{first}"), FIRST_START);
+        let mut pane = repository_team::Pane::of(socket, id);
+        pane.shows(&format!("AT:{first}"), FIRST_START);
+        if role == "lead" {
+            // The close question's command names the repository as a person
+            // reaches it; here that address is the stub's, as the clone's is.
+            let address = STUB_REPOSITORY.trim_end_matches(".git");
+            pane.runs(
+                &format!("git config url.\"$(git config remote.origin.url)\".insteadOf {address}"),
+                "STUBBED",
+            );
+        }
     }
     let coder = actor_of(&cluster, socket, "coder");
     assert!(coder.is_some(), "the coder's actor");
