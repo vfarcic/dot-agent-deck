@@ -14,8 +14,8 @@ vi.mock("../components/TerminalViewport", () => ({
 
 /** Test-facing backend contract. The production shell owns all tab and page behaviour. */
 export interface BriefMethods {
-  getBrief(paneId: string, agentId: string, deckId?: string): Promise<FleetDispatcher>;
-  requestBrief(paneId: string, agentId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer>;
+  getBrief(paneId: string, agentId: string, deckId?: string, incarnation?: string): Promise<FleetDispatcher>;
+  requestBrief(paneId: string, agentId: string, force: boolean, deckId?: string, incarnation?: string): Promise<FleetViewRequestAnswer>;
   briefViews: Record<string, FleetDispatcher>;
 }
 

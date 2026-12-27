@@ -189,6 +189,15 @@ pub fn catch_up_text(section: &str, seen: Option<Seen>) -> String {
     )
 }
 
+/// `text`, a [`request_text`] or [`catch_up_text`], naming the commands as an
+/// older `dot-agent-deck` has them (`fleet …`). What `request-fleet-view` sends
+/// is spelled so: its desktop is from before PRD #3014, and so may be the
+/// command the agent runs, which has no `brief`.
+fn in_legacy_commands(text: &str) -> String {
+    let bin = crate::platform::paths::binary_name();
+    text.replace(&format!("\"{bin} brief "), &format!("\"{bin} fleet "))
+}
+
 /// Issue #2953: the version of its view a dispatcher is told the user is
 /// looking at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -779,6 +788,10 @@ pub struct FleetViewStore {
     /// findings 1 and 2).
     #[cfg(test)]
     merges: std::sync::atomic::AtomicUsize,
+    /// TEST: the pane and agent of each row built, so a test can tell that
+    /// one agent's read builds one (PRD #3014, review F2).
+    #[cfg(test)]
+    row_builds: Mutex<Vec<(String, String)>>,
 }
 
 impl std::fmt::Debug for FleetViewStore {
@@ -826,6 +839,12 @@ impl FleetViewStore {
     #[cfg(test)]
     pub(crate) fn merges_for_test(&self) -> usize {
         self.merges.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// TEST: the rows built since this was last asked, by pane and agent.
+    #[cfg(test)]
+    pub(crate) fn take_row_builds_for_test(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.row_builds.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// TEST: hold the [`Self::serial`] turn, as a long Fleet operation would.
@@ -1017,17 +1036,20 @@ async fn gather(registry: &Arc<AgentPtyRegistry>, state: &crate::state::SharedSt
     off_runtime(registry, move |registry| gather_blocking(registry, &state)).await
 }
 
-/// [`gather`], plus the states of the deliveries the store shows, read in
-/// the same trip off the runtime ([`delivery_states`] reads the inbox).
+/// [`gather`], plus the states of the deliveries the store shows (of `only`'s
+/// pane, or of every one), read in the same trip off the runtime
+/// ([`delivery_states`] reads the inbox).
 async fn gather_with_deliveries(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
+    only: Option<&str>,
 ) -> (Deck, HashMap<String, (String, Option<String>)>) {
     let state = Arc::clone(state);
+    let only = only.map(str::to_string);
     off_runtime(registry, move |registry| {
         (
             gather_blocking(registry, &state),
-            delivery_states(registry, registry.fleet_views()),
+            delivery_states(registry, registry.fleet_views(), only.as_deref()),
         )
     })
     .await
@@ -1140,14 +1162,9 @@ fn checked_refs(
                 } else {
                     ReferenceKind::Issue
                 };
-                let number = deck_ref.number.unwrap_or_default();
-                let claim = match &deck_ref.repo {
-                    Some(repo) => format!("{repo}#{number}"),
-                    None => format!("#{number}"),
-                };
                 FleetCheckedRef::Reference(crate::reference_check::check_reference(
                     &deck_ref.component_id,
-                    &claim,
+                    &deck_ref_claim(deck_ref),
                     kind,
                     cwd,
                     refs,
@@ -1155,14 +1172,7 @@ fn checked_refs(
                 ))
             }
             DeckRefKind::MainCi => {
-                let repo = match (&deck_ref.repo, cwd) {
-                    (Some(repo), _) => Some(repo.clone()),
-                    (None, Some(cwd)) => {
-                        wanted.cwds.insert(cwd.to_string());
-                        refs.origins.get(cwd).cloned().flatten()
-                    }
-                    (None, None) => None,
-                };
+                let repo = main_ci_repo(deck_ref.repo.as_deref(), cwd, refs, wanted);
                 let result = match &repo {
                     Some(repo) => crate::reference_check::check_main_ci(repo, refs, wanted),
                     // Its folder's origin is not probed yet.
@@ -1225,6 +1235,71 @@ fn checked_refs(
         out.insert(key.clone(), checked);
     }
     out
+}
+
+/// What [`checked_refs`] records in `wanted` for a view, building none of its
+/// facts.
+fn want_refs(
+    view: &ValidatedView,
+    page_targets: &[(String, crate::fleet_page_html::PageTarget)],
+    cwd: Option<&str>,
+    refs: &crate::reference_check::ReferenceView,
+    wanted: &mut WantedRefs,
+) {
+    use crate::fleet_page_html::PageTarget;
+    use crate::reference_check::{want_main_ci, want_reference};
+    for deck_ref in &view.deck_refs {
+        let kind = match deck_ref.kind {
+            DeckRefKind::PullRequest => ReferenceKind::PullRequest,
+            DeckRefKind::Issue => ReferenceKind::Issue,
+            DeckRefKind::MainCi => {
+                if let Some(repo) = main_ci_repo(deck_ref.repo.as_deref(), cwd, refs, wanted) {
+                    want_main_ci(&repo, wanted);
+                }
+                continue;
+            }
+        };
+        want_reference(&deck_ref_claim(deck_ref), kind, cwd, refs, wanted);
+    }
+    for (key, target) in page_targets {
+        let (kind, number) = match target {
+            PageTarget::PullRequest(number) => (ReferenceKind::PullRequest, number),
+            PageTarget::Issue(number) => (ReferenceKind::Issue, number),
+            PageTarget::Agent(_) => continue,
+        };
+        // A component whose id is the same string keeps its own fact.
+        if !view.deck_refs.iter().any(|r| r.component_id == *key)
+            && !view.agent_refs.iter().any(|r| r.component_id == *key)
+        {
+            want_reference(&format!("#{number}"), kind, cwd, refs, wanted);
+        }
+    }
+}
+
+/// The reference a pull request's or issue's DeckRef names, as an agent would
+/// write it.
+fn deck_ref_claim(deck_ref: &crate::fleet_view::DeckRefSpec) -> String {
+    let number = deck_ref.number.unwrap_or_default();
+    match &deck_ref.repo {
+        Some(repo) => format!("{repo}#{number}"),
+        None => format!("#{number}"),
+    }
+}
+
+/// The repository a default-branch CI DeckRef is of: the one it names, else
+/// the origin of the agent's folder `cwd`, recorded in `wanted`, once known.
+fn main_ci_repo(
+    named: Option<&str>,
+    cwd: Option<&str>,
+    refs: &crate::reference_check::ReferenceView,
+    wanted: &mut WantedRefs,
+) -> Option<String> {
+    if let Some(repo) = named {
+        return Some(repo.to_string());
+    }
+    let cwd = cwd?;
+    wanted.cwds.insert(cwd.to_string());
+    refs.origins.get(cwd).cloned().flatten()
 }
 
 /// The live agent an AgentRef's `agent` names: by name, then pane id, then
@@ -1330,6 +1405,19 @@ fn rows(
     inner: &mut Inner,
     states: &HashMap<String, (String, Option<String>)>,
 ) -> Vec<FleetDispatcher> {
+    rows_of(registry, deck, inner, states, None)
+}
+
+/// [`rows`], or with `only` the row of that agent alone, whatever the store
+/// holds for it: of every other agent just the wanted references are read, so
+/// one agent's read does not copy the pages and facts of the rest.
+fn rows_of(
+    registry: &Arc<AgentPtyRegistry>,
+    deck: &Deck,
+    inner: &mut Inner,
+    states: &HashMap<String, (String, Option<String>)>,
+    only: Option<&LiveAgent>,
+) -> Vec<FleetDispatcher> {
     inner.prune(deck);
     let refs = registry.fleet_views().references().view();
     let mut wanted = WantedRefs::default();
@@ -1341,9 +1429,29 @@ fn rows(
             .slots
             .get_mut(&agent.pane_id)
             .filter(|s| s.agent_id == agent.agent_id);
-        if slot.is_none() && !agent.dispatcher {
-            continue;
+        match only {
+            Some(only) if only.agent_id != agent.agent_id || only.pane_id != agent.pane_id => {
+                if let Some(stored) = slot.as_ref().and_then(|s| s.view.as_ref()) {
+                    want_refs(
+                        &stored.view,
+                        &stored.page_targets,
+                        agent.cwd.as_deref(),
+                        &refs,
+                        &mut wanted,
+                    );
+                }
+                continue;
+            }
+            None if slot.is_none() && !agent.dispatcher => continue,
+            _ => {}
         }
+        #[cfg(test)]
+        registry
+            .fleet_views()
+            .row_builds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((agent.pane_id.clone(), agent.agent_id.clone()));
         let mut row = bare_row(deck, agent);
         if let Some(slot) = slot {
             if let Some(stored) = &slot.view {
@@ -1495,16 +1603,18 @@ fn follow_to_inbox(
         .unwrap_or_else(|| ("queued".to_string(), None));
 }
 
-/// The inbox states of every delivery the store tracks, by message id.
+/// The inbox states of every delivery the store tracks (for `only`'s pane, or
+/// for every one), by message id.
 fn delivery_states(
     registry: &Arc<AgentPtyRegistry>,
     store: &FleetViewStore,
+    only: Option<&str>,
 ) -> HashMap<String, (String, Option<String>)> {
     let wanted: HashSet<(String, String)> = store
         .lock()
         .slots
         .iter()
-        .filter(|(_, s)| !s.deliveries.is_empty())
+        .filter(|(pane, s)| !s.deliveries.is_empty() && only.is_none_or(|p| p == pane.as_str()))
         .map(|(pane, s)| (pane.clone(), s.agent_id.clone()))
         .collect();
     if wanted.is_empty() {
@@ -1576,7 +1686,7 @@ pub async fn list(
     let store = registry.fleet_views();
     store
         .turn(
-            gather_with_deliveries(registry, state),
+            gather_with_deliveries(registry, state, None),
             |(deck, states), inner| {
                 let rows = rows(registry, &deck, inner, &states);
                 listing(&deck, rows)
@@ -1598,15 +1708,10 @@ pub async fn brief(
     registry
         .fleet_views()
         .turn(
-            gather_with_deliveries(registry, state),
+            gather_with_deliveries(registry, state, Some(pane_id)),
             |(deck, states), inner| {
                 let agent = deck.live(pane_id, agent_id)?;
-                Some(
-                    rows(registry, &deck, inner, &states)
-                        .into_iter()
-                        .find(|row| row.dispatcher_pane_id == pane_id && row.agent_id == agent_id)
-                        .unwrap_or_else(|| bare_row(&deck, agent)),
-                )
+                rows_of(registry, &deck, inner, &states, Some(agent)).pop()
             },
         )
         .await
@@ -1651,7 +1756,7 @@ pub async fn tick(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Shared
     // A tick whose read stalled is skipped; the next one reads again.
     let Ok(changed) = store
         .turn(
-            gather_with_deliveries(registry, state),
+            gather_with_deliveries(registry, state, None),
             |(deck, states), inner| {
                 let mut changed = Vec::new();
                 let before: HashSet<String> = inner.slots.keys().cloned().collect();
@@ -1829,15 +1934,20 @@ async fn ask(
         });
         (version, catch_up, seen)
     };
+    let text = match catch_up {
+        Some(section) => catch_up_text(&section, seen),
+        None => request_text(version, seen),
+    };
     let message_id = crate::deck_message::post_message(
         registry,
         pane_id,
         &agent_id,
         REQUEST_POST_REASON,
         "brief request".to_string(),
-        match catch_up {
-            Some(section) => catch_up_text(&section, seen),
-            None => request_text(version, seen),
+        // Only `request-fleet-view` names no agent.
+        match expected {
+            Some(_) => text,
+            None => in_legacy_commands(&text),
         },
     )?;
     let asked = Asked {
@@ -2495,7 +2605,7 @@ pub async fn store(
     let validated = crate::fleet_view::validate_view_at(view.as_bytes(), before);
     let outcome = store
         .turn(
-            gather_with_deliveries(registry, state),
+            gather_with_deliveries(registry, state, None),
             |(deck, states), inner| {
                 let now = version_now(inner);
                 let validated = if now == before {
@@ -2810,7 +2920,7 @@ pub async fn store_sections(
         }
         let kept = store
             .turn(
-                gather_with_deliveries(registry, state),
+                gather_with_deliveries(registry, state, None),
                 |(deck, states), inner| {
                     if deck.live(pane_id, agent_id).is_none() {
                         return Kept::Refused(agent_gone_reply());
@@ -4389,5 +4499,81 @@ mod tests {
         };
         rows(&registry, &gone, &mut inner, &HashMap::new());
         assert!(!inner.slots.contains_key("p2"));
+    }
+    /// Scenario: 32 ordinary agents hold separate pages and references, and the desktop reads each agent's Brief. Each read builds only its requested row, while the reference monitor keeps the union for all live pages; removing another page's reference updates that union without building its row.
+    #[tokio::test]
+    async fn brief_read_001_materializes_only_the_requested_row_and_keeps_wanted_refs() {
+        const AGENTS: usize = 32;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state: crate::state::SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let mut owners = Vec::new();
+        for n in 0..AGENTS {
+            let pane = format!("brief-count-{n}");
+            let agent = registry.insert_idle_member_for_test(&pane, "brief-count-team", n == 0);
+            registry
+                .set_agent_label(
+                    &agent,
+                    Some(format!("Agent {n}")),
+                    Some(format!("/brief-fixture/{n}")),
+                )
+                .unwrap();
+            owners.push((pane, agent));
+        }
+        let deck = gather(&registry, &state).await;
+        {
+            let mut inner = registry.fleet_views().lock();
+            for (n, (pane, agent)) in owners.iter().enumerate() {
+                let messages = serde_json::json!([
+                    {"version":"1.0", "createSurface":{"surfaceId":"fleet", "catalogId":"https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
+                    {"version":"1.0", "updateComponents":{"surfaceId":"fleet", "components":[
+                        {"id":"root", "component":"Column", "children":["text", "ref"]},
+                        {"id":"text", "component":"Text", "text":format!("PAGE-{n}")},
+                        {"id":"ref", "component":"DeckRef", "kind":"pull_request", "number":n + 1}
+                    ]}}
+                ]);
+                assert_eq!(
+                    inner.publish(&deck, pane, agent, view(&messages.to_string())),
+                    Some(1)
+                );
+            }
+        }
+        let store = registry.fleet_views();
+        store.take_row_builds_for_test();
+        for (n, (pane, agent)) in owners.iter().enumerate() {
+            let row = brief(&registry, &state, pane, agent).await.unwrap();
+            assert_eq!(row.agent_id, *agent);
+            assert!(
+                row.view
+                    .unwrap()
+                    .messages
+                    .to_string()
+                    .contains(&format!("\"text\":\"PAGE-{n}\""))
+            );
+            assert_eq!(
+                store.take_row_builds_for_test(),
+                vec![(pane.clone(), agent.clone())],
+                "only the requested row was materialized, including snapshot and checked facts"
+            );
+            let wanted = store.references().wanted();
+            let expected: std::collections::BTreeSet<String> =
+                (0..AGENTS).map(|i| format!("/brief-fixture/{i}")).collect();
+            assert_eq!(wanted.cwds, expected);
+        }
+        store.lock().slots.get_mut(&owners[17].0).unwrap().view = None;
+        store.take_row_builds_for_test();
+        brief(&registry, &state, &owners[0].0, &owners[0].1)
+            .await
+            .unwrap();
+        assert_eq!(store.take_row_builds_for_test(), vec![owners[0].clone()]);
+        let expected: std::collections::BTreeSet<String> = (0..AGENTS)
+            .filter(|i| *i != 17)
+            .map(|i| format!("/brief-fixture/{i}"))
+            .collect();
+        assert_eq!(
+            store.references().wanted().cwds,
+            expected,
+            "wanted references track all latest pages, including an unrelated page dropping its reference"
+        );
     }
 }

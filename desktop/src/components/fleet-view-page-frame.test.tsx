@@ -473,7 +473,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expect(page.doc.querySelectorAll("[data-fleet-stage]")).toHaveLength(0);
   });
 
-  /// Scenario: press a page button while the dispatcher is idle, so it is delivered and reads Delivered; the user switches to Table, and meanwhile the dispatcher works on it and goes idle again without a new page. Back on Fleet, the button reads "Finished without an update", not Delivered.
+  /// Scenario: press a page button while the agent is idle, so it is delivered and reads Delivered; the user switches to Terminal, keeping the Brief mounted and inert while the agent works and goes idle without a new page. Back on Brief, the button reads "Finished without an update", not Delivered.
   it("desktop/fleet-view/049: a dispatcher that worked while the user was on Table reads Finished without an update on return", async () => {
     const views = pageViews(PAGE);
     views.dispatchers[0].status = "idle";
@@ -484,12 +484,13 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
     await update(taken);
     expectStage(first, B, "B", "delivered", /Delivered/);
-    first.stop();
     fireEvent.click(screen.getByRole("tab", { name: /^Terminal/ }));
-    expect(screen.queryByTestId(`fleet-view-dispatcher-${PANE}`)).toBeNull();
+    expect(dispatcher().closest(".agent-brief")).toHaveAttribute("inert");
+    expect(dispatcher().closest(".agent-brief")).toHaveAttribute("aria-hidden", "true");
     const working = listed(taken, (row) => { row.status = "working"; });
     await update(working);
     await update(listed(working, (row) => { row.status = "idle"; }));
+    first.stop();
     vi.restoreAllMocks();
     fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const page = livePage(frame());
@@ -531,12 +532,13 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
    * and be dropped again while Fleet is not drawn. What its listings showed is kept for the button all the same, as it
    * is with Fleet open.
    */
+  /* The historical "on Table" cases now leave Brief for the retained agent's Terminal tab. */
   const AWAY = ["on Table", "with the Dashboard closed"] as const;
   /** The same steps with the user staying on Fleet, which is what being away must match. */
   const WHERE = ["with Fleet open", ...AWAY] as const;
 
   /**
-   * Fleet drawn at `views`, left for Table or with the whole Dashboard closed, and drawn again; with Fleet open, `leave`
+   * Brief drawn at `views`, left inert behind Terminal or with the whole Dashboard closed, and drawn again; with Brief open, `leave`
    * does nothing and `back` reads the page's new frame only if a listing with no view took the old one away. `listing` is
    * the deck's next listing, whether or not Fleet is drawn. `back` waits for the mark on `marked`, so a button that must
    * have none is read once the page has its marks; `null` waits for none, for a page that has no pressed button.
@@ -565,10 +567,16 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
       },
       leave: () => {
         if (how === "with Fleet open") return;
-        page.stop();
+        if (how !== "on Table") page.stop();
         if (how === "on Table") fireEvent.click(screen.getByRole("tab", { name: /^Terminal/ }));
         else { drawn!.unmount(); drawn = undefined; }
-        expect(screen.queryByTestId(`fleet-view-dispatcher-${PANE}`), "Fleet is not drawn").toBeNull();
+        const kept = screen.queryByTestId(`fleet-view-dispatcher-${PANE}`);
+        if (how === "on Table") {
+          expect(kept, "Terminal keeps the same Brief mounted").not.toBeNull();
+          expect(kept!.closest(".agent-brief")).toHaveAttribute("inert");
+          expect(kept!.closest(".agent-brief")).toHaveAttribute("aria-hidden", "true");
+          expect(kept).toContainElement(drawnFrame);
+        } else expect(kept, "closing the Dashboard unmounts Brief").toBeNull();
       },
       /** Back on Fleet when it may draw no page. */
       reopen: () => {
@@ -578,6 +586,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
         returnToBrief(shown);
       },
       back: async (marked: string | null = B) => {
+        if (drawnFrame.isConnected && how === "on Table") returnToBrief(shown);
         if (!drawnFrame.isConnected) {
           page.stop();
           vi.restoreAllMocks();

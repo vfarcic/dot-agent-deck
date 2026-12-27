@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { FLEET_CONTROL_UNCERTAIN, fleetForgottenWords, fleetDecisionOf, fleetDecisionTaken, fleetDecisionWaiting, fleetHoldRefusal, fleetHoldWay, fleetPageStageOf, fleetPageTargetOf, fleetPressHeld, fleetPressUncertain, fleetReferenceOf, parsedFleetView, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetKeptPressStage, type FleetPageButtonPress, type FleetPressState } from "../components/FleetView";
+import { FLEET_CONTROL_UNCERTAIN, fleetForgottenWords, fleetDecisionOf, fleetDecisionTaken, fleetDecisionWaiting, fleetHoldRefusal, fleetHoldWay, fleetPageStageOf, fleetPageTargetOf, fleetPressHeld, fleetPressUncertain, fleetReferenceOf, parsedFleetView, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetKeptPressStage, type FleetPageButtonPress, type FleetPressState, type FleetRefreshBy } from "../components/FleetView";
 import { fleetErrorWords, fleetRefusalCode, isFleetControlUnanswered, isTypedUnanswered, newFleetRequestId } from "../lib/bridge";
 import { fleetStructuredKey } from "../lib/fleetPressHold";
 import { createFleetPressStore, fleetPageKey, type FleetControlIdentity } from "../lib/fleetPresses";
@@ -136,19 +136,25 @@ export function useFleetView({ runtime, openAgent, openReference }: {
   latest.current = { fleetViews, runtime, picked, expanded, openAgent, openReference };
 
   /* Read one agent's Brief again, for what a press just changed in it, rather than wait for the deck's doorbell. */
-  const reread = useCallback((deckId: string, { dispatcherPaneId, agentId }: { dispatcherPaneId: string; agentId: string }) => {
-    void latest.current.runtime.getBrief?.(dispatcherPaneId, agentId, deckId).catch(() => undefined);
+  const reread = useCallback((deckId: string, { dispatcherPaneId, agentId, incarnation }: Pick<FleetDispatcher, "dispatcherPaneId" | "agentId" | "incarnation">) => {
+    void latest.current.runtime.getBrief?.(dispatcherPaneId, agentId, deckId, incarnation).catch(() => undefined);
   }, []);
 
-  const refresh = useCallback((deckId: string, dispatcherPaneId: string): string | undefined => {
+  const refresh = useCallback((deckId: string, dispatcherPaneId: string, by?: FleetRefreshBy): string | undefined => {
     const request = latest.current.runtime.requestBrief;
-    const agentId = latest.current.fleetViews[deckId]?.dispatchers.find((row) => row.dispatcherPaneId === dispatcherPaneId)?.agentId;
-    if (!request || agentId === undefined) return NO_SENDING;
+    const row = latest.current.fleetViews[deckId]?.dispatchers.find((one) => one.dispatcherPaneId === dispatcherPaneId);
+    if (!request || row === undefined) return NO_SENDING;
     const key = `${deckId}\u0000${dispatcherPaneId}`;
-    void request(dispatcherPaneId, agentId, true, deckId).then(
+    void request(dispatcherPaneId, by?.agentId ?? row.agentId, true, deckId, by === undefined ? row.incarnation : by.incarnation).then(
       /* The deck asks no agent twice while a request is unanswered; say so, rather than read as asked. */
-      (answer) => noticeAt(key, answer.asked ? undefined : FLEET_REFRESH_SKIPPED),
-      (error: unknown) => noticeAt(key, `The agent was not asked for a fresh page: ${fleetErrorWords(error)}`),
+      (answer) => {
+        noticeAt(key, answer.asked ? undefined : FLEET_REFRESH_SKIPPED);
+        by?.answered(answer);
+      },
+      (error: unknown) => {
+        noticeAt(key, `The agent was not asked for a fresh page: ${fleetErrorWords(error)}`);
+        by?.answered(undefined);
+      },
     );
     return undefined;
   }, [noticeAt]);
@@ -319,7 +325,7 @@ export function useFleetView({ runtime, openAgent, openReference }: {
       heard?.({ answer: "uncertain" });
       return notChecked(fleetErrorWords(error));
     }
-    reread(control.deckId, { dispatcherPaneId: control.pane, agentId: control.agentId });
+    reread(control.deckId, { dispatcherPaneId: control.pane, agentId: control.agentId, ...(last.incarnation !== undefined ? { incarnation: last.incarnation } : {}) });
     switch (answer.outcome) {
       case "accepted": {
         const notSent = fleetTypedNotSent(answer.typedState);
@@ -489,7 +495,7 @@ export function useFleetView({ runtime, openAgent, openReference }: {
   }, []);
 
   const controlsFor = useCallback((deckId: string): FleetDeckControls => ({
-    refresh: (dispatcherPaneId) => refresh(deckId, dispatcherPaneId),
+    refresh: (dispatcherPaneId, by) => refresh(deckId, dispatcherPaneId, by),
     press: (dispatcher, sourceComponentId, text, values, requestId, ownButton, heard) => press(deckId, dispatcher, sourceComponentId, text, values, false, requestId, ownButton === true, heard),
     pressPhaseFor: (_dispatcher, requestId) => store.all().find((entry) => entry.deckId === deckId && entry.requestId === requestId)?.state,
     openTarget: (dispatcher, target) => openTargetOf(deckId, dispatcher, target),

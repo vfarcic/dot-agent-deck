@@ -115,7 +115,7 @@ The badges are the deck's own checks, not the agent's words, so where the two di
 - **Press again** sends the text as a new press. The agent may then get it twice, so check its terminal first.
 - **I checked, clear this** removes the warning and sends nothing. The button works again.
 
-If the agent stops before a press is confirmed, a warning with the text stays. Check what the agent did; the **×** removes the warning.
+If the agent stops before a press is confirmed while you are on its Brief, its pane stays open and shows a warning with the text. Check what the agent did before you leave the pane, because no other agent's Brief shows the warning; the **×** removes it. If you are on **Terminal** when the agent stops, its pane closes and you see no warning.
 
 **Pressing the same button twice sends one press.** While the first may still arrive, the button sends nothing. If a new page no longer has that button, one that sends the same text is held in its place. A different button that is on the page beside it is not held, even when it sends the same text, so pressing both sends both. The button works again once the press is delivered, cancelled, not sent or cleared.
 

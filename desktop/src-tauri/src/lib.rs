@@ -1557,6 +1557,10 @@ fn emit_brief_changes(app: &AppHandle, endpoint: &Endpoint, panes: Option<Vec<St
 /// any agent for it. Refused when the daemon does not advertise `brief`, and
 /// when that agent no longer runs in that pane.
 ///
+/// `incarnation` is the daemon process that listed the agent (F1 of PRD
+/// #3014's review): a process that replaced it, whose agents have the same
+/// pane and agent ids, is sent nothing, and an absent one is refused.
+///
 /// The first read also subscribes the deck watchers to the Brief doorbells
 /// ([`DesktopState::want_brief_doorbells`]).
 #[tauri::command]
@@ -1566,25 +1570,33 @@ async fn get_brief(
     deck_id: String,
     pane_id: String,
     agent_id: String,
+    incarnation: Option<String>,
 ) -> Result<crate::dto::BriefDto, String> {
     ensure_main_webview(&webview)?;
     state.want_brief_doorbells();
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    get_brief_action(&state, &deck_id, &pane_id, &agent_id, &incarnation.into()).await
+}
+
+/// [`get_brief`], once its caller is admitted.
+async fn get_brief_action(
+    state: &DesktopState,
+    deck_id: &str,
+    pane_id: &str,
+    agent_id: &str,
+    incarnation: &Incarnation,
+) -> Result<crate::dto::BriefDto, String> {
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    match crate::daemon_bridge::bounded_reply(
-        "GetBrief",
-        daemon.client.get_brief(&pane_id, &agent_id),
-    )
-    .await?
+    let client = daemon.client.bound_to(incarnation.clone());
+    match crate::daemon_bridge::bounded_reply("GetBrief", client.get_brief(pane_id, agent_id))
+        .await?
     {
-        GatedQuery::Answered((row, incarnation)) => crate::dto::BriefDto::admit(
-            row,
-            incarnation,
-            advertises_typed_presses(&daemon.client).await,
-        )
-        .filter(|brief| brief.is_of(&pane_id, &agent_id))
-        .ok_or_else(|| "the deck answered with another agent's Brief".to_string()),
+        GatedQuery::Answered((row, incarnation)) => {
+            crate::dto::BriefDto::admit(row, incarnation, advertises_typed_presses(&client).await)
+                .filter(|brief| brief.is_of(pane_id, agent_id))
+                .ok_or_else(|| "the deck answered with another agent's Brief".to_string())
+        }
         GatedQuery::Unsupported => Err(BRIEF_UNSUPPORTED.to_string()),
     }
 }
@@ -1604,7 +1616,8 @@ async fn advertises_typed_presses(client: &DaemonClient) -> bool {
 /// page: `force` for the user's Refresh; without it the daemon asks only when
 /// there is no page or the page is older than its limit, and never while a
 /// request is unanswered. Refused when the daemon does not advertise `brief`,
-/// and when that agent no longer runs in that pane.
+/// and when that agent no longer runs in that pane. `incarnation` as in
+/// [`get_brief`].
 ///
 /// Issue #2616: the request names the catalog version this app draws (the
 /// deck validator's latest, which [`crate::dto`] re-validates every view
@@ -1617,16 +1630,38 @@ async fn request_brief(
     pane_id: String,
     agent_id: String,
     force: bool,
+    incarnation: Option<String>,
 ) -> Result<crate::dto::FleetViewRequestDto, String> {
     ensure_main_webview(&webview)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    request_brief_action(
+        &state,
+        &deck_id,
+        &pane_id,
+        &agent_id,
+        force,
+        &incarnation.into(),
+    )
+    .await
+}
+
+/// [`request_brief`], once its caller is admitted.
+async fn request_brief_action(
+    state: &DesktopState,
+    deck_id: &str,
+    pane_id: &str,
+    agent_id: &str,
+    force: bool,
+    incarnation: &Incarnation,
+) -> Result<crate::dto::FleetViewRequestDto, String> {
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
+    let client = daemon.client.bound_to(incarnation.clone());
     match crate::daemon_bridge::bounded_reply(
         "RequestBrief",
-        daemon.client.request_brief(
-            &pane_id,
-            &agent_id,
+        client.request_brief(
+            pane_id,
+            agent_id,
             force,
             Some(dot_agent_deck::fleet_view::CATALOG_VERSION_LATEST),
         ),

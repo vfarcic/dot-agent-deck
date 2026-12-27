@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureSnapshot } from "../data/fixture";
 import { createDeckBridge, selectRuntimeMode } from "../lib/bridge";
 import type { DesktopSettingsDto, RemoteEndpointDto } from "../lib/bridge";
-import { agentKey, boundAgentKey } from "../lib/agentKey";
+import { agentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
 import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
 import type { StarChoice } from "../lib/starPrompt";
@@ -15,6 +15,16 @@ import type { WorktreeKeptEntry } from "../lib/worktreeClose";
 import type { UpgradeChoice, UpgradeEvent } from "../lib/upgrade";
 import type { UpgradeAllEvent } from "../lib/upgradeAll";
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
+
+/** PRD #3014 — the reads of one agent's Brief, as the daemon process `incarnation` listed it. */
+interface BriefRead {
+  paneId: string;
+  agentId: string;
+  deckId: string;
+  incarnation: string | undefined;
+  running?: Promise<FleetDispatcher>;
+  next?: Promise<FleetDispatcher>;
+}
 import { useInterruptedWork } from "./useInterruptedWork";
 import { type FleetControlRequest, type FleetDispatcher, type AgentTarget, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
 
@@ -515,37 +525,54 @@ export function useDeckRuntime(): DeckRuntimeState {
     last page shows at once when the tab opens again. `getBrief` reads one,
     and a deck's doorbell (`desktop://brief`) reads again those already asked
     for, never another agent's; neither sends an agent anything. A read that
-    failed keeps the Brief held, marked `stale` with why.
+    failed keeps the Brief held, marked `stale` with why. An agent has at most
+    one read in flight, and one more after it however much changed meanwhile.
   */
   const [briefViews, setBriefViews] = useState<Readonly<Record<string, FleetDispatcher>>>({});
-  /* The agents whose Brief was read or is being read, by `agentKey`, each with the number of its latest read: an answer to an earlier one is dropped rather than putting an older page back. */
-  const briefReads = useRef(new Map<string, { paneId: string; agentId: string; deckId: string; read: number }>());
-  const readBrief = useCallback(async (paneId: string, agentId: string, deckId: string): Promise<FleetDispatcher> => {
-    const agent = agentKey(deckId, agentId);
-    const read = (briefReads.current.get(agent)?.read ?? 0) + 1;
-    briefReads.current.set(agent, { paneId, agentId, deckId, read });
-    const latest = () => briefReads.current.get(agent)?.read === read;
-    const ofAgent = (key: string) => key.startsWith(`${agent}\0`);
-    try {
-      const row = await bridge.getBrief!(paneId, agentId, deckId);
-      if (latest()) {
-        setBriefViews((current) => ({
-          ...Object.fromEntries(Object.entries(current).filter(([key]) => !ofAgent(key))),
-          [boundAgentKey({ deckId, agentId, incarnation: row.incarnation })]: row,
-        }));
-      }
-      return row;
-    } catch (error) {
-      const stale = error instanceof Error ? error.message : String(error);
-      if (latest()) setBriefViews((current) => Object.fromEntries(Object.entries(current).map(([key, row]) => [key, ofAgent(key) && row.stale !== stale ? { ...row, stale } : row])));
-      throw error;
+  /* The agents whose Brief was read or is being read, each as the daemon process that listed it (`boundAgentKey`): that process alone is asked, on every later read too. `running` is the one read in flight, and `next` the one that follows it, when something asked or changed meanwhile. */
+  const briefReads = useRef(new Map<string, BriefRead>());
+  const briefReadCount = useRef(0);
+  const readBrief = useCallback((paneId: string, agentId: string, deckId: string, incarnation: string | undefined): Promise<FleetDispatcher> => {
+    const agent = boundAgentKey({ deckId, agentId, incarnation });
+    let held = briefReads.current.get(agent);
+    if (held === undefined || held.paneId !== paneId) {
+      held = { paneId, agentId, deckId, incarnation };
+      briefReads.current.set(agent, held);
     }
+    const reads = held;
+    /* An answer for an agent let go of meanwhile (ended, or its daemon restarted) is not kept. */
+    const current = () => briefReads.current.get(agent) === reads;
+    const start = (): Promise<FleetDispatcher> => {
+      reads.next = undefined;
+      const reading = (async () => {
+        try {
+          const row = { ...await bridge.getBrief!(paneId, agentId, deckId, incarnation), read: briefReadCount.current += 1 };
+          if (current()) setBriefViews((views) => ({
+            ...Object.fromEntries(Object.entries(views).filter(([key]) => !key.startsWith(`${agentKey(deckId, agentId)}\0`))),
+            [boundAgentKey({ deckId, agentId, incarnation: row.incarnation ?? incarnation })]: row,
+          }));
+          return row;
+        } catch (error) {
+          const stale = error instanceof Error ? error.message : String(error);
+          if (current()) setBriefViews((views) => (views[agent] === undefined || views[agent].stale === stale ? views : { ...views, [agent]: { ...views[agent], stale } }));
+          throw error;
+        } finally {
+          reads.running = undefined;
+        }
+      })();
+      reads.running = reading;
+      return reading;
+    };
+    const running = reads.running;
+    if (running === undefined) return start();
+    reads.next ??= running.then(() => undefined, () => undefined).then(() => (current() ? start() : running));
+    return reads.next;
   }, [bridge]);
   const getBrief = useMemo(() => (typeof bridge.getBrief === "function"
-    ? async (paneId: string, agentId: string, deckId?: string) => readBrief(paneId, agentId, deckId ?? selectedDeckIdRef.current ?? "")
+    ? async (paneId: string, agentId: string, deckId?: string, incarnation?: string) => readBrief(paneId, agentId, deckId ?? selectedDeckIdRef.current ?? "", incarnation)
     : undefined), [bridge, readBrief]);
   const requestBrief = useMemo(() => (typeof bridge.requestBrief === "function"
-    ? async (paneId: string, agentId: string, force: boolean, deckId?: string) => bridge.requestBrief!(paneId, agentId, force, deckId ?? selectedDeckIdRef.current)
+    ? async (paneId: string, agentId: string, force: boolean, deckId?: string, incarnation?: string) => bridge.requestBrief!(paneId, agentId, force, deckId ?? selectedDeckIdRef.current, incarnation)
     : undefined), [bridge]);
   useEffect(() => {
     if (typeof bridge.subscribeBriefs !== "function") return;
@@ -554,7 +581,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     void bridge.subscribeBriefs(({ deckId, panes }) => {
       if (!active) return;
       for (const held of [...briefReads.current.values()]) {
-        if (held.deckId === deckId && (panes === undefined || panes.includes(held.paneId))) void readBrief(held.paneId, held.agentId, deckId).catch(() => undefined);
+        if (held.deckId === deckId && (panes === undefined || panes.includes(held.paneId))) void readBrief(held.paneId, held.agentId, deckId, held.incarnation).catch(() => undefined);
       }
     }).then((stop) => {
       if (active) unsubscribe = stop;
@@ -607,7 +634,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     }
     for (const { connection, agents } of fleet) {
       if (connection.status !== "connected") continue;
-      for (const [key, { deckId, agentId }] of briefReads.current) if (deckId === connection.deckId && !agents.some((agent) => agent.id === agentId)) briefReads.current.delete(key);
+      for (const [key, { deckId, agentId, incarnation }] of briefReads.current) if (deckId === connection.deckId && !agents.some((agent) => agent.id === agentId && sameIncarnation(incarnation, agent.incarnation))) briefReads.current.delete(key);
     }
     fleetPresses.reconcile(fleetPresses.listingsOf(briefViews, fleet), decks);
   }, [briefViews, fleet, fleetPresses, fleetDeckIds]);

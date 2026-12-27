@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { FleetControlRequest } from "../src/test/fleetView";
 import type { AgentStatus, FleetDelivery, FleetDispatcher } from "../src/types";
-import { FLEET_PAGE_BRIDGE, FLEET_PAGE_READY } from "../src/lib/fleetPage";
+import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_READY } from "../src/lib/fleetPage";
 import { captureTerminals, paneScreen } from "./support/terminal";
 
 interface FleetHook {
@@ -526,6 +526,81 @@ test("desktop/fleet-view/059 — Brief isolates keyboard input and returning Ter
   await page.keyboard.type("zzzz");
   await expect.poll(async () => (await page.evaluate(() => window.__dadFixtureBrief.calls().inputs)).slice(afterSwitch).filter((input) => input.agentId === agentId).map((input) => input.data).join("")).toBe("zzzz");
   await expect.poll(() => paneScreen(pane)).toContain("zzzz");
+});
+
+/// Scenario: keep a drafted Brief page mounted while selecting Terminal, then try tabbing, focusing its hidden controls and reporting a valid action from its own frame. Chromium and WebKit keep focus and typed keys outside the inert page, send no hidden press, preserve the draft, and let that same button send once after returning to Brief.
+test("desktop/fleet-view/059 — a retained hidden Brief takes no focus, keys or press", async ({ page }) => {
+  await captureTerminals(page);
+  await dashboard(page, false, "page");
+  const terminal = page.getByRole("tab", { name: /^Terminal/ });
+  const brief = page.getByRole("tab", { name: "Brief", exact: true });
+  await brief.click();
+  const instruction = "Send only when this Brief is visible";
+  await publishPage(page, `<label>Kept draft <input id="kept-draft"></label><button id="hidden-go" data-fleet-prompt="${instruction}">Send visible press</button>`);
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await frame.getByRole("textbox", { name: "Kept draft" }).fill("brief draft stays");
+  await pageRead(page);
+  const held = await iframe.elementHandle();
+  const child = await held!.contentFrame();
+  await child!.evaluate(() => document.documentElement.setAttribute("data-test-kept-brief", "same-document"));
+  await frame.getByRole("button", { name: "Send visible press" }).focus();
+  await expect(frame.getByRole("button", { name: "Send visible press" })).toBeFocused();
+
+  await terminal.click();
+  const hidden = page.locator(".agent-brief[role=tabpanel]");
+  await expect(hidden).toHaveAttribute("inert", "");
+  await expect(hidden).toHaveAttribute("aria-hidden", "true");
+  await expect(iframe).toHaveCount(1);
+  await expect(iframe).toBeHidden();
+  expect(await held!.evaluate((element) => element.isConnected), "Terminal retains the original frame").toBe(true);
+  await terminal.focus();
+  for (let step = 0; step < 8; step++) {
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => {
+      const active = document.activeElement;
+      return active !== null && (active.matches("iframe.fleet-page-frame") || active.closest(".agent-brief") !== null);
+    }), "keyboard navigation cannot enter the retained Brief").toBe(false);
+  }
+  await terminal.click();
+  const input = page.locator(".agent-pane-overlay .xterm-helper-textarea");
+  await expect(input).toBeFocused();
+  await child!.evaluate(() => {
+    document.getElementById("kept-draft")!.focus();
+    document.getElementById("hidden-go")!.focus();
+  });
+  await expect(input, "hidden iframe controls cannot take focus by script either").toBeFocused();
+  const before = await page.evaluate(() => window.__dadFixtureBrief.calls().inputs.length);
+  const agentId = await page.evaluate(() => window.__dadFixtureBrief.snapshot().agentId);
+  await page.keyboard.type("terminal-only-zz");
+  await expect.poll(async () => (await page.evaluate(() => window.__dadFixtureBrief.calls().inputs)).slice(before).filter((entry) => entry.agentId === agentId).map((entry) => entry.data).join("")).toBe("terminal-only-zz");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press(" ");
+  expect(await child!.evaluate(() => (document.getElementById("kept-draft") as HTMLInputElement).value)).toBe("brief draft stays");
+
+  // An action can already be queued when the tab changes. Keep the real frame's source and opaque origin,
+  // but use a valid declared button with no early flag, so the unread-button or duplicate guards cannot hide a send.
+  await page.evaluate((type) => {
+    const own = document.querySelector<HTMLIFrameElement>("iframe.fleet-page-frame")!.contentWindow;
+    window.__fleetPolicyMessages = [];
+    window.addEventListener("message", (event) => {
+      if (event.source === own && event.data?.type === type) window.__fleetPolicyMessages.push(event.data);
+    });
+  }, FLEET_PAGE_ACTION);
+  await child!.evaluate(({ type, text }) => parent.postMessage({ type, componentId: "page", actionId: "hidden-go", key: "#hidden-go", kind: "prompt", text }, "*"), { type: FLEET_PAGE_ACTION, text: instruction });
+  await expect.poll(() => page.evaluate(() => window.__fleetPolicyMessages.length), { message: "the app received the hidden frame's action attempt" }).toBe(1);
+  expect((await calls(page)).controls, "a hidden page can never send a press").toEqual([]);
+  await expect(input).toBeFocused();
+
+  await brief.click();
+  await expect(hidden).not.toHaveAttribute("inert");
+  await expect(iframe).toBeVisible();
+  expect(await held!.evaluate((element) => element === document.querySelector("iframe.fleet-page-frame")), "returning uses the same mounted frame").toBe(true);
+  await expect(frame.locator("html")).toHaveAttribute("data-test-kept-brief", "same-document");
+  await expect(frame.getByRole("textbox", { name: "Kept draft" })).toHaveValue("brief draft stays");
+  await pageRead(page);
+  await frame.getByRole("button", { name: "Send visible press" }).click();
+  await expect.poll(async () => (await calls(page)).controls.map((entry) => entry.text)).toEqual([instruction]);
 });
 
 /// Scenario: load a saved window that remembered Fleet and the older Cards setting. The dashboard opens the ordinary table, removes the obsolete keys and has no Fleet button or view-mode switch.

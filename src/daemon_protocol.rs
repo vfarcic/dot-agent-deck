@@ -1332,18 +1332,17 @@ pub const CAP_BRIEF: &str = "brief";
 /// [`AttachRequest::RequestFleetView`]'s `catalog_version`, names it in the
 /// request it sends the dispatcher and validates the dispatcher's next view
 /// against it, and [`crate::fleet_view_store::FleetViewSnapshot`] carries
-/// the version a stored view was validated against. A client sends the
-/// field only to a daemon that advertises this
-/// ([`crate::daemon_client::DaemonClient::request_fleet_view`]); an older
+/// the version a stored view was validated against. A desktop from before
+/// PRD #3014 sends the field only to a daemon that advertises this; an older
 /// daemon would ignore it and validate against version 1 anyway, so the
 /// gate is about saying only what is heard. Additive: no
 /// [`PROTOCOL_VERSION`] bump. Advertised on every platform.
 pub const CAP_FLEET_VIEW_CATALOG_VERSIONS: &str = "fleet-view-catalog-versions";
 
 /// Capability string for issue #2616's "Message the dispatcher" field:
-/// [`AttachRequest::SendFleetViewMessage`]. Withheld by
-/// [`crate::daemon_client::DaemonClient::send_fleet_view_message`] unless
-/// the `Hello` on the same connection named this, so no
+/// [`AttachRequest::SendFleetViewMessage`]. A desktop from before PRD #3014,
+/// the one client that sends it, withholds it unless the `Hello` on the same
+/// connection named this, so no
 /// [`PROTOCOL_VERSION`] bump: an older daemon is sent nothing. Advertised on
 /// every platform: the arm is not `#[cfg]`-gated.
 pub const CAP_FLEET_VIEW_MESSAGE: &str = "fleet-view-message";

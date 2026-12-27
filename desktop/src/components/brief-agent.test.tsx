@@ -2,8 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DeckShell } from "../App";
 import { boundAgentKey } from "../lib/agentKey";
+import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
-import { BriefShell, briefRuntime, DECK, PANE } from "../test/briefView";
+import { BriefShell, briefRuntime, DECK, PANE, visitBrief } from "../test/briefView";
 import { CONTROL_TEXT, fleetViews } from "../test/fleetView";
 import type { AgentStatus, FleetDispatcher } from "../types";
 
@@ -39,12 +40,12 @@ it("desktop/fleet-view/003: only opening Brief or Refresh asks its agent", async
   expect(runtime.requestBrief).not.toHaveBeenCalled();
   brief();
   expect(screen.getByText("A decision only the dispatcher knows")).toBeVisible();
-  await waitFor(() => expect(runtime.getBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", DECK]]));
-  await waitFor(() => expect(runtime.requestBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", false, DECK]]));
+  await waitFor(() => expect(runtime.getBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", DECK, runtime.snapshot.agents[0].incarnation]]));
+  await waitFor(() => expect(runtime.requestBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", false, DECK, runtime.snapshot.agents[0].incarnation]]));
   brief();
   expect(runtime.requestBrief).toHaveBeenCalledTimes(1);
   fireEvent.click(within(screen.getByRole("tabpanel", { name: "Brief" })).getByRole("button", { name: "Refresh" }));
-  await waitFor(() => expect(runtime.requestBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", false, DECK], [PANE, "fleet-dispatcher", true, DECK]]));
+  await waitFor(() => expect(runtime.requestBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", false, DECK, runtime.snapshot.agents[0].incarnation], [PANE, "fleet-dispatcher", true, DECK, runtime.snapshot.agents[0].incarnation]]));
 });
 
 /// Scenario: open Brief, let a minute pass, then walk to another agent and back with Previous and Next. Time and navigation request nothing; each newly opened agent starts on Terminal until the user selects Brief for it.
@@ -63,7 +64,7 @@ it.each(["Next agent", "Next needing you"])("desktop/fleet-view/002: no timer or
   expect(screen.queryByRole("tabpanel", { name: "Brief" })).toBeNull();
   expect(runtime.requestBrief).toHaveBeenCalledTimes(1);
   brief();
-  await waitFor(() => expect(runtime.requestBrief).toHaveBeenLastCalledWith("pane-fleet-unowned", "fleet-unowned", false, DECK));
+  await waitFor(() => expect(runtime.requestBrief).toHaveBeenLastCalledWith("pane-fleet-unowned", "fleet-unowned", false, DECK, runtime.snapshot.agents[1].incarnation));
   fireEvent.click(screen.getByRole("button", { name: "Previous agent" }));
   expect(terminal()).toHaveAttribute("aria-selected", "true");
   expect(runtime.requestBrief).toHaveBeenCalledTimes(2);
@@ -84,8 +85,8 @@ it("desktop/fleet-view/003: a Brief belongs to its agent's deck rather than the 
   brief();
   expect(screen.getByText("SECOND-DECK-BRIEF-SENTINEL")).toBeVisible();
   expect(screen.queryByText("A decision only the dispatcher knows")).toBeNull();
-  await waitFor(() => expect(runtime.getBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", otherDeck]]));
-  await waitFor(() => expect(runtime.requestBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", false, otherDeck]]));
+  await waitFor(() => expect(runtime.getBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", otherDeck, other.agents[0].incarnation]]));
+  await waitFor(() => expect(runtime.requestBrief.mock.calls).toEqual([[PANE, "fleet-dispatcher", false, otherDeck, other.agents[0].incarnation]]));
 });
 
 /// Scenario: select Brief on an older deck, or lose Brief support after a page was held. The update sentence replaces the page, distinct from an unanswered agent, and nothing reads or composes while support is absent.
@@ -166,17 +167,40 @@ it.each(["ended", "replaced"])("desktop/fleet-view/061: a stale agent is explain
   expect(runtime.requestBrief).not.toHaveBeenCalled();
 });
 
-/// Scenario: a pending first agent read answers after the user has selected Brief for a second agent. The second agent keeps its own empty state, never the first agent's page.
-it("desktop/fleet-view/060: a late old agent read cannot become the new agent's page", async () => {
-  const runtime = briefRuntime();
-  let answer!: (row: FleetDispatcher) => void;
-  runtime.getBrief.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
-  draw(runtime); brief();
-  await waitFor(() => expect(runtime.getBrief).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByRole("button", { name: "Next agent" })); brief();
-  await act(async () => { answer(fleetViews().dispatchers[0] as unknown as FleetDispatcher); });
-  expect(screen.queryByText("A decision only the dispatcher knows")).toBeNull();
-  expect(screen.getByRole("tab", { name: "Brief" })).toHaveAttribute("aria-selected", "true");
+/// Scenario: A's press is unconfirmed when A ends, so its retained pane keeps the warning and exact text. Opening unrelated B, including a new owner of the same pane or a new process reusing both ids, shows neither A's warning nor A's instruction in B's Brief.
+it.each(["another pane", "same pane, new agent", "same ids, new process"] as const)("desktop/fleet-view/049: a lost press belongs only to its originating agent and process (%s, F5)", async (replacement) => {
+  const views = fleetViews();
+  Object.assign(views.dispatchers[0], { incarnation: "process-a" });
+  const runtime = briefRuntime(views);
+  runtime.snapshot.connection.incarnation = "process-a";
+  for (const agent of runtime.snapshot.agents) agent.incarnation = "process-a";
+  runtime.fleet = [runtime.snapshot];
+  runtime.briefViews = { [boundAgentKey({ deckId: DECK, agentId: "fleet-dispatcher", incarnation: "process-a" })]: views.dispatchers[0] as unknown as FleetDispatcher };
+  runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the answer to A's press was lost", true));
+  const drawn = draw(runtime); brief();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: CONTROL_TEXT })); });
+  expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  const ended = { ...runtime.snapshot, agents: runtime.snapshot.agents.filter((agent) => agent.id !== "fleet-dispatcher") };
+  const retired = { ...runtime, snapshot: ended, fleet: [ended], briefViews: {} };
+  drawn.rerender(<BriefShell runtime={retired} />);
+  expect(screen.getByTestId("brief-agent-gone")).toBeVisible();
+  await waitFor(() => expect(screen.getByTestId("fleet-view-restart-lost")).toHaveTextContent(CONTROL_TEXT));
+  const template = ended.agents[0];
+  const incarnation = replacement === "same ids, new process" ? "process-b" : "process-a";
+  const agentId = replacement === "same ids, new process" ? "fleet-dispatcher" : template.id;
+  const paneId = replacement === "another pane" ? template.paneId! : PANE;
+  const other = { ...template, id: agentId, paneId, incarnation, displayName: "Unrelated B" };
+  const next = { ...ended, connection: { ...ended.connection, incarnation }, agents: [other] };
+  const empty = { ...views.dispatchers[0], dispatcherPaneId: paneId, agentId, incarnation, name: "Unrelated B", view: null, deliveries: [] } as FleetDispatcher;
+  runtime.getBrief.mockResolvedValue(empty);
+  drawn.rerender(<BriefShell runtime={{ ...retired, snapshot: next, fleet: [next] }} />);
+  visitBrief("Unrelated B");
+  const b = screen.getByRole("tabpanel", { name: "Brief" });
+  await waitFor(() => expect(within(b).getByTestId("fleet-view-empty")).toBeVisible());
+  expect(b).not.toHaveTextContent(CONTROL_TEXT);
+  expect(within(b).queryByTestId("fleet-view-restart-lost")).toBeNull();
+  expect(within(b).queryByRole("button", { name: "Press again" })).toBeNull();
+  expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
 });
 
 /// Scenario: daemon status changes to needs-input or blocked after a page press, without a new page. Terminal announces Needs you in its accessible name, progress offers Open Terminal, and clearing that status clears the marker without requesting a new page.

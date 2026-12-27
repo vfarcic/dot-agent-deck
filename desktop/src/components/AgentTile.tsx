@@ -376,6 +376,50 @@ export function AgentTile({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [request]);
   /*
+   * PRD #3014 — a Brief kept behind Terminal is inert, which keeps the user's
+   * keyboard out of it, but not a script of its page: that can still focus
+   * something in the page's frame. The window then hears a blur while the
+   * document still has focus, and the keyboard goes back to what had it.
+   * `document.activeElement` does not tell: it can name the terminal while the
+   * keys go to the frame. The window hears a focus once they really are back,
+   * so it is looked at again until then: the script's focus and this one cross.
+   */
+  const briefPanel = useRef<HTMLDivElement>(null);
+  const briefBehind = brief !== undefined && brief.opened && !briefSelected;
+  useEffect(() => {
+    if (!briefBehind) return;
+    const inBrief = (node: Element | null) => briefPanel.current?.contains(node) === true;
+    let last = inBrief(document.activeElement) ? null : document.activeElement;
+    let taken = false;
+    let checks: number[] = [];
+    const stop = () => { checks.forEach((check) => window.clearTimeout(check)); checks = []; };
+    const giveBack = () => {
+      /* No focus in the document at all is another application's window. */
+      if (!taken || !document.hasFocus()) return;
+      const active = document.activeElement;
+      /* Focusing what the document already calls active does nothing. */
+      if (active instanceof HTMLElement) active.blur();
+      window.focus();
+      if (last instanceof HTMLElement && last.isConnected) last.focus({ preventScroll: true });
+    };
+    const onFocusIn = () => { if (!inBrief(document.activeElement)) last = document.activeElement; };
+    const onFocus = () => { taken = false; };
+    const onBlur = () => {
+      taken = true;
+      stop();
+      checks = [0, 50, 250].map((after) => window.setTimeout(giveBack, after));
+    };
+    document.addEventListener("focusin", onFocusIn);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      stop();
+      document.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [briefBehind]);
+  /*
    * PRD #3014 — the tab strip. Arrow keys, Home and End move the keyboard
    * along it, and Enter, Space or a click selects: selecting Brief may ask the
    * agent for a page, so passing over it asks nothing. Choosing Terminal, here
@@ -385,8 +429,7 @@ export function AgentTile({
   const terminalTab = useRef<HTMLButtonElement>(null);
   const briefTab = useRef<HTMLButtonElement>(null);
   const openTerminal = () => {
-    if (!briefSelected) return;
-    brief?.select(false);
+    if (briefSelected) brief?.select(false);
     if (!noTerminal && !input.readOnly) request();
     else terminalTab.current?.focus();
   };
@@ -743,7 +786,7 @@ export function AgentTile({
       </div>
       {brief && (briefSelected || brief.opened) && (
         /* Hidden without leaving the layout: a page's frame loses its document, and what was typed in it, when it is removed, and its height when it has no box. */
-        <div className={`agent-brief${briefSelected ? "" : " is-behind"}`} role="tabpanel" id={`${tabsId}-brief-panel`} aria-labelledby={`${tabsId}-brief`} inert={!briefSelected} aria-hidden={!briefSelected || undefined}>
+        <div ref={briefPanel} className={`agent-brief${briefSelected ? "" : " is-behind"}`} role="tabpanel" id={`${tabsId}-brief-panel`} aria-labelledby={`${tabsId}-brief`} inert={!briefSelected} aria-hidden={!briefSelected || undefined}>
           {brief.render(openTerminal)}
         </div>
       )}

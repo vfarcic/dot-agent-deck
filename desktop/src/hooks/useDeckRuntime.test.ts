@@ -6,10 +6,15 @@ import { boundAgentKey } from "../lib/agentKey";
 import { deckName } from "../lib/displayText";
 import { FleetControlUnanswered, type DeckBridge } from "../lib/bridge";
 import { FleetDeckBody } from "../components/FleetView";
+import { DeckShell } from "../App";
+import type { BriefMethods } from "../test/briefView";
 import { useFleetView } from "./useFleetView";
-import { ASKED_AT, CONTROL_TEXT, PANE, fleetViews } from "../test/fleetView";
+import { ASKED_AT, CONTROL_TEXT, PANE, fleetViews, messagesWith } from "../test/fleetView";
+import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
-import type { DeckFleet, TerminalChunk } from "../types";
+import type { DeckFleet, FleetDispatcher, TerminalChunk } from "../types";
+
+vi.mock("../components/TerminalViewport", () => ({ TerminalViewport: () => createElement("pre", null, "Retained terminal") }));
 
 /*
  * A bridge stub rather than `FixtureDeckBridge`, because the state under test
@@ -414,14 +419,14 @@ describe("useDeckRuntime", () => {
 });
 
 /** A connected deck that runs `agents` and offers Brief. */
-function briefDeck(deckId = FIXTURE_DAEMON_ID, agents = ["agent-a", "agent-b"], allDecks = false) {
+function briefDeck(deckId = FIXTURE_DAEMON_ID, agents = ["agent-a", "agent-b"], allDecks = false, incarnation = "process-a") {
   const snapshot = createFixtureSnapshot("connected");
-  snapshot.connection = { ...snapshot.connection, deckId, brief: true };
-  snapshot.agents = agents.map((id) => ({ ...snapshot.agents[0], id, daemonId: deckId, paneId: `pane-of-${id}` }));
+  snapshot.connection = { ...snapshot.connection, deckId, brief: true, incarnation };
+  snapshot.agents = agents.map((id) => ({ ...snapshot.agents[0], id, daemonId: deckId, paneId: `pane-of-${id}`, incarnation }));
   return { ...snapshot, allDecks };
 }
 /** One agent's Brief as a deck answers it, told apart by `name`. */
-const briefRow = (agentId: string, name: string, incarnation?: string) => ({
+const briefRow = (agentId: string, name: string, incarnation = "process-a") => ({
   dispatcherPaneId: `pane-of-${agentId}`, agentId, name, status: "working", ...(incarnation !== undefined ? { incarnation } : {}),
   view: { revision: 3, viewId: `view-${agentId}`, composedAt: "2026-11-28T13:17:00Z", messages: [] },
   checkedRefs: {}, askedAt: null, notAnswering: false, refused: null,
@@ -434,6 +439,9 @@ describe("useDeckRuntime — one agent's Brief", () => {
   let ring: Ring | undefined;
   let onFleet: ((fleet: unknown) => void) | undefined;
   afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
     delete stub.getBrief;
     delete stub.requestBrief;
     delete stub.subscribeBriefs;
@@ -443,6 +451,9 @@ describe("useDeckRuntime — one agent's Brief", () => {
     vi.clearAllMocks();
     ring = undefined;
     onFleet = undefined;
+    window.localStorage.clear();
+    vi.stubGlobal("matchMedia", vi.fn((media: string) => ({ matches: false, media, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })));
+    bridge.getSettings.mockResolvedValue({ settings: DEFAULT_DESKTOP_SETTINGS });
     stub.requestBrief = vi.fn();
     stub.subscribeBriefs = vi.fn(async (listener: Ring) => { ring = listener; return () => {}; });
     bridge.connect.mockResolvedValue([briefDeck()]);
@@ -455,7 +466,7 @@ describe("useDeckRuntime — one agent's Brief", () => {
     await waitFor(() => expect(result.current.snapshot.agents.map(({ id }) => id)).toEqual(["agent-a", "agent-b"]));
     await waitFor(() => expect(ring).toBeDefined());
     const held = () => Object.values(result.current.briefViews ?? {}).map(({ agentId, name, stale }) => [agentId, name, stale]);
-    const read = (agentId: string) => result.current.getBrief!(`pane-of-${agentId}`, agentId, FIXTURE_DAEMON_ID);
+    const read = (agentId: string) => (result.current as unknown as BriefMethods).getBrief(`pane-of-${agentId}`, agentId, FIXTURE_DAEMON_ID, "process-a");
     return { result, held, read };
   }
 
@@ -466,29 +477,167 @@ describe("useDeckRuntime — one agent's Brief", () => {
     return answers;
   }
 
-  /** Scenario: one agent's Brief is read twice, and the later read answers first. The later answer stays; the earlier one, arriving after it, is dropped rather than putting an older page back. */
-  it("drops a reading answered after a later one", async () => {
+  const pageRow = (agentId: string, text: string, incarnation = "process-a") => ({ ...briefRow(agentId, agentId, incarnation), view: { ...briefRow(agentId, agentId, incarnation).view, messages: messagesWith([{ id: "body", component: "Text", text }]) } }) as FleetDispatcher;
+  const emptyRow = (agentId: string) => ({ ...briefRow(agentId, agentId), view: null, deliveries: [] }) as FleetDispatcher;
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (why: Error) => void;
+    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+  };
+  async function opened() {
+    let current!: ReturnType<typeof useDeckRuntime>;
+    function App() {
+      current = useDeckRuntime();
+      return createElement(DeckShell, { runtime: current, initialView: { kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: "agent-a", from: "overview" } });
+    }
+    render(createElement(App));
+    await waitFor(() => expect(current.snapshot.agents.map(({ id }) => id)).toEqual(["agent-a", "agent-b"]));
+    await waitFor(() => expect(ring).toBeDefined());
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
+    return () => current;
+  }
+  const panel = () => screen.getByRole("tabpanel", { name: "Brief" });
+
+  /// Scenario: open A's Brief from a snapshot of process A, then refresh it and receive a page-change doorbell. The opening, forced request and automatic reread all carry the captured process A as their last argument, even though no read result is allowed to supply a new target identity.
+  it("desktop/fleet-view/061: opening, Refresh and automatic rereads retain the snapshot incarnation (F1)", async () => {
+    const get = vi.fn(async () => pageRow("agent-a", "BOUND-PAGE"));
+    const request = vi.fn(async () => ({ asked: true, askedAt: ASKED_AT }));
+    stub.getBrief = get; stub.requestBrief = request;
+    await opened();
+    await waitFor(() => expect(screen.getByText("BOUND-PAGE")).toBeVisible());
+    expect(get.mock.calls).toEqual([["pane-of-agent-a", "agent-a", FIXTURE_DAEMON_ID, "process-a"]]);
+    expect(request.mock.calls).toEqual([["pane-of-agent-a", "agent-a", false, FIXTURE_DAEMON_ID, "process-a"]]);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(request.mock.calls).toHaveLength(2));
+    expect(request.mock.calls[1]).toEqual(["pane-of-agent-a", "agent-a", true, FIXTURE_DAEMON_ID, "process-a"]);
+    await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-a"] }); });
+    await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(1));
+    expect(get.mock.calls.every((args) => (args as unknown[])[3] === "process-a")).toBe(true);
+  });
+
+  /// Scenario: the first Brief read is held while the user presses Refresh. Refresh still sends one forced request for the same agent and process, while the read count remains one until its answer is released.
+  it("desktop/fleet-view/003: coalescing a read never swallows forced Refresh (F2)", async () => {
+    const reading = deferred<FleetDispatcher>();
+    const get = vi.fn(() => reading.promise);
+    const request = vi.fn(async () => ({ asked: true, askedAt: ASKED_AT }));
+    stub.getBrief = get; stub.requestBrief = request;
+    await opened();
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(request.mock.calls.map((args) => (args as unknown[])[2])).toEqual([false, true]);
+    expect(get, "Refresh cannot start a second concurrent read for the same agent").toHaveBeenCalledTimes(1);
+    await act(async () => { reading.resolve(pageRow("agent-a", "REFRESH-READ-PAGE")); });
+  });
+
+  /// Scenario: process A's read is pending when a restarted process B lists identical pane and agent ids and B's own read finishes. A's late page never enters B's cache or replaces B's page, and the bridge sees the expected identity of each distinct read.
+  it("desktop/fleet-view/061: a late old-process read cannot replace reused ids (F1)", async () => {
+    const old = deferred<FleetDispatcher>();
+    const get = vi.fn((_pane: string, _agent: string, _deck?: string, incarnation?: string) => incarnation === "process-a" ? old.promise : Promise.resolve(pageRow("agent-a", "SUCCESSOR-PAGE", "process-b")));
+    stub.getBrief = get;
+    const { result } = await mounted();
+    const first = (result.current as unknown as BriefMethods).getBrief("pane-of-agent-a", "agent-a", FIXTURE_DAEMON_ID, "process-a");
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    act(() => onFleet!([briefDeck(FIXTURE_DAEMON_ID, ["agent-a", "agent-b"], false, "process-b")]));
+    await act(async () => { await (result.current as unknown as BriefMethods).getBrief("pane-of-agent-a", "agent-a", FIXTURE_DAEMON_ID, "process-b"); });
+    await act(async () => { old.resolve(pageRow("agent-a", "OLD-PROCESS-PAGE")); await first; });
+    expect(get.mock.calls.map((args) => args[3])).toEqual(["process-a", "process-b"]);
+    expect(Object.keys(result.current.briefViews ?? {})).toEqual([boundAgentKey({ deckId: FIXTURE_DAEMON_ID, agentId: "agent-a", incarnation: "process-b" })]);
+    expect(Object.values(result.current.briefViews ?? {}).map((row) => row.view?.messages)).toEqual([pageRow("agent-a", "SUCCESSOR-PAGE", "process-b").view?.messages]);
+  });
+
+  /// Scenario: open A's Brief with its read held, move to B, and let B's page arrive before A's. The real runtime stores each result under its own bound key; A's late result updates A's cache while B's visible page stays B's.
+  it("desktop/fleet-view/060: late A cannot overwrite B through the real runtime cache (F6)", async () => {
+    const a = deferred<FleetDispatcher>();
+    stub.getBrief = vi.fn((_pane: string, agent: string) => agent === "agent-a" ? a.promise : Promise.resolve(pageRow("agent-b", "VISIBLE-B-PAGE")));
+    stub.requestBrief = vi.fn(async () => ({ asked: true, askedAt: ASKED_AT }));
+    const current = await opened();
+    await waitFor(() => expect(stub.getBrief).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Next agent" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
+    await waitFor(() => expect(within(panel()).getByText("VISIBLE-B-PAGE")).toBeVisible());
+    await act(async () => { a.resolve(pageRow("agent-a", "LATE-A-PAGE")); });
+    await waitFor(() => expect(Object.values(current().briefViews ?? {})).toHaveLength(2));
+    const cache = current().briefViews!;
+    expect(cache[boundAgentKey({ deckId: FIXTURE_DAEMON_ID, agentId: "agent-a", incarnation: "process-a" })].view?.messages).toEqual(pageRow("agent-a", "LATE-A-PAGE").view?.messages);
+    expect(cache[boundAgentKey({ deckId: FIXTURE_DAEMON_ID, agentId: "agent-b", incarnation: "process-a" })].view?.messages).toEqual(pageRow("agent-b", "VISIBLE-B-PAGE").view?.messages);
+    expect(within(panel()).getByText("VISIBLE-B-PAGE")).toBeVisible();
+    expect(within(panel()).queryByText("LATE-A-PAGE")).toBeNull();
+  });
+
+  /// Scenario: an opening read fails while its compose request succeeds, then the agent publishes and a doorbell reads its page successfully. The recovered page is visible and the opening's old error is gone, without a second compose request.
+  it("desktop/fleet-view/015: doorbell recovery clears an opening error (F4)", async () => {
+    stub.getBrief = vi.fn().mockRejectedValueOnce(new Error("FIRST-READ-FAILURE")).mockResolvedValue(pageRow("agent-a", "RECOVERED-PAGE"));
+    stub.requestBrief = vi.fn(async () => ({ asked: true, askedAt: ASKED_AT }));
+    await opened();
+    await waitFor(() => expect(within(panel()).getByText(/FIRST-READ-FAILURE/)).toBeVisible());
+    await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-a"] }); });
+    await waitFor(() => expect(within(panel()).getByText("RECOVERED-PAGE")).toBeVisible());
+    expect(within(panel()).queryByText(/FIRST-READ-FAILURE/)).toBeNull();
+    expect(within(panel()).queryByTestId("brief-not-asked")).toBeNull();
+    expect(stub.requestBrief).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: the first opening's read has failed but its request is still unanswered; Refresh succeeds with a page before the old request fails. That delayed failure cannot replace the successful attempt's page with an obsolete error banner.
+  it("desktop/fleet-view/015: an older opening failure cannot overwrite successful Refresh (F4)", async () => {
+    const oldRequest = deferred<{ asked: boolean; askedAt: string }>();
+    stub.getBrief = vi.fn().mockRejectedValueOnce(new Error("OLD-READ-FAILURE")).mockResolvedValue(pageRow("agent-a", "REFRESHED-PAGE"));
+    const request = vi.fn().mockImplementationOnce(() => oldRequest.promise).mockResolvedValue({ asked: true, askedAt: ASKED_AT });
+    stub.requestBrief = request;
+    await opened();
+    await waitFor(() => expect(stub.getBrief).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(within(panel()).getByText("REFRESHED-PAGE")).toBeVisible());
+    expect(request.mock.calls.map((args) => (args as unknown[])[2])).toEqual([false, true]);
+    await act(async () => { oldRequest.reject(new Error("STALE-OPENING-FAILURE")); });
+    expect(within(panel()).queryByText(/STALE-OPENING-FAILURE|OLD-READ-FAILURE/)).toBeNull();
+    expect(within(panel()).queryByTestId("brief-not-asked")).toBeNull();
+    expect(within(panel()).getByText("REFRESHED-PAGE")).toBeVisible();
+  });
+
+  /// Scenario: an agent has no page and the opening request is refused, declined without an outstanding request, or accepted. The empty state claims the deck asked only in the accepted case and preserves the refusal's explanation otherwise.
+  it.each(["refused", "not asked", "asked"] as const)("desktop/fleet-view/015: empty Brief reports actual request state (%s, F4)", async (outcome) => {
+    stub.getBrief = vi.fn(async () => emptyRow("agent-a"));
+    stub.requestBrief = outcome === "refused" ? vi.fn(async () => { throw new Error("REQUEST-REFUSED"); }) : vi.fn(async () => ({ asked: outcome === "asked", askedAt: outcome === "asked" ? ASKED_AT : null }));
+    await opened();
+    await waitFor(() => expect(stub.requestBrief).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    if (outcome === "refused") await waitFor(() => expect(within(panel()).getByText(/REQUEST-REFUSED/)).toBeVisible());
+    const affirmative = /The deck asked|asked it for one|page requested|update requested/i;
+    if (outcome === "asked") expect(panel()).toHaveTextContent(affirmative);
+    else expect(panel()).not.toHaveTextContent(affirmative);
+  });
+
+  /// Scenario: read A and B while their answers are held, then send a burst of 100 change notifications for A. There remains one read in flight per agent; finishing A starts exactly one follow-up, and finishing it without another change starts none, while B remains independent.
+  it("desktop/fleet-view/003: coalesces a change burst into one follow-up per agent (F2)", async () => {
     const answers = heldReads();
     const { held, read } = await mounted();
     act(() => { void read("agent-a"); });
-    act(() => { void read("agent-a"); });
+    act(() => { void read("agent-b"); });
     await waitFor(() => expect(answers).toHaveLength(2));
-    await act(async () => { answers[1](briefRow("agent-a", "newer")); });
-    expect(held()).toEqual([["agent-a", "newer", undefined]]);
+    act(() => { for (let n = 0; n < 100; n++) ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-a"] }); });
+    expect(answers, "A's active read absorbs the entire burst; B has its own one").toHaveLength(2);
     await act(async () => { answers[0](briefRow("agent-a", "older")); });
-    expect(held()).toEqual([["agent-a", "newer", undefined]]);
+    await waitFor(() => expect(answers).toHaveLength(3));
+    await act(async () => { answers[2](briefRow("agent-a", "latest")); });
+    await act(async () => { answers[1](briefRow("agent-b", "independent")); });
+    expect(answers, "no new change means no third A read").toHaveLength(3);
+    expect(held()).toEqual([["agent-a", "latest", undefined], ["agent-b", "independent", undefined]]);
+    expect(stub.requestBrief, "read coalescing never composes a page").not.toHaveBeenCalled();
   });
 
-  /** Scenario: a Brief is being read when the deck says that agent's Brief changed, so it is read again. The second answer stays, and the first, arriving later, is dropped. */
+  /// Scenario: a change arrives during A's active read, then that read finishes and the single follow-up returns the changed page. A later explicit read still applies normally, and the reads never overlap for A.
   it("a change the deck announces while a reading is in flight wins over that reading", async () => {
     const answers = heldReads();
     const { held, read } = await mounted();
     act(() => { void read("agent-a"); });
     await waitFor(() => expect(answers).toHaveLength(1));
     act(() => ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-a"] }));
+    expect(answers).toHaveLength(1);
+    await act(async () => { answers[0](briefRow("agent-a", "stale")); });
     await waitFor(() => expect(answers).toHaveLength(2));
     await act(async () => { answers[1](briefRow("agent-a", "changed")); });
-    await act(async () => { answers[0](briefRow("agent-a", "stale")); });
     expect(held()).toEqual([["agent-a", "changed", undefined]]);
     act(() => { void read("agent-a"); });
     await waitFor(() => expect(answers).toHaveLength(3));
@@ -508,7 +657,7 @@ describe("useDeckRuntime — one agent's Brief", () => {
     expect(getBrief).toHaveBeenCalledTimes(1);
     await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID, panes: ["pane-of-agent-a"] }); });
     await act(async () => { ring!({ deckId: FIXTURE_DAEMON_ID }); });
-    expect(getBrief.mock.calls).toEqual([1, 2, 3].map(() => ["pane-of-agent-a", "agent-a", FIXTURE_DAEMON_ID]));
+    expect(getBrief.mock.calls).toEqual([1, 2, 3].map(() => ["pane-of-agent-a", "agent-a", FIXTURE_DAEMON_ID, "process-a"]));
     expect(stub.requestBrief).not.toHaveBeenCalled();
   });
 
@@ -589,9 +738,10 @@ describe("useDeckRuntime — a removed deck's Brief presses go, a disconnected d
 
 describe("useDeckRuntime — a deck only deselected keeps its Brief presses (round 17 of the 2026-11-28 review)", () => {
   const stub = bridge as unknown as Record<string, unknown>;
-  const [remoteRow] = fleetViews().dispatchers;
+  const [unboundRemoteRow] = fleetViews().dispatchers;
+  const remoteRow = { ...unboundRemoteRow, incarnation: "process-a" };
   const deck = (deckId: string, allDecks: boolean) => briefDeck(deckId, [remoteRow.agentId], allDecks);
-  const readRemote = () => shown.runtime!.getBrief!(PANE, remoteRow.agentId, FIXTURE_REMOTE_DAEMON_ID);
+  const readRemote = () => (shown.runtime! as unknown as BriefMethods).getBrief(PANE, remoteRow.agentId, FIXTURE_REMOTE_DAEMON_ID, "process-a");
   const allDaemons = () => [deck(FIXTURE_DAEMON_ID, true), deck(FIXTURE_REMOTE_DAEMON_ID, true)];
   let onFleet: ((fleet: unknown) => void) | undefined;
   const shown: { runtime?: ReturnType<typeof useDeckRuntime> } = {};

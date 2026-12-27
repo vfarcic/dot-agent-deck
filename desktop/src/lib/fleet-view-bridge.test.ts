@@ -25,7 +25,7 @@ describe("desktop/fleet-view — per-agent fixture bridge", () => {
     expect(hook, "the browser can inspect one ordinary agent's Brief").toBeDefined();
     const row = hook!.snapshot();
     expect(snapshot.agents.find((agent) => agent.id === row.agentId)?.displayName).toBe("Plan / architecture");
-    for (let at = 0; at < 3; at += 1) expect((await backend.getBrief!(row.dispatcherPaneId, row.agentId, snapshot.connection.deckId)).view?.messages).toEqual(dispatcherMessages);
+    for (let at = 0; at < 3; at += 1) expect((await backend.getBrief!(row.dispatcherPaneId, row.agentId, snapshot.connection.deckId, snapshot.agents.find((agent) => agent.id === row.agentId)?.incarnation)).view?.messages).toEqual(dispatcherMessages);
     expect(hook!.calls()).toEqual({ reads: Array(3).fill({ paneId: row.dispatcherPaneId, agentId: row.agentId }), requests: [], controls: [], inputs: [] });
   });
 });

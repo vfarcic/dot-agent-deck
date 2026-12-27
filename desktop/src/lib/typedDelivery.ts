@@ -73,7 +73,7 @@ export function typedFailWords(reason: string | undefined, who: string): string 
     case "agent_gone": return `Not sent: ${who} exited or was replaced before it was sent.`;
     case "view_replaced": return "Not sent: the agent sent a newer view first. Press again in the new view if you still want it.";
     case "not_taken": return `Not sent: ${who} did not take it.`;
-    case "left_in_input": return "Not sent: the text was left in its input box. Check its pane.";
+    case "left_in_input": return "Not sent: the text was left in its input box. Check its terminal.";
     case "screen_not_recognised": return "Not sent: the deck doesn't recognise its screen, so it typed nothing. Press again and it goes to its inbox.";
     default: return "Not sent.";
   }
@@ -107,7 +107,7 @@ export function typedStatus(ledger: TypedLedger, who: string): TypedStatus | und
     case "typing": return { text: ledger.route === "native" ? `Handed to ${who}…` : handingToInbox(ledger) ? `Sending to ${who}'s inbox…` : "Typing into its input box…", cancellable: false };
     case "delivered": return { text: "Delivered", cancellable: false };
     // Ruling 8: a native press whose start the agent's integration cannot prove may have reached it, and is never sent again on its own.
-    case "unconfirmed": return { text: ledger.route === "native" ? `Not confirmed: it may have reached ${who}. Check its pane before you send it again.` : "Typed, not confirmed — check its pane", cancellable: false };
+    case "unconfirmed": return { text: ledger.route === "native" ? `Not confirmed: it may have reached ${who}. Check its terminal before you send it again.` : "Typed, not confirmed — check its terminal", cancellable: false };
     case "failed": return { text: typedFailWords(ledger.failReason, who), cancellable: false };
     case "cancelled": return { text: "Cancelled: nothing was sent", cancellable: false };
     default: return { text: ledger.typedState.replace(/_/g, " "), cancellable: false };

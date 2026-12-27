@@ -73,6 +73,9 @@ export type FleetForgotten = "unknown" | "restarted" | "unsupported";
 export interface FleetLostPress {
   deckId: string;
   dispatcherPaneId: string;
+  /** The agent it was made to, and the daemon process that ran it (`""` when not known): only that agent's Brief shows it ({@link fleetLostTo}). */
+  agentId: string;
+  incarnation: string;
   requestId: string;
   /** The control it pressed: Press again prefers the control of the same id in the view now shown. */
   sourceComponentId: string;
@@ -268,6 +271,11 @@ function pageOwner(page: string): { deckId: string; pane: string; agentId: strin
 /** Whether two daemon processes, each `""` or `undefined` when not known, are known to be different ones. */
 function otherProcess(one: string | undefined, other: string | undefined): boolean {
   return one !== undefined && one !== "" && other !== undefined && other !== "" && one !== other;
+}
+
+/** Whether `lost` was made to `agent`: the same agent id of the same daemon process, since another agent can take its pane, and a restarted daemon gives its ids out again. */
+export function fleetLostTo(lost: Pick<FleetLostPress, "agentId" | "incarnation">, agent: { id: string; incarnation?: string }): boolean {
+  return lost.agentId === agent.id && !otherProcess(lost.incarnation, agent.incarnation);
 }
 
 /** The decision of a press the deck lists as made in the view `dispatcher` shows now, when it was made on a page: the one every button there that sends exactly its text names ({@link fleetPageDecisionOf}). */
@@ -578,7 +586,7 @@ export function createFleetPressStore(): FleetPressStore {
         const open = [...kept.values()].filter((press) => fleetPressMayArrive(press) && !listed.has(press.requestId));
         if (warn(open.map((press) => {
           const button = fleetPressButton(press);
-          return { deckId: owner.deckId, dispatcherPaneId: owner.pane, requestId: press.requestId, sourceComponentId: owner.componentId, ...(button !== undefined ? { button } : {}), text: press.text };
+          return { deckId: owner.deckId, dispatcherPaneId: owner.pane, agentId: owner.agentId, incarnation: owner.incarnation, requestId: press.requestId, sourceComponentId: owner.componentId, ...(button !== undefined ? { button } : {}), text: press.text };
         }))) dirty = true;
         pageButtons.delete(page);
         pageViews.delete(page);

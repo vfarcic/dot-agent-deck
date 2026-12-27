@@ -307,16 +307,16 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(receipt()).toHaveTextContent("Delivered");
     expect(within(receipt()).queryByRole("button", { name: "Cancel" })).toBeNull();
     update(withDeliveries([pressed({ route: "typed", typedState: "failed", failReason: "left_in_input" }, "not_delivered")]));
-    expect(receipt()).toHaveTextContent("Not sent: the text was left in its input box. Check its pane.");
+    expect(receipt()).toHaveTextContent("Not sent: the text was left in its input box. Check its terminal.");
     update(withDeliveries([pressed({ route: "typed", typedState: "cancelled" }, "not_delivered")]));
     expect(receipt()).toHaveTextContent("Cancelled: nothing was sent");
     expect(within(receipt()).queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
-  /// Scenario: an older daemon took the press into the dispatcher's inbox, with no typed state; its receipt reads as it always did.
+  /// Scenario: an older daemon took the press into the agent's inbox, with no typed state; its receipt uses the agent's inbox wording.
   it("a press an older daemon took reads as the inbox's", () => {
     draw(withDeliveries([pressed({})]));
-    expect(within(dispatcher()).getByTestId("fleet-view-delivery-send-control")).toHaveTextContent("queued in the dispatcher's inbox");
+    expect(within(dispatcher()).getByTestId("fleet-view-delivery-send-control")).toHaveTextContent("queued in the agent's inbox");
   });
 
   /// Scenario: the dispatcher is one the deck cannot type into, so the press went to its inbox; the receipt says so and why.

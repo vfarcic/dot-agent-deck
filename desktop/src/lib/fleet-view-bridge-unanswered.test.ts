@@ -78,7 +78,7 @@ describe("desktop/fleet-view — the bridge marks an unanswered press", () => {
   });
 });
 
-/// Scenario: the shell reads and requests one ordinary agent's Brief, passing its pane, expected agent and deck to the native bridge. Refresh carries force=true; the read returns the same saved row and requesting returns its freshness answer.
+/// Scenario: the shell reads and requests one ordinary agent's Brief, passing its pane, expected agent, deck and captured process to the native bridge. Refresh carries force=true; the read returns the same saved row and requesting returns its freshness answer.
 it.each(["getBrief", "requestBrief"] as const)("desktop/fleet-view/003: native %s names the ordinary agent", async (method) => {
   const { TauriDeckBridge } = await import("./bridge");
   const bridge = new TauriDeckBridge() as TauriDeckBridgeContract;
@@ -86,14 +86,14 @@ it.each(["getBrief", "requestBrief"] as const)("desktop/fleet-view/003: native %
   if (method === "getBrief") {
     const row = { dispatcherPaneId: "pane-ordinary", agentId: "ordinary", name: "Ordinary agent", status: "working", view: null, checkedRefs: {}, askedAt: null, notAnswering: false, deliveries: [] };
     invoke.mockResolvedValueOnce(row);
-    expect(await bridge.getBrief("pane-ordinary", "ordinary", DECK)).toEqual(row);
-    expect(invoke).toHaveBeenLastCalledWith("get_brief", { deckId: DECK, paneId: "pane-ordinary", agentId: "ordinary" });
+    expect(await bridge.getBrief("pane-ordinary", "ordinary", DECK, "listed-process")).toEqual(row);
+    expect(invoke).toHaveBeenLastCalledWith("get_brief", { deckId: DECK, paneId: "pane-ordinary", agentId: "ordinary", incarnation: "listed-process" });
   } else {
     const asked = { asked: true, askedAt: "2026-12-26T10:00:00Z" };
     for (const force of [false, true]) {
       invoke.mockResolvedValueOnce(asked);
-      expect(await bridge.requestBrief("pane-ordinary", "ordinary", force, DECK)).toEqual(asked);
-      expect(invoke).toHaveBeenLastCalledWith("request_brief", { deckId: DECK, paneId: "pane-ordinary", agentId: "ordinary", force });
+      expect(await bridge.requestBrief("pane-ordinary", "ordinary", force, DECK, "listed-process")).toEqual(asked);
+      expect(invoke).toHaveBeenLastCalledWith("request_brief", { deckId: DECK, paneId: "pane-ordinary", agentId: "ordinary", force, incarnation: "listed-process" });
     }
   }
 });

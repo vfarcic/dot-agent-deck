@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentTileBrief } from "../components/AgentTile";
-import { FLEET_BRIEF_EMPTY, FleetDeckBody, type FleetDeckControls } from "../components/FleetView";
+import { fleetBriefEmptyWords, FleetDeckBody, type FleetDeckControls } from "../components/FleetView";
 import { fleetErrorWords, fleetRefusalCode } from "../lib/bridge";
 import { DISPLAY_LIMITS, deckName, displayText } from "../lib/displayText";
+import { fleetLostTo } from "../lib/fleetPresses";
 import { statusNeedsYou } from "../lib/statusWords";
-import type { AgentSession, DeckRuntimeState, DeckSnapshot, DeckView, FleetDispatcher } from "../types";
+import type { AgentSession, DeckRuntimeState, DeckSnapshot, DeckView, FleetDispatcher, FleetViewRequestAnswer } from "../types";
 import type { FleetViewState } from "./useFleetView";
 
 type AgentView = Extract<DeckView, { kind: "agent" }>;
@@ -20,6 +21,28 @@ export interface BriefTabState {
   /** Whether Brief is the selected tab of the open pane. */
   selected: boolean;
   tab: AgentTileBrief | undefined;
+}
+
+/** The pane Brief was opened in: its deck and agent, and the daemon process that listed the agent, when it was known. */
+interface BriefPlace {
+  view: string;
+  incarnation: string | undefined;
+}
+
+/** What the latest attempt of an opening to read the Brief and ask for a page came to. An opening's attempts are its own reading and asking, and each Refresh. */
+interface BriefAttempt {
+  opening: object;
+  /** Whether the deck said the agent was asked and has not answered. */
+  asked: boolean;
+  failure?: {
+    /** Whether the agent was asked: only the reading failed. */
+    asked: boolean;
+    why: string;
+    gone: boolean;
+    /** The read and the page the Brief was at: a later one shows it recovered. */
+    read: number;
+    viewId: string | undefined;
+  };
 }
 
 /**
@@ -47,17 +70,30 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
   shown: AgentSession | undefined;
 }): BriefTabState {
   const viewKey = view && `${view.deckId}\u0000${view.agentId}`;
+  const incarnation = agent?.incarnation ?? view?.incarnation;
+  /* A restarted daemon gives its agent ids out again, so the same deck and id under another process is another agent. */
+  const here = (place: BriefPlace | undefined) => place !== undefined && place.view === viewKey && (place.incarnation === undefined || view?.incarnation === undefined || place.incarnation === view.incarnation);
   /* One selecting of Brief: a new object each time, so each does its asking once. */
-  const [opening, setOpening] = useState<{ view: string }>();
-  if (opening !== undefined && opening.view !== viewKey) setOpening(undefined);
-  const selected = opening !== undefined && opening.view === viewKey;
-  /* The view Brief was opened in: kept while its pane stays on that agent, whichever tab is selected. */
-  const [openedIn, setOpenedIn] = useState<string>();
-  if (openedIn !== undefined && openedIn !== viewKey) setOpenedIn(undefined);
-  const opened = openedIn !== undefined && openedIn === viewKey;
-  /* What the reading or asking of an opening, or of a Refresh with no page to hang its notice on, said when it failed. */
-  const [failed, setFailed] = useState<{ opening: object; asked: boolean; why: string; gone: boolean }>();
-  const failure = failed !== undefined && failed.opening === opening ? failed : undefined;
+  const [opening, setOpening] = useState<BriefPlace>();
+  const selected = here(opening);
+  if (opening !== undefined && !selected) setOpening(undefined);
+  /* Where Brief was opened: kept while its pane stays on that agent, whichever tab is selected. */
+  const [openedIn, setOpenedIn] = useState<BriefPlace>();
+  const opened = here(openedIn);
+  if (openedIn !== undefined && !opened) setOpenedIn(undefined);
+
+  const row = shown === undefined ? undefined : briefOf(briefs, view?.deckId, shown);
+  const latestRow = useRef(row);
+  latestRow.current = row;
+  /* Attempts are ordered: only the latest one's outcome is kept, so an older one that fails late says nothing. */
+  const attempts = useRef(0);
+  const [attempt, setAttempt] = useState<BriefAttempt>();
+  const outcome = attempt !== undefined && attempt.opening === opening ? attempt : undefined;
+  /* A later read the deck answered ends a failure to read, and ends a failure to ask once it shows the agent asked or a page of its own. */
+  const recovered = ({ asked, read: at, viewId }: NonNullable<BriefAttempt["failure"]>) => (
+    row !== undefined && row.stale === undefined && (row.read ?? 0) > at && (asked || typeof row.askedAt === "string" || row.view?.viewId !== viewId)
+  );
+  const failure = outcome?.failure !== undefined && !recovered(outcome.failure) ? outcome.failure : undefined;
 
   const connected = deck?.connection.status === "connected";
   const supported = deck?.connection.brief === true;
@@ -70,13 +106,21 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
 
   const read = useCallback(async (of: object, force: boolean): Promise<void> => {
     if (!getBrief || !requestBrief || paneId === undefined || agentId === undefined || deckId === undefined) return;
+    const at = attempts.current += 1;
+    const settle = (next: Omit<BriefAttempt, "opening">) => { if (attempts.current === at) setAttempt({ opening: of, ...next }); };
     /* The reading goes first: it is what makes the deck say when the agent's Brief changes. */
-    const answers = await Promise.allSettled([getBrief(paneId, agentId, deckId), requestBrief(paneId, agentId, force, deckId)]);
-    const errors = answers.flatMap((answer) => (answer.status === "rejected" ? [answer.reason as unknown] : []));
+    const reading = getBrief(paneId, agentId, deckId, incarnation);
+    const request = requestBrief(paneId, agentId, force, deckId, incarnation);
+    request.then((answer) => settle({ asked: outstanding(answer) }), () => undefined);
+    const [page, answer] = await Promise.allSettled([reading, request]);
+    const errors = [page, answer].flatMap((one) => (one.status === "rejected" ? [one.reason as unknown] : []));
     if (errors.length === 0) return;
-    const asked = answers[1].status === "fulfilled";
-    setFailed({ opening: of, asked, why: fleetErrorWords(errors.at(-1)), gone: errors.some((error) => fleetRefusalCode(error) === "agent_gone") });
-  }, [agentId, deckId, getBrief, paneId, requestBrief]);
+    const held = page.status === "fulfilled" ? page.value : latestRow.current;
+    settle({
+      asked: answer.status === "fulfilled" && outstanding(answer.value),
+      failure: { asked: answer.status === "fulfilled", why: fleetErrorWords(errors.at(-1)), gone: errors.some((error) => fleetRefusalCode(error) === "agent_gone"), read: held?.read ?? 0, viewId: held?.view?.viewId },
+    });
+  }, [agentId, deckId, getBrief, incarnation, paneId, requestBrief]);
   const asked = useRef<object>(undefined);
   useEffect(() => {
     if (!askable || opening === undefined || asked.current === opening || paneId === undefined) return;
@@ -85,10 +129,10 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
   }, [askable, opening, paneId, read]);
 
   const select = useCallback((on: boolean) => {
-    setOpening(on && viewKey !== undefined ? { view: viewKey } : undefined);
-    if (on) setOpenedIn(viewKey);
-  }, [viewKey]);
-  const row = shown === undefined ? undefined : briefOf(briefs, view?.deckId, shown);
+    const place = on && viewKey !== undefined ? { view: viewKey, incarnation } : undefined;
+    setOpening(place);
+    if (place !== undefined) setOpenedIn(place);
+  }, [incarnation, viewKey]);
   const needsYou = agent !== undefined && connected && statusNeedsYou(agent.status);
   const controls = useMemo(() => (deckId === undefined ? undefined : briefs.controlsFor(deckId)), [briefs, deckId]);
 
@@ -99,8 +143,15 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
     if (shown === undefined || controls === undefined || deckId === undefined) return goneNote || null;
     const tabControls: FleetDeckControls = {
       ...controls,
-      /* This agent's own, and those of an agent that ended whose pane nothing runs in now: no other Brief shows them. */
-      restartLost: () => (controls.restartLost?.() ?? []).filter((entry) => entry.dispatcherPaneId === row?.dispatcherPaneId || entry.dispatcherPaneId === shown.paneId || !(deck?.agents ?? []).some((one) => one.paneId === entry.dispatcherPaneId)),
+      askedForPage: outcome?.asked === true,
+      /* Refresh is the opening's latest attempt, whatever an earlier one still says. */
+      refresh: (dispatcherPaneId) => {
+        if (opening === undefined || agentId === undefined) return controls.refresh(dispatcherPaneId);
+        const at = attempts.current += 1;
+        return controls.refresh(dispatcherPaneId, { agentId, incarnation, answered: (answer) => { if (attempts.current === at) setAttempt({ opening, asked: answer !== undefined && outstanding(answer) }); } });
+      },
+      /* This agent's own, also once it ended: no other agent's Brief shows them, whoever has its pane or its id now. */
+      restartLost: () => (controls.restartLost?.() ?? []).filter((entry) => fleetLostTo(entry, shown)),
       ...(needsYou ? { openTerminal } : {}),
     };
     const values = briefs.valuesFor(deckId);
@@ -123,13 +174,13 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
           views={{ dispatchers: row ? [row] : [], ...(row?.stale !== undefined && connected ? { stale: row.stale } : {}) }}
           empty={connected && paneId !== undefined && (
             <div className="brief-empty">
-              {failure === undefined && <BriefNote testId="fleet-view-empty">{FLEET_BRIEF_EMPTY}</BriefNote>}
+              {failure === undefined && <BriefNote testId="fleet-view-empty">{fleetBriefEmptyWords(outcome?.asked === true)}</BriefNote>}
               <button
                 type="button"
                 className="button secondary compact"
                 onClick={() => {
                   if (opening === undefined) return;
-                  setFailed(undefined);
+                  setAttempt(undefined);
                   void read(opening, true);
                 }}
               >Refresh</button>
@@ -144,6 +195,11 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
   };
 
   return { selected, tab: view === undefined ? undefined : { selected, opened, select, needsYou, render } };
+}
+
+/** Whether a request's answer says the agent was asked and has not answered: by it, or by an earlier one the deck does not repeat. */
+function outstanding(answer: FleetViewRequestAnswer): boolean {
+  return answer.asked || answer.askedAt !== null;
 }
 
 /** The Brief the deck last showed of `agent`: its own by agent id, never one of another daemon process's agent with the same id. */

@@ -924,7 +924,7 @@ function fleetPageDocument(html: string, componentId: string, theme: FleetPageTh
 const FLEET_PAGE_READS = 4;
 
 /** What the frame shows for a page that still read otherwise after {@link FLEET_PAGE_READS} reads. */
-const FLEET_PAGE_UNSETTLED = "<p>Fleet does not show this page: it reads as a different page each time it is read. Ask the agent to send it again in plain HTML.</p>";
+const FLEET_PAGE_UNSETTLED = "<p>Brief does not show this page: it reads as a different page each time it is read. Ask the agent to send it again in plain HTML.</p>";
 
 /** A page as the frame is given it, and parses it again. */
 function fleetPageWritten(page: Document): string {

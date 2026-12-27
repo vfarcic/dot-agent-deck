@@ -1468,14 +1468,17 @@ export interface DeckBridge {
    * (`get_brief`): its page, the deck's facts for it and its presses. Sends
    * nothing to the agent. Rejects when that agent is no longer in the pane,
    * and when its daemon has no Brief. With no `deckId`, on the selected deck.
+   * `incarnation` is the daemon process that listed the agent: a process that
+   * replaced it is not asked, and an absent one is refused by the backend.
    */
-  getBrief?(paneId: string, agentId: string, deckId?: string): Promise<FleetDispatcher>;
+  getBrief?(paneId: string, agentId: string, deckId?: string, incarnation?: string): Promise<FleetDispatcher>;
   /**
    * PRD #3014 — ask that agent for a fresh page (`request_brief`); `force` is
    * the user's Refresh. The daemon asks it only when forced, when there is no
    * page or the page is old, and never while a request is unanswered.
+   * `incarnation` as for {@link getBrief}.
    */
-  requestBrief?(paneId: string, agentId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer>;
+  requestBrief?(paneId: string, agentId: string, force: boolean, deckId?: string, incarnation?: string): Promise<FleetViewRequestAnswer>;
   /** PRD #3014 — whose Brief changed, as each deck's daemon says so (`desktop://brief`). Carries no page: the ones held are read again. */
   subscribeBriefs?(listener: (change: BriefChange) => void): Promise<Unsubscribe>;
   /**
@@ -2478,7 +2481,7 @@ class FixtureDeckBridge implements DeckBridge {
     if (row?.dispatcherPaneId !== paneId) throw new Error(`agent ${agentId} is no longer in pane ${paneId}`);
     return row;
   }
-  async getBrief(paneId: string, agentId: string, deckId?: string): Promise<FleetDispatcher> {
+  async getBrief(paneId: string, agentId: string, deckId?: string, _incarnation?: string): Promise<FleetDispatcher> {
     const row = this.briefOf(paneId, agentId, deckId);
     this.briefCalls.reads.push({ paneId, agentId });
     return structuredClone(row);
@@ -5151,20 +5154,20 @@ export class TauriDeckBridge implements DeckBridge {
     await invoke<null>("dismiss_restart_notice", { deckId: target.deckId, instanceId: target.instance });
   }
 
-  async getBrief(paneId: string, agentId: string, deckId?: string): Promise<FleetDispatcher> {
+  async getBrief(paneId: string, agentId: string, deckId?: string, incarnation?: string): Promise<FleetDispatcher> {
     const invoke = await this.getInvoke();
     const target = deckId ?? this.selectedDeckId;
     if (target === undefined) throw new Error("no daemon is selected to read the Brief from");
-    const row = normalizeBrief(await invoke<unknown>("get_brief", { deckId: target, paneId, agentId }));
+    const row = normalizeBrief(await invoke<unknown>("get_brief", { deckId: target, paneId, agentId, incarnation: incarnation ?? null }));
     if (!row) throw new Error("the deck's answer was not a Brief");
     return row;
   }
 
-  async requestBrief(paneId: string, agentId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer> {
+  async requestBrief(paneId: string, agentId: string, force: boolean, deckId?: string, incarnation?: string): Promise<FleetViewRequestAnswer> {
     const invoke = await this.getInvoke();
     const target = deckId ?? this.selectedDeckId;
     if (target === undefined) throw new Error("no daemon is selected to ask for a Brief");
-    const answer = await invoke<{ asked?: unknown; askedAt?: unknown }>("request_brief", { deckId: target, paneId, agentId, force });
+    const answer = await invoke<{ asked?: unknown; askedAt?: unknown }>("request_brief", { deckId: target, paneId, agentId, force, incarnation: incarnation ?? null });
     return { asked: answer.asked === true, askedAt: typeof answer.askedAt === "string" ? answer.askedAt : null };
   }
 

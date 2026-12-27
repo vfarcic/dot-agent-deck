@@ -726,6 +726,8 @@ export interface FleetDispatcher {
   typedPresses?: boolean;
   /** Set by the desktop, never by the deck: why this row is not current, because the last read of it failed. Cleared by the next read the deck answers. */
   stale?: string;
+  /** Set by the desktop, never by the deck: which of its reads this row is from, a later one having a higher number. */
+  read?: number;
 }
 
 /** The Briefs held of one deck's agents: what the presses on it are followed by ({@link DeckRuntimeState.briefViews}, by deck). */
@@ -1702,10 +1704,14 @@ export interface DeckRuntimeState {
    * is not answering.
    */
   briefViews?: Readonly<Record<string, FleetDispatcher>>;
-  /** PRD #3014 — read the Brief of agent `agentId` in pane `paneId` and keep it in {@link briefViews}. Sends nothing to the agent. Without a `deckId`, on the selected deck. */
-  getBrief?: (paneId: string, agentId: string, deckId?: string) => Promise<FleetDispatcher>;
-  /** PRD #3014 — ask that agent for a fresh page; `force` is the user's Refresh. */
-  requestBrief?: (paneId: string, agentId: string, force: boolean, deckId?: string) => Promise<FleetViewRequestAnswer>;
+  /**
+   * PRD #3014 — read the Brief of agent `agentId` in pane `paneId` and keep it in {@link briefViews}. Sends nothing to the
+   * agent. Without a `deckId`, on the selected deck. `incarnation` is the daemon process that listed the agent: no other is
+   * asked. One read of an agent runs at a time; a call made meanwhile answers with the one read that follows it.
+   */
+  getBrief?: (paneId: string, agentId: string, deckId?: string, incarnation?: string) => Promise<FleetDispatcher>;
+  /** PRD #3014 — ask that agent for a fresh page; `force` is the user's Refresh. `incarnation` as for {@link getBrief}. */
+  requestBrief?: (paneId: string, agentId: string, force: boolean, deckId?: string, incarnation?: string) => Promise<FleetViewRequestAnswer>;
   /** PRD #2557 — send a pressed control's exact text to the agent that composed it. Without a `deckId`, on the selected deck. */
   sendFleetControl?: (request: FleetControlRequest, deckId?: string) => Promise<{ messageId: string }>;
   /** Issue #2620 — cancel a press the deck has not typed yet, by the delivery id its listing shows, on deck `deckId`. Rejects with the deck's reason. */

@@ -2162,7 +2162,7 @@ fn fleet_view_request_004_catalog_version_is_named_and_lowered_while_pending() {
             .collect();
         assert_eq!(added.len(), 1, "one compose request: {added:?}");
         let text = message_body(&added[0]);
-        let command = format!("brief catalog --catalog-version {}", version.unwrap_or(1));
+        let command = format!("fleet catalog --catalog-version {}", version.unwrap_or(1));
         assert!(
             text.contains(&command),
             "request must name {command}: {text}"
@@ -2219,7 +2219,7 @@ fn fleet_view_request_005_v3_asks_for_free_design_by_default() {
     assert_eq!(added.len(), 1, "one compose request: {added:?}");
     let text = message_body(&added[0]);
     assert!(
-        text.contains("brief catalog --catalog-version 3"),
+        text.contains("fleet catalog --catalog-version 3"),
         "offers version three: {text}"
     );
     assert!(
@@ -2239,71 +2239,127 @@ fn fleet_view_request_005_v3_asks_for_free_design_by_default() {
     );
 }
 
-/// Scenario: Open Fleet on a catalog-three dispatcher with no page, answer, press Refresh and answer again, then let the small configured maximum age pass and open Fleet again. The first open and Refresh ask for a whole page, while the open of the aged page asks for a short catch-up: read the page with brief get and send section updates of only what changed.
-#[test]
-#[spec("fleet-view/request/006")]
-fn fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild() {
-    let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS", "3")]);
-    let dispatcher = test.dispatcher("fleet-catch-up");
-    let asked = |force: bool| {
-        let before = ids(&test, &dispatcher);
-        assert_eq!(
-            request_version(&test, &dispatcher, force, Some(3))["asked"],
-            true,
-            "force={force} must ask"
+/// Compare the entire sent instruction, replacing only its wall-clock age with a marker. Revision, acceptance minute, command spelling, arguments and all remaining prose are asserted exactly.
+fn assert_exact_compose_request(text: &str, spelling: &str, seen: &Value, catch_up: bool) {
+    let opening = if catch_up {
+        "The user opened your Brief again"
+    } else {
+        "The user opened your Brief"
+    };
+    let (normalized, clause) = if seen.is_null() {
+        (text.to_owned(), String::new())
+    } else {
+        let prefix = format!(
+            "{opening} and sees revision {}, sent {}, ",
+            seen["revision"],
+            timestamp(&seen["composed_at"]).format("%Y-%m-%dT%H:%MZ")
         );
+        let remainder = text
+            .strip_prefix(&prefix)
+            .unwrap_or_else(|| panic!("the sent instruction names the held view: {text}"));
+        let (age, rest) = remainder
+            .split_once(" before this request")
+            .expect("the request names its age");
+        let words: Vec<_> = age.split_whitespace().collect();
+        assert_eq!(words.len(), 2, "only the volatile age is normalized: {age}");
+        assert!(words[0].parse::<u64>().is_ok(), "a numeric age: {age}");
+        assert!(
+            [
+                "second", "seconds", "minute", "minutes", "hour", "hours", "day", "days"
+            ]
+            .contains(&words[1]),
+            "an age unit: {age}"
+        );
+        let clause = format!(
+            " and sees revision {}, sent {}, <age> before this request",
+            seen["revision"],
+            timestamp(&seen["composed_at"]).format("%Y-%m-%dT%H:%MZ")
+        );
+        (format!("{opening}{clause}{rest}"), clause)
+    };
+    let conversation = "A question for the user, or anything that needs their approval, belongs in this conversation, because your terminal is where they answer it.";
+    let expected = if catch_up {
+        format!(
+            "{opening}{clause}, and your page may be out of date. Catch it up: run \"dot-agent-deck {spelling} get\" to read the page the deck holds, then send only the sections that changed with \"dot-agent-deck {spelling} send --sections <path>\" (each element keeps its id). If nothing changed, send the element with id \"release-train\" as it is. {conversation} Act on nothing while catching up."
+        )
+    } else {
+        format!(
+            "{opening}{clause}. Your Brief is the page you compose for them about the work you are doing and what needs them: run \"dot-agent-deck {spelling} catalog --catalog-version 3\" for the components and how to use them if you do not have that version, then send it with \"dot-agent-deck {spelling} send --file <path>\". Design the page freely in HTML by default. The deck refuses a component that catalog version does not list. {conversation} Act on nothing while composing."
+        )
+    };
+    assert_eq!(
+        normalized, expected,
+        "the exact {spelling} instruction sent to the agent"
+    );
+}
+
+fn exercise_request_spelling(spelling: &str) {
+    let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS", "3")]);
+    let dispatcher = test.dispatcher(&format!("request-spelling-{spelling}"));
+    let request_now = |force: bool| {
+        if spelling == "fleet" {
+            request_version(&test, &dispatcher, force, Some(3))
+        } else {
+            request_brief(&test, &dispatcher, force)
+        }
+    };
+    let asked = |force: bool, catch_up: bool| {
+        let seen = entry(&test, &dispatcher)["view"].clone();
+        let before = ids(&test, &dispatcher);
+        assert_eq!(request_now(force)["asked"], true, "force={force} must ask");
         let added: Vec<_> = messages(&test, &dispatcher)
             .into_iter()
             .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
             .collect();
         assert_eq!(added.len(), 1, "one request: {added:?}");
-        message_body(&added[0]).to_owned()
+        assert_eq!(added[0]["bind_agent"], dispatcher.agent);
+        let text = message_body(&added[0]);
+        assert_exact_compose_request(text, spelling, &seen, catch_up);
+        assert!(text.len() < 1024, "the request stays short: {text}");
+        text.to_owned()
     };
-    let compose = asked(false);
-    assert!(
-        compose.contains("brief send --file") && !compose.contains("brief get"),
-        "with no page the first open asks for a whole page: {compose}"
-    );
-    accepted(&test, &dispatcher, &html_view(HTML_PAGE), 1);
-    let rebuild = asked(true);
-    assert!(
-        rebuild.contains("brief send --file")
-            && rebuild.contains("brief catalog --catalog-version 3")
-            && !rebuild.contains("brief get"),
-        "Refresh still asks for a full rebuild: {rebuild}"
-    );
-    accepted(&test, &dispatcher, &html_view(HTML_PAGE), 2);
+    let compose = asked(false, false);
+    let page = html_view("<section id=\"release-train\"><p>Held release</p></section>");
+    accepted(&test, &dispatcher, &page, 1);
+    let rebuild = asked(true, false);
+    accepted(&test, &dispatcher, &page, 2);
     let answered_at = Instant::now();
     assert!(
-        common::wait_until(common::load_scaled(WAIT), || {
-            answered_at.elapsed() >= Duration::from_millis(3200)
-        }),
-        "saved view must reach the configured maximum age"
+        common::wait_until(common::load_scaled(WAIT), || answered_at.elapsed()
+            >= Duration::from_millis(3200)),
+        "the held page reaches the configured maximum age"
     );
-    let catch_up = asked(false);
-    let mut missing = Vec::new();
-    for keyword in ["brief get", "brief send --sections", "changed"] {
-        if !catch_up.contains(keyword) {
-            missing.push(keyword);
-        }
-    }
-    assert!(
-        missing.is_empty(),
-        "the catch-up lacks {missing:?}: {catch_up}"
-    );
-    assert_ne!(catch_up, rebuild, "a catch-up is not a rebuild");
-    assert!(
-        catch_up.len() < 1024,
-        "the catch-up stays short: {catch_up}"
+    let catch_up = asked(false, true);
+    assert_ne!(catch_up, rebuild, "catch-up is not a rebuild");
+    assert_ne!(catch_up, compose, "catch-up is not first compose");
+    let before_retry = ids(&test, &dispatcher);
+    assert_eq!(
+        request_now(false)["asked"],
+        false,
+        "pending catch-up deduplicates"
     );
     assert_eq!(
-        request_version(&test, &dispatcher, false, Some(3))["asked"],
-        false,
-        "a pending catch-up deduplicates"
+        ids(&test, &dispatcher),
+        before_retry,
+        "a pending retry sends no second instruction"
     );
 }
 
-/// Scenario: A catalog-three dispatcher publishes pages the deck accepts but holds no element a section update could replace (no id, a shared id, an element never closed). Once the small configured maximum age passes, opening Fleet again asks for the whole page with brief send --file, not for a catch-up by sections with brief get.
+/// Scenario: an older desktop sends request-fleet-view for first open, forced Refresh and an aged-page catch-up. Each exact instruction teaches only fleet commands, including fleet get and fleet send --sections for catch-up, and pending requests still deduplicate.
+#[test]
+#[spec("fleet-view/request/006")]
+fn fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild() {
+    exercise_request_spelling("fleet");
+}
+
+/// Scenario: a current desktop sends request-brief for first open, forced Refresh and aged-page catch-up. The entire sent instruction uses brief commands on each path, with the held view's revision and acceptance minute and the correct whole-page or section guidance.
+#[test]
+#[spec("fleet-view/request/006")]
+fn fleet_view_request_006_brief_commands_are_exact_on_every_path() {
+    exercise_request_spelling("brief");
+}
+
+/// Scenario: A catalog-three dispatcher publishes pages the deck accepts but holds no element a section update could replace (no id, a shared id, an element never closed). Once the small configured maximum age passes, opening Fleet again asks for the whole page with fleet send --file, not for a catch-up by sections with fleet get.
 #[test]
 #[spec("fleet-view/request/006")]
 fn fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole() {
@@ -2335,8 +2391,8 @@ fn fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole() {
             .collect();
         assert_eq!(added.len(), 1, "{page}: one request: {added:?}");
         let text = message_body(&added[0]);
-        if !text.contains("brief send --file")
-            || text.contains("brief get")
+        if !text.contains("fleet send --file")
+            || text.contains("fleet get")
             || text.contains("--sections")
         {
             wrong.push(format!("{page}: {text}"));
@@ -2392,7 +2448,7 @@ fn fleet_view_request_006_the_catch_up_names_a_section_the_deck_can_replace() {
             .collect();
         assert_eq!(added.len(), 1, "{first}: one request: {added:?}");
         let text = message_body(&added[0]);
-        if !text.contains("brief send --sections")
+        if !text.contains("fleet send --sections")
             || !text.contains("id \"release-train\"")
             || text.contains(&format!("\"{first}\""))
             || text.contains("first section")
@@ -2490,7 +2546,7 @@ fn typed_026_page_replacement_keeps_exact_press_text_and_section_requests() {
             "revision {revision}: one request: {added:?}"
         );
         let text = message_body(&added[0]);
-        let by_sections = text.contains("brief get") && text.contains("--sections");
+        let by_sections = text.contains("fleet get") && text.contains("--sections");
         if by_sections != sections {
             wrong.push(format!(
                 "revision {revision}: the open of the aged page asked {text}"

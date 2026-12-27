@@ -17,7 +17,7 @@ import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fle
 import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
 import { linkAnswers, type LinkAnswer } from "../lib/githubLinks";
-import type { CheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
+import type { CheckedRef, FleetDelivery, FleetDispatcher, FleetViewRequestAnswer, FleetViews } from "../types";
 import { BRIEF_SCROLL_REGION, BriefPageFrame, type FleetPageMarks, type FleetPageReport, type FleetPagesHeld } from "./BriefPageFrame";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./ExactText";
 import { Prose } from "./Prose";
@@ -55,10 +55,19 @@ export const FLEET_PLACEHOLDER_COMPONENT = "NeedsNewerApp";
 export const FLEET_PLACEHOLDER_TEXT = "This part needs a newer version of the app.";
 const KNOWN = new Set<string>([...FLEET_VIEW_COMPONENTS, FLEET_PLACEHOLDER_COMPONENT]);
 
+/** PRD #3014 — whom an open Brief's Refresh asks: the agent as its deck listed it when the Brief was opened, and who hears the deck's answer, `undefined` when it gave none. */
+export interface FleetRefreshBy {
+  agentId: string;
+  incarnation: string | undefined;
+  answered: (answer: FleetViewRequestAnswer | undefined) => void;
+}
+
 /** What a press of a view's control or Refresh does, bound by the overview to the deck it is on. */
 export interface FleetDeckControls {
   /** Ask the dispatcher for a fresh view (Refresh). Answers why not, or `undefined`. */
-  refresh: (dispatcherPaneId: string) => string | undefined;
+  refresh: (dispatcherPaneId: string, by?: FleetRefreshBy) => string | undefined;
+  /** PRD #3014 — whether the deck said, since this Brief was opened, that it asked the agent for a page and has no answer yet. */
+  askedForPage?: boolean;
   /**
    * Send a pressed control's exact text to its dispatcher, with what the user
    * chose or typed at each of its placeholders' paths (`values`): the deck
@@ -2832,7 +2841,7 @@ function DispatcherView({ dispatcher, arrived, behind, controls, values, setValu
         : dispatcher.view
         /* What the dispatcher composed is drawn anew for each publication (keyed by view id and revision), except a view with a page: its frame stays, and each later page is merged into it (PRD #2737). */
         ? <div className="fleet-surface" key={pages.length > 0 ? "page" : `${dispatcher.view.viewId}\u0000${dispatcher.view.revision}`}><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Brief draws. Ask the agent for a smaller view.</p>}</div>
-        : <p className="fleet-empty" data-testid="fleet-view-empty">{FLEET_BRIEF_EMPTY}</p>}
+        : <p className="fleet-empty" data-testid="fleet-view-empty">{fleetBriefEmptyWords(controls.askedForPage === true || fleetClock(dispatcher.askedAt) !== "")}</p>}
       <UnplacedPresses kept={unplaced} name={displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the agent"} clear={(press) => controls.clearKeptPress?.(press.requestId)} testId={`fleet-view-unplaced-${domIdentity(dispatcher.dispatcherPaneId)}`} />
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} controls={controls} />)}</div>}
       {/* PRD #2737 — the frame's own dock, outside what the dispatcher composed: a page press's progress, kept in view as the page scrolls. However many outcomes it keeps, the progress scrolls in its own area of at most a share of the window, newest at the foot, so it never covers the page (PR #2759 review). */}
@@ -2859,8 +2868,10 @@ function DispatcherView({ dispatcher, arrived, behind, controls, values, setValu
   );
 }
 
-/** What a Brief says while its agent has sent no page. */
-export const FLEET_BRIEF_EMPTY = "This agent has not sent a page yet. The deck asked it for one when you opened Brief; it shows here when it arrives.";
+/** What a Brief says while its agent has sent no page: that it was asked for one only when the deck said so. */
+export function fleetBriefEmptyWords(asked: boolean): string {
+  return `This agent has not sent a page yet.${asked ? " The deck asked it for one when you opened Brief; it shows here when it arrives." : ""}`;
+}
 
 /**
  * The Brief's body: the agent's page, or `empty` while there is no row for it.
