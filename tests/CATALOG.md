@@ -2853,20 +2853,20 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** that the command copies as one line from the TUI, which wraps it.
 - **Platform coverage:** all.
 
-##### journal/restore/303 — A restore stopped at the agent's trust question can be tried again.
+##### journal/restore/303 — A restore waits at the agent's trust question until it is answered.
 
-- **Layer:** L2 headless `daemon serve`, restarted with an 8-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Layer:** L2 headless `daemon serve` and CLI, restarted with a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic `claude` with `trust-question`: it writes the OSC 7501 bytes measured at Claude Code 2.1.353's folder-trust question and reports no conversation until the sentinel is removed.
-- **Asserts:** a restore whose time runs out at the question answers `startup-question`, stops the agent, sends nothing and leaves the item with verdict `resume` (issue #3023); so does one whose question is answered with the conversation not reported in the time left; with the question answered, the same restore brings the agent back with its restart note and the item leaves the list.
-- **Does not assert:** a real Claude Code; Codex's startup questions; the agent being kept while it waits, which it is not.
+- **Asserts:** the restore answers `waiting` with the agent; the item stays listed with it, and `interrupted show` and `daemon status` say so; a second restore of it is refused `already-restoring` and a dismissal `waiting-for-answer`; another agent is restored meanwhile; after more than the bound, answering brings the same agent back with its restart note and the item leaves the list.
+- **Does not assert:** a real Claude Code; Codex's startup questions.
 - **Platform coverage:** mac+linux.
 
-##### journal/restore/304 — Automatic restore and Start over name the startup question too.
+##### journal/restore/304 — Automatic restore and Start over wait at the startup question too.
 
-- **Layer:** L2 headless `daemon serve` with automatic restore on and a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** the 303 stand-in, asking throughout.
-- **Asserts:** the automatic restore's outcome is `not_restored` with reason `startup-question` and the item's verdict stays `resume`; a Start over stopped at the question answers `startup-question`, sends nothing and leaves the verdict `resume`.
-- **Does not assert:** the notice either client shows for it (the shared sentence is pinned by `journal/restore/009`).
+- **Layer:** L2 headless `daemon serve`, with automatic restore on for the first test, and a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 303 stand-in, and a Codex stand-in for one Start over.
+- **Asserts:** the automatic restore settles with outcome `waiting`, which becomes `restored` once the question is answered; a Start over answers `waiting` and, once answered, runs in a conversation of its own; the item leaves the list in both. A Codex start over, which reports no conversation before a prompt, answers `waiting` too: declined, the item is offered as before; answered, the new agent runs and the item leaves the list.
+- **Does not assert:** the notice either client shows for it (the shared sentences are pinned by the desktop's word-for-word tests).
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/310 — A dispatched unit interrupted again keeps its task.
@@ -2892,6 +2892,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** the lead's outcome offers Send saved task, which is refused with its reason while the team's orchestration is not in the folder's configuration, and otherwise gives it its role, team and task once; a second send is refused, and the next restart does not offer the first lead again. Unsent and interrupted again, the lead is offered in one place, and Start over there gives it its task (issue #3025).
 - **Does not assert:** the clients' buttons, which read the same `saved_task_held` as for a single unit.
 - **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/313 — An unanswered startup question costs nothing.
+
+- **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 303 stand-in, which exits on `trust-declined`.
+- **Asserts:** declining the question, closing the pane, and stopping or killing the daemon at it each leave the one item listed with verdict `resume`, nothing sent and no second item for the agent that waited; after declining and after a restart, restoring again brings back one agent.
+- **Does not assert:** an agent that outlives the killed daemon (`journal/restore/034`).
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/314 — An agent waiting for an answer is said, and not offered.
+
+- **Layer:** L1 (`tests/render_interrupted_work.rs`), and the desktop's component test in `desktop/src/components/InterruptedWork.test.tsx`.
+- **Agent:** none; an item whose agent carries `waiting`.
+- **Asserts:** the details say the agent was started again and waits for an answer, instead of its verdict; `s` (Restore in the desktop app) says so on the list, asks nothing and sends nothing.
+- **Does not assert:** the daemon's part (`journal/restore/303`).
+- **Platform coverage:** mac+linux+windows.
+
+##### journal/restore/315 — Real Claude Code waits at its trust question during a restore.
+
+- **Layer:** L2 with an attached TUI and the real 30-second bound, lane 2 (`tests/e2e_agent_restore_live.rs`).
+- **Agent:** Claude Code on Haiku, whose trust in the folder is taken back while the deck is stopped.
+- **Asserts:** `interrupted restore` answers that it waits; the real question is on screen and the agent still runs more than 40 seconds later; after Yes in its pane the same agent is in its conversation, acknowledges the restart note, and the item leaves the list.
+- **Does not assert:** Codex's questions during a restore (`startup-trust/live/002` covers the deck recognising one).
+- **Platform coverage:** mac+linux, developer machine only.
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
@@ -3207,11 +3231,11 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** that the restart message reaches them, or the deck's real plugin and extension.
 - **Platform coverage:** windows.
 
-##### journal/windows-restore/017 — An agent stopped at its trust question can be brought back.
+##### journal/windows-restore/017 — An agent at its trust question is waited for.
 - **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only), as journal/windows-restore/016. The Linux and macOS half is journal/restore/303 and 304.
 - **Agent:** none (a stand-in for Claude Code that asks its terminal and then whether to trust its folder, as `startup-trust/windows/001`'s does; no agent executable or credential).
-- **Asserts:** the automatic restore waits its full 30 seconds, is left as `startup-question`, stops the agent and keeps the verdict `resume`; with the question answered, a person's Restore resumes the same conversation and the restart message arrives once.
-- **Does not assert:** a real Claude Code, whose own wait for the deck's answer can run out first (issue #3024), or a start over stopped at the question.
+- **Asserts:** the automatic restore settles with the outcome `waiting` and the item names the running agent; 35 seconds later that agent still runs and was sent nothing; once the question is answered the outcome is `restored`, the same process is in the same conversation, the restart message arrives once and the item leaves the list.
+- **Does not assert:** a real Claude Code, whose own wait for the deck's answer can run out first (issue #3024), a start over, or Codex's questions on Windows.
 - **Platform coverage:** windows.
 
 #### journal/compat

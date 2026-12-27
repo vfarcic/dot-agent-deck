@@ -108,6 +108,11 @@ const EXTENSION: &str = ".json";
 /// and a respawn, which replays the environment, does not carry it.
 pub const ENV_LAUNCH_NONCE: &str = "DOT_AGENT_DECK_LAUNCH_NONCE";
 
+/// Issue #3029: the spawn environment entry naming the attempt a restore or
+/// start over makes this start for ([`LaunchRecord::restore_of`]), taken out
+/// of the environment as [`ENV_LAUNCH_NONCE`] is.
+pub const ENV_RESTORE_OF: &str = "DOT_AGENT_DECK_LAUNCH_RESTORE_OF";
+
 /// How one attempt was launched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRecord {
@@ -201,6 +206,12 @@ pub struct LaunchRecord {
     /// written before it existed (still schema v1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_nonce: Option<String>,
+    /// Issue #3029: the attempt a restore or start over made this start for,
+    /// so an agent interrupted before it was confirmed is not listed beside
+    /// the one it was started for. Absent for a start no restore made, and
+    /// from every record written before it existed (still schema v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_of: Option<AttemptId>,
     /// PRD #1790 PR C: the agent launch running in this attempt's pane was
     /// started outside the deck's launcher ([`crate::launch_mark::LaunchCheck`]),
     /// so a restart cannot bring it back with its conversation; the restart
@@ -1209,6 +1220,7 @@ mod tests {
             boot: None,
             elevated: None,
             launch_nonce: None,
+            restore_of: None,
             outside_launcher: false,
             seat: None,
         }

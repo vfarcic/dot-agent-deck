@@ -9,7 +9,7 @@ import {
   LABEL_AGENT, LABEL_ATTEMPT, LABEL_FOLDER, RESTORE_ACTION, RESTORE_AND_CONTINUE, RESTORE_AND_CONTINUE_EXPLANATION, RESTORE_ONLY, RESTORE_ONLY_EXPLANATION, RESTORE_UNSUPPORTED, START_OVER, NO_AGENT_TO_RESTORE,
   detailsItem, directoryLabel, dismissAllQuestion, dismissMessage, displayValue, formatTime, gitFactsLine, interruptedFooter, itemName, keptUntil, kindLabel, lastEntryLine, mayHaveInterrupted, omittedSentence, orderedItems, progressFact,
   progressLine, reclaimMessage, reportLines, reportRangeSentence, unpushedSentence, wouldRemove,
-  agentName, agentsOmittedSentence, autoOutcomeDetail, offersChoice, offersRestore, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
+  AGENT_WAITING, agentName, agentSentence, agentsOmittedSentence, autoOutcomeDetail, offersChoice, offersRestore, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
   type AutoOutcome, type InterruptedDialogControls, type InterruptedItem, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreVerdict,
 } from "../lib/interruptedWork";
 import { reportRefusal, type AppControls } from "../lib/appControls";
@@ -350,11 +350,16 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
       setMessage(RESTORE_UNSUPPORTED);
       return RESTORE_UNSUPPORTED;
     }
+    /* Issue #3029: started again already, and waiting for the person: there is nothing to choose. */
+    const agent = restoreAgent(chosen);
+    if (agent?.waiting) {
+      setMessage(AGENT_WAITING);
+      return AGENT_WAITING;
+    }
     abandonDryRun();
     ops.current.show = undefined;
     setSelectedId(chosen.id);
     setMessage(undefined);
-    const agent = restoreAgent(chosen);
     setView({ kind: "restore", id: chosen.id, attempt: agent?.attempt, name: agent ? agentName(agent, chosen) : itemName(chosen), verdict: agent?.restore ?? { kind: "unknown" } });
     return undefined;
   };
@@ -723,7 +728,7 @@ function AgentFacts({ item, outcomes }: { item: InterruptedItem; outcomes?: read
       {item.agents?.map((agent) => (
         <li key={agent.attempt} data-testid="interrupted-agent">
           <span>{LABEL_AGENT}: {displayValue(agent.name ?? "")}{agent.role ? ` (${displayValue(agent.role)})` : ""} · {LABEL_ATTEMPT}: {displayValue(agent.attempt)}{agent.folder ? ` · ${LABEL_FOLDER}: ${displayValue(agent.folder)}` : ""}</span>
-          <span className="interrupted-note">{restoreVerdictSentence(agent.restore)}</span>
+          <span className="interrupted-note">{agentSentence(agent)}</span>
           {/* Review R12 — what the automatic restore did with it, and why. */}
           {autoOutcomeDetail(outcomes, agent.attempt) && <span className="interrupted-note" data-testid="interrupted-agent-auto-outcome">{autoOutcomeDetail(outcomes, agent.attempt)}</span>}
         </li>

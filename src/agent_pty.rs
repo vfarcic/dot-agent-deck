@@ -14899,6 +14899,16 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// Issue #3029: whether generation `agent_id` is past the questions its
+    /// agent asks before its session starts
+    /// ([`crate::status_osc::Osc7501Scanner::startup_over`]). `None` for one
+    /// whose startup questions the deck does not read.
+    pub(crate) fn startup_questions_over(&self, agent_id: &str) -> Option<bool> {
+        let bus = self.generation_bus(agent_id)?;
+        let state = bus.state.lock().unwrap();
+        state.status_osc.as_ref()?.1.startup_over()
+    }
+
     /// PRD #2905: whether generation `agent_id`'s session was said to run
     /// ([`Self::note_session_hook`]) by a hook whose line was read before
     /// `at`. A startup question read at `at` is then no startup question of
@@ -16469,6 +16479,10 @@ impl AgentPtyRegistry {
             overlay_value(&opts.env, crate::launch_records::ENV_LAUNCH_NONCE).map(str::to_string);
         opts.env
             .retain(|(k, _)| k != crate::launch_records::ENV_LAUNCH_NONCE);
+        let restore_of = overlay_value(&opts.env, crate::launch_records::ENV_RESTORE_OF)
+            .and_then(|attempt| serde_json::from_value(attempt.into()).ok());
+        opts.env
+            .retain(|(k, _)| k != crate::launch_records::ENV_RESTORE_OF);
         // PRD #211: an agent that reports its status through OSC 7501 is asked
         // to on every pane the deck starts, whatever the pane's command, so
         // one started from a shell there reports it too. The daemon reads it
@@ -17180,7 +17194,7 @@ impl AgentPtyRegistry {
                 // tell whether this agent is gone.
                 child.process_id().map(|pid| (pid, child_started)),
                 process_group.held_by().map(str::to_string),
-                launch_nonce.clone(),
+                (launch_nonce.clone(), restore_of),
                 pane_kind,
                 spawn_authoring_kind,
             )
@@ -17330,7 +17344,7 @@ impl AgentPtyRegistry {
                 membership,
                 identity,
                 job,
-                launch_nonce,
+                (launch_nonce, restore_of),
                 launched_kind,
                 launched_authoring_kind,
             )),
@@ -17352,6 +17366,7 @@ impl AgentPtyRegistry {
                     pid_start: identity.and_then(|(_, started)| started),
                     job: job.as_deref(),
                     launch_nonce: launch_nonce.as_deref(),
+                    restore_of: restore_of.as_ref(),
                     pane_kind: Some(*launched_kind),
                     authoring_kind: *launched_authoring_kind,
                 },

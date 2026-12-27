@@ -494,6 +494,7 @@ fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore(
             let wire = serde_json::to_value(&list.items[0].agents[0]).unwrap();
             assert_eq!(wire["orchestration_id"], "team-instance");
             let unseated = serde_json::to_value(ItemAgent {
+                waiting: None,
                 orchestration_id: None,
                 ..list.items[0].agents[0].clone()
             })
@@ -827,6 +828,7 @@ fn record(w: &WorkId, a: &AttemptId, name: &str, cwd: Option<&str>) -> LaunchRec
         boot: None,
         elevated: None,
         launch_nonce: None,
+        restore_of: None,
         outside_launcher: false,
         seat: None,
     }
@@ -2635,4 +2637,105 @@ fn a_held_lead_keeps_its_unit_open_and_is_traced_back_to_its_dispatch() {
     assert_eq!(dispatches(&j.read()).get(&from.0), Some(&unit));
     let (plain, _) = pane(&mut j, 9);
     assert_eq!(dispatch_of(&j.read(), &plain), None);
+}
+
+fn waiting_agent(attempt: AttemptId) -> WaitingAgent {
+    WaitingAgent {
+        attempt,
+        agent_id: "7".into(),
+        pane_id: "p7".into(),
+        name: Some("coder".into()),
+    }
+}
+
+/// Issue #3029: an answer whose agents wait at their own question adds a
+/// field, absent when nothing waits, and an answer without it still reads.
+#[test]
+fn a_waiting_answer_is_additive() {
+    let none = serde_json::to_value(RestoreOutcome::default()).unwrap();
+    assert!(none.get("waiting").is_none(), "{none}");
+    let old: RestoreOutcome = serde_json::from_value(none).unwrap();
+    assert!(old.waiting.is_empty());
+    let outcome = RestoreOutcome {
+        waiting: vec![waiting_agent(serde_json::from_value("r/1".into()).unwrap())],
+        ..RestoreOutcome::default()
+    };
+    let wire = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(wire["restored"], serde_json::json!([]), "{wire}");
+    assert_eq!(wire["waiting"][0]["pane_id"], "p7", "{wire}");
+    let kind: AutoRestoreOutcomeKind = serde_json::from_value("a-newer-kind".into()).unwrap();
+    assert_eq!(kind, AutoRestoreOutcomeKind::Unknown);
+}
+
+/// Issue #3029: the notice names an agent that waits for an answer in a list
+/// of its own, with no reason, and the item's details add none.
+#[test]
+fn the_notice_names_the_agents_waiting_for_an_answer() {
+    let status = settled(vec![
+        auto_outcome("planner", AutoRestoreOutcomeKind::Restored, None, None),
+        auto_outcome("coder", AutoRestoreOutcomeKind::Waiting, None, None),
+    ]);
+    assert!(status.waits_for_answer());
+    let notice = auto_restore_notice(&status).unwrap();
+    assert!(
+        notice.contains(&format!("{AUTO_RESTORE_WAITING}: coder.")),
+        "{notice}"
+    );
+    assert!(!notice.contains(AUTO_RESTORE_NOT_RESTORED), "{notice}");
+}
+
+/// Issue #3029: an agent a restore started and a restart interrupted before
+/// it was confirmed is not listed beside the one it was started for. One that
+/// was confirmed and reports no conversation is, also after the journal let
+/// the work holding its `attempt_restored` go (review, Qodo).
+#[test]
+fn an_unconfirmed_successor_is_hidden_only_beside_the_agent_it_was_started_for() {
+    use crate::event::AgentType;
+    use crate::work_journal::RestoredHow;
+    let (before, after) = (work(1), work(2));
+    let (from, to) = (attempt(OLD, 1), attempt(OLD, 2));
+    let folder = abs("/home/someone/code/p");
+    let listed = |holds_before: bool, confirmed: bool| {
+        let mut j = Journal::default();
+        for (w, a, held) in [(&before, &from, holds_before), (&after, &to, true)] {
+            if held {
+                j.opened(
+                    w,
+                    Launch::Pane,
+                    None,
+                    pane_refs("pane-1"),
+                    Some(folder.as_str()),
+                );
+                j.started(w, a);
+                j.ended(w, a, EndHow::Interrupted);
+            }
+        }
+        if holds_before && confirmed {
+            j.push(
+                OLD,
+                Event::AttemptRestored {
+                    work: before.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                    how: RestoredHow::StartedOver,
+                    session: None,
+                    auto: false,
+                    task_held: false,
+                },
+            );
+        }
+        let mut records = vec![restore_record(&after, &to, AgentType::ClaudeCode)];
+        records[0].restore_of = Some(from.clone());
+        if holds_before {
+            records.push(restore_record(&before, &from, AgentType::ClaudeCode));
+        }
+        let list = derive_in(&j, records, &[]);
+        list.items
+            .iter()
+            .flat_map(|item| &item.agents)
+            .any(|agent| agent.attempt == to)
+    };
+    assert!(!listed(true, false), "beside the one it was started for");
+    assert!(listed(true, true), "confirmed");
+    assert!(listed(false, true), "after compaction");
 }

@@ -5349,7 +5349,7 @@ const ENDPOINT_RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_
 #[tokio::main]
 async fn run_daemon_status_cli(json: bool) -> ExitCode {
     use dot_agent_deck::daemon_status::{
-        STATUS_REQUEST_TIMEOUT, StatusDocument, build_status_agents, format_human,
+        STATUS_REQUEST_TIMEOUT, StatusDocument, build_status_agents, format_human, mark_waiting,
     };
 
     let client = DaemonClient::new(client_attach_socket_path());
@@ -5368,7 +5368,23 @@ async fn run_daemon_status_cli(json: bool) -> ExitCode {
         }
     };
 
-    let agents = build_status_agents(records);
+    // Issue #3029: whether a restore waits on an agent's startup question is
+    // on the interrupted work list. Asked only when an agent is at one, and
+    // the status is printed without it when that list does not answer.
+    let asking = records
+        .iter()
+        .any(|record| record.live.as_ref().is_some_and(|l| l.startup_question));
+    let mut agents = build_status_agents(records);
+    if asking
+        && let Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Answered(list))) =
+            tokio::time::timeout(
+                STATUS_REQUEST_TIMEOUT,
+                client.list_interrupted_work(false, None),
+            )
+            .await
+    {
+        mark_waiting(&mut agents, &list);
+    }
     if json {
         match serde_json::to_string(&StatusDocument::new(agents)) {
             Ok(j) => {

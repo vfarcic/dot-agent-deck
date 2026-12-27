@@ -8,6 +8,7 @@ const sentences: Record<string, string> = {
   AUTO_RESTORE_HELD: "The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back. They are listed in Interrupted work.",
   AUTO_RESTORE_CONVERSATIONS: "Back with their conversations, waiting for you",
   AUTO_RESTORE_STARTED_OVER: "Started over without their conversations",
+  AUTO_RESTORE_WAITING: "Started, and waiting for your answer in their panes before they continue",
   AUTO_RESTORE_NOT_RESTORED: "Not brought back",
   FORECAST_CONVERSATION: "back with its conversation, waiting for you",
   FORECAST_START_OVER: "starts over without its conversation; its saved task is not sent",

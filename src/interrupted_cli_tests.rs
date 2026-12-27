@@ -1154,6 +1154,7 @@ fn refused_attempt(reason: words::RestoreRefusal) -> words::RestoreRefused {
 fn show_prints_each_agent_its_attempt_and_its_verdict() {
     let mut unit = item(UNIT_ID, ItemKind::Unit, "fix-login");
     unit.agents.push(words::ItemAgent {
+        waiting: None,
         attempt: crate::work_journal::AttemptId::parse(ATTEMPT).unwrap(),
         name: Some("fix-login".into()),
         agent_type: Some(crate::event::AgentType::ClaudeCode),
@@ -1163,6 +1164,7 @@ fn show_prints_each_agent_its_attempt_and_its_verdict() {
         restore: words::RestoreVerdict::Resume,
     });
     unit.agents.push(words::ItemAgent {
+        waiting: None,
         attempt: crate::work_journal::AttemptId::parse("r-restorecli/8").unwrap(),
         name: Some("other".into()),
         agent_type: Some(crate::event::AgentType::Pi),
@@ -1494,6 +1496,7 @@ fn a_held_saved_task_names_the_command_that_sends_it() {
     let command = "dot-agent-deck send-saved-task 42";
     let mut unit = item(UNIT_ID, ItemKind::Unit, "fresh-unit");
     unit.agents.push(words::ItemAgent {
+        waiting: None,
         attempt: crate::work_journal::AttemptId::parse(ATTEMPT).unwrap(),
         name: Some("fresh-unit".into()),
         agent_type: Some(crate::event::AgentType::ClaudeCode),

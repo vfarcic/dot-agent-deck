@@ -1637,10 +1637,10 @@ fn windows_restore_016_opencode_and_pi_come_back_after_a_stop() {
     assert!(listed(&daemon).items.is_empty(), "{:?}", listed(&daemon));
 }
 
-/// Scenario: After a restart Claude Code asks whether to trust its folder, and nobody answers. The deck stops it when its time runs out, says that it stopped at the agent's question, and still offers its conversation; with the question answered, a person's Restore brings it back in that conversation and tells it once that the deck restarted.
+/// Scenario: After a restart Claude Code asks whether to trust its folder, and nobody answers for longer than a restore's time. The deck says that the agent waits for an answer and keeps it running; once the question is answered, the same agent is back in its conversation, is told once that the deck restarted, and leaves Interrupted work.
 #[spec("journal/windows-restore/017")]
 #[test]
-fn windows_restore_017_an_agent_stopped_at_its_trust_question_can_be_brought_back() {
+fn windows_restore_017_an_agent_at_its_trust_question_is_waited_for() {
     let mut daemon = deck(&[]);
     let agent = Agent::start(&daemon, 1, "asks", &daemon.dir.path().join("project"));
     publish(&agent.dir, ASKS_TRUST, "");
@@ -1648,31 +1648,45 @@ fn windows_restore_017_an_agent_stopped_at_its_trust_question_can_be_brought_bac
     daemon.start_again();
 
     let status = after_the_restart(&daemon);
-    assert_left(&status, "startup-question");
+    let outcome = only_outcome(&status);
+    assert_eq!(
+        outcome.outcome,
+        AutoRestoreOutcomeKind::Waiting,
+        "{outcome:?}"
+    );
     assert_eq!(agent.starts().len(), 2, "{:?}", agent.starts());
-    assert!(
-        wait_until(WAIT, || !agent.process(2).runs()),
-        "the agent at its question was not stopped"
-    );
-    assert!(records(&daemon).is_empty(), "{:?}", records(&daemon));
     let item = agent.item(&daemon).expect("it is in Interrupted work");
-    assert_eq!(item.agents[0].restore, RestoreVerdict::Resume);
-
-    publish(&agent.dir, "trusted", "");
-    let outcome = agent.bring_back(&daemon);
-    assert_eq!(outcome.restored.len(), 1, "{outcome:?}");
-    // The start that was stopped never got as far as `ready`.
-    assert!(
-        wait_until(WAIT, || agent.file("ready").lines().count() == 2),
-        "it never got ready; its hooks: {}",
-        agent.file("hooks")
-    );
-    let starts = agent.starts();
-    assert_eq!(starts.len(), 3, "{starts:?}");
-    assert_eq!(starts[2]["session"], agent.session.as_str());
     let running = records(&daemon);
     assert_eq!(running.len(), 1, "{running:?}");
-    assert_eq!(starts[2]["agent"], running[0].id.as_str());
+    let waiting = item.agents[0].waiting.as_ref().expect("it says it waits");
+    assert_eq!(waiting.agent_id, running[0].id);
+    // Past the 30 seconds a restore gives an agent that asks nothing.
+    std::thread::sleep(Duration::from_secs(35));
+    assert!(agent.process(2).runs(), "the agent at its question ended");
+    assert!(
+        messages(&daemon, &running[0]).is_empty(),
+        "it was sent something before it was answered"
+    );
+
+    publish(&agent.dir, "trusted", "");
+    assert!(
+        wait_until(WAIT, || listed(&daemon).items.is_empty()),
+        "{:?}",
+        listed(&daemon)
+    );
+    assert!(
+        wait_until(WAIT, || {
+            let status = listed(&daemon).auto_restore;
+            status.is_some_and(|status| {
+                only_outcome(&status).outcome == AutoRestoreOutcomeKind::Restored
+            })
+        }),
+        "{:?}",
+        listed(&daemon).auto_restore
+    );
+    let starts = agent.starts();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(starts[1]["session"], agent.session.as_str());
+    assert_eq!(starts[1]["agent"], running[0].id.as_str());
     agent.assert_told_of_the_restart(&daemon, 2, &running[0]);
-    assert!(listed(&daemon).items.is_empty(), "{:?}", listed(&daemon));
 }

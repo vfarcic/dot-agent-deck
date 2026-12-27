@@ -198,6 +198,30 @@ pub struct ItemAgent {
     /// when a restore or start-over is asked for. In a daemon's reply also from
     /// the folder's disk, where nobody can bring an agent back on it (PRD #2828).
     pub restore: RestoreVerdict,
+    /// Issue #3029: the agent a restore or start over started in its place,
+    /// while that one waits at a question of its own before its session
+    /// starts ([`RestoreOutcome::waiting`]). The verdict stays what it was,
+    /// for when that start fails; a restore asked for meanwhile is refused
+    /// `already-restoring`. Additive: an older client ignores it and shows
+    /// the verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WaitingAgent>,
+}
+
+/// Issue #3029: an agent a restore or start over started that asked
+/// something before its session starts, such as whether to trust its folder.
+/// It is kept running until the person answers it in its pane; what a
+/// confirmed start does happens then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingAgent {
+    /// The interrupted attempt it was started for.
+    pub attempt: AttemptId,
+    /// The new agent.
+    pub agent_id: String,
+    /// The new agent's pane, where its question is.
+    pub pane_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// PRD #1790 stage 3: whether an agent can be restored.
@@ -538,6 +562,10 @@ pub enum RefusalReason {
     /// Issue #2780: the deck is still bringing an agent of the item back
     /// after its restart ([`crate::auto_restore::AutoRestore::still_bringing_back`]).
     BeingRestored,
+    /// Issue #3029: an agent started for the item waits at a question of its
+    /// own ([`ItemAgent::waiting`]). Additive: an older client reads it as
+    /// unknown.
+    WaitingForAnswer,
     #[serde(other)]
     Unknown,
 }
@@ -913,6 +941,9 @@ pub const REFUSED_NOT_RECORDED: &str = "Refused: the deck could not record the d
 /// Issue #2780: a dismissal or reclaim of an item whose agents the deck is
 /// still bringing back after its restart.
 pub const REFUSED_BEING_RESTORED: &str = "Refused: the deck is bringing this item's agents back after its restart. Once they are back, close any you do not want.";
+/// Issue #3029: a dismissal or reclaim of an item one of whose agents was
+/// started again and waits for the person's answer.
+pub const REFUSED_WAITING_FOR_ANSWER: &str = "Refused: an agent of this item was started again and is waiting for your answer in its pane. Answer it, or close its pane, then try again.";
 pub const REFUSED_UNKNOWN: &str = "Refused.";
 
 /// What an empty list says.
@@ -1262,6 +1293,7 @@ pub fn refusal_sentence(reason: RefusalReason) -> &'static str {
         RefusalReason::InUseUnknown => REFUSED_IN_USE_UNKNOWN,
         RefusalReason::NotRecorded => REFUSED_NOT_RECORDED,
         RefusalReason::BeingRestored => REFUSED_BEING_RESTORED,
+        RefusalReason::WaitingForAnswer => REFUSED_WAITING_FOR_ANSWER,
         RefusalReason::Unknown => REFUSED_UNKNOWN,
     }
 }
@@ -1521,6 +1553,28 @@ pub fn started_over_sentence(name: &str) -> String {
     format!("Started {name} over in this worktree.")
 }
 
+/// Issue #3029: the answer of a restore or start over whose agent waits at a
+/// question of its own.
+pub fn waiting_sentence(name: &str) -> String {
+    format!(
+        "Started {name}, and it is waiting for your answer in its pane, such as whether to trust its folder. Once you answer, the deck finishes bringing it back."
+    )
+}
+
+/// Issue #3029: what every client says of an item's agent while the one
+/// started in its place waits at a question of its own, instead of what it
+/// can be offered.
+pub const AGENT_WAITING: &str = "Started again, and waiting for your answer in its pane.";
+
+/// What every client says of an item's agent: [`AGENT_WAITING`], or its
+/// verdict ([`restore_verdict_sentence`]).
+pub fn agent_sentence(agent: &ItemAgent) -> String {
+    match agent.waiting {
+        Some(_) => AGENT_WAITING.to_string(),
+        None => restore_verdict_sentence(agent.restore),
+    }
+}
+
 /// A dry run's answer for an agent a restore would bring back.
 pub const RESTORE_WOULD: &str = "Restore would bring the agent back with its conversation.";
 /// PRD #1790 stage 3 (§4 item 10): what a dry run and the question say when
@@ -1675,9 +1729,11 @@ pub enum RestoreRefusal {
     /// was stopped before anything was sent to it.
     NotResumed,
     /// Issue #3023: the agent asked something before its session started,
-    /// such as whether to trust its folder, and the time ran out there, so it
-    /// was stopped before anything was sent to it. What the item offers is
-    /// unchanged. Additive: an older client shows the daemon's sentence.
+    /// such as whether to trust its folder, and did not get to its session: it
+    /// exited (the person declined, say), its pane was closed, or no
+    /// confirmation came once it was answered. Nothing was sent to it. What
+    /// the item offers is unchanged. Additive: an older client shows the
+    /// daemon's sentence.
     StartupQuestion,
     /// The saved task cannot be trusted: a symlink, not a regular file,
     /// another account's, readable or writable by others, or too large.
@@ -1809,7 +1865,7 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
             "The agent started but did not come back into its conversation, so the deck stopped it before sending it anything. You can start it over in this worktree instead."
         }
         RestoreRefusal::StartupQuestion => {
-            "The agent stopped to ask you something as it started, such as whether to trust its folder, and did not get past it in time, so the deck stopped it before sending it anything. Start the agent yourself in that folder, answer the question, exit the agent, then try again."
+            "The agent asked you something as it started, such as whether to trust its folder, and ended before its conversation came back. Nothing was sent to it. Try again, and answer the question in its pane."
         }
         RestoreRefusal::TaskUnsafe => {
             "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large)."
@@ -1958,6 +2014,13 @@ pub struct RestoreOutcome {
     /// request was refused before resolving, and from a daemon before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// Issue #3029: the agents started that wait at a question of their own
+    /// before their session starts. Neither restored nor refused yet: the
+    /// deck finishes each once it is answered, and the item stays listed
+    /// until then ([`ItemAgent::waiting`]). Additive: an older client reads
+    /// an answer with nothing restored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<WaitingAgent>,
 }
 
 /// PRD #1790 stage 3: the answer to a start-over
@@ -1981,6 +2044,9 @@ pub struct StartOverOutcome {
     /// As [`RestoreOutcome::item`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// As [`RestoreOutcome::waiting`], for its one agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WaitingAgent>,
 }
 
 // ---------------------------------------------------------------------------
@@ -2018,6 +2084,11 @@ pub enum AutoRestoreOutcomeKind {
     StartedOver,
     /// Not brought back; it stays in Interrupted work.
     NotRestored,
+    /// Issue #3029: started, and waiting at a question of its own for the
+    /// person's answer; replaced by one of the others once it is answered or
+    /// ends. Additive: an older client reads it as unknown and names it in
+    /// none of its lists.
+    Waiting,
     /// An outcome of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -2130,6 +2201,14 @@ pub struct AutoRestoreStatus {
 }
 
 impl AutoRestoreStatus {
+    /// Issue #3029: whether an agent this start brought back still waits at
+    /// a question of its own, so its outcome will change.
+    pub fn waits_for_answer(&self) -> bool {
+        self.outcomes
+            .iter()
+            .any(|outcome| outcome.outcome == AutoRestoreOutcomeKind::Waiting)
+    }
+
     /// Issue #2862: the attempts this start left in Interrupted work, which a
     /// person may have dealt with since ([`handled_by_person`]). Not one that
     /// had left the list before the restore came to it: its notice says what
@@ -2182,6 +2261,10 @@ pub const AUTO_RESTORE_OFF: &str =
 pub const AUTO_RESTORE_CONVERSATIONS: &str = "Back with their conversations, waiting for you";
 /// The notice's list of agents started over.
 pub const AUTO_RESTORE_STARTED_OVER: &str = "Started over without their conversations";
+/// Issue #3029: the notice's list of agents waiting at a question of their
+/// own.
+pub const AUTO_RESTORE_WAITING: &str =
+    "Started, and waiting for your answer in their panes before they continue";
 /// The notice's list of agents not brought back.
 pub const AUTO_RESTORE_NOT_RESTORED: &str = "Not brought back";
 /// What the notice opens with.
@@ -2481,7 +2564,10 @@ pub fn auto_outcome_sentence(code: &str) -> String {
 /// knows the code, else the daemon's own `message` (a newer daemon's reason),
 /// else `None`.
 pub fn auto_outcome_reason(outcome: &AutoRestoreOutcome) -> Option<String> {
-    if outcome.outcome == AutoRestoreOutcomeKind::Restored {
+    if matches!(
+        outcome.outcome,
+        AutoRestoreOutcomeKind::Restored | AutoRestoreOutcomeKind::Waiting
+    ) {
         return None;
     }
     // PRD #2828: the daemon's own words name the folder.
@@ -2588,6 +2674,10 @@ pub fn auto_restore_notice(status: &AutoRestoreStatus) -> Option<String> {
             "{AUTO_RESTORE_CONVERSATIONS}: {}.",
             names(&restored)
         ));
+    }
+    let waiting = of(AutoRestoreOutcomeKind::Waiting);
+    if !waiting.is_empty() {
+        parts.push(format!("{AUTO_RESTORE_WAITING}: {}.", names(&waiting)));
     }
     let started = of(AutoRestoreOutcomeKind::StartedOver);
     if !started.is_empty() {
@@ -3163,6 +3253,14 @@ struct Index<'a> {
     /// unit, and is not listed on its own. Issue #3025: nor is one whose unit
     /// was brought back again since, as another agent.
     stand_ins: HashSet<&'a AttemptId>,
+    /// Issue #3029: agents a restore or start over started and did not
+    /// confirm: their launch record names the attempt they were started for,
+    /// no `attempt_restored` names them, and they reported no conversation.
+    /// So one a stop or crash of the daemon interrupted is not listed beside
+    /// the one it was started for. Only while the journal still holds that
+    /// one: its work holds the `attempt_restored`, so once it was let go
+    /// nothing says whether they were confirmed, and they are listed.
+    unconfirmed: HashSet<&'a AttemptId>,
     /// Each attempt's latest session, as
     /// [`crate::work_journal::latest_session_of`] answers it, indexed in the
     /// one pass (review R5).
@@ -3205,6 +3303,7 @@ impl<'a> Index<'a> {
             came_from: HashMap::new(),
             exited: HashSet::new(),
             stand_ins: HashSet::new(),
+            unconfirmed: HashSet::new(),
             sessions: HashMap::new(),
         };
         let mut seen: HashSet<&WorkId> = HashSet::new();
@@ -3363,6 +3462,19 @@ impl<'a> Index<'a> {
             }
         }
         index.join_records(launches, &works_of);
+        index.unconfirmed = index
+            .records
+            .iter()
+            .filter(|(attempt, record)| {
+                record
+                    .restore_of
+                    .as_ref()
+                    .is_some_and(|from| index.first_work.contains_key(from))
+                    && !index.successors.contains(*attempt)
+                    && !index.sessions.contains_key(*attempt)
+            })
+            .map(|(attempt, _)| *attempt)
+            .collect();
         for (to, before) in links {
             if let Some(now) = index.first_work.get(to).copied()
                 && now != before
@@ -3543,6 +3655,7 @@ impl<'a> Index<'a> {
                     )
                 ) && !self.carried_on(attempt)
                     && !self.stand_ins.contains(attempt)
+                    && !self.unconfirmed.contains(attempt)
                     && !(waiting && self.brought_back(attempt))
             })
     }
@@ -3960,6 +4073,7 @@ impl<'a> Index<'a> {
             folder: record.and_then(|r| r.cwd.clone()),
             orchestration_id: record.and_then(|r| r.orchestration_id.clone()),
             restore,
+            waiting: None,
         };
         (agent, resumed)
     }

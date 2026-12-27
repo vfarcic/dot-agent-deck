@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as words from "./interruptedWork";
-import type { InterruptedItem, ItemAgent, RestoreVerdict, StartOverOutcome } from "./interruptedWork";
+import type { InterruptedItem, InterruptedList, ItemAgent, RestoreVerdict, StartOverOutcome } from "./interruptedWork";
 
 /**
  * PRD #1790 stage 2 (decision D2, CLAUDE.md rule 22) — the desktop's copy of
@@ -29,7 +29,7 @@ const COPIED = [
   "REFUSED_AGENT_CALLER", "REFUSED_BAD_REQUEST", "REFUSED_TOO_LARGE", "REFUSED_UNREADABLE", "REFUSED_INCOMPLETE_READ", "REFUSED_NOT_LISTED",
   "REFUSED_AMBIGUOUS", "REFUSED_PLAIN_AGENT", "REFUSED_NO_WORKTREE", "REFUSED_NOT_LINKED_WORKTREE", "REFUSED_BRANCH_MISMATCH", "REFUSED_NOT_OWNED", "REFUSED_NEWER_RUN",
   "REFUSED_OWNER_UNCONFIRMED",
-  "REFUSED_STILL_IN_USE", "REFUSED_IN_USE_UNKNOWN", "REFUSED_NOT_RECORDED", "REFUSED_BEING_RESTORED", "REFUSED_UNKNOWN",
+  "REFUSED_STILL_IN_USE", "REFUSED_IN_USE_UNKNOWN", "REFUSED_NOT_RECORDED", "REFUSED_BEING_RESTORED", "REFUSED_WAITING_FOR_ANSWER", "REFUSED_UNKNOWN",
   "NOTHING_INTERRUPTED", "LIST_INCOMPLETE", "LIST_REFRESH_FAILED", "INTERRUPTED_UNREAD", "LABEL_BRANCH", "LABEL_WORKTREE", "LABEL_FOLDER", "LABEL_STARTED_BY", "LABEL_LAST_ENTRY",
   "LABEL_GIT", "LABEL_REPORT", "LABEL_PROGRESS", "ITEM_CUT", "LABEL_NESTED_WORKTREE", "REPORT_CUT", "REPORT_UNREADABLE", "NOTHING_DISMISSED",
   "UNSUPPORTED", "DAEMON_FAILED", "DISMISS_STOPPED_REPLACED", "DISMISS_STOPPED_FAILED",
@@ -38,7 +38,7 @@ const COPIED = [
   "RESTORE_VERDICT_RESUME", "RESTORE_UNSUPPORTED", "RESTART_NOTE_NOT_SENT",
   "SAVED_TASK_NOT_SENT", "RESTORE_NOT_RECORDED", "NOTHING_RESTORED",
   "RESTORE_WOULD", "START_OVER_WOULD", "LABEL_AGENT", "LABEL_ATTEMPT",
-  "RESTORE_PR_OPEN", "NO_AGENT_TO_RESTORE",
+  "RESTORE_PR_OPEN", "NO_AGENT_TO_RESTORE", "AGENT_WAITING",
 ] as const;
 
 describe("the interrupted work wording", () => {
@@ -258,5 +258,22 @@ describe("the interrupted work wording", () => {
     expect(long).toContain("why\\u{1b}[2J");
     expect([...long]).toHaveLength(Number(rust.match(/pub const MAX_MESSAGE_CHARS: usize = ([\d_]+);/)?.[1].replace("_", "")) + 1);
     expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("restorePollMs", () => {
+  const list = (phase: string, outcomes: unknown[] = [], agents: unknown[] = []) =>
+    ({ items: [{ agents }], auto_restore: { process: "p", phase, outcomes } }) as unknown as InterruptedList;
+
+  /** Scenario: while the daemon brings agents back the list is read each second; while only an agent waiting for an answer is left, every five; for a settled restore, or another process's, not again. */
+  it("reads a list that only waits for a person less often", () => {
+    const waiting = { attempt: "r/1", agent_id: "1", pane_id: "p1" };
+    expect(words.restorePollMs(list("running"), "p")).toBe(1000);
+    expect(words.restorePollMs(list("running", [{ outcome: "waiting" }], [{ waiting }]), "p")).toBe(1000);
+    expect(words.restorePollMs(list("settled", [{ outcome: "waiting" }]), "p")).toBe(5000);
+    expect(words.restorePollMs(list("settled", [], [{ waiting }]), "p")).toBe(5000);
+    expect(words.restorePollMs(list("settled"), "p")).toBeUndefined();
+    expect(words.restorePollMs(list("running"), "other")).toBeUndefined();
+    expect(words.restorePollMs(undefined, "p")).toBeUndefined();
   });
 });
