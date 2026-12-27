@@ -177,7 +177,7 @@ The agent's card in the TUI, and its pane in the desktop app, say `waiting: a Co
 - **To hand over the waiting message now**, type a prompt in Codex's pane.
 - **To get automatic delivery back**, give the action another key. Look under `[tui.keymap.list]` and `[tui.keymap.approval]` in `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`), in the project's `.codex/config.toml`, in any `-c` option you start Codex with, and in `/etc/codex` if your machine has it. A combination such as `alt-b`, or a letter not listed above, is fine. Then restart Codex from the deck once it has taken its messages.
 
-The [deck log](troubleshooting.md#enabling-debug-logs) names the action, such as `list.accept`, and where it was set (`user`, `project`, `system` or `command line`) in its `clause="key_binding"` line. You see the same line when one of those two sections holds a key the deck can't read. What you send from the [Fleet view](fleet-view.md) still reaches Codex. Other agents are not affected: the deck reads these settings for Codex alone.
+The [deck log](troubleshooting.md#enabling-debug-logs) names the action, such as `list.accept`, and where it was set (`user`, `project`, `system` or `command line`) in its `clause="key_binding"` line. You see the same line when one of those two sections holds a key the deck can't read. What you send by pressing a button in a [Brief](brief.md) still reaches Codex. Other agents are not affected: the deck reads these settings for Codex alone.
 
 ### The doorbell misbehaves after an agent update
 
