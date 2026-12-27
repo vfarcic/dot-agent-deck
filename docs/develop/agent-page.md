@@ -98,7 +98,7 @@ On 2026-12-27, in CI, on the WebKitGTK of Ubuntu's runner, macOS 26.7 and 15.8, 
 | WebRTC | Not in this build | Held | Held | Held, by a script |
 | Navigation, popups, a second load | Held | Held | Held | Held |
 | Storage, the deck's handlers | Held | Held | Held | Held |
-| Permissions | Held | No control | No control | No control |
+| Permissions | Held | Not tested | Not tested | No control |
 | Fullscreen | Held | Held | Held | No switch |
 | Clipboard, by a script | Held, the middle-click one too | Held | Held | Held |
 
