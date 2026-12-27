@@ -141,7 +141,8 @@ fn agent_verb(deck: &TuiDeck, caller_pane: &str, args: &[&str]) -> std::process:
 /// Claude Code on Haiku, then change the worker's description on disk. The
 /// coordinator's `delegate` to the worker is refused, saying the approval was
 /// requested in the deck, and the TUI opens `Review project commands` on its
-/// own with `Asked by: delegate`. Pressing `a` approves it; the retried
+/// own with `Asked by: delegate`. Pressing `a` approves it: the review closes
+/// with no message and `trust list` reads the new text current. The retried
 /// delegate is accepted and the real worker creates the uniquely named
 /// sentinel file the task asks for.
 #[spec("config-trust/live/002")]
@@ -218,7 +219,26 @@ fn live_002_a_refused_delegate_is_approved_in_the_deck_and_the_retry_reaches_a_r
         |grid| grid.contains("a approve · Esc deny"),
     );
     deck.send_keys(b"a");
-    deck.wait_for_string("Approved orchestration 'trust-request-live'");
+    deck.wait_for_absence("a approve · Esc deny");
+    // `changed` until the approval of the V2 text is stored.
+    let listed = || {
+        let out = deck.run_deck_cli(deck.workdir(), &["trust", "list"]);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+            listed().lines().any(|l| {
+                l.contains("trust-request-live") && l.split_whitespace().any(|w| w == "current")
+            })
+        }),
+        "the approval made in the deck is the stored one:\n{}",
+        listed()
+    );
+    let grid = deck.snapshot_grid();
+    assert!(
+        !grid.contains("Approved orchestration"),
+        "approving says nothing (issue #3052).\nGrid:\n{grid}"
+    );
 
     let accepted = delegate();
     assert!(
