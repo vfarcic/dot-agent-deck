@@ -33,7 +33,11 @@ pub enum Boundary {
     EndOnClose,
     /// How much memory a page's process may take.
     Memory,
-    /// How long and how frequent a page's messages may be.
+    /// WebKit's drawing in a process of the page's own on macOS, whose memory is
+    /// measured, and not in the one that all views share.
+    OwnDrawing,
+    /// How long and how frequent a page's messages may be, and how often it may load
+    /// something from the app.
     MessageLimits,
     /// The deck's handler being the only native one in the page.
     OnlyHandler,

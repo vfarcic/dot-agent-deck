@@ -32,13 +32,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::time::Instant;
 
 use wry::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebViewBuilder};
 
 use keys::Pressed;
-use limits::{Limiter, Verdict};
+use limits::{Limiter, Said, Verdict};
 use policy::Gate;
 use protections::Protections;
 use watchdog::{Beat, Watchdog};
@@ -110,6 +110,11 @@ pub enum Event {
     /// As [`Event::Ended`], but the system did not let the deck end the page's
     /// process, which may still be running.
     NotEnded(End),
+    /// The page is over or closed, and its process runs on. Said again with each
+    /// try to end it, so that a document loaded since hears of it too.
+    StillRunning,
+    /// The process that was [`Event::StillRunning`] is gone.
+    Gone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,10 +205,18 @@ impl Core {
 
 thread_local! {
     static PAGES: RefCell<HashMap<PageId, Rc<Live>>> = RefCell::default();
+    /// The pages that are over and whose process is not known to be gone.
+    static ENDING: RefCell<HashMap<PageId, Rc<Core>>> = RefCell::default();
+    /// How many pages are being opened. On Windows other calls come in between.
+    static OPENING: Cell<usize> = const { Cell::new(0) };
+    /// How often all pages were closed.
+    static CLOSED: Cell<u64> = const { Cell::new(0) };
     static NEXT: Cell<u64> = const { Cell::new(1) };
 }
 
-/// Opens `page` over `host`, or refuses where this system cannot hold it.
+/// Opens `page` over `host`, or refuses where this system cannot hold it. It is
+/// hidden until [`set_visible`] shows it, as the app may have something else to
+/// show there by now.
 pub fn open(
     host: Host<'_>,
     page: Page,
@@ -245,9 +258,20 @@ pub mod probe {
         page.view.meter().bytes()
     }
 
+    /// The memory of the process that draws for every view, where there is one.
+    #[cfg(target_os = "macos")]
+    pub fn shared_drawing(id: PageId) -> Option<u64> {
+        live(id)?.view.shared_drawing()
+    }
+
     /// The native call that ends the page's process.
     pub fn end_call(id: PageId) -> Option<&'static str> {
         live(id).map(|page| page.view.end_call())
+    }
+
+    /// Whether the window system has the page on the screen.
+    pub fn is_visible(id: PageId) -> bool {
+        live(id).is_some_and(|page| page.view.is_visible())
     }
 
     /// Presses the mouse at a place in the page, through the window system's own
@@ -255,6 +279,14 @@ pub mod probe {
     pub fn click(id: PageId, x: f64, y: f64) {
         if let Some(page) = live(id) {
             page.view.click(x, y);
+        }
+    }
+
+    /// [`click`] with the mouse button of that number.
+    #[cfg(target_os = "linux")]
+    pub fn click_with(id: PageId, button: u32, x: f64, y: f64) {
+        if let Some(page) = live(id) {
+            page.view.click_with(button, x, y);
         }
     }
 
@@ -327,19 +359,27 @@ pub fn focus(id: PageId) {
 }
 
 /// Ends the page's process and takes its view down. Dropping a view does not end
-/// a looping process: on Linux one went on at full speed after it. Whether the
-/// system let the deck end it, which is so for a page that is over already.
-pub fn close(id: PageId) -> bool {
-    let Some(page) = live(id) else { return true };
+/// a looping process: on Linux one went on at full speed after it. Where the
+/// process runs on, [`Event::StillRunning`] says so.
+pub fn close(id: PageId) {
+    let Some(page) = live(id) else { return };
     page.core.shared.over.store(true, Relaxed);
-    let ended = !page.core.protections.hold(Boundary::EndOnClose) || page.view.end_process();
+    if page.core.protections.hold(Boundary::EndOnClose) {
+        page.view.end_process();
+    }
     take_down(&page);
-    ended
 }
 
-/// Closes every page. The app calls it before it exits, for the reason
-/// [`close`] ends a process.
+/// How many pages are over whose process is not known to be gone. They count
+/// towards [`MAX_OPEN_PAGES`], as they may still take what a page takes.
+pub fn ending() -> usize {
+    ENDING.with_borrow(HashMap::len)
+}
+
+/// Closes every page, one that is being opened too. The app calls it before it
+/// exits, for the reason [`close`] ends a process.
 pub fn close_all() {
+    CLOSED.set(CLOSED.get() + 1);
     let ids: Vec<PageId> = PAGES.with_borrow(|pages| pages.keys().copied().collect());
     for id in ids {
         close(id);
@@ -360,11 +400,15 @@ fn open_protected(
     events: Box<dyn Fn(PageId, Event)>,
     protections: Protections,
 ) -> Result<PageId, OpenError> {
-    if PAGES.with_borrow(|pages| pages.values().filter(|page| !page.core.is_over()).count())
-        >= MAX_OPEN_PAGES
-    {
+    let there_are = PAGES.with_borrow(|pages| {
+        let open = pages.values().filter(|page| !page.core.is_over());
+        open.count()
+    });
+    if there_are + ending() + OPENING.get() >= MAX_OPEN_PAGES {
         return Err(OpenError::TooMany);
     }
+    let _place = Opening::new();
+    let closed = CLOSED.get();
     let id = PageId(NEXT.replace(NEXT.get() + 1));
     let core = Rc::new(Core {
         id,
@@ -377,6 +421,11 @@ fn open_protected(
     });
     let view = platform::View::open(host, &page, &core)?;
     let live = Rc::new(Live { view, core });
+    if closed != CLOSED.get() {
+        live.view.end_process();
+        see_off(&live);
+        return Err(OpenError::Failed("the app went on without it".into()));
+    }
     PAGES.with_borrow_mut(|pages| pages.insert(id, live.clone()));
     // The address only once the platform's own settings are in place, the last
     // of which takes a moment.
@@ -395,10 +444,33 @@ fn load(id: PageId, filtered: bool) {
         let why = "This page has scripts, and DOT Deck could not set up what keeps them off the \
                    network.";
         end(id, End::Unprotected(why));
-    } else if page.view.load(policy::DOCUMENT).is_err() {
-        end(id, End::Crashed);
     } else {
-        watch(&page);
+        platform::load(&page);
+    }
+}
+
+/// Loads the page into its view, and watches it from there on.
+fn begin(page: &Live) {
+    if page.view.load(policy::DOCUMENT).is_err() {
+        end(page.core.id, End::Crashed);
+    } else {
+        watch(page);
+    }
+}
+
+/// The place of a page that is being opened.
+struct Opening;
+
+impl Opening {
+    fn new() -> Self {
+        OPENING.set(OPENING.get() + 1);
+        Self
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        OPENING.set(OPENING.get() - 1);
     }
 }
 
@@ -411,14 +483,24 @@ fn shape<'a>(builder: WebViewBuilder<'a>, core: &Rc<Core>, page: &Page) -> WebVi
     let windows = protections.hold(Boundary::NewWindow);
     let permissions = protections.hold(Boundary::Permissions);
     let guarded = protections.hold(Boundary::Clipboard);
+    let html = if guarded && cfg!(target_os = "linux") {
+        policy::without_declared_shadows(&html)
+    } else {
+        html
+    };
     let loaded = core.clone();
+    let loads = load_counter(core);
     let mut builder = builder
         .with_incognito(true)
         .with_focused(false)
         .with_devtools(false)
         .with_clipboard(false)
         .with_custom_protocol(policy::SCHEME.into(), move |_, request| {
-            policy::serve(&request, &html, &libraries, &protections)
+            if loads() {
+                policy::serve(&request, &html, &libraries, &protections)
+            } else {
+                policy::nothing()
+            }
         })
         .with_navigation_handler(move |url| !gated || gate.allows(&url))
         .with_new_window_req_handler(move |_, _| {
@@ -458,16 +540,42 @@ fn shape<'a>(builder: WebViewBuilder<'a>, core: &Rc<Core>, page: &Page) -> WebVi
 }
 
 /// How a page's scripts and the deck tell each other texts. Not writable, so it
-/// stays what the deck calls.
+/// stays what the deck calls. On WebKit a text goes to `courier.js` as an event of
+/// the document, which the two script worlds share.
 fn bridge() -> String {
     format!(
         "(() => {{ const hears = []; Object.defineProperty(window, 'ipc', {{ value: Object.freeze({{ \
-         postMessage: (text) => {}.postMessage(text), \
+         postMessage: {POST}, \
          listen: (hear) => {{ hears.push(hear); }}, \
-         receive: (text) => {{ for (const hear of hears) hear(text); }} }}) }}); }})();",
-        platform::HANDLER
+         receive: (text) => {{ for (const hear of hears) hear(text); }} }}) }}); }})();"
     )
 }
+
+#[cfg(windows)]
+const POST: &str = "(text) => window.chrome.webview.postMessage(text)";
+#[cfg(not(windows))]
+const POST: &str = "((apply, say, Said) => (text) => { \
+                    apply(say, window, [new Said('deck-page-says', { detail: text })]); \
+                    })(Reflect.apply, window.dispatchEvent, CustomEvent)";
+
+/// The script that takes a page's texts to the app, for a script world of its own.
+#[cfg(not(windows))]
+fn courier(protections: &Protections) -> String {
+    if !protections.hold(Boundary::MessageLimits) {
+        return "window.addEventListener('deck-page-says', ({ detail }) => \
+                window.webkit.messageHandlers.ipc.postMessage(detail))"
+            .into();
+    }
+    let courier = include_str!("courier.js")
+        .replace("FLOOD", &Said::FLOOD.to_string())
+        .replace("OTHER", &Said::OTHER.to_string())
+        .replace("TOO_LONG", &Said::TOO_LONG.to_string());
+    format!("{courier}({MAX_MESSAGE_BYTES}, {MAX_MESSAGES_A_SECOND});")
+}
+
+/// The name of that world, and of the app's handler in it.
+#[cfg(not(windows))]
+const WORLD: &str = "dot-agent-deck";
 
 /// `text` as a string of the page's language, with nothing in it that could end
 /// the string.
@@ -497,16 +605,34 @@ fn pressed(id: PageId, key: Pressed) -> bool {
     true
 }
 
-/// Takes one message from a page: a text of so many bytes, which is copied out of
-/// the engine only once it is taken, or `None` for what is not text.
-fn receive(core: &Core, bytes: Option<usize>, text: impl FnOnce() -> String) {
+/// Counts what a page loads from the app, and answers whether it may. Each load is
+/// work for the app's main thread, and a page has a few libraries to ask for. One
+/// that asks for more than [`limits::MAX_LOADS`] is ended.
+fn load_counter(core: &Core) -> impl Fn() -> bool + Send + Sync + 'static {
+    let (id, main) = (core.id, core.main.clone());
+    let limited = core.protections.hold(Boundary::MessageLimits);
+    let loads = AtomicU32::new(0);
+    move || {
+        let before = loads.fetch_add(1, Relaxed);
+        if limited && before == limits::MAX_LOADS {
+            main(Box::new(move || end(id, End::Flooded)));
+        }
+        !limited || before < limits::MAX_LOADS
+    }
+}
+
+/// Takes one message from a page. A text is copied out of the engine only once it
+/// is taken.
+fn receive(core: &Core, said: Said, text: impl FnOnce() -> String) {
     if core.is_over() {
         return;
     }
     let verdict = if core.protections.hold(Boundary::MessageLimits) {
-        core.limiter.borrow_mut().take(Instant::now(), bytes)
+        core.limiter.borrow_mut().take(Instant::now(), said)
+    } else if matches!(said, Said::Text(_)) {
+        Verdict::Take
     } else {
-        bytes.map_or(Verdict::Drop, |_| Verdict::Take)
+        Verdict::Drop
     };
     match verdict {
         Verdict::Take => (core.events)(core.id, Event::Message(text())),
@@ -540,6 +666,42 @@ fn take_down(page: &Live) {
         let gone = PAGES.with_borrow_mut(|pages| pages.remove(&id));
         drop(gone);
     }));
+    see_off(page);
+}
+
+/// Waits for the process of an ended page to be gone, on a thread of its own, and
+/// tries again to end it where it is not.
+fn see_off(page: &Live) {
+    let (id, main, meter) = (page.core.id, page.core.main.clone(), page.view.meter());
+    let ends = page.core.protections.hold(Boundary::EndOnClose);
+    ENDING.with_borrow_mut(|ending| ending.insert(id, page.core.clone()));
+    std::thread::spawn(move || {
+        let (mut tries, mut waited) = (0u32, std::time::Duration::ZERO);
+        while !meter.gone() {
+            if waited >= watchdog::GRACE + watchdog::RETRY * tries {
+                tries += 1;
+                if ends {
+                    meter.kill();
+                }
+                main(Box::new(move || say_of_ending(id, Event::StillRunning)));
+            }
+            std::thread::sleep(watchdog::SAMPLE);
+            waited += watchdog::SAMPLE;
+        }
+        main(Box::new(move || {
+            if tries > 0 {
+                say_of_ending(id, Event::Gone);
+            }
+            ENDING.with_borrow_mut(|ending| ending.remove(&id));
+        }));
+    });
+}
+
+fn say_of_ending(id: PageId, event: Event) {
+    let core = ENDING.with_borrow(|ending| ending.get(&id).cloned());
+    if let Some(core) = core {
+        (core.events)(id, event);
+    }
 }
 
 /// Watches one page until it is over. Its memory is measured, and its process

@@ -6,8 +6,7 @@ use std::cell::RefCell;
 use std::ffi::{CStr, c_char};
 use std::ptr::NonNull;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
@@ -18,12 +17,13 @@ use objc2::{
 #[cfg(feature = "test-openings")]
 use objc2_foundation::NSPoint;
 use objc2_foundation::{
-    NSArray, NSError, NSObject, NSObjectNSKeyValueCoding, NSString, NSUTF8StringEncoding, ns_string,
+    NSArray, NSError, NSNumber, NSObject, NSObjectNSKeyValueCoding, NSString, NSUTF8StringEncoding,
+    ns_string,
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKPreferences, WKScriptMessage,
-    WKScriptMessageHandler, WKUserContentController, WKWebView, WKWebViewConfiguration,
-    WKWebsiteDataStore,
+    WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKPreferences, WKScriptMessage,
+    WKScriptMessageHandler, WKUserContentController, WKUserScript, WKUserScriptInjectionTime,
+    WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{
@@ -33,16 +33,18 @@ use wry::{
 };
 
 use crate::keys::Pressed;
+use crate::limits::Said;
 use crate::needs::{self, Has};
 use crate::once::{self, Once};
 use crate::protections::Boundary;
-use crate::{Bounds, Core, End, OpenError, Page, PageId};
+use crate::{Bounds, Core, End, Live, OpenError, Page, PageId, WORLD};
 
 /// The window a page is laid over.
 pub type Host<'a> = &'a dyn HasWindowHandle;
 
-/// What takes a text of a page's script.
-pub(crate) const HANDLER: &str = "window.webkit.messageHandlers.ipc";
+pub(crate) fn load(page: &Live) {
+    crate::begin(page);
+}
 
 thread_local! {
     static RULES: RefCell<Once<Retained<WKContentRuleList>>> = const { RefCell::new(Once::Not) };
@@ -136,6 +138,9 @@ impl View {
                 // directive for WebRTC, whose UDP does not go through a proxy.
                 let () = msg_send![&*preferences, _setPeerConnectionEnabled: false];
             }
+            if protections.hold(Boundary::OwnDrawing) {
+                draw_in_own_process(&preferences);
+            }
             config
         };
         let id = core.id;
@@ -143,6 +148,7 @@ impl View {
             .with_webview_configuration(config)
             .with_on_web_content_process_terminate_handler(move || crate::end(id, End::Crashed))
             .with_bounds(rect(page.bounds))
+            .with_visible(false)
             .build_as_child(&host)
             .map_err(|error| OpenError::Failed(error.to_string()))?;
         let inner: Retained<WKWebView> = Retained::into_super(webview.webview());
@@ -150,13 +156,22 @@ impl View {
         // receiver, and is the view's own.
         unsafe {
             let receiver = Receiver::new(core.clone(), mtm);
-            inner
-                .configuration()
-                .userContentController()
-                .addScriptMessageHandler_name(
-                    ProtocolObject::from_ref(&*receiver),
-                    ns_string!("ipc"),
-                );
+            let receiver = ProtocolObject::from_ref(&*receiver);
+            let world = WKContentWorld::worldWithName(&NSString::from_str(WORLD), mtm);
+            let scripts = inner.configuration().userContentController();
+            scripts.addScriptMessageHandler_contentWorld_name(receiver, &world, ns_string!("ipc"));
+            if !protections.hold(Boundary::OnlyHandler) {
+                scripts.addScriptMessageHandler_name(receiver, ns_string!("ipc"));
+            }
+            scripts.addUserScript(
+                &WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                    WKUserScript::alloc(mtm),
+                    &NSString::from_str(&crate::courier(protections)),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    true,
+                    &world,
+                ),
+            );
         }
         if protections.hold(Boundary::Fullscreen) {
             // Wry turns it on.
@@ -226,6 +241,8 @@ impl View {
     }
 
     pub(crate) fn end_process(&self) -> bool {
+        // While WebKit still says which it is.
+        self.refresh();
         // SAFETY: `has` found the view answers to it; it takes nothing and
         // returns nothing.
         unsafe {
@@ -250,7 +267,7 @@ impl View {
     pub(crate) fn refresh(&self) {
         // SAFETY: private, a `pid_t` getter `has` found the view answers to.
         let pid: i32 = unsafe { msg_send![&*self.inner, _webProcessIdentifier] };
-        self.meter.0.store(pid, Relaxed);
+        self.meter.is_in(pid);
     }
 
     pub(crate) fn set_bounds(&self, bounds: Bounds) {
@@ -357,6 +374,27 @@ impl View {
         }
     }
 
+    pub(crate) fn is_visible(&self) -> bool {
+        // SAFETY: a plain getter, on the main thread.
+        let hidden: bool = unsafe { msg_send![&*self.inner, isHiddenOrHasHiddenAncestor] };
+        !hidden
+    }
+
+    /// The memory of the process that WebKit draws the canvases of all views in,
+    /// where there is one.
+    pub(crate) fn shared_drawing(&self) -> Option<u64> {
+        let getter = sel!(_gpuProcessIdentifier);
+        if !self.inner.respondsToSelector(getter) {
+            return None;
+        }
+        // SAFETY: private, a `pid_t` getter the view answers to.
+        let pid: i32 = unsafe { msg_send![&*self.inner, _gpuProcessIdentifier] };
+        (pid > 0)
+            .then(|| usage(pid))
+            .flatten()
+            .map(|usage| usage.ri_phys_footprint)
+    }
+
     pub(crate) fn click(&self, x: f64, y: f64) {
         const PRESSED: usize = 1;
         const RELEASED: usize = 2;
@@ -440,38 +478,95 @@ impl View {
     }
 }
 
+/// Has WebKit draw canvases in the page's own process, where [`Meter`] sees what they
+/// take. Private, and where it is missing they are drawn as in Safari.
+fn draw_in_own_process(preferences: &WKPreferences) {
+    let class = WKPreferences::class();
+    if !class.metaclass().responds_to(sel!(_features))
+        || !class.responds_to(sel!(_setEnabled:forFeature:))
+    {
+        return;
+    }
+    // SAFETY: WebKit's `WKPreferencesPrivate.h` and `_WKFeature.h`: a list of
+    // objects, each with a `key`, and a setter that takes one of them.
+    unsafe {
+        let features: Option<Retained<NSArray<NSObject>>> = msg_send![class, _features];
+        for feature in features.iter().flatten() {
+            if !feature.respondsToSelector(sel!(key)) {
+                return;
+            }
+            let key: Option<Retained<NSString>> = msg_send![&*feature, key];
+            if key.is_some_and(|key| key.to_string() == "UseGPUProcessForCanvasRenderingEnabled") {
+                let () = msg_send![preferences, _setEnabled: false, forFeature: &*feature];
+            }
+        }
+    }
+}
+
 /// Measures and ends one page's process, from any thread.
 #[derive(Clone, Default)]
-pub(crate) struct Meter(Arc<AtomicI32>);
+pub(crate) struct Meter(Arc<Mutex<Option<Process>>>);
+
+/// A process number is given again once its process is gone, but not with the time
+/// that one started.
+#[derive(Clone, Copy)]
+struct Process {
+    pid: i32,
+    started: u64,
+}
+
+/// What the system says of a process that runs.
+fn usage(pid: i32) -> Option<libc::rusage_info_v4> {
+    // SAFETY: a struct of numbers, of the kind asked for.
+    unsafe {
+        let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
+        let read = libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut usage).cast());
+        (read == 0).then_some(usage)
+    }
+}
 
 impl Meter {
-    fn process(&self) -> Option<i32> {
-        Some(self.0.load(Relaxed)).filter(|pid| *pid > 0)
+    /// WebKit says on the main thread that the page runs in `pid`, or in none for 0.
+    fn is_in(&self, pid: i32) {
+        let mut process = self.0.lock().unwrap();
+        if pid <= 0 || process.is_some_and(|process| process.pid == pid) {
+            return;
+        }
+        *process = usage(pid).map(|usage| Process {
+            pid,
+            started: usage.ri_proc_start_abstime,
+        });
+    }
+
+    /// The page's process, and what the system says of it.
+    fn process(&self) -> Option<(i32, libc::rusage_info_v4)> {
+        let process = (*self.0.lock().unwrap())?;
+        let usage = usage(process.pid)?;
+        (usage.ri_proc_start_abstime == process.started).then_some((process.pid, usage))
     }
 
     #[cfg(feature = "test-openings")]
     pub(crate) fn pid(&self) -> Option<u32> {
-        self.process()?.try_into().ok()
+        self.process()?.0.try_into().ok()
     }
 
     /// What Activity Monitor calls the process's memory: its own, compressed or
     /// not, and nothing it shares.
     pub(crate) fn bytes(&self) -> Option<u64> {
-        let pid = self.process()?;
-        // SAFETY: a struct of numbers, of the kind asked for.
-        unsafe {
-            let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
-            let read = libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut usage).cast());
-            (read == 0).then_some(usage.ri_phys_footprint)
-        }
+        self.process().map(|(_, usage)| usage.ri_phys_footprint)
     }
 
     pub(crate) fn kill(&self) {
-        if let Some(pid) = self.process() {
+        if let Some((pid, _)) = self.process() {
             // SAFETY: a plain call, for the page's process as measured just now.
             // Where it is not allowed, the main thread ends it through WebKit.
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
+    }
+
+    /// Whether the page has no process any more.
+    pub(crate) fn gone(&self) -> bool {
+        self.process().is_none()
     }
 }
 
@@ -490,8 +585,14 @@ define_class!(
             // SAFETY: a getter, on the main thread.
             let body = unsafe { message.body() };
             let text = body.downcast_ref::<NSString>();
-            let bytes = text.map(|text| text.lengthOfBytesUsingEncoding(NSUTF8StringEncoding));
-            crate::receive(self.ivars(), bytes, || {
+            let said = match text {
+                Some(text) => Said::Text(text.lengthOfBytesUsingEncoding(NSUTF8StringEncoding)),
+                None => Said::number(
+                    body.downcast_ref::<NSNumber>()
+                        .map(|number| number.as_f64()),
+                ),
+            };
+            crate::receive(self.ivars(), said, || {
                 text.map(|text| text.to_string()).unwrap_or_default()
             });
         }

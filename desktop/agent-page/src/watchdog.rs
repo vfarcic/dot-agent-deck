@@ -15,6 +15,11 @@ pub(crate) const SAMPLE: Duration = Duration::from_millis(100);
 /// cannot be measured has no limit. Its process takes a while to start.
 pub(crate) const UNSEEN: u32 = 200;
 
+/// How long the process of an ended page has to be gone before the app says that it
+/// runs on, and how long after each try to end it the next one is.
+pub(crate) const GRACE: Duration = Duration::from_secs(3);
+pub(crate) const RETRY: Duration = Duration::from_secs(3);
+
 /// How many beats a page may leave unanswered. Beats are counted, not seconds,
 /// and each waits for the app's main thread, so a page is not blamed for the
 /// app being busy or the machine asleep.

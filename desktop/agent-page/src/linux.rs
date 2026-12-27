@@ -1,23 +1,29 @@
 //! WebKitGTK. Every view gets its own web process, as each has its own context.
 
-use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gtk::gio::ffi::GAsyncResult;
 use gtk::glib::{self, translate::*};
 use gtk::prelude::*;
 use javascriptcore::ValueExt;
-use webkit2gtk::{SettingsExt, UserContentManagerExt, WebViewExt, ffi};
+use webkit2gtk::{
+    FileChooserRequestExt, SettingsExt, UserContentInjectedFrames, UserContentManagerExt,
+    UserScript, UserScriptInjectionTime, WebViewExt, ffi,
+};
 use wry::{
     ProxyConfig, ProxyEndpoint, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix,
 };
 
 use crate::keys::Pressed;
+use crate::limits::Said;
 use crate::once::{self, Once};
 use crate::protections::Boundary;
-use crate::{Bounds, Core, End, OpenError, Page};
+use crate::{Bounds, Core, End, Live, OpenError, Page, PageId, WORLD};
 
 pub use gtk::Overlay;
 
@@ -44,9 +50,6 @@ pub fn overlay_over(view: &impl IsA<gtk::Widget>) -> Option<gtk::Overlay> {
     Some(overlay)
 }
 
-/// What takes a text of a page's script.
-pub(crate) const HANDLER: &str = "window.webkit.messageHandlers.ipc";
-
 /// A selection is a clipboard of its own here.
 pub(crate) const GUARD: &str = include_str!("selection.js");
 
@@ -59,7 +62,6 @@ pub(crate) struct View {
 
 impl View {
     pub(crate) fn open(host: Host<'_>, page: &Page, core: &Rc<Core>) -> Result<Self, OpenError> {
-        let meter = Meter::new(core.id.0);
         let mut builder = crate::shape(WebViewBuilder::new(), core, page);
         if core.protections.hold(Boundary::DeadProxy) {
             builder = builder.with_proxy_config(ProxyConfig::Http(ProxyEndpoint {
@@ -80,7 +82,7 @@ impl View {
         };
         let view = Self {
             webview,
-            meter,
+            meter: Meter::default(),
             holder,
         };
         let inner = view.webview.webview();
@@ -95,12 +97,30 @@ impl View {
         manager.connect_script_message_received(Some("ipc"), move |_, message| {
             // Only a string is read: writing an object out as text runs over all
             // of it, and one nested in itself has no end.
-            let text = message.js_value().filter(|value| value.is_string());
+            let value = message.js_value();
+            let text = value.as_ref().filter(|value| value.is_string());
             let text = text.map(|value| value.to_str());
-            let bytes = text.as_ref().map(|text| text.len());
-            crate::receive(&received, bytes, || text.unwrap_or_default().into());
+            let said = match &text {
+                Some(text) => Said::Text(text.len()),
+                None => {
+                    let number = value.as_ref().filter(|value| value.is_number());
+                    Said::number(number.map(|value| value.to_double()))
+                }
+            };
+            crate::receive(&received, said, || text.unwrap_or_default().into());
         });
-        manager.register_script_message_handler("ipc");
+        manager.register_script_message_handler_in_world("ipc", WORLD);
+        if !core.protections.hold(Boundary::OnlyHandler) {
+            manager.register_script_message_handler("ipc");
+        }
+        manager.add_script(&UserScript::for_world(
+            &crate::courier(&core.protections),
+            UserContentInjectedFrames::TopFrame,
+            UserScriptInjectionTime::Start,
+            WORLD,
+            &[],
+            &[],
+        ));
         settings.set_enable_webrtc(!core.protections.hold(Boundary::WebRtc));
         settings.set_enable_fullscreen(!core.protections.hold(Boundary::Fullscreen));
         settings.set_enable_dns_prefetching(false);
@@ -115,6 +135,18 @@ impl View {
         // The sandbox already keeps `alert` and its kin from showing; were one to
         // ask, no dialog of the page's opens over the app.
         inner.connect_script_dialog(|_, _| true);
+        // A menu is a window of its own, and stays where its page is hidden.
+        let shown = view.holder.clone();
+        inner.connect_context_menu(move |_, _, _, _| !shown.is_visible());
+        let shown = view.holder.clone();
+        inner.connect_show_option_menu(move |_, _, _, _| !shown.is_visible());
+        let shown = view.holder.clone();
+        inner.connect_run_file_chooser(move |_, request| {
+            if !shown.is_visible() {
+                request.cancel();
+            }
+            !shown.is_visible()
+        });
         let id = core.id;
         inner.connect_web_process_terminated(move |_, _| crate::end(id, End::Crashed));
         inner.connect_key_press_event(move |_, event| {
@@ -134,7 +166,8 @@ impl View {
             taken.into()
         });
         view.set_bounds(page.bounds);
-        view.holder.show_all();
+        // The holder stays hidden, and the view in it with that.
+        inner.show();
         Ok(view)
     }
 
@@ -156,23 +189,8 @@ impl View {
             ready(filter.is_some());
         };
         once::want(&FILTER, add, || {
-            // The user's own folder: WebKit maps what it compiled from there.
-            let folder = glib::user_cache_dir().join("dot-agent-deck/page-filter");
-            let rules = glib::Bytes::from_static(crate::policy::FILTER.as_bytes());
-            // SAFETY: the store and the rules outlive the call, which holds its
-            // own references.
-            unsafe {
-                let store = ffi::webkit_user_content_filter_store_new(folder.to_glib_none().0);
-                ffi::webkit_user_content_filter_store_save(
-                    store,
-                    c"page".as_ptr(),
-                    rules.to_glib_none().0,
-                    std::ptr::null_mut(),
-                    Some(filtered),
-                    std::ptr::null_mut(),
-                );
-                glib::gobject_ffi::g_object_unref(store.cast());
-            }
+            FILTER_TRIES.set(3);
+            compile_filter();
         });
     }
 
@@ -211,6 +229,29 @@ impl View {
 
     pub(crate) fn set_visible(&self, visible: bool) {
         self.holder.set_visible(visible);
+        if !visible {
+            self.close_menus();
+        }
+    }
+
+    /// Closes the menu of a `<select>`, or of the other mouse button, that is open
+    /// in the page.
+    fn close_menus(&self) {
+        let page: gtk::Widget = self.webview.webview().upcast();
+        for window in gtk::Window::list_toplevels() {
+            let Ok(window) = window.downcast::<gtk::Window>() else {
+                continue;
+            };
+            if window.attached_to().as_ref() != Some(&page) || !window.is_visible() {
+                continue;
+            }
+            if let Some(menu) = window.child().and_downcast::<gtk::Menu>() {
+                menu.popdown();
+            } else {
+                // WebKit's own list, which no call closes. It answers to Escape.
+                send_key(&window, gtk::gdk::ffi::GDK_KEY_Escape as u32);
+            }
+        }
     }
 
     pub(crate) fn set_zoom(&self, factor: f64) {
@@ -231,7 +272,33 @@ impl View {
 #[derive(Clone)]
 struct Filter(*mut ffi::WebKitUserContentFilter);
 
-thread_local!(static FILTER: RefCell<Once<Filter>> = const { RefCell::new(Once::Not) });
+thread_local! {
+    static FILTER: RefCell<Once<Filter>> = const { RefCell::new(Once::Not) };
+    /// Another process of the deck's that compiles them into the same file just then
+    /// makes this one fail.
+    static FILTER_TRIES: Cell<u32> = const { Cell::new(0) };
+}
+
+fn compile_filter() {
+    FILTER_TRIES.set(FILTER_TRIES.get() - 1);
+    // The user's own folder: WebKit maps what it compiled from there.
+    let folder = glib::user_cache_dir().join("dot-agent-deck/page-filter");
+    let rules = glib::Bytes::from_static(crate::policy::FILTER.as_bytes());
+    // SAFETY: the store and the rules outlive the call, which holds its own
+    // references.
+    unsafe {
+        let store = ffi::webkit_user_content_filter_store_new(folder.to_glib_none().0);
+        ffi::webkit_user_content_filter_store_save(
+            store,
+            c"page".as_ptr(),
+            rules.to_glib_none().0,
+            std::ptr::null_mut(),
+            Some(filtered),
+            std::ptr::null_mut(),
+        );
+        glib::gobject_ffi::g_object_unref(store.cast());
+    }
+}
 
 unsafe extern "C" fn filtered(
     store: *mut glib::gobject_ffi::GObject,
@@ -247,7 +314,35 @@ unsafe extern "C" fn filtered(
             std::ptr::null_mut(),
         )
     };
+    if filter.is_null() && FILTER_TRIES.get() > 0 {
+        glib::timeout_add_local_once(Duration::from_millis(200), compile_filter);
+        return;
+    }
     once::finish(&FILTER, (!filter.is_null()).then_some(Filter(filter)));
+}
+
+/// Gives `widget` one press of a key.
+fn send_key(widget: &impl IsA<gtk::Widget>, key: u32) {
+    use gtk::gdk::ffi::*;
+    let widget = widget.upcast_ref::<gtk::Widget>();
+    let keyboard = widget
+        .display()
+        .default_seat()
+        .and_then(|seat| seat.keyboard());
+    let (Some(window), Some(keyboard)) = (widget.window(), keyboard) else {
+        return;
+    };
+    // SAFETY: the event is ours, of the kind its fields are set for, and holds a
+    // reference of its own to the window; freeing drops that.
+    unsafe {
+        let event = gdk_event_new(GDK_KEY_PRESS);
+        let pressed = event.cast::<GdkEventKey>();
+        (*pressed).window = window.to_glib_full();
+        (*pressed).keyval = key;
+        gdk_event_set_device(event, keyboard.to_glib_none().0);
+        gtk::ffi::gtk_widget_event(widget.to_glib_none().0, event);
+        gdk_event_free(event);
+    }
 }
 
 #[cfg(feature = "test-openings")]
@@ -259,7 +354,15 @@ impl View {
         "webkit_web_view_terminate_web_process"
     }
 
+    pub(crate) fn is_visible(&self) -> bool {
+        self.webview.webview().is_mapped()
+    }
+
     pub(crate) fn click(&self, x: f64, y: f64) {
+        self.click_with(1, x, y);
+    }
+
+    pub(crate) fn click_with(&self, number: u32, x: f64, y: f64) {
         use gtk::gdk::ffi::*;
         let view = self.webview.webview();
         let window = view.window().expect("a page on the screen");
@@ -275,9 +378,13 @@ impl View {
                 (*button).time = (glib::monotonic_time() / 1000) as u32;
                 ((*button).x, (*button).y) = (x, y);
                 ((*button).x_root, (*button).y_root) = (x, y);
-                (*button).button = 1;
+                (*button).button = number;
                 if kind == GDK_BUTTON_RELEASE {
-                    (*button).state = GDK_BUTTON1_MASK;
+                    (*button).state = if number == 1 {
+                        GDK_BUTTON1_MASK
+                    } else {
+                        GDK_BUTTON3_MASK
+                    };
                 }
                 gdk_event_set_device(event, mouse.to_glib_none().0);
                 gtk::ffi::gtk_main_do_event(event);
@@ -323,100 +430,156 @@ impl View {
     }
 }
 
-/// Which processes are pages'. WebKitGTK does not say which one a view's page
-/// runs in, but it starts them in the order the pages load, each with a rising
-/// number on its command line, so the oldest unclaimed one is the page's that has
-/// waited longest.
-struct Claims {
-    waiting: BTreeSet<u64>,
-    known: BTreeSet<u32>,
+thread_local! {
+    /// The pages that wait to be loaded. The first is being loaded.
+    static LOADS: RefCell<VecDeque<PageId>> = const { RefCell::new(VecDeque::new()) };
 }
 
-static CLAIMS: Mutex<Claims> = Mutex::new(Claims {
-    waiting: BTreeSet::new(),
-    known: BTreeSet::new(),
-});
+/// Loads the page once every page before it has its process. WebKitGTK does not
+/// say which process a view's page runs in, and starts it as the page is loaded.
+/// So one starts at a time, and the process that is new then is the page's.
+pub(crate) fn load(page: &Live) {
+    let first = LOADS.with_borrow_mut(|loads| {
+        loads.push_back(page.core.id);
+        loads.len() == 1
+    });
+    if first {
+        load_first();
+    }
+}
+
+fn load_first() {
+    while let Some(id) = LOADS.with_borrow(|loads| loads.front().copied()) {
+        if let Some(page) = crate::live(id) {
+            let (meter, main) = (page.view.meter(), page.core.main.clone());
+            let shared = page.core.shared.clone();
+            let before: BTreeSet<Process> = web_processes().collect();
+            *meter.0.lock().unwrap() = Runs::Starts;
+            crate::begin(&page);
+            std::thread::spawn(move || {
+                meter.find(&before, &shared.over);
+                main(Box::new(|| {
+                    LOADS.with_borrow_mut(VecDeque::pop_front);
+                    load_first();
+                }));
+            });
+            return;
+        }
+        LOADS.with_borrow_mut(VecDeque::pop_front);
+    }
+}
 
 /// Measures and ends one page's process, from any thread.
-#[derive(Clone)]
-pub(crate) struct Meter {
-    page: u64,
-    process: Arc<Mutex<Option<u32>>>,
+#[derive(Clone, Default)]
+pub(crate) struct Meter(Arc<Mutex<Runs>>);
+
+/// Where a page's process is.
+#[derive(Clone, Copy, Default)]
+enum Runs {
+    /// The page was not loaded, or no process was seen to start for it.
+    #[default]
+    Nowhere,
+    Starts,
+    In(Process),
 }
 
 impl Meter {
-    /// Made before the page's view is, so its process is not there yet.
-    fn new(page: u64) -> Self {
-        let mut claims = CLAIMS.lock().unwrap();
-        if claims.waiting.is_empty() {
-            claims.known = web_processes().map(|process| process.pid).collect();
+    /// Looks for the one process that was not there `before` the page was loaded.
+    /// Two are none: ending the wrong one would be worse than ending the page,
+    /// which a page without a process to measure is.
+    fn find(&self, before: &BTreeSet<Process>, over: &AtomicBool) {
+        let mut tries_left = LOOKS;
+        let mut found = Runs::Nowhere;
+        while tries_left > 0 {
+            let mut new = web_processes().filter(|process| !before.contains(process));
+            if let Some(process) = new.next() {
+                if new.next().is_none() {
+                    found = Runs::In(process);
+                }
+                break;
+            }
+            // A page closed as it was loaded may never get one.
+            tries_left = if over.load(Relaxed) {
+                tries_left.min(LOOKS / 10) - 1
+            } else {
+                tries_left - 1
+            };
+            std::thread::sleep(LOOK);
         }
-        claims.waiting.insert(page);
-        Self {
-            page,
-            process: Arc::default(),
+        *self.0.lock().unwrap() = found;
+    }
+
+    fn process(&self) -> Option<Process> {
+        match *self.0.lock().unwrap() {
+            Runs::In(process) => Some(process),
+            Runs::Nowhere | Runs::Starts => None,
         }
     }
 
+    #[cfg(feature = "test-openings")]
     pub(crate) fn pid(&self) -> Option<u32> {
-        let mut process = self.process.lock().unwrap();
-        if let Some(pid) = process.filter(|pid| Process::read(*pid).is_some()) {
-            return Some(pid);
-        }
-        let mut claims = CLAIMS.lock().unwrap();
-        // Waiting again, where the engine changed processes for the page.
-        claims.waiting.insert(self.page);
-        if claims.waiting.first() != Some(&self.page) {
-            return None;
-        }
-        let unclaimed = web_processes().filter(|process| !claims.known.contains(&process.pid));
-        let pid = unclaimed.min_by_key(|process| process.number)?.pid;
-        claims.known.insert(pid);
-        claims.waiting.remove(&self.page);
-        *process = Some(pid);
-        *process
+        self.process()
+            .filter(Process::runs)
+            .map(|process| process.pid)
     }
 
     /// What the process has in memory and in swap.
     pub(crate) fn bytes(&self) -> Option<u64> {
-        Process::read(self.pid()?).map(|process| process.bytes)
+        let process = self.process().filter(Process::runs)?;
+        status(process.pid).map(|(_, _, bytes)| bytes)
     }
 
     pub(crate) fn kill(&self) {
-        if let Some(pid) = self.pid() {
+        if let Some(process) = self.process().filter(Process::runs) {
             // SAFETY: a plain call, for a web process of ours that ran just now.
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            unsafe { libc::kill(process.pid as i32, libc::SIGKILL) };
         }
     }
 
-    fn forget(&self) {
-        CLAIMS.lock().unwrap().waiting.remove(&self.page);
+    /// Whether the page has no process any more.
+    pub(crate) fn gone(&self) -> bool {
+        match *self.0.lock().unwrap() {
+            Runs::Nowhere => true,
+            Runs::Starts => false,
+            Runs::In(process) => !process.runs(),
+        }
     }
 }
 
-/// A web process that descends from this one.
+/// How often a process that starts is looked for, and how many times: 20 seconds.
+const LOOK: Duration = Duration::from_millis(20);
+const LOOKS: u32 = 1000;
+
+/// A web process that descends from this one. A number is given again once its
+/// process is gone, but not with the time it started.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Process {
     pid: u32,
-    number: u64,
-    bytes: u64,
+    started: u64,
 }
 
 impl Process {
     fn read(pid: u32) -> Option<Self> {
-        let (name, parent, bytes) = status(pid)?;
+        let (name, parent, _) = status(pid)?;
         // The kernel keeps fifteen bytes of a name.
-        if name != "WebKitWebProces" || !is_ours(parent) {
-            return None;
-        }
-        let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-        let number = line.split(|byte| *byte == 0).nth(1);
-        let number = number.and_then(|number| std::str::from_utf8(number).ok()?.parse().ok());
-        Some(Self {
+        let is_page = name == "WebKitWebProces" && is_ours(parent);
+        is_page.then_some(Self {
             pid,
-            number: number.unwrap_or(0),
-            bytes,
+            started: started(pid)?,
         })
     }
+
+    fn runs(&self) -> bool {
+        status(self.pid).is_some() && started(self.pid) == Some(self.started)
+    }
+}
+
+/// When a process started, in the kernel's own ticks: the 22nd field of its
+/// `stat`, whose second is a name with anything in it.
+fn started(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// The name, the parent and the memory of a running process.
@@ -454,7 +617,6 @@ fn web_processes() -> impl Iterator<Item = Process> {
 
 impl Drop for View {
     fn drop(&mut self) {
-        self.meter.forget();
         if let Some(parent) = self
             .holder
             .parent()

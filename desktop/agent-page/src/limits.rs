@@ -2,8 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-/// The longest message taken from a page, in bytes. A longer one ends the page:
-/// the engine has already copied it into the app by the time it can be refused.
+/// The longest message taken from a page, in bytes. A longer one ends the page. On
+/// WebKit it does not leave the page's process (`courier.js`); on Windows the engine
+/// has copied it into the app by the time it can be refused.
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 /// A page that sends more messages than this in one second is ended: without a
@@ -15,9 +16,42 @@ pub const MAX_MESSAGES_A_SECOND: u32 = 100;
 /// peak on WebKitGTK (`docs/develop/agent-page.md`).
 pub const MAX_PAGE_MEMORY: u64 = 1536 * 1024 * 1024;
 
-/// How many pages may be open at once. The app shows the one or the few that are
-/// in view, and each may take [`MAX_PAGE_MEMORY`], so 6 GiB together.
+/// How many pages may be open at once, one whose process is not gone yet included.
+/// The app shows the one or the few that are in view.
 pub const MAX_OPEN_PAGES: usize = 4;
+
+/// How often a page may load something from the app, itself included.
+pub(crate) const MAX_LOADS: u32 = 100;
+
+/// What came from a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))] // There is no courier there.
+pub(crate) enum Said {
+    /// A text of so many bytes.
+    Text(usize),
+    Other,
+    /// `courier.js` kept back a text longer than [`MAX_MESSAGE_BYTES`].
+    TooLong,
+    /// `courier.js` kept back what was more than [`MAX_MESSAGES_A_SECOND`].
+    Flood,
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+impl Said {
+    /// What `courier.js` says in place of a text.
+    pub(crate) const OTHER: u8 = 0;
+    pub(crate) const TOO_LONG: u8 = 1;
+    pub(crate) const FLOOD: u8 = 2;
+
+    /// What is not a text, where that is a number.
+    pub(crate) fn number(number: Option<f64>) -> Self {
+        match number {
+            Some(number) if number == f64::from(Self::TOO_LONG) => Self::TooLong,
+            Some(number) if number == f64::from(Self::FLOOD) => Self::Flood,
+            _ => Self::Other,
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -42,7 +76,7 @@ impl Limiter {
     }
 
     /// Every message counts, whatever is in it: the engine did the work already.
-    pub(crate) fn take(&mut self, now: Instant, text: Option<usize>) -> Verdict {
+    pub(crate) fn take(&mut self, now: Instant, said: Said) -> Verdict {
         if now.duration_since(self.since) >= Duration::from_secs(1) {
             *self = Self::new(now);
         }
@@ -50,10 +84,11 @@ impl Limiter {
         if self.count > MAX_MESSAGES_A_SECOND {
             return Verdict::Flood;
         }
-        match text {
-            None => Verdict::Drop,
-            Some(bytes) if bytes > MAX_MESSAGE_BYTES => Verdict::TooLong,
-            Some(_) => Verdict::Take,
+        match said {
+            Said::Text(bytes) if bytes <= MAX_MESSAGE_BYTES => Verdict::Take,
+            Said::Text(_) | Said::TooLong => Verdict::TooLong,
+            Said::Flood => Verdict::Flood,
+            Said::Other => Verdict::Drop,
         }
     }
 }
@@ -69,20 +104,20 @@ mod tests {
         for second in 0..2 {
             let now = start + Duration::from_secs(second);
             for _ in 0..MAX_MESSAGES_A_SECOND {
-                assert_eq!(limiter.take(now, Some(1)), Verdict::Take);
+                assert_eq!(limiter.take(now, Said::Text(1)), Verdict::Take);
             }
         }
         let now = start + Duration::from_millis(1999);
-        assert_eq!(limiter.take(now, Some(1)), Verdict::Flood);
+        assert_eq!(limiter.take(now, Said::Text(1)), Verdict::Flood);
     }
 
     #[test]
     fn a_long_message_is_refused() {
         let now = Instant::now();
         let mut limiter = Limiter::new(now);
-        let longest = Some(MAX_MESSAGE_BYTES);
+        let longest = Said::Text(MAX_MESSAGE_BYTES);
         assert_eq!(limiter.take(now, longest), Verdict::Take);
-        let longer = Some(MAX_MESSAGE_BYTES + 1);
+        let longer = Said::Text(MAX_MESSAGE_BYTES + 1);
         assert_eq!(limiter.take(now, longer), Verdict::TooLong);
     }
 
@@ -91,8 +126,23 @@ mod tests {
         let now = Instant::now();
         let mut limiter = Limiter::new(now);
         for _ in 0..MAX_MESSAGES_A_SECOND {
-            assert_eq!(limiter.take(now, None), Verdict::Drop);
+            assert_eq!(limiter.take(now, Said::Other), Verdict::Drop);
         }
-        assert_eq!(limiter.take(now, None), Verdict::Flood);
+        assert_eq!(limiter.take(now, Said::Other), Verdict::Flood);
+    }
+
+    #[test]
+    fn what_the_courier_kept_back_ends_the_page() {
+        let now = Instant::now();
+        for (number, verdict) in [
+            (Some(1.0), Verdict::TooLong),
+            (Some(2.0), Verdict::Flood),
+            (Some(0.0), Verdict::Drop),
+            (Some(1.5), Verdict::Drop),
+            (None, Verdict::Drop),
+        ] {
+            let said = Said::number(number);
+            assert_eq!(Limiter::new(now).take(now, said), verdict, "{number:?}");
+        }
     }
 }

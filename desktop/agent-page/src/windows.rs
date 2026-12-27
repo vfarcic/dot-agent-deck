@@ -44,8 +44,9 @@ use {
 };
 
 use crate::keys::Pressed;
+use crate::limits::Said;
 use crate::protections::Boundary;
-use crate::{Bounds, Core, End, OpenError, Page, PageId};
+use crate::{Bounds, Core, End, Live, OpenError, Page, PageId};
 
 /// The window a page is laid over.
 pub type Host<'a> = &'a dyn HasWindowHandle;
@@ -79,8 +80,9 @@ pub fn watch_app(app: &ICoreWebView2Controller, ended: impl Fn() + 'static) {
     }
 }
 
-/// What takes a text of a page's script.
-pub(crate) const HANDLER: &str = "window.chrome.webview";
+pub(crate) fn load(page: &Live) {
+    crate::begin(page);
+}
 
 /// What this system needs beside `guard.js`.
 pub(crate) const GUARD: &str = "";
@@ -121,6 +123,7 @@ impl View {
             .with_https_scheme(true)
             .with_additional_browser_args(arguments)
             .with_bounds(rect(page.bounds))
+            .with_visible(false)
             .build_as_child(&host)
             .map_err(|error| failed(error.to_string()))?;
         let id = core.id;
@@ -147,8 +150,10 @@ impl View {
                             let mut text = PWSTR::null();
                             let is_text = message.TryGetWebMessageAsString(&mut text).is_ok();
                             let text = is_text.then(|| take_pwstr(text));
-                            let bytes = text.as_ref().map(String::len);
-                            crate::receive(&received, bytes, || text.unwrap_or_default());
+                            let said = text
+                                .as_ref()
+                                .map_or(Said::Other, |text| Said::Text(text.len()));
+                            crate::receive(&received, said, || text.unwrap_or_default());
                         }
                         Ok(())
                     })),
@@ -280,6 +285,13 @@ impl View {
         "TerminateProcess"
     }
 
+    pub(crate) fn is_visible(&self) -> bool {
+        let mut visible = Default::default();
+        // SAFETY: a getter, on the view's own thread.
+        let asked = unsafe { self.webview.controller().IsVisible(&mut visible) };
+        asked.is_ok() && visible.as_bool()
+    }
+
     fn tell_browser(&self, method: PCWSTR, what: &str) {
         let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| result));
         // SAFETY: a call on the view's own thread, with strings that outlive it.
@@ -398,6 +410,12 @@ impl Meter {
             self.0.told.store(true, Relaxed);
         }
         ended
+    }
+
+    /// Whether the page has no browser process any more.
+    pub(crate) fn gone(&self) -> bool {
+        // SAFETY: a call on a handle that is held.
+        unsafe { WaitForSingleObject(self.0.handle, 0) == WAIT_OBJECT_0 }
     }
 }
 

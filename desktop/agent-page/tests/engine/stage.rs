@@ -87,8 +87,26 @@ impl Stage {
         )
     }
 
-    pub fn open(&self, off: &[Boundary], html: &str) -> PageId {
-        self.try_open(off, html).expect("the page opens")
+    /// Opens a page and shows it, as the app does: once a page that was closed just
+    /// now has made room, and nothing is in its way.
+    pub fn open(&mut self, off: &[Boundary], html: &str) -> PageId {
+        let mut opened = self.try_open(off, html);
+        self.wait(Duration::from_secs(4), |stage| {
+            if !matches!(opened, Err(agent_page::OpenError::TooMany)) {
+                return true;
+            }
+            let there_were = agent_page::ending();
+            opened = stage.try_open(off, html);
+            there_were == 0
+        });
+        let id = opened.expect("the page opens");
+        agent_page::set_visible(id, true);
+        id
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn menus(&self) -> usize {
+        self.window.menus()
     }
 
     /// Lets the window system, the web engine and the deck's jobs run.
@@ -203,6 +221,16 @@ mod window {
 
         pub fn host(&self) -> agent_page::Host<'_> {
             &self.overlay
+        }
+
+        /// How many menus are open. Each is a window of its own.
+        pub fn menus(&self) -> usize {
+            let all = gtk::Window::list_toplevels().into_iter();
+            let windows = all.filter_map(|window| window.downcast::<gtk::Window>().ok());
+            windows
+                .filter(|window| window.is_visible())
+                .filter(|window| window.window_type() == gtk::WindowType::Popup)
+                .count()
         }
 
         pub fn run_events(&mut self) {
@@ -358,6 +386,12 @@ pub mod processes {
             .output()
             .expect("powershell");
         String::from_utf8_lossy(&output.stdout).trim() != "0"
+    }
+
+    #[cfg(unix)]
+    pub fn kill(pid: u32) {
+        // SAFETY: a plain call, for a page's process.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     }
 
     /// The most memory this process, the app's stand-in, ever had, in MiB.

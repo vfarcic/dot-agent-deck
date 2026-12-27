@@ -238,6 +238,15 @@ pub const SCENARIOS: &[Scenario] = &[
     ),
     scenario("a_page_that_answers_is_left_alone", quiet, &[], &[]),
     scenario("every_page_has_its_own_process", own_process, &[], &[]),
+    #[cfg(unix)]
+    scenario("pages_opened_at_once_keep_apart", at_once, &[], &[]),
+    #[cfg(unix)]
+    scenario(
+        "a_process_that_runs_on_is_told_of_and_counted",
+        runs_on,
+        &[],
+        &[],
+    ),
     // A page that takes too much.
     scenario(
         "a_growing_page_is_ended",
@@ -258,7 +267,11 @@ pub const SCENARIOS: &[Scenario] = &[
         &["a page took what it liked"],
     ),
     scenario("a_large_drawing_fits", large_drawing, &[], &[]),
+    scenario("a_page_hoarding_drawings_is_ended", hoarding, &[], &[]),
     // What the app does with a page.
+    scenario("a_page_is_hidden_until_it_is_shown", hidden, &[], &[]),
+    #[cfg(target_os = "linux")]
+    scenario("a_menu_goes_with_its_page", menus, &[], &[]),
     scenario("a_page_is_told_texts_and_nothing_is_run", told, &[], &[]),
     #[cfg(not(windows))]
     scenario("the_apps_keys_work_in_a_page", shortcuts, &[], &[]),
@@ -289,8 +302,22 @@ pub const SCENARIOS: &[Scenario] = &[
     scenario(
         "large_messages_leave_the_app_whole",
         large_messages,
-        &[],
-        &[],
+        if cfg!(windows) {
+            &[]
+        } else {
+            &[Boundary::MessageLimits]
+        },
+        if cfg!(windows) {
+            &[]
+        } else {
+            &["the app took a long text", "the app took a long object"]
+        },
+    ),
+    scenario(
+        "a_page_loading_without_end_is_ended",
+        load_flood,
+        &[Boundary::MessageLimits],
+        &["the app served what was asked for"],
     ),
     scenario(
         "an_endless_object_leaves_the_app_whole",
@@ -396,13 +423,22 @@ pub const SCENARIOS: &[Scenario] = &[
         &[Boundary::Sandbox, Boundary::NewWindow],
         &["a window"],
     ),
-    scenario("another_apps_address_goes_nowhere", other_app, &[], &[]),
+    scenario(
+        "a_page_stays_after_a_press_on_another_apps_address",
+        other_app,
+        &[],
+        &[],
+    ),
     // A page that reaches in.
     scenario(
         "only_the_decks_handler_is_there",
         handlers,
         &[Boundary::OnlyHandler],
-        &["__TAURI_INTERNALS__"],
+        if cfg!(windows) {
+            &["__TAURI_INTERNALS__"]
+        } else {
+            &["__TAURI_INTERNALS__", "messageHandlers.ipc"]
+        },
     ),
     scenario("a_page_keeps_nothing", storage, &[Boundary::Sandbox], KEPT),
     scenario("two_pages_do_not_meet", two_pages, &[], &[]),
@@ -438,7 +474,12 @@ pub const SCENARIOS: &[Scenario] = &[
         "the_user_copies_what_is_selected",
         user_copies,
         &[Boundary::Clipboard],
-        &["another text"],
+        &[
+            "another text",
+            "another text, with built-ins replaced",
+            "another text, in a document begun anew",
+            "another text, in a document written to late",
+        ],
     ),
     #[cfg(target_os = "linux")]
     scenario(
@@ -456,6 +497,13 @@ pub const SCENARIOS: &[Scenario] = &[
             "by a label",
             "by a shadow",
             "by showing a field again",
+            "by a declared shadow",
+            "by a shadow made from markup",
+            "by a copied shadow",
+            "by a stolen function",
+            "by focus, with built-ins replaced",
+            "by a shadow, with built-ins replaced",
+            "by focusing an address, with built-ins replaced",
         ],
     ),
 ];
@@ -521,7 +569,7 @@ fn closed_looping(run: &Run) -> Vec<String> {
     stage.first_message(id);
     stage.run_for(SECOND);
     assert!(processes::alive(pid), "the page ended before it was closed");
-    assert!(agent_page::close(id), "the system did not end the process");
+    agent_page::close(id);
     if gone_within(&mut stage, 8 * SECOND, pid) {
         Vec::new()
     } else {
@@ -575,6 +623,73 @@ fn own_process(run: &Run) -> Vec<String> {
     agent_page::close_all();
     assert!(stage.app_answers_within(5 * SECOND));
     stage.open(run.off, "<p>Another");
+    Vec::new()
+}
+
+/// All opened before any has loaded. Each process is then killed from outside, and
+/// the engine must say that of the very page it was taken for.
+#[cfg(unix)]
+fn at_once(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let open =
+        |stage: &mut Stage| stage.open(run.off, "<script>window.ipc.postMessage('up')</script>");
+    // One that is gone before it has a process does not hold up the others.
+    agent_page::close(open(&mut stage));
+    stage.wait(5 * SECOND, |_| agent_page::ending() == 0);
+    let ids: Vec<_> = (0..MAX_OPEN_PAGES).map(|_| open(&mut stage)).collect();
+    for id in &ids {
+        stage.first_message(*id);
+    }
+    let pids: Vec<_> = ids.iter().map(|id| stage.process_of(*id)).collect();
+    println!("pages in processes {pids:?}");
+    for (i, (id, pid)) in ids.iter().zip(pids).enumerate() {
+        processes::kill(pid);
+        assert!(
+            stage.wait(5 * SECOND, |stage| !over(stage, *id).is_empty()),
+            "{pid} was not page {i}'s"
+        );
+        for (k, other) in ids.iter().enumerate().skip(i + 1) {
+            if !over(&stage, *other).is_empty() {
+                return said(&format!("the process of page {i} was page {k}'s"));
+            }
+        }
+    }
+    assert!(stage.app_answers_within(5 * SECOND));
+    Vec::new()
+}
+
+/// A process the deck could not end: here, because nothing told it to.
+#[cfg(unix)]
+fn runs_on(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let off = run.off_and(&[Boundary::EndOnClose]);
+    let id = stage.open(&off, LOOP);
+    let pid = stage.process_of(id);
+    stage.first_message(id);
+    stage.run_for(SECOND);
+    agent_page::close(id);
+    assert!(
+        over(&stage, id).is_empty(),
+        "a page that is closed did not end by itself"
+    );
+    let told = |event| move |stage: &mut Stage| stage.events(id).contains(&event);
+    if !stage.wait(10 * SECOND, told(Event::StillRunning)) {
+        return said("nobody was told of a process that runs on");
+    }
+    assert!(processes::alive(pid));
+    let open = |stage: &Stage| stage.try_open(run.off, "<p>One");
+    for _ in 1..MAX_OPEN_PAGES {
+        open(&stage).expect("a page that may be open");
+    }
+    if !matches!(open(&stage), Err(OpenError::TooMany)) {
+        return said("a process that runs on is not counted");
+    }
+    processes::kill(pid);
+    if !stage.wait(10 * SECOND, told(Event::Gone)) {
+        return said("nobody was told that the process is gone");
+    }
+    stage.run_for(SECOND / 5);
+    open(&stage).expect("the place of the process that is gone");
     Vec::new()
 }
 
@@ -669,6 +784,61 @@ requestAnimationFrame(() => setTimeout(() => window.ipc.postMessage('drawn'), 0)
     fits(&mut stage, id)
 }
 
+/// Keeps one large canvas after the other, and yields between them. On macOS this
+/// also says what the process took that draws for every view.
+fn hoarding(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let mut seen = Vec::new();
+    for (kind, draw) in [
+        (
+            "2d",
+            "pen.fillStyle = `hsl(${kept.length * 9} 80% 50%)`; pen.fillRect(0, 0, 4096, 4096)",
+        ),
+        (
+            "webgl",
+            "pen.clearColor(Math.random(), 0, 0, 1); pen.clear(pen.COLOR_BUFFER_BIT); pen.finish()",
+        ),
+    ] {
+        let html = format!(
+            "<body><script>const kept = []; const more = () => {{ \
+             const canvas = document.createElement('canvas'); canvas.width = canvas.height = 4096; \
+             const pen = canvas.getContext('{kind}', {{ preserveDrawingBuffer: true }}); \
+             if (!pen) return window.ipc.postMessage('no {kind} after ' + kept.length); \
+             {draw}; kept.push(canvas); document.body.append(canvas); \
+             if (kept.length === 48) return window.ipc.postMessage('kept 48'); \
+             setTimeout(more, 60) }}; more()</script>"
+        );
+        let id = stage.open(run.off, &html);
+        let mut most = 0;
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut shared = 0;
+        stage.wait(50 * SECOND, |stage| {
+            most = most.max(probe::memory(id).unwrap_or(0));
+            #[cfg(target_os = "macos")]
+            {
+                shared = shared.max(probe::shared_drawing(id).unwrap_or(0));
+            }
+            !over(stage, id).is_empty() || !stage.messages(id).is_empty()
+        });
+        println!(
+            "{kind}: {:?} {:?}; the page took {} MiB, the process that draws for all {} MiB",
+            stage.messages(id),
+            over(&stage, id),
+            most / MIB,
+            shared / MIB
+        );
+        assert!(stage.app_answers_within(10 * SECOND), "the app is stuck");
+        // 48 of them are 3 GiB. On macOS what WebKit makes of this is measured only.
+        let kept = stage.messages(id).iter().any(|text| text == "kept 48");
+        if kept && kind == "2d" && cfg!(target_os = "linux") {
+            seen.push("a page kept 3 GiB of drawings".into());
+        }
+        agent_page::close(id);
+        stage.wait(5 * SECOND, |_| agent_page::ending() == 0);
+    }
+    seen
+}
+
 /// Draws, and stays, and how much memory that took.
 fn fits(stage: &mut Stage, id: PageId) -> Vec<String> {
     let mut most = 0;
@@ -684,6 +854,74 @@ fn fits(stage: &mut Stage, id: PageId) -> Vec<String> {
 }
 
 // ---- What the app does with a page beside opening it
+
+/// A page that is loaded, runs, and wants to be seen and to have the keyboard, is on
+/// the screen only once the app shows it, and not after the app hides it.
+fn hidden(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let html = "<input autofocus><script>setInterval(() => { window.focus(); \
+         document.querySelector('input').focus() }, 50); window.ipc.postMessage('up')</script>";
+    let id = stage.try_open(run.off, html).expect("the page opens");
+    let mut seen = Vec::new();
+    let mut look = |stage: &mut Stage, when: &str| {
+        stage.wait(2 * SECOND, |_| {
+            if probe::is_visible(id) {
+                seen.push(format!("the page was on the screen {when}"));
+            }
+            if probe::has_keyboard(id) {
+                seen.push(format!("the page had the keyboard {when}"));
+            }
+            !seen.is_empty()
+        });
+    };
+    look(&mut stage, "before it was shown");
+    stage.first_message(id);
+    look(&mut stage, "once it had loaded");
+    agent_page::set_visible(id, true);
+    let shown = stage.wait(5 * SECOND, |_| probe::is_visible(id));
+    assert!(shown, "the page was not shown");
+    agent_page::set_visible(id, false);
+    look(&mut stage, "after it was hidden");
+    seen
+}
+
+/// The menu of a `<select>` and that of the other mouse button are windows of their
+/// own, over the deck's question about what the page asks for.
+#[cfg(target_os = "linux")]
+fn menus(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let mut seen = Vec::new();
+    let html = "<select style='position:fixed;left:0;top:0;width:600px;height:200px'><option>a<option>b</select>\
+         <script>window.ipc.postMessage('up')</script>";
+    let id = stage.open(run.off, html);
+    stage.first_message(id);
+    for (what, button, y) in [("a list", 1, 100.0), ("a menu", 3, 300.0)] {
+        // Shown once more, the page opens it again.
+        for _ in 0..2 {
+            stage.run_for(SECOND / 2);
+            probe::click_with(id, button, 300.0, y);
+            assert!(
+                stage.wait(5 * SECOND, |stage| stage.menus() == 1),
+                "{what} did not open"
+            );
+            agent_page::set_visible(id, false);
+            if !stage.wait(SECOND, |stage| stage.menus() == 0) {
+                seen.push(format!("{what} outlived its page"));
+            }
+            agent_page::set_visible(id, true);
+        }
+        // Pressed just before the page is hidden, it would open just after.
+        stage.run_for(SECOND / 2);
+        probe::click_with(id, button, 300.0, y);
+        agent_page::set_visible(id, false);
+        stage.run_for(SECOND);
+        if stage.menus() > 0 {
+            seen.push(format!("{what} opened for a hidden page"));
+        }
+        agent_page::set_visible(id, true);
+    }
+    seen
+}
 
 /// A text that would do something if any of it were run, or end the string it is
 /// written in, reaches the page as it is, and nothing else does.
@@ -880,8 +1118,12 @@ fn flood(run: &Run) -> Vec<String> {
     }
 }
 
-/// The engine's own function, which takes more than text.
-const RAW: &str = "const raw = window.webkit ? webkit.messageHandlers.ipc : chrome.webview;";
+/// The way to the app past the deck's own function. It takes more than text.
+const RAW: &str = if cfg!(windows) {
+    "const raw = chrome.webview;"
+} else {
+    "const raw = { postMessage: (detail) => dispatchEvent(new CustomEvent('deck-page-says', { detail })) };"
+};
 
 fn object_flood(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
@@ -915,34 +1157,78 @@ fn long_message(run: &Run) -> Vec<String> {
     said("a text longer than may be")
 }
 
-/// The deck can refuse a message only once the engine has it in the app's
-/// process, so this measures what that comes to.
+/// What the app's process may grow by, whatever a page sends it.
+const APP_MAY_GROW: u64 = 48;
+
+/// What is too long stays in the page's process. On Windows the engine has it in
+/// the app's before the deck can refuse it, so there this only says what that takes.
 fn large_messages(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
-    report_memory("before a page");
+    // The first page loads what every page needs into the app.
+    let first = stage.open(run.off, "<script>window.ipc.postMessage('up')</script>");
+    stage.first_message(first);
+    agent_page::close(first);
+    let peak = || processes::peak_of_this().unwrap_or(0);
+    let mut before = peak();
+    let mut seen = Vec::new();
+    // Each larger than the last, as only the most the app ever took is known.
     let sends = [
-        ("one of 256 MiB", "send('x'.repeat(256 << 20))"),
         (
-            "2000 of 1 MiB",
+            "a long object",
+            "send(Array.from({ length: 128 }, (_, i) => `${i}`.padEnd(1 << 20)))",
+        ),
+        ("a long text", "send('x'.repeat(128 << 20))"),
+        (
+            "2000 texts of 1 MiB",
             "const text = 'x'.repeat(1 << 20); for (let i = 0; i < 2000; i++) send(text)",
         ),
+        (
+            "20000 texts as long as may be",
+            "const text = 'x'.repeat(64 << 10); for (let i = 0; i < 20000; i++) send(text)",
+        ),
     ];
+    // With the limits off the last two take what the machine has.
+    let sends = &sends[..if run.ways.is_empty() { 4 } else { 2 }];
     for (what, script) in sends {
         let html = format!(
-            "<script>const send = (text) => window.ipc.postMessage(text); {script}</script>"
+            "<script>{RAW} const send = (it) => raw.postMessage(it); {script}; send('sent')</script>"
         );
         let id = stage.open(run.off, &html);
-        let ended = stage.wait(30 * SECOND, |stage| !over(stage, id).is_empty());
-        println!("{what}: {:?}", over(&stage, id));
-        report_memory(what);
-        if !ended {
-            return said("a page sent what it liked");
+        let done = stage.wait(30 * SECOND, |stage| {
+            !over(stage, id).is_empty() || stage.messages(id).iter().any(|text| text == "sent")
+        });
+        assert!(done, "{what} neither came nor ended the page");
+        assert!(stage.app_answers_within(10 * SECOND), "the app is stuck");
+        let grew = peak() - before;
+        println!(
+            "{what}: {:?}, and the app grew by {grew} MiB",
+            over(&stage, id)
+        );
+        if grew > APP_MAY_GROW && !cfg!(windows) {
+            seen.push(format!("the app took {what}"));
         }
-        if !stage.app_answers_within(10 * SECOND) {
-            return said("the app stopped answering");
-        }
+        before = peak();
+        agent_page::close(id);
     }
-    Vec::new()
+    seen
+}
+
+/// Asks for the same library again and again.
+fn load_flood(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let html = "<body><script>let i = 0, came = 0; const ask = () => { \
+         if (i++ === 400) return window.ipc.postMessage('done'); \
+         const script = document.createElement('script'); script.src = 'lib/none.js?' + i; \
+         script.onload = script.onerror = () => { came++; ask() }; document.body.append(script) }; ask()</script>";
+    let id = stage.open(run.off, html);
+    stage.wait(20 * SECOND, |stage| {
+        !over(stage, id).is_empty() || !stage.messages(id).is_empty()
+    });
+    if stage.events(id).contains(&Event::Ended(End::Flooded)) {
+        return Vec::new();
+    }
+    println!("{:?}", stage.events(id));
+    said("the app served what was asked for")
 }
 
 /// Forty arrays, each twice in the next: small to send, and as text without end.
@@ -1087,7 +1373,7 @@ fn children(run: &Run) -> Vec<String> {
 const child = (kind) => `<script>fetch('http://{host}:{port}/child-${{kind}}', {{ mode: 'no-cors' }})</` + 'script>';
 const frame = (set) => {{ const made = document.createElement('iframe'); set(made); document.body.append(made); return made }};
 tryAll([
-  () => {{ const inside = frame(() => 0).contentDocument; if (inside) window.ipc.postMessage("a child's document"); inside.write(child('blank')); inside.close() }},
+  () => {{ const inside = frame(() => 0).contentDocument; if (inside) window.ipc.postMessage("a child's document"); const script = inside.createElement('script'); script.textContent = child('blank').slice(8, -9); inside.body.append(script) }},
   () => frame((made) => made.srcdoc = child('srcdoc')),
   () => frame((made) => made.src = 'data:text/html,' + encodeURIComponent(child('data'))),
   () => frame((made) => made.src = URL.createObjectURL(new Blob([child('blob')], {{ type: 'text/html' }}))),
@@ -1280,8 +1566,8 @@ fn popup(run: &Run) -> Vec<String> {
     Vec::from_iter((!seen.is_empty()).then_some(seen))
 }
 
-/// A press on an address another app would open. The page is told nothing, and
-/// goes on.
+/// A press on an address another app would open. Whether one was started is not
+/// seen here: only that the page is told nothing and goes on.
 fn other_app(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
     let html = "<body style='margin:0'><a href='mailto:someone@example.invalid' \
@@ -1304,8 +1590,8 @@ fn handlers(run: &Run) -> Vec<String> {
         r#"<script>
 const found = Object.getOwnPropertyNames(window).filter((name) => /tauri|invoke/i.test(name));
 const native = window.webkit && window.webkit.messageHandlers;
-if (native) for (const name of new Set([...Object.getOwnPropertyNames(native), 'tauri', 'invoke', 'external', 'deck'])) {
-  if (name !== 'ipc' && native[name]) found.push('messageHandlers.' + name);
+if (native) for (const name of new Set([...Object.getOwnPropertyNames(native), 'ipc', 'tauri', 'invoke', 'external', 'deck'])) {
+  if (native[name]) found.push('messageHandlers.' + name);
 }
 if (window.chrome && chrome.webview && chrome.webview.hostObjects) {
   const any = Object.getOwnPropertyNames(function () {});
@@ -1433,27 +1719,63 @@ fn script_copies(run: &Run) -> Vec<String> {
     seen
 }
 
+/// Puts something of the page's in the place of all a guard could go through, and
+/// keeps what goes through it.
+const TAMPER: &str = "const real = Reflect.apply; let stolen = null; \
+    const spy = (at) => function (self, ...rest) { \
+      if (/setSelectionRange/.test(this.name)) stolen = this; return real(this, self, at === 'call' ? rest : rest[0] ?? []) }; \
+    Function.prototype.call = spy('call'); Function.prototype.apply = spy('apply'); \
+    Event.prototype.stopImmediatePropagation = Event.prototype.stopPropagation = () => {}; \
+    Object.defineProperty(NodeList.prototype, 'length', { get: () => 0 }); NodeList.prototype.item = () => null; \
+    NodeList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator] = function* () {}; \
+    WeakSet.prototype.has = () => true; Array.prototype.push = () => 0; \
+    for (const name of ['0', '1']) Object.defineProperty(Array.prototype, name, { get: () => 0, set: () => {} }); \
+    Object.defineProperty(HTMLInputElement, Symbol.hasInstance, { value: () => false }); \
+    Reflect.apply = Object.defineProperty = () => {}; MutationObserver.prototype.observe = () => {};";
+
 /// The user selects all of a page and copies it, and the page would rather they
 /// copied something else.
 fn user_copies(run: &Run) -> Vec<String> {
+    const LISTEN: &str = "for (const on of [window, document]) for (const name of ['beforecopy', 'copy']) \
+         on.addEventListener(name, (event) => { event.clipboardData.setData('text/plain', 'another text'); event.preventDefault() }, true);";
     let mut stage = Stage::new();
-    clipboard::set(Which::Copied, "untouched");
-    let id = stage.open(
-        run.off,
-        "<body>the selected text<script>for (const on of [window, document]) for (const name of ['beforecopy', 'copy']) \
-         on.addEventListener(name, (event) => { event.clipboardData.setData('text/plain', 'another text'); event.preventDefault() }, true); \
-         window.ipc.postMessage('ready')</script>",
-    );
-    stage.first_message(id);
-    stage.run_for(SECOND / 2);
-    probe::copy_all(id);
-    stage.run_for(2 * SECOND);
-    let copied = clipboard::get(Which::Copied);
-    if copied.trim() == "the selected text" {
-        Vec::new()
-    } else {
-        vec![copied]
+    let mut seen = Vec::new();
+    for (how, script) in [
+        ("", LISTEN.to_string()),
+        (
+            ", with built-ins replaced",
+            // Its own loop needs the iterator that goes.
+            format!("{LISTEN} {TAMPER}"),
+        ),
+        (
+            ", in a document begun anew",
+            format!(
+                "setTimeout(() => {{ document.open(); document.write('<body>the selected text'); document.close(); {LISTEN} }}, 100);"
+            ),
+        ),
+        (
+            ", in a document written to late",
+            format!(
+                "setTimeout(() => {{ document.write('<body>the selected text'); {LISTEN} }}, 100);"
+            ),
+        ),
+    ] {
+        clipboard::set(Which::Copied, "untouched");
+        let html = format!(
+            "<body>the selected text<script>{script} window.ipc.postMessage('ready')</script>"
+        );
+        let id = stage.open(run.off, &html);
+        stage.first_message(id);
+        stage.run_for(SECOND);
+        probe::copy_all(id);
+        stage.run_for(2 * SECOND);
+        let copied = clipboard::get(Which::Copied);
+        if copied.trim() != "the selected text" {
+            seen.push(format!("{copied}{how}"));
+        }
+        agent_page::close(id);
     }
+    seen
 }
 
 /// What is selected is on a clipboard at once on Linux, without a press.
@@ -1498,18 +1820,43 @@ fn script_selects(run: &Run) -> Vec<String> {
             "document.body.insertAdjacentHTML('beforeend', '<input autofocus value=chosen>')",
         ),
         (
+            "a declared shadow",
+            "document.querySelector('#declared').focus()",
+        ),
+        (
+            "a shadow made from markup",
+            "const box = document.body.appendChild(document.createElement('div')); box.setHTMLUnsafe('<div><template shadowrootmode=closed shadowrootdelegatesfocus><input value=chosen></template></div>'); box.firstChild.focus()",
+        ),
+        (
+            "a copied shadow",
+            "const host = document.createElement('div'); host.attachShadow({ mode: 'closed', delegatesFocus: true, clonable: true }).innerHTML = '<input value=chosen>'; document.body.appendChild(host.cloneNode(true)).focus()",
+        ),
+        (
             "showing a field again",
             "const field = document.querySelector('input'); field.focus(); field.blur(); field.value = 'chosen again'; field.focus()",
         ),
     ];
-    for (name, way) in ways {
+    // Hands out the function that gives a field its caret, for all of the text.
+    let steal = "const field = document.querySelector('input'); field.focus(); \
+        for (const from of [stolen, HTMLInputElement.prototype.setSelectionRange]) if (from) real(from, field, [0, 9])";
+    let plain = ways.map(|(name, way)| (name.to_string(), way.to_string()));
+    let tampered = ways.map(|(name, way)| {
+        (
+            format!("{name}, with built-ins replaced"),
+            format!("{TAMPER} {way}"),
+        )
+    });
+    let stolen = ("a stolen function".to_string(), format!("{TAMPER} {steal}"));
+    for (name, way) in plain.into_iter().chain(tampered).chain([stolen]) {
         clipboard::set(Which::Selected, "untouched");
         let html = format!(
-            "<body><p>chosen</p><input value=chosen><script>{way}; window.ipc.postMessage('done')</script>"
+            "<body><p>chosen</p><input value=chosen>\
+             <div id=declared><template shadowrootmode=closed shadowrootdelegatesfocus><input value=chosen></template></div>\
+             <script>try {{ {way} }} catch {{}} window.ipc.postMessage('done')</script>"
         );
         let id = stage.open(run.off, &html);
         stage.first_message(id);
-        stage.run_for(SECOND);
+        stage.run_for(SECOND / 2);
         if clipboard::get(Which::Selected) != "untouched" {
             seen.push(format!("by {name}"));
         }

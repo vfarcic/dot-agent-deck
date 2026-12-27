@@ -28,7 +28,7 @@ pub(crate) const DOCUMENT: &str = if cfg!(windows) {
     "deckpage://page/"
 };
 
-/// The scripts a page may load by name, from `lib/<name>`. None are bundled yet.
+/// The scripts a page may load by name, from `lib/<name>`.
 pub type Libraries = Arc<dyn Fn(&str) -> Option<Cow<'static, [u8]>> + Send + Sync>;
 
 /// No request leaves a page: its own scripts and styles run inline, pictures and
@@ -68,11 +68,10 @@ pub(crate) fn serve(
         let name = path.strip_prefix("/lib/").filter(|name| is_library(name));
         ("text/javascript", name.and_then(|name| libraries(name)))
     };
-    let mut response = Response::new(Cow::Borrowed(&[] as &[u8]));
     let Some(body) = body else {
-        *response.status_mut() = StatusCode::NOT_FOUND;
-        return response;
+        return nothing();
     };
+    let mut response = Response::new(Cow::Borrowed(&[] as &[u8]));
     let headers = response.headers_mut();
     let mut set = |name: &'static str, value: &str| {
         headers.insert(name, value.parse().expect("a header value of ours"));
@@ -84,6 +83,29 @@ pub(crate) fn serve(
     }
     *response.body_mut() = body;
     response
+}
+
+pub(crate) fn nothing() -> Response<Cow<'static, [u8]>> {
+    let mut response = Response::new(Cow::Borrowed(&[] as &[u8]));
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    response
+}
+
+/// `html` with no shadow tree in its markup: `selection.js` is not told of one, so a
+/// field in it would be selected, and with that copied, when a script focuses it.
+/// The parser knows the attribute by its plain name alone, in any case. What stays
+/// is a `<template>` like any other, which is not shown.
+pub(crate) fn without_declared_shadows(html: &str) -> String {
+    const NAME: &str = "shadowrootmode";
+    let small = html.to_ascii_lowercase();
+    let mut kept = String::with_capacity(html.len());
+    let mut from = 0;
+    for (at, _) in small.match_indices(NAME) {
+        kept.push_str(&html[from..at]);
+        kept.push_str("data-");
+        from = at;
+    }
+    kept + &html[from..]
 }
 
 /// A plain file name, never a path.
@@ -164,6 +186,17 @@ mod tests {
             let status = get(path, libraries.clone()).status();
             assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
         }
+    }
+
+    #[test]
+    fn markup_makes_no_shadow_tree() {
+        assert_eq!(
+            without_declared_shadows(
+                "é<template ShadowRootMode=open><input><template shadowrootmode>"
+            ),
+            "é<template data-ShadowRootMode=open><input><template data-shadowrootmode>"
+        );
+        assert_eq!(without_declared_shadows("<p>Hi"), "<p>Hi");
     }
 
     #[test]

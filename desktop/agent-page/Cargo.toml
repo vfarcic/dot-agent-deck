@@ -43,6 +43,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSKeyValueCoding",
     "NSObject",
     "NSString",
+    "NSValue",
     "objc2-core-foundation",
 ] }
 objc2-web-kit = { version = "0.3", default-features = false, features = [
@@ -51,10 +52,12 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "objc2-app-kit",
     "WKContentRuleList",
     "WKContentRuleListStore",
+    "WKContentWorld",
     "WKPreferences",
     "WKScriptMessage",
     "WKScriptMessageHandler",
     "WKUserContentController",
+    "WKUserScript",
     "WKWebView",
     "WKWebViewConfiguration",
     "WKWebsiteDataStore",

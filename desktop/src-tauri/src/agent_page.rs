@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::time::Duration;
 
 use agent_page::{Bounds, End, Event, Libraries, MainThread, OpenError, Page, PageId, Shortcut};
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,19 @@ impl Place {
             height: self.height * zoom,
         }
     }
+
+    /// Whether a window could have it. A layout gives no other, and the window
+    /// systems make their own of what is not a number or past what they count to.
+    fn checked(self) -> Result<Self, String> {
+        const FAR: f64 = 100_000.0;
+        let near = |side: f64| side.abs() <= FAR;
+        let long = |side: f64| (0.0..=FAR).contains(&side);
+        if near(self.x) && near(self.y) && long(self.width) && long(self.height) {
+            Ok(self)
+        } else {
+            Err("this is no place in the app's window".into())
+        }
+    }
 }
 
 /// Why a page was not opened: `AgentPageOpenError` in the document.
@@ -125,6 +139,8 @@ enum What {
     NotEnded(Why),
     Key { key: Key },
     Left,
+    StillRunning,
+    Gone,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -152,6 +168,8 @@ impl What {
             Event::Message(message) => Self::Message { message },
             Event::Ended(end) => Self::Ended(why(end)),
             Event::NotEnded(end) => Self::NotEnded(why(end)),
+            Event::StillRunning => Self::StillRunning,
+            Event::Gone => Self::Gone,
             Event::LostKeyboard | Event::Shortcut(Shortcut::Leave) => Self::Left,
             Event::Shortcut(Shortcut::ZoomIn) => Self::key("=", "Equal"),
             Event::Shortcut(Shortcut::ZoomOut) => Self::key("-", "Minus"),
@@ -278,16 +296,27 @@ pub(crate) async fn desktop_agent_page_open(
     bounds: Place,
 ) -> Result<String, Refusal> {
     ensure_main_webview(&webview)?;
+    let bounds = bounds.checked()?;
     let document = DOCUMENT.load(SeqCst);
-    let app = webview.app_handle().clone();
-    let opened = on_main(webview.app_handle(), move || {
-        if DOCUMENT.load(SeqCst) != document {
-            return Err(Refusal::from("the app was reloaded".to_string()));
+    // A page that was closed just now makes room in a moment.
+    for _ in 0..40 {
+        let (app, html) = (webview.app_handle().clone(), html.clone());
+        let opened = on_main(webview.app_handle(), move || {
+            if DOCUMENT.load(SeqCst) != document {
+                return Err(Refusal::from("the app was reloaded".to_string()));
+            }
+            match open(&app, html, bounds) {
+                Err(refusal) if refusal.kind == "too-many" && agent_page::ending() > 0 => Ok(None),
+                opened => opened.map(Some),
+            }
+        })
+        .await??;
+        if let Some(id) = opened {
+            return Ok(id.to_string());
         }
-        open(&app, html, bounds)
-    })
-    .await?;
-    opened.map(|id| id.to_string())
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(OpenError::TooMany.into())
 }
 
 #[tauri::command]
@@ -298,6 +327,7 @@ pub(crate) async fn desktop_agent_page_set_bounds(
 ) -> Result<(), String> {
     ensure_main_webview(&webview)?;
     let id = self::page_id(&page_id)?;
+    let bounds = bounds.checked()?;
     on_main(webview.app_handle(), move || {
         let zoom = PAGES.with_borrow_mut(|pages| {
             let place = pages.places.get_mut(&id)?;
@@ -350,18 +380,17 @@ pub(crate) async fn desktop_agent_page_tell(
     on_main(webview.app_handle(), move || agent_page::tell(id, &message)).await
 }
 
-/// Ends a page. Answers whether its process is over.
+/// Ends a page. Where its process runs on, the event says so.
 #[tauri::command]
 pub(crate) async fn desktop_agent_page_close(
     webview: Webview,
     page_id: String,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     ensure_main_webview(&webview)?;
     let id = self::page_id(&page_id)?;
     on_main(webview.app_handle(), move || {
-        let ended = agent_page::close(id);
+        agent_page::close(id);
         PAGES.with_borrow_mut(|pages| pages.places.remove(&id));
-        ended
     })
     .await
 }
@@ -452,6 +481,11 @@ mod tests {
                 r#"{"pageId":"7","kind":"left"}"#,
             ),
             (Event::LostKeyboard, r#"{"pageId":"7","kind":"left"}"#),
+            (
+                Event::StillRunning,
+                r#"{"pageId":"7","kind":"still-running"}"#,
+            ),
+            (Event::Gone, r#"{"pageId":"7","kind":"gone"}"#),
         ] {
             let expected: serde_json::Value = serde_json::from_str(expected).unwrap();
             assert_eq!(told(event), expected);
@@ -487,6 +521,31 @@ mod tests {
             height: 300.0,
         };
         assert_eq!(place.at(1.5), expected);
+    }
+
+    #[test]
+    fn a_place_no_window_has_is_refused() {
+        let place = |x, y, width, height| {
+            let place = Place {
+                x,
+                y,
+                width,
+                height,
+            };
+            place.checked().is_ok()
+        };
+        assert!(place(-20.5, 0.0, 0.0, 4000.0));
+        for (x, width) in [
+            (f64::NAN, 1.0),
+            (f64::INFINITY, 1.0),
+            (1e9, 1.0),
+            (0.0, -1.0),
+            (0.0, f64::NAN),
+            (0.0, 1e300),
+        ] {
+            assert!(!place(x, 0.0, width, 1.0), "{x} {width}");
+            assert!(!place(0.0, x, 1.0, width), "{x} {width}");
+        }
     }
 
     /// What is embedded is what the list says, under its licence. None is where the
