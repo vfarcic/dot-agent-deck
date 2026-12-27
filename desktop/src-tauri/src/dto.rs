@@ -6488,15 +6488,22 @@ mod tests {
     /// integration-level setup; this asserts the property they share.
     #[test]
     fn no_reader_assembles_a_fleet_from_two_different_saves() {
+        use crate::local_deck::test_override::point_local_deck_at;
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let _guard = SELECTION_LOCK.blocking_lock();
 
+        // Issue #3037: applying the three-deck document resolves the local deck
+        // twice. With neither `XDG_RUNTIME_DIR` nor a socket override set, that
+        // can list the whole temp dir, and 20,000 listings of a large one ran
+        // past nextest's timeout. The override is per thread, so the writer
+        // below sets it too; the readers resolve nothing.
+        let local_socket = std::path::Path::new("/nonexistent/dad-one-save-fleet.sock");
+        let _local_deck = point_local_deck_at(local_socket);
+
         let one = selecting_a_remote_deck();
         let all = observing_all(&["build-box.example.com", "laptop.example.com"]);
         // The two reference shapes, each read while nothing else is writing.
-        // The local endpoint's wire id may change during the loop if an old
-        // daemon's fallback socket appears or disappears on this host.
         apply_settings_selection(&one);
         let fleet_of_one = observed_fleet();
         apply_settings_selection(&all);
@@ -6512,6 +6519,7 @@ mod tests {
         WRITING.store(true, Ordering::SeqCst);
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                let _local_deck = point_local_deck_at(local_socket);
                 for turn in 0..20_000 {
                     apply_settings_selection(if turn % 2 == 0 { &one } else { &all });
                 }
@@ -6522,12 +6530,9 @@ mod tests {
                     while WRITING.load(Ordering::SeqCst) {
                         let fleet = observed_fleet();
                         assert!(
-                            fleet == fleet_of_one
-                                || (fleet.len() == fleet_of_all.len()
-                                    && fleet[1..] == fleet_of_all[1..]),
+                            fleet == fleet_of_one || fleet == fleet_of_all,
                             "a fleet must describe ONE applied document: {fleet:?} is neither \
-                             {fleet_of_one:?} nor the three-deck fleet with remote tail {:?}",
-                            &fleet_of_all[1..]
+                             {fleet_of_one:?} nor {fleet_of_all:?}"
                         );
                     }
                 });

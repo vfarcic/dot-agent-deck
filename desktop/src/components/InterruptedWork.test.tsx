@@ -30,6 +30,7 @@ import {
   type RestoreMode,
   type RestoreOutcome,
   type StartOverOutcome,
+  restoreMessage, startOverMessage,
 } from "../lib/interruptedWork";
 import { useInterruptedWork } from "../hooks/useInterruptedWork";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
@@ -1298,6 +1299,37 @@ describe("journal/restore/009 — the desktop restore question", () => {
     expect(within(dialog).queryByTestId("interrupted-restore-only")).toBeNull();
     expect(within(dialog).queryByTestId("interrupted-start-over")).toBeNull();
     expect(recorded.actions()).toEqual([]);
+  });
+});
+
+describe("journal/restore/314 — an agent waiting for an answer", () => {
+  const waiting = { attempt: RESTORE_ATTEMPT, agent_id: "7", pane_id: "p7", name: "restore-second" };
+  const said = "Started again, and waiting for your answer in its pane.";
+
+  /** Scenario: open the details of an item whose agent was started again and waits for an answer in its pane, and press s in the list and in the details. It says so instead of that the agent can be restored, asks no question and sends nothing. */
+  it.each([false, true])("journal/restore/314 says it waits and offers no restore, details=%s", async (details) => {
+    const listed = desktopRestoreItem("resume");
+    const { bridge, calls } = recordingBridge({ list: { items: [{ ...listed, agents: listed.agents!.map((agent) => ({ ...agent, waiting })) }] } });
+    render(<RestoreOverview bridge={bridge} />);
+    const dialog = await openDialog();
+    if (details) {
+      await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-details")); });
+      const agent = within(dialog).getByTestId("interrupted-agent");
+      expect(agent).toHaveTextContent(said);
+      expect(agent).not.toHaveTextContent("Can be restored with its conversation.");
+    }
+    await restoreKey(dialog, "s");
+    expect(within(dialog).getByTestId("interrupted-message")).toHaveTextContent(said);
+    expect(within(dialog).queryByTestId("interrupted-restore-question")).toBeNull();
+    expect(calls.filter((call) => call.verb === "restore" || call.verb === "start-over")).toEqual([]);
+  });
+
+  /** Scenario: a restore and a start-over whose agent waits at its own question answer with that agent. The answer says to answer it in its pane, not that nothing was restored. */
+  it("journal/restore/314 says what to do when the answer is that it waits", () => {
+    const answer = "Started restore-second, and it is waiting for your answer in its pane, such as whether to trust its folder. Once you answer, the deck finishes bringing it back.";
+    expect(restoreMessage({ dry_run: false, restored: [], refused: [], waiting: [waiting] })).toContain(answer);
+    expect(restoreMessage({ dry_run: false, restored: [], refused: [], waiting: [waiting] })).not.toContain("Nothing was restored.");
+    expect(startOverMessage({ dry_run: false, started: null, refused: null, waiting })).toBe(answer);
   });
 });
 
