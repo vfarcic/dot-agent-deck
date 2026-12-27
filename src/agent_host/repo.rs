@@ -512,7 +512,7 @@ mod tests {
         let token = format!("ghp_{}", "D".repeat(40));
         let long = "x".repeat(3 * MAX_SAID);
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(
+        crate::test_isolation::write_script(
             &hook,
             format!("#!/bin/sh\nprintf 'NO\\033[31mPUSH {token} {long}\\n' >&2\nexit 1\n"),
         )
