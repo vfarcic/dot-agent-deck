@@ -711,8 +711,9 @@ build_image() {
   log "building ${tag} from images/Dockerfile (target ${target}), version ${version:-unknown}${features:+, features ${features}}"
   DOCKER_BUILDKIT=1 BUILDX_BUILDER=default docker build \
     --build-arg "DAD_VERSION=${version}" --build-arg "DAD_FEATURES=${features}" --target "${target}" \
-    -f "${CHECKOUT}/images/Dockerfile" -t "${tag}" "${CHECKOUT}" >&2
-  docker push --quiet "${tag}" >/dev/null
+    -f "${CHECKOUT}/images/Dockerfile" -t "${tag}" "${CHECKOUT}" >&2 ||
+    die "could not build ${tag}"
+  docker push --quiet "${tag}" >/dev/null || die "could not push ${tag}"
   ref="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${tag}" |
     grep "^localhost:${REGISTRY_PORT}/${repo}@sha256:" | head -n1)"
   [[ -n "${ref}" ]] || die "pushed ${tag}, but could not read its digest"

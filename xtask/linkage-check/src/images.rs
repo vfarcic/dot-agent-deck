@@ -98,4 +98,43 @@ mod tests {
         }
         assert!(root.join("images/Dockerfile").is_file());
     }
+
+    /// The images compile the workspace, which refuses an older toolchain
+    /// than its `rust-version`.
+    #[test]
+    fn the_images_are_built_with_the_workspaces_rust() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        let manifest = read("Cargo.toml");
+        let version = manifest
+            .lines()
+            .find_map(|line| line.strip_prefix("rust-version = \""))
+            .unwrap()
+            .trim_end_matches('"');
+        let from = format!("\nFROM rust:{version}-bookworm@sha256:");
+        assert!(read("images/Dockerfile").contains(&from), "wants {from}");
+    }
+
+    /// A build that fails ends the script: nothing older is pushed and
+    /// recorded in its place.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_build_pushes_nothing() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let script = std::fs::read_to_string(root.join(SCRIPT)).unwrap();
+        let start = script.find("\nbuild_image() {").unwrap();
+        let end = start + script[start..].find("\n}\n").unwrap() + 3;
+        let run = format!(
+            "set -o errexit -o nounset -o pipefail; REGISTRY_PORT=1; CHECKOUT=/nowhere\n\
+             log() {{ :; }}; die() {{ echo \"$*\" >&2; exit 1; }}\n\
+             docker() {{ [ \"$1\" != build ] || return 1; echo \"docker $1\" >&2; \
+             echo localhost:1/r@sha256:old; }}\n{}\n\
+             ref=\"$(build_image agent r v1)\"; echo \"recorded $ref\"",
+            &script[start..end]
+        );
+        let ran = Command::new("bash").args(["-c", &run]).output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(!ran.status.success() && ran.stdout.is_empty(), "{said}");
+        assert!(!said.contains("docker push"), "{said}");
+    }
 }
