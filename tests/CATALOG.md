@@ -20780,6 +20780,224 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** a page that sets another cursor on purpose, or the cursor the system draws.
 - **Platform coverage:** Chromium and WebKit.
 
+## Test Case Catalog — Native agent pages
+
+##### desktop/agent-page/001 — Executable page content selects the separate native view.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page.test.ts`).
+- **Agent:** none; HTML strings.
+- **Asserts:** scripts, event-handler attributes and javascript addresses, including mixed case, SVG, legacy xlink and a character reference, require the native path; ordinary HTML, CSS, SVG, links, comments and text mentioning scripts keep the script-free path.
+- **Does not assert:** the Brief tab's integration with the selector, a native engine executing the HTML, or security enforcement.
+- **Platform coverage:** browser-independent parsing behavior.
+
+##### desktop/agent-page/002 — The deck's Send panel shows the page's full exact text.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
+- **Agent:** none; page-proposed text.
+- **Asserts:** the dialog lives in the deck's document outside a frame, attributes the proposal to the page, shows long text through its final characters and displays controls, invisible characters and literal marker text using the existing exact-text formatter; apparent HTML is text.
+- **Does not assert:** actual scrolling, clipping, native stacking or a real engine drawing the dialog.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/003 — Send passes one exact proposal through one callback.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
+- **Agent:** none; a deferred callback.
+- **Asserts:** nothing sends upon arrival; a ready Send passes the original text, whitespace and optional decision once, including a double click, while waiting for the result and after success.
+- **Does not assert:** daemon delivery, an agent's response or the Brief tab's callback wiring.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/004 — Cancel and Escape send nothing.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
+- **Agent:** none.
+- **Asserts:** Cancel and Escape each call the cancel callback once and never the send callback.
+- **Does not assert:** the operating system forwarding a key from a native view.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/005 — An arriving Send panel does not accept an accidental immediate confirmation.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`), controlled clock.
+- **Agent:** none.
+- **Asserts:** Send does not take focus; immediate Enter and clicks, including a click at 100 ms, send nothing; a fresh click after 600 ms sends.
+- **Does not assert:** exact readiness timing between those bounds, native focus transfer or browser-generated keyboard activation.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/006 — A waiting proposal is neither replaced nor followed by a queued proposal.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none; raw native message events.
+- **Asserts:** a second request leaves the first text visible; the native view is hidden while the deck's dialog is open; Cancel restores it without a second panel; Send passes the first text and decision once without opening a queued request.
+- **Does not assert:** native layering or the page's message-rate limiter.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/007 — Fleet text refusals disable Send and explain why.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
+- **Agent:** none.
+- **Asserts:** blank text, text beyond the existing fleet limit, a refused character and command leaders after whitespace have no enabled Send and show a reason; the nonblank reasons match the existing fleet validators; the exact code-point limit is accepted without truncation, including astral characters.
+- **Does not assert:** every refused Unicode range (the fleet text-policy tests cover that) or daemon-side validation.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/008 — A refused send remains visible to the user.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
+- **Agent:** none; a callback refusing an already-answered decision.
+- **Asserts:** the callback's refusal reason appears after Send.
+- **Does not assert:** the daemon holding a decision or transport exceptions.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/009 — A native page follows its host's lifetime and rectangle.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary and measured rectangles.
+- **Agent:** none.
+- **Asserts:** a shown page opens once with its HTML and rectangle, a same-page rerender keeps the view, unmount and replacement close the old view, a replacement can request a send, and resize, scroll and a layout move with neither notification update the rectangle without reopening it.
+- **Does not assert:** native view creation or pixel accuracy on a real display.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/010 — App overlays and inactive tabs hide the native page.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none.
+- **Asserts:** an app dialog or menu obstruction hides the view, an inactive tab keeps it hidden, clearing only one obstruction does not show it, and returning to an unobscured tab restores it; an initially hidden tab does not request visible=true.
+- **Does not assert:** the Brief tab wiring the obstruction flag, native stacking or an actual on-screen flash.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/011 — Foreign, hidden and malformed page events cannot raise Send.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none; foreign IDs, hidden-page requests and malformed raw messages.
+- **Asserts:** another view's request and end event do not affect the current page; requests while its tab or an overlay hides it are discarded; malformed send messages are ignored; a fresh valid visible-page request opens the panel without sending.
+- **Does not assert:** native event authentication or a complete schema fuzz test.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/012 — A request expires with its page.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none.
+- **Asserts:** ended, not-ended, replaced, unmounted and hidden pages lose their pending panel; a detached Send button and a late old-page request cannot send the stale proposal.
+- **Does not assert:** revoking a send the user already confirmed or ending the native process.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/013 — Native end reasons have plain explanations and useful Reload actions.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none; the crate's six end reasons and not-ended outcome.
+- **Asserts:** stalls, memory, flooding, oversized messages and crashes show readable reasons and Reload reopens the HTML with a fresh ID that ignores old events; failed protection shows its detail; a process that could not be ended is described as possibly still running and its pending proposal goes.
+- **Does not assert:** detecting these failures, ending a process or OS-specific recovery.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/014 — Failure to open a native page is visible.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none; rejected native-open promises.
+- **Asserts:** protection unavailable on an older Mac, too many open pages and native creation failure display their causes; recoverable open failures offer Reload and retry open.
+- **Does not assert:** running the app on older macOS, the native open-page cap or Tauri error serialization.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/015 — A late native open cannot revive an obsolete page.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), deferred native-open promise.
+- **Agent:** none.
+- **Asserts:** an open resolving after replacement or unmount is closed and cannot raise a stale Send panel or send text.
+- **Does not assert:** a native open that never returns or a late subscription promise.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/016 — `deck.send` tells a page what became of its text.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`), the page's document in a frame that runs its scripts.
+- **Agent:** none; the native side's `window.ipc` is a stand-in.
+- **Asserts:** the function is there before the page's first script; the exact text and decision leave once under the call's number; an answer to another call is ignored; sent, cancelled and refused with a reason settle the promise; a missing, long or second text and a bad decision are refused in the page without a message to the deck.
+- **Does not assert:** the crate carrying either message (`desktop/agent-page/tests/engine`), or the user's answer (023).
+- **Platform coverage:** browser-independent script behavior.
+
+##### desktop/agent-page/017 — A page that replaced built-ins still sends through the deck's own function.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
+- **Agent:** none.
+- **Asserts:** with `JSON`, `Promise`, `Map`, `call` and `apply` replaced and `deck` assigned to and deleted, `deck.send` still sends the exact text and settles.
+- **Does not assert:** the merges and marks in such a page, which use the same built-ins and may stop.
+- **Platform coverage:** browser-independent script behavior.
+
+##### desktop/agent-page/018 — A scripted page's declared buttons and links reach the deck.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
+- **Agent:** none.
+- **Asserts:** a declared prompt with its decision, a deck link and a web link become requests; a link the page's script handles, a link within the page and a `javascript:` link do not.
+- **Does not assert:** a real press (`desktop/driver/agent-page.test.ts` makes one), or what the deck does with a request (024, 026).
+- **Platform coverage:** browser-independent script behavior.
+
+##### desktop/agent-page/019 — A scripted page is drawn with the deck's facts.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
+- **Agent:** none; marks as the deck writes them.
+- **Asserts:** a badge takes its text, the pressed button its stage, and the other buttons of a held decision are marked.
+- **Does not assert:** where the facts come from: the Brief tab does not hand them over yet.
+- **Platform coverage:** browser-independent script behavior.
+
+##### desktop/agent-page/020 — A new version of a scripted page merges by section.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
+- **Agent:** none.
+- **Asserts:** the changed section and the theme change; typed text, focus, what a script drew, added to the page or set on the root stay; the script runs once and hears of each version once; a version with other scripts is told apart.
+- **Does not assert:** a browser's caret and policy (027).
+- **Platform coverage:** browser-independent script behavior.
+
+##### desktop/agent-page/021 — A page cannot break the app by naming elements like the app's methods.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
+- **Agent:** none; HTML strings.
+- **Asserts:** a page whose fields and images are named `querySelectorAll`, `head` and the like is made into a whole document, with the deck's script first.
+- **Does not assert:** the crate's own protections.
+- **Platform coverage:** browser-independent parsing behavior.
+
+##### desktop/agent-page/022 — The app's side of a native page keeps its calls in order.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-native.test.ts`), injected Tauri calls.
+- **Agent:** none.
+- **Asserts:** the commands' names and arguments; places are coalesced and calls keep their order; versions and themes go out once the page listens, each from the one before; an oversized page is refused with the limit; nothing is asked of an ended page; no source of the app imports a library only pages may load.
+- **Does not assert:** the Rust commands (`desktop/src-tauri/src/agent_page.rs` and the driver scenario `agent_page_001`), or the built bundle.
+- **Platform coverage:** browser-independent behavior.
+
+##### desktop/agent-page/023 — A page hears what the user and the deck did with each text.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), injected native boundary, controlled clock.
+- **Agent:** none.
+- **Asserts:** sent, cancelled and refused under the call that asked; a second or hidden request is refused with a reason; a question that follows another has a reading time of its own; the keyboard goes back to the page after an answer.
+- **Does not assert:** a native view taking the keyboard.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/024 — A page opens nothing by itself.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), injected native boundary, controlled clock.
+- **Agent:** none.
+- **Asserts:** a web address and a deck place are shown first and opened by a press of Open in the deck alone, not by Cancel or by a press that comes too early; script, file, credential and oversized addresses have a reason and no Open.
+- **Does not assert:** the browser opening: the Brief tab does not connect `onOpen` yet.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/025 — An open page follows its versions, the deck's marks and the app's keys.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), injected native boundary.
+- **Agent:** none.
+- **Asserts:** a version is merged into the open view and takes a waiting question with it, and is opened anew where it cannot be merged; marks are told once the page listens; an app key pressed in the page reaches the app's handlers; leaving the page puts the keyboard on the control that leads back.
+- **Does not assert:** the native view hearing the keys (`the_apps_keys_work_in_a_page` in the crate's engine tests).
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/026 — A text the user sends reaches the press path checked and exact.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`).
+- **Agent:** none.
+- **Asserts:** a text a button declares takes that button's key and decision from the app's own copy, whatever a script says; blank, long, hidden-character and command-leading texts stop ahead of the press path; its refusal comes back in its words.
+- **Does not assert:** the Brief tab's press path itself, which is not connected yet.
+- **Platform coverage:** browser-independent behavior.
+
+##### desktop/agent-page/027 — A new version of a scripted page keeps the caret, the drawing and its one run.
+
+- **Layer:** desktop browser (`desktop/e2e/agent-page.spec.ts`), the page's document under the view's policy and sandbox.
+- **Agent:** none; the native side's `window.ipc` is a stand-in.
+- **Asserts:** after a merge the new state shows, typing goes on at the caret, the script's drawing stays and its script has run once; a real click on a declared button reaches the deck; the policy blocks nothing of the deck's.
+- **Does not assert:** the native view and its other protections.
+- **Platform coverage:** Chromium and WebKit.
+
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
 ##### hooks/install/024 — Claude Code's `PostToolUseFailure` hook is installed for a Claude Code that accepts it, and only then.

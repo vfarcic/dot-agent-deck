@@ -1,3 +1,4 @@
+mod agent_page;
 mod agent_permission;
 mod agent_view;
 // PRD #211: the Antigravity experimental notice, the TUI's in the desktop's dialog.
@@ -4791,6 +4792,7 @@ async fn desktop_set_zoom(webview: Webview, level: f64) -> Result<f64, String> {
     ensure_main_webview(&webview)?;
     let snapped = settings::ZoomLevel::snap(level);
     apply_zoom(&webview, snapped);
+    agent_page::zoomed(webview.app_handle(), snapped.as_f64());
     Ok(snapped.as_f64())
 }
 
@@ -5416,8 +5418,12 @@ fn window_ends_document(event: &tauri::WindowEvent) -> bool {
 /// and without this the deck watchers kept re-reading fleet listings on every
 /// membership change and reconciliation tick with no Fleet on screen. A
 /// replacement document that shows Fleet says so again when it mounts.
+///
+/// PRD #3038: so do the views of agents' pages, which are drawn over the window
+/// and would stay there, over a document that never opened them.
 fn main_document_ended(state: &DesktopState) {
     state.set_fleet_open(false);
+    agent_page::document_ended();
 }
 
 /// The app's compiled context. One expansion of `generate_context!` only: on
@@ -5495,6 +5501,7 @@ pub fn run() {
             deck_list_watch::spawn(app.handle().clone(), deck_list_watch::rows_of(&stored));
             if let Some(window) = app.get_webview_window("main") {
                 apply_zoom(window.as_ref(), stored.zoom.level);
+                agent_page::prepare(&window, stored.zoom.level.as_f64());
                 // PRD #1105 M11: seed the focus state, in case the window came up
                 // focused before a `Focused` event could be delivered. Nothing is
                 // attached yet, so there is nothing to claim — this only decides
@@ -5554,6 +5561,12 @@ pub fn run() {
             trust_review::desktop_approve_project_trust,
             trust_review::desktop_deny_trust_request,
             agent_permission::desktop_answer_agent_permission,
+            agent_page::desktop_agent_page_open,
+            agent_page::desktop_agent_page_set_bounds,
+            agent_page::desktop_agent_page_set_visible,
+            agent_page::desktop_agent_page_focus,
+            agent_page::desktop_agent_page_tell,
+            agent_page::desktop_agent_page_close,
             star_prompt::desktop_star_prompt_launch,
             star_prompt::desktop_star_prompt_choose,
             whats_new::desktop_whats_new_launch,
@@ -5627,6 +5640,8 @@ pub fn run() {
             // PRD #1487 M5: a restart question still open is answered Keep
             // current daemon — nothing is stopped by the app going away.
             app_handle.state::<upgrade::UpgradeState>().abandon_all();
+            // PRD #3038: a page's process can outlive the view it was in.
+            agent_page::document_ended();
             tauri::async_runtime::block_on(release_on_exit(&state));
         }
     });

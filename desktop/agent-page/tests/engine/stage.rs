@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -10,11 +11,18 @@ use agent_page::{Boundary, Bounds, End, Event, MainThread, Page, PageId, probe};
 
 use window::Window;
 
-/// A library out of the folder [`LIBRARIES`](crate::scenarios::LIBRARIES) names.
+use crate::page_libraries::{PAGE_LIBRARIES, PageLibrary};
+
+/// What the app serves, out of the npm packages its build embeds it from.
 fn library(name: &str) -> Option<Cow<'static, [u8]>> {
-    let folder = std::env::var_os(crate::scenarios::LIBRARIES)?;
-    let library = std::fs::read(std::path::Path::new(&folder).join(name));
-    library.ok().map(Cow::Owned)
+    let mut all = PAGE_LIBRARIES.iter();
+    let library = all.find(|library| library.file == name)?;
+    std::fs::read(installed(library)).ok().map(Cow::Owned)
+}
+
+pub fn installed(library: &PageLibrary) -> PathBuf {
+    let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../node_modules");
+    packages.join(library.package).join(library.dist)
 }
 
 type Job = Box<dyn FnOnce() + Send>;

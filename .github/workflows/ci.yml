@@ -964,6 +964,15 @@ jobs:
         working-directory: pi-extension
       - run: npm run typecheck
         working-directory: pi-extension
+      # PRD #3038: the libraries a page with scripts may load, for the page view's
+      # step below to draw with. Before the first compile of the desktop crate,
+      # whose build embeds them where they are installed. `--prod` as they are
+      # dependencies of the app; pnpm's cache is left to the jobs that build it.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        working-directory: desktop
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
       # this step has why, and where else the same set is declared.
       - uses: ./.github/actions/apt-install
@@ -1768,6 +1777,12 @@ jobs:
       # clippy lint in a test can't fail Windows-only and be unreproducible on
       # the Linux pre-push gate (PRD #42 review S1).
       - run: cargo clippy -- -D warnings
+      # PRD #3038: as in the Linux `test` job.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        working-directory: desktop
       # PRD #3038: as the Linux `test` job's step of this name. Not blocking while
       # no release publishes a Windows build: its result is a record. The crate
       # still has to compile, for the test step below.
@@ -1963,6 +1978,12 @@ jobs:
       # package selection, and the nextest step links both of its binaries.
       - id: clippy
         run: cargo clippy -- -D warnings
+      # PRD #3038: as in the Linux `test` job.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        working-directory: desktop
       # PRD #3038: as the Linux `test` job's step of this name, and the only run of
       # WKWebView anywhere in CI. Ahead of the tests, which take most of this job's
       # time, so a hole shows first; what it compiles they then need too.

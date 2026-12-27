@@ -114,6 +114,8 @@
       #     whether or not it is a build-time one.
       #   * `desktop/agent-page/` (PRD #3038), a workspace member too, for that
       #     same reason.
+      #   * `desktop/package.json` (PRD #3038), which `src/page_libraries.rs`
+      #     `include_str!`s for the versions of the libraries pages may load.
       #   * `docs/` (PRD #1419), because `build.rs` embeds the published user
       #     docs for the `docs` subcommand: it parses `docs/published.toml` and
       #     `include_str!`s every page it lists, and fails the build when one is
@@ -152,6 +154,7 @@
           ./xtask
           ./tests/common
           ./desktop/agent-page
+          ./desktop/package.json
           ./desktop/src-tauri
           ./vendor
           (lib.fileset.difference

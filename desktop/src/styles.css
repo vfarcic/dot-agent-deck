@@ -1956,6 +1956,17 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-page-review-label { flex-basis: 100%; color: var(--amber); font-weight: 600; }
 .fleet-page-review .fleet-delivery-text { flex-basis: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fleet-page-review-actions { display: flex; gap: 8px; margin-left: auto; }
+/* PRD #3038 — the place of a page with scripts, which a native view is laid over. What the app says there, a question of the page's or that the page is over, shows while that view is hidden. */
+.agent-page { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 320px; height: 100%; }
+.agent-page-slot { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.agent-page-enter:not(:focus-visible) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+.agent-page-enter:focus-visible { flex: none; align-self: flex-start; margin: 4px; }
+.agent-page-question:focus { outline: 2px solid var(--amber); outline-offset: 1px; }
+.agent-page-question-text { max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; }
+.agent-page-question-problem { flex-basis: 100%; margin: 0; color: var(--red); overflow-wrap: anywhere; }
+.agent-page-question [aria-disabled=true] { opacity: .55; cursor: default; }
+.agent-page-notice { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper-sunken); color: var(--ink); overflow-wrap: anywhere; }
+.agent-page-notice > p { margin: 0 0 8px; }
 .fleet-replies { display: flex; flex-direction: column; gap: 4px; max-height: 18vh; overflow-y: auto; overscroll-behavior: contain; min-width: 0; }
 .fleet-reply { display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; border-left: 3px solid var(--teal); border-radius: var(--radius); background: var(--paper-sunken); font-size: var(--text-sm); }
 .fleet-reply-who { color: var(--muted); font-size: var(--text-xs); }

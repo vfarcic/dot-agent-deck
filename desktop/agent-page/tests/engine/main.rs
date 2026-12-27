@@ -20,13 +20,16 @@
 //! each scenario a process of its own.
 
 mod listener;
+#[allow(dead_code, unused_imports)] // The versions, and its own tests, are for others.
+#[path = "../../../../src/page_libraries.rs"]
+mod page_libraries;
 mod scenarios;
 mod stage;
 
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
-use scenarios::{LIBRARIES, NO_CONTROL, Run, SCENARIOS, Scenario, WITH_LIBRARIES};
+use scenarios::{NO_CONTROL, Run, SCENARIOS, Scenario};
 
 const ASKED: &str = "DAD_PAGE_ENGINE_TESTS";
 
@@ -77,8 +80,7 @@ impl Test {
 
 fn tests() -> Vec<Test> {
     let mut tests = Vec::new();
-    let with_libraries = std::env::var_os(LIBRARIES).map(|_| &WITH_LIBRARIES);
-    for scenario in SCENARIOS.iter().chain(with_libraries) {
+    for scenario in SCENARIOS {
         tests.push(Test {
             scenario,
             opened: false,

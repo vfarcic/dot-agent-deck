@@ -934,6 +934,33 @@ export class Deck {
   }
 
   /**
+   * PRD #3038 — press the display's own pointer, at CSS pixels of an app that
+   * is not zoomed, or keys. WebDriver's actions go to the app's webview alone;
+   * these go to whatever is on the screen there, which over an agent's page is
+   * another webview. After {@link setWindowFocus}, which finds the window.
+   */
+  async onScreen(what: { press: { x: number; y: number } } | { keys: string }): Promise<void> {
+    const args = "keys" in what
+      ? ["key", "--clearmodifiers", what.keys]
+      : ["mousemove", "--sync", "--window", String(this.appWindow), String(what.press.x), String(what.press.y), "click", "1"];
+    const { code, stderr } = await run(paths.xdotool, args, this.env);
+    if (code !== 0) throw new Error(`xdotool ${args.join(" ")} exited ${code}: ${stderr}`);
+  }
+
+  /** PRD #3038 — how many of WebKit's page processes this sandbox runs: the app's own, and one for each agent's page. */
+  webProcesses(): number {
+    return this.sandboxProcesses().filter((pid) => {
+      try {
+        const status = readFileSync(join("/proc", String(pid), "status"), "utf8");
+        // The kernel cuts a name to 15 letters.
+        return /^Name:\tWebKitWebProces/m.test(status) && !/^State:\tZ/m.test(status);
+      } catch {
+        return false;
+      }
+    }).length;
+  }
+
+  /**
    * Every process still running with this sandbox in its environment. The
    * daemon's drain stops the agents it spawned, but not what they spawned in
    * turn: with `SHELL` unset, as on CI, `bash --noprofile --norc` runs under

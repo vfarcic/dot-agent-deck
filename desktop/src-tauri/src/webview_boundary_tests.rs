@@ -113,11 +113,21 @@ fn the_first_statement_skips_only_what_runs_nothing() {
 /// caller that is not the main webview, as its first statement (after
 /// `use` items), so nothing a command does runs for another webview — even
 /// where Tauri's ACL does not check (an app command at a local origin).
-/// A text scan of every `#[tauri::command]` in `lib.rs`, so a new command
+/// A text scan of every `#[tauri::command]` in `lib.rs` and in
+/// `agent_page.rs`, whose views hold what must not get here, so a new command
 /// without the check, or with work before it, fails here.
 #[test]
 fn every_app_command_refuses_a_webview_other_than_main() {
-    let source = include_str!("lib.rs");
+    let own = commands_that_refuse(include_str!("lib.rs"));
+    assert!(
+        own > 30,
+        "the scan found only {own} commands; it is not reading lib.rs as written"
+    );
+    assert_eq!(commands_that_refuse(include_str!("agent_page.rs")), 6);
+}
+
+/// How many commands `source` has, each of which refuses another webview first.
+fn commands_that_refuse(source: &str) -> usize {
     let mut commands = 0;
     for (index, _) in source.match_indices("#[tauri::command]") {
         let rest = &source[index..];
@@ -141,8 +151,5 @@ fn every_app_command_refuses_a_webview_other_than_main() {
         );
         commands += 1;
     }
-    assert!(
-        commands > 30,
-        "the scan found only {commands} commands; it is not reading lib.rs as written"
-    );
+    commands
 }

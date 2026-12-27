@@ -1,6 +1,6 @@
 # The view that holds a page with scripts
 
-An agent's page with scripts is drawn in a native webview of its own, made by the `agent-page` crate (`desktop/agent-page`). A page without scripts stays in the sandboxed iframe `desktop/src/lib/fleetPage.ts` builds. The app does not open these views yet; PRD [#3038](https://github.com/vfarcic/dot-agent-deck/issues/3038) has the plan.
+An agent's page with scripts is drawn in a native webview of its own, made by the `agent-page` crate (`desktop/agent-page`). A page without scripts stays in the sandboxed iframe `desktop/src/lib/fleetPage.ts` builds. The app has everything such a page needs, and nothing in it opens one yet: the Brief tab has still to choose this view for a page with scripts ([What is not connected yet](#what-is-not-connected-yet)). PRD [#3038](https://github.com/vfarcic/dot-agent-deck/issues/3038) has the plan.
 
 ## Why not an iframe
 
@@ -8,9 +8,87 @@ A frame shares the app's web process. On WebKitGTK a page looping forever froze 
 
 ## What a page may do
 
-Run its scripts and styles, draw, read `data:` pictures and fonts, load a script the deck bundles from `lib/<name>`, and send the deck a text with `window.ipc.postMessage`. No library is bundled yet; `Page::libraries` is where one is handed in.
+Run its scripts and styles, draw, read `data:` pictures and fonts, load one of [the libraries the app bundles](#the-libraries), and send the deck messages. It has [one documented call](#what-a-page-and-the-deck-say-to-each-other) for that, `deck.send`.
 
 **A text from a page is the page's word, not the user's.** A script can relabel a button to "Cancel" and swap what it sends, and the user's real press on it is then a real press. So the deck shows every text from such a page in full, outside the page, and sends it only when the user confirms it there.
+
+## Who does what
+
+| Part | What it is for |
+| --- | --- |
+| `desktop/agent-page` | The view, its protections, the app's keys while a page has the keyboard |
+| `desktop/src-tauri/src/agent_page.rs` | Commands for the app's document, the event `desktop://agent-page`, zoom, and ending every page with the document that opened it |
+| `desktop/src/lib/agentPageNative.ts` | Those commands as the host uses them: calls about a page in order, versions, the theme |
+| `desktop/src/components/AgentPageHost.tsx` | The page's place in the app: its size, when it is hidden, what it says once it is over |
+| `desktop/src/components/AgentPageSend.tsx` | The deck's own questions: send this text, open this address |
+| `desktop/src/lib/agentPage.ts` | What a page may ask for, checked, and the way from there to the app's press path |
+| `desktop/src/lib/agentPageDocument.ts` | What the deck puts into the page: `deck.send` and the bridge |
+| `src/page_libraries.rs` | The list of libraries |
+
+Every command refuses any webview but the app's own, as its first statement; `webview_boundary_tests.rs` checks that. A page's view is not a Tauri webview and has no route to a command in the first place.
+
+**A native view covers whatever the app draws in its place**, whatever its `z-index`, and is not clipped by what it is in. So the host is told when a dialog, menu or popover is open over it (`obscured`), hides the view while the deck asks something, and needs a place that does not scroll.
+
+On Linux a page can only lie over the app's own webview in a `GtkOverlay`, which `agent_page::prepare` puts that webview into as the app starts. Where that fails the app runs on, and says that a page could not be opened.
+
+The pages end when the app's document is reloaded or goes elsewhere, its window is destroyed, its web process ends, and when the app exits. An `open` that was under way when the document went is dropped too.
+
+### The keyboard
+
+A page with the keyboard gets every key, so the crate takes the app's own ahead of it: zoom, New agent, and F6, which brings the keyboard back to the app. The host hands the first two to the app's own handlers as though they had been pressed there. A button above the page leads into it by keyboard. `desktop/agent-page/src/keys.rs` has the list, and **a new app-wide shortcut has to be added there**, or it does nothing while a page has the keyboard.
+
+## What a page and the deck say to each other
+
+```js
+const { status, reason } = await deck.send("Ship it", { decision: "release" });
+```
+
+`status` is `sent`, `cancelled` or `refused`, with a `reason` for the last. The promise never rejects. It settles when the user has answered, so a form can wait for it; a second call meanwhile is refused. `decision` is the same key as `data-fleet-decision`.
+
+What an author can write in a page without scripts works here too, through the same bridge (`fleetPageBridge` in `fleetPage.ts` makes both): `data-fleet-prompt` with `data-fleet-decision`, `data-fleet-open`, web links, `data-fleet-ref` badges, the marks on answered decisions, and the theme's values. Two things differ. Every text goes to the deck's Send panel, so `data-fleet-review` changes nothing. And a page's script can take a web link over with `preventDefault`.
+
+**The app decides nothing from what a page says about itself.** Where the text is one that a button of the page declares, the app takes that button's decision from its own copy of the HTML, not from the message (`agentPagePress`); a script's word for a decision counts only for a text that no button declares, and the press path checks it as it does any other. Badges and decision marks go from the app to the page, never back.
+
+What the deck tells a page is data: the crate's `tell` puts it in the page as one string, which the deck's script parses. That script runs ahead of the page's own and keeps the built-ins it needs, so `deck.send` goes on working in a page that replaces them. **The bridge for buttons, badges and new versions does not have that**: a page that breaks `Function.prototype.call` loses those, and only those.
+
+A page can read all it is told, so nothing goes there that the agent may not see.
+
+### Opening a link
+
+The deck opens nothing because a page says so. It shows the whole address in its own panel, and opens it when the user presses Open there. The page cannot tell the deck whether the user acted: a script can press its own links, or put one under the pointer, so a press in the page proves nothing. **The user's action is the press in the deck's panel, and it is as strong as the one that sends a text**: the panel is in the app's document, the page is hidden while it is there, and a press counts only once the panel has been there for half a second. Only `http` and `https` addresses without a password in them, and the places `data-fleet-open` knows, can be opened.
+
+### New versions
+
+A new version of the page is merged into the open one by section `id`, as in a page without scripts. What the user typed, what a script drew and what it set on the root element stay, and the scripts do not run again. After each merge, and each change of theme, the document gets the event `deck-update`. **A script that writes into the agent's own elements should do so in one with an `id`**, or a merge that changes something beside it can put the agent's text back.
+
+A version with other scripts cannot be merged, as the old ones have run. It is opened anew, and what was typed is gone.
+
+## The libraries
+
+```html
+<script src="lib/mermaid.js"></script>
+<script src="lib/chart.js"></script>
+<script src="lib/d3.js"></script>
+```
+
+A page gets one only by asking for it. They come from the app and not from the network, and are not in the app's own JavaScript bundle.
+
+**The versions are in `desktop/package.json`**, exact, where Renovate raises them. `src/page_libraries.rs` is the one list, and reads each version from there at compile time, so text in the Rust part can print it with `PageLibrary::version`. A test fails when a version is not exact or the lockfile has another one, and the build refuses to embed a file whose installed package has another one.
+
+`desktop/src-tauri/build.rs` embeds the files from `desktop/node_modules`. `tauri build` fails without them; a plain `cargo build` or test, which needs no Node, embeds none and warns only when the installed ones do not match. To add a library, add the npm package, list it there, add it to `ignoreDependencies` in `desktop/knip.jsonc`, and add a scenario that draws with it. It has to be one file that needs nothing else and no `eval`, which the policy refuses.
+
+They add 4.2 MB to the app, of which Mermaid is 3.7 MB; compressed, as in a download, about 1.2 MB.
+
+**Licences.** Mermaid and Chart.js are MIT, D3 is ISC, and what they are built from is under MIT, ISC, BSD, Apache 2.0, the Unlicense, or, for DOMPurify, Apache 2.0 or MPL 2.0 at one's choice. All allow this, and ask for their notices to come along. The repository has no file of third-party notices, so `build.rs` puts the licence texts of a library and of all its dependencies in a comment at the top of the file it serves.
+
+## What is not connected yet
+
+- `FleetView.tsx` chooses the view: `agentPageHasScripts(html)` says whether a page needs one.
+- It mounts `AgentPageHost` with one `createAgentPageNative()` for the app, in a place that fills the Brief region and does not scroll.
+- `onSend` is `agentPageSend(html, press)`, where `press({ key, text, decision })` is the Brief tab's own `pagePress` without the review panel. `agentPageSend` has checked the text by then: no blank or overlong one, none with a hidden character, and none that starts with `/`, `!` or `#`, so the rule holds whichever way the deck delivers it.
+- `onOpen` opens a place in the deck or the browser.
+- `marks` are the stages, holds and badges that the tab already has.
+- `obscured` is whether any dialog, menu or popover of the app's is open.
 
 ## The protections
 
@@ -79,7 +157,7 @@ The proxy is public but starts at macOS 14, so pages with scripts are refused on
 
 ## The tests
 
-`desktop/agent-page/tests/engine` opens the crate's own view on the real engine and looks for ways out. Each scenario runs again as `<name>::opened` with its protections switched off, and there it must see every route it names, or it fails: a route that is not seen getting out when it may has not been tried at all. After a full run the routes without such a control are printed, with the reason. The switch is `open_without`, which exists only under the crate's `test-openings` feature; the crate's own dev-dependency turns that on, so a build of the app has no such function.
+`desktop/agent-page/tests/engine` opens the crate's own view on the real engine and looks for ways out. Each scenario runs again as `<name>::opened` with its protections switched off, and there it must see every route it names, or it fails: a route that is not seen getting out when it may has not been tried at all. After a full run the routes without such a control are printed, with the reason. The switch is `open_without`, which exists only under the crate's `test-openings` feature; the crate's own dev-dependency turns that on, so a build of the app has no such function. `agent_page.rs` in the app fails to compile when an app is built for use with it on.
 
 ### What they showed
 
@@ -118,4 +196,6 @@ printf 'nameserver 127.0.0.1\nport 53535\n' | sudo tee /etc/resolver/page-engine
 
 To add a scenario, write a function in `scenarios.rs` that returns what it saw get out, and list it in `SCENARIOS` with what must be off and everything it must then see. Where one protection hides a hole in another, the scenario keeps the hiding one off in both runs, as `requests` does with the proxy. A press or a copy goes through the window system or the engine's own command (`agent_page::probe`), so the engine takes it for the user's. These replace what is on your clipboard.
 
-To measure the libraries, put `mermaid.min.js`, `d3.min.js` and `chart.umd.min.js` in a folder and name it in `DAD_PAGE_ENGINE_LIBRARIES`, which adds `the_libraries_draw_large_diagrams`.
+The scenarios that draw with the libraries read them from `desktop/node_modules`, so run `pnpm install --frozen-lockfile` in `desktop/` first.
+
+The app's side is under test in `desktop/src/lib/agent-page*.test.ts` and `desktop/src/components/agent-page-*.test.tsx`, the merge under a real policy in `desktop/e2e/agent-page.spec.ts`, and all of it together in the real window, on Linux, in `desktop/driver/agent-page.test.ts`.

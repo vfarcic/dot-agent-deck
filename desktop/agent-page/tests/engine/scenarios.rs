@@ -11,8 +11,9 @@ use agent_page::{
 };
 
 use crate::listener::{Listener, Lookups};
+use crate::page_libraries::PAGE_LIBRARIES;
 use crate::stage::clipboard::{self, Which};
-use crate::stage::{Stage, processes};
+use crate::stage::{Stage, installed, processes};
 
 /// How a check is run: with everything on, or opened to see what it can see.
 pub struct Run {
@@ -205,6 +206,11 @@ pub const NO_CONTROL: &[(&str, &str)] = &[
     #[cfg(windows)]
     ("a name lookup", "nothing sees one on Windows"),
     #[cfg(windows)]
+    (
+        "the app's keys in a page",
+        "a test cannot press one there as the keyboard does",
+    ),
+    #[cfg(windows)]
     ("fullscreen", "WebView2 fills only the page's own rectangle"),
 ];
 
@@ -252,6 +258,15 @@ pub const SCENARIOS: &[Scenario] = &[
         &["a page took what it liked"],
     ),
     scenario("a_large_drawing_fits", large_drawing, &[], &[]),
+    // What the app does with a page.
+    scenario("a_page_is_told_texts_and_nothing_is_run", told, &[], &[]),
+    #[cfg(not(windows))]
+    scenario("the_apps_keys_work_in_a_page", shortcuts, &[], &[]),
+    // What the app serves to pages, loaded with every protection on.
+    scenario("mermaid_draws_offline", mermaid, &[], &[]),
+    scenario("chart_js_draws_offline", chart, &[], &[]),
+    scenario("d3_draws_offline", d3, &[], &[]),
+    scenario("the_libraries_draw_large_diagrams", libraries, &[], &[]),
     // A page that says too much.
     scenario(
         "a_flooding_page_is_ended",
@@ -668,19 +683,158 @@ fn fits(stage: &mut Stage, id: PageId) -> Vec<String> {
     over(stage, id)
 }
 
-/// Where the app's libraries are, to measure what they take: a folder with
-/// `mermaid.min.js`, `d3.min.js` and `chart.umd.min.js`. None are bundled yet, so
-/// the scenario is only there when this names one.
-pub const LIBRARIES: &str = "DAD_PAGE_ENGINE_LIBRARIES";
+// ---- What the app does with a page beside opening it
 
-pub const WITH_LIBRARIES: Scenario =
-    scenario("the_libraries_draw_large_diagrams", libraries, &[], &[]);
+/// A text that would do something if any of it were run, or end the string it is
+/// written in, reaches the page as it is, and nothing else does.
+fn told(run: &Run) -> Vec<String> {
+    const TEXT: &str =
+        "\"); window.ran = true; //\\\n</script>\u{2028}\u{1f980}\0`${window.ran = 1}`";
+    let mut stage = Stage::new();
+    // The page has put its own things in the place of what a call goes through.
+    let html = "<script>window.ipc.listen((text) => window.ipc.postMessage( \
+        `${window.ran ?? 'heard'} ${Array.from(text, (one) => one.codePointAt(0)).join(' ')}`)); \
+        try { window.ipc = { receive: () => { window.ran = 'replaced' } } } catch {} \
+        try { delete window.ipc } catch {} \
+        try { window.ipc.receive = () => { window.ran = 'replaced' } } catch {} \
+        window.eval = Function.prototype.call = Function.prototype.apply = () => { window.ran = 'patched' }; \
+        JSON.parse = JSON.stringify = String.prototype.toString = window.eval; \
+        window.ipc.postMessage('ready')</script>";
+    let id = stage.open(run.off, html);
+    stage.first_message(id);
+    agent_page::tell(id, TEXT);
+    stage.wait(10 * SECOND, |stage| stage.messages(id).len() > 1);
+    let codes: Vec<String> = TEXT.chars().map(|one| (one as u32).to_string()).collect();
+    let heard = stage.messages(id).pop().expect("a message");
+    Vec::from_iter((heard != format!("heard {}", codes.join(" "))).then_some(heard))
+}
+
+/// The app's keys reach the app and not the page, and the page's own do reach it.
+/// Hiding a page that has the keyboard says so.
+#[cfg(not(windows))]
+fn shortcuts(run: &Run) -> Vec<String> {
+    use agent_page::{Event, Shortcut, probe::Key};
+    let mut stage = Stage::new();
+    let html = "<input autofocus><script>addEventListener('keydown', (event) => { \
+        event.stopImmediatePropagation(); window.ipc.postMessage(`the page got ${event.key}`) }, true); \
+        window.ipc.postMessage('ready')</script>";
+    let id = stage.open(run.off, html);
+    stage.first_message(id);
+    agent_page::focus(id);
+    let focused = stage.wait(10 * SECOND, |_| probe::has_keyboard(id));
+    assert!(focused, "the page did not get the keyboard");
+    let mut seen = Vec::new();
+    let of = |stage: &Stage| {
+        let events = stage.events(id).into_iter();
+        let shortcuts = events.filter_map(|event| match event {
+            Event::Shortcut(shortcut) => Some(shortcut),
+            _ => None,
+        });
+        shortcuts.collect::<Vec<_>>()
+    };
+    let mut expected = Vec::new();
+    for (key, is) in [
+        (Key::Command('='), Shortcut::ZoomIn),
+        (Key::Command('-'), Shortcut::ZoomOut),
+        (Key::Command('0'), Shortcut::ZoomReset),
+        (Key::Command('n'), Shortcut::NewAgent),
+        (Key::F6, Shortcut::Leave),
+    ] {
+        probe::press(id, key);
+        expected.push(is);
+        stage.wait(5 * SECOND, |stage| of(stage) == expected);
+    }
+    if of(&stage) != expected {
+        seen.push(format!("the app got {:?}", of(&stage)));
+    }
+    let took = stage.messages(id).split_off(1);
+    seen.extend(took);
+    // Seen to work, or the page not hearing of the others says nothing.
+    probe::press(id, Key::Command('j'));
+    stage.wait(5 * SECOND, |stage| {
+        stage.messages(id).iter().any(|text| text.ends_with('j'))
+    });
+    if !stage.messages(id).iter().any(|text| text.ends_with('j')) {
+        seen.push("the page did not get its own key".into());
+    }
+    agent_page::set_visible(id, false);
+    if !stage.events(id).contains(&Event::LostKeyboard) {
+        seen.push("nobody heard that the keyboard is free".into());
+    }
+    seen
+}
+
+// ---- The libraries the app bundles
+
+/// Opens a page that loads each named library as an agent's page does, and draws.
+fn drawing(run: &Run, stage: &mut Stage, files: &[&str], draw: &str) -> agent_page::PageId {
+    let mut html = String::new();
+    for file in files {
+        let mut all = PAGE_LIBRARIES.iter();
+        let library = all
+            .find(|library| library.file == *file)
+            .expect("a library");
+        assert!(
+            installed(library).is_file(),
+            "{} is not installed: run `pnpm install --frozen-lockfile` in desktop/",
+            library.package
+        );
+        html += &format!(
+            "<script src=\"lib/{file}\"></script><script>if (!window.{global}) \
+             window.ipc.postMessage('no {global}')</script>",
+            global = library.global
+        );
+    }
+    html += &format!(
+        "{draw}<script>draw().then((drew) => window.ipc.postMessage(drew), \
+         (error) => window.ipc.postMessage('failed: ' + error))</script>"
+    );
+    stage.open(run.off, &html)
+}
+
+/// What is wrong with a small drawing, whose page says what it drew.
+fn draws(run: &Run, file: &str, draw: &str, expected: &str) -> Vec<String> {
+    let mut stage = Stage::new();
+    let id = drawing(run, &mut stage, &[file], draw);
+    let drew = stage.first_message(id);
+    Vec::from_iter((drew != expected).then_some(drew))
+}
+
+fn mermaid(run: &Run) -> Vec<String> {
+    let draw = r#"<pre class="mermaid">flowchart LR
+  a[Plan] --> b[Build] --> c[Ship]</pre><script>async function draw() {
+  await mermaid.run();
+  const boxes = [...document.querySelectorAll('.mermaid svg .node')];
+  return `${boxes.filter((box) => box.getBoundingClientRect().width > 10).length} boxes, ${document.querySelector('.mermaid svg').textContent.includes('Build')}`;
+}</script>"#;
+    draws(run, "mermaid.js", draw, "3 boxes, true")
+}
+
+fn chart(run: &Run) -> Vec<String> {
+    let draw = r##"<div style="width:300px;height:200px"><canvas id="chart"></canvas></div><script>async function draw() {
+  const canvas = document.getElementById('chart');
+  new Chart(canvas, { type: 'bar', data: { labels: ['a', 'b'], datasets: [{ data: [1, 2], backgroundColor: '#ff0000' }] }, options: { animation: false } });
+  const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+  let red = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i] > 200 && data[i + 1] < 50 && data[i + 3] > 200) red++;
+  return red > 1000 ? 'bars' : `${red} red points of ${data.length / 4}`;
+}</script>"##;
+    draws(run, "chart.js", draw, "bars")
+}
+
+fn d3(run: &Run) -> Vec<String> {
+    let draw = r#"<svg id="d3" width="300" height="100"></svg><script>async function draw() {
+  const x = d3.scaleLinear([0, 4], [0, 300]);
+  d3.select('#d3').selectAll('rect').data([1, 2, 4]).join('rect').attr('width', x).attr('height', 20).attr('y', (_, i) => i * 30);
+  return [...document.querySelectorAll('rect')].map((bar) => bar.getBoundingClientRect().width).join(' ');
+}</script>"#;
+    draws(run, "d3.js", draw, "75 150 300")
+}
 
 fn libraries(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
-    let html = r#"<script src="lib/mermaid.min.js"></script><script src="lib/d3.min.js"></script><script src="lib/chart.umd.min.js"></script>
-<div id=mermaid></div><svg id=d3 width=1600 height=1200></svg><div style="width:1600px;height:900px"><canvas id=chart></canvas></div>
-<script>(async () => {
+    let draw = r#"<div id=mermaid></div><svg id=d3 width=1600 height=1200></svg><div style="width:1600px;height:900px"><canvas id=chart></canvas></div>
+<script>async function draw() {
   let flow = 'flowchart TD\n';
   for (let i = 1; i < 400; i++) flow += `n${i >> 1}[Step ${i >> 1} of the plan] --> n${i}[Step ${i} of the plan]\n`;
   mermaid.initialize({ startOnLoad: false, maxEdges: 2000 });
@@ -689,9 +843,11 @@ fn libraries(run: &Run) -> Vec<String> {
   d3.forceSimulation(nodes).force('link', d3.forceLink(links)).force('charge', d3.forceManyBody()).stop().tick(100);
   d3.select('#d3').selectAll('circle').data(nodes).join('circle').attr('cx', (n) => n.x + 800).attr('cy', (n) => n.y + 600).attr('r', 3);
   new Chart('chart', { type: 'line', data: { labels: d3.range(10000), datasets: d3.range(5).map((k) => ({ label: `${k}`, data: d3.range(10000).map((i) => Math.sin(i / 300 + k)) })) } });
-  setTimeout(() => window.ipc.postMessage(`drew ${document.querySelectorAll('.node').length} steps, ${document.querySelectorAll('circle').length} points and a chart`), 1500);
-})().catch((error) => window.ipc.postMessage('failed: ' + error))</script>"#;
-    let id = stage.open(run.off, html);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  return `drew ${document.querySelectorAll('.node').length} steps, ${document.querySelectorAll('circle').length} points and a chart`;
+}</script>"#;
+    let files = ["mermaid.js", "d3.js", "chart.js"];
+    let id = drawing(run, &mut stage, &files, draw);
     let seen = fits(&mut stage, id);
     let drew = stage.first_message(id);
     assert!(drew.starts_with("drew"), "{drew}");
