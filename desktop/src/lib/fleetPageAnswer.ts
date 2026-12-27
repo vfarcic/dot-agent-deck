@@ -11,8 +11,8 @@ const BUSY_STATUSES = new Set(["running", "thinking", "working", "compacting"]);
 
 /** The dispatcher statuses that wait on the user: what a pressed button says, and why in full. */
 const BLOCKED_STATUSES: Record<string, { words: string; reason: string }> = {
-  waiting_for_input: { words: "The dispatcher is asking you something in its pane", reason: "Delivered: the dispatcher is asking you something in its pane. Answer it there." },
-  error: { words: "The dispatcher stopped with an error", reason: "Delivered: the dispatcher stopped with an error. Check its pane." },
+  waiting_for_input: { words: "The agent is asking you something in its terminal", reason: "Delivered: the agent is asking you something in its terminal. Answer it there." },
+  error: { words: "The agent stopped with an error", reason: "Delivered: the agent stopped with an error. Check its terminal." },
 };
 
 /** Whether the dispatcher is working now, by its deck-checked status. */

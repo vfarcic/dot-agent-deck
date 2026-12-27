@@ -32,7 +32,8 @@ export interface BriefTabState {
  * once; Refresh asks for a whole one. Nothing else here asks an agent for
  * anything: no timer, and no other agent. A Brief opened while its deck is not
  * answering does its one reading and asking when the deck answers again,
- * if it is still the selected tab.
+ * if it is still the selected tab. Once opened, it is still drawn behind the
+ * terminal, out of reach, so the page keeps what the user typed in it.
  */
 export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
   runtime: Pick<DeckRuntimeState, "getBrief" | "requestBrief">;
@@ -50,6 +51,10 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
   const [opening, setOpening] = useState<{ view: string }>();
   if (opening !== undefined && opening.view !== viewKey) setOpening(undefined);
   const selected = opening !== undefined && opening.view === viewKey;
+  /* The view Brief was opened in: kept while its pane stays on that agent, whichever tab is selected. */
+  const [openedIn, setOpenedIn] = useState<string>();
+  if (openedIn !== undefined && openedIn !== viewKey) setOpenedIn(undefined);
+  const opened = openedIn !== undefined && openedIn === viewKey;
   /* What the reading or asking of an opening, or of a Refresh with no page to hang its notice on, said when it failed. */
   const [failed, setFailed] = useState<{ opening: object; asked: boolean; why: string; gone: boolean }>();
   const failure = failed !== undefined && failed.opening === opening ? failed : undefined;
@@ -79,7 +84,10 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
     void read(opening, false);
   }, [askable, opening, paneId, read]);
 
-  const select = useCallback((on: boolean) => setOpening(on && viewKey !== undefined ? { view: viewKey } : undefined), [viewKey]);
+  const select = useCallback((on: boolean) => {
+    setOpening(on && viewKey !== undefined ? { view: viewKey } : undefined);
+    if (on) setOpenedIn(viewKey);
+  }, [viewKey]);
   const row = shown === undefined ? undefined : briefOf(briefs, view?.deckId, shown);
   const needsYou = agent !== undefined && connected && statusNeedsYou(agent.status);
   const controls = useMemo(() => (deckId === undefined ? undefined : briefs.controlsFor(deckId)), [briefs, deckId]);
@@ -98,7 +106,7 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
     const values = briefs.valuesFor(deckId);
     const setValue = briefs.setValueFor(deckId);
     /* No page of an agent that is gone, but still what the user pressed on it that may or may not have arrived. */
-    if (gone) return <>{goneNote}<FleetDeckBody views={{ dispatchers: [] }} controls={tabControls} values={values} setValue={setValue} /></>;
+    if (gone) return <>{goneNote}<FleetDeckBody behind={!selected} views={{ dispatchers: [] }} controls={tabControls} values={values} setValue={setValue} /></>;
     return (
       <>
         {!connected && (
@@ -111,6 +119,7 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
           <p className="overview-banner fleet-notice" role="alert" data-testid="brief-not-asked"><span>{failure.asked ? "This agent's Brief could not be read" : "The agent was not asked for a page"}: {displayText(failure.why, DISPLAY_LIMITS.message)}</span></p>
         )}
         <FleetDeckBody
+          behind={!selected}
           views={{ dispatchers: row ? [row] : [], ...(row?.stale !== undefined && connected ? { stale: row.stale } : {}) }}
           empty={connected && paneId !== undefined && (
             <div className="brief-empty">
@@ -134,7 +143,7 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
     );
   };
 
-  return { selected, tab: view === undefined ? undefined : { selected, select, needsYou, render } };
+  return { selected, tab: view === undefined ? undefined : { selected, opened, select, needsYou, render } };
 }
 
 /** The Brief the deck last showed of `agent`: its own by agent id, never one of another daemon process's agent with the same id. */

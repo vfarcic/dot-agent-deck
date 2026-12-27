@@ -29,7 +29,7 @@ const nothingToDismiss = (text: string) => (text === ""
   : `Nothing changed: no press of ${quotedText(text)} is waiting to be confirmed.`);
 
 /** What a Refresh says when the deck did not ask the agent again: an earlier request is still unanswered. */
-const FLEET_REFRESH_SKIPPED = "The dispatcher was not asked again: it has not answered the last request for a fresh page yet.";
+const FLEET_REFRESH_SKIPPED = "The agent was not asked again: it has not answered the last request for a fresh page yet.";
 /** Issue #2620 (review D6) — Press again on a press whose warning that its dispatcher stopped is gone. */
 const NOTHING_RESTART_AGAIN = "Nothing was sent: that warning is gone, so there is nothing to send again.";
 const REFERENCE_GONE = "That is no longer in the Brief, so nothing was opened.";

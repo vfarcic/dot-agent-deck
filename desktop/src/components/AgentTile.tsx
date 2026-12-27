@@ -159,7 +159,9 @@ export interface AgentTileBrief {
   select: (selected: boolean) => void;
   /** Whether the agent waits for the user in its terminal. */
   needsYou: boolean;
-  /** What the tab draws while it is selected, given how to go to the terminal. */
+  /** Whether the user opened Brief on this agent since its pane opened: its page is then kept behind the terminal, so what they typed or opened in it is there when they come back. */
+  opened: boolean;
+  /** What the tab draws, given how to go to the terminal. Behind the terminal (`selected` false) it takes no focus and sends nothing. */
   render: (openTerminal: () => void) => ReactNode;
 }
 
@@ -653,7 +655,7 @@ export function AgentTile({
             className={briefSelected ? "is-active" : undefined}
             role="tab"
             aria-selected={briefSelected}
-            aria-controls={briefSelected ? `${tabsId}-brief-panel` : undefined}
+            aria-controls={briefSelected || brief.opened ? `${tabsId}-brief-panel` : undefined}
             tabIndex={briefSelected ? 0 : -1}
             aria-label="Brief"
             title="Brief: the page this agent keeps for you"
@@ -739,8 +741,9 @@ export function AgentTile({
           )}
         </div>
       </div>
-      {brief && briefSelected && (
-        <div className="agent-brief" role="tabpanel" id={`${tabsId}-brief-panel`} aria-labelledby={`${tabsId}-brief`}>
+      {brief && (briefSelected || brief.opened) && (
+        /* Hidden without leaving the layout: a page's frame loses its document, and what was typed in it, when it is removed, and its height when it has no box. */
+        <div className={`agent-brief${briefSelected ? "" : " is-behind"}`} role="tabpanel" id={`${tabsId}-brief-panel`} aria-labelledby={`${tabsId}-brief`} inert={!briefSelected} aria-hidden={!briefSelected || undefined}>
           {brief.render(openTerminal)}
         </div>
       )}

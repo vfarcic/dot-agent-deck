@@ -148,7 +148,7 @@ export const FLEET_TOO_LONG = `This is longer than ${FLEET_LIMITS.sentText} char
 export function fleetLeadingCommandProblem(text: string): string | undefined {
   const leader = text.trimStart().charAt(0);
   if (leader !== "/" && leader !== "!" && leader !== "#") return undefined;
-  return `This would start with ${leader}, which the dispatcher's input box runs as a command instead of a message, so it cannot be sent. Start it with a word.`;
+  return `This would start with ${leader}, which the agent's input box runs as a command instead of a message, so it cannot be sent. Start it with a word.`;
 }
 
 /**
