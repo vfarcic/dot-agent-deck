@@ -223,6 +223,12 @@ impl InboxHub {
         self.save_team_work(None)
     }
 
+    /// The deck is about to let go of its agents, which go on without it.
+    pub(crate) fn note_stopping(&self) {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Whether this deck keeps its open tasks and unread reports.
     pub(crate) fn keeps_team_work(&self) -> bool {
         self.keeps_team_work
@@ -292,14 +298,24 @@ impl InboxHub {
                 matches!(message.from, crate::inbox::Sender::Deck { .. })
                     && message.subject == FIRST_PROMPT
             });
-            let units = reports.units.completed().map(|(id, entry)| {
+            // A closed unit's outcome is not kept. One whose pane is being
+            // restarted is, and so is each while the deck itself stops, which
+            // lets go of every agent (read after the agents, as it is set
+            // before they go); the next start leaves out what was closed.
+            let units = reports.units.completed().filter_map(|(id, entry)| {
                 let mut terminals = reports.units.generations_of(id);
+                let live = st.live_agent.as_ref();
+                let kept = terminals
+                    .iter()
+                    .any(|(pane, agent)| live.is_none_or(|live| live(pane, agent)))
+                    || reports.publications.values().any(|p| p.names_unit(id))
+                    || self.stopping.load(std::sync::atomic::Ordering::SeqCst);
                 terminals.sort();
-                FinishedUnit {
+                kept.then(|| FinishedUnit {
                     id: id.clone(),
                     terminals,
                     outcome: entry.clone(),
-                }
+                })
             });
             let coming = st.coming_tasks.iter().cloned();
             let mut work = TeamWork {
@@ -322,12 +338,14 @@ impl InboxHub {
     /// orchestrator is told of a task its worker had not
     /// confirmed. When what was left cannot be read, it is kept under another
     /// name and each of `orchestrators` is told. Only for agents that `live`
-    /// says are still here: pane, then agent. Blocking.
+    /// says are still here: pane, then agent. `units` is where each dispatched
+    /// unit reports from now, by its id. Blocking.
     pub(crate) fn restore_team_work(
         &self,
         dir: &Path,
         orchestrators: &[Recipient],
         live: &dyn Fn(&str, &str) -> bool,
+        units: &HashMap<String, (String, String)>,
     ) {
         let read = load(dir);
         let unreadable = read.is_err();
@@ -377,7 +395,8 @@ impl InboxHub {
         }
         let _ = self.lock().guarded_section(|_, reports| {
             for unit in &left.units {
-                for (pane, agent) in &unit.terminals {
+                // Its pane may have been restarted since this was saved.
+                for (pane, agent) in unit.terminals.iter().chain(units.get(&unit.id)) {
                     // One registered to report again keeps that.
                     if live(pane, agent) && reports.units.unit_of(pane, agent).is_none() {
                         reports.units.index(pane, agent, &unit.id);

@@ -23492,6 +23492,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a unit whose panes were closed before the restart.
 - **Platform coverage:** mac+linux.
 
+##### substrate/restart/079 — A report the deck recovered is saved before its answer.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** with the task that takes in a report cut off before and after the report was posted, what is on the volume when the agent is answered brings the report back under its id, and the same `work-done` is answered as taken.
+- **Does not assert:** a real agent running `work-done` again.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/080 — A finished unit is answered on the agent that took its pane over.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** with the unit saved as moved to the new agent and its outcome saved for the old one, the new agent's same `work-done` is answered as taken and a corrected one arrives as an update; a save in the middle of the pane's restart keeps the outcome.
+- **Does not assert:** a pane restart on a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/081 — A closed unit's outcome leaves the deck's file.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** closing one of two finished units leaves the other's outcome only; a save after the deck let go of its agents to stop still has it.
+- **Does not assert:** the outcome a running deck keeps in memory.
+- **Platform coverage:** mac+linux.
+
 ##### substrate/restart/073 — A team from a repository goes on after its deck is killed.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with the real CLI in each role's sandbox.
 - **Agent:** none; shells standing in for Pi.

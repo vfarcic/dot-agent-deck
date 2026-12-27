@@ -19,11 +19,12 @@ fn process(dir: &Path) -> Team {
     let team = team_on(deck(), "restarted");
     let registry = Arc::clone(team.registry());
     let orchestrators = [crate::inbox::Recipient::bound(&team.orch_pane, &team.orch)];
-    team.registry()
-        .inbox()
-        .restore_team_work(dir, &orchestrators, &|pane, agent| {
-            registry.agent_is_live_on_pane(agent, pane)
-        });
+    team.registry().inbox().restore_team_work(
+        dir,
+        &orchestrators,
+        &|pane, agent| registry.agent_is_live_on_pane(agent, pane),
+        &HashMap::new(),
+    );
     team
 }
 
@@ -137,7 +138,7 @@ async fn restart_072_nothing_is_kept_for_an_agent_that_is_gone() {
 
     let next = team_on(deck(), "restarted");
     let inbox = next.registry().inbox();
-    inbox.restore_team_work(dir.path(), &[], &|_, _| false);
+    inbox.restore_team_work(dir.path(), &[], &|_, _| false, &HashMap::new());
     assert!(inbox.open_tasks_of(&next.worker_pane).is_empty());
     assert_eq!(waiting(&next, &next.orch_pane), []);
     assert!(crate::inbox_hub::unread_messages(dir.path()).is_empty());
@@ -331,17 +332,14 @@ async fn restart_077_a_report_cut_off_by_the_restart_can_be_sent_again() {
     let (first, pane) = units(dir.path(), None).await;
     let marked = crate::task_completion::PAUSE_MARKED;
     let (reached, release) = first.registry.pause_at_for_test(marked);
-    let left = crate::test_temp::tempdir().unwrap();
     // What is on the volume while the report is taken in.
     let dies = async {
         reached.await.unwrap();
-        for file in std::fs::read_dir(dir.path()).unwrap() {
-            let file = file.unwrap();
-            std::fs::copy(file.path(), left.path().join(file.file_name())).unwrap();
-        }
+        let left = left_in(dir.path());
         release.send(()).unwrap();
+        left
     };
-    tokio::join!(report(&first, &pane, "It is done."), dies);
+    let (_, left) = tokio::join!(report(&first, &pane, "It is done."), dies);
 
     let (next, _) = units(left.path(), Some(&pane)).await;
     assert_eq!(
@@ -392,4 +390,128 @@ async fn restart_078_a_finished_unit_is_answered_and_can_correct_its_report() {
     let mut both = both;
     both.sort();
     assert_eq!(left, both);
+}
+
+/// What is on the volume in `dir` now, for a deck that dies here.
+fn left_in(dir: &Path) -> tempfile::TempDir {
+    let left = crate::test_temp::tempdir().unwrap();
+    for file in std::fs::read_dir(dir).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), left.path().join(file.file_name())).unwrap();
+    }
+    left
+}
+
+/// The ids of the finished units the file in `dir` holds.
+fn finished(dir: &Path) -> Vec<String> {
+    let mut ids: Vec<_> = crate::inbox_hub::finished_units(dir).into_iter().collect();
+    ids.sort();
+    ids
+}
+
+/// Scenario: The deck's own task that takes in a report stops halfway: once before the report is posted and once after. The deck settles it and tells the agent it was accepted. A deck that dies right after that answer posts the report to the dispatcher again and answers the agent's `work-done` as taken.
+#[spec("substrate/restart/079")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_079_a_report_the_deck_recovered_is_saved_before_its_answer() {
+    use crate::task_completion::{FAULT_COMMIT_RETURNED, FAULT_MARKED};
+    for seam in [FAULT_MARKED, FAULT_COMMIT_RETURNED] {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let (first, pane) = units(dir.path(), None).await;
+        first
+            .registry
+            .inject_fault_for_test(seam, TestFault::Panic("injected-079"));
+        let taken = report(&first, &pane, "It is done.").await;
+        let left = left_in(dir.path());
+        assert_eq!(taken.disposition, WorkDoneDisposition::Accepted, "{seam}");
+        let posted = mail(&first, BOSS);
+
+        let (next, _) = units(left.path(), Some(&pane)).await;
+        assert_eq!(mail(&next, BOSS), posted, "{seam}");
+        let again = report(&next, &pane, "It is done.").await;
+        assert_eq!(again.disposition, WorkDoneDisposition::AlreadyAccepted);
+    }
+}
+
+/// Scenario: A dispatched agent reported, and its pane is restarted. The deck dies while the new agent takes the pane over. After the deck's restart the new agent's `work-done` with the same report is answered as taken, and a corrected one reaches the dispatcher as an update.
+#[spec("substrate/restart/080")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_080_a_finished_unit_is_answered_on_the_agent_that_took_its_pane_over() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let (first, pane) = units(dir.path(), None).await;
+    report(&first, &pane, "It is done.").await;
+    let (reached, release) = first
+        .registry
+        .pause_at_sync_for_test(PAUSE_RESPAWN_BEFORE_PUBLISH);
+    let restarting = {
+        let (registry, pane) = (Arc::clone(&first.registry), pane.clone());
+        tokio::spawn(async move { registry.respawn_agent_for_pane(&pane, "cat").await })
+    };
+    tokio::task::spawn_blocking(move || reached.recv_timeout(std::time::Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .unwrap();
+    // A save in the middle of the restart keeps the outcome, too.
+    first.registry.inbox().keep_team_work();
+    let left = left_in(dir.path());
+    release.send(()).unwrap();
+    let successor = restarting.await.unwrap().unwrap();
+    // The unit moved to the new agent; the file with its outcome did not.
+    std::fs::copy(
+        dir.path().join("dispatched-units.json"),
+        left.path().join("dispatched-units.json"),
+    )
+    .unwrap();
+
+    let next = deck();
+    spawn_cat(&next.registry, BOSS);
+    // Ids count up, so the pane's second agent here has the saved id.
+    let predecessor = spawn_cat(&next.registry, &pane);
+    next.registry.close_agent(&predecessor).unwrap();
+    assert_eq!(spawn_cat(&next.registry, &pane), successor);
+    crate::team_restore::restore_work(&next.registry, left.path(), &[]);
+    let again = report(&next, &pane, "It is done.").await;
+    assert_eq!(again.disposition, WorkDoneDisposition::AlreadyAccepted);
+    let update = report(&next, &pane, "It is done, and tested.").await;
+    assert_eq!(update.disposition, WorkDoneDisposition::Accepted);
+    assert_eq!(update.update, Some(1));
+}
+
+/// Scenario: Two dispatched agents reported, and one is closed. The file on the deck's volume then holds the outcome of the open one only. A save after the deck let go of its agents to stop still has it.
+#[spec("substrate/restart/081")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_081_a_closed_units_outcome_leaves_the_file() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let (deck, open) = units(dir.path(), None).await;
+    let boss = deck.registry.pane_current_agent_id(BOSS).unwrap();
+    let closed = dispatch_single(&deck, "gadget", BOSS, &boss).await;
+    let closed = closed.delivery_pane_id;
+    report(&deck, &open, "It is done.").await;
+    report(&deck, &closed, "It is done, too.").await;
+    assert_eq!(finished(dir.path()).len(), 2);
+
+    let agent = deck.registry.pane_current_agent_id(&closed).unwrap();
+    let records = deck.registry.agent_records();
+    let record = records.iter().find(|record| record.id == agent);
+    let state = Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+    crate::daemon_protocol::stop_agent_steps(
+        &agent,
+        record,
+        Some(&closed),
+        &deck.registry,
+        &state,
+        &tokio::sync::broadcast::channel(16).0,
+        crate::dispatched_units::EndReason::Stopped,
+    )
+    .await
+    .unwrap();
+    let left: Vec<_> = {
+        let units = deck.registry.dispatched_units();
+        units.live().map(|unit| unit.id.clone()).collect()
+    };
+    assert_eq!(left.len(), 1);
+    assert_eq!(finished(dir.path()), left);
+
+    deck.registry.shutdown_all();
+    deck.registry.inbox().check_team_work().unwrap();
+    assert!(finished(dir.path()).contains(&left[0]));
 }

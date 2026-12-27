@@ -23089,7 +23089,7 @@ mod tests {
         let kept = tempfile::tempdir().unwrap();
         registry
             .inbox()
-            .restore_team_work(kept.path(), &[], &|_, _| true);
+            .restore_team_work(kept.path(), &[], &|_, _| true, &HashMap::new());
         let file = kept.path().join("team-work.json");
         let orch = stand_in_in(&registry, "full-orch", Some(&cwd));
         stand_in_in(&registry, "full-worker", Some(&cwd));

@@ -913,9 +913,17 @@ pub(crate) fn restore_work(
         };
         registry.register_dispatch_return(pane, agent, &unit.id, caller, None);
     }
+    let units = {
+        let units = registry.dispatched_units();
+        let terminals = units.live().map(|unit| {
+            let (pane, agent) = unit.kind.terminal();
+            (unit.id.clone(), (pane.to_string(), agent.to_string()))
+        });
+        terminals.collect()
+    };
     registry
         .inbox()
-        .restore_team_work(dir, orchestrators, &live);
+        .restore_team_work(dir, orchestrators, &live, &units);
 }
 
 #[cfg(unix)]

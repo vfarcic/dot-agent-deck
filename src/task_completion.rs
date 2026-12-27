@@ -725,6 +725,9 @@ async fn supervise(
             unit_id.as_deref(),
         )
         .await;
+        if completion.is_some() {
+            keep_team_work(&registry).await;
+        }
         // The settled answer is handed over first (D12 rule 11), or the
         // oneshot dropped with no value, which reads unconfirmed; only then
         // what the settlement owes runs, in a task of its own so a helper
@@ -744,6 +747,13 @@ async fn supervise(
         }
     });
     from_supervisor.await.unwrap_or(Completion::Unconfirmed)
+}
+
+/// PRD #2662 M9f: on a cluster deck, what a report came to is saved before
+/// its worker is answered.
+async fn keep_team_work(registry: &Arc<AgentPtyRegistry>) {
+    let keeping = Arc::clone(registry);
+    let _ = tokio::task::spawn_blocking(move || keeping.inbox().keep_team_work()).await;
 }
 
 /// A report's producer and recipient, captured before the save task takes
@@ -1121,9 +1131,7 @@ async fn save(
             .and_then(|recipient| recipient.agent_id.as_deref()),
     );
     let completion = committed(outcome, &claimed.mode).unwrap_or(Completion::Unconfirmed);
-    // PRD #2662 M9f: on a cluster deck, before the worker is answered.
-    let keeping = Arc::clone(&registry);
-    let _ = tokio::task::spawn_blocking(move || keeping.inbox().keep_team_work()).await;
+    keep_team_work(&registry).await;
     let _ = handed.send(completion);
     // Only after the handover: the wakes and the owed notices.
     let _ = registry.fault_point(FAULT_AFTER_HANDOVER);

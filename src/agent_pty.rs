@@ -26083,6 +26083,7 @@ impl AgentPtyRegistry {
     /// SIGKILL every agent and drain the registry. Idempotent.
     pub fn shutdown_all(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
+        self.inbox().note_stopping();
         self.leave_remote_agents();
         let agents = self.drain_children_for_shutdown();
         Self::force_kill_and_reap_all(agents);
@@ -26114,6 +26115,7 @@ impl AgentPtyRegistry {
         // is stopped, so the next start does not take it for a crash after
         // an automatic restore.
         self.auto_restore.record_stopped();
+        self.inbox().note_stopping();
         self.leave_remote_agents();
         let mut agents = self.drain_children_for_shutdown();
         // PRD #2662 M2: the bound phase 4 waits within, the same one the

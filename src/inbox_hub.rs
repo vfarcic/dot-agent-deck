@@ -892,6 +892,8 @@ pub struct InboxHub {
     team_work: Mutex<Option<team_work::TeamWorkFile>>,
     /// Whether [`Self::team_work`] is set, read without waiting for a write.
     keeps_team_work: std::sync::atomic::AtomicBool,
+    /// Whether the deck stops ([`Self::note_stopping`]).
+    stopping: std::sync::atomic::AtomicBool,
     /// Woken whenever a deadline may have moved, so the ticker re-plans.
     changed: Arc<Notify>,
     /// U1 (R2-fix3): whether the ticker's [`Self::tick`] is running on the
@@ -1128,6 +1130,7 @@ impl InboxHub {
             state_dir: Mutex::new(None),
             team_work: Mutex::new(None),
             keeps_team_work: std::sync::atomic::AtomicBool::new(false),
+            stopping: std::sync::atomic::AtomicBool::new(false),
             changed: Arc::new(Notify::new()),
             clock_io: std::sync::Mutex::new(ClockIo::default()),
             keepalive,

@@ -8771,6 +8771,12 @@ pub(crate) async fn stop_agent_steps(
             if let Some(record) = stopping_record {
                 end_unit_if_last_pane(record, registry, Some(state), end_reason).await;
             }
+            // PRD #2662 M9g: a cluster deck forgets a closed unit's report.
+            if registry.inbox().keeps_team_work() && !registry.is_shutting_down() {
+                let registry = registry.clone();
+                let _ =
+                    tokio::task::spawn_blocking(move || registry.inbox().keep_team_work()).await;
+            }
             Ok(())
         }
         Err(msg) => {
