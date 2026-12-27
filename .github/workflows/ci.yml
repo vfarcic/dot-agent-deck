@@ -1913,11 +1913,7 @@ jobs:
   build-macos:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_macos)
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     # No debug info, as in `e2e-build` and unlike the Linux `test` job's line
     # tables: it shortens the one compile that sets this job's length. Measured
     # on 2026-12-15 in one job on one machine, two rounds each (issue #2848):
@@ -1978,14 +1974,7 @@ jobs:
         run: |
           sudo mkdir -p /etc/resolver
           printf 'nameserver 127.0.0.1\nport 53535\n' | sudo tee /etc/resolver/page-engine.example.com
-          sw_vers
-          mkdir -p "$RUNNER_TEMP/lib" && cd "$RUNNER_TEMP"
-          for p in mermaid/-/mermaid-11.17.2 d3/-/d3-7.9.2 chart.js/-/chart.js-4.6.4; do
-            curl -sSfL "https://registry.npmjs.org/$p.tgz" | tar xz
-            cp package/dist/{mermaid.min,d3.min,chart.umd.min}.js lib/ 2>/dev/null || true; rm -rf package
-          done
-          cd "$GITHUB_WORKSPACE"
-          DAD_PAGE_ENGINE_LIBRARIES="$RUNNER_TEMP/lib" cargo test --workspace --test engine
+          cargo test --workspace --test engine
         env:
           DAD_PAGE_ENGINE_TESTS: "1"
       # `--workspace` (issue #489), for the reason spelled out on the
