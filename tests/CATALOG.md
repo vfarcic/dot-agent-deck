@@ -20405,6 +20405,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** a real terminal failing a write, or what a real agent shows for the cut text.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/typed/031 — A press waits for the check that holds an empty box, and reaches the inbox if it never ends.
+- **Layer:** L2 native composer, real daemon, hooks and attach, lane 1 (`tests/e2e_typed_delivery.rs`, test names starting `typed_031_`), with the pane's input held through the `e2e-composer-control` verb's `fence`.
+- **Agent:** synthetic Claude Code dispatcher with an empty box on screen.
+- **Asserts:** a message sent while the input is held waits as `cannot_check_input` for two seconds, is not taken up to type and given back meanwhile, and once the input is released arrives as one exact pasted turn and reads delivered. With the input never released and the bound shortened to 2 s, the message is in the dispatcher's inbox once, not before the bound, and nothing is typed.
+- **Does not assert:** why a real check might not end (the fence is closed by the test, not by a probe), or a real agent.
+- **Platform coverage:** linux.
+
 ##### fleet-view/typed/020 — Check again's status lookup reads a press and never sends it.
 - **Layer:** L2 native composer, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_press_status.rs`).
 - **Agent:** synthetic Claude Code dispatcher.

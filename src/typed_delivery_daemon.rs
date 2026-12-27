@@ -509,6 +509,10 @@ enum ComposerSource {
     /// Something entered the box and the deck has no check that could read
     /// it.
     InputHold,
+    /// The box reads empty, but the agent's input is held: a check of the box
+    /// hasn't ended, or input is still on its way to the agent
+    /// ([`AgentPtyRegistry::typed_input_held`]).
+    InputHeld,
 }
 
 /// The facts one admission reads for `agent_id` in `pane_id`, and whether a
@@ -637,6 +641,18 @@ async fn read_facts(
             }
             (ComposerReading::CannotCheck, ComposerSource::Screen)
         }
+    };
+    // PRD #3014: a check's empty read applies before the check ends, and the
+    // typing refuses while the check still holds the agent's input. The press
+    // waits for it here, as the doorbell's ring does: taken up and given back
+    // on each turn instead, it never waited long enough on one reason to go
+    // to the inbox, so a check that never ended held it for good.
+    let (composer, source) = if composer == ComposerReading::ProvenEmpty
+        && registry.typed_input_held(pane_id, agent_id)
+    {
+        (ComposerReading::CannotCheck, ComposerSource::InputHeld)
+    } else {
+        (composer, source)
     };
     if screen.is_some_and(|s| s.dialog) && status == StatusClass::Idle {
         status = StatusClass::NotReady;
@@ -1026,6 +1042,13 @@ async fn drive_one(
                 decisions.note_refusal(&first.id, &pane, &agent, why);
             }
         }
+        let input_held =
+            reason == WaitReason::CannotCheckInput && read.source == ComposerSource::InputHeld;
+        if input_held {
+            // The doorbell's own check of the box: it asks nothing while one
+            // is running, and the retry of one that got no answer once due.
+            registry.composer_probe_tick(&pane, &agent);
+        }
         if store.set_waiting(&pane, &agent, reason) {
             ring_ledgers(registry, &pane, &agent);
         }
@@ -1033,6 +1056,9 @@ async fn drive_one(
             .inbox_post_due(&first.id, std::time::Instant::now())
             .is_some()
         {
+            if input_held {
+                registry.log_typed_input_held(&pane, &agent, &first.id);
+            }
             handoffs.add(spawn_inbox_handoff(registry, typing, key, first.clone()));
         }
         return;

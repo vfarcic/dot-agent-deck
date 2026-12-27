@@ -2106,6 +2106,55 @@ impl AgentPtyRegistry {
         })
     }
 
+    /// PRD #3014: whether `agent_id`'s input in `pane_id` is held now: a check
+    /// of the box still holds the pane's fence, or input the deck took hasn't
+    /// finished on its way to the agent. [`Self::type_press`] types nothing
+    /// then, whatever the screen shows. A check's empty read applies before
+    /// the check ends (see `tick_probe`), so the box can read empty meanwhile.
+    pub(crate) fn typed_input_held(&self, pane_id: &str, agent_id: &str) -> bool {
+        // Cloned out, so neither lock is taken under the registry's.
+        let held = {
+            let inner = self.inner.lock();
+            inner
+                .agents
+                .get(agent_id)
+                .filter(|agent| agent.pane_id_env.as_deref() == Some(pane_id))
+                .map(|agent| (Arc::clone(&agent.gate), Arc::clone(&agent.ingress)))
+        };
+        held.is_some_and(|(gate, ledger)| gate.gate.status().fenced || ledger.any_outstanding())
+    }
+
+    /// PRD #3014: log what holds `agent_id`'s input, once a press has waited
+    /// on it for as long as a press waits: the fence, the input still on its
+    /// way, and the check's own stage. Numbers and states only, no text.
+    pub(crate) fn log_typed_input_held(&self, pane_id: &str, agent_id: &str, delivery_id: &str) {
+        let held = {
+            let inner = self.inner.lock();
+            inner.agents.get(agent_id).map(|agent| {
+                (
+                    Arc::clone(&agent.gate),
+                    Arc::clone(&agent.ingress),
+                    Arc::clone(&agent.bus),
+                )
+            })
+        };
+        let Some((gate, ledger, bus)) = held else {
+            return;
+        };
+        let status = gate.gate.status();
+        tracing::warn!(
+            target: "doorbell",
+            pane_id = %pane_id,
+            agent_id = %agent_id,
+            delivery_id = %delivery_id,
+            fenced = status.fenced,
+            held_ops = status.held_ops,
+            outstanding = ledger.marks().outstanding,
+            segments = ?bus.input().segments_view(Instant::now()),
+            "typed press: the agent's input stayed held; sending the press to its inbox"
+        );
+    }
+
     /// Issue #2385: whether `agent_id`'s latest clean frame shows a turn
     /// still running ([`crate::doorbell_screen::turn_running`]). `false` with
     /// no clean frame or no profile to read it with, where a ring is refused
@@ -2353,8 +2402,11 @@ impl AgentPtyRegistry {
         // A check of the input box holds the pane's input: a line queued now
         // would be refused at the writer, and its queueing would mark the
         // box touched for nothing.
+        // The box isn't known to hold anything, so the reason isn't its text
+        // (`typed_input_held`, which the driver asks before it types, catches
+        // a check that was already running).
         if guard.fenced() {
-            return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
+            return TypeOutcome::NotTyped(WaitReason::CannotCheckInput);
         }
         // E2E interleave seam (`fleet-view/typed/021`): admitted on the
         // screen's view of the box, the writer held, nothing written, so a

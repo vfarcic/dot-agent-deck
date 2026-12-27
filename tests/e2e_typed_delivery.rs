@@ -674,6 +674,96 @@ fn typed_025_a_press_the_deck_cannot_check_reaches_the_inbox_after_the_bound() {
     assert!(turns(&f).is_empty(), "nothing was typed: {:?}", turns(&f));
 }
 
+/// How many times the deck took the press up to type it and gave it back.
+fn gave_back(f: &Fixture) -> Vec<String> {
+    f.log_text()
+        .lines()
+        .filter(|l| l.contains("typed press") && l.contains("outcome=NotTyped"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Scenario: Hold an idle dispatcher's input the way a check of its input box does, with the box empty on screen, then send it a message from its Brief. The message waits as cannot_check_input, never as input_not_empty, and the deck does not take it up to type over and over; once the input is let go the message arrives as one exact turn and reads delivered.
+#[test]
+#[spec("fleet-view/typed/031")]
+fn typed_031_a_press_waits_for_the_check_that_holds_an_empty_box() {
+    let f = fixture();
+    f.control("fence");
+    let shown = "Brief message during a check";
+    let result = accepted(&request(&f, message(&f, shown), "typed-during-check"));
+    let id = result["delivery_id"].as_str().unwrap();
+    wait_state(&f, id, "waiting", Some("cannot_check_input"));
+    // Nothing should happen here, so this watches for it.
+    let changed = common::wait_until(Duration::from_secs(2), || {
+        let d = delivery(&f, id);
+        d["typed_state"] != "waiting" || d["wait_reason"] != "cannot_check_input"
+    });
+    assert!(
+        !changed,
+        "the press keeps waiting for the check: {}",
+        delivery(&f, id)
+    );
+    assert!(
+        gave_back(&f).is_empty(),
+        "a press isn't taken up while a check holds the box: {:#?}",
+        gave_back(&f)
+    );
+    assert!(turns(&f).is_empty(), "nothing was typed: {:?}", turns(&f));
+    f.control("release");
+    assert_turns(&f, &[shown.to_owned()]);
+    wait_state(&f, id, "delivered", None);
+    assert_paste(&f, shown);
+}
+
+/// Scenario: Hold an idle dispatcher's input the way a check that never ends does, with the box empty on screen, and send it a message from its Brief. Once the daemon's shortened bound has passed the message is in the dispatcher's inbox exactly once, instead of waiting for good, and nothing is typed.
+#[test]
+#[spec("fleet-view/typed/031")]
+fn typed_031_a_press_behind_a_check_that_never_ends_reaches_the_inbox() {
+    const BOUND: Duration = Duration::from_secs(2);
+    let bound_ms = BOUND.as_millis().to_string();
+    let env = [
+        ENV[0],
+        (
+            dot_agent_deck::typed_delivery::ENV_CANNOT_CHECK_INBOX_AFTER_MS,
+            bound_ms.as_str(),
+        ),
+    ];
+    let f = Fixture::dispatcher("claude", &env);
+    f.hook_event("session_start");
+    f.hook_event("idle");
+    f.control("fence");
+    let before = f.input();
+    let shown = "Brief message behind an endless check";
+    let asked = std::time::Instant::now();
+    let result = accepted(&request(&f, message(&f, shown), "typed-endless-check"));
+    let id = result["delivery_id"].as_str().unwrap();
+    assert!(
+        inbox_view::wait_for(
+            &f.daemon.attach_socket,
+            PANE,
+            shown,
+            Duration::from_secs(30)
+        ),
+        "a press behind a check that never ends must reach the inbox; delivery {}; screen {}; admission decisions {:#?}; given back {} times",
+        delivery(&f, id),
+        f.screen(),
+        decisions(&f),
+        gave_back(&f).len()
+    );
+    assert!(
+        asked.elapsed() >= BOUND,
+        "the inbox post waits for the bound: {:?}",
+        asked.elapsed()
+    );
+    assert_eq!(
+        inbox_view::count_containing(&f.daemon.attach_socket, PANE, shown),
+        1,
+        "posted to the inbox once"
+    );
+    f.stable(&before);
+    assert!(turns(&f).is_empty(), "nothing was typed: {:?}", turns(&f));
+}
+
 /// Scenario: Press a Fleet button while its dispatcher is thinking. Fleet says it is waiting for the busy agent and nothing reaches the composer until an idle hook releases one turn.
 #[test]
 #[spec("fleet-view/typed/003")]
