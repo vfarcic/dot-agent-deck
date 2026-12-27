@@ -877,8 +877,7 @@ mod tests {
             let err = tokio::time::timeout(Duration::from_secs(5), listener.accept())
                 .await
                 .expect("a failed creation fails the accept at once")
-                .err()
-                .expect("no instance, no accept");
+                .expect_err("no instance, no accept");
             assert!(err.to_string().contains("injected"), "{err}");
         }
         accept_one(&listener, &endpoint)

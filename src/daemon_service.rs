@@ -1925,8 +1925,10 @@ mod tests {
             .unwrap_or(&out.stdout);
         let registered = if stdout.iter().filter(|b| **b == 0).count() * 4 > stdout.len() {
             let units: Vec<u16> = stdout
-                .chunks_exact(2)
-                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|unit| u16::from_le_bytes(*unit))
                 .collect();
             String::from_utf16_lossy(&units)
         } else {

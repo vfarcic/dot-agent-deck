@@ -94,6 +94,7 @@ fn stand_in_that_leaves_a_process() {
     let Some(dir) = stand_in_dir() else {
         return;
     };
+    #[allow(clippy::zombie_processes, reason = "it has to outlive this one")]
     let left = background(0).expect("a background process");
     let left = Process::of(left.id()).expect("the process it left");
     publish(&dir, "grandchild", &left.to_string());

@@ -175,6 +175,7 @@ fn stand_in_agent() {
         .expect("open the starts");
     writeln!(starts, "{start}").expect("write the start down");
     if std::env::var_os(LEAVES).is_some() {
+        #[allow(clippy::zombie_processes, reason = "it has to outlive this one")]
         let left = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "stand_in_left_behind", "--nocapture"])
             .env(LEFT, "1")
