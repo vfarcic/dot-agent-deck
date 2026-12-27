@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { FLEET_CONTROL_UNCERTAIN, fleetForgottenWords, fleetDecisionOf, fleetDecisionTaken, fleetDecisionWaiting, fleetHoldRefusal, fleetHoldWay, fleetPageStageOf, fleetPageTargetOf, fleetPressHeld, fleetPressUncertain, fleetReferenceOf, parsedFleetView, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetKeptPressStage, type FleetPageButtonPress, type FleetPressState, type FleetRefreshBy } from "../components/FleetView";
 import { fleetErrorWords, fleetRefusalCode, isFleetControlUnanswered, isTypedUnanswered, newFleetRequestId } from "../lib/bridge";
 import { fleetStructuredKey } from "../lib/fleetPressHold";
-import { createFleetPressStore, fleetPageKey, type FleetControlIdentity } from "../lib/fleetPresses";
+import { createFleetPressStore, fleetPageKey, type FleetControlIdentity, type FleetLostPress } from "../lib/fleetPresses";
 import { FLEET_PAGE_COMPONENT, fleetPageTargetKey, fleetWebAddress } from "../lib/fleetPage";
 import { fleetPressTaken, fleetTypedNotSent, type FleetPressAnswered } from "../lib/fleetPageListing";
 import { quotedText } from "../lib/displayText";
@@ -44,6 +44,9 @@ export interface FleetViewState {
   /** What the user picked or typed in one agent's inputs, by path. */
   valuesFor: (deckId: string) => (dispatcherPaneId: string) => ReadonlyMap<string, unknown>;
   setValueFor: (deckId: string) => (dispatcherPaneId: string, path: string, value: unknown) => void;
+  /** Every deck's presses not confirmed when their agent stopped, and dismissing one, which sends nothing. */
+  lostPresses: readonly FleetLostPress[];
+  dismissLostPress: (deckId: string, requestId: string) => void;
 }
 
 type FleetRuntime = Pick<DeckRuntimeState, "briefViews" | "getBrief" | "requestBrief" | "sendFleetControl" | "cancelTypedPress" | "typedPressStatus" | "fleetPresses" | "fleet" | "openWebPage">;
@@ -578,6 +581,8 @@ export function useFleetView({ runtime, openAgent, openReference }: {
     controlsFor,
     valuesFor,
     setValueFor,
+    lostPresses: store.lost(),
+    dismissLostPress: store.dismissLost,
   };
 }
 

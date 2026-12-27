@@ -150,8 +150,10 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
         const at = attempts.current += 1;
         return controls.refresh(dispatcherPaneId, { agentId, incarnation, answered: (answer) => { if (attempts.current === at) setAttempt({ opening, asked: answer !== undefined && outstanding(answer) }); } });
       },
-      /* This agent's own, also once it ended: no other agent's Brief shows them, whoever has its pane or its id now. */
-      restartLost: () => (controls.restartLost?.() ?? []).filter((entry) => fleetLostTo(entry, shown)),
+      /* This pane's own, whichever agent has it now: no other pane's Brief shows them. One made to an earlier agent of the pane names it. */
+      restartLost: () => (controls.restartLost?.() ?? [])
+        .filter((entry) => entry.dispatcherPaneId === shown.paneId)
+        .map((entry) => (fleetLostTo(entry, shown) ? { ...entry, agentName: undefined } : entry)),
       ...(needsYou ? { openTerminal } : {}),
     };
     const values = briefs.valuesFor(deckId);

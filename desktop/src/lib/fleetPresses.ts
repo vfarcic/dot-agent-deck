@@ -73,9 +73,11 @@ export type FleetForgotten = "unknown" | "restarted" | "unsupported";
 export interface FleetLostPress {
   deckId: string;
   dispatcherPaneId: string;
-  /** The agent it was made to, and the daemon process that ran it (`""` when not known): only that agent's Brief shows it ({@link fleetLostTo}). */
+  /** The agent it was made to, and the daemon process that ran it (`""` when not known): the warning names it where another agent has the pane now ({@link fleetLostTo}). */
   agentId: string;
   incarnation: string;
+  /** What that agent was called, when a listing said. */
+  agentName?: string;
   requestId: string;
   /** The control it pressed: Press again prefers the control of the same id in the view now shown. */
   sourceComponentId: string;
@@ -273,7 +275,12 @@ function otherProcess(one: string | undefined, other: string | undefined): boole
   return one !== undefined && one !== "" && other !== undefined && other !== "" && one !== other;
 }
 
-/** Whether `lost` was made to `agent`: the same agent id of the same daemon process, since another agent can take its pane, and a restarted daemon gives its ids out again. */
+/**
+ * Whether `lost` was made to `agent`: the same agent id of the same daemon
+ * process, since another agent can take its pane, and a restarted daemon gives
+ * its ids out again. It decides only whether the warning names the agent:
+ * which Brief shows the warning goes by the deck and the pane.
+ */
 export function fleetLostTo(lost: Pick<FleetLostPress, "agentId" | "incarnation">, agent: { id: string; incarnation?: string }): boolean {
   return lost.agentId === agent.id && !otherProcess(lost.incarnation, agent.incarnation);
 }
@@ -334,6 +341,9 @@ export function createFleetPressStore(): FleetPressStore {
   const listings = new Map<string, FleetViews>();
   /* Each agent's row in them, and when it arrived: a read of another agent's Brief says nothing about this one's presses. By deck, then pane and agent. */
   const arrivals = new Map<string, Map<string, { row: FleetDispatcher; at: number }>>();
+  /* What each agent was called when last listed, by deck, then pane, agent and daemon process: a press outlives its agent's row. */
+  const names = new Map<string, Map<string, string>>();
+  const nameKey = (pane: string, agentId: string, incarnation: string | undefined) => JSON.stringify([pane, agentId, incarnation ?? ""]);
   /* What `listingsOf` last answered. */
   let briefs: Readonly<Record<string, FleetViews>> = {};
   /* PRD #2737 (PR #2759 review) — the Not sent page receipts the user dismissed, by deck. */
@@ -542,6 +552,7 @@ export function createFleetPressStore(): FleetPressStore {
         for (const deckId of [...listings.keys()]) if (!decks.has(deckId)) {
           listings.delete(deckId);
           arrivals.delete(deckId);
+          names.delete(deckId);
         }
         for (const page of [...pageButtons.keys()]) {
           const owner = pageOwner(page);
@@ -559,6 +570,9 @@ export function createFleetPressStore(): FleetPressStore {
       for (const [deckId, views] of Object.entries(arrived ?? {})) {
         if (listings.get(deckId) === views) continue;
         listings.set(deckId, views);
+        const called = names.get(deckId) ?? new Map<string, string>();
+        for (const row of views.dispatchers) called.set(nameKey(row.dispatcherPaneId, row.agentId, row.incarnation), row.name);
+        names.set(deckId, called);
         const before = arrivals.get(deckId);
         arrivals.set(deckId, new Map(views.dispatchers.map((row) => {
           const key = agentKey(row.dispatcherPaneId, row.agentId);
@@ -584,9 +598,10 @@ export function createFleetPressStore(): FleetPressStore {
         if (row !== undefined && !otherProcess(owner.incarnation, row.incarnation)) continue;
         const listed = listedIn(views);
         const open = [...kept.values()].filter((press) => fleetPressMayArrive(press) && !listed.has(press.requestId));
+        const agentName = names.get(owner.deckId)?.get(nameKey(owner.pane, owner.agentId, owner.incarnation));
         if (warn(open.map((press) => {
           const button = fleetPressButton(press);
-          return { deckId: owner.deckId, dispatcherPaneId: owner.pane, agentId: owner.agentId, incarnation: owner.incarnation, requestId: press.requestId, sourceComponentId: owner.componentId, ...(button !== undefined ? { button } : {}), text: press.text };
+          return { deckId: owner.deckId, dispatcherPaneId: owner.pane, agentId: owner.agentId, incarnation: owner.incarnation, ...(agentName ? { agentName } : {}), requestId: press.requestId, sourceComponentId: owner.componentId, ...(button !== undefined ? { button } : {}), text: press.text };
         }))) dirty = true;
         pageButtons.delete(page);
         pageViews.delete(page);

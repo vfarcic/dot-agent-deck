@@ -32,6 +32,7 @@ import { DISPLAY_LIMITS, deckName, displayActivity, displayText, sanitizeText } 
 import { localUpgradeAtStart, upgradeKindOf } from "./lib/upgrade";
 import { useBriefTab } from "./hooks/useBriefTab";
 import { useDeckRuntime } from "./hooks/useDeckRuntime";
+import { FleetLostPressBanner } from "./components/FleetView";
 import { useFleetView } from "./hooks/useFleetView";
 import { useDesktopSettings, type DesktopSettingsState } from "./hooks/useDesktopSettings";
 import { useQuestionNotifications } from "./hooks/useQuestionNotifications";
@@ -707,6 +708,17 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const briefs = useFleetView({ runtime, openAgent: openBriefAgent, openReference: openBriefReference });
   const fleetBriefs = briefs.viewsOf;
   const briefTab = useBriefTab({ runtime, briefs, view: agentView, deck: paneDeck, agent: paneAgent, shown: paneAgentShown });
+  /*
+   * The presses never confirmed whose pane is gone, for the Dashboard: their
+   * deck answers and lists no agent in it. A pane that exists shows them in
+   * its own Brief. None while a pane is open over the Dashboard, so another
+   * agent's Brief is never beside one.
+   */
+  const orphanedPresses = agentView !== undefined ? [] : briefs.lostPresses.flatMap((entry) => {
+    const deck = runtime.fleet.find(({ connection }) => connection.deckId === entry.deckId);
+    if (deck === undefined || deck.connection.status !== "connected" || deck.agents.some((agent) => agent.paneId === entry.dispatcherPaneId)) return [];
+    return [{ entry, deck: runtime.fleet.length > 1 ? deckName(deck.connection) : undefined }];
+  });
   /* Whether the open pane stays for its Brief although its agent is gone. */
   const briefKeepsPane = briefTab.selected && paneAgentShown !== undefined;
   /**
@@ -888,7 +900,10 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const openAgent = agentView ? { deckId: agentView.deckId, agentId: agentView.agentId, ...(viewBound(agentView) ? { incarnation: agentView.incarnation } : {}) } : undefined;
   const screenNode = (
       <>
-        <AgentOverview runtime={runtime} settings={settings} onNavigate={setView} agentPaneOpen={agentView !== undefined} agentPane={openAgent} paneSteps={paneSteps} onConfirmationChange={setConfirmationOpen} onNewAgentChange={setNewAgentOpen} notice={noticeOf(selfUpgrade) !== dismissedSelfUpgrade ? <SelfUpgradeBanner check={selfUpgrade} onOpen={openSelfUpgrade} onDismiss={() => setDismissedSelfUpgrade(noticeOf(selfUpgrade))} /> : undefined} selfUpgrade={{ check: selfUpgrade, api: selfUpgradeApi, onClosed: recheckSelfUpgrade }} />
+        <AgentOverview runtime={runtime} settings={settings} onNavigate={setView} agentPaneOpen={agentView !== undefined} agentPane={openAgent} paneSteps={paneSteps} onConfirmationChange={setConfirmationOpen} onNewAgentChange={setNewAgentOpen} notice={<>
+          {noticeOf(selfUpgrade) !== dismissedSelfUpgrade && <SelfUpgradeBanner check={selfUpgrade} onOpen={openSelfUpgrade} onDismiss={() => setDismissedSelfUpgrade(noticeOf(selfUpgrade))} />}
+          {orphanedPresses.map(({ entry, deck }) => <FleetLostPressBanner key={`${entry.deckId}\u0000${entry.requestId}`} entry={entry} deck={deck} onDismiss={() => briefs.dismissLostPress(entry.deckId, entry.requestId)} />)}
+        </>} selfUpgrade={{ check: selfUpgrade, api: selfUpgradeApi, onClosed: recheckSelfUpgrade }} />
         {/*
           The overview mounts no terminal of its own (PRD #745's commitment), so
           there is no tile here to promote and the pane is a sibling of the

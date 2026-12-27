@@ -2674,6 +2674,7 @@ function RestartLostLine({ entry, dispatcher, values, controls, pageElements }: 
   const shown = clampText(entry.text, FLEET_LIMITS.sentText);
   return (
     <div className="fleet-delivery is-uncertain" data-testid="fleet-view-restart-lost-entry">
+      {entry.agentName !== undefined && <span>Pressed for {displayText(entry.agentName, DISPLAY_LIMITS.name)}, which had this pane before.</span>}
       <span>{fleetRestartLostWords()}</span>
       <span className="fleet-delivery-text"><ExactText text={shown} /></span>
       <ExactTextNote text={shown} />
@@ -2703,6 +2704,27 @@ function RestartLostLines({ entries, dispatcher, values, controls, pageElements,
   return (
     <div className="fleet-restart-lost" role="status" data-testid={testId}>
       {entries.map((entry) => <RestartLostLine key={entry.requestId} entry={entry} dispatcher={dispatcher} values={values} controls={controls} pageElements={pageElements} />)}
+    </div>
+  );
+}
+
+/**
+ * PRD #3014 — the Dashboard's notice of a press not confirmed when its agent
+ * stopped and whose pane is gone, so no Brief can show it: the agent, the
+ * exact text and a Dismiss that sends nothing. `deck` names the deck when
+ * there is more than one. No Press again: there is no agent to send it to.
+ */
+export function FleetLostPressBanner({ entry, deck, onDismiss }: { entry: FleetLostPress; deck?: string; onDismiss: () => void }) {
+  const name = displayText(entry.agentName ?? "", DISPLAY_LIMITS.name) || "an agent";
+  const shown = clampText(entry.text, FLEET_LIMITS.sentText);
+  return (
+    <div className="overview-banner fleet-lost-press" role="status" data-testid="overview-lost-press">
+      <div>
+        <span>Not confirmed: {name}{deck !== undefined ? ` on ${deck}` : ""} stopped before this press was confirmed, and its pane is gone. It may or may not have got it:</span>{" "}
+        <span className="fleet-delivery-text"><ExactText text={shown} /></span>{" "}
+        <ExactTextNote text={shown} />
+      </div>
+      <button type="button" aria-label="Dismiss" title="Sends nothing." onClick={onDismiss}><X size={13} aria-hidden="true" /></button>
     </div>
   );
 }
