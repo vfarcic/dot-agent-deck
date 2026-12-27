@@ -682,6 +682,7 @@ fn fetch_one_shot<W: Write>(
         doorbell: None,
         doorbell_ring: None,
         doorbell_prompt: None,
+        prompt_key: None,
         adapter_integration: None,
         rx: None,
         hook_integration: crate::inbox_oneshot::declared_hook_integration(),
@@ -909,6 +910,7 @@ fn fetch_with(
         doorbell: doorbell.map(str::to_string),
         doorbell_ring: None,
         doorbell_prompt: None,
+        prompt_key: None,
         adapter_integration,
         rx,
         hook_integration: None,
@@ -1722,7 +1724,7 @@ mod tests {
                 flush_fails: false,
             };
             let mut err = Vec::new();
-            fetch_one_shot(
+            let _ = fetch_one_shot(
                 true,
                 Identity {
                     pane_id: "p".to_string(),

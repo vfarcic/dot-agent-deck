@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useEffect } from "react";
 /*
   The shipped stylesheet, loaded so the assertions below can read COMPUTED
   declarations rather than only class names. Vitest's `css: true` hands it to
@@ -22,7 +23,6 @@ import { tuiStatusWords } from "../test/tuiStatusWords";
 import statusWords from "../../../tests/fixtures/agent-status-words.json";
 import { DISPLAY_LIMITS } from "../lib/displayText";
 import { ENDED_ROLE_WORDS } from "../lib/endedRoles";
-import { cardEntryStatus, cardStatusLabel } from "../lib/agentCards";
 import { statusWord, statusWordLabel } from "../lib/statusWords";
 import { UNREPORTED } from "../types";
 import type { AgentSession, DaemonAgentStatus, DeckRuntimeState, DeckSnapshot, DeckView } from "../types";
@@ -36,7 +36,7 @@ import type { AgentSession, DaemonAgentStatus, DeckRuntimeState, DeckSnapshot, D
 const terminalMounted = vi.fn();
 vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId }: { agentId: string }) => {
-    terminalMounted(agentId);
+    useEffect(() => { terminalMounted(agentId); }, [agentId]);
     return <pre data-testid={`terminal-${agentId}`}>terminal</pre>;
   },
 }));
@@ -46,7 +46,7 @@ import logoUrl from "../assets/logo.svg";
 import { agentDomKey, agentKey, AgentOverview, ALL_OVERVIEW_COLUMNS, countByStatus, OVERVIEW_CLOCK_TICK_MS, anonymousOrchestrationKey, DEFAULT_OVERVIEW_COLUMNS, gridTemplateFor, groupAgents, groupKey, hoistedCwdOf, orderedColumns, OVERVIEW_COLUMNS_STORAGE_KEY, PERMANENT_COLUMN, readStoredColumns, type OverviewAgent, type OverviewGroupKind, overviewFilterFacts, toOverviewAgent } from "./AgentOverview";
 import { filterDashboardAgents } from "../lib/dashboardFilter";
 import { AgentTile } from "./AgentTile";
-import { OpenPullRequest } from "../lib/prBrowser";
+import { OpenPullRequest } from "../lib/githubLinks";
 
 // Existing overview/deck navigation cases exercise the experimental surface.
 // Each shipped-default case below removes this query parameter explicitly.
@@ -1830,11 +1830,11 @@ describe("AgentOverview", () => {
   });
 
   /**
-   * Scenario: click the badge on an overview row. The pull request opens in
-   * the in-app browser for that agent on its own deck, and the agent's pane
-   * does not also open; without an in-app browser the badge is plain text.
+   * Scenario: click the badge on an overview row. The app is asked to
+   * open that agent's pull request on its own deck, and the agent's pane does
+   * not also open; where nothing can open it the badge is plain text.
    */
-  it("opens the pull request in the app from the row's badge, without opening the pane (PRD #1401)", () => {
+  it("opens the pull request from the row's badge, without opening the pane (PRD #1401)", () => {
     const onNavigate = vi.fn();
     const openPullRequest = vi.fn();
     const snapshot = createFixtureSnapshot("connected");
@@ -3354,24 +3354,12 @@ describe("Waiting in the status counts (issue #1757)", () => {
     expect(statusWordLabel(statusWord(of("no_agent")))).toBe("no agent");
   });
 
-  /// Scenario: read the status word of cards the daemon sent. A card whose pane runs no agent the deck knows reads `no agent`, as its table row does, whatever word its status carries; one whose agent has not reported yet reads `idle`; a stopped or failed one keeps its own word.
-  it("reads the card of a pane that runs no agent as no agent", () => {
-    const word = (agent_type: string | null, status: string) => cardStatusLabel(cardEntryStatus({ agent_type, status }));
-    expect(word(null, "unknown")).toBe("no agent");
-    expect(word(null, "idle")).toBe("no agent");
-    expect(word("claude_code", "unknown")).toBe("idle");
-    expect(word("claude_code", "working")).toBe("working");
-    expect(word(null, "stopped")).toBe("stopped");
-    expect(word(null, "error")).toBe("error");
-  });
-
-  /// Scenario: read each record of tests/fixtures/agent-status-words.json, whose row and card statuses the Rust tests hold the daemon and the app to. Its table row, its card and the status counts all say the word the TUI's card shows, so a shell a message could not be delivered to reads `error` on each and is counted there (CLAUDE.md rule 22).
-  it("reads one record alike in the table, the card and the counts", () => {
-    for (const { name, agent_type, row, card, word, counted } of statusWords.cases) {
+  /// Scenario: read each record of tests/fixtures/agent-status-words.json, whose row statuses the Rust tests hold the app to. Its table row and the status counts both say the word the TUI's card shows, so a shell a message could not be delivered to reads `error` on each and is counted there (CLAUDE.md rule 22).
+  it("reads one record alike in the table and the counts", () => {
+    for (const { name, row, word, counted } of statusWords.cases) {
       const daemonStatus = row as DaemonAgentStatus;
       const agent = { status: statusFromDaemon(daemonStatus), daemonStatus } as unknown as OverviewAgent;
       expect(statusWordLabel(statusWord(agent)), name).toBe(word);
-      expect(cardStatusLabel(cardEntryStatus({ agent_type, status: card })), name).toBe(word);
       expect(countByStatus([agent]), name).toEqual(counted === null ? [] : [{ status: counted, count: 1 }]);
     }
   });
@@ -3479,7 +3467,7 @@ describe("an agent whose start failed for good (PRD #2662 M9a)", () => {
   it("substrate/start/009: the pane header of a failed start reads error, not working", () => {
     const base = createFixtureSnapshot("crowded");
     const agent = startFailedAgent(base.agents[0] as AgentSession);
-    render(<AgentTile agent={agent} mode="live" tab="terminal" onTabChange={vi.fn()}
+    render(<AgentTile agent={agent} mode="live"
       onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />);
     const card = screen.getByRole("article");
     expect(within(card).getByTestId(`start-failed-line-${agent.id}`)).toHaveTextContent(DID_NOT_START);

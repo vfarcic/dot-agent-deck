@@ -26,12 +26,12 @@ The rail on the left has **Dashboard** and **Settings**.
 | See every agent on one or more daemons | **Dashboard** | [Dashboard](dashboard.md) |
 | Open an agent's live terminal | Click its row | [Dashboard → The agent pane](dashboard.md#the-agent-pane) |
 | Start an agent, an orchestration, a dispatcher or a schedule-authoring agent | **New agent**, or `Ctrl+N` / `⌘N` | [New Agent](new-agent.md) |
-| Read an agent's pull request inside the app | Its pull request badge | [Dashboard → Pull requests](dashboard.md#pull-requests) |
+| Open an agent's pull request in your browser | Its pull request badge | [Dashboard → Pull requests](dashboard.md#pull-requests) |
 | Have an agent write `.dot-agent-deck.toml` | **Generate config** in its pane | [Dashboard → Generate a config with an agent](dashboard.md#generate-a-config-with-an-agent) |
 | Stop an agent or an orchestration | **Close** on a row or group | [Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations) |
 | Watch, start or upgrade a daemon, here or over ssh | **Settings → Daemons**, the daemon's Dashboard section | [Daemons](daemons.md) |
 | Upgrade the app (and the CLI when it is behind) | The rail's upgrade button, or **Upgrade…** on the Dashboard's banner | [Upgrade the app](#upgrade-the-app) |
-| Change appearance, zoom or the GitHub sign-in | **Settings** | [Settings](settings.md) |
+| Change appearance, zoom or notifications | **Settings** | [Settings](settings.md) |
 
 ## What the TUI has and the desktop app does not
 
@@ -40,7 +40,7 @@ The rail on the left has **Dashboard** and **Settings**.
 - Saving and restoring the workspace, and the quit dialog's **Detach** / **Stop**.
 - Installing the deck on a remote machine (`dot-agent-deck remote add`); the app can then [start](daemons.md#start-a-daemon-from-the-app) and [upgrade](daemons.md#upgrade-a-remote-daemon) its daemon.
 
-Desktop-only: one Dashboard over several [daemons](daemons.md), [agent cards](agent-cards.md) with batches and the **Card actions** editor, and, with the `experimental` flag, [Fleet View](../fleet-view.md).
+Desktop-only: one Dashboard over several [daemons](daemons.md) and, with the `experimental` flag, [Fleet View](../fleet-view.md).
 
 ## Upgrade the app
 

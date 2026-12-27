@@ -30251,8 +30251,7 @@ fn render_help_overlay(
             &n(KbAction::InboxAttention),
             "Deck messages: Retry or Cancel",
         ),
-        // PRD #1401: the terminal has no in-app browser, so this hands the PR
-        // to the system browser.
+        // PRD #1401: hands the PR to the system browser.
         help_key_line(&n(KbAction::OpenPullRequest), "Open pull request"),
         // Issue #1635: opens the upgrade dialog while the footer's update
         // badge shows.
@@ -49534,7 +49533,7 @@ mod tests {
 
     /// PRD #2662 (rule 22): the card reads, and the stats bar counts, each
     /// record of `tests/fixtures/agent-status-words.json` as the desktop's
-    /// row, card and counts do, which their own tests check against the file.
+    /// row and counts do, which their own tests check against the file.
     #[test]
     fn a_card_and_the_stats_bar_read_each_record_as_the_desktop_does() {
         let words: serde_json::Value =

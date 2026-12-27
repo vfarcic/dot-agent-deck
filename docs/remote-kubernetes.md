@@ -14,7 +14,7 @@ DOT Deck can install a deck in a cluster for you, by an agent or by hand, and ad
 
 ### Let an agent add it
 
-- **Desktop app:** press **Add a deck** at the foot of the Dashboard, or choose it in the **Daemon** selector. Keep **Kubernetes cluster (Substrate)** selected, choose the agent and press **Start the agent**. The agent starts on this computer's daemon, in a new card named `add a deck`, in your home directory, and its pane opens once it is running. A daemon too old to start this agent says so, and **Set it up by hand** still works.
+- **Desktop app:** press **Add a deck** at the foot of the Dashboard, or choose it in the **Daemon** selector. Keep **Kubernetes cluster (Substrate)** selected, choose the agent and press **Start the agent**. The agent starts on this computer's daemon, named `add a deck`, in your home directory, and its pane opens once it is running. A daemon too old to start this agent says so, and **Set it up by hand** still works.
 - **TUI:** press `A` (**Add a deck**, the `add_deck` key in [Keyboard Shortcuts](keyboard-shortcuts.md)), keep **Kubernetes cluster (Substrate)** selected, choose the agent with `Left` / `Right`, and press `Enter`. The agent starts in a new card named `add a deck`, in your home directory.
 - **Terminal:** `dot-agent-deck remote setup --cluster` starts the same agent on the daemon running on this computer, and takes `--command` as [`remote setup`](remote-environments.md#let-an-agent-add-the-host) does.
 

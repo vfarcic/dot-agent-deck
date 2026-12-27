@@ -9,7 +9,7 @@ import { FleetDeckBody } from "../components/FleetView";
 import { useFleetView } from "./useFleetView";
 import { ASKED_AT, CONTROL_TEXT, PANE, fleetViews } from "../test/fleetView";
 import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
-import type { AgentCardsSnapshot, DeckFleet, TerminalChunk } from "../types";
+import type { DeckFleet, TerminalChunk } from "../types";
 
 /*
  * A bridge stub rather than `FixtureDeckBridge`, because the state under test
@@ -413,266 +413,22 @@ describe("useDeckRuntime", () => {
   });
 });
 
-/*
- * PRD #2374 review B6 — a deck's agent cards are replaced only by a snapshot
- * from the daemon process its connection names now, never by an older
- * revision of that process's cards, whichever way the snapshot arrives (a
- * push or a direct read) and in whatever order; and a daemon replaced while
- * its deck stays connected takes its cards with it.
- */
-describe("useDeckRuntime agent cards (PRD #2374)", () => {
-  type CardsBridge = {
-    consumeAgentCards?: () => Promise<void>;
-    subscribeAgentCards?: (listener: (snapshot: AgentCardsSnapshot) => void) => Promise<() => void>;
-    agentCards?: (deckId: string) => Promise<AgentCardsSnapshot | null>;
-  };
-  const cardsBridge = bridge as unknown as CardsBridge;
-  const cards = (instanceId: string, revision: number): AgentCardsSnapshot => ({ deckId: FIXTURE_DAEMON_ID, instanceId, revision, entries: [], catalogErrors: [] });
+describe("useDeckRuntime — consuming fleet views", () => {
+  const stub = bridge as unknown as { consumeFleetViews?: () => Promise<void> };
+  afterEach(() => { delete stub.consumeFleetViews; });
 
-  /* The order the card calls reach the bridge in. */
-  let calls: string[] = [];
-  /* The runtime, with cards consumed the way the Cards switch does on mount. */
-  const renderConsuming = () => {
-    const rendered = renderHook(() => useDeckRuntime());
-    act(() => rendered.result.current.consumeAgentCards?.());
-    return rendered;
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    bridge.onTerminalGeometry.mockReturnValue(() => {});
-    calls = [];
-    // What keeps cards unread is that nothing consumed them; the
-    // no-cards case is the component's: desktop/agent-cards/007.
-    cardsBridge.consumeAgentCards = vi.fn(async () => { calls.push("consume"); });
-  });
-  afterEach(() => {
-    delete cardsBridge.consumeAgentCards;
-    delete cardsBridge.subscribeAgentCards;
-    delete cardsBridge.agentCards;
-  });
-
-  /*
-   * PR #2378 review: the backend consumes cards only on the webview's
-   * request, and the webview requests them only from the surface that renders
-   * them. Until that surface calls `consumeAgentCards` the hook asks for,
-   * subscribes to and reads nothing; once called, the
-   * request comes first and exactly once, then the listener and the read.
-   */
-  it("subscribes to and reads no cards until a surface consumes them", async () => {
-    cardsBridge.subscribeAgentCards = vi.fn(async () => () => {});
-    cardsBridge.agentCards = vi.fn(async () => null);
+  /// Scenario: the runtime mounts and nothing asks for fleet views, so the backend is not asked. The view switch then asks, more than once: the backend hears it once. When the backend refuses, the next ask is sent again.
+  it("asks the backend only when a surface consumes them, once, and again after a refusal", async () => {
     bridge.connect.mockResolvedValue([createFixtureSnapshot("docs-restart")]);
+    const consume = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error("not now")).mockResolvedValue(undefined);
+    stub.consumeFleetViews = consume;
     const { result } = renderHook(() => useDeckRuntime());
     await waitFor(() => expect(result.current.snapshot.connection.incarnation).toBe("docs-before"));
-    await act(async () => { await Promise.resolve(); });
-    expect(result.current.consumeAgentCards).toBeTypeOf("function");
-    expect(cardsBridge.consumeAgentCards).not.toHaveBeenCalled();
-    expect(cardsBridge.subscribeAgentCards).not.toHaveBeenCalled();
-    expect(cardsBridge.agentCards).not.toHaveBeenCalled();
-  });
-
-  it("asks the backend for cards once, before listening and reading, however often it is consumed", async () => {
-    cardsBridge.subscribeAgentCards = vi.fn(async () => { calls.push("subscribe"); return () => {}; });
-    cardsBridge.agentCards = vi.fn(async () => { calls.push("read"); return null; });
-    bridge.connect.mockResolvedValue([createFixtureSnapshot("docs-restart")]);
-    const { result } = renderConsuming();
-    // A second surface mounting, or the same one mounting again.
-    act(() => result.current.consumeAgentCards?.());
-    await waitFor(() => expect(calls).toContain("subscribe"));
-    await waitFor(() => expect(calls).toContain("read"));
-    act(() => result.current.consumeAgentCards?.());
-    expect(calls[0]).toBe("consume");
-    expect(calls.filter((call) => call === "consume")).toHaveLength(1);
-    expect(cardsBridge.subscribeAgentCards).toHaveBeenCalledTimes(1);
-  });
-
-  it("accepts cards only from the connected process, ignores late and older ones, and drops a replaced daemon's", async () => {
-    let onFleet: ((fleet: DeckFleet) => void) | undefined;
-    bridge.subscribe.mockImplementation(async (fleetListener) => {
-      onFleet = fleetListener as (fleet: DeckFleet) => void;
-      return () => {};
-    });
-    let push: ((snapshot: AgentCardsSnapshot) => void) | undefined;
-    const reads: ((snapshot: AgentCardsSnapshot | null) => void)[] = [];
-    cardsBridge.subscribeAgentCards = vi.fn(async (listener) => {
-      push = listener;
-      return () => {};
-    });
-    cardsBridge.agentCards = vi.fn(() => new Promise<AgentCardsSnapshot | null>((resolve) => { reads.push(resolve); }));
-    bridge.connect.mockResolvedValue([createFixtureSnapshot("docs-restart")]);
-    const { result } = renderConsuming();
-    await waitFor(() => expect(result.current.snapshot.connection.incarnation).toBe("docs-before"));
-    await waitFor(() => expect(reads).toHaveLength(1));
-    await waitFor(() => expect(push).toBeDefined());
-    const held = () => result.current.agentCards?.[FIXTURE_DAEMON_ID];
-
-    act(() => push!(cards("docs-before", 5)));
-    expect(held()).toMatchObject({ instanceId: "docs-before", revision: 5 });
-    // The read asked on connect lands after the push, older: ignored.
-    await act(async () => { reads[0](cards("docs-before", 3)); });
-    expect(held()?.revision).toBe(5);
-    // A push delayed behind a newer one: ignored.
-    act(() => push!(cards("docs-before", 4)));
-    expect(held()?.revision).toBe(5);
-    // Another process's cards while the connection still names this one: not shown.
-    act(() => push!(cards("docs-after", 1)));
-    expect(held()).toMatchObject({ instanceId: "docs-before", revision: 5 });
-
-    // The daemon is replaced and the deck stays connected: the old cards go,
-    // the successor's push (held until the fleet named it) is shown, and its
-    // cards are read again.
-    act(() => onFleet!([restartedFixtureSnapshot()]));
-    expect(held()).toMatchObject({ instanceId: "docs-after", revision: 1 });
-    await waitFor(() => expect(reads).toHaveLength(2));
-    // A late answer from the replaced process changes nothing.
-    await act(async () => { reads[1](cards("docs-before", 99)); });
-    expect(held()).toMatchObject({ instanceId: "docs-after", revision: 1 });
-  });
-
-  /*
-   * PR #2491 audit (A2) — the Card actions editor names the daemon process
-   * each read and edit is bound to, the one whose list the user saw; the
-   * runtime hands the bridge exactly that, never the process whose cards
-   * happen to be shown when Save is pressed, and passes a missing one on for
-   * the bridge to refuse (A1) rather than filling it in.
-   */
-  it("passes the Card actions editor's daemon process to the bridge as given", async () => {
-    type CatalogBridge = { readCardCatalog?: (deckId: string, instanceId: string | undefined) => Promise<unknown>; editCardCatalog?: (deckId: string, edit: unknown, instanceId: string | undefined) => Promise<unknown> };
-    const catalogBridge = bridge as unknown as CatalogBridge;
-    const catalog = { actions: [], errors: [], user_config: "/home/user/.config/dot-agent-deck/config.toml" };
-    catalogBridge.readCardCatalog = vi.fn(async () => catalog);
-    catalogBridge.editCardCatalog = vi.fn(async () => catalog);
-    try {
-      let onFleet: ((fleet: DeckFleet) => void) | undefined;
-      bridge.subscribe.mockImplementation(async (fleetListener) => {
-        onFleet = fleetListener as (fleet: DeckFleet) => void;
-        return () => {};
-      });
-      let push: ((snapshot: AgentCardsSnapshot) => void) | undefined;
-      cardsBridge.subscribeAgentCards = vi.fn(async (listener) => {
-        push = listener;
-        return () => {};
-      });
-      cardsBridge.agentCards = vi.fn(async () => null);
-      bridge.connect.mockResolvedValue([createFixtureSnapshot("docs-restart")]);
-      const { result } = renderConsuming();
-      await waitFor(() => expect(result.current.snapshot.connection.incarnation).toBe("docs-before"));
-      await waitFor(() => expect(push).toBeDefined());
-      act(() => push!(cards("docs-before", 1)));
-      const removal = { kind: "remove" as const, name: "ship" };
-      await result.current.readCardCatalog!(FIXTURE_DAEMON_ID, "docs-before");
-      expect(catalogBridge.readCardCatalog).toHaveBeenLastCalledWith(FIXTURE_DAEMON_ID, "docs-before");
-
-      /* The deck's daemon restarts: an edit made from the old process's list still names the old process. */
-      act(() => push!(cards("docs-after", 1)));
-      act(() => onFleet!([restartedFixtureSnapshot()]));
-      expect(result.current.agentCards?.[FIXTURE_DAEMON_ID]).toMatchObject({ instanceId: "docs-after" });
-      await result.current.editCardCatalog!(FIXTURE_DAEMON_ID, removal, "docs-before");
-      expect(catalogBridge.editCardCatalog).toHaveBeenLastCalledWith(FIXTURE_DAEMON_ID, removal, "docs-before");
-      await result.current.readCardCatalog!(FIXTURE_DAEMON_ID, undefined);
-      expect(catalogBridge.readCardCatalog, "a missing process is not filled in from the cards shown").toHaveBeenLastCalledWith(FIXTURE_DAEMON_ID, undefined);
-      await result.current.editCardCatalog!(FIXTURE_DAEMON_ID, removal, undefined);
-      expect(catalogBridge.editCardCatalog).toHaveBeenLastCalledWith(FIXTURE_DAEMON_ID, removal, undefined);
-    } finally {
-      delete catalogBridge.readCardCatalog;
-      delete catalogBridge.editCardCatalog;
-    }
-  });
-
-  /*
-   * PRD #2662 M9a — a cluster deck names its agents by the deck's id, which
-   * outlives each daemon process, while its card lists are named by the
-   * process that answered (`connection.process`). Its cards are shown from
-   * that process, and a restart that keeps the deck's id but replaces the
-   * process takes them with it, as on a machine deck.
-   */
-  it("shows a cluster deck's cards from the process its connection names, and drops them when that process is replaced", async () => {
-    const clusterDeck = (process: string) => {
-      const deck = createFixtureSnapshot("docs-restart");
-      return { ...deck, connection: { ...deck.connection, incarnation: "deck-agent-ids", process } };
-    };
-    let onFleet: ((fleet: DeckFleet) => void) | undefined;
-    bridge.subscribe.mockImplementation(async (fleetListener) => {
-      onFleet = fleetListener as (fleet: DeckFleet) => void;
-      return () => {};
-    });
-    let push: ((snapshot: AgentCardsSnapshot) => void) | undefined;
-    cardsBridge.subscribeAgentCards = vi.fn(async (listener) => {
-      push = listener;
-      return () => {};
-    });
-    cardsBridge.agentCards = vi.fn(async () => null);
-    bridge.connect.mockResolvedValue([clusterDeck("process-a")]);
-    const { result } = renderConsuming();
-    await waitFor(() => expect(result.current.snapshot.connection.process).toBe("process-a"));
-    await waitFor(() => expect(push).toBeDefined());
-    const held = () => result.current.agentCards?.[FIXTURE_DAEMON_ID];
-
-    act(() => push!(cards("process-a", 2)));
-    expect(held(), "the cards of the process the cluster deck's connection names are shown").toMatchObject({ instanceId: "process-a", revision: 2 });
-    // The deck's id is not a process: a list named by it is no list of this connection's.
-    act(() => push!(cards("deck-agent-ids", 9)));
-    expect(held()).toMatchObject({ instanceId: "process-a", revision: 2 });
-
-    // The daemon restarts: the deck's id stays, the process changes.
-    act(() => onFleet!([clusterDeck("process-b")]));
-    expect(held(), "the replaced process's cards go").toBeUndefined();
-    act(() => push!(cards("process-a", 3)));
-    expect(held()).toBeUndefined();
-    act(() => push!(cards("process-b", 1)));
-    expect(held(), "the successor's first list is shown, whatever revision the replaced one reached").toMatchObject({ instanceId: "process-b", revision: 1 });
-  });
-
-  it("PRD #2662 M9a: a replaced process's card read that answers nothing after the successor's cards arrived leaves them shown", async () => {
-    const clusterDeck = (process: string) => {
-      const deck = createFixtureSnapshot("docs-restart");
-      return { ...deck, connection: { ...deck.connection, incarnation: "deck-agent-ids", process } };
-    };
-    let onFleet: ((fleet: DeckFleet) => void) | undefined;
-    bridge.subscribe.mockImplementation(async (fleetListener) => {
-      onFleet = fleetListener as (fleet: DeckFleet) => void;
-      return () => {};
-    });
-    cardsBridge.subscribeAgentCards = vi.fn(async () => () => {});
-    const reads: Array<(snapshot: AgentCardsSnapshot | null) => void> = [];
-    cardsBridge.agentCards = vi.fn(() => new Promise<AgentCardsSnapshot | null>((resolve) => { reads.push(resolve); }));
-    bridge.connect.mockResolvedValue([clusterDeck("process-a")]);
-    const { result } = renderConsuming();
-    await waitFor(() => expect(result.current.snapshot.connection.process).toBe("process-a"));
-    await waitFor(() => expect(reads).toHaveLength(1));
-    const held = () => result.current.agentCards?.[FIXTURE_DAEMON_ID];
-
-    // The daemon restarts while process A's read is still out.
-    act(() => onFleet!([clusterDeck("process-b")]));
-    await waitFor(() => expect(reads).toHaveLength(2));
-    await act(async () => { reads[1](cards("process-b", 1)); });
-    expect(held()).toMatchObject({ instanceId: "process-b", revision: 1 });
-
-    // Process A's read answers last, with nothing: it is not process B's answer.
-    await act(async () => { reads[0](null); });
-    expect(held()?.instanceId, "the successor's cards stay").toBe("process-b");
-  });
-
-  it("drops a deck's cards when the daemon is replaced and shows nothing until the successor's arrive", async () => {
-    let onFleet: ((fleet: DeckFleet) => void) | undefined;
-    bridge.subscribe.mockImplementation(async (fleetListener) => {
-      onFleet = fleetListener as (fleet: DeckFleet) => void;
-      return () => {};
-    });
-    let push: ((snapshot: AgentCardsSnapshot) => void) | undefined;
-    cardsBridge.subscribeAgentCards = vi.fn(async (listener) => {
-      push = listener;
-      return () => {};
-    });
-    bridge.connect.mockResolvedValue([createFixtureSnapshot("docs-restart")]);
-    const { result } = renderConsuming();
-    await waitFor(() => expect(push).toBeDefined());
-    await waitFor(() => expect(result.current.snapshot.connection.incarnation).toBe("docs-before"));
-    act(() => push!(cards("docs-before", 7)));
-    expect(result.current.agentCards?.[FIXTURE_DAEMON_ID]?.revision).toBe(7);
-    act(() => onFleet!([restartedFixtureSnapshot()]));
-    expect(result.current.agentCards?.[FIXTURE_DAEMON_ID]).toBeUndefined();
+    expect(consume).not.toHaveBeenCalled();
+    await act(async () => { result.current.consumeFleetViews!(); });
+    expect(consume).toHaveBeenCalledTimes(1);
+    await act(async () => { result.current.consumeFleetViews!(); result.current.consumeFleetViews!(); });
+    expect(consume).toHaveBeenCalledTimes(2);
   });
 });
 

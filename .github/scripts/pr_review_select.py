@@ -13,11 +13,15 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pr_review_common import (  # noqa: E402
+    INTEGRITY_FILTERED_AUTHORS,
+    describe_earlier_verdicts,
+    pr_changed_paths,
     DENY_PATHS,
     bot_rejection_is_stale,
     check_status,
     deny_sort_key,
     describe_independent_review,
+    diff_comparer,
     GhError,
     fail,
     gh_json,
@@ -30,7 +34,6 @@ from pr_review_common import (  # noqa: E402
     pr_review_comments,
     pr_reviews,
     retry_budget_left,
-    retry_can_change_the_verdict,
     trusted_verdicts_at,
     unresolved_threads,
 )
@@ -165,7 +168,7 @@ def main():
     owner = repo.split("/")[0]
     prs = gh_json(
         "pr", "list", "--repo", repo, "--state", "open", "--limit", "100",
-        "--json", "number,author,isDraft,headRefOid,headRepositoryOwner,reviewDecision",
+        "--json", "number,author,isDraft,headRefOid,baseRefName,headRepositoryOwner,reviewDecision",
     ) or []
 
     # Maintainer pull requests first, so a burst of bot pull requests can never
@@ -238,7 +241,7 @@ def main():
             # independent review covers the head; `insufficient_retry_due` has the
             # bound and why it is safe to count from the comments alone. The budget
             # is checked first because it is one read, and a head with no retry
-            # left -- or a settled verdict -- needs none of the three reads below
+            # left -- or a settled verdict -- needs none of the evidence reads below
             # (Qodo and Greptile on PR #1765).
             verdicts_at_head = None
             if mode == "review" and has_current_verdict and not focus_unreviewed:
@@ -246,13 +249,6 @@ def main():
                 if not retry_budget_left(verdicts_at_head):
                     # Idempotence: nothing to add for a head that already has a verdict.
                     skipped.append((number, f"already has a verdict for {sha[:8]}"))
-                    continue
-                if not retry_can_change_the_verdict(author):
-                    skipped.append((
-                        number,
-                        f"already has a verdict for {sha[:8]}; a retry would repeat the "
-                        f"INSUFFICIENT the integrity filter fixes for {author} (#1847)",
-                    ))
                     continue
 
             # Issue #1754: the review pass computes independent coverage HERE, from
@@ -268,10 +264,11 @@ def main():
                     pr_comments(repo, number),
                     pr_review_comments(repo, number),
                     pr_reviews(repo, number),
+                    same_diff=diff_comparer(repo, pr["baseRefName"]),
                 )
 
             if verdicts_at_head is not None:
-                if not insufficient_retry_due(verdicts_at_head, evidence, author):
+                if not insufficient_retry_due(verdicts_at_head, evidence):
                     skipped.append((
                         number,
                         f"already has a verdict for {sha[:8]}; its INSUFFICIENT is retried "
@@ -319,7 +316,13 @@ def main():
             vote_notes[number] = vote_note(author in vote_authors, denied)
             if mode == "review":
                 # Only the review job reads it; the vote job recomputes coverage.
-                items[-1]["independent_review"] = describe_independent_review(evidence)
+                items[-1]["independent_review"] = describe_independent_review(evidence, author)
+                if has_current_verdict and evidence and author in INTEGRITY_FILTERED_AUTHORS:
+                    # Issue #3031: the filter hides this workflow's own earlier
+                    # verdicts from the agent here, so hand over what they left open.
+                    items[-1]["independent_review"] += describe_earlier_verdicts(
+                        trusted_verdicts_at(repo, number, sha), pr_changed_paths(repo, number)
+                    )
             if len(items) >= max_prs:
                 break
         except GhError as exc:

@@ -23,12 +23,7 @@ serde_json = "1"
 # PRD #2905: What's new hands the crate's running version (`semver::Version`)
 # to `whats_new.rs`. The root package's version, so the lockfile keeps one.
 semver = "1"
-# PRD #1401: `unstable` is what exposes `Window::add_child`, the child webview
-# the in-app pull request browser is drawn in (`pr_browser.rs`). It adds no
-# crate; what it changes is that the main webview, too, is created as a child
-# of its window (sized to fill it), which is the mode Tauri's multiwebview
-# support runs every webview in.
-tauri = { version = "2.13", features = ["unstable"] }
+tauri = "2.13"
 # PRD #803: the desktop app's own settings document is TOML, a sibling of
 # the TUI's config.toml. Same version pin as the root package.
 #
@@ -178,48 +173,3 @@ libc = "0.2"
 # and `MockRuntime` with it fail identically. See `src/appearance.rs`.
 [target.'cfg(not(windows))'.dev-dependencies]
 tauri = { version = "2.13", features = ["test"] }
-
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# PRD #1401's sign-out on Linux: `pr_browser.rs`'s `clear_profile` passes
-# `gtk::glib::TimeSpan` and `gtk::gio::Cancellable` to the `webkit2gtk` call
-# below. (Before Tauri 2.13 it also floated the PR webview in a `GtkOverlay`;
-# Tauri now places child webviews itself, and that code is gone.) NOT a new dependency:
-# `tauri`, `tao` and `wry` all build on this `gtk` on Linux and the lockfile
-# carries one 0.19 (since Tauri 2.13; 0.18 before). Declared so a change in
-# those crates cannot silently take this one's sign-out out.
-# renovate.json holds this, `webkit2gtk`, `webview2-com` and `windows-core` to
-# patch updates: they move by hand, in the Tauri upgrade that moves them.
-gtk = "0.19"
-# PRD #1401's sign-out: `webkit_website_data_manager_clear` with its completion
-# callback, which wry's `clear_all_browsing_data` calls but discards, so the
-# app can say "signed out" only once WebKitGTK has said the delete finished.
-# NOT a new dependency: wry builds on this `webkit2gtk` on Linux and the
-# lockfile carries one 3.x (since Tauri 2.13; 2.0 before); `v2_16` is the
-# version `clear` first appears in.
-webkit2gtk = { version = "3", features = ["v2_16"] }
-
-[target.'cfg(windows)'.dependencies]
-# PRD #1401's sign-out: `ICoreWebView2Profile2::ClearBrowsingDataAll` with a
-# completion handler that reports its status (wry's discards it). NOT new
-# dependencies: wry and tauri build on these on Windows and the lockfile
-# carries one of each. Held to patch updates by renovate.json, as `gtk` is.
-webview2-com = "0.39"
-windows-core = "0.62"
-
-# PRD #1401's sign-out on macOS: `removeDataOfTypes:modifiedSince:completionHandler:`
-# on the webview's `WKWebsiteDataStore` with a handler of our own (wry's is
-# empty). NOT new dependencies: wry builds on all four on Apple targets and
-# the lockfile carries one of each.
-[target.'cfg(target_os = "macos")'.dependencies]
-block2 = "0.6"
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = [
-    "std",
-    "block2",
-    "objc2-app-kit",
-    "WKWebView",
-    "WKWebViewConfiguration",
-    "WKWebsiteDataStore",
-] }

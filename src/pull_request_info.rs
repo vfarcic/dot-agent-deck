@@ -173,7 +173,7 @@ pub enum MainCiState {
 
 /// PRD #2557: what the deck's own check of a repository's default-branch CI
 /// found, as a fleet view's `main-ci` reference carries it. Shaped like the
-/// cards' checked references: `status` names the variant.
+/// checked references: `status` names the variant.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum MainCiResult {
@@ -197,7 +197,7 @@ pub enum MainCiResult {
         #[serde(default)]
         stale: bool,
     },
-    /// The deck could not check it: `reason` is one of the cards' checked
+    /// The deck could not check it: `reason` is one of the checked
     /// reference reasons (`no_github_access`, `not_found`, `rate_limited`,
     /// `unrecognised`, `error`).
     Unavailable {

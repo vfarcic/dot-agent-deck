@@ -766,15 +766,16 @@ fn deck_command_word(deck: &str, windows_host: bool) -> String {
 /// daemon's spawn seam (`agent_pty`), a subcommand of the one `dot-agent-deck`
 /// binary. The process that is NOT the deck is a cargo
 /// test harness, and that is now recognised by cargo's own signature for one:
-/// it lives in a `deps` directory (`target/<profile>/deps/`) AND its file stem
+/// it lives where cargo puts one
+/// ([`crate::platform::paths::cargo_harness_profile_dir`]) AND its file stem
 /// ends in cargo's `-<16 hex digits>` metadata hash (`dot_agent_deck-3f…`).
 /// Both are required, so a real deck that merely sits in a directory called
 /// `deps` still names itself.
 ///
 /// Falls back when the running executable is unusable, so behaviour only ever
 /// improves on what `$PATH` would have found:
-/// - a test-harness executable — those live in `target/<profile>/deps/`, so a
-///   sibling `dot-agent-deck` one level up is preferred when present, which is
+/// - a test-harness executable — those live below `target/<profile>/`, so the
+///   `dot-agent-deck` in that directory is preferred when present, which is
 ///   what lets in-process tests drive the build they just compiled;
 /// - a path that no longer exists: Linux reports a replaced binary as
 ///   `<path> (deleted)`, routine while rebuilding during development;
@@ -800,7 +801,9 @@ fn resolve_deck_binary_for_wrap(
     current_exe: std::io::Result<std::path::PathBuf>,
     windows_host: bool,
 ) -> String {
-    use crate::platform::paths::{DEFAULT_BINARY_NAME, durable_binary_file_name, in_deps_dir};
+    use crate::platform::paths::{
+        DEFAULT_BINARY_NAME, cargo_harness_profile_dir, durable_binary_file_name,
+    };
     let usable = |path: &std::path::Path| -> Option<String> {
         let text = path.to_str()?;
         let name = path.file_name()?.to_str()?;
@@ -829,9 +832,8 @@ fn resolve_deck_binary_for_wrap(
     let sibling = durable_binary_file_name();
     usable(&dir.join(&sibling))
         .or_else(|| {
-            in_deps_dir(dir)
-                .then(|| dir.parent().map(|up| up.join(&sibling)))
-                .flatten()
+            cargo_harness_profile_dir(dir)
+                .map(|profile| profile.join(&sibling))
                 .as_deref()
                 .and_then(usable)
         })
@@ -4158,9 +4160,8 @@ mod tests {
             if direct.is_file() {
                 return Some(direct);
             }
-            (dir.file_name() == Some(std::ffi::OsStr::new("deps")))
-                .then(|| dir.parent().map(|up| up.join(&sibling_name)))
-                .flatten()
+            crate::platform::paths::cargo_harness_profile_dir(dir)
+                .map(|profile| profile.join(&sibling_name))
                 .filter(|p| p.is_file())
         });
         match sibling {
@@ -4662,30 +4663,34 @@ mod tests {
     }
 
     /// The name check #533 removed was what kept a cargo test harness from
-    /// naming itself as the wrapper. It still cannot: an executable inside a
-    /// `deps` directory is passed over for the build one level up, whatever its
-    /// name — including one that happens to look like a deck.
+    /// naming itself as the wrapper. It still cannot: a harness is passed over
+    /// for the deck in its profile directory, in the layout cargo used before
+    /// 1.100 and in the one it uses since.
     #[test]
     fn resolve_deck_binary_for_wrap_passes_over_a_test_harness() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let profile = root.path().join("target").join("debug");
-        let deps = profile.join("deps");
-        std::fs::create_dir_all(&deps).expect("deps dir");
-        let harness = deps.join("dot_agent_deck-0123456789abcdef");
-        std::fs::write(&harness, b"").expect("seed harness");
-        let built = profile.join(crate::platform::paths::durable_binary_file_name());
+        for harness_dir in ["deps", "build/dot-agent-deck/0123456789abcdef/out"] {
+            let root = tempfile::tempdir().expect("tempdir");
+            let profile = root.path().join("target").join("debug");
+            let dir = profile.join(harness_dir);
+            std::fs::create_dir_all(&dir).expect("harness dir");
+            let harness = dir.join("dot_agent_deck-0123456789abcdef");
+            std::fs::write(&harness, b"").expect("seed harness");
+            let built = profile.join(crate::platform::paths::durable_binary_file_name());
 
-        // No build beside the harness yet: the bare name, never the harness.
-        assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(harness.clone()), cfg!(windows)),
-            crate::platform::paths::DEFAULT_BINARY_NAME
-        );
+            // No build beside the harness yet: the bare name, never the harness.
+            assert_eq!(
+                resolve_deck_binary_for_wrap(Ok(harness.clone()), cfg!(windows)),
+                crate::platform::paths::DEFAULT_BINARY_NAME,
+                "{harness_dir}"
+            );
 
-        std::fs::write(&built, b"").expect("seed built deck");
-        assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(harness), cfg!(windows)),
-            built.to_str().expect("tempdir path is UTF-8")
-        );
+            std::fs::write(&built, b"").expect("seed built deck");
+            assert_eq!(
+                resolve_deck_binary_for_wrap(Ok(harness), cfg!(windows)),
+                built.to_str().expect("tempdir path is UTF-8"),
+                "{harness_dir}"
+            );
+        }
     }
 
     /// Issue #533: a renamed build recognises the `wrap` invocation it produced

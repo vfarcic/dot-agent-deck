@@ -109,7 +109,7 @@ An agent in Substrate reaches these hosts, and is blocked from every other:
 - the hosts its credentials go to, the host of each `git:<host>` and `custom:<host>` row included;
 - common package registries: `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `proxy.golang.org`, `sum.golang.org`, `github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com`, `ghcr.io` and `deb.debian.org`;
 - the hosts in the deck's `network.allow` setting;
-- the hosts allowed for that agent from its card.
+- the hosts allowed for that agent alone.
 
 `dot-agent-deck substrate show` prints the deck's part of the list as `every agent may reach: …`.
 
@@ -126,23 +126,23 @@ An agent's list holds at most 256 entries. An agent whose list would be longer d
 
 ## When an agent is blocked
 
-When an agent looks up a site it may not reach, its card says so: `Blocked: pypi.org`, or `Blocked: pypi.org (+1 more)` for several, and its badge reads `Substrate · blocked`. `dot-agent-deck daemon status` names the site in its `BLOCKED` column. The deck notices most blocked sites, not all: a program that connects to an address directly, or looks names up its own way, is blocked without the card saying so.
+When an agent looks up a site it may not reach, its card or row says so: `Blocked: pypi.org`, or `Blocked: pypi.org (+1 more)` for several, and its badge reads `Substrate · blocked`. `dot-agent-deck daemon status` names the site in its `BLOCKED` column. The deck notices most blocked sites, not all: a program that connects to an address directly, or looks names up its own way, is blocked without the card saying so.
 
 Allow a site in either client or from the CLI:
 
 - **TUI:** select the agent's card and press `b` (the `blocked_hosts` key in [Keyboard Shortcuts](keyboard-shortcuts.md)). **Blocked hosts** lists each site, how many times it was blocked and when last. `Up` / `Down` (or `k` / `j`) choose a site, `a` is **Allow for this agent**, `d` is **Allow on this deck**, and `Escape` closes the list.
-- **Desktop app:** the agent's row on the dashboard shows the same line, in the Table and Cards views; click it to open the same list, choose a site, and press **Allow for this agent** or **Allow on this deck**. The agent's open pane shows the line too.
+- **Desktop app:** the agent's row on the dashboard shows the same line; click it to open the same list, choose a site, and press **Allow for this agent** or **Allow on this deck**. The agent's open pane shows the line too.
 - **CLI:** `dot-agent-deck substrate allow pypi.org --pane <pane id>` allows it for one agent, and `dot-agent-deck substrate allow pypi.org --all-agents` for every agent on the deck. From your own computer, add `--deck <name>` to say which deck in a cluster.
 
 **Allow for this agent** is for that agent alone; agents started later do not get the site. **Allow on this deck** adds it to `network.allow`, for every agent on this deck, the ones running now included.
 
 When a site cannot be allowed for an agent, the list and the CLI say why. **Allow on this deck** saves nothing when a running agent's list is full.
 
-A running agent the cluster refuses after **Allow on this deck** keeps its list: its card says `Network not updated`, and its **Blocked hosts** list says why. The deck tries again on its own; to let it reach one site before then, use **Allow for this agent**.
+A running agent the cluster refuses after **Allow on this deck** keeps its list: its card or row says `Network not updated`, and its **Blocked hosts** list says why. The deck tries again on its own; to let it reach one site before then, use **Allow for this agent**.
 
 While a saved network setting is not valid, for example after `substrate.toml` was edited by hand, the deck does not allow a site or restart an agent, and names the setting. Correct it with `dot-agent-deck substrate set`.
 
-Sites allowed for an agent stay allowed when the agent is restarted in its pane. When a site allowed on the deck no longer fits in its list, it restarts without it and its card says `Network not updated`.
+Sites allowed for an agent stay allowed when the agent is restarted in its pane. When a site allowed on the deck no longer fits in its list, it restarts without it and its card or row says `Network not updated`.
 
 ## What a sleeping agent's snapshot holds, and who can read it
 

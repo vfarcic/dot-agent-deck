@@ -1061,6 +1061,60 @@ fn fleet_view_send_012_a_button_name_over_the_limit_is_refused_with_its_reason()
     }
 }
 
+/// Scenario: A dispatcher sends a page with a button whose prompt starts with `/`, `!` or `#`, with and without spaces before it, first as a whole view and then as a section of a page the deck holds. Each time the deck refuses it naming the button and the character, and what it holds is unchanged. A prompt with `#` in the middle is accepted both ways.
+#[test]
+#[spec("fleet-view/send/013")]
+fn fleet_view_send_013_a_page_button_that_would_run_a_command_is_refused() {
+    let section = |prompt: &str| {
+        format!(
+            "<section id=\"ask\"><button id=\"option-a\" data-fleet-prompt=\"{prompt}\" data-fleet-decision=\"pick-2997\">Option A</button></section>"
+        )
+    };
+    let refused = [
+        ("/clear", '/'),
+        ("!ls", '!'),
+        ("#2997: option A", '#'),
+        ("  /clear", '/'),
+        ("  !ls", '!'),
+        ("  #2997: option A", '#'),
+    ];
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-button-command");
+    assert_eq!(
+        request_version(&test, &dispatcher, false, Some(3))["asked"],
+        true
+    );
+    let explained = |refused: &Output, leader: char| {
+        let reason = describe(refused);
+        assert!(!refused.status.success(), "a command accepted: {reason}");
+        for words in ["`option-a`".to_string(), format!("starts with `{leader}`")] {
+            assert!(reason.contains(&words), "{words:?} in: {reason}");
+        }
+    };
+    for (prompt, leader) in refused {
+        explained(
+            &send(&test, &dispatcher, &html_view(&section(prompt))),
+            leader,
+        );
+        assert!(entry(&test, &dispatcher)["view"].is_null());
+    }
+
+    accepted(
+        &test,
+        &dispatcher,
+        &html_view(&section("Take option A of #2997")),
+        1,
+    );
+    let held = entry(&test, &dispatcher)["view"].clone();
+    for (prompt, leader) in refused {
+        explained(&send_sections(&test, &dispatcher, &section(prompt)), leader);
+        assert_eq!(entry(&test, &dispatcher)["view"], held);
+    }
+    let sent = send_sections(&test, &dispatcher, &section("Take option B of #2997"));
+    assert!(sent.status.success(), "{}", describe(&sent));
+    assert_eq!(entry(&test, &dispatcher)["view"]["revision"], 2);
+}
+
 /// Scenario: Request catalog three and publish an HTML page beside structured Item controls. Fleet preserves the exact composition and version, refuses empty or oversized HTML with the page's id and reason, and refuses HtmlPage when the viewer negotiated either older catalog.
 #[test]
 #[spec("fleet-view/send/006")]

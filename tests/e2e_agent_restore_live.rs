@@ -744,6 +744,121 @@ fn project_trust() -> toml::Value {
     toml::Value::Table(table)
 }
 
+/// Takes back the trust Claude Code has for `folder` in `home`, so its next
+/// start there asks whether to trust it.
+fn forget_claude_trust(home: &Path, folder: &Path) {
+    let path = home.join(".claude.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let canonical = folder.canonicalize().unwrap();
+    for key in [folder, canonical.as_path()] {
+        if let Some(project) = config["projects"].get_mut(key.to_string_lossy().as_ref()) {
+            project["hasTrustDialogAccepted"] = json!(false);
+        }
+    }
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+}
+
+/// Scenario: Give interactive Haiku one turn, stop the deck, and take back Claude Code's trust in the folder. Restoring it answers that it waits for the person; the real trust question stays on screen past the restore's 30 seconds, and after the person chooses Yes in its pane the same agent is back in its conversation with the restart note and the item leaves the list.
+#[spec("journal/restore/315")]
+#[test]
+fn journal_restore_315_real_claude_waits_at_its_trust_question_during_a_restore() {
+    skip_unless!(common::check_claude_available());
+    DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + TEST_BUDGET)));
+    let agent = Agent::Claude;
+    let name = "restore-trust-315";
+    let mut fixture = LiveRestore::new(agent, name);
+    let ack_name = format!("ack-{}.txt", nonce());
+    let ack_path = fixture.repo.join(&ack_name);
+    let attached = fixture.tui("trust-before.toml");
+    let original = fixture.start(agent);
+    grid(&attached, "original agent visibly attached", |frame| {
+        common::label_in_box_top_border(frame, name)
+    });
+    focus(&attached, agent);
+    prompt(
+        &fixture,
+        &attached,
+        agent,
+        &original,
+        &format!(
+            "Create {} containing only OK using your shell tool, then finish your turn and wait.",
+            ack_path.display()
+        ),
+        &ack_name,
+    );
+    common::wait_for_file_trimmed_eq(&ack_path, "OK", turn()).unwrap();
+    fixture.wait_idle(&original, &attached);
+    let old = fixture.attempt(&original, None);
+    let session = fixture.session(&old);
+    let attempt = string(&old, "attempt");
+    fixture.restart(attached);
+    forget_claude_trust(&fixture.home, &fixture.repo);
+    let attached = fixture.tui("trust-after.toml");
+
+    let id = string(&fixture.item(&attempt), "id");
+    let mut restore = fixture.command();
+    restore.args([
+        "interrupted",
+        "restore",
+        &id,
+        "--agent",
+        &attempt,
+        "--continue",
+        "--yes",
+    ]);
+    let began = Instant::now();
+    let answer = succeeded(bounded(restore, control()));
+    let answer = String::from_utf8_lossy(&answer.stdout).into_owned();
+    assert!(
+        answer.contains("is waiting for your answer in its pane"),
+        "{answer}\n{}",
+        fixture.restore_diagnostics()
+    );
+    let restored = fixture.restored();
+    let agent_id = string(&restored, "id");
+    assert_eq!(
+        fixture.item(&attempt)["agents"][0]["waiting"]["agent_id"],
+        agent_id.as_str()
+    );
+    command_mode(&attached);
+    attached.send_keys(b"1");
+    grid(&attached, "focus the waiting agent", |frame| {
+        frame.contains("[Command Mode Ctrl+D]")
+    });
+    grid(&attached, "Claude Code asks its trust question", |frame| {
+        frame.contains("Yes, I trust this folder")
+    });
+    assert!(common::wait_until(Duration::from_secs(60), || {
+        began.elapsed() > Duration::from_secs(40)
+    }));
+    assert_eq!(
+        string(&fixture.restored(), "id"),
+        agent_id,
+        "it is kept past the restore's 30 seconds"
+    );
+
+    // The fixture's Claude Code runs in screen-reader mode, which asks for a
+    // letter.
+    attached.send_bytes(b"y");
+    grid(&attached, "the answer is typed", |frame| {
+        frame.contains("Enter y/n: y")
+    });
+    attached.send_bytes(b"\r");
+    fixture.first_restart_note_received(&fixture.restored(), &attached);
+    let next = fixture.attempt(&agent_id, Some(&attempt));
+    assert_eq!(fixture.session(&next), session, "same native conversation");
+    assert_eq!(
+        string(&fixture.restored(), "id"),
+        agent_id,
+        "the same agent"
+    );
+    let mut list = fixture.command();
+    list.args(["interrupted", "list", "--json", "--no-git"]);
+    let list = succeeded(bounded(list, control()));
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(list["items"], json!([]), "the item left the list: {list}");
+}
+
 /// Scenario: Teach interactive Haiku a random fact and leave a task waiting for explicit permission, then stop the sandbox daemon and reopen its TUI. The conversation returns without a keypress, the continuation sentinel stays absent while it waits, and a human resume line makes the agent recall the fact and write that sentinel.
 #[spec("journal/restore/114")]
 #[test]

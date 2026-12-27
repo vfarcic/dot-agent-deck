@@ -574,14 +574,6 @@ pub struct DesktopConnection {
     /// connected.
     #[serde(skip_serializing_if = "Incarnation::is_unnamed")]
     pub incarnation: Incarnation,
-    /// PRD #2662 M9a: on a deck whose agent ids outlive its process (a
-    /// cluster deck), `incarnation` names the deck and this names the daemon
-    /// process that answered, which is what that process's own lists (its
-    /// agent cards) are named by. Absent where the two are the same, so a
-    /// machine deck's connection is as it was, and on a snapshot that is not
-    /// connected.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub process: Option<Incarnation>,
 }
 
 /// One hook-binary notice as the webview reads it (issue #1637). Every string
@@ -1193,7 +1185,7 @@ pub struct DesktopInbox {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopHoldDetail {
     /// `filesystem`, `writable_directory`, `foreign_owner`, `acl`,
-    /// `export_file`, `io` or `unknown`.
+    /// `export_file`, `io`, `key_binding` or `unknown`.
     pub cause: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_component: Option<String>,
@@ -3613,7 +3605,7 @@ impl FleetDispatcherDto {
             dispatcher_pane_id: row.dispatcher_pane_id,
             agent_id: row.agent_id,
             name: fleet_clamp(&row.name, FLEET_MAX_NAME_CHARS),
-            status: if dot_agent_deck::agent_cards::status_severity(&row.status) < 10 {
+            status: if dot_agent_deck::fleet_view_store::is_status_name(&row.status) {
                 row.status
             } else {
                 "unknown".to_string()
@@ -3693,8 +3685,7 @@ impl From<dot_agent_deck::fleet_view_store::FleetViewRequestResult> for FleetVie
 pub(crate) fn fleet_checked_ref(
     fact: dot_agent_deck::fleet_view_store::FleetCheckedRef,
 ) -> serde_json::Value {
-    use dot_agent_deck::agent_cards::CheckResult;
-    use dot_agent_deck::fleet_view_store::FleetCheckedRef;
+    use dot_agent_deck::fleet_view_store::{CheckResult, FleetCheckedRef};
     use dot_agent_deck::pull_request_info::MainCiResult;
     use serde_json::json;
     let unavailable = |reason: String, detail: Option<String>| json!({ "status": "unavailable", "reason": reason, "detail": detail });
@@ -4455,7 +4446,6 @@ pub(crate) fn disconnected_snapshot(
             trust_requests: Vec::new(),
             agent_permissions: None,
             incarnation: Incarnation::default(),
-            process: None,
         },
         agents: Vec::new(),
         // Issue #887: nothing answered, so this daemon reported no revision.
@@ -4704,13 +4694,9 @@ mod tests {
             .invoke_handler(tauri::generate_handler![crate::desktop_generate_config])
             .build(crate::app_context())
             .expect("a mock app");
-        let main = tauri::WebviewWindowBuilder::new(
-            &app,
-            crate::pr_browser::MAIN_WEBVIEW_LABEL,
-            tauri::WebviewUrl::default(),
-        )
-        .build()
-        .expect("the main webview");
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .expect("the main webview");
         get_ipc_response(&main, InvokeRequest {
             cmd: "desktop_generate_config".into(), callback: CallbackFn(0), error: CallbackFn(1),
             url: "tauri://localhost".parse().unwrap(),
@@ -5896,8 +5882,8 @@ mod tests {
 
     /// PRD #2662 (rule 22): the row carries the status
     /// `tests/fixtures/agent-status-words.json` gives each record, an Error on
-    /// a pane that runs no known agent included, as the TUI's card, the agent
-    /// card and the counts do, which their own tests check against the file.
+    /// a pane that runs no known agent included, as the TUI's card
+    /// and the counts do, which their own tests check against the file.
     #[test]
     fn a_row_carries_what_the_shared_status_words_say() {
         use dot_agent_deck::agent_pty::{LinkView, PlacementView};
@@ -6970,15 +6956,22 @@ mod tests {
     /// integration-level setup; this asserts the property they share.
     #[test]
     fn no_reader_assembles_a_fleet_from_two_different_saves() {
+        use crate::local_deck::test_override::point_local_deck_at;
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let _guard = SELECTION_LOCK.blocking_lock();
 
+        // Issue #3037: applying the three-deck document resolves the local deck
+        // twice. With neither `XDG_RUNTIME_DIR` nor a socket override set, that
+        // can list the whole temp dir, and 20,000 listings of a large one ran
+        // past nextest's timeout. The override is per thread, so the writer
+        // below sets it too; the readers resolve nothing.
+        let local_socket = std::path::Path::new("/nonexistent/dad-one-save-fleet.sock");
+        let _local_deck = point_local_deck_at(local_socket);
+
         let one = selecting_a_remote_deck();
         let all = observing_all(&["build-box.example.com", "laptop.example.com"]);
         // The two reference shapes, each read while nothing else is writing.
-        // The local endpoint's wire id may change during the loop if an old
-        // daemon's fallback socket appears or disappears on this host.
         apply_settings_selection(&one);
         let fleet_of_one = observed_fleet();
         apply_settings_selection(&all);
@@ -6994,6 +6987,7 @@ mod tests {
         WRITING.store(true, Ordering::SeqCst);
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                let _local_deck = point_local_deck_at(local_socket);
                 for turn in 0..20_000 {
                     apply_settings_selection(if turn % 2 == 0 { &one } else { &all });
                 }
@@ -7004,12 +6998,9 @@ mod tests {
                     while WRITING.load(Ordering::SeqCst) {
                         let fleet = observed_fleet();
                         assert!(
-                            fleet == fleet_of_one
-                                || (fleet.len() == fleet_of_all.len()
-                                    && fleet[1..] == fleet_of_all[1..]),
+                            fleet == fleet_of_one || fleet == fleet_of_all,
                             "a fleet must describe ONE applied document: {fleet:?} is neither \
-                             {fleet_of_one:?} nor the three-deck fleet with remote tail {:?}",
-                            &fleet_of_all[1..]
+                             {fleet_of_one:?} nor {fleet_of_all:?}"
                         );
                     }
                 });

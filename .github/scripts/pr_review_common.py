@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime
+from urllib.parse import quote
 
 # The contexts the `main-protected` ruleset requires, as a LAST-RESORT FALLBACK.
 #
@@ -521,6 +522,34 @@ def pr_changed_paths(repo, number):
     )
 
 
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
+_ARTIFACT_ACTION = re.compile(r"^[+-].*actions/(?:download|upload)-artifact\b", re.MULTILINE)
+
+
+def changes_signing_job_actions(files):
+    """Does this diff change an artifact action in release.yml? (issue #3031)
+
+    Those two actions run in the job that holds the Apple signing key, so
+    `renovate.json` holds their updates for a person to read. A toolchain bump
+    edits release.yml too and is not this. `files` are `{filename, patch}` rows;
+    GitHub omits `patch` when it is too large, and an unreadable patch of that
+    file counts as a change, since the check cannot rule one out.
+    """
+    for row in files:
+        if row.get("filename") == RELEASE_WORKFLOW:
+            patch = row.get("patch")
+            return not patch or bool(_ARTIFACT_ACTION.search(patch))
+    return False
+
+
+def pr_file_patches(repo, number):
+    """`{filename, patch}` for every file the pull request touches."""
+    return gh_json_paginated(
+        "api", f"repos/{repo}/pulls/{number}/files", "--paginate",
+        "--jq", "[.[] | {filename, patch}]",
+    )
+
+
 # Issue #1270: who counts as an INDEPENDENT review of a pull request.
 #
 # Not this workflow (it is the actor being gated), not the pull request's own
@@ -556,6 +585,27 @@ INDEPENDENT_REVIEWERS = ("qodo-code-review[bot]", "greptile-apps[bot]")
 # when the review is complete (reviewers.json's note on it).
 SUMMARY_SETTLE_SECONDS = {"qodo-code-review[bot]": (15 * 60, 1 * 60)}
 
+# Issue #3008: `(review title, summary title)` for a reviewer that posts two
+# comments able to name a head, of which only the first is a review of it. Qodo's
+# "PR Summary by Qodo" named #2938's head while its code review had failed, and on
+# three heads of #2732 and #2919 it named a changed diff 15 to 44 minutes before
+# the code review did. So the summary counts only as a stand-in, under the rule
+# `wait-reviews.sh` applies since issue #3000: see `_summary_stands_in`.
+#
+# Copied from reviewers.json's `contains` and `summary_contains` for the reason
+# above, and pinned by the same linkage-check test. Matched as the comment's
+# HEADING, where `wait-reviews.sh` looks anywhere in the body: Qodo also posts
+# replies that quote a finding, and a summary can describe a change to this very
+# rule, so either can contain the other comment's title.
+REVIEW_AND_SUMMARY_TITLES = {
+    "qodo-code-review[bot]": ("Code Review by Qodo", "PR Summary by Qodo"),
+}
+
+# How Qodo's review comment closes, naming the commit it reviewed.
+_REVIEWED_COMMIT = re.compile(
+    r"<!-- https://github\.com/[^/\s]+/[^/\s]+/commit/([0-9a-f]{40}) -->"
+)
+
 
 def _epoch(timestamp):
     """A GitHub ISO-8601 timestamp as epoch seconds, or None when unreadable."""
@@ -587,22 +637,161 @@ def _summary_settled(login, comment, now):
     return now - updated >= settle
 
 
-def independent_review_at(sha, comments, review_comments, reviews, now=None):
+def _is_titled(comment, title):
+    """Does this comment open with `title` as its heading?"""
+    return (comment.get("body") or "").lstrip().startswith(f"<h3>{title}</h3>")
+
+
+def _summary_stands_in(sha, login, comments, now, same_diff):
+    """The older commit whose review still covers `sha`, or None (issue #3008).
+
+    After a push that leaves the pull request's diff unchanged, such as a
+    rebase, Qodo can name the new head in its summary comment alone. The summary
+    then stands in for the review it already made, when all of these hold:
+
+      * no review comment names the head: once one does, it decides;
+      * the summary names the head, and its last edit is the settle period old
+        (no first-review grace, which is for a review posted in one step);
+      * a review comment names the commit it reviewed, so a review that failed
+        or has not landed does not pass, and has itself settled, because its
+        marker moves to a commit before that commit's review is finished (#2564);
+      * `same_diff(reviewed, sha)` says the diff is the same at both. It is
+        asked last because it costs two reads; without one the answer is no.
+    """
+    review_title, summary_title = REVIEW_AND_SUMMARY_TITLES[login]
+    mine = [c for c in comments if ((c.get("user") or {}).get("login")) == login]
+    reviews = [c for c in mine if _is_titled(c, review_title)]
+    if same_diff is None or any(sha in c["body"] for c in reviews):
+        return None
+    reviewed = [(m, c) for c in reviews for m in _REVIEWED_COMMIT.findall(c["body"])]
+    if not reviewed:
+        return None
+    older, review = reviewed[-1]
+    if not _summary_settled(login, review, now):
+        return None
+    settle, _first_review_settle = SUMMARY_SETTLE_SECONDS[login]
+    for comment in mine:
+        updated = _epoch(comment.get("updated_at"))
+        if (
+            _is_titled(comment, summary_title)
+            and sha in comment["body"]
+            and updated is not None
+            and now - updated >= settle
+        ):
+            return older if same_diff(older, sha) else None
+    return None
+
+
+def normalised_diff(raw):
+    """A pull request's own change, less what a rebase moves. Pure; takes bytes.
+
+    Returns `(lines, blobs)`. `lines` is the diff without the line numbers of its
+    hunks and without blob ids, except a binary file's, which are all that shows
+    its content changed. `blobs` maps `(file header, base blob)` to the resulting
+    blob. Blob ids are cut to seven characters, because GitHub abbreviates the
+    same id to different lengths in two compares.
+
+    The same normalisation as `read_diff` in `wait-reviews.sh`; keep the two in
+    step. Bytes, because a diff need not be UTF-8 and decoding with universal
+    newlines would hide a change of line endings.
+    """
+    lines, blobs = [], {}
+    file_header, held = b"", None
+    for line in raw.split(b"\n"):
+        if line.startswith(b"index "):
+            base, _, result = line.split(b" ")[1].partition(b"..")
+            held = (base[:7], result[:7])
+            blobs[file_header, held[0]] = held[1]
+            continue
+        if line.startswith(b"diff --git "):
+            file_header = line
+        if held and line.startswith(b"Binary files "):
+            lines.append(b"index " + b" ".join(held))
+        held = None
+        lines.append(re.sub(rb"^@@ -[0-9,]+ \+[0-9,]+ @@", b"@@", line))
+    return lines, blobs
+
+
+def diffs_match(raw_a, raw_b):
+    """Do two compare diffs make the same change? Pure (issue #3008).
+
+    The same changed lines, context lines and hunk headings, and, for a file whose
+    base version is the same in both, the same resulting blob: repeated text can
+    make two different edits print the same lines. An empty diff matches nothing,
+    since it shows no reviewed change.
+
+    What it can still miss is an edit moved, in a push that also changes that
+    file's base, between two places with identical context and hunk heading.
+    """
+    if not raw_a.strip() or not raw_b.strip():
+        return False
+    lines_a, blobs_a = normalised_diff(raw_a)
+    lines_b, blobs_b = normalised_diff(raw_b)
+    return lines_a == lines_b and all(
+        blobs_b.get(key, result) == result for key, result in blobs_a.items()
+    )
+
+
+# What GitHub answers for a compare it will never serve: a commit it no longer
+# has, or a diff over its size limit.
+_COMPARE_REFUSED = re.compile(r"\(HTTP (404|406|422)\)")
+
+
+def diff_comparer(repo, base):
+    """`same_diff(a, b)` for a pull request into `base`, over `gh`.
+
+    A compare GitHub refuses for good is "not shown to be unchanged", so the head
+    waits for a review. Any other failure raises `GhError` like every other read
+    here: the selector skips the pull request for this run and the vote job goes
+    red, and neither records an answer nobody read.
+    """
+    def compare(sha):
+        args = (
+            "gh", "api", f"repos/{repo}/compare/{quote(base, safe='')}...{sha}",
+            "-H", "Accept: application/vnd.github.diff",
+        )
+        result = subprocess.run(args, capture_output=True, check=False)
+        if result.returncode != 0:
+            why = result.stderr.decode(errors="replace").strip()
+            raise GhError(f"{' '.join(args)} failed ({result.returncode}): {why}")
+        return result.stdout
+
+    def same_diff(a, b):
+        try:
+            return diffs_match(compare(a), compare(b))
+        except GhError as exc:
+            if not _COMPARE_REFUSED.search(str(exc)):
+                raise
+            print(f"note: cannot compare {a[:8]} with {b[:8]}, so its diff counts as changed: {exc}")
+            return False
+
+    return same_diff
+
+
+def independent_review_at(sha, comments, review_comments, reviews, now=None, same_diff=None):
     """Did an independent reviewer look at THIS head? The reviewer's login, or None.
 
     The vote job's question, answered by `independent_review_evidence`, which
     also says where the evidence is.
     """
-    evidence = independent_review_evidence(sha, comments, review_comments, reviews, now)
+    evidence = independent_review_evidence(
+        sha, comments, review_comments, reviews, now, same_diff
+    )
     return evidence["login"] if evidence else None
 
 
-def independent_review_evidence(sha, comments, review_comments, reviews, now=None):
+def independent_review_evidence(
+    sha, comments, review_comments, reviews, now=None, same_diff=None
+):
     """Did an independent reviewer look at THIS head, and through what? (issue #1270)
 
     Returns `{"login", "artefact"}` or None. `artefact` names the shape that
     matched -- "submitted review", "inline review comment" or "summary
-    comment".
+    comment", the last with the older reviewed commit when it only stands in.
+
+    `same_diff(reviewed, sha)` answers whether the pull request's diff is the
+    same at two commits (`diff_comparer`); it is called only when Qodo's summary
+    is the one thing that could cover the head, and without it that never does.
 
     Issue #1754 is why the artefact is returned rather than only the login: the
     selector hands this to the agent, which had been re-deriving coverage and
@@ -637,7 +826,10 @@ def independent_review_evidence(sha, comments, review_comments, reviews, now=Non
         is necessary but, for Qodo, not enough (issue #2564): the marker moves
         to a new head before that head's review is finished, so the comment
         counts only once it has settled (`SUMMARY_SETTLE_SECONDS`), judged
-        against `now`, epoch seconds, which defaults to the current time.
+        against `now`, epoch seconds, which defaults to the current time. For
+        Qodo it must also be the code review comment: its "PR Summary by Qodo"
+        counts only as a stand-in after a push that left the diff unchanged
+        (issue #3008, `_summary_stands_in`).
 
     A REPLY in a review thread (`in_reply_to_id` set) does not count as the
     inline shape: it answers a thread rather than reviewing the head, and
@@ -677,31 +869,58 @@ def independent_review_evidence(sha, comments, review_comments, reviews, now=Non
             return found(login, "inline review comment")
     for comment in comments or ():
         login = ((comment.get("user") or {}).get("login")) or ""
+        titles = REVIEW_AND_SUMMARY_TITLES.get(login)
         if (
             login in INDEPENDENT_REVIEWERS
+            and (titles is None or _is_titled(comment, titles[0]))
             and sha in (comment.get("body") or "")
             and _summary_settled(login, comment, now)
         ):
             return found(login, "summary comment")
+    for login in REVIEW_AND_SUMMARY_TITLES:
+        reviewed = _summary_stands_in(sha, login, comments or (), now, same_diff)
+        if reviewed:
+            return found(
+                login,
+                f"summary comment (its code review is of {reviewed[:8]}, and the pull "
+                "request's diff is unchanged since)",
+            )
     return None
 
 
-def describe_independent_review(evidence):
+# Issue #3031. The rubric's section title is quoted in it, and
+# `the_renovate_path_is_wired_from_the_selector_to_the_rubric` pins the two.
+RENOVATE_PATH_NOTE = (
+    " (Renovate opened this pull request, so review it under the rubric's section "
+    '"A pull request Renovate opened")'
+)
+
+
+def describe_independent_review(evidence, author=None):
     """The one line the agent is handed about independent coverage (issue #1754).
 
     Written for the agent's prompt, so it states the finding and where it came
     from, and says outright when there is none -- an empty string would read as
     "nobody computed this", which is a different statement.
+
+    For an `author` the integrity filter applies to, the line also says which
+    rubric section governs the review (issue #3031), so the agent does not work
+    that out from the pull request's own content. A head with no coverage gets
+    no such note: the answer there is INSUFFICIENT whoever opened it.
     """
     if not evidence:
         return (
             "none: no submitted review, inline review comment or summary comment by "
             f"{' or '.join(INDEPENDENT_REVIEWERS)} covers this head SHA (a Qodo "
-            "summary comment naming the head counts only once its review of the head "
-            "has settled, issue #2564)"
+            "code review comment naming the head counts only once it has settled, "
+            "issue #2564, and its PR summary only when the diff is unchanged since the "
+            "commit it reviewed, issue #3008)"
         )
     # No URL, and no id (issue #1847): see `independent_review_evidence`.
-    return f"{evidence['login']}, through its {evidence['artefact']}"
+    line = f"{evidence['login']}, through its {evidence['artefact']}"
+    if author in INTEGRITY_FILTERED_AUTHORS:
+        line += RENOVATE_PATH_NOTE
+    return line
 
 
 # Issue #1629: how many automatic re-reviews one head may get after an
@@ -716,19 +935,24 @@ def describe_independent_review(evidence):
 # sweep, and it is bounded the same way: by the two scheduled sweeps a day.
 INSUFFICIENT_RETRIES_PER_HEAD = 1
 
-# Issue #1847: the pull request authors, among REVIEW_AUTHORS in
+# Issues #1847 and #3031: the pull request authors, among REVIEW_AUTHORS in
 # pr-review-batch.yml, that gh-aw's integrity filter applies to: accounts
 # without write access to this repository. On a pull request one of them
-# opened, the filter withholds the independent review from the agent's reads,
-# and the rubric's priority 1 then fixes the verdict at INSUFFICIENT; a retry
-# would be one more agent run that can only repeat it. Keep this the one place
-# that names them. `vfarcic` owns the repository and `prageethw` read back
-# `write` on 2026-11-04, so Renovate is the only such author today; an account
-# added to REVIEW_AUTHORS without write access belongs here too.
+# opened, the filter empties the agent's issue-comments read, so the agent
+# cannot judge Qodo's summary comment. Such a pull request is reviewed under the
+# rubric's "A pull request Renovate opened" section instead: the agent reads the
+# whole diff itself, and the vote job refuses an APPROVE whose `covered_paths`
+# do not reach every changed file. The independent review is still required;
+# the vote job reads it from the unfiltered API.
+#
+# Keep this the one place that names them. `vfarcic` owns the repository and
+# `prageethw` read back `write` on 2026-11-04, so Renovate is the only such
+# author today. Before adding another, note that the rubric's section is written
+# for dependency updates.
 INTEGRITY_FILTERED_AUTHORS = frozenset({"app/renovate"})
 
 
-def insufficient_retry_due(verdicts_at_head, evidence, author):
+def insufficient_retry_due(verdicts_at_head, evidence):
     """Should the sweep review a head again although it already has a verdict?
 
     The selector's idempotence skips any head with a verdict, which is right
@@ -745,27 +969,12 @@ def insufficient_retry_due(verdicts_at_head, evidence, author):
         state of its own -- the verdict comments are the state;
       * an independent review covers the head now (`evidence`), because the
         abstention the rubric REQUIRES is "nothing independent has read this
-        head", and re-running into that answer would spend a call to repeat it;
-      * the pull request's `author` is not one the integrity filter applies to
-        (`retry_can_change_the_verdict`), for the same reason: there the rubric
-        requires the abstention whatever the coverage (#1847).
+        head", and re-running into that answer would spend a call to repeat it.
 
     `verdicts_at_head` must already be filtered to trusted verdicts at this
     head, which is what `trusted_verdicts_at` returns.
     """
-    return (
-        bool(evidence)
-        and retry_can_change_the_verdict(author)
-        and retry_budget_left(verdicts_at_head)
-    )
-
-
-def retry_can_change_the_verdict(author):
-    """False for an author whose abstention the rubric fixes (#1847).
-
-    Needs no read at all, so the selector checks it before the evidence reads.
-    """
-    return author not in INTEGRITY_FILTERED_AUTHORS
+    return bool(evidence) and retry_budget_left(verdicts_at_head)
 
 
 def retry_budget_left(verdicts_at_head):
@@ -811,6 +1020,48 @@ def coverage_gap(verdicts, changed_paths):
             continue
         covered.update(p for p in paths if isinstance(p, str))
     return sorted(set(changed_paths) - covered)
+
+
+# Issue #3031: how much of the earlier verdicts the coverage line may carry.
+EARLIER_PATHS_SHOWN = 200
+EARLIER_REASONS_CHARS = 4000
+_PLAIN_PATH = re.compile(r"[A-Za-z0-9._/@+-]+")
+
+
+def describe_earlier_verdicts(verdicts, changed_paths):
+    """What this workflow's earlier verdicts at this head left open (#3031).
+
+    The agent normally reads its own earlier verdicts from the issue comments,
+    and the integrity filter empties that list on a filtered author's pull
+    request. So a second pass there is told which files are still uncovered and
+    why each earlier pass did not approve. The reasons matter as much as the
+    files: a pass that covered everything but could not settle a behaviour must
+    not be followed by an approval that never heard of it.
+
+    `verdicts` must already be trusted ones at this head (`trusted_verdicts_at`).
+    A changed path with unusual characters is counted, not printed, because a
+    file name is the pull request's own text and this line goes into a prompt.
+    """
+    gap = coverage_gap(verdicts, changed_paths)
+    plain = [p for p in gap if _PLAIN_PATH.fullmatch(p)]
+    shown = plain[:EARLIER_PATHS_SHOWN]
+    if gap:
+        files = "do not cover these changed files: " + ", ".join(shown)
+        if len(gap) > len(shown):
+            files += f" (and {len(gap) - len(shown)} more, not listed)"
+    else:
+        files = "cover every changed file"
+    reasons = " | ".join(
+        " ".join(str(r).split())
+        for v in verdicts
+        for r in (v.get("reasons") if isinstance(v.get("reasons"), list) else [])
+    )
+    if len(reasons) > EARLIER_REASONS_CHARS:
+        reasons = reasons[:EARLIER_REASONS_CHARS] + " [cut short]"
+    return (
+        f"; {len(verdicts)} earlier verdict(s) by this workflow at this head {files}; "
+        f"their reasons: {reasons or '(none given)'}"
+    )
 
 
 def focus_pass_requested(flag, only_pr):
@@ -873,6 +1124,7 @@ NO_VOTE_MARKER = "**No vote cast**"
 NO_INDEPENDENT_REVIEW_MARKER = "No independent review covers this head"
 INSUFFICIENT_MARKER = "my verdict was `INSUFFICIENT`"
 AUTO_MERGE_ARMED_MARKER = "**Auto-merge is armed on this pull request.**"
+SIGNING_ACTIONS_MARKER = "An action that runs beside the Apple signing key changes here"
 
 
 def already_reviewed_at(reviews, sha, app_login):

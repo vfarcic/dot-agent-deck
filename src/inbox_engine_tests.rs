@@ -5682,6 +5682,7 @@ fn codex_hand_overs() -> Vec<(
                     consumer,
                     rung: None,
                     ring: None,
+                    prompt_key: None,
                     envelope: &envelope,
                     framing: AGENT_FRAMING,
                 },
@@ -6198,7 +6199,6 @@ fn typed_delivery_a_doorbell_fetched_native_press_is_measured_from_the_fetch() {
     let post = NativePost {
         reason: "fleet_control",
         subject: "fleet control: b".into(),
-        untrusted: false,
     };
     let d = store
         .enqueue_native("p", "a", "Keep the file".into(), None, post)

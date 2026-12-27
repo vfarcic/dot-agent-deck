@@ -48,14 +48,15 @@ pub mod authoring_seeds;
 // PRD #2662 M9d: the agent CLI options that stop an agent asking before it acts.
 pub mod blanket_approval;
 pub mod bounded_read;
-// PRD #2374: the agent-card catalog (defaults + the user's `[catalog]`).
-pub mod card_catalog;
-// PRD #2374: agent cards — the report an agent publishes and the entry the daemon computes.
-pub mod agent_cards;
-// PRD #2374: the `card` command group.
-pub mod agent_cards_cli;
+// An agent's word that it waits for the user, and the `waiting` command that says it.
+pub mod agent_waiting;
+// What the commands an agent runs in its own pane share.
+pub mod pane_cli;
+pub mod waiting_cli;
+// Posting the deck's own messages to an agent's inbox, and their delivery states.
 pub mod build_id;
 pub mod build_version_handshake;
+pub(crate) mod deck_message;
 // PRD #385: a pane selection copied to the native clipboard and OSC 52.
 pub mod clipboard;
 /// PRD #2662 M9b: `cluster-deck prepare` and `owner-commands`.

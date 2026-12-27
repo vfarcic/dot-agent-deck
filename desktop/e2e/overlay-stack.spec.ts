@@ -7,7 +7,7 @@ import { selectOverview } from "./support/overview";
  * takes input, and what `Escape` closes, asked of the real stylesheet.
  *
  * The overlay stack in `useInertBackground` orders the app's overlays for the
- * fence and for the pull request browser's "covered".
+ * fence.
  * jsdom paints nothing, so the vitest tier could not see that the stack and the
  * screen disagreed: two dialogs on one CSS layer, ordered by when they opened
  * while the browser paints them in document order. Every assertion
@@ -85,28 +85,18 @@ test.describe("a confirmation on the dashboard (issue #1709)", () => {
   });
 });
 
-test.describe("sheets, the agent pane and the pull request page", () => {
+test.describe("sheets and the agent pane", () => {
   /**
    * Scenario: Qodo's earlier case. On the dashboard open Settings, then the
-   * agent's pane from the keyboard, then its pull request from the pane's
-   * badge. The page is drawn on top and `Escape` closes it; the pane is then
-   * drawn over Settings and its Back button closes it; `Escape` then closes
-   * Settings.
+   * agent's pane from the keyboard. The pane is drawn over Settings and its
+   * Back button closes it; `Escape` then closes Settings.
    */
-  test("the page, then the pane, then Settings close in the order they are drawn", async ({ page }) => {
+  test("the pane, then Settings close in the order they are drawn", async ({ page }) => {
     await load(page, "docs-pr");
     await selectOverview(page);
     await page.getByRole("complementary", { name: "Primary navigation" }).getByRole("button", { name: "Settings" }).click();
     await expect(settings(page)).toBeVisible();
     await page.getByRole("row", { name: "Open Desktop implementation agent" }).press("Enter");
-    await expect(pane(page)).toBeVisible();
-    await pane(page).getByTestId("pr-badge-2").click();
-    const browser = page.getByTestId("pr-browser");
-    await expect(browser).toBeVisible();
-    expect(await drawnOnTop(browser.getByRole("button", { name: "Close pull request" })), "the page is drawn on top").toBe(true);
-
-    await page.keyboard.press("Escape");
-    await expect(browser).toHaveCount(0);
     await expect(pane(page)).toBeVisible();
     await expect(settings(page)).toBeVisible();
     expect(await drawnOnTop(pane(page).getByRole("button", { name: "Back to dashboard" })), "the pane is drawn over Settings").toBe(true);

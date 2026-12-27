@@ -2,15 +2,14 @@ import type { AgentPullRequest, AgentPullRequestChecks } from "../types";
 import type { PullRequestChecksDto, PullRequestChecksState, PullRequestInfoDto, PullRequestReview, PullRequestState } from "./bridge";
 
 /**
- * PRD #1401 — the agent's pull request, as the badge and the in-app browser
- * read it.
+ * PRD #1401 — the agent's pull request, as the badge reads it.
  *
  * The daemon resolves it with `gh` and sends it on the agent's record. This is
  * the projection's one check: the number must be a PR number, and the URL is
  * kept only when it is a github.com pull request page, because that URL is what
  * the badge opens. A record whose URL fails keeps its badge and opens nothing —
- * the number and the state are still true, and the in-app browser refuses the
- * same URL Rust-side anyway (`pr_browser::is_pull_request_url`).
+ * the number and the state are still true, and the crate refuses the same URL
+ * anyway (`github_page::is_pull_request_url`).
  */
 export function pullRequestFromDto(dto: PullRequestInfoDto | undefined): AgentPullRequest | undefined {
   if (!dto || !Number.isSafeInteger(dto.number) || dto.number <= 0) return undefined;
@@ -43,7 +42,7 @@ const KNOWN_STATES: readonly PullRequestState[] = ["open", "draft", "merged", "c
 const KNOWN_REVIEWS: readonly PullRequestReview[] = ["approved", "changes_requested", "review_required", "unknown"];
 const KNOWN_CHECKS: readonly PullRequestChecksState[] = ["passing", "failing", "pending", "unknown"];
 
-/** `https://github.com/<owner>/<repo>/pull/<number>` and nothing else — the same rule as `pr_browser::is_pull_request_url`. */
+/** `https://github.com/<owner>/<repo>/pull/<number>` and nothing else — the same rule as `github_page::is_pull_request_url`. */
 export function isPullRequestUrl(value: string): boolean {
   let url: URL;
   try {

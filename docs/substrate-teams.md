@@ -38,7 +38,7 @@ role = "team/{run}/{role}"
 
 A name can hold letters, digits, `.`, `_`, `-` and `/`; anything else in a team's or a role's name becomes `-`. A pattern that breaks a rule, or gives two agents the same branch, is refused with the rule it breaks.
 
-**When the branches cannot be created**, for example because the credential may not push, none of them is, and the orchestrator does not start: its badge reads `Substrate · start failed`, and its card and its pane say what git answered. Fix that, close the team and start it again, which gives it new branches.
+**When the branches cannot be created**, for example because the credential may not push, none of them is, and the orchestrator does not start: its badge reads `Substrate · start failed`, and its card or row and its pane say what git answered. Fix that, close the team and start it again, which gives it new branches.
 
 **When you close the team**, the question lists the branches it made and the command that deletes them. They stay in the repository until you run it, so take the finished work first.
 

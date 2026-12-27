@@ -197,6 +197,30 @@ pub struct ItemAgent {
     /// alone: the folder, the old process and the saved task are checked
     /// when a restore or start-over is asked for.
     pub restore: RestoreVerdict,
+    /// Issue #3029: the agent a restore or start over started in its place,
+    /// while that one waits at a question of its own before its session
+    /// starts ([`RestoreOutcome::waiting`]). The verdict stays what it was,
+    /// for when that start fails; a restore asked for meanwhile is refused
+    /// `already-restoring`. Additive: an older client ignores it and shows
+    /// the verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WaitingAgent>,
+}
+
+/// Issue #3029: an agent a restore or start over started that asked
+/// something before its session starts, such as whether to trust its folder.
+/// It is kept running until the person answers it in its pane; what a
+/// confirmed start does happens then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingAgent {
+    /// The interrupted attempt it was started for.
+    pub attempt: AttemptId,
+    /// The new agent.
+    pub agent_id: String,
+    /// The new agent's pane, where its question is.
+    pub pane_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// PRD #1790 stage 3: whether an agent can be restored.
@@ -520,6 +544,10 @@ pub enum RefusalReason {
     /// Issue #2780: the deck is still bringing an agent of the item back
     /// after its restart ([`crate::auto_restore::AutoRestore::still_bringing_back`]).
     BeingRestored,
+    /// Issue #3029: an agent started for the item waits at a question of its
+    /// own ([`ItemAgent::waiting`]). Additive: an older client reads it as
+    /// unknown.
+    WaitingForAnswer,
     #[serde(other)]
     Unknown,
 }
@@ -895,6 +923,9 @@ pub const REFUSED_NOT_RECORDED: &str = "Refused: the deck could not record the d
 /// Issue #2780: a dismissal or reclaim of an item whose agents the deck is
 /// still bringing back after its restart.
 pub const REFUSED_BEING_RESTORED: &str = "Refused: the deck is bringing this item's agents back after its restart. Once they are back, close any you do not want.";
+/// Issue #3029: a dismissal or reclaim of an item one of whose agents was
+/// started again and waits for the person's answer.
+pub const REFUSED_WAITING_FOR_ANSWER: &str = "Refused: an agent of this item was started again and is waiting for your answer in its pane. Answer it, or close its pane, then try again.";
 pub const REFUSED_UNKNOWN: &str = "Refused.";
 
 /// What an empty list says.
@@ -1229,6 +1260,7 @@ pub fn refusal_sentence(reason: RefusalReason) -> &'static str {
         RefusalReason::InUseUnknown => REFUSED_IN_USE_UNKNOWN,
         RefusalReason::NotRecorded => REFUSED_NOT_RECORDED,
         RefusalReason::BeingRestored => REFUSED_BEING_RESTORED,
+        RefusalReason::WaitingForAnswer => REFUSED_WAITING_FOR_ANSWER,
         RefusalReason::Unknown => REFUSED_UNKNOWN,
     }
 }
@@ -1301,7 +1333,7 @@ pub fn still_interrupted(
         return false;
     };
     !index.closed_by_person(root)
-        && works.iter().any(|w| index.interrupted(w))
+        && index.item_interrupted(works)
         && !works.iter().any(|w| index.has_live_attempt(w))
 }
 
@@ -1309,10 +1341,33 @@ pub fn still_interrupted(
 /// of the item rooted at `root` was brought back (an `attempt_restored`
 /// names it as `from`), so a restore or start over may close the item. An
 /// item with no interrupted attempt, or one `read` does not hold, is not.
+/// Issue #3025: nor is one whose saved task is held for a person to send:
+/// sending it closes the item.
 pub fn every_interrupted_attempt_restored(
     read: &JournalRead,
     root: &WorkId,
     is_live: impl Fn(&str) -> bool,
+) -> bool {
+    all_restored(read, root, is_live, false)
+}
+
+/// Issue #3025: [`every_interrupted_attempt_restored`] but for the held saved
+/// task: whether sending it leaves no agent of the item to bring back.
+/// Unix, as the start over that holds a task is.
+#[cfg(any(unix, test))]
+pub(crate) fn nobody_left_but_the_task(
+    read: &JournalRead,
+    root: &WorkId,
+    is_live: impl Fn(&str) -> bool,
+) -> bool {
+    all_restored(read, root, is_live, true)
+}
+
+fn all_restored(
+    read: &JournalRead,
+    root: &WorkId,
+    is_live: impl Fn(&str) -> bool,
+    but_the_task: bool,
 ) -> bool {
     let no_records = LaunchRead::default();
     let index = Index::build(read, &no_records, is_live);
@@ -1320,9 +1375,17 @@ pub fn every_interrupted_attempt_restored(
     let Some(works) = roots.under.get(root) else {
         return false;
     };
+    let held = works
+        .iter()
+        .flat_map(|work| index.attempts(work))
+        .any(|attempt| index.task_held.contains_key(attempt));
+    if held && !but_the_task {
+        return false;
+    }
     let mut interrupted = works
         .iter()
         .flat_map(|work| index.attempts(work))
+        .filter(|attempt| !index.stand_ins.contains(attempt))
         .filter(|attempt| {
             matches!(
                 index.attempt_state.get(attempt),
@@ -1453,6 +1516,28 @@ pub fn started_over_sentence(name: &str) -> String {
     format!("Started {name} over in this worktree.")
 }
 
+/// Issue #3029: the answer of a restore or start over whose agent waits at a
+/// question of its own.
+pub fn waiting_sentence(name: &str) -> String {
+    format!(
+        "Started {name}, and it is waiting for your answer in its pane, such as whether to trust its folder. Once you answer, the deck finishes bringing it back."
+    )
+}
+
+/// Issue #3029: what every client says of an item's agent while the one
+/// started in its place waits at a question of its own, instead of what it
+/// can be offered.
+pub const AGENT_WAITING: &str = "Started again, and waiting for your answer in its pane.";
+
+/// What every client says of an item's agent: [`AGENT_WAITING`], or its
+/// verdict ([`restore_verdict_sentence`]).
+pub fn agent_sentence(agent: &ItemAgent) -> String {
+    match agent.waiting {
+        Some(_) => AGENT_WAITING.to_string(),
+        None => restore_verdict_sentence(agent.restore),
+    }
+}
+
 /// A dry run's answer for an agent a restore would bring back.
 pub const RESTORE_WOULD: &str = "Restore would bring the agent back with its conversation.";
 /// PRD #1790 stage 3 (§4 item 10): what a dry run and the question say when
@@ -1571,6 +1656,13 @@ pub enum RestoreRefusal {
     /// The agent started but did not come back into its conversation, so it
     /// was stopped before anything was sent to it.
     NotResumed,
+    /// Issue #3023: the agent asked something before its session started,
+    /// such as whether to trust its folder, and did not get to its session: it
+    /// exited (the person declined, say), its pane was closed, or no
+    /// confirmation came once it was answered. Nothing was sent to it. What
+    /// the item offers is unchanged. Additive: an older client shows the
+    /// daemon's sentence.
+    StartupQuestion,
     /// The saved task cannot be trusted: a symlink, not a regular file,
     /// another account's, readable or writable by others, or too large.
     TaskUnsafe,
@@ -1621,6 +1713,10 @@ pub enum RestoreRefusal {
     /// Round 5: another restore or start over is acting now, in this deck or
     /// in another one on the same state folder; one acts at a time.
     RestoreBusy,
+    /// Issue #3025: a dispatched team's lead is told its role from its
+    /// project's configuration, which has no approved orchestration of its
+    /// name now.
+    TeamNotApproved,
     /// A refusal of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1680,6 +1776,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         RestoreRefusal::NotResumed => {
             "The agent started but did not come back into its conversation, so the deck stopped it before sending it anything. You can start it over in this worktree instead."
         }
+        RestoreRefusal::StartupQuestion => {
+            "The agent asked you something as it started, such as whether to trust its folder, and ended before its conversation came back. Nothing was sent to it. Try again, and answer the question in its pane."
+        }
         RestoreRefusal::TaskUnsafe => {
             "Refused: the saved task file cannot be trusted (it is a link, not a plain file, another account's, open to other accounts, or too large)."
         }
@@ -1725,6 +1824,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         }
         RestoreRefusal::RestoreBusy => {
             "Refused: another restore or start over is in progress. Try again in a moment."
+        }
+        RestoreRefusal::TeamNotApproved => {
+            "Refused: the lead's orchestration is not in its folder's .dot-agent-deck.toml, or its text there is not approved. Approve it, then try again."
         }
         RestoreRefusal::Unknown => REFUSED_UNKNOWN,
     }
@@ -1801,6 +1903,13 @@ pub struct RestoreOutcome {
     /// request was refused before resolving, and from a daemon before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// Issue #3029: the agents started that wait at a question of their own
+    /// before their session starts. Neither restored nor refused yet: the
+    /// deck finishes each once it is answered, and the item stays listed
+    /// until then ([`ItemAgent::waiting`]). Additive: an older client reads
+    /// an answer with nothing restored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<WaitingAgent>,
 }
 
 /// PRD #1790 stage 3: the answer to a start-over
@@ -1824,6 +1933,9 @@ pub struct StartOverOutcome {
     /// As [`RestoreOutcome::item`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// As [`RestoreOutcome::waiting`], for its one agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WaitingAgent>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1861,6 +1973,11 @@ pub enum AutoRestoreOutcomeKind {
     StartedOver,
     /// Not brought back; it stays in Interrupted work.
     NotRestored,
+    /// Issue #3029: started, and waiting at a question of its own for the
+    /// person's answer; replaced by one of the others once it is answered or
+    /// ends. Additive: an older client reads it as unknown and names it in
+    /// none of its lists.
+    Waiting,
     /// An outcome of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1973,6 +2090,14 @@ pub struct AutoRestoreStatus {
 }
 
 impl AutoRestoreStatus {
+    /// Issue #3029: whether an agent this start brought back still waits at
+    /// a question of its own, so its outcome will change.
+    pub fn waits_for_answer(&self) -> bool {
+        self.outcomes
+            .iter()
+            .any(|outcome| outcome.outcome == AutoRestoreOutcomeKind::Waiting)
+    }
+
     /// Issue #2862: the attempts this start left in Interrupted work, which a
     /// person may have dealt with since ([`handled_by_person`]). Not one that
     /// had left the list before the restore came to it: its notice says what
@@ -2025,6 +2150,10 @@ pub const AUTO_RESTORE_OFF: &str =
 pub const AUTO_RESTORE_CONVERSATIONS: &str = "Back with their conversations, waiting for you";
 /// The notice's list of agents started over.
 pub const AUTO_RESTORE_STARTED_OVER: &str = "Started over without their conversations";
+/// Issue #3029: the notice's list of agents waiting at a question of their
+/// own.
+pub const AUTO_RESTORE_WAITING: &str =
+    "Started, and waiting for your answer in their panes before they continue";
 /// The notice's list of agents not brought back.
 pub const AUTO_RESTORE_NOT_RESTORED: &str = "Not brought back";
 /// What the notice opens with.
@@ -2289,7 +2418,10 @@ pub fn auto_outcome_sentence(code: &str) -> String {
 /// knows the code, else the daemon's own `message` (a newer daemon's reason),
 /// else `None`.
 pub fn auto_outcome_reason(outcome: &AutoRestoreOutcome) -> Option<String> {
-    if outcome.outcome == AutoRestoreOutcomeKind::Restored {
+    if matches!(
+        outcome.outcome,
+        AutoRestoreOutcomeKind::Restored | AutoRestoreOutcomeKind::Waiting
+    ) {
         return None;
     }
     let known = outcome.reason.as_deref().and_then(|code| {
@@ -2388,6 +2520,10 @@ pub fn auto_restore_notice(status: &AutoRestoreStatus) -> Option<String> {
             "{AUTO_RESTORE_CONVERSATIONS}: {}.",
             names(&restored)
         ));
+    }
+    let waiting = of(AutoRestoreOutcomeKind::Waiting);
+    if !waiting.is_empty() {
+        parts.push(format!("{AUTO_RESTORE_WAITING}: {}.", names(&waiting)));
     }
     let started = of(AutoRestoreOutcomeKind::StartedOver);
     if !started.is_empty() {
@@ -2544,8 +2680,8 @@ pub fn derive_with_home(
         if index.closed_by_person(root) && (reports.is_empty() || index.dismissed(root)) {
             continue;
         }
-        let interrupted = works.iter().any(|w| index.interrupted(w))
-            && !works.iter().any(|w| index.has_live_attempt(w));
+        let interrupted =
+            index.item_interrupted(works) && !works.iter().any(|w| index.has_live_attempt(w));
         if !interrupted && reports.is_empty() {
             continue;
         }
@@ -2643,6 +2779,27 @@ impl CloseSets {
         }
         out
     }
+}
+
+/// Issue #3025: the dispatch the agents of `work` work for, `work` itself
+/// included, followed through every restore and start over; `None` when they
+/// are not a dispatched unit's. The unit's saved task is filed under it.
+pub fn dispatch_of(read: &JournalRead, work: &WorkId) -> Option<WorkId> {
+    let no_records = LaunchRead::default();
+    let index = Index::build(read, &no_records, |_| true);
+    let work = index.works.iter().copied().find(|w| *w == work)?;
+    index.dispatch_of(work).cloned()
+}
+
+/// [`dispatch_of`] for every work of `read` that has one, from one index of it.
+pub(crate) fn dispatches(read: &JournalRead) -> HashMap<WorkId, WorkId> {
+    let no_records = LaunchRead::default();
+    let index = Index::build(read, &no_records, |_| true);
+    index
+        .works
+        .iter()
+        .filter_map(|work| Some(((*work).clone(), index.dispatch_of(work)?.clone())))
+        .collect()
 }
 
 /// [`CloseSets::works_under`] for one root, indexing `read` for it alone.
@@ -2928,12 +3085,28 @@ struct Index<'a> {
     /// person sent that agent its saved task, so until then this is what
     /// says the unit carries on.
     auto_started_over: HashMap<&'a AttemptId, &'a AttemptId>,
+    /// Issue #3025: of those, the ones a dispatched unit's saved task is held
+    /// for: its one agent, or its team's lead (`attempt_restored`'s
+    /// `task_held`), and the agent each became.
+    task_held: HashMap<&'a AttemptId, &'a AttemptId>,
+    /// Issue #3025: for each work, the works the agents it was started for
+    /// were brought back from.
+    came_from: HashMap<&'a WorkId, Vec<&'a WorkId>>,
     /// Attempts whose agent exited by itself.
     exited: HashSet<&'a AttemptId>,
     /// PR #2646 audit A5: the agents a dispatched unit was started over as
     /// on its own, while that unit is not closed: each stands in for its
-    /// unit, and is not listed on its own.
+    /// unit, and is not listed on its own. Issue #3025: nor is one whose unit
+    /// was brought back again since, as another agent.
     stand_ins: HashSet<&'a AttemptId>,
+    /// Issue #3029: agents a restore or start over started and did not
+    /// confirm: their launch record names the attempt they were started for,
+    /// no `attempt_restored` names them, and they reported no conversation.
+    /// So one a stop or crash of the daemon interrupted is not listed beside
+    /// the one it was started for. Only while the journal still holds that
+    /// one: its work holds the `attempt_restored`, so once it was let go
+    /// nothing says whether they were confirmed, and they are listed.
+    unconfirmed: HashSet<&'a AttemptId>,
     /// Each attempt's latest session, as
     /// [`crate::work_journal::latest_session_of`] answers it, indexed in the
     /// one pass (review R5).
@@ -2972,12 +3145,18 @@ impl<'a> Index<'a> {
             first_work: HashMap::new(),
             first_started: HashMap::new(),
             auto_started_over: HashMap::new(),
+            task_held: HashMap::new(),
+            came_from: HashMap::new(),
             exited: HashSet::new(),
             stand_ins: HashSet::new(),
+            unconfirmed: HashSet::new(),
             sessions: HashMap::new(),
         };
         let mut seen: HashSet<&WorkId> = HashSet::new();
         let mut ends: HashMap<&AttemptId, bool> = HashMap::new();
+        let mut superseded: HashSet<&AttemptId> = HashSet::new();
+        // Each restored agent, with the work of the one it came from.
+        let mut links: Vec<(&AttemptId, &WorkId)> = Vec::new();
         // Which works the journal holds each attempt under.
         let mut works_of: HashMap<&AttemptId, BTreeSet<&WorkId>> = HashMap::new();
         for (at, line) in read.lines.iter().enumerate() {
@@ -3075,10 +3254,25 @@ impl<'a> Index<'a> {
                     to,
                     how,
                     auto,
+                    task_held,
                     ..
                 } => {
                     index.restored.insert(from);
                     index.successors.insert(to);
+                    links.push((to, work));
+                    let of_dispatch = index
+                        .opened
+                        .get(work)
+                        .is_some_and(|opened| opened.launch == Launch::Dispatch);
+                    let before = if *auto
+                        && *how == crate::work_journal::RestoredHow::StartedOver
+                        && (*task_held || of_dispatch)
+                    {
+                        index.task_held.insert(from, to)
+                    } else {
+                        index.task_held.remove(from)
+                    };
+                    superseded.extend(before.filter(|before| *before != to));
                     if *auto && *how == crate::work_journal::RestoredHow::StartedOver {
                         index.auto_started_over.insert(from, to);
                     } else {
@@ -3106,23 +3300,42 @@ impl<'a> Index<'a> {
             }
         }
         index.join_records(launches, &works_of);
-        let stand_ins: HashSet<&AttemptId> = index
-            .auto_started_over
+        index.unconfirmed = index
+            .records
             .iter()
-            .filter(|(from, _)| {
-                works_of.get(*from).is_some_and(|works| {
-                    works.iter().any(|work| {
-                        index
-                            .opened
-                            .get(work)
-                            .is_some_and(|opened| opened.launch == Launch::Dispatch)
-                            && !index.closes.contains_key(work)
-                    })
-                })
+            .filter(|(attempt, record)| {
+                record
+                    .restore_of
+                    .as_ref()
+                    .is_some_and(|from| index.first_work.contains_key(from))
+                    && !index.successors.contains(*attempt)
+                    && !index.sessions.contains_key(*attempt)
             })
-            .map(|(_, to)| *to)
+            .map(|(attempt, _)| *attempt)
             .collect();
-        index.stand_ins = stand_ins;
+        for (to, before) in links {
+            if let Some(now) = index.first_work.get(to).copied()
+                && now != before
+            {
+                let list = index.came_from.entry(now).or_default();
+                if !list.contains(&before) {
+                    list.push(before);
+                }
+            }
+        }
+        superseded.extend(
+            index
+                .task_held
+                .iter()
+                .filter(|(from, _)| {
+                    index
+                        .first_work
+                        .get(*from)
+                        .is_some_and(|work| !index.closes.contains_key(work))
+                })
+                .map(|(_, to)| *to),
+        );
+        index.stand_ins = superseded;
         index
     }
 
@@ -3228,7 +3441,48 @@ impl<'a> Index<'a> {
         })
     }
 
-    fn interrupted(&self, work: &WorkId) -> bool {
+    /// The dispatch the agents of `work` work for: `work` itself, the one
+    /// that opened its orchestration, or, issue #3025, that of the works its
+    /// agents were brought back from, however many restarts ago.
+    fn dispatch_of(&self, work: &'a WorkId) -> Option<&'a WorkId> {
+        let mut seen: HashSet<&WorkId> = HashSet::from([work]);
+        let mut queue: Vec<&'a WorkId> = vec![work];
+        while let Some(at) = queue.pop() {
+            if let Some(opened) = self.opened.get(at) {
+                if opened.launch == Launch::Dispatch {
+                    return Some(at);
+                }
+                if opened.launch == Launch::Orchestration
+                    && let Some(parent) = opened.parent
+                    && self
+                        .opened
+                        .get(parent)
+                        .is_some_and(|o| o.launch == Launch::Dispatch)
+                {
+                    return Some(parent);
+                }
+            }
+            for before in self.came_from.get(at).into_iter().flatten().copied() {
+                if seen.insert(before) {
+                    queue.push(before);
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether the item made of `works` is interrupted ([`Self::interrupted`]).
+    /// Issue #3025: while a team's lead carries on without its saved task
+    /// ([`Self::carried_on`]), its unit stays open, so the teammates already
+    /// brought back do not list it.
+    fn item_interrupted(&self, works: &[&'a WorkId]) -> bool {
+        let waiting = works
+            .iter()
+            .any(|work| self.attempts(work).any(|attempt| self.carried_on(attempt)));
+        works.iter().any(|work| self.interrupted(work, waiting))
+    }
+
+    fn interrupted(&self, work: &WorkId, waiting: bool) -> bool {
         !self.closes.contains_key(work)
             && self.attempts(work).any(|attempt| {
                 matches!(
@@ -3237,26 +3491,24 @@ impl<'a> Index<'a> {
                         AttemptState::Ended { interrupted: true }
                             | AttemptState::Open { live: false }
                     )
-                ) && !self.carried_on(work, attempt)
+                ) && !self.carried_on(attempt)
                     && !self.stand_ins.contains(attempt)
+                    && !self.unconfirmed.contains(attempt)
+                    && !(waiting && self.brought_back(attempt))
             })
     }
 
-    /// PR #2646 review Q7: whether `attempt`, of the dispatched unit `work`,
-    /// carries on as the agent the daemon started it over as, whose saved
+    /// PR #2646 review Q7: whether `attempt`, of a dispatched unit, carries
+    /// on as the agent the daemon started it over as, whose saved
     /// task was not sent yet. Not once that agent exited by itself, nor once
     /// a restart interrupted it or its run went away (audit A5): no live
     /// agent holds the saved task then, so it is for a person to start the
     /// unit over with, and the agent's own item is not listed beside it
     /// ([`Self::stand_ins`]). An agent a person closed keeps the unit closed.
-    fn carried_on(&self, work: &WorkId, attempt: &AttemptId) -> bool {
-        self.opened
-            .get(work)
-            .is_some_and(|opened| opened.launch == Launch::Dispatch)
-            && self
-                .auto_started_over
-                .get(attempt)
-                .is_some_and(|to| !self.let_go(to))
+    fn carried_on(&self, attempt: &AttemptId) -> bool {
+        self.task_held
+            .get(attempt)
+            .is_some_and(|to| !self.let_go(to))
     }
 
     /// PR #2646 review Q7, audit A5: `attempt` was started over on its own,
@@ -3404,7 +3656,11 @@ impl<'a> Index<'a> {
         incomplete: bool,
     ) -> InterruptedItem {
         let opened = self.opened.get(root);
+        // Issue #3025: a unit's agent brought back works under a work of its
+        // own, and is the unit's agent still.
+        let unit = self.dispatch_of(root);
         let kind = match opened.map(|o| o.launch) {
+            _ if unit.is_some() => ItemKind::Unit,
             Some(Launch::Dispatch) => ItemKind::Unit,
             Some(Launch::Orchestration | Launch::Delegation) => ItemKind::Orchestration,
             Some(Launch::Pane | Launch::ScheduleFire) | None => ItemKind::Agent,
@@ -3417,7 +3673,8 @@ impl<'a> Index<'a> {
         let first_ref = |pick: &dyn Fn(&Refs) -> Option<String>| {
             ordered.iter().find_map(|w| refs_of(w).and_then(pick))
         };
-        let branch = first_ref(&|r| r.branch.clone());
+        let branch = first_ref(&|r| r.branch.clone())
+            .or_else(|| unit.and_then(refs_of).and_then(|r| r.branch.clone()));
         let orchestration = first_ref(&|r| r.orchestration.clone());
         let root_record_name = self
             .records_of(root)
@@ -3425,6 +3682,9 @@ impl<'a> Index<'a> {
             .find_map(|record| record.name.clone());
         let root_refs = refs_of(root);
         let name = match kind {
+            ItemKind::Unit if opened.is_some_and(|o| o.launch == Launch::Orchestration) => {
+                orchestration.or(root_record_name)
+            }
             ItemKind::Unit => root_record_name
                 .or(orchestration)
                 .or_else(|| root_refs.and_then(|r| r.unit_id.clone())),
@@ -3449,7 +3709,10 @@ impl<'a> Index<'a> {
                 home,
             )
         });
-        let launcher = launcher.map(|work| self.label(work));
+        let launcher = launcher
+            .copied()
+            .or_else(|| self.opened.get(unit?)?.parent)
+            .map(|work| self.label(work));
         let last = works
             .iter()
             .filter_map(|w| self.last_line.get(*w))
@@ -3497,7 +3760,7 @@ impl<'a> Index<'a> {
         let mut seen: HashSet<&'a AttemptId> = HashSet::new();
         for work in ordered {
             for attempt in self.attempts(work) {
-                if self.carried_into(work, attempt) {
+                if self.carried_into(work, attempt) || self.stand_ins.contains(attempt) {
                     continue;
                 }
                 if seen.insert(attempt) {
@@ -3648,6 +3911,7 @@ impl<'a> Index<'a> {
             folder: record.and_then(|r| r.cwd.clone()),
             orchestration_id: record.and_then(|r| r.orchestration_id.clone()),
             restore,
+            waiting: None,
         };
         (agent, resumed)
     }

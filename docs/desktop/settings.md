@@ -1,6 +1,6 @@
 # Settings
 
-**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with these sections: **Appearance**, **Daemons**, **Zoom**, **Notifications**, **GitHub** and **What's new**, and **Substrate** when the app shows a deck installed in a cluster. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md), and **Substrate** on [Run Agents in Agent Substrate](../substrate.md); a deck's Substrate settings are stored with that deck's daemon, not in the settings file.
+**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with these sections: **Appearance**, **Daemons**, **Zoom**, **Notifications** and **What's new**, and **Substrate** when the app shows a deck installed in a cluster. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md), and **Substrate** on [Run Agents in Agent Substrate](../substrate.md); a deck's Substrate settings are stored with that deck's daemon, not in the settings file.
 
 ## Appearance
 
@@ -21,10 +21,6 @@ Either modifier works on every platform, also while an agent's terminal has focu
 ## Notifications
 
 **Notify when a question waits** sets how long a question an agent asked (a permission prompt, a menu or a form) may wait unanswered before the app sends one notification for it: after 5, 10, 15, 30 or 60 minutes, or **Off**. The default is 10 minutes. The TUI has the same notification, set with `dot-agent-deck config set notifications.question_after_minutes <minutes>`; [When a question waits](../session-management.md#when-a-question-waits) describes both.
-
-## GitHub
-
-**Sign out of GitHub** ends the GitHub sign-in of the app's [pull request page](dashboard.md#read-a-pull-request-in-the-app); wait until it says `Signed out`. Your system browser's sign-in is not affected. If it says `Could not sign out`, or on macOS before 14 (Sonoma), where the button cannot sign out, sign out on GitHub's page itself (your avatar, then **Sign out**). The TUI opens pull requests in your system browser, so it has no such setting.
 
 ## What's new
 
@@ -74,7 +70,7 @@ The desktop app's shortcuts cannot be customised, and the TUI's command-mode key
 
 ### Keys typed into an agent's terminal
 
-Opening an agent's pane puts the keyboard in its terminal, unless the terminal is read-only or the pane opens on its **Card** tab. While you type in an agent's terminal, keys go to the agent as in the TUI: `Escape`, `Tab`, `Shift+Tab`, the arrows and `Ctrl` with a letter all reach it. Press `Ctrl+D`, as in the TUI, to move the keyboard out of the terminal so the app's keys work, and `Ctrl+D` again to type; the agent does not receive it. **Back to dashboard** also leaves the pane. The zoom keys and `⌘K` stay with the app.
+Opening an agent's pane puts the keyboard in its terminal, unless the terminal is read-only. While you type in an agent's terminal, keys go to the agent as in the TUI: `Escape`, `Tab`, `Shift+Tab`, the arrows and `Ctrl` with a letter all reach it. Press `Ctrl+D`, as in the TUI, to move the keyboard out of the terminal so the app's keys work, and `Ctrl+D` again to type; the agent does not receive it. **Back to dashboard** also leaves the pane. The zoom keys and `⌘K` stay with the app.
 
 For a new line without sending, press `Shift+Enter` or `Ctrl+J` (in Claude Code, OpenCode, Codex, Pi and Devin). `Ctrl+Enter` reaches the agent as is ([Shift+Enter or Ctrl+Enter sends the message](../troubleshooting-messages.md#shiftenter-or-ctrlenter-sends-the-message)).
 

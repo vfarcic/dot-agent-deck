@@ -1,9 +1,9 @@
 //! Issue #2418 (D4, D5): the daemon's own check of the pull requests and
-//! issues agents report on their cards.
+//! issues the Fleet view names.
 //!
-//! Two halves, joined by [`ReferenceChecks`], which the card store owns:
+//! Two halves, joined by [`ReferenceChecks`], which the Fleet view's store owns:
 //!
-//! * the card projection, which does no I/O, reads the cached answers
+//! * the Fleet view's rows, whose computation does no I/O, reads the cached answers
 //!   ([`ReferenceChecks::view`]) and says which references and which agent
 //!   folders it needed ([`ReferenceChecks::set_wanted`]);
 //! * [`run_reference_monitor`], a background task like the branch badge's
@@ -32,9 +32,8 @@
 //!   ([`gh_main_ci_args`]) reading the status rollup of that branch's newest
 //!   commit, under the same budget, backoff and timeout as the lookups above.
 //!
-//! What is looked up is the union of what each producer wants
-//! ([`WantedSource`]): the card projection's, and the fleet view's. Each
-//! producer replaces only its own part ([`ReferenceChecks::set_wanted`]).
+//! What is looked up is what the fleet view's rows want
+//! ([`ReferenceChecks::set_wanted`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -42,9 +41,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use crate::agent_cards::IssueLabel;
 use crate::agent_pty::AgentPtyRegistry;
 use crate::github_refs::{GithubReference, ReferenceKind, ResolvedReference};
 use crate::pull_request::{
@@ -73,7 +72,7 @@ pub const ISSUE_VIEW_FIELDS: &str = "number,state,title,url,labels";
 /// The most labels a checked issue keeps, in the order `gh` lists them.
 pub const MAX_LABELS: usize = 20;
 
-/// The longest label name a card carries, in characters. GitHub's own limit
+/// The longest label name an answer carries, in characters. GitHub's own limit
 /// is 50, so this cuts only what GitHub would not have let through.
 pub const MAX_LABEL_NAME_CHARS: usize = 50;
 
@@ -90,6 +89,96 @@ pub fn gh_issue_view_args<'a>(number: &'a str, repo_slug: &'a str) -> [&'a str; 
     ]
 }
 
+/// Issue #2418 (D4): a pull request or issue an agent reported in a field of
+/// type `pull_request` or `issue`, beside what the deck found when it looked
+/// it up itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedReference {
+    /// The report field it came from.
+    pub field: String,
+    /// `pull_request` or `issue`: the field's type, or what a URL names.
+    pub kind: String,
+    /// The value as the agent reported it.
+    pub claim: String,
+    /// `owner/name`, once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    /// The reference's page on github.com, once its repository is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub result: CheckResult,
+}
+
+/// Issue #2418 (D13): one label of a checked issue, as the daemon kept it.
+/// Repository text, so untrusted: the daemon caps the name's length and
+/// keeps `color` only when it is six hex digits (`d73a4a`, no `#`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueLabel {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Issue #2418 (D5): what the deck's own lookup of a reference found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CheckResult {
+    /// Not looked up yet.
+    Pending,
+    /// Looked up on the daemon's host.
+    Checked {
+        /// `open`, `draft`, `merged` or `closed`. An issue is `open` or
+        /// `closed`, or `merged` when its number is a merged pull request.
+        state: crate::pull_request_info::PullRequestState,
+        /// A pull request's CI checks, when it has any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ci: Option<crate::pull_request_info::PullRequestChecks>,
+        /// A pull request's review decision, when GitHub reports one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review: Option<crate::pull_request_info::PullRequestReview>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// When the lookup that answered this finished.
+        checked_at: DateTime<Utc>,
+        /// A later lookup failed, so this is the last answer that
+        /// succeeded rather than a fresh one.
+        #[serde(default)]
+        stale: bool,
+        /// An issue's labels, read in the same lookup and bounded by the
+        /// daemon (round 2, D13). A pull request carries none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<IssueLabel>,
+        /// PRD #2557: whether a pull request merges into its base, as
+        /// GitHub's `mergeStateStatus` says. Absent for an issue, while
+        /// GitHub has not computed it, and from an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_state: Option<crate::pull_request_info::PullRequestMergeState>,
+        /// PRD #2557: the deck's word for a pull request
+        /// ([`crate::reference_check::verdict`]). Absent for an issue and
+        /// from an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<crate::pull_request_info::PullRequestVerdict>,
+        /// PRD #2557: a pull request's labels, bounded as an issue's are.
+        /// Kept apart from `labels`, which stays issue-only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pull_request_labels: Vec<IssueLabel>,
+    },
+    /// The deck could not check it.
+    Unavailable {
+        /// `no_github_access`, `not_found` (not found, or private to the
+        /// daemon host's GitHub login), `rate_limited`, `unrecognised` (not a
+        /// GitHub reference) or `error`.
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// A result this build does not know, sent by a newer daemon.
+    #[serde(other)]
+    Unknown,
+}
+
 /// What a lookup found about one reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefAnswer {
@@ -100,7 +189,7 @@ pub struct RefAnswer {
     /// An issue's labels, bounded ([`labels_of`]); empty for a pull request.
     pub labels: Vec<IssueLabel>,
     /// PRD #2557: a pull request's labels, bounded as an issue's are; empty
-    /// for an issue. Kept apart from [`Self::labels`] so the cards' issue
+    /// for an issue. Kept apart from [`Self::labels`] so the issue
     /// labels keep their meaning.
     pub pull_request_labels: Vec<IssueLabel>,
     /// PRD #2557: whether a pull request merges into its base; `None` for an
@@ -141,7 +230,7 @@ struct Titled {
     title: Option<String>,
 }
 
-/// The longest title a card carries, in characters.
+/// The longest title an answer carries, in characters.
 const MAX_TITLE_CHARS: usize = 300;
 
 fn title_of(json: &str) -> Option<String> {
@@ -162,7 +251,7 @@ fn label_color(value: Option<&serde_json::Value>) -> Option<String> {
     (color.len() == 6 && color.bytes().all(|b| b.is_ascii_hexdigit())).then(|| color.to_string())
 }
 
-/// The labels in `gh issue view --json labels` output, as a card keeps them
+/// The labels in `gh issue view --json labels` output, as an answer keeps them
 /// (D13): repository text, so each name is trimmed, escaped and cut to
 /// [`MAX_LABEL_NAME_CHARS`], a label with no usable name is skipped, at most
 /// [`MAX_LABELS`] are kept, and a colour that is not six hex digits is
@@ -485,22 +574,10 @@ impl WantedRefs {
     }
 }
 
-/// PRD #2557: who wants a set of references looked up. Each producer
-/// replaces only its own set ([`ReferenceChecks::set_wanted`]), and the
-/// monitor looks up their union, so one producer never erases what another
-/// still shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WantedSource {
-    /// The card projection (issue #2418).
-    Cards,
-    /// The fleet view's deck-checked references (PRD #2557).
-    FleetView,
-}
-
 #[derive(Default)]
 struct Shared {
     view: ReferenceView,
-    wanted: std::collections::BTreeMap<WantedSource, WantedRefs>,
+    wanted: WantedRefs,
 }
 
 /// The cache both halves share. In memory only.
@@ -528,36 +605,24 @@ impl ReferenceChecks {
         self.lock().view.clone()
     }
 
-    /// Record what `source` needs now, replacing only `source`'s earlier
-    /// set, and wake the monitor when the union changed.
-    pub fn set_wanted(&self, source: WantedSource, wanted: WantedRefs) {
+    /// Replace what the fleet view needs now, and wake the monitor when it
+    /// changed.
+    pub fn set_wanted(&self, wanted: WantedRefs) {
         let changed = {
             let mut shared = self.lock();
-            let before = union_of(&shared.wanted);
-            if wanted == WantedRefs::default() {
-                shared.wanted.remove(&source);
-            } else {
-                shared.wanted.insert(source, wanted);
-            }
-            union_of(&shared.wanted) != before
+            let changed = shared.wanted != wanted;
+            shared.wanted = wanted;
+            changed
         };
         if changed {
             self.wake.notify_one();
         }
     }
 
-    /// What every producer wants, together: what the monitor looks up.
+    /// What the monitor looks up.
     pub fn wanted(&self) -> WantedRefs {
-        union_of(&self.lock().wanted)
+        self.lock().wanted.clone()
     }
-}
-
-fn union_of(by_source: &std::collections::BTreeMap<WantedSource, WantedRefs>) -> WantedRefs {
-    let mut all = WantedRefs::default();
-    for wanted in by_source.values() {
-        all.extend(wanted);
-    }
-    all
 }
 
 /// The projection's half: what reference field `field` (`claim`, of kind
@@ -570,8 +635,7 @@ pub fn check_reference(
     cwd: Option<&str>,
     view: &ReferenceView,
     wanted: &mut WantedRefs,
-) -> crate::agent_cards::CheckedReference {
-    use crate::agent_cards::{CheckResult, CheckedReference};
+) -> CheckedReference {
     let unavailable = |reason: &str, detail: &str| CheckResult::Unavailable {
         reason: reason.to_string(),
         detail: Some(detail.to_string()),
@@ -635,7 +699,7 @@ pub fn check_reference(
                 pull_request_labels: answer.pull_request_labels.clone(),
             }
         }
-        // Review A3: the card says why in fixed words; what `gh` printed
+        // Review A3: the answer says why in fixed words; what `gh` printed
         // stays in the daemon's log ([`run_reference_monitor`]).
         (None, Some(failure)) => CheckResult::Unavailable {
             reason: failure.reason.as_str().to_string(),
@@ -646,7 +710,7 @@ pub fn check_reference(
     checked
 }
 
-/// The detail a card carries for a lookup that failed for `reason`. Review
+/// The detail an answer carries for a lookup that failed for `reason`. Review
 /// A3: a fixed sentence per reason, never `gh`'s own output, which can name
 /// paths, hosts or tokens of the deck's host and reaches every client,
 /// remote ones included. The daemon logs `gh`'s output instead, once per run
@@ -660,7 +724,7 @@ pub fn unavailable_detail(reason: GhFailureReason) -> &'static str {
     }
 }
 
-/// [`crate::agent_cards::CheckResult::Unavailable`]'s reason for a value that
+/// [`CheckResult::Unavailable`]'s reason for a value that
 /// is not a GitHub reference, or a `#N` with no GitHub repository to read it
 /// in.
 pub const REASON_UNRECOGNISED: &str = "unrecognised";
@@ -877,7 +941,7 @@ pub fn check_main_ci(repo: &str, view: &ReferenceView, wanted: &mut WantedRefs) 
 //   and one admitted but still waiting for its permits hands its turn back
 //   without running `gh` and is admitted again after the cooldown
 //   ([`gated`]). A lookup already running when the answer arrives finishes;
-// * a reference no card names any more keeps its entry for a while
+// * a reference no view names any more keeps its entry for a while
 //   ([`retired_ttl`]) once a lookup of it has finished, so naming it again
 //   finds its last answer, its retry deadline and its terminal state, rather
 //   than a fresh entry that is due at once. At most [`MAX_RETIRED`] are
@@ -909,13 +973,13 @@ const MAX_QUEUED_LOOKUPS: usize = 8;
 /// once, of [`crate::pull_request`]'s four.
 const REFERENCE_LANE_PERMITS: usize = 2;
 
-/// The most entries kept for references no card names any more.
+/// The most entries kept for references no view names any more.
 const MAX_RETIRED: usize = 512;
 
-/// The shortest time an entry is kept after no card names its reference.
+/// The shortest time an entry is kept after no view names its reference.
 const MIN_RETIRED_TTL: Duration = Duration::from_secs(30 * 60);
 
-/// How long an entry is kept after no card names its reference: at least
+/// How long an entry is kept after no view names its reference: at least
 /// one failure backoff at `interval`, so naming it again cannot cut a
 /// backoff short.
 fn retired_ttl(interval: Duration) -> Duration {
@@ -1089,7 +1153,7 @@ impl<K: LookupKey, A: LookupAnswer> Scheduler<K, A> {
         self.budget.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Move the entries of `answers` no card wants into the retired ones,
+    /// Move the entries of `answers` no view wants into the retired ones,
     /// bring back a retired entry whose reference is wanted again, and
     /// return the references to look up now — due ([`fetch_due`]), the
     /// oldest-due first, within the budget and the queue bound. `running`
@@ -1189,7 +1253,7 @@ impl<K: LookupKey, A: LookupAnswer> Scheduler<K, A> {
     }
 
     /// Record the lookup of `reference` that finished at `now` with
-    /// `result`, in its entry whether or not a card still names it. Returns
+    /// `result`, in its entry whether or not a view still names it. Returns
     /// `gh`'s detail when the failure starts a run of failures — the one to
     /// log.
     fn finished(
@@ -1287,7 +1351,7 @@ impl SharedTurns {
 }
 
 /// The daemon's background task that resolves the folders and looks up the
-/// references the card projection wants ([`ReferenceChecks`]). Runs until
+/// references the Fleet view wants ([`ReferenceChecks`]). Runs until
 /// aborted; its jobs, and the children they run, go with it. Every `git` and
 /// `gh` it runs holds a permit of `permits`, the bound the branch badge's
 /// monitor shares, and at most [`REFERENCE_LANE_PERMITS`] of them at once;
@@ -1298,7 +1362,7 @@ pub async fn run_reference_monitor(
     permits: Arc<tokio::sync::Semaphore>,
 ) {
     monitor_references(
-        registry.agent_cards().references(),
+        registry.fleet_views().references(),
         interval,
         permits,
         |reference: ResolvedReference| async move { look_up(&reference).await },
@@ -1361,7 +1425,7 @@ async fn monitor_references<L, F, M, G>(
                             kind = reference.kind.as_str(),
                             number = reference.number,
                             error = %escape_control_and_bidi(&detail),
-                            "checking a reference an agent reported failed; its card \
+                            "checking a reference an agent reported failed; its answer \
                              says so until a later lookup succeeds"
                         );
                     }
@@ -1390,7 +1454,7 @@ async fn monitor_references<L, F, M, G>(
         let now = Instant::now();
         let wanted = checks.wanted();
 
-        // Folders: only those a card still needs, each re-read once an
+        // Folders: only those a view still needs, each re-read once an
         // interval.
         probed_at.retain(|cwd, _| wanted.cwds.contains(cwd));
         probes.retain(|cwd| wanted.cwds.contains(cwd));
@@ -1456,7 +1520,6 @@ async fn monitor_references<L, F, M, G>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_cards::CheckResult;
     use crate::pull_request_info::PullRequestChecksState;
 
     fn at() -> DateTime<Utc> {
@@ -1750,7 +1813,7 @@ mod tests {
     /// Review A2: a lookup's answer is checked as the page of the reference
     /// asked for — a github.com URL, not shorthand or another page, naming
     /// that number, a pull request's page for a pull request, in that
-    /// repository whatever its case — and the card links to its canonical
+    /// repository whatever its case — and the answer links to its canonical
     /// form.
     #[test]
     fn an_answer_must_link_to_the_page_asked_for() {
@@ -1834,11 +1897,11 @@ mod tests {
         assert!(!answer(2, 0).still_settling());
     }
 
-    /// Review A3: what `gh` printed never reaches the card — a client, maybe
+    /// Review A3: what `gh` printed never reaches the answer — a client, maybe
     /// remote, sees a fixed sentence per reason, even for a last-known answer
     /// gone stale.
     #[test]
-    fn gh_output_never_reaches_the_cards_detail() {
+    fn gh_output_never_reaches_the_answers_detail() {
         let secret = "ghp_S3CRETtoken";
         let key = resolved("o/r", ReferenceKind::PullRequest, 5);
         for reason in [
@@ -2095,14 +2158,11 @@ mod tests {
         let refs: HashSet<ResolvedReference> = (1..=MAX_QUEUED_LOOKUPS as u64)
             .map(|n| resolved("o/r", ReferenceKind::Issue, n))
             .collect();
-        checks.set_wanted(
-            WantedSource::Cards,
-            WantedRefs {
-                cwds: BTreeSet::new(),
-                refs: refs.clone(),
-                main_ci: HashSet::new(),
-            },
-        );
+        checks.set_wanted(WantedRefs {
+            cwds: BTreeSet::new(),
+            refs: refs.clone(),
+            main_ci: HashSet::new(),
+        });
         let monitor = {
             let (checks, permits) = (checks.clone(), permits.clone());
             let (started, answer) = (started.clone(), answer.clone());
@@ -2189,14 +2249,11 @@ mod tests {
         // A newly named reference wakes the monitor; nothing starts.
         let mut more = refs.clone();
         more.insert(resolved("o/r", ReferenceKind::Issue, 99));
-        checks.set_wanted(
-            WantedSource::Cards,
-            WantedRefs {
-                cwds: BTreeSet::new(),
-                refs: more,
-                main_ci: HashSet::new(),
-            },
-        );
+        checks.set_wanted(WantedRefs {
+            cwds: BTreeSet::new(),
+            refs: more,
+            main_ci: HashSet::new(),
+        });
         branch_jobs_run(permits.clone()).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(started.load(Ordering::SeqCst), REFERENCE_LANE_PERMITS);
@@ -2470,7 +2527,7 @@ mod tests {
     }
 
     /// PRD #2557: a pull request keeps its own labels, bounded as an
-    /// issue's are, apart from the cards' issue labels.
+    /// issue's are, apart from the issue labels.
     #[test]
     fn a_pull_request_lookup_keeps_its_labels_apart() {
         let asked = resolved("o/r", ReferenceKind::PullRequest, 7);
@@ -2739,62 +2796,67 @@ mod tests {
         }
     }
 
-    /// PRD #2557: each producer replaces only its own set; the monitor reads
-    /// the union, and the cards' set alone behaves as before.
-    #[test]
-    fn producers_want_references_without_erasing_each_other() {
-        let checks = ReferenceChecks::default();
-        let one = |n| resolved("o/r", ReferenceKind::PullRequest, n);
-        let cards = WantedRefs {
-            cwds: BTreeSet::from(["/w".to_string()]),
-            refs: HashSet::from([one(1), one(2)]),
-            main_ci: HashSet::new(),
-        };
-        checks.set_wanted(WantedSource::Cards, cards.clone());
-        assert_eq!(checks.wanted(), cards, "the cards alone: their own set");
-        let fleet = WantedRefs {
-            cwds: BTreeSet::new(),
-            refs: HashSet::from([one(2), one(3)]),
-            main_ci: HashSet::from(["o/r".to_string()]),
-        };
-        checks.set_wanted(WantedSource::FleetView, fleet);
-        let all = checks.wanted();
-        assert_eq!(all.refs, HashSet::from([one(1), one(2), one(3)]));
-        assert_eq!(all.cwds, BTreeSet::from(["/w".to_string()]));
-        assert_eq!(all.main_ci, HashSet::from(["o/r".to_string()]));
-        // The cards' projection replacing its set does not erase the
-        // fleet view's.
-        checks.set_wanted(WantedSource::Cards, WantedRefs::default());
-        let all = checks.wanted();
-        assert_eq!(all.refs, HashSet::from([one(2), one(3)]));
-        assert!(all.cwds.is_empty());
-        checks.set_wanted(WantedSource::FleetView, WantedRefs::default());
-        assert_eq!(checks.wanted(), WantedRefs::default());
-    }
-
-    /// A set that leaves the union as it was does not wake the monitor; one
-    /// that changes it does.
+    /// Setting the same wanted set again does not wake the monitor; a set that
+    /// differs does.
     #[tokio::test]
-    async fn only_a_change_to_the_union_wakes_the_monitor() {
+    async fn only_a_changed_wanted_set_wakes_the_monitor() {
         let checks = ReferenceChecks::default();
-        let one = resolved("o/r", ReferenceKind::Issue, 1);
         let wanted = WantedRefs {
-            refs: HashSet::from([one]),
+            refs: HashSet::from([resolved("o/r", ReferenceKind::Issue, 1)]),
             ..WantedRefs::default()
         };
-        checks.set_wanted(WantedSource::Cards, wanted.clone());
         let woke = || async {
             tokio::time::timeout(Duration::from_millis(50), checks.wake.notified())
                 .await
                 .is_ok()
         };
+        checks.set_wanted(wanted.clone());
         assert!(woke().await, "the first set wakes it");
-        checks.set_wanted(WantedSource::FleetView, wanted.clone());
-        assert!(!woke().await, "the same reference from a second producer");
-        checks.set_wanted(WantedSource::Cards, WantedRefs::default());
-        assert!(!woke().await, "still wanted by the fleet view");
-        checks.set_wanted(WantedSource::FleetView, WantedRefs::default());
+        checks.set_wanted(wanted);
+        assert!(!woke().await, "the same set again");
+        checks.set_wanted(WantedRefs::default());
         assert!(woke().await, "nothing wanted any more");
+    }
+
+    /// Issue #2418 (D13): a checked issue's labels ride the `checked` result
+    /// as `labels: [{name, color}]`, `color` omitted when the daemon kept none
+    /// and `labels` omitted when empty, and a result from a daemon that sends
+    /// no labels still reads.
+    #[test]
+    fn a_checked_issues_labels_are_an_optional_wire_field() {
+        let checked = |labels: Vec<IssueLabel>| CheckResult::Checked {
+            state: crate::pull_request_info::PullRequestState::Open,
+            ci: None,
+            review: None,
+            title: None,
+            checked_at: "2026-11-21T10:00:00Z".parse().unwrap(),
+            stale: false,
+            labels,
+            merge_state: None,
+            verdict: None,
+            pull_request_labels: Vec::new(),
+        };
+        let with = serde_json::to_value(checked(vec![
+            IssueLabel {
+                name: "bug".into(),
+                color: Some("d73a4a".into()),
+            },
+            IssueLabel {
+                name: "plain".into(),
+                color: None,
+            },
+        ]))
+        .unwrap();
+        assert_eq!(
+            with["labels"],
+            serde_json::json!([{"name": "bug", "color": "d73a4a"}, {"name": "plain"}])
+        );
+        let without = serde_json::to_value(checked(Vec::new())).unwrap();
+        assert!(without.get("labels").is_none(), "{without}");
+        let older: CheckResult = serde_json::from_value(without).unwrap();
+        assert_eq!(older, checked(Vec::new()));
+        let back: CheckResult = serde_json::from_value(with).unwrap();
+        assert!(matches!(back, CheckResult::Checked { labels, .. } if labels.len() == 2));
     }
 
     fn main_ci_json(rollup: serde_json::Value) -> String {

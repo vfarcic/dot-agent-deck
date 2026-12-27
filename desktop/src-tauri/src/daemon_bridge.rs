@@ -431,14 +431,6 @@ impl Default for DaemonLinks {
 }
 
 impl DaemonLinks {
-    /// The gate [`DaemonLinks::trusted`] waits on for `endpoint`, so a test
-    /// can hold it and make acquiring the link slow.
-    #[cfg(test)]
-    #[cfg(unix)]
-    pub(crate) fn establishment_gate_for_test(&self, endpoint: &Endpoint) -> Arc<AsyncMutex<()>> {
-        self.gate(&endpoint.identity())
-    }
-
     #[cfg(test)]
     #[cfg(unix)]
     pub(crate) fn pin_cache_age_for_test(&self, age: Duration) {
@@ -1538,7 +1530,6 @@ fn connection_from_handshake(endpoint: &Endpoint, handshake: HandshakeInfo) -> D
         // A handshake lists nothing; `connected_snapshot` names the process
         // whose listing the snapshot carries.
         incarnation: dot_agent_deck::daemon_client::Incarnation::default(),
-        process: None,
     }
 }
 
@@ -1915,7 +1906,7 @@ pub(crate) async fn snapshot_with(
                 records,
                 view.schedule_revision(),
                 host,
-                (view.incarnation().cloned(), view.process().cloned()),
+                view.incarnation().cloned(),
                 view.ended_roles().to_vec(),
                 crate::dto::next_snapshot_seq(),
             );
@@ -1943,7 +1934,7 @@ pub(crate) async fn snapshot_with(
                     view.records(),
                     view.schedule_revision(),
                     host,
-                    (view.incarnation().cloned(), view.process().cloned()),
+                    view.incarnation().cloned(),
                     view.ended_roles().to_vec(),
                     seq,
                 );
@@ -1973,7 +1964,7 @@ pub(crate) async fn snapshot_with(
                 listing.records,
                 listing.schedule_revision,
                 host.map(|report| HostMetricsReportDto::from_report(&report, Duration::ZERO)),
-                (listing.incarnation, listing.process),
+                listing.incarnation,
                 listing.ended_roles,
                 seq,
             );
@@ -2078,17 +2069,11 @@ fn connected_snapshot(
     records: Vec<dot_agent_deck::daemon_client::AgentRecord>,
     schedule_revision: Option<u64>,
     host_metrics: Option<HostMetricsReportDto>,
-    (incarnation, process): (
-        Option<dot_agent_deck::daemon_client::Incarnation>,
-        Option<dot_agent_deck::daemon_client::Incarnation>,
-    ),
+    incarnation: Option<dot_agent_deck::daemon_client::Incarnation>,
     ended_roles: Vec<dot_agent_deck::ended_role::EndedRole>,
     snapshot_seq: u64,
 ) -> DesktopSnapshot {
     let incarnation = incarnation.unwrap_or_default();
-    // PRD #2662 M9a: stated only where it differs, a deck whose agent ids
-    // outlive its process; a machine deck's connection is unchanged.
-    let process = process.filter(|process| !process.is_unnamed() && *process != incarnation);
     DesktopSnapshot {
         snapshot_seq,
         ended_roles: ended_roles.into_iter().map(Into::into).collect(),
@@ -2096,7 +2081,6 @@ fn connected_snapshot(
             running_agent_count: Some(records.len()),
             // G-fix7c: the deck's process, stated even when it lists no agent.
             incarnation: incarnation.clone(),
-            process,
             ..connection
         },
         agents: records
@@ -6102,15 +6086,12 @@ mod tests {
     }
 
     /// Scenario: PRD #2662 M9a — a deck whose agent ids outlive its process
-    /// (a cluster deck) is snapshotted, then its daemon restarts. The
-    /// connection names the deck's id as the incarnation, as its agents are,
-    /// and the process that answered beside it, which is what that process's
-    /// card list is named by; after the restart the incarnation stays and the
-    /// process is the successor's. A machine deck's connection names its
-    /// process once, as the incarnation, with no `process` key.
+    /// (a cluster deck) is snapshotted, then its daemon restarts. Before and
+    /// after, the connection and each agent are named by the deck's id. A
+    /// machine deck's connection names its process.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_cluster_decks_connection_names_the_process_beside_the_decks_ids() {
+    async fn a_cluster_decks_connection_keeps_the_decks_id_across_a_restart() {
         use crate::restart_binding_tests::RestartingDeck;
         let machine = RestartingDeck::start("m9a-machine", "machine-a");
         let links = DaemonLinks::default();
@@ -6119,48 +6100,19 @@ mod tests {
             snapshot.connection.incarnation.as_deref(),
             Some("machine-a")
         );
-        assert!(snapshot.connection.process.is_none());
-        assert!(
-            serde_json::to_value(&snapshot).unwrap()["connection"]
-                .get("process")
-                .is_none(),
-            "a machine deck's connection is as it was"
-        );
 
         let cluster = RestartingDeck::start("m9a-cluster", "a");
         cluster.name_agent_ids("deck-agent-ids");
-        let links = DaemonLinks::default();
-        let snapshot = snapshot_of(&cluster.endpoint(), &links).await;
-        assert_eq!(
-            snapshot.connection.incarnation.as_deref(),
-            Some("deck-agent-ids")
-        );
-        assert!(
-            snapshot
-                .agents
-                .iter()
-                .all(|agent| agent.incarnation.as_deref() == Some("deck-agent-ids"))
-        );
-        assert_eq!(
-            serde_json::to_value(&snapshot).unwrap()["connection"]["process"],
-            serde_json::json!("a")
-        );
-
-        cluster.restart_as("b");
-        links.invalidate(&cluster.endpoint()).await;
-        let snapshot = snapshot_of(&cluster.endpoint(), &links).await;
-        assert_eq!(
-            snapshot.connection.incarnation.as_deref(),
-            Some("deck-agent-ids")
-        );
-        assert_eq!(
-            snapshot
-                .connection
-                .process
-                .as_ref()
-                .and_then(|p| p.as_deref()),
-            Some("b")
-        );
+        for successor in [None, Some("b")] {
+            let links = DaemonLinks::default();
+            if let Some(successor) = successor {
+                cluster.restart_as(successor);
+            }
+            let snapshot = snapshot_of(&cluster.endpoint(), &links).await;
+            let named = snapshot.agents.iter().map(|agent| &agent.incarnation);
+            let mut named = named.chain([&snapshot.connection.incarnation]);
+            assert!(named.all(|named| named.as_deref() == Some("deck-agent-ids")));
+        }
     }
 
     /// Scenario: PRD #2662 M9b (CLAUDE.md rule 22) — a cluster deck's agent

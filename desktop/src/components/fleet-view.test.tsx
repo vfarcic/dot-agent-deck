@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentOverview } from "./AgentOverview";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
-import { OVERVIEW_MODE_STORAGE_KEY, readOverviewMode } from "../lib/agentCards";
+import { OVERVIEW_MODE_STORAGE_KEY, readOverviewMode } from "../lib/overviewMode";
 import { ASKED_AT, COMPOSED_AT, CONTROL_TEXT, DECK, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, messagesWith, roundThreeViews, type FleetViews } from "../test/fleetView";
 
 beforeEach(() => {
@@ -16,19 +16,18 @@ const dispatcher = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
 const draw = (runtime = fleetRuntime()) => render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
 
 describe("desktop/fleet-view — the dispatcher's view on the dashboard", () => {
-  /// Scenario: visit the dashboard with the flag and capability in each combination. Table and Cards remain available, and Fleet appears only when both permit it.
+  /// Scenario: visit the dashboard with the flag and capability in each combination. The Table | Fleet switch appears only when both permit it; otherwise there is just the Table.
   it.each([[false, false], [false, true], [true, false], [true, true]])("desktop/fleet-view/001: Fleet requires the flag (%s) and fleet-view capability (%s)", (flag, capability) => {
     draw(fleetRuntime(fleetViews(), flag, capability));
-    const modes = within(screen.getByRole("radiogroup", { name: "Dashboard view" })).getAllByRole("radio").map((node) => node.getAttribute("aria-label"));
-    expect(modes).toEqual(flag && capability ? ["Table", "Cards", "Fleet"] : ["Table", "Cards"]);
+    const modes = screen.queryAllByRole("radio").map((node) => node.getAttribute("aria-label"));
+    expect(modes).toEqual(flag && capability ? ["Table", "Fleet"] : []);
   });
 
-  /// Scenario: stay in Table, then Cards, while the last view is listed. No compose request or control is sent without opening Fleet.
-  it("desktop/fleet-view/002: listing and Table/Cards do not ask an agent for a view", async () => {
+  /// Scenario: stay in Table while the last view is listed. No compose request or control is sent without opening Fleet.
+  it("desktop/fleet-view/002: listing and the Table do not ask an agent for a view", async () => {
     const runtime = fleetRuntime();
     draw(runtime);
     await act(async () => { await runtime.listFleetViews(); });
-    fireEvent.click(screen.getByRole("radio", { name: "Cards" }));
     fireEvent.click(screen.getByRole("radio", { name: "Table" }));
     expect(runtime.requestFleetView).not.toHaveBeenCalled();
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
@@ -193,7 +192,7 @@ describe("desktop/fleet-view — the dispatcher's view on the dashboard", () => 
     }
   });
 
-  /// Scenario: a prior session remembered Fleet. The preference is read back, but when the flag is off the dashboard still offers only Table and Cards.
+  /// Scenario: a prior session remembered Fleet. The preference is read back, but when the flag is off the dashboard shows only the Table.
   it("desktop/fleet-view/010: Fleet is a remembered mode without bypassing the experimental gate", () => {
     window.localStorage.setItem(OVERVIEW_MODE_STORAGE_KEY, "fleet");
     expect(readOverviewMode()).toBe("fleet");

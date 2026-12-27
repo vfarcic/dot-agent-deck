@@ -48,6 +48,24 @@
 #
 # reviewers.json's note on the entry has the measurements behind those numbers.
 #
+# `summary_contains` names a second comment by the same app, for a push that
+# leaves the pull request's diff unchanged, such as a rebase: Qodo then names the
+# new head in its "PR Summary by Qodo" comment and may leave its code review
+# comment on the commit it reviewed (issue #3000). While no `contains` comment
+# names the head, the summary counts when all of these hold:
+#
+#   - it names the head;
+#   - its last edit is `settle_minutes` old, or a finding on the head is there;
+#   - a `contains` comment names the commit it reviewed, in its closing
+#     `<!-- https://github.com/<repo>/commit/<sha> -->` marker, so a review that
+#     failed or has not landed yet does not pass;
+#   - the diff against the base branch is the same at that commit and the head:
+#     the same changed lines, context lines and hunk headings, with only line
+#     numbers free to move, and for a file whose base version did not move, the
+#     same resulting blob. When the diff changed, a code review is still due, and
+#     it can come long after the summary. A rebase that changed the lines around
+#     the edit also fails this, and then the wait runs to its bound.
+#
 # The head is read again on every poll and once more before the verdict. When
 # it moves, the reviewers that review every push start over on the new head.
 # A GitHub read that fails after the first one is retried on the next poll;
@@ -98,6 +116,9 @@ bad=$(jq -r '
                                               or (.signal.first_review_settle_minutes | type) != "number"
                                               or .signal.first_review_settle_minutes < 0))
       or (.signal.settle_minutes == null and .signal.first_review_settle_minutes != null)
+      or (.signal.summary_contains != null and (.signal.settle_minutes == null
+                                                or (.signal.summary_contains | type) != "string"
+                                                or .signal.summary_contains == ""))
       or (.signal.kind == "check_run" and ((.signal.name | type) != "string" or .signal.name == ""
                                            or (.signal.app | type) != "string" or .signal.app == ""))
     )
@@ -119,7 +140,7 @@ done
 
 # Read the PR's head and creation time. Only the first read may end the script.
 read_pr() {
-  if gh pr view "$pr" --json headRefOid,createdAt >"$tmp/pr.json" 2>/dev/null &&
+  if gh pr view "$pr" --json headRefOid,createdAt,baseRefName >"$tmp/pr.json" 2>/dev/null &&
     new_head=$(jq -re '.headRefOid' "$tmp/pr.json" 2>/dev/null) &&
     new_created=$(jq -re '.createdAt | fromdateiso8601' "$tmp/pr.json" 2>/dev/null); then
     return 0
@@ -165,6 +186,37 @@ read_since_head() {
   since_for="$head"
   since_head=$(gh api "repos/{owner}/{repo}/commits/$head" --jq .commit.committer.date 2>/dev/null) || since_head=
   printf '%s\n' "$since_head" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' || since_head=
+}
+
+# Write the pull request's own change as of commit $1 to $tmp/diff.<sha>, less
+# the line numbers and blob ids a rebase moves, and each file's base and resulting
+# blob to $tmp/blobs.<sha>. Read once per commit; 1 when it cannot be read or is
+# empty, and then the next poll tries again.
+read_diff() {
+  local out="$tmp/diff.$1" base
+  [ -s "$out" ] && return
+  base=$(jq -re '.baseRefName | @uri' "$tmp/pr.json" 2>/dev/null) || return 1
+  gh api "repos/{owner}/{repo}/compare/$base...$1" -H "Accept: application/vnd.github.diff" >"$tmp/diff.raw" 2>/dev/null || return 1
+  # A binary file's blob ids are all that shows its content changed, so they
+  # stay. GitHub abbreviates blob ids to a length that differs between two
+  # compares, so only the first seven characters are compared.
+  awk 'function ids(range,  b) { split(range, b, /[.][.]/); return substr(b[1], 1, 7) "\t" substr(b[2], 1, 7) }
+       /^index / { held = "index " ids($2); next }
+       /^Binary files / && held != "" { print held }
+       { held = ""; sub(/^@@ -[0-9,]+ [+][0-9,]+ @@/, "@@"); print }' "$tmp/diff.raw" >"$out"
+  awk '/^diff --git / { file = $0 }
+       /^index / { split($2, blob, /[.][.]/); print file "\t" substr(blob[1], 1, 7) "\t" substr(blob[2], 1, 7) }' \
+    "$tmp/diff.raw" >"$tmp/blobs.$1"
+  [ -s "$out" ]
+}
+
+# Repeated text can make two different edits print the same lines. Where a file's
+# base version is the same on both sides, its resulting blob settles it.
+same_diff() {
+  read_diff "$1" && read_diff "$2" && cmp -s "$tmp/diff.$1" "$tmp/diff.$2" &&
+    awk -F'\t' 'NR == FNR { result[$1, $2] = $3; next }
+                (($1, $2) in result) && result[$1, $2] != $3 { moved = 1 }
+                END { exit moved }' "$tmp/blobs.$1" "$tmp/blobs.$2"
 }
 
 read_pr || die "cannot read pull request #$pr"
@@ -220,6 +272,30 @@ while :; do
            [ $v[0][] | select(.user.login == $r.login and .state != "PENDING" and .commit_id == $head) ]
          end)
       | if length == 0 then "" else (.[0].html_url // "(no url)") end')
+    if [ -z "$found" ]; then
+      # "<reviewed sha> <url>" when the summary comment may stand in.
+      summary=$(jq -r -n --argjson i "$i" --arg head "$head" --argjson now "$now" \
+        --slurpfile reg "$registry" --slurpfile c "$tmp/comments.json" --slurpfile p "$tmp/inline.json" '
+        ($reg[0].reviewers[$i]) as $r
+        | ($r.signal) as $s
+        | select($s.summary_contains != null)
+        | [ $c[0][] | select(.user.login == $r.login) | .body //= "" ] as $mine
+        | [ $mine[] | select(.body | contains($s.contains)) ] as $reviews
+        | select($reviews | any(.body | contains($head)) | not)
+        | ([ $reviews[].body | scan("<!-- https://github\\.com/[^/]+/[^/]+/commit/([0-9a-f]{40}) -->")[0] ] | last) as $reviewed
+        | select($reviewed != null)
+        | ([ $p[0][] | select(.user.login == $r.login and .in_reply_to_id == null
+                              and .original_commit_id == $head) ] | length > 0) as $findings
+        | [ $mine[]
+            | select((.body | contains($s.summary_contains)) and (.body | contains($head)))
+            | select($findings or ((.updated_at | type) == "string"
+                                   and $now - (.updated_at | fromdateiso8601) >= $s.settle_minutes * 60)) ]
+        | select(length > 0)
+        | "\($reviewed) \(.[0].html_url // "(no url)")"')
+      if [ -n "$summary" ] && same_diff "${summary%% *}" "$head"; then
+        found="${summary#* }"
+      fi
+    fi
     if [ -n "$found" ]; then
       status[i]=done
       evidence[i]="$found"

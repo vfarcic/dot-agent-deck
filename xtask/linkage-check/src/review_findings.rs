@@ -269,13 +269,14 @@ fn qodo_comment(sha: &str, items: &str, previous: &str) -> Value {
 }
 
 /// Greptile's summary comment with one finding linked to its thread, and a
-/// numbered bold point in its Summary section, which is not a finding.
-fn greptile_comment(title: &str, thread_root: u64) -> Value {
+/// numbered bold point in its Summary section, which is not a finding. `heading`
+/// is the line that opens its findings.
+fn greptile_comment(heading: &str, title: &str, thread_root: u64) -> Value {
     json!({
         "user": {"login": "greptile-apps[bot]", "type": "Bot"},
         "updated_at": "2026-11-09T09:00:00Z",
         "body": format!(
-            "<!-- greptile_summary -->\n<h2>Confidence Score: 4/5</h2>\n<h2>Findings</h2>\n\n\
+            "<!-- greptile_summary -->\n<h2>Confidence Score: 4/5</h2>\n{heading}\n\n\
              1. <img alt=\"P1\" src=\"https://greptile-static-assets.s3.amazonaws.com/badges/p1.svg?v=9\" align=\"top\">&nbsp;**{title}** \
              <a href=\"https://github.com/o/r/pull/42#discussion_r{thread_root}\">▶</a>\n\n<h3>Summary</h3>\n1. **Updated tests** for the change."
         ),
@@ -495,49 +496,57 @@ fn review_findings_005_a_greptile_finding_is_answered_in_the_thread_its_summary_
     if !tools_present() {
         return;
     }
-    let sb = Sandbox::new().with_registry(&registry_with_only("Greptile"));
-    sb.answer(
-        "comments",
-        &json!([greptile_comment(
-            "Rollback hides running agents",
-            4509841945
-        )]),
-    );
-    let root = comment_node(
-        4509841945,
-        "greptile-apps",
-        "Bot",
-        "**Rollback hides running agents**",
-    );
-    let other = comment_node(99, "greptile-apps", "Bot", "**Something else**");
-    // A reply in a different thread does not count for this finding.
-    sb.threads(vec![
-        thread(false, vec![root.clone()]),
-        thread(true, vec![other]),
-    ]);
-    let text = stdout(&sb.run());
-    assert!(
-        text.contains("UNANSWERED=Greptile 1 P1: Rollback hides running agents\n"),
-        "{text}"
-    );
-    assert!(
-        !text.contains("Updated tests"),
-        "a numbered point in the Summary section is not a finding:\n{text}"
-    );
+    // Greptile has written the heading bare and, as seen in December 2026, with its
+    // "Fix All" link inside it (issue #3018).
+    for heading in [
+        "<h2>Findings</h2>",
+        r#"<h2>Findings<a href="https://app.greptile.com/ide/claude-code?prompt=x"><picture><img alt="Fix All in Claude Code" align="right"></picture></a></h2>"#,
+    ] {
+        let sb = Sandbox::new().with_registry(&registry_with_only("Greptile"));
+        sb.answer(
+            "comments",
+            &json!([greptile_comment(
+                heading,
+                "Rollback hides running agents",
+                4509841945
+            )]),
+        );
+        let root = comment_node(
+            4509841945,
+            "greptile-apps",
+            "Bot",
+            "**Rollback hides running agents**",
+        );
+        let other = comment_node(99, "greptile-apps", "Bot", "**Something else**");
+        // A reply in a different thread does not count for this finding.
+        sb.threads(vec![
+            thread(false, vec![root.clone()]),
+            thread(true, vec![other]),
+        ]);
+        let text = stdout(&sb.run());
+        assert!(
+            text.contains("UNANSWERED=Greptile 1 P1: Rollback hides running agents\n"),
+            "{heading}\n{text}"
+        );
+        assert!(
+            !text.contains("Updated tests"),
+            "a numbered point in the Summary section is not a finding:\n{heading}\n{text}"
+        );
 
-    sb.threads(vec![thread(
-        false,
-        vec![
-            root,
-            comment_node(100, "vfarcic", "User", "Fixed in abc123."),
-        ],
-    )]);
-    let text = stdout(&sb.run());
-    assert!(
-        text.contains("ANSWERED=Greptile 1 thread: Rollback hides running agents\n"),
-        "{text}"
-    );
-    assert!(text.ends_with("FINDINGS=answered\n"), "{text}");
+        sb.threads(vec![thread(
+            false,
+            vec![
+                root,
+                comment_node(100, "vfarcic", "User", "Fixed in abc123."),
+            ],
+        )]);
+        let text = stdout(&sb.run());
+        assert!(
+            text.contains("ANSWERED=Greptile 1 thread: Rollback hides running agents\n"),
+            "{heading}\n{text}"
+        );
+        assert!(text.ends_with("FINDINGS=answered\n"), "{heading}\n{text}");
+    }
 }
 
 #[test]
@@ -862,4 +871,48 @@ fn review_findings_016_a_resolving_commit_that_cannot_be_read_is_an_error_and_a_
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
     assert!(text.contains("UNANSWERED=Qodo 1 "), "{text}");
+}
+
+/// Issue #3000: after a push that left the diff unchanged, Qodo names the head
+/// in its summary comment alone. The findings of the review it did post still
+/// stand, so they are listed rather than passed over as NO_REVIEW.
+#[test]
+fn review_findings_017_a_head_only_the_summary_names_is_read_from_the_older_review() {
+    if !tools_present() {
+        return;
+    }
+    let sb = Sandbox::new().with_registry(&registry_with_only("Qodo"));
+    let items = qodo_item(1, "Informational", "Open since the last review");
+    let summary = json!({
+        "user": {"login": "qodo-code-review[bot]", "type": "Bot"},
+        "updated_at": "2026-11-09T12:00:00Z",
+        "body": format!(
+            "<h3>PR Summary by Qodo</h3>\n<!-- https://github.com/o/r/commit/{HEAD} -->"
+        ),
+    });
+    sb.answer("comments", &json!([summary, qodo_comment(OLD, &items, "")]));
+    let text = stdout(&sb.run());
+    assert!(
+        text.contains(&format!("OLDER_REVIEW=Qodo {OLD}\n")),
+        "{text}"
+    );
+    assert!(!text.contains("NO_REVIEW="), "{text}");
+    assert!(
+        text.contains("UNANSWERED=Qodo 1 Informational: Open since the last review\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("UNANSWERED_COUNT=1\nFINDINGS=unanswered\n"),
+        "{text}"
+    );
+
+    // A review that failed names no commit, so there is no review to read.
+    let failed = json!({
+        "user": {"login": "qodo-code-review[bot]", "type": "Bot"},
+        "updated_at": "2026-11-09T10:00:00Z",
+        "body": "<h3>Code Review by Qodo</h3>\nSorry, something went wrong",
+    });
+    sb.answer("comments", &json!([summary, failed]));
+    let text = stdout(&sb.run());
+    assert!(text.contains("NO_REVIEW=Qodo\n"), "{text}");
 }

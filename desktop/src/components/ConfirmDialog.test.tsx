@@ -13,10 +13,10 @@ const STATE: ConfirmState = {
   action: async () => undefined,
 };
 
-/** An overlay already on the stack, standing in for the pull request browser. */
+/** An overlay already on the stack, standing in for the agent's pane. */
 function Page() {
-  const ref = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.pullRequest);
-  return <div ref={ref} data-testid="page">pull request</div>;
+  const ref = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.pane);
+  return <div ref={ref} data-testid="page">agent</div>;
 }
 
 /* Issue #1709 — the confirmation is on the overlay stack, so it fences the rest of the window. */

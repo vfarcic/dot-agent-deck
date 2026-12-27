@@ -388,12 +388,20 @@ enum Commands {
         /// The agent's id, as `daemon status` prints it.
         agent_id: String,
     },
-    /// Your agent card in the deck's overview: publish it, list every card,
-    /// print the catalog of fields and actions, or act on a card.
+    /// Tell the deck that you are stopping to ask the user something, so it can
+    /// tell the agent that dispatched you. Runs inside an agent's pane, just
+    /// before you ask. It ends when you start working again or the user opens
+    /// your pane.
     ///
     /// Exit status: 0 done; 1 refused, invalid input or failed (the message
-    /// names a stable [code]); 2 the running daemon does not support agent
-    /// cards; 3 no deck daemon is running.
+    /// names a stable [code]); 2 the running daemon does not support it; 3 no
+    /// deck daemon is running.
+    Waiting {
+        /// What you are asking the user, in one line.
+        #[arg(value_name = "QUESTION")]
+        question: String,
+    },
+    #[command(hide = true)]
     Card {
         #[command(subcommand)]
         action: CardAction,
@@ -1594,109 +1602,33 @@ enum SubstrateAction {
     },
 }
 
-/// PRD #2374: `dot-agent-deck card …`. See [`dot_agent_deck::agent_cards_cli`].
+/// The hidden `dot-agent-deck card`. See [`dot_agent_deck::waiting_cli`].
 #[derive(Subcommand)]
 enum CardAction {
-    /// Publish or replace this agent's card: status, one-line summary, fields,
-    /// questions for the user and actions it suggests. Every publish replaces
-    /// the whole card and notifies no one; it is not a completion report.
-    /// Runs inside a deck pane.
-    ///
-    /// --file takes a JSON report (TOML with a .toml extension or --format
-    /// toml), for example:
-    ///
-    /// {"status": "waiting", "summary": "PR is ready",
-    ///  "fields": [{"name": "pull-request", "value": "#123"}],
-    ///  "questions": [{"id": "base", "text": "Which base branch?",
-    ///                 "options": [{"id": "main", "label": "main"}]}],
-    ///  "actions": [{"name": "merge"},
-    ///              {"name": "rerun", "label": "Re-run tests", "prompt": "Re-run the tests."}]}
-    ///
-    /// status is one of working, waiting, done, failed. `card catalog` lists
-    /// the fields and actions the deck knows; others are shown as custom.
-    ///
-    /// When the user presses an action you wrote (a custom action's prompt,
-    /// or a question option's), its text reaches you as the user's own turn,
-    /// typed into your input box where the deck can, so it must not start
-    /// with `/`, `!` or `#` (after any spaces): those run a command there. A
-    /// card with such a prompt is refused, and so is one whose prompts,
-    /// labels or question text hold an invisible, control or text-direction
-    /// character: the user must see exactly what a press sends.
+    /// The spelling of `waiting` that daemons from before issue #3013 tell
+    /// their agents to run.
     Publish {
-        /// Read the whole report from this file (`-` for stdin).
-        #[arg(
-            long,
-            value_name = "PATH",
-            conflicts_with_all = ["status", "summary", "fields", "actions", "clear"]
-        )]
+        /// The whole report, JSON or TOML (`-` for stdin).
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["status", "summary"])]
         file: Option<String>,
-        /// The format of --file: json or toml (default: from the extension;
-        /// stdin is JSON).
-        #[arg(long, value_name = "FORMAT", requires = "file", value_parser = ["json", "toml"])]
+        #[arg(long, value_name = "FORMAT", requires = "file")]
         format: Option<String>,
-        /// working, waiting, done or failed.
-        #[arg(long, value_name = "STATUS", conflicts_with = "clear")]
+        #[arg(long, value_name = "STATUS")]
         status: Option<String>,
-        /// One line about what you are doing.
-        #[arg(long, value_name = "TEXT", conflicts_with = "clear")]
+        #[arg(long, value_name = "TEXT")]
         summary: Option<String>,
-        /// A field, NAME=VALUE (repeatable). Lists and custom-typed fields
-        /// need --file.
-        #[arg(long = "field", value_name = "NAME=VALUE", conflicts_with = "clear")]
-        fields: Vec<String>,
-        /// Suggest a catalog action by name (repeatable). Custom actions need
-        /// --file.
-        #[arg(long = "action", value_name = "NAME", conflicts_with = "clear")]
-        actions: Vec<String>,
-        /// Remove your report: the card shows only what the deck knows, as
-        /// before you first published.
-        #[arg(long)]
+        /// Accepted and ignored.
+        #[arg(long = "field", value_name = "NAME=VALUE")]
+        _fields: Vec<String>,
+        /// Accepted and ignored.
+        #[arg(long = "action", value_name = "NAME")]
+        _actions: Vec<String>,
+        /// An empty report: the agent no longer waits.
+        #[arg(long, conflicts_with_all = ["file", "status", "summary"])]
         clear: bool,
-        /// Print the card's key and revision as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Print every live card as JSON: what each agent reported and what the
-    /// deck computed (status, needs-you, actions with their exact prompts).
-    List,
-    /// Print the catalog of card fields and actions, with their descriptions.
-    Catalog {
-        /// Print the resolved catalog as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Invoke one action of one card (what the desktop app's buttons do). Runs
-    /// from the user's shell, not from an agent's pane. Every value comes from
-    /// `card list`: the card's key, the action's id and token, and the list's
-    /// instance_id.
-    Act {
-        /// The card, as `card list` keys it: <PANE_ID>/<AGENT_ID>.
-        #[arg(long, value_name = "PANE_ID/AGENT_ID")]
-        entry: String,
-        /// The action id, as `card list` shows it.
-        #[arg(long, value_name = "ACTION_ID")]
-        action: String,
-        /// The action's `token`, as `card list` shows it: the version of the
-        /// action you reviewed. If the agent changed the action since, nothing
-        /// is sent ([stale_action]).
-        #[arg(long, value_name = "TOKEN")]
-        token: String,
-        /// The list's `instance_id`: the deck daemon that listed the card. If
-        /// the daemon was restarted since, nothing is sent ([daemon_replaced]).
-        #[arg(long = "instance", value_name = "INSTANCE_ID")]
-        instance: String,
-        /// Confirm an action that asks for confirmation.
-        #[arg(long)]
-        confirm: bool,
-        /// The text a `reply` sends.
-        #[arg(long, value_name = "TEXT", conflicts_with = "text_file")]
-        text: Option<String>,
-        /// Read the reply text from a file (`-` for stdin).
-        #[arg(long = "text-file", value_name = "PATH")]
-        text_file: Option<String>,
-        /// Print the daemon's result as JSON.
-        #[arg(long)]
-        json: bool,
+        /// Accepted and ignored.
+        #[arg(long = "json")]
+        _json: bool,
     },
 }
 
@@ -3674,7 +3606,28 @@ fn main() -> ExitCode {
             };
             run_work_done(pane_id, task, done, task_id)
         }
-        Some(Commands::Card { action }) => run_card_cli(action),
+        Some(Commands::Waiting { question }) => {
+            print_cli_output(dot_agent_deck::waiting_cli::run_waiting(&question))
+        }
+        Some(Commands::Card {
+            action:
+                CardAction::Publish {
+                    file,
+                    format,
+                    status,
+                    summary,
+                    clear,
+                    ..
+                },
+        }) => print_cli_output(match file {
+            _ if clear => dot_agent_deck::waiting_cli::run_card_clear(),
+            Some(file) => {
+                dot_agent_deck::waiting_cli::run_card_publish_file(&file, format.as_deref())
+            }
+            None => {
+                dot_agent_deck::waiting_cli::run_card_publish(status.as_deref(), summary.as_deref())
+            }
+        }),
         Some(Commands::Substrate { action }) => run_substrate_cli(action),
         Some(Commands::ClusterDeck { action }) => run_cluster_deck_cli(action),
         Some(Commands::Fleet { action }) => run_fleet_cli(action),
@@ -6275,7 +6228,7 @@ const ENDPOINT_RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_
 #[tokio::main]
 async fn run_daemon_status_cli(json: bool) -> ExitCode {
     use dot_agent_deck::daemon_status::{
-        STATUS_REQUEST_TIMEOUT, StatusDocument, build_status_agents, format_human,
+        STATUS_REQUEST_TIMEOUT, StatusDocument, build_status_agents, format_human, mark_waiting,
     };
 
     let client = DaemonClient::new(client_attach_socket_path());
@@ -6294,7 +6247,23 @@ async fn run_daemon_status_cli(json: bool) -> ExitCode {
         }
     };
 
-    let agents = build_status_agents(records);
+    // Issue #3029: whether a restore waits on an agent's startup question is
+    // on the interrupted work list. Asked only when an agent is at one, and
+    // the status is printed without it when that list does not answer.
+    let asking = records
+        .iter()
+        .any(|record| record.live.as_ref().is_some_and(|l| l.startup_question));
+    let mut agents = build_status_agents(records);
+    if asking
+        && let Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Answered(list))) =
+            tokio::time::timeout(
+                STATUS_REQUEST_TIMEOUT,
+                client.list_interrupted_work(false, None),
+            )
+            .await
+    {
+        mark_waiting(&mut agents, &list);
+    }
     if json {
         match serde_json::to_string(&StatusDocument::new(agents)) {
             Ok(j) => {
@@ -6530,69 +6499,6 @@ fn run_fleet_cli(action: FleetAction) -> ExitCode {
             (None, None, None) => unreachable!("clap requires --file, --sections or --reply"),
         },
         FleetAction::Get { json } => cli::run_get(json),
-    };
-    print_cli_output(output)
-}
-
-/// `dot-agent-deck card …` — PRD #2374. See [`dot_agent_deck::agent_cards_cli`].
-fn run_card_cli(action: CardAction) -> ExitCode {
-    use dot_agent_deck::agent_cards_cli as cli;
-    let output = match action {
-        CardAction::Publish {
-            file,
-            format,
-            status,
-            summary,
-            fields,
-            actions,
-            clear,
-            json,
-        } => cli::run_publish(
-            &cli::PublishArgs {
-                file,
-                format: format.as_deref().and_then(cli::ReportFormat::parse),
-                status,
-                summary,
-                fields,
-                actions,
-                clear,
-                json,
-            },
-            daemon_card_catalog,
-        ),
-        CardAction::List => run_card_attach_bounded("card list", false, |client| async move {
-            cli::run_list(&client).await
-        }),
-        CardAction::Catalog { json } => {
-            run_card_attach_bounded("card catalog", false, move |client| async move {
-                cli::run_catalog(&client, json).await
-            })
-        }
-        CardAction::Act {
-            entry,
-            action,
-            token,
-            instance,
-            confirm,
-            text,
-            text_file,
-            json,
-        } => {
-            let args = cli::ActArgs {
-                entry,
-                action,
-                token,
-                instance,
-                confirm,
-                text,
-                text_file,
-                json,
-            };
-            let in_pane = std::env::var(DOT_AGENT_DECK_PANE_ID).is_ok_and(|v| !v.trim().is_empty());
-            run_card_attach_bounded("card action", true, move |client| async move {
-                cli::run_act(&client, &args, in_pane, std::io::stdin()).await
-            })
-        }
     };
     print_cli_output(output)
 }
@@ -7039,9 +6945,7 @@ fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
     };
     print_cli_output(match deck {
         Some(deck) => run_substrate_on(&deck, agent_may, action),
-        None => run_card_attach(move |client| async move {
-            run_substrate_action(&client, action, None).await
-        }),
+        None => run_substrate_here(action),
     })
 }
 
@@ -7127,52 +7031,11 @@ async fn run_substrate_on(
     }
 }
 
-/// The catalog the running daemon resolves cards with, for typing `card
-/// publish --field` values; `None` when it cannot say.
+/// `dot-agent-deck substrate …` on this computer's own deck.
 #[tokio::main]
-async fn daemon_card_catalog() -> Option<dot_agent_deck::card_catalog::ResolvedCatalog> {
+async fn run_substrate_here(action: SubstrateAction) -> dot_agent_deck::roles_cli::CliOutput {
     let client = DaemonClient::new(client_attach_socket_path());
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        client.agent_card_catalog(),
-    )
-    .await
-    {
-        Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Answered(catalog))) => Some(catalog),
-        _ => None,
-    }
-}
-
-/// Run one `card` subcommand against the attach socket. Connect-only, like
-/// `close`: a card command against a daemon it just started would find none.
-#[tokio::main]
-async fn run_card_attach<F, Fut>(run: F) -> dot_agent_deck::roles_cli::CliOutput
-where
-    F: FnOnce(DaemonClient) -> Fut,
-    Fut: std::future::Future<Output = dot_agent_deck::roles_cli::CliOutput>,
-{
-    run(DaemonClient::new(client_attach_socket_path())).await
-}
-
-/// [`run_card_attach`], bounded by [`ACTOR_REPLY_LIMIT`] from a Substrate
-/// actor ([`bounded_in_actor`]).
-#[tokio::main]
-async fn run_card_attach_bounded<F, Fut>(
-    what: &str,
-    changes: bool,
-    run: F,
-) -> dot_agent_deck::roles_cli::CliOutput
-where
-    F: FnOnce(DaemonClient) -> Fut,
-    Fut: std::future::Future<Output = dot_agent_deck::roles_cli::CliOutput>,
-{
-    bounded_in_actor(
-        what,
-        changes,
-        ACTOR_REPLY_LIMIT,
-        run(DaemonClient::new(client_attach_socket_path())),
-    )
-    .await
+    run_substrate_action(&client, action, None).await
 }
 
 /// `dot-agent-deck roles` — issue #1947. See [`dot_agent_deck::roles_cli`].

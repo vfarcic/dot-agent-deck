@@ -8,7 +8,7 @@ import { createFleetPressStore, fleetPageKey, type FleetControlIdentity, type Fl
 import { FLEET_PAGE_COMPONENT, fleetPageTargetKey, fleetWebAddress } from "../lib/fleetPage";
 import { fleetPressTaken, fleetTypedNotSent, type FleetPressAnswered } from "../lib/fleetPageListing";
 import { quotedText } from "../lib/displayText";
-import type { FleetReferenceTarget } from "../lib/prBrowser";
+import { linkAnswers, type FleetReferenceTarget, type LinkAnswer } from "../lib/githubLinks";
 import type { DeckRuntimeState, FleetDelivery, FleetDispatcher, FleetViews, TypedPressStatus } from "../types";
 
 const NO_SENDING = "This window cannot send text to a dispatcher.";
@@ -71,8 +71,8 @@ interface Held {
  * PRD #2557 — the dashboard's Fleet. Opening it lists every deck's fleet
  * views and asks each listed dispatcher once for a fresh view
  * (`requestFleetView(pane, false)`; the daemon asks only when the view is
- * missing or old); Refresh asks one dispatcher with `force`. Table and Cards
- * ask nothing. A pressed control's exact text goes to the dispatcher that
+ * missing or old); Refresh asks one dispatcher with `force`. Table
+ * asks nothing. A pressed control's exact text goes to the dispatcher that
  * composed it. Nothing here decides anything about a view: it is drawn as
  * the dispatcher sent it, with the deck's own facts.
  */
@@ -84,8 +84,8 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   open: boolean;
   /** Issue #2616 — open the pane of agent `agentId` on deck `deckId`, as the dashboard opens an agent. Answers why not, or `undefined`. */
   openAgent?: (deckId: string, agentId: string) => string | undefined;
-  /** Issue #2616 — the shell's: open a checked issue, pull request or CI page in the app's browser. Answers why not, or `undefined`. */
-  openReference?: (target: FleetReferenceTarget) => string | undefined;
+  /** Issue #2616 — the shell's: open a checked issue, pull request or CI page in the user's browser. Answers why not, or `undefined`. */
+  openReference?: (target: FleetReferenceTarget) => LinkAnswer;
 }): FleetViewState {
   /* Why a Refresh did not ask its dispatcher, one notice per deck and
      dispatcher, shown on that dispatcher: a Refresh that asks clears only its
@@ -99,6 +99,30 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     else next.set(key, text);
     return next;
   }), []);
+  /* Issue #3015 — the links clicked under each dispatcher, by the same key:
+     their answers can arrive in any order. A click clears what an earlier
+     link said, and leaves a notice that is not a link's, such as a
+     Refresh's. */
+  const linksClicked = useRef(new Map<string, ReturnType<typeof linkAnswers>>());
+  const linkClicked = useCallback((key: string) => {
+    let clicked = linksClicked.current.get(key);
+    if (!clicked) {
+      let said: string | undefined;
+      clicked = linkAnswers((why) => {
+        const before = said;
+        said = why;
+        if (why !== undefined) noticeAt(key, why);
+        else if (before !== undefined) setNotices((current) => {
+          if (current.get(key) !== before) return current;
+          const next = new Map(current);
+          next.delete(key);
+          return next;
+        });
+      });
+      linksClicked.current.set(key, clicked);
+    }
+    return clicked();
+  }, [noticeAt]);
   /* Each press the deck has not confirmed, by everything that names it:
      deck, dispatcher, view (`viewId` and revision), control and its own
      request id, with exactly the text and values it sent (rounds 14 and 15
@@ -619,8 +643,8 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     return undefined;
   }, [messageStore, store, updateMessage]);
 
-  /* Issue #2616 — open what a checked reference names: the shell's browser for a page, the dashboard's pane for an agent. Only the deck's fact decides what opens. */
-  const openReferenceOf = useCallback((deckId: string, dispatcher: FleetDispatcher, componentId: string): string | undefined => {
+  /* Issue #2616 — open what a checked reference names: the user's browser for a page, the dashboard's pane for an agent. Only the deck's fact decides what opens. */
+  const openReferenceOf = useCallback((deckId: string, dispatcher: FleetDispatcher, componentId: string): LinkAnswer => {
     const target = fleetReferenceOf(dispatcher, parsedFleetView(dispatcher.view?.messages), componentId);
     if (!target) return REFERENCE_GONE;
     if (target.kind === "agent") {
@@ -632,8 +656,8 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     return opener({ deckId, dispatcherPaneId: dispatcher.dispatcherPaneId, agentId: dispatcher.agentId, componentId, kind: target.kind, url: target.url, ...(target.number !== undefined ? { number: target.number } : {}) });
   }, []);
 
-  /* PRD #2737 — open a deck target a dispatcher's page names, from the deck's own fact checked for exactly that target: the agent's pane, or the issue or pull request in the shell's browser. */
-  const openTargetOf = useCallback((deckId: string, dispatcher: FleetDispatcher, target: string): string | undefined => {
+  /* PRD #2737 — open a deck target a dispatcher's page names, from the deck's own fact checked for exactly that target: the agent's pane, or the issue or pull request in the user's browser. */
+  const openTargetOf = useCallback((deckId: string, dispatcher: FleetDispatcher, target: string): LinkAnswer => {
     const fact = fleetPageTargetOf(dispatcher, target);
     if (fact === undefined) return "Nothing was opened: the page names no agent, pull request or issue.";
     if (typeof fact === "string") return fact;
@@ -709,7 +733,10 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       const last = control ? store.takenOf(control).at(-1) : undefined;
       return control && last !== undefined ? store.failureOf(control, last) : undefined;
     },
-    openReference: (dispatcher, componentId) => openReferenceOf(deckId, dispatcher, componentId),
+    /* Why it did not open is said under the dispatcher's header. */
+    openReference: (dispatcher, componentId) => {
+      void Promise.resolve(openReferenceOf(deckId, dispatcher, componentId)).then(linkClicked(`${deckId}\u0000${dispatcher.dispatcherPaneId}`));
+    },
     openWebPage: (url) => openWebPage(url),
     itemExpanded: (dispatcher, itemId) => expanded.has(itemKey(deckId, dispatcher, itemId)),
     toggleItem: (dispatcher, itemId) => toggleItem(deckId, dispatcher, itemId),
@@ -730,7 +757,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     pressRestartLost: (dispatcher, requestId, sourceComponentId, text, values, viaPage) => pressRestartLost(deckId, dispatcher, requestId, sourceComponentId, text, values, viaPage),
     sendRestartLost: (dispatcher, requestId) => sendRestartLost(deckId, dispatcher, requestId),
     /* `pressVersion` is read through the store: a press's change redraws its button. */
-  }), [heldBy, keptPressesOf, incarnationOf, openTargetOf, openWebPage, cancelPress, checkMessageAgain, sendMessageAgain, pressRestartLost, sendRestartLost, controlOf, decisionOf, dismissMessageWarning, dismissUncertain, expanded, itemKey, messageKey, messages, noticeAt, notices, openReferenceOf, press, pressStateOf, refresh, restoreMessage, sendMessage, store, toggleItem, updateMessage, pressVersion]);
+  }), [heldBy, keptPressesOf, incarnationOf, openTargetOf, openWebPage, cancelPress, checkMessageAgain, sendMessageAgain, pressRestartLost, sendRestartLost, controlOf, decisionOf, dismissMessageWarning, dismissUncertain, expanded, itemKey, linkClicked, messageKey, messages, noticeAt, notices, openReferenceOf, press, pressStateOf, refresh, restoreMessage, sendMessage, store, toggleItem, updateMessage, pressVersion]);
 
   /* The view a dispatcher shows now, as held input is keyed: its identity and revision. */
   const viewOf = useCallback((deckId: string, dispatcherPaneId: string): string => {

@@ -2,13 +2,13 @@
  * Issue #2620 — what a press says once the deck types it into the agent's
  * input box (or hands it to the agent's integration) instead of posting it to
  * the agent's inbox: the route it took, where it is now, why it waits, and
- * why it failed, in the words the Fleet view and the agent cards both show.
+ * why it failed, in the words the Fleet view shows.
  * The daemon's words come from `src/typed_delivery.rs` (`Route`,
  * `TypedState`, `WaitReason`, `FailReason`); a word this build does not know
  * reads as the plain state.
  */
 
-/** The typed-delivery fields of one press, as the Fleet listing (camelCase) and the cards (snake_case, through {@link cardTypedLedger}) carry them. */
+/** The typed-delivery fields of one press, as the Fleet listing carries them. */
 export interface TypedLedger {
   route?: string;
   inboxReason?: string;
@@ -18,35 +18,13 @@ export interface TypedLedger {
   typedText?: string;
 }
 
-/** A card delivery's typed fields as the cards spell them. */
-export interface CardTypedFields {
-  route?: string;
-  inbox_reason?: string;
-  typed_state?: string;
-  wait_reason?: string;
-  fail_reason?: string;
-  typed_text?: string;
-}
-
-/** A card delivery's typed fields as {@link TypedLedger}. */
-export function cardTypedLedger(delivery: CardTypedFields): TypedLedger {
-  return {
-    ...(delivery.route !== undefined ? { route: delivery.route } : {}),
-    ...(delivery.inbox_reason !== undefined ? { inboxReason: delivery.inbox_reason } : {}),
-    ...(delivery.typed_state !== undefined ? { typedState: delivery.typed_state } : {}),
-    ...(delivery.wait_reason !== undefined ? { waitReason: delivery.wait_reason } : {}),
-    ...(delivery.fail_reason !== undefined ? { failReason: delivery.fail_reason } : {}),
-    ...(delivery.typed_text !== undefined ? { typedText: delivery.typed_text } : {}),
-  };
-}
-
 /**
  * Issue #2620 — the line the deck adds under a press of a page's button
- * (`PRESS_VIEW_LINE` in `src/fleet_view_store.rs`, which a test reads), shown
- * to the user under the view so nothing typed is hidden. Which of the four
- * lines goes out: `fleetViewLines.ts`.
+ * (`PRESS_VIEW_LINE` in `src/fleet_view_store.rs`, which a test reads), as the
+ * fixture bridge delivers it. Which of the four lines goes out:
+ * `fleetViewLines.ts`.
  */
-export const FLEET_PRESS_VIEW_LINE = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>, where the file holds that section's HTML. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button.";
+export const FLEET_PRESS_VIEW_LINE = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>, where the file holds that section's HTML. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work, read the page again with dot-agent-deck fleet get, and send this section with the result together with every other section the outcome changed (where one of them holds another, only the outer one, with both changes); only then may you change or remove the button.";
 
 /** PRD #2737 — the line under a press of any other button (`PRESS_WHOLE_VIEW_LINE` there). */
 export const FLEET_PRESS_WHOLE_VIEW_LINE = "Before you do this, send the whole view again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --file <path>. What you send replaces the whole view, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the whole view again with the result; only then may you change or remove the button.";
@@ -91,7 +69,7 @@ export function inboxReasonWords(reason: string | undefined): string {
   }
 }
 
-/** Why a waiting press waits, in the user's words; `who` is the receiving agent ("the dispatcher", or a card's name). */
+/** Why a waiting press waits, in the user's words; `who` is the receiving agent ("the dispatcher"). */
 export function typedWaitWords(reason: string | undefined, who: string): string {
   switch (reason) {
     case "agent_busy": return `Waiting: ${who} is busy. It is sent when ${who} is idle.`;

@@ -12,7 +12,6 @@ vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic te
 it("substrate/pane: shows the Substrate badge with its link state, and none for a local agent", () => {
   const original = createFixtureStartedAgent({ id: "9", daemonId: "deck-2662", displayName: "In the cluster", command: "claude", cwd: "/project" });
   const card = (placement: string | undefined) => <AgentTile agent={{ ...original, ...{ placement } }} mode="live"
-    tab="terminal" onTabChange={vi.fn()}
     onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />;
   const { rerender } = render(card(undefined));
   expect(screen.queryByTestId("placement-badge-9")).toBeNull();
@@ -29,7 +28,6 @@ it("substrate/pane: an agent whose start failed reads start failed, with its rea
   const original = createFixtureStartedAgent({ id: "9", daemonId: "deck-2662", displayName: "In the cluster", command: "claude", cwd: "/project" });
   const line = "Did not start: the cluster has no room for the agent: no worker has room for the actor";
   render(<AgentTile agent={{ ...original, placement: "Substrate · start failed", startFailedLine: line }} mode="live"
-    tab="terminal" onTabChange={vi.fn()}
     onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />);
   expect(screen.getByTestId("placement-badge-9")).toHaveTextContent("Substrate · start failed");
   expect(screen.getByTestId("start-failed-line-9")).toHaveTextContent(line);
@@ -44,7 +42,6 @@ it("substrate/pane: an agent that ended with its sandbox kept says so, reads err
   const ended = { ...original, status: statusFromDaemon("error"), daemonStatus: "error" as const, placement: "Substrate · ended", keptLine: line };
   expect(statusWord(ended)).toBe("error");
   const { container } = render(<AgentTile agent={ended} mode="live"
-    tab="terminal" onTabChange={vi.fn()}
     onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />);
   expect(screen.getByTestId("placement-badge-9")).toHaveTextContent("Substrate · ended");
   expect(screen.getByTestId("kept-line-9")).toHaveTextContent(line);
@@ -60,7 +57,6 @@ it("substrate/pane: the restart lines stay in the pane header whatever the termi
     "May not have arrived, not sent again: m-oj4hazfz-5d1c2e7a90b34f61",
   ];
   const tile = (transcript: string, rows: number, cols: number) => <AgentTile agent={{ ...original, placement: "Substrate", restartLines: lines, transcript, rows, cols }} mode="live"
-    tab="terminal" onTabChange={vi.fn()}
     onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />;
   const { rerender } = render(tile("Ready for a task.\r\n", 30, 90));
   const header = () => [screen.getByTestId("restart-line-9-0"), screen.getByTestId("restart-line-9-1")];
@@ -69,7 +65,6 @@ it("substrate/pane: the restart lines stay in the pane header whatever the termi
   expect(header().map((line) => line.textContent)).toEqual(lines);
   expect(screen.getByText("synthetic terminal").textContent).not.toContain("DOT Deck restarted");
   rerender(<AgentTile agent={{ ...original, placement: "Substrate" }} mode="live"
-    tab="terminal" onTabChange={vi.fn()}
     onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />);
   expect(screen.queryByTestId("restart-line-9-0")).toBeNull();
 });
@@ -80,7 +75,6 @@ it("substrate/pane: an agent whose start failed reads error, not working", () =>
   const failed = { ...original, status: statusFromDaemon("error"), daemonStatus: "error" as const, placement: "Substrate · start failed", startFailedLine: "Did not start: the cluster has no room for the agent" };
   expect(statusWord(failed)).toBe("error");
   const { container } = render(<AgentTile agent={failed} mode="live"
-    tab="terminal" onTabChange={vi.fn()}
     onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />);
   const label = container.querySelector(".status-label");
   expect(label).toHaveTextContent(/^error$/);

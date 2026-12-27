@@ -784,26 +784,88 @@ pub(super) async fn hold_for_restoring_targets(
     if waiting.is_empty() {
         return None;
     }
-    let names = waiting
-        .iter()
-        .map(|name| format!("`{}`", trusted_body_name(name)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let why = if planning {
-        format!(
-            "the deck is still working out which agents to bring back after its restart, and \
-             {names} may be one of them"
-        )
-    } else {
-        format!("the deck is still bringing back {names} after its restart")
+    let asking = {
+        let guard = state.read().await;
+        guard
+            .pane_orchestration_map
+            .get(&signal.pane_id)
+            .map(|identity| {
+                registry
+                    .auto_restore()
+                    .roles_waiting_for_answer(&identity.id)
+            })
+            .unwrap_or_default()
     };
     Some(crate::event::DelegateResponse {
-        error: Some(format!(
-            "{why}, so the delegate was not sent to any role; send it again in a few seconds"
-        )),
+        error: Some(still_coming_back_error(&waiting, &asking, planning)),
         unresolved_roles: signal.to.clone(),
         ..Default::default()
     })
+}
+
+/// Why a delegate to `waiting`, names the automatic restore is still bringing
+/// back, was not sent. The ones in `asking` come back once the person answered
+/// what they ask in their panes, which can take hours, so the sender is not
+/// told to send again in a few seconds (issue #3029).
+fn still_coming_back_error(
+    waiting: &[String],
+    asking: &std::collections::HashSet<String>,
+    planning: bool,
+) -> String {
+    let named = |asks: bool| {
+        waiting
+            .iter()
+            .filter(|name| asking.contains(*name) == asks)
+            .map(|name| format!("`{}`", trusted_body_name(name)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let (asks, others) = (named(true), named(false));
+    if !asks.is_empty() {
+        let others = if others.is_empty() {
+            String::new()
+        } else {
+            format!(", and is still bringing back {others}")
+        };
+        return format!(
+            "the deck started {asks} again after its restart, waiting for the user's answer in \
+             its pane, such as whether to trust its folder{others}, so the delegate was not sent \
+             to any role; it cannot take work until the user answers there, so tell the user, and \
+             send it again once they have"
+        );
+    }
+    let why = if planning {
+        format!(
+            "the deck is still working out which agents to bring back after its restart, and \
+             {others} may be one of them"
+        )
+    } else {
+        format!("the deck is still bringing back {others} after its restart")
+    };
+    format!("{why}, so the delegate was not sent to any role; send it again in a few seconds")
+}
+
+#[cfg(test)]
+mod still_coming_back_tests {
+    use super::still_coming_back_error;
+
+    /// Issue #3029: a delegate to a role whose agent waits for the person's
+    /// answer says so and does not ask for another try in seconds; one to a
+    /// role still being brought back does, as before.
+    #[test]
+    fn a_role_waiting_for_an_answer_is_not_to_be_tried_again_in_seconds() {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let asking = names(&["coder"]).into_iter().collect();
+        let waits = still_coming_back_error(&names(&["coder"]), &asking, false);
+        assert!(waits.contains("started `coder` again"), "{waits}");
+        assert!(waits.contains("tell the user"), "{waits}");
+        assert!(!waits.contains("in a few seconds"), "{waits}");
+        let both = still_coming_back_error(&names(&["coder", "tester"]), &asking, false);
+        assert!(both.contains("still bringing back `tester`"), "{both}");
+        let other = still_coming_back_error(&names(&["tester"]), &asking, false);
+        assert!(other.contains("still bringing back `tester`"), "{other}");
+        assert!(other.contains("in a few seconds"), "{other}");
+    }
 }
 
 /// Audit A4: a role or instance name as it may sit in a deck-written message

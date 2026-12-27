@@ -10,10 +10,7 @@ vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>terminal</pre>,
 }));
 
-import type { PlacedCard } from "../lib/agentCards";
-import type { AgentCardEntry } from "../types";
-import { AgentCardsDeckBody } from "./AgentCardsGrid";
-import { AgentOverview, cardBlocked } from "./AgentOverview";
+import { AgentOverview } from "./AgentOverview";
 
 const now = Date.UTC(2026, 11, 12) / 1000;
 beforeEach(() => { vi.spyOn(Date, "now").mockReturnValue(now * 1000); });
@@ -83,6 +80,16 @@ describe("substrate/net/005: blocked hosts in the desktop", () => {
     await waitFor(() => expect(screen.getByTestId("blocked-hosts-status")).toHaveTextContent("docs.example.com is allowed for this agent."));
     await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-close")); });
     expect(screen.queryByTestId("blocked-hosts-dialog")).toBeNull();
+  });
+
+  /** Scenario: the deck lists a Substrate agent with blocked hosts, and the app cannot allow hosts on it. The agent's row still shows the Blocked line and where it runs, as words that open nothing. */
+  it("shows the line and the placement as plain words where hosts cannot be allowed", async () => {
+    const { allowSubstrateHost: _allow, ...runtime } = runtimeOf(deckOf([PYPI]), vi.fn());
+    render(<AgentOverview runtime={runtime as DeckRuntimeState} onNavigate={vi.fn()} />);
+    const line = await screen.findByTestId("overview-blocked-line");
+    expect(line.tagName).toBe("SPAN");
+    expect(line).toHaveTextContent("Blocked: pypi.org");
+    expect(screen.getByTestId("overview-placement-badge")).toHaveTextContent("Substrate");
   });
 
   /** Scenario: Allow for this agent is refused because the agent's list is full, then answered that the host is still being allowed (PRD #2662 M5a). The list says the host was not allowed and why, then shows the deck's own sentence about the host as it is, as the TUI's list does. */
@@ -244,58 +251,4 @@ describe("substrate/net/005: an allow is for the host and the agent the person s
     expect(allow).toHaveBeenLastCalledWith({ ...AGENT, host: "docs.example.com" }, true);
   });
 
-});
-
-/** A card the daemon lists for agent `agentId` of process `instance`. */
-function cardOf(agentId: string, name: string, instance = "process-a"): PlacedCard {
-  const entry = {
-    key: `pane-${agentId}/${agentId}`,
-    instance_id: instance,
-    pane_id: `pane-${agentId}`,
-    agent_id: agentId,
-    agent_type: null,
-    name,
-    status: "working",
-    needs_you: false,
-    needs_you_reasons: [],
-    group: null,
-    relations: {},
-    report: null,
-    fields: [],
-    questions: [],
-    actions: [],
-    primary_action_id: null,
-    facts: { source: "deck", pull_request: null },
-    revision: 1,
-    updated_at: "2026-12-10T00:00:00Z",
-  } as unknown as AgentCardEntry;
-  return { deckId: "deck-a", entry };
-}
-
-describe("substrate/net/005: blocked hosts in the Cards view (review R11-2)", () => {
-  /** Scenario: the Cards view shows a Substrate coder whose network refused PyPI and a docs site, beside a local reviewer (PRD #2662 M5a review R11-2, CLAUDE.md rule 22). The coder's card carries the table row's "Blocked: pypi.org (+1 more)" and the reviewer's none; clicking the line opens the coder's blocked hosts list with the row's own target. */
-  it("shows the Blocked line on the card and opens the same list", () => {
-    const agents = [
-      { id: "1", daemonId: "deck-a", incarnation: "process-a", blockedLine: blockedLineOf([PYPI, DOCS]) },
-      { id: "2", daemonId: "deck-a", incarnation: "process-a" },
-    ];
-    const openBlockedHosts = vi.fn();
-    const controls = { openBlockedHosts };
-    render(<AgentCardsDeckBody deckId="deck-a" cards={[cardOf("1", "coder"), cardOf("2", "reviewer")]} needsYouOnly={false} controls={{} as never} blockedOf={(card) => cardBlocked(agents, card.entry, controls)} />);
-    const lines = screen.getAllByTestId("agent-card-blocked-line");
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toHaveTextContent("Blocked: pypi.org (+1 more)");
-    expect(lines[0]!.closest("article")).toHaveTextContent("coder");
-    fireEvent.click(lines[0]!);
-    expect(openBlockedHosts).toHaveBeenCalledWith(AGENT);
-  });
-
-  /** Scenario: the card's Blocked line is looked up as its placement is (PRD #2662 M5a review R11-2): a card of another daemon process's agent under the same id has none, and on a deck that cannot allow hosts the line shows but opens nothing. */
-  it("finds the line for the card's own agent and offers no list without allows", () => {
-    const agents = [{ id: "1", daemonId: "deck-a", incarnation: "process-a", blockedLine: "Blocked: pypi.org" }];
-    expect(cardBlocked(agents, cardOf("1", "coder", "process-b").entry, undefined)).toBeUndefined();
-    expect(cardBlocked(agents, cardOf("1", "coder").entry, undefined)).toEqual({ line: "Blocked: pypi.org", target: AGENT });
-    render(<AgentCardsDeckBody deckId="deck-a" cards={[cardOf("1", "coder")]} needsYouOnly={false} controls={{} as never} blockedOf={(card) => cardBlocked(agents, card.entry, undefined)} />);
-    expect(screen.getByTestId("agent-card-blocked-line").tagName).toBe("SPAN");
-  });
 });

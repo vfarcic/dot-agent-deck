@@ -207,19 +207,6 @@ success-output = "immediate"
 filter = 'test(=probe_046_attached_dashboard_shows_clears_and_retires_held_typing)'
 success-output = "immediate"
 
-# `orchestration/delegate/012` compares a 650 ms stand-in readiness window
-# against a 1000 ms buffer, with a strict 500–900 ms measurement precondition.
-# A contended fast run observed 2.895 s with 88% I/O starvation; the same
-# test passed alone in 3.360 s. Reserve this run's pool
-# for the measurement and run it before the nested-compile tests (priority 25),
-# rather than widening its timing band or retrying a failed assertion. Keep it
-# below the live dispatch reservation (priority 50). Other processes can still
-# starve the host, so the original assertions remain the evidence.
-[[profile.default.overrides]]
-filter = 'test(delegate_012_slow_agent_toggle_proves_delivery_and_submission)'
-threads-required = "num-test-threads"
-priority = 40
-
 # PRD #140 M5.1: `orchestration/route/001` boots SIX interactive Haiku panes
 # across two orchestration tabs and drives two concurrent
 # delegate -> work -> work-done chains through them, so its honest wall clock
@@ -435,18 +422,6 @@ slow-timeout = { period = "60s", terminate-after = 7 }
 [[profile.default.overrides]]
 filter = 'binary(e2e_inbox_opencode_live)'
 slow-timeout = { period = "60s", terminate-after = 6 }
-
-# PRD #2374: `agent-report/live/001` bounds each phase on its own: the deck's
-# boot and typing-mode screens (90s), Haiku's SessionStart (90s), its pane
-# settling (60s), the publish prompt's submission (up to 120s under load), three
-# agent turns (the published card, the suggested file, the sentinel; 120s
-# each), the delivery and done card (90s) and the TUI showing the sentinel
-# (30s): 840s at worst. It pins its deck's lifetime to 900s (linkage-check rule
-# 11's ceiling), so the test is killed only past that, at 16 x 60s = 960s; the
-# default 3 x 60s killed it mid-run.
-[[profile.default.overrides]]
-filter = 'binary(e2e_agent_cards_live)'
-slow-timeout = { period = "60s", terminate-after = 16 }
 
 # PRD #1666 part 3: `tests/e2e_inbox_load.rs` gives each real agent an absolute
 # window (240s native, 300s Codex) under CPU pressure and asks for a timeout

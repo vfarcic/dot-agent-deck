@@ -345,7 +345,6 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
     match request {
         AttachRequest::Hello { .. }
         | AttachRequest::AddressedMessage { .. }
-        | AttachRequest::AgentCardCatalog
         | AttachRequest::ListInterruptedWork { .. }
         | AttachRequest::ShowInterrupted { .. }
         | AttachRequest::ReloadSchedules => Allowed,
@@ -399,16 +398,11 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::ListInbox { .. }
         | AttachRequest::RestartDaemon { .. }
         | AttachRequest::HostMetrics
-        | AttachRequest::ListAgentCards
-        | AttachRequest::InvokeCardAction { .. }
-        | AttachRequest::InvokeCardActionBatch { .. }
-        | AttachRequest::CardCatalogEdit { .. }
         | AttachRequest::AgentOpened { .. }
         | AttachRequest::ListFleetViews
         | AttachRequest::RequestFleetView { .. }
         | AttachRequest::SendFleetViewMessage { .. }
         | AttachRequest::TypedPress { .. }
-        | AttachRequest::TypedCardActionBatch { .. }
         | AttachRequest::CancelTypedPress { .. }
         | AttachRequest::TypedPressStatus { .. }
         | AttachRequest::FleetControl { .. }
@@ -905,7 +899,6 @@ mod tests {
         for allowed in [
             json!({"op":"hello","client_version":1}),
             json!({"op":"reload-schedules"}),
-            json!({"op":"agent-card-catalog"}),
         ] {
             assert_eq!(agent_access(&request(allowed)), AgentAccess::Allowed);
         }

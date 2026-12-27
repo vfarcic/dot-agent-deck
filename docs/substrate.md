@@ -131,7 +131,7 @@ The agent's commits and files exist only in its sandbox until it pushes them, so
 
 A team that does not start completely closes the roles that had started, which deletes their sandboxes; the message names them, and any it could not close. Nothing else deletes a sandbox once its agent has started. Restarting or upgrading the deck leaves the agents running ([When the deck restarts](#when-the-deck-restarts)). An agent that ends without being closed keeps its sandbox until you close it, whether it exited, its sandbox restarted, or the deck lost it (for example after an upgrade to a DOT Deck that cannot talk to its image). Such an agent stays on the deck, in the TUI and in the desktop app:
 
-- Its badge reads `Substrate · ended`, or `Substrate · link lost` when the deck lost it, and its card says why and that its sandbox was kept.
+- Its badge reads `Substrate · ended`, or `Substrate · link lost` when the deck lost it, and its card or row says why and that its sandbox was kept.
 - Its pane takes no input.
 - Its sandbox holds its share of the cluster until you close the agent.
 
@@ -143,7 +143,7 @@ When the deck cannot record that an agent is closing (its storage is full, say),
 
 ## What an agent's badge says
 
-The agent's card, its row in the desktop app's Table view and its pane carry a badge that says where it runs, in both clients.
+The agent's card in the TUI, its row in the desktop app and its pane in both carry a badge that says where it runs.
 
 | Badge | Means |
 | --- | --- |
@@ -153,22 +153,22 @@ The agent's card, its row in the desktop app's Table view and its pane carry a b
 | `Substrate · asleep` | The agent is idle and asleep, freeing the cluster (see [Sleeping agents](#sleeping-agents)). Opening its pane, typing to it or sending it mail wakes it. |
 | `Substrate · waking` | The deck is waking the agent. What you type waits and is delivered once it is awake. |
 | `Substrate · wake failed` | The deck could not wake the agent; the pane's last line says why, for example that the cluster has no room for it. Type in the pane to try again. Mail for it tries again on its own. |
-| `Substrate · blocked` | The agent tried to reach a site it may not reach; its card says which ([When an agent is blocked](substrate-credentials.md#when-an-agent-is-blocked)). |
-| `Substrate · start failed` | The agent never started; its card says why ([When an agent does not start](#when-an-agent-does-not-start)). |
-| `Substrate · link lost` | The deck lost the agent after it started, for example because its sandbox restarted. The card and the pane's last line say why, and the deck keeps its sandbox until you close the agent ([Keep the agent's work](#keep-the-agents-work)). Start a new one to carry on. |
+| `Substrate · blocked` | The agent tried to reach a site it may not reach; its card or row says which ([When an agent is blocked](substrate-credentials.md#when-an-agent-is-blocked)). |
+| `Substrate · start failed` | The agent never started; its card or row says why ([When an agent does not start](#when-an-agent-does-not-start)). |
+| `Substrate · link lost` | The deck lost the agent after it started, for example because its sandbox restarted. The card or row and the pane's last line say why, and the deck keeps its sandbox until you close the agent ([Keep the agent's work](#keep-the-agents-work)). Start a new one to carry on. |
 | `Substrate · ended` | The agent ended by itself and was not closed. The deck keeps its sandbox until you close the agent ([Keep the agent's work](#keep-the-agents-work)). |
 
 ### When an agent does not start
 
-An agent whose start fails for good stays on the deck, so you can read why: no room in the cluster, a sandbox that never answered, an image built for another version of the deck, or a clone that failed. Its badge reads `Substrate · start failed`, and its card (`Did not start:`) and its pane's last line give the reason, in both clients. Close it as any agent, fix what the reason names, and start a new one.
+An agent whose start fails for good stays on the deck, so you can read why: no room in the cluster, a sandbox that never answered, an image built for another version of the deck, or a clone that failed. Its badge reads `Substrate · start failed`, and its card or row (`Did not start:`) and its pane's last line give the reason, in both clients. Close it as any agent, fix what the reason names, and start a new one.
 
-**An agent's keys stay in the cluster, not on the deck, and it reaches only the sites it is allowed.** A site it may not reach shows on its card as `Blocked: <site>`, and you can allow it there ([Credentials and Network for Agents in Substrate](substrate-credentials.md)). Claude Code's card shows its status as a local agent's does.
+**An agent's keys stay in the cluster, not on the deck, and it reaches only the sites it is allowed.** A site it may not reach shows on its card or row as `Blocked: <site>`, and you can allow it there ([Credentials and Network for Agents in Substrate](substrate-credentials.md)). Claude Code shows its status as a local agent's does.
 
 **Mail and the doorbell reach an agent in Substrate as they reach a local one** ([Message delivery](orchestration-delivery.md)); while the connection to its sandbox is down, mail waits. A very long message arrives shortened, and `dot-agent-deck inbox fetch` returns it whole.
 
 ## Sleeping agents
 
-An idle agent in Substrate goes to sleep after a while, holding no CPU or memory in the cluster, and wakes where it left off when needed. Its card and pane read `Substrate · asleep`, and so does the `PLACE` column of `dot-agent-deck daemon status`. Nothing else changes: its conversation, files and running state are all there when it wakes. Only agents in Substrate sleep: an agent on this machine or over SSH never does.
+An idle agent in Substrate goes to sleep after a while, holding no CPU or memory in the cluster, and wakes where it left off when needed. Its card or row and its pane read `Substrate · asleep`, and so does the `PLACE` column of `dot-agent-deck daemon status`. Nothing else changes: its conversation, files and running state are all there when it wakes. Only agents in Substrate sleep: an agent on this machine or over SSH never does.
 
 The deck puts an agent to sleep once all of these have held for the `sleep_after` delay (five minutes unless you change it):
 
@@ -215,7 +215,7 @@ If the deck does not start and says `This deck's saved state was written by a ne
 - Anything that starts an agent from a directory of the deck's machine: `dispatch`, scheduled prompts that start an agent, and the **New agent** modes such as `schedule` and `dispatcher`. A deck in a cluster refuses them, and its **New agent** form offers none of them.
 - `schedule list` and adding, changing or removing schedules, from an agent in Substrate. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent.
 - What an agent used, in [telemetry](telemetry.md): its run is exported without tokens and cost, and an agent it starts in its own terminal, such as `codex exec`, gets no run of its own.
-- **Idle** when you interrupt Claude Code with `Esc` or `Ctrl+C`: its card keeps the status it had until your next prompt.
+- **Idle** when you interrupt Claude Code with `Esc` or `Ctrl+C`: it keeps the status it had until your next prompt.
 - Status for agents other than Claude Code: Codex and OpenCode get their API keys, but the deck does not set them up to report their status yet, and another agent gets neither.
 
 ## What the router identity reaches

@@ -1310,7 +1310,6 @@ dependencies = [
  "tokio-tungstenite",
  "toml",
  "toml_edit",
- "toml_parser",
  "tonic",
  "tonic-prost",
  "tracing",
@@ -1330,14 +1329,9 @@ dependencies = [
 name = "dot-agent-deck-desktop"
 version = "0.1.0"
 dependencies = [
- "block2",
  "chrono",
  "dot-agent-deck",
- "gtk",
  "libc",
- "objc2",
- "objc2-foundation",
- "objc2-web-kit",
  "semver",
  "serde",
  "serde_json",
@@ -1349,9 +1343,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml_edit",
- "webkit2gtk",
- "webview2-com",
- "windows-core",
  "yaml-rust2",
 ]
 
@@ -3910,9 +3901,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.112"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
 dependencies = [
  "unicode-ident",
 ]

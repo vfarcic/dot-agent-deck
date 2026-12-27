@@ -786,7 +786,7 @@ pub fn resolve(settings: &SubstrateSettings, install: &Install) -> Resolved {
 /// [`crate::config::user_config_path`]: beside it, so a sandbox that moves the
 /// config (`DOT_AGENT_DECK_CONFIG`) moves this too.
 pub fn settings_path() -> PathBuf {
-    crate::config::user_config_path().with_file_name(SETTINGS_FILE)
+    crate::config::config_path().with_file_name(SETTINGS_FILE)
 }
 
 /// Parse a settings file's text. Keys this build does not know are ignored
@@ -1120,7 +1120,7 @@ fn edit_at_with(
             crate::config::ConfigLockProblem::Busy(why)
             | crate::config::ConfigLockProblem::Unsafe(why),
         ) => return Err(format!("{} was not saved: {why}", path.display())),
-        Err(crate::config::ConfigLockProblem::Unavailable(_)) => None,
+        Err(crate::config::ConfigLockProblem::Unavailable) => None,
     };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,

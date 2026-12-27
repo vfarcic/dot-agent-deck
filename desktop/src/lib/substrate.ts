@@ -412,7 +412,7 @@ export const FIXTURE_CHECK_REPORTS: Readonly<Record<FixtureCheckReport, DaemonRe
 export const FIXTURE_NETWORK_WORDS = {
   full: "the agent's network names 257 hosts, more than the 256 Substrate takes in one policy; shorten network.allow",
   stillAllowing: "docs.rs is still being allowed for agent 2: it is starting, or another change to its network is being written, and the allow goes on once that is done.",
-  deckMissed: "docs.example.com was added to the deck's network, but these running agents were not updated, and their cards say so: 2: the agent's network was not updated: tcp connect error: Connection refused (os error 111)",
+  deckMissed: "docs.example.com was added to the deck's network, but these running agents were not updated, as the dashboard shows: 2: the agent's network was not updated: tcp connect error: Connection refused (os error 111)",
   note: "The deck's network changed (change 1) and this agent's network was not updated (the agent's network was not updated: tcp connect error: Connection refused (os error 111)). The deck tries again when a site is next allowed on the deck, when another agent starts and when this agent restarts; allow a host for this agent to reach it now.",
 } as const;
 

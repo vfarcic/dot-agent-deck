@@ -6517,6 +6517,118 @@ fn codex_probe_refusal_matches_only_a_refused_model() {
     }
 }
 
+/// The output of a probe that signed in and answered on codex-cli 0.178.0,
+/// abridged. The session id is a measured one (2026-12-25): it holds `401`,
+/// which the probe used to read as a rejected login.
+const CODEX_PROBE_ANSWERED_OUTPUT: &str = "OpenAI Codex v0.178.0\n--------\n\
+     model: gpt-5.6-luna\nsession id: 01a2ace8-997d-7401-874d-e4dd2d788ce3\n--------\n\
+     codex\nCODEX_AUTH_OK\ntokens used\n11,036\nCODEX_AUTH_OK\n";
+
+/// A probe that exited 0 with the requested reply has proved the sign-in, so
+/// nothing its output also says overrules it.
+#[test]
+fn codex_probe_that_answered_is_not_overruled_by_its_output() {
+    for output in [
+        CODEX_PROBE_ANSWERED_OUTPUT,
+        "warn: unexpected status 401 Unauthorized, retrying\nCODEX_AUTH_OK",
+    ] {
+        assert_eq!(
+            codex_probe_outcome(true, "CODEX_AUTH_OK", output),
+            CodexProbeOutcome::Answered,
+            "{output}"
+        );
+    }
+}
+
+/// A rejected login, a failing exit and a missing reply all stay a skip, and
+/// a refused model stays the outcome that panics.
+#[test]
+fn codex_probe_that_did_not_answer_is_judged_by_what_it_shows() {
+    let rejected = "ERROR: unexpected status 401 Unauthorized: token expired";
+    for (exited_ok, reply, output) in [
+        (false, "", rejected),
+        (true, "", rejected),
+        (true, "", CODEX_PROBE_ANSWERED_OUTPUT),
+        (true, "Sorry, I cannot do that.", "Sorry, I cannot do that."),
+        (false, "CODEX_AUTH_OK", CODEX_PROBE_ANSWERED_OUTPUT),
+    ] {
+        assert_eq!(
+            codex_probe_outcome(exited_ok, reply, output),
+            CodexProbeOutcome::Failed,
+            "exited_ok {exited_ok}, reply {reply:?}, output {output:?}"
+        );
+    }
+    let refused = "The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT \
+                   account.";
+    for exited_ok in [false, true] {
+        assert_eq!(
+            codex_probe_outcome(exited_ok, "", refused),
+            CodexProbeOutcome::ModelRefused
+        );
+    }
+}
+
+/// The skip reason shows the exit status and the last lines of the output, and
+/// stays short however much the probe printed.
+#[test]
+fn probe_failure_evidence_shows_the_status_and_a_bounded_tail() {
+    let mut output: String = (0..500).map(|n| format!("line {n}\n")).collect();
+    output.push_str("ERROR: unexpected status 401 Unauthorized\n\n");
+    let evidence = probe_failure_evidence("exit status: 1", &output);
+    assert!(evidence.contains("exit status: 1"), "{evidence}");
+    assert!(
+        evidence.contains("ERROR: unexpected status 401 Unauthorized"),
+        "{evidence}"
+    );
+    assert!(!evidence.contains("line 100\n"), "{evidence}");
+
+    let one_long_line = format!("{}THE END", "é".repeat(100_000));
+    let evidence = probe_failure_evidence("exit status: 1", &one_long_line);
+    assert!(evidence.contains("THE END"), "{evidence}");
+    assert!(evidence.len() < 2_000, "{} bytes", evidence.len());
+
+    assert!(probe_failure_evidence("exit status: 1", " \n").contains("no output"));
+}
+
+/// Neither a stored token nor a string that merely looks like a key survives
+/// into the skip reason, including where the length bound cuts through one.
+#[test]
+fn probe_failure_evidence_carries_no_credential() {
+    let stored = "stored-token-0123456789-abcdefghij-KLMNOPQRST";
+    register_diagnostic_redactions([stored.to_string()]);
+    let key = "sk-proj-NotARealKey0123456789abcdef";
+    let jwt = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJub2JvZHkifQ.c2lnbmF0dXJl";
+    let output = format!(
+        "sent {stored}\nIncorrect API key provided: {key}.\nOPENAI_API_KEY={key}\n\
+         {{\"access_token\":\"{jwt}\"}}\nAuthorization: Bearer {jwt}\nrisk-assessment-finished"
+    );
+    let evidence = probe_failure_evidence("exit status: 1", &output);
+    for secret in [stored, key, jwt, "NotARealKey", "c2lnbmF0dXJl"] {
+        assert!(!evidence.contains(secret), "{secret} survived:\n{evidence}");
+    }
+    assert!(
+        evidence.contains("Incorrect API key provided"),
+        "{evidence}"
+    );
+    assert!(evidence.contains("risk-assessment-finished"), "{evidence}");
+
+    // Slide each credential across the 1200-byte bound.
+    for secret in [stored, key, jwt] {
+        for padding in 1_100..1_300 {
+            let output = format!(
+                "{secret}{}",
+                "x ".repeat(padding / 2) + &"y".repeat(padding % 2)
+            );
+            let evidence = probe_failure_evidence("exit status: 1", &output);
+            let tail = &secret[secret.len() - 8..];
+            assert!(
+                !evidence.contains(tail),
+                "the end of a credential survived {padding} bytes before the end:\n{evidence}"
+            );
+        }
+    }
+}
+
 /// Scenario: Choose the Pi real-agent model with no override, with an empty
 /// one, and with several `<provider>/<model>` values, then with malformed ones.
 /// No override means the measured GPT default on the stored ChatGPT login
