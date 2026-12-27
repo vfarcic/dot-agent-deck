@@ -43,7 +43,7 @@ pub fn wait(mut predicate: impl FnMut() -> bool) -> bool {
     wait_for(LIMIT, &mut predicate)
 }
 
-fn wait_for(limit: Duration, mut predicate: impl FnMut() -> bool) -> bool {
+pub fn wait_for(limit: Duration, mut predicate: impl FnMut() -> bool) -> bool {
     let deadline = std::time::Instant::now() + limit;
     loop {
         if predicate() {

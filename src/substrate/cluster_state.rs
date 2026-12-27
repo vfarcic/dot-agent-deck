@@ -91,6 +91,8 @@ pub struct SavedAgent {
     pub tab_membership: Option<crate::agent_pty::TabMembership>,
     #[serde(default)]
     pub agent_type: Option<crate::event::AgentType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
     /// The work it serves, which its adoption goes on serving: the new
     /// daemon's work journal marks the attempt before it interrupted.
     #[serde(default)]
@@ -901,6 +903,7 @@ mod tests {
             env: Vec::new(),
             tab_membership: None,
             agent_type: None,
+            authoring_kind: None,
             work_id: None,
             host: SavedHost::Actor {
                 name: format!("d1-p{id}-c"),

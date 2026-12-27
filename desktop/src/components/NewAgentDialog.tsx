@@ -579,7 +579,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       nameTouched: nameTouched.current,
       command,
       commandTouched: commandTouched.current,
-      ...(Object.values(repository).some(Boolean) ? { repository } : {}),
+      ...((Object.keys(repository) as (keyof RepositoryStart)[]).some((key) => repository[key] !== EMPTY_REPOSITORY_START[key]) ? { repository } : {}),
     };
     return draftWorthKeeping(kept) ? kept : undefined;
   };
@@ -1304,12 +1304,12 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * the deck takes as a repository or a size is the deck's to say.
    */
   const reviewRepository = () => {
-    const missing = repository.url.trim() === "" ? NO_REPOSITORY : !repository.team && command.trim() === "" ? NO_COMMAND : undefined;
+    const missing = repository.url.trim() === "" ? NO_REPOSITORY : repository.starts !== "team" && command.trim() === "" ? NO_COMMAND : undefined;
     setFormError(missing);
     setFormCleanup(undefined);
     if (missing !== undefined) return;
     const task = repository.task.trim();
-    setReviewing({ ...repositoryRequest(repository), ...(repository.team ? (task ? { task } : {}) : { command }) });
+    setReviewing({ ...repositoryRequest(repository), ...(repository.starts === "team" ? (task ? { task } : {}) : { command }) });
   };
 
   const repositoryApi = runtime.repositoryStart;
@@ -1319,8 +1319,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setReviewing(undefined);
     if (!deck) return;
     const from = { ...repositoryRequest(repository).repository, prepared: prepared.prepared };
-    if (!repository.team) {
-      void startAgent({ repository: from, command });
+    if (repository.starts !== "team") {
+      void startAgent({ repository: from, command, ...(repository.starts === "dispatcher" ? { authoringKind: repository.starts } : {}) });
       return;
     }
     const title = orchestrationRunTitle(name, start.orchestration ?? "");
@@ -1832,7 +1832,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           data-testid="new-agent-name"
           value={name}
           disabled={formDisabled}
-          placeholder={inCluster ? (repository.team ? "the team's name" : "the repository's name") : undefined}
+          placeholder={inCluster ? (repository.starts === "team" ? "the team's name" : "the repository's name") : undefined}
           spellCheck={false}
           onChange={(event) => {
             nameTouched.current = true;
@@ -1850,7 +1850,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       </label>}
       {titleTaken && <p className="new-agent-error" role="alert" data-testid="new-agent-title-taken">{ORCHESTRATION_TITLE_TAKEN}</p>}
       {!titleTaken && sameDirectory && <p className="new-agent-hint" data-testid="new-agent-same-directory">{SAME_DIRECTORY_ORCHESTRATION}</p>}
-      {!selectedOrchestration && !(inCluster && repository.team) && <label className="new-agent-field">
+      {!selectedOrchestration && !(inCluster && repository.starts === "team") && <label className="new-agent-field">
         <span data-testid="new-agent-command-label">{commandCopy.label}</span>
         <input
           ref={commandRef}
@@ -1868,7 +1868,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           }}
         />
       </label>}
-      {inCluster && repository.team && <label className="new-agent-field">
+      {inCluster && repository.starts === "team" && <label className="new-agent-field">
         <span>Task</span>
         <input ref={taskRef} data-testid="new-agent-task" value={repository.task} disabled={formDisabled} placeholder="optional: what the orchestrator is asked to do" onChange={(event) => setRepository({ ...repository, task: event.target.value })} />
       </label>}

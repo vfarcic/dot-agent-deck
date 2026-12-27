@@ -379,6 +379,75 @@ fn kind_058_a_team_hands_its_work_over_through_its_branches() {
     assert_eq!(actor_of(&cluster, socket, "coder"), coder, "the same actor");
 }
 
+/// Scenario: On the developer KinD cluster, a person starts an agent from a branch of the stub's repository, and it dispatches another from there with one CPU and 2Gi. That one runs in an actor of its own with these limits, pushes to the branch it was given, and reports after the daemon was killed and started again. The dispatcher gets the report once, closes it by its name and is told the branch, and its actor is deleted.
+#[spec("substrate/kind/047")]
+#[test]
+fn kind_047_an_agent_dispatches_another_that_reports_after_a_restart() {
+    let Some((cluster, mut deck, _cleanup)) = repository_deck() else {
+        return;
+    };
+    let socket = deck.socket.clone();
+    let branch = Branch::new(&cluster);
+    let first = branch.commit(repository_team::ROLE, repository_team::ROLE_SCRIPT);
+    let at = format!("AT:{first}");
+    let command = format!("sh {}", repository_team::ROLE);
+    let mut body = repository::start_request(&command, "boss", STUB_REPOSITORY);
+    body["repository"] = serde_json::json!({"url":STUB_REPOSITORY,"branch":branch.name});
+    body["authoring_kind"] = serde_json::json!("dispatcher");
+    let reply = repository::approve_and_start(&socket, body);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let boss = reply["id"].as_str().unwrap().to_string();
+    repository_team::Pane::of(&socket, &boss).shows(&at, FIRST_START);
+    let run = |agent: &str, line: &str, mark: &str| {
+        repository_team::Pane::of(&socket, agent).runs(line, mark);
+    };
+    let told = |pane: &str, part: &str| {
+        let mail = repository_team::messages(&socket, pane).into_iter();
+        mail.map(|m| m["text"].as_str().unwrap_or_default().to_string())
+            .filter(|text| text.contains(part))
+            .collect::<Vec<_>>()
+    };
+
+    let from = format!("--repo {STUB_REPOSITORY} --branch {}", branch.name);
+    let asks = format!("dispatch part {from} --single --task 'PART-47' --cpu 1 --memory 2Gi");
+    run(&boss, &format!("\"$DOT_AGENT_DECK_EXE\" {asks}"), "SENT");
+    assert!(
+        repository::wait_for(FIRST_START, || !told("boss", "agent for 'part'").is_empty()),
+        "{:?}\n{}",
+        repository_team::messages(&socket, "boss"),
+        deck.log()
+    );
+    let said = told("boss", "agent for 'part'").remove(0);
+    let own = said.split_once("to the branch ").unwrap().1;
+    let own = own.split_once(',').unwrap().0.to_string();
+    assert!(own.starts_with("deck/part/"), "{said}");
+    let listed = repository::request(&socket, serde_json::json!({"op":"list-agents"}));
+    let mut agents = listed["agent_records"].as_array().unwrap().iter();
+    let unit = agents.find(|agent| agent["id"] != boss.as_str()).unwrap();
+    let [id, pane] = ["id", "pane_id_env"].map(|key| unit[key].as_str().unwrap());
+    repository_team::Pane::of(&socket, id).shows(&at, FIRST_START);
+    let actor = actor_of(&cluster, &socket, pane).unwrap();
+    let limits = repository::runtime().block_on(repository_actor_limits(&cluster, &actor));
+    assert_eq!(limits.cpu_millicores, 1000);
+    assert_eq!(limits.memory_bytes, 2 * 1024 * 1024 * 1024);
+
+    let work = format!(
+        "git switch -q -c {own} && echo done > part && git add part && \
+         git -c user.name=T -c user.email=t@example.invalid commit -qm part && \
+         git push -qu origin {own}"
+    );
+    run(id, &work, "PUSHED");
+    let pushed = branch.git("git -C /tmp/git/fixture show \"$1:part\"", &[&own]);
+    assert_eq!(pushed, "done");
+    deck.replace(libc::SIGKILL, true);
+    let report = "\"$DOT_AGENT_DECK_EXE\" work-done --done --task 'PART-DONE'";
+    run(id, report, "REPORTED");
+    assert!(repository::wait(|| told("boss", "PART-DONE").len() == 1));
+    let closes = format!("\"$DOT_AGENT_DECK_EXE\" close part > closed && grep -q {own} closed");
+    run(&boss, &closes, "CLOSED");
+    wait_deleted(&cluster, &actor, DELETED);
+}
+
 /// Scenario: On the developer KinD cluster, start an agent from the stub git server with one CPU and 2Gi, overriding the smaller deck default. Its terminal reads the committed sentinel, Substrate records the requested limits on the actor's template, and closing it deletes the actor; only the dummy git Secret is used.
 #[spec("substrate/kind/036")]
 #[test]

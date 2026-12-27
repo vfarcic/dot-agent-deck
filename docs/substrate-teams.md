@@ -42,6 +42,50 @@ A name can hold letters, digits, `.`, `_`, `-` and `/`; anything else in a team'
 
 **When you close the team**, the question gives the command that deletes its branches, one line for each; in the TUI, `c` copies the whole command. They stay in the repository until you run it, so take the finished work from the base branch first. Some may be gone already, such as a worker's that was merged; the command works all the same.
 
+## How big each sandbox is
+
+Every agent's sandbox has a number of CPUs and an amount of memory. Without anything else, both are the deck's default, from its [settings](substrate.md#the-settings). To give a role more every time, name a size in the repository's `.dot-agent-deck.toml`:
+
+```toml
+[[orchestrations.roles]]
+name = "coder"
+command = "claude --model sonnet"
+size = { cpu = 4, memory = "16Gi" }
+```
+
+To change it for one start, fill in **CPU** or **Memory** in **New agent**: for a team, what you type there is for **each agent**, not for the team together. The review shows each role's size and who named it, such as `4 CPU (from the project file), 8Gi memory (the deck's default)`, and so does the running agent: on its card in the TUI when there is room, and in its pane's header in the desktop app.
+
+When more than one names a number, the first of these counts, for CPU and memory each on its own:
+
+1. you, in **New agent**;
+2. the team's orchestrator, as it starts a worker: `dot-agent-deck delegate --to coder --task '…' --memory 32Gi`;
+3. the agent that [dispatched](#let-an-agent-dispatch-work) the team;
+4. the role's `size` in the project file;
+5. the deck's default.
+
+Write CPUs as `2` or `500m`, and memory as `8Gi` or `512Mi`. DOT Deck sets no maximum; a sandbox too big for the cluster [does not start](substrate.md#when-an-agent-does-not-start), and its pane says why. A running agent keeps its size, so close it and start a new one to change it. A changed `size` is listed in the review and does not ask you again.
+
+## Let an agent dispatch work
+
+A **dispatcher** is an agent you talk to that starts other work when you ask it to ([Dispatcher Mode](dispatcher-mode.md)). On a deck in a cluster, every unit it starts gets sandboxes and a clone of its own.
+
+1. Open **New agent**, give the **Repository**, and under **Start** choose **a dispatcher**. Give its **Command**, such as `claude`, then press **Review** and **Start**.
+2. Ask it to start something: *"Start a team on the login timeout bug, with 16Gi of memory."* It asks you whether you want one agent or one of the repository's teams, and runs `dot-agent-deck dispatch`.
+3. The first time, the deck shows `1 approval waiting`. Open it, read what would run, and press **Approve**. The dispatcher is told, and starts the unit. Later units that run the same start without asking, until something in [the list below](#what-asks-you-again-and-what-is-only-listed) changes.
+4. The dispatcher tells you which repository the unit was started from, its size, and the branch its work goes to: `deck/<name>/<run>` for one agent, the base branch for a team.
+5. When the unit is done, its report arrives in the dispatcher's conversation. Take the work from the branch it names.
+6. Ask the dispatcher to close the unit, or close it yourself. That deletes its sandboxes with everything not pushed, and the answer gives the command that deletes the branches it may have left.
+
+Any agent on the deck can dispatch, also one that was dispatched itself, and each such start needs an approval in the same way. Closing a unit does not close the units it started.
+
+```bash
+dot-agent-deck dispatch login-bug --repo https://github.com/acme/widgets --branch main --single --task-file task.md --cpu 2 --memory 8Gi
+dot-agent-deck dispatch login-bug --repo https://github.com/acme/widgets --orchestration build --task-file task.md
+dot-agent-deck dispatch --list-targets --repo https://github.com/acme/widgets
+```
+
+`--repo` is needed every time, and `--dir` is refused, as the deck has no folders to work in. What `--list-targets` finds arrives as a message to the agent that asked. A unit starts from what is **pushed** to the branch, so push first what it needs. A report longer than 4,000 characters is cut; the unit is told to keep it shorter, and to push anything longer.
+
 ## What asks you again, and what is only listed
 
 The first start of a team on a deck needs a person: **Start** approves it, for later starts too. After that, the review says **Trusted**, or what changed.

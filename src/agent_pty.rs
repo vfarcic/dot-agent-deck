@@ -2312,6 +2312,7 @@ impl SavedStart<'_> {
             env: remote_pane_env(&self.opts.env),
             tab_membership: self.membership.cloned(),
             agent_type: self.opts.agent_type.clone(),
+            authoring_kind: self.opts.authoring_kind,
             work_id: self.opts.work_id.clone(),
             host,
             session_key,
@@ -16963,7 +16964,7 @@ impl AgentPtyRegistry {
             origin: None,
             work_id: saved.work_id.clone(),
             pane_kind: None,
-            authoring_kind: None,
+            authoring_kind: saved.authoring_kind,
         };
         self.spawn_agent_tracking_fork(
             opts,
@@ -46488,7 +46489,7 @@ mod deck_network_tests {
         assert!(registry.agent_records().is_empty());
     }
 
-    /// Scenario: A mode and an authoring agent are started on a cluster deck. Each is refused because a mode works on the deck's own files, before the deck's settings are looked at, and neither starts here.
+    /// Scenario: A mode and an authoring agent are started on a cluster deck. Each is refused because only the dispatcher runs there, before the deck's settings are looked at, and neither starts here. A dispatcher without a repository is refused for that.
     #[spec("substrate/placement/003")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn placement_003_a_mode_is_refused_on_a_cluster_deck() {
@@ -46506,6 +46507,13 @@ mod deck_network_tests {
             authoring_kind: Some(crate::authoring_seeds::AuthoringKind::Schedule),
             ..SpawnOptions::default()
         };
+        let dispatcher = SpawnOptions {
+            command: Some("/bin/cat"),
+            authoring_kind: Some(crate::authoring_seeds::AuthoringKind::Dispatcher),
+            ..SpawnOptions::default()
+        };
+        let refused = registry.spawn_agent(dispatcher).unwrap_err().to_string();
+        assert!(refused.contains("from a git repository"), "{refused}");
         for opts in [mode, authoring] {
             let refused = registry.spawn_agent(opts).expect_err("refused").to_string();
             assert!(

@@ -96,8 +96,8 @@ const FOR_A_TEAM: &[Field] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
     Focus(Field),
-    /// One agent, or a team.
-    Switch,
+    /// The next of what can start, or the one before.
+    Switch(isize),
     /// Read the repository.
     Review,
     /// The review's next team, or the one before.
@@ -251,12 +251,32 @@ fn is_trusted(start: &RepositoryStart) -> bool {
     matches!(start.trust, RepositoryTrust::Trusted { .. })
 }
 
+/// What the form starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Starts {
+    Agent,
+    Team,
+    Dispatcher,
+}
+
+impl Starts {
+    const ALL: [Starts; 3] = [Starts::Agent, Starts::Team, Starts::Dispatcher];
+
+    fn words(self) -> &'static str {
+        match self {
+            Starts::Agent => "one agent  (←/→: a team, a dispatcher)",
+            Starts::Team => "a team from the repository  (←/→: a dispatcher)",
+            Starts::Dispatcher => "a dispatcher, which starts work you ask it to  (←/→)",
+        }
+    }
+}
+
 /// The form while it is open, and while the start it sent is under way: a
 /// refused start comes back to it ([`refused`]).
 pub(super) struct RepositoryForm {
     /// What is typed, by [`Field`].
     values: [String; 9],
-    team: bool,
+    starts: Starts,
     /// The deck's own CPU and memory, when it answered.
     sizes: [Option<String>; 2],
     focused: Field,
@@ -276,7 +296,7 @@ impl RepositoryForm {
         let (tx, rx) = mpsc::channel();
         let mut form = Self {
             values: Default::default(),
-            team: false,
+            starts: Starts::Agent,
             sizes: [size("size.cpu"), size("size.memory")],
             focused: Field::Repository,
             refusal: None,
@@ -290,8 +310,16 @@ impl RepositoryForm {
         form
     }
 
+    fn team(&self) -> bool {
+        self.starts == Starts::Team
+    }
+
     fn fields(&self) -> &'static [Field] {
-        if self.team { FOR_A_TEAM } else { FOR_AN_AGENT }
+        if self.team() {
+            FOR_A_TEAM
+        } else {
+            FOR_AN_AGENT
+        }
     }
 
     /// The field `by` places on from the focused one, around the ends.
@@ -323,22 +351,21 @@ impl RepositoryForm {
                 Some(size) => format!("{size}, the deck's default"),
                 None => "the deck's default".to_string(),
             };
-            match self.team {
+            match self.team() {
                 true => format!("each agent: the project file's, or {default}"),
                 false => default,
             }
         };
         match field {
-            Field::Start if self.team => "a team from the repository  (←/→: one agent)".to_string(),
-            Field::Start => "one agent  (←/→: a team)".to_string(),
-            Field::Cpu | Field::Memory if typed && self.team => ", for each agent".to_string(),
+            Field::Start => self.starts.words().to_string(),
+            Field::Cpu | Field::Memory if typed && self.team() => ", for each agent".to_string(),
             Field::Cpu | Field::Memory if typed => ", set here".to_string(),
             Field::Cpu => deck(&self.sizes[0]),
             Field::Memory => deck(&self.sizes[1]),
             _ if typed => String::new(),
             Field::Branch => "the repository's default branch".to_string(),
             Field::Subdirectory => "the top of the repository".to_string(),
-            Field::Name if self.team => "the team's name".to_string(),
+            Field::Name if self.team() => "the team's name".to_string(),
             Field::Name => "the repository's name".to_string(),
             Field::Task => "optional: what the orchestrator is asked to do".to_string(),
             Field::Repository | Field::Command => String::new(),
@@ -356,7 +383,7 @@ impl RepositoryForm {
     /// What is started from where, and with which command when it is one
     /// agent. What the deck takes as a repository is the deck's to say.
     fn asks_for(&self) -> Result<(RepositorySource, Option<String>), &'static str> {
-        let command = match self.team {
+        let command = match self.team() {
             true => None,
             false => Some(self.given(Field::Command).ok_or(NO_COMMAND)),
         };
@@ -467,7 +494,7 @@ impl RepositoryForm {
         let Ok((source, command)) = self.asks_for() else {
             return;
         };
-        let task = self.given(Field::Task).filter(|_| self.team);
+        let task = self.given(Field::Task).filter(|_| self.team());
         self.ask(
             ANSWER_TIMEOUT,
             Answer::Prepared,
@@ -547,7 +574,8 @@ impl RepositoryForm {
             command: command.unwrap_or_default(),
             orchestration_config: team,
             seed_prompt: None,
-            authoring_kind: None,
+            authoring_kind: (self.starts == Starts::Dispatcher)
+                .then_some(crate::authoring_seeds::AuthoringKind::Dispatcher),
             repository: Some(RepositorySource {
                 prepared: Some(prepared.prepared),
                 ..source
@@ -819,8 +847,11 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
         KeyCode::Enter if last => return Action::Repository(Press::Review),
         KeyCode::Tab | KeyCode::Down | KeyCode::Enter => form.focused = form.moved(1),
         KeyCode::BackTab | KeyCode::Up => form.focused = form.moved(form.fields().len() - 1),
-        KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if focused == Field::Start => {
-            return Action::Repository(Press::Switch);
+        KeyCode::Left if focused == Field::Start => {
+            return Action::Repository(Press::Switch(-1));
+        }
+        KeyCode::Right | KeyCode::Char(' ') if focused == Field::Start => {
+            return Action::Repository(Press::Switch(1));
         }
         _ if focused == Field::Start => {}
         KeyCode::Char('u') if ctrl => form.value_mut(focused).clear(),
@@ -875,9 +906,11 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
     match &mut form.step {
         Step::Form => match press {
             Press::Focus(field) => form.focused = field,
-            Press::Switch => {
+            Press::Switch(by) => {
                 form.focused = Field::Start;
-                form.team = !form.team;
+                let at = Starts::ALL.iter().position(|s| *s == form.starts);
+                let to = at.unwrap_or(0) as isize + by;
+                form.starts = Starts::ALL[to.rem_euclid(Starts::ALL.len() as isize) as usize];
             }
             Press::Review => form.read(),
             _ => {}
@@ -1341,7 +1374,7 @@ fn render_form(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Vec<(Act
             .collect();
         if y < inner.bottom() {
             let press = match field {
-                Field::Start => Press::Switch,
+                Field::Start => Press::Switch(1),
                 field => Press::Focus(field),
             };
             targets.push((
@@ -1562,7 +1595,7 @@ mod tests {
     fn reviewing(trust: RepositoryTrust) -> UiState {
         let mut ui = opened();
         type_text(&mut ui, URL);
-        press(&mut ui, Press::Switch);
+        press(&mut ui, Press::Switch(1));
         press(&mut ui, Press::Review);
         assert!(answered(&mut ui, found(vec![team("build", trust)])).is_none());
         seen(&ui);
@@ -1599,7 +1632,7 @@ mod tests {
         handle_key(ctrl_u, &mut ui);
         press(&mut ui, Press::Review);
         assert!(drawn(&ui, 100, 30).0.contains(NO_COMMAND));
-        press(&mut ui, Press::Switch);
+        press(&mut ui, Press::Switch(1));
         press(&mut ui, Press::Review);
         assert!(matches!(form(&ui).step, Step::Reading { .. }), "a team");
     }
@@ -1711,7 +1744,7 @@ mod tests {
     #[test]
     fn sizes_004_a_size_for_a_team_is_each_agents() {
         let mut ui = opened();
-        press(&mut ui, Press::Switch);
+        press(&mut ui, Press::Switch(1));
         let (text, _) = drawn(&ui, 100, 30);
         assert!(
             text.contains("each agent: the project file's, or"),
@@ -1867,7 +1900,7 @@ mod tests {
     fn trust_011_another_team_is_a_key_away_and_a_refusal_loses_nothing() {
         let mut ui = opened();
         type_text(&mut ui, URL);
-        press(&mut ui, Press::Switch);
+        press(&mut ui, Press::Switch(1));
         press(&mut ui, Press::Review);
         let mut second = team("release", RepositoryTrust::New);
         second.default = true;
@@ -2034,7 +2067,7 @@ mod tests {
         one.roles[1].command = command;
         let mut ui = opened();
         type_text(&mut ui, URL);
-        press(&mut ui, Press::Switch);
+        press(&mut ui, Press::Switch(1));
         press(&mut ui, Press::Review);
         answered(&mut ui, found(vec![one]));
         let read = |ui: &UiState| {
@@ -2099,7 +2132,7 @@ mod tests {
                 runtime: tokio::runtime::Handle::current(),
             });
             type_text(&mut ui, URL);
-            press(&mut ui, Press::Switch);
+            press(&mut ui, Press::Switch(1));
             press(&mut ui, Press::Review);
             tokio::time::sleep(13 * minute).await;
             assert!(drain(&mut ui).is_none());

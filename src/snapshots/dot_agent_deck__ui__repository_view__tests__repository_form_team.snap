@@ -13,7 +13,7 @@ expression: "drawn(&ui, 100, 30).0"
             │ Repository:   https://github.com/acme/widgets                            │            
             │ Branch:       feature                                                    │            
             │ Subdirectory: packages/app                                               │            
-            │ Start:        a team from the repository  (←/→: one agent)               │            
+            │ Start:        a team from the repository  (←/→: a dispatcher)            │            
             │ CPU:          each agent: the project file's, or 2, the deck's default   │            
             │ Memory:       16Gi, for each agent                                       │            
             │ Name:         the team's name                                            │            

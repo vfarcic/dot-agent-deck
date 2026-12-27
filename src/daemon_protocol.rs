@@ -10135,6 +10135,7 @@ async fn handle_connection(
                 Some(kind) => match crate::authoring_seeds::seed_for_start(
                     kind,
                     cwd.as_deref(),
+                    repository.as_ref(),
                     sole_valid_pane_id(&env),
                     seed.as_deref(),
                 ) {
@@ -11723,6 +11724,12 @@ async fn handle_connection(
                     // `AppState` guard is released before it is read.
                     let store = state.read().await.last_command_store();
                     options.last_command = store.and_then(|store| store.get());
+                    if registry.deck_kind().is_cluster() {
+                        let kinds = &mut options.authoring_kinds;
+                        kinds.retain(|kind| {
+                            kind == crate::authoring_seeds::AuthoringKind::Dispatcher.as_str()
+                        });
+                    }
                     let mut resp = AttachResponse::ok();
                     resp.new_agent_options = Some(options);
                     resp
@@ -12080,7 +12087,10 @@ async fn generate_config(
     }
     let role_cwd = state.read().await.pane_cwd_map.get(pane_id).cloned();
     let cwd = role_cwd.or_else(|| registry.agent_record_any(&live).and_then(|r| r.cwd));
-    let Some(cwd) = cwd else {
+    // PRD #2662: an agent in a sandbox works in its own clone, which the deck
+    // does not see.
+    let in_a_clone = registry.deck_kind().is_cluster();
+    let Some(cwd) = cwd.or_else(|| in_a_clone.then(String::new)) else {
         return AttachResponse::err(format!(
             "generate-config: the deck knows no project directory for pane {pane_id}; \
              nothing was posted"
@@ -12090,7 +12100,10 @@ async fn generate_config(
     // bounded, with no lock held. When it times out, the request is the
     // conditional one ("if the file exists, read it first and propose
     // changes…"), never the create request: the file may well exist.
-    let body = crate::config_gen::config_gen_prompt_checked(&cwd).await;
+    let body = match in_a_clone {
+        true => crate::config_gen::config_gen_prompt_in_a_clone(),
+        false => crate::config_gen::config_gen_prompt_checked(&cwd).await,
+    };
     // Bind the post to the agent sampled above, whether or not the caller named
     // one: the prompt was composed for that agent's directory, so an agent
     // that replaced it while the directory was being read must receive nothing.

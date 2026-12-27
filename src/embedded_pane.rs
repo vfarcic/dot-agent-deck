@@ -2362,8 +2362,11 @@ impl EmbeddedPaneController {
                     // add-a-deck agents of the Add a deck overlay) is one
                     // the daemon composes, so it goes through the start that
                     // first checks the deck advertises it.
-                    let daemon_seeded =
-                        authoring_kind.filter(|kind| !kind.known_to_every_daemon());
+                    // PRD #2662 M9g: and so is the one of a start from a
+                    // repository, whose commands are the deck's own.
+                    let from_repository = opts.repository.is_some();
+                    let daemon_seeded = authoring_kind
+                        .filter(|kind| from_repository || !kind.known_to_every_daemon());
                     let id = if let (true, Some(kind)) = (remember_command, daemon_seeded) {
                         match client_for_calls.start_form_authoring_agent(opts, kind).await? {
                             GatedQuery::Answered(form) => form.agent_id,

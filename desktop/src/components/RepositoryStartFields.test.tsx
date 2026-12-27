@@ -80,6 +80,25 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, task: "Fix the build." }, expect.any(String), expect.objectContaining({ orchestration: "build" }), true);
   });
 
+  /** Scenario: Choose a dispatcher, press Review, then Start. It is asked for a command as one agent is, and the start says that it is a dispatcher, which the deck then instructs. */
+  it("substrate/dispatch/006: a dispatcher starts from a repository", async () => {
+    const runtime = runtimeWith();
+    await open(runtime);
+    type("new-agent-repository", URL);
+    fireEvent.click(screen.getByLabelText("A dispatcher, which starts work you ask it to"));
+    expect(screen.getByTestId("new-agent-memory-source")).not.toHaveTextContent("each agent");
+    type("new-agent-command", "claude");
+    review();
+    await press("Start");
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith({
+      type: "start_agent",
+      deckId: CLUSTER,
+      repository: { url: URL, prepared: expect.stringMatching(/^[0-9a-f]{32}$/) },
+      command: "claude",
+      authoringKind: "dispatcher",
+    }));
+  });
+
   /** Scenario: Choose a team and type a memory. The fields say that a size is each agent's, and where it comes from when none is typed; the review shows the memory for both roles, and Start sends it with what was reviewed. */
   it("substrate/sizes/006: a size for a team is each agent's", async () => {
     const runtime = runtimeWith();

@@ -732,6 +732,24 @@ pub fn config_gen_prompt_for(dir: &str, existing: &ExistingConfig) -> String {
     format!("{notice}{}", fill(&template, dir, &roles))
 }
 
+/// How the request's last step starts, as every deck but one in a cluster
+/// ends it.
+const USE_IT: &str = "To use it, press Ctrl+d";
+
+/// PRD #2662: the request to an agent of a deck in a cluster, which works in
+/// its own clone of the repository: the deck starts a team from what is
+/// pushed.
+pub fn config_gen_prompt_in_a_clone() -> String {
+    let body = config_gen_prompt_for(".", &ExistingConfig::Unknown);
+    let (body, _) = body.split_once(USE_IT).unwrap_or((&body, ""));
+    format!(
+        "{body}It is only in this sandbox so far. Shall I commit it and push it?\" Push it to the \
+         branch the user names, or to a new one, and only once they agree. Then tell them: \"To \
+         use it, start a new agent from this repository and that branch, choose *A team from the \
+         repository* under Start, and review what it runs.\"\n"
+    )
+}
+
 /// PRD #2119: the subject of the configuration request the daemon posts to an
 /// agent's inbox ([`crate::daemon_protocol::AttachRequest::GenerateConfig`]).
 pub const CONFIG_GEN_SUBJECT: &str = "configuration request";

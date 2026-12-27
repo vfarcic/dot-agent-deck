@@ -170,3 +170,34 @@ fn trust_018_an_agents_start_waits_until_a_person_opens_it() {
     let mail = repository.asked(json!({"op":"list-inbox","pane_id":"planner","bodies":true}));
     assert_holds(&mail.to_string(), &["approved", URL]);
 }
+
+/// Scenario: On a cluster deck in the TUI, press Ctrl+N, name a repository, choose "a dispatcher" under Start and give its command, then start it from its review. Its pane opens, the deck lists it as a dispatcher, and its first message tells it to dispatch from that repository with sizes, and nothing of worktrees.
+#[spec("substrate/dispatch/005")]
+#[test]
+fn dispatch_005_a_person_starts_a_dispatcher() {
+    let repository = Repository::new();
+    let deck = &repository.deck;
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Repository:");
+    deck.send_keys(format!("{URL}\t\t\t").as_bytes());
+    deck.send_keys(b"\x1b[D"); // Left, from one agent to the last choice.
+    deck.wait_for_string("a dispatcher, which starts work you ask it to");
+    deck.send_keys(b"\t\t\t\t\x15sh lead.sh\r");
+    review::start(deck);
+    deck.wait_for_string("lead-IS-UP");
+    let listed = repository.asked(json!({"op":"list-agents"}));
+    let agent = &listed["agent_records"][0];
+    assert_eq!(agent["authoring_kind"], "dispatcher", "{listed}");
+    let pane = &agent["pane_id_env"];
+    let mail = repository.asked(json!({"op":"list-inbox","pane_id":pane,"bodies":true}));
+    let told = mail.to_string();
+    assert_holds(
+        &told,
+        &[
+            "dispatch <name> --repo <url>",
+            "--memory",
+            &format!("repository: {URL}"),
+        ],
+    );
+    assert!(!told.contains("git worktree"), "{told}");
+}

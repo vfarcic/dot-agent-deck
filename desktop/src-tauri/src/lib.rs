@@ -4258,8 +4258,9 @@ struct StartedAgent {
 /// The command must already be resolved. A blank one means the deck's default
 /// shell, which cannot act on a seed, so the dialog resolves it the way the
 /// TUI's `resolve_authoring_command` does and this refuses one that arrives
-/// blank rather than resolving it a second, divergent way. A `cwd` is required
-/// for the deck's reason: the seed names the directory the agent works in.
+/// blank rather than resolving it a second, divergent way. A `cwd` or, on a
+/// deck in a cluster, a repository is required for the deck's reason: the seed
+/// names where the agent works.
 ///
 /// # A named directory must be absolute (PRD #1223 audit D2)
 ///
@@ -4317,7 +4318,7 @@ async fn start_agent_action(
                 kind.as_str()
             ));
         }
-        if cwd.is_none() {
+        if cwd.is_none() && repository.is_none() {
             return Err(format!(
                 "a `{}` agent needs a directory for its seed to name",
                 kind.as_str()

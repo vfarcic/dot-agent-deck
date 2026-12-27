@@ -414,6 +414,15 @@ const SHARED_CHECKOUT: &str = " After the deck restarts, idle instances are not 
 /// worker but through a task or one of the team's `branches`. A restart of
 /// that deck leaves each agent running and takes it back in its role.
 fn sandboxes_section(branches: &TeamBranches, on_demand: bool) -> String {
+    let size = match on_demand {
+        true => format!(
+            "A worker's sandbox has the size the project file gives its role, or the deck's. When \
+             a task needs more, name it as you start the worker: `{} delegate … --cpu 4 --memory \
+             16Gi`. A running worker keeps its size.\n\n",
+            crate::platform::paths::binary_name()
+        ),
+        false => String::new(),
+    };
     format!(
         "\n## Sandboxes\n\n\
          You and every worker run in Agent Substrate, each in a sandbox of its own. No agent sees \
@@ -422,10 +431,11 @@ fn sandboxes_section(branches: &TeamBranches, on_demand: bool) -> String {
          {}\
          Closing an agent deletes its sandbox and everything in it, and nothing is saved first: \
          before you close one, have it push whatever you want to keep.\n\n\
-         If the deck restarts, you and every worker keep running in your roles, idle ones \
+         {}If the deck restarts, you and every worker keep running in your roles, idle ones \
          included. A message sent just before may not have arrived: the deck tells you of each \
          such task, and you decide whether to send it again.\n",
-        crate::substrate::team_branches::orchestrator_section(branches, on_demand)
+        crate::substrate::team_branches::orchestrator_section(branches, on_demand),
+        size
     )
 }
 

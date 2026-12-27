@@ -54,8 +54,7 @@ export interface RepositoryStart {
   url: string;
   branch: string;
   subdirectory: string;
-  /** A team from the repository, rather than one agent. */
-  team: boolean;
+  starts: "agent" | "team" | "dispatcher";
   cpu: string;
   memory: string;
   /** The team's task. */

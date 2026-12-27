@@ -70,7 +70,8 @@ fn on_a_host(
     size: &AgentSize,
     made_for: For,
 ) -> Result<RemoteLaunch, String> {
-    if opts.authoring_kind.is_some()
+    let dispatcher = crate::authoring_seeds::AuthoringKind::Dispatcher;
+    if opts.authoring_kind.is_some_and(|kind| kind != dispatcher)
         || matches!(opts.tab_membership, Some(TabMembership::Mode { .. }))
     {
         return Err(NOT_FOR_MODES.to_string());

@@ -110,8 +110,8 @@ An agent in Substrate, or a team of them, starts from a git repository, not from
 
 1. Open **New agent** on the deck, in either client (`Ctrl+n` in the TUI).
 2. Give the **Repository**, such as `https://github.com/acme/widgets`. `git@github.com:acme/widgets.git` works too, and is cloned over HTTPS. **Branch** is optional and is the repository's default branch when empty. **Subdirectory**, also optional, is the folder of the repository the agent starts in; it cannot be a link, or be reached through one.
-3. Under **Start**, choose **one agent** or **a team from the repository**, which is one of the orchestrations in its `.dot-agent-deck.toml` ([Start a Team from a Repository](substrate-teams.md)).
-4. For one agent, give the **Command** that starts it, such as `claude`; a shell is refused. Change **CPU** or **Memory** if it needs more or less than others. For a team, **Task** is what its orchestrator is told to do, and can stay empty.
+3. Under **Start**, choose **one agent**, **a team from the repository**, which is one of the orchestrations in its `.dot-agent-deck.toml` ([Start a Team from a Repository](substrate-teams.md)), or **a dispatcher**, an agent that starts other work when you ask it to ([Let an agent dispatch work](substrate-teams.md#let-an-agent-dispatch-work)).
+4. For one agent or a dispatcher, give the **Command** that starts it, such as `claude`; a shell is refused. Change **CPU** or **Memory** if it needs more or less than others; for a team, they are for [each agent](substrate-teams.md#how-big-each-sandbox-is). For a team, **Task** is what its orchestrator is told to do, and can stay empty.
 5. Press **Review**. The deck reads the repository and shows what would run: each agent with its command and credentials, the commit, and whether a person approved it before.
 6. Press **Start** (`s` in the TUI). That approves what is shown on this deck, for later starts too.
 
@@ -212,11 +212,11 @@ If the deck does not start and says `This deck's saved state was written by a ne
 
 **What does not work in Substrate yet:**
 
-- Anything that starts an agent from a directory of the deck's machine: `dispatch`, scheduled prompts that start an agent, and the **New agent** modes such as `schedule` and `dispatcher`. A deck in a cluster refuses them, and its **New agent** form offers none of them.
+- Anything that starts an agent from a directory of the deck's machine: `dispatch --dir`, scheduled prompts that start an agent, and the **New agent** mode `schedule`. A deck in a cluster refuses them, and its **New agent** form offers none of them.
 - `schedule list` and adding, changing or removing schedules, from an agent in Substrate. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent.
 - What an agent used, in [telemetry](telemetry.md): its run is exported without tokens and cost, and an agent it starts in its own terminal, such as `codex exec`, gets no run of its own.
 - **Idle** when you interrupt Claude Code with `Esc` or `Ctrl+C`: it keeps the status it had until your next prompt.
-- Status for agents other than Claude Code: Codex and OpenCode get their API keys, but the deck does not set them up to report their status yet, and another agent gets neither.
+- Status for agents other than Claude Code: Codex and OpenCode get their API keys, but the deck does not set them up to report their status yet, and another agent gets neither. Such an agent does not take a task sent to it by itself either: ask it in its pane to run `dot-agent-deck inbox fetch`.
 
 ## What the router identity reaches
 

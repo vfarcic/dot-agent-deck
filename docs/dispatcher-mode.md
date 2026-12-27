@@ -4,6 +4,8 @@ A dispatcher pane is an ordinary conversational agent in DOT Deck (`dot-agent-de
 
 Your own working tree is not touched, and several units can work at once without colliding. Use a dispatcher when you want something started without derailing your conversation, several things worked on in parallel (three bugs, three PRs to verify), or a half-finished change kept out of your working tree.
 
+On a deck in a Kubernetes cluster, a dispatcher starts work from a repository instead of a directory: [Let an agent dispatch work](substrate-teams.md#let-an-agent-dispatch-work).
+
 ## Start a dispatcher pane
 
 Before you start: the project directory is a git repository with at least one commit, and the agent you will use (`claude` by default) is installed.

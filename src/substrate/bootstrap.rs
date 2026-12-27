@@ -250,6 +250,7 @@ fn saved(launch: &RemoteLaunch) -> Option<SavedAgent> {
         env: Vec::new(),
         tab_membership: None,
         agent_type: None,
+        authoring_kind: None,
         work_id: None,
         host: host.clone(),
         session_key: key.to_string(),

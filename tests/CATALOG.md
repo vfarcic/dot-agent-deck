@@ -21601,7 +21601,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/placement/003 — Every agent of a cluster deck runs in Substrate, and one it cannot place there is refused, never run on the deck's machine.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), and fast units for the starts no synthetic client makes.
 - **Agent:** synthetic Python roles, on direct hosts; no model, credential or cluster.
-- **Asserts:** a person's start of each role of a team and of a plain agent runs on an agent host with nothing about it in the start or the project config. Once no more hosts can be made, a person's start of a plain agent and of a role and the orchestrator's `pane spawn` each fail with the reason, and no agent is added to the deck. The units pin the same for a mode, which works on the deck's own files (`src/agent_pty.rs`), for a schedule's run (`src/spawn.rs`), an on-demand instance (`state::on_demand::tests::an_instance_substrate_cannot_place_is_refused_and_not_started_here`), a restart whose host is gone (`substrate/placement/013`) and a restore (`agent_restore`'s `a_cluster_deck_restores_no_agent`).
+- **Asserts:** a person's start of each role of a team and of a plain agent runs on an agent host with nothing about it in the start or the project config. Once no more hosts can be made, a person's start of a plain agent and of a role and the orchestrator's `pane spawn` each fail with the reason, and no agent is added to the deck. The units pin the same for a mode other than the dispatcher (`src/agent_pty.rs`), for a schedule's run (`src/spawn.rs`), an on-demand instance (`state::on_demand::tests::an_instance_substrate_cannot_place_is_refused_and_not_started_here`), a restart whose host is gone (`substrate/placement/013`) and a restore (`agent_restore`'s `a_cluster_deck_restores_no_agent`).
 - **Does not assert:** real Substrate routing (`substrate/kind/001`), or either client's rendering of the refusal.
 - **Platform coverage:** mac+linux.
 
@@ -22202,6 +22202,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real GitOps controller.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/047 — On KinD, an agent dispatches another, which reports after the deck restarted.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster, its e2e image and the stub git server, which has to take pushes (`scripts/substrate-kind.sh stub`).
+- **Agent:** shell stand-ins, one of them started as a dispatcher, each in an actor.
+- **Asserts:** the dispatched agent's actor has the CPU and memory the dispatch named; it pushes to the branch the answer named, through Substrate's gateway; its report reaches the dispatcher once after the daemon was killed; closing it by name says its branch and deletes its actor.
+- **Does not assert:** real agents, a team, or the approval (`substrate/dispatch/002`).
+- **Platform coverage:** Linux with the developer KinD cluster.
+
 ##### substrate/kind/048 — A removed deck leaves an empty atespace, from every point a removal can stop.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), four decks in namespaces of their own that it deletes; self-skips without the cluster.
 - **Agent:** stand-ins (shell scripts) cloning the stub git server's repository with the dummy git Secret; no agent and no credential.
@@ -22630,7 +22637,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/branches/006 — Closing a team says which branches it may leave and how to delete them, in both clients.
 - **Layer:** L1 TUI render (`tests/render_close_confirmation.rs`), fast unit (`src/ui.rs`, and `src/agent_host/repo.rs` with git in disposable repositories) and Vitest (`desktop/src/components/ConfirmDialog.test.tsx`).
 - **Agent:** none.
-- **Asserts:** the note, every branch and the command; in the TUI, a command cut in height or width says so, and `c` copies it whole and closes nothing; the command deletes what is left when some of the branches, or all, are gone already.
+- **Asserts:** the note, every branch and the command; in the TUI, a command cut in height or width says so, and `c` copies it whole and closes nothing; the command deletes what is left when some of the branches, or all, are gone already. The question that closes one role names none, as the others go on using them (`src/ui.rs`, `src/substrate/repository_runs.rs`, `desktop/src/components/AgentOverviewStop.test.tsx`).
 - **Does not assert:** the command from an agent's own clone (`substrate/branches/007`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -22843,6 +22850,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a restarted machine deck (`journal/restore/*`).
 - **Platform coverage:** Linux.
 
+##### substrate/dispatch/005 — In the TUI, a person starts a dispatcher from a repository.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_repository_review.rs`), and fast unit (`src/authoring_seeds.rs`).
+- **Agent:** none; a script that prints and waits, on a direct agent host.
+- **Asserts:** the third choice under Start leads through the review to a pane the deck lists as a dispatcher; its first message names `--repo`, sizes and the repository, and no worktree; a branch's hidden characters are written out in it; a schedule cannot start this way.
+- **Does not assert:** a real agent acting on that message.
+- **Platform coverage:** Linux; the unit test mac+linux+windows.
+
+##### substrate/dispatch/007 — A cluster deck offers what works in a sandbox.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; a shell on a direct agent host.
+- **Asserts:** the deck lists the dispatcher as the one mode it starts; its request for a project file is about the agent's own clone, says to push it once the user agrees, and how a team is then started.
+- **Does not assert:** the request on a machine deck (`dashboard/config-gen/*`).
+- **Platform coverage:** Linux.
+
 #### substrate/start
 
 ##### substrate/start/001 — Cluster decks refuse shells and directory starts.
@@ -22852,7 +22873,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** an agent caller's authority, covered by `substrate/check/004`.
 - **Platform coverage:** mac+linux+windows for the unit test; Linux for the L2 test.
 
-##### substrate/start/003 — The TUI's New agent form on a cluster deck asks for one agent or a team, and has the deck read what was typed.
+##### substrate/start/003 — The TUI's New agent form on a cluster deck asks for one agent, a team or a dispatcher, and has the deck read what was typed.
 - **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with `insta` snapshots).
 - **Agent:** none.
 - **Asserts:** the form says what an empty branch and subdirectory mean and where each size comes from; choosing a team asks for its task instead of a command; typing, Tab and a paste fill it, and Enter on the last field has the deck read the repository, branch and subdirectory; nothing is read without a repository, or without a command for one agent, and the form says which is missing; while the deck reads, the form shows for how long, and Esc goes back with everything typed; a refusal shows the deck's reason and keeps what was typed.
@@ -24065,6 +24086,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** the fields say so, the review shows the number for each role, and Start sends what was reviewed.
 - **Does not assert:** the deck's own refusals.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/dispatch/006 — In the desktop app, a person starts a dispatcher from a repository.
+- **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`), on a fake deck.
+- **Agent:** none.
+- **Asserts:** the third choice under Start asks for a command and no task, and its start names the dispatcher, which the deck then instructs.
+- **Does not assert:** the deck's instructions (`substrate/dispatch/005`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/trust/014 — In the desktop app, a start an agent asked for is counted, and a person opens its review.

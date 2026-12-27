@@ -50,10 +50,10 @@ pub const KUBERNETES_TOKEN_FILE: &str = "kubernetes-token";
 pub const ONLY_IN_A_CLUSTER: &str =
     "Agents run in Substrate only on a deck installed in the cluster";
 
-/// Why a cluster deck starts no mode, whose prompt works on files of the
-/// deck's own machine.
-pub const NOT_FOR_MODES: &str = "this deck runs its agents in sandboxes in Substrate, and a mode \
-     works on the deck's own files. Start an agent with no mode instead. Nothing was started.";
+/// Why a cluster deck starts no mode but the dispatcher: the others work on
+/// files of the deck's own machine.
+pub const NOT_FOR_MODES: &str = "this deck runs its agents in sandboxes in Substrate, and of the \
+     modes, only the dispatcher runs there. Nothing was started.";
 
 /// Why a deck refuses to change what its installation fixed
 /// ([`Install::entries`]).

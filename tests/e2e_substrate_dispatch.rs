@@ -32,6 +32,11 @@ fn git(deck: &DeckProcess, args: &[&str]) -> String {
 /// A deck whose repository has the roles' script and `project`, with an agent
 /// a person started from it in the pane `boss`.
 fn deck_with_a_boss(project: Option<&str>) -> (DeckProcess, String) {
+    deck_with(project, None)
+}
+
+/// [`deck_with_a_boss`], one started as `kind`.
+fn deck_with(project: Option<&str>, kind: Option<&str>) -> (DeckProcess, String) {
     let mut deck = DeckProcess::new();
     deck.fixture_repository();
     let repo = deck.root.join("fixture");
@@ -49,6 +54,7 @@ fn deck_with_a_boss(project: Option<&str>) -> (DeckProcess, String) {
     let source = body["repository"].as_object_mut().unwrap();
     source.remove("subdirectory");
     body.as_object_mut().unwrap().remove("size");
+    body["authoring_kind"] = kind.into();
     let reply = approve_and_start(&deck.socket, body);
     assert_eq!(reply["ok"], true, "{reply}");
     let boss = reply["id"].as_str().unwrap().to_string();
@@ -228,16 +234,21 @@ fn dispatch_003_what_a_deck_cannot_start_from_is_refused() {
 #[spec("substrate/dispatch/004")]
 #[test]
 fn dispatch_004_a_unit_still_reports_after_the_deck_restarts() {
-    let (mut deck, boss) = deck_with_a_boss(None);
+    let (mut deck, boss) = deck_with(None, Some("dispatcher"));
     let line = format!("dispatch widget {FROM} --single --task 'FIX-2662'");
     cli(&deck, &boss, &line, "SENT");
-    let own = branch(&told(&deck, "boss", "dispatch: spawned isolated"), "widget");
+    let own = branch(&told(&deck, "boss", "agent for 'widget'"), "widget");
     let (agent, pane) = unit(&deck, &boss);
     Pane::of(&deck.socket, &agent).shows("AT:", LIMIT);
     told(&deck, &pane, "FIX-2662");
 
     deck.replace(libc::SIGKILL, false);
     assert!(wait(|| records(&deck).len() == 2), "{}", deck.log());
+    let kinds: Vec<Value> = records(&deck)
+        .iter()
+        .map(|r| r["authoring_kind"].clone())
+        .collect();
+    assert!(kinds.contains(&json!("dispatcher")), "{kinds:?}");
     cli(
         &deck,
         &agent,
@@ -250,4 +261,28 @@ fn dispatch_004_a_unit_still_reports_after_the_deck_restarts() {
     let asks = json!({"op":"dispatch-worktree-close-preview","pane_ids":[pane]});
     let left = request(&deck.socket, asks);
     assert_eq!(left["left_branches"]["branches"], json!([own]), "{left}");
+}
+
+/// Scenario: A client asks a cluster deck what it can start, and is offered the dispatcher and no other mode. A person then asks an agent there for a project file: the request is about the agent's own clone, and says to push the file, as the deck starts a team from what is pushed.
+#[spec("substrate/dispatch/007")]
+#[test]
+fn dispatch_007_only_what_works_in_a_sandbox_is_offered() {
+    let (deck, _) = deck_with_a_boss(None);
+    let options = request(&deck.socket, json!({"op":"new-agent-options"}));
+    let kinds = &options["new_agent_options"]["authoring_kinds"];
+    assert_eq!(*kinds, json!(["dispatcher"]), "{options}");
+    let asked = request(
+        &deck.socket,
+        json!({"op":"generate-config","pane_id":"boss"}),
+    );
+    assert_eq!(asked["ok"], true, "{asked}");
+    let text = told(&deck, "boss", ".dot-agent-deck.toml");
+    for part in [
+        "`./.dot-agent-deck.toml`",
+        "commit it and push it",
+        "A team from the repository",
+    ] {
+        assert!(text.contains(part), "{part:?} in {text}");
+    }
+    assert!(!text.contains("Ctrl+w"), "{text}");
 }

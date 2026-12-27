@@ -1,7 +1,7 @@
 import { useId, useRef, type RefObject } from "react";
 import type { RepositoryStart } from "../lib/newAgentDraft";
 
-export const EMPTY_REPOSITORY_START: RepositoryStart = { url: "", branch: "", subdirectory: "", team: false, cpu: "", memory: "", task: "" };
+export const EMPTY_REPOSITORY_START: RepositoryStart = { url: "", branch: "", subdirectory: "", starts: "agent", cpu: "", memory: "", task: "" };
 
 /** The deck's own CPU and memory, as far as it has said. */
 export interface DeckSizes {
@@ -15,7 +15,7 @@ export const REVIEW_FIRST = "Review shows what would run, before anything starts
 export const NO_REPOSITORY = "Give the repository to clone, such as https://github.com/acme/widgets.";
 export const NO_COMMAND = "Give the command that starts the agent, such as claude.";
 
-type RepositoryField = Exclude<keyof RepositoryStart, "team" | "task">;
+type RepositoryField = Exclude<keyof RepositoryStart, "starts" | "task">;
 
 const FIELDS: readonly { id: RepositoryField; testId: string; label: string; placeholder?: string }[] = [
   { id: "url", testId: "new-agent-repository", label: "Repository", placeholder: "https://github.com/acme/widgets" },
@@ -62,13 +62,13 @@ export function RepositoryStartFields({ value, sizes, disabled, firstRef, onChan
   const choice = (
     <fieldset key="start" className="new-agent-field new-agent-start-what" disabled={disabled}>
       <legend>Start</legend>
-      {([[false, "One agent"], [true, "A team from the repository"]] as const).map(([team, label]) => (
-        <label key={label}><input type="radio" name={`${formId}-start`} data-testid={team ? "new-agent-team" : "new-agent-one"} checked={value.team === team} onChange={() => onChange({ ...value, team })} /> {label}</label>
+      {([["agent", "new-agent-one", "One agent"], ["team", "new-agent-team", "A team from the repository"], ["dispatcher", "new-agent-dispatcher", "A dispatcher, which starts work you ask it to"]] as const).map(([starts, testId, label]) => (
+        <label key={label}><input type="radio" name={`${formId}-start`} data-testid={testId} checked={value.starts === starts} onChange={() => onChange({ ...value, starts })} /> {label}</label>
       ))}
     </fieldset>
   );
   const fields = FIELDS.map(({ id, testId, label, placeholder }, index) => {
-    const source = id === "cpu" || id === "memory" ? sizeSource(value[id], sizes[id], value.team) : undefined;
+    const source = id === "cpu" || id === "memory" ? sizeSource(value[id], sizes[id], value.starts === "team") : undefined;
     return (
       <div key={id} className={`new-agent-field${source === undefined ? "" : " is-size"}`}>
         <label htmlFor={`${formId}-${id}`}>{label}</label>
