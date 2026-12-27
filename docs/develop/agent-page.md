@@ -31,7 +31,19 @@ Every command refuses any webview but the app's own, as its first statement; `we
 
 On Linux a page can only lie over the app's own webview in a `GtkOverlay`, which `agent_page::prepare` puts that webview into as the app starts. Where that fails the app runs on, and says that a page could not be opened.
 
+**A view opens hidden.** The host shows it once it is the page to be seen, nothing is over it and it is in its place, so a page that opens late does not cover a dialog that came meanwhile. On Linux the menu of a `<select>`, and that of the other mouse button, are windows of their own, so hiding the page closes them, and a hidden page opens none.
+
 The pages end when the app's document is reloaded or goes elsewhere, its window is destroyed, its web process ends, and when the app exits. An `open` that was under way when the document went is dropped too.
+
+### When a process does not end
+
+Closing a view asks the system to end its process, and the crate then watches until that process is gone. Until then the page counts towards the pages that may be open, and after three seconds the crate says `Event::StillRunning` and tries again every three seconds. The app shows a notice for as long as that goes on (`desktop/src/lib/agentPageLeft.ts`), also when the page's own place or the document that opened it is gone. A new page waits up to four seconds for one that was closed just now.
+
+For that, and for measuring, the crate has to know which process is a page's, and that it is still the same one when its number was given again:
+
+- **Linux** does not say, so pages start one at a time: the process that is new while one page loads is that page's. Two new ones at once are taken for neither, and a page without a process to measure is ended after twenty seconds.
+- **macOS** says, by a private getter. It and Linux remember the time the process started beside its number.
+- **Windows** gives a handle, which stays that process's.
 
 ### The keyboard
 
@@ -104,28 +116,34 @@ They add 4.2 MB to the app, of which Mermaid is 3.7 MB; compressed, as in a down
 | Fullscreen off | A page covering the deck's own question about what it sends |
 | New windows and permissions refused | Popups, the user's place, the camera |
 | A heartbeat, and the process ended after five unanswered seconds | A script that never yields |
-| The process ended on close | Dropping a view does not end a looping process: on WebKitGTK it ran on |
+| The process ended on close, and watched until it is gone | Dropping a view does not end a looping process: on WebKitGTK it ran on |
 | A limit on the memory of a page's process, and on how many pages are open | A page that takes the machine's memory while it goes on answering |
-| At most 100 messages a second, 64 KiB each, whatever is in them | A page flooding the app: without a limit one grew the app's process past 1.5 GB |
+| At most 100 messages a second, 64 KiB each, whatever is in them, and 100 loads from the app in all | A page flooding the app: without a limit one grew the app's process past 1.5 GB |
+| The way into the app in a script world of its own (WebKit) | A page handing the app something larger than it may, which the app could refuse only once it had it |
+| Drawing in the page's own process (macOS) | A page's canvases taking memory in the process all views share, where nothing measures it |
 | A script of the deck's, ahead of the page's in every frame | A page filling the clipboard |
 
 A system that lacks one of them does not get the page: `open` returns `OpenError::Unprotected`, or the page ends with `End::Unprotected` before it loads where that shows only later. Both carry a text for the app to show.
 
 ### Memory
 
-A thread of its own measures each page's process ten times a second and ends it past `MAX_PAGE_MEMORY`, so that happens too while the app's main thread is busy. Between two measurements a page can go past the limit. What is measured is the page's own process: on macOS and Linux that is what its script holds, and on Windows all of the page's browser. On macOS WebKit draws in a process the app's views share, and what a page takes there is not counted. A page whose memory cannot be measured for twenty seconds is ended as well.
+A thread of its own measures each page's process ten times a second and ends it past `MAX_PAGE_MEMORY`, so that happens too while the app's main thread is busy. Between two measurements a page can go past the limit. What is measured is the page's own process: on macOS and Linux that is what its script holds, and on Windows all of the page's browser. **On macOS WebKit has a process that draws for all of the app's views, and what a page takes there is not counted.** So the crate turns off drawing canvases there, which is a private switch and may go; WebGL and the page's own elements are drawn there whatever an app asks for. The scenario `a_page_hoarding_drawings_is_ended` prints how far a page got that process with each kind. A page whose memory cannot be measured for twenty seconds is ended as well.
 
-The limit is 1.5 GiB, and four pages may be open at once, so they take 6 GiB at the most. Measured on 2026-12-27: Mermaid, D3 and Chart.js in one page, drawing a flowchart of 400 steps, 2000 linked points and a chart of 50,000 values, peaked at 730 MiB on WebKitGTK from nixpkgs and at 865 MiB on Ubuntu 26.04's, and at 269 MiB on macOS, where the drawing itself is not counted. On Ubuntu that took turning off the drawing of a canvas through OpenGL, which without a graphics card made it 1730 MiB, past the limit. Measured on nixpkgs' on 2026-12-26: 20,000 shapes and a 4K canvas took 419 MiB, and an empty page 142 MiB.
+The limit is 1.5 GiB a page, and four pages may be open at once. That is where pages are ended and not the most they can take: see above for what is not counted, and a page can pass the limit between two measurements. Measured on 2026-12-27: Mermaid, D3 and Chart.js in one page, drawing a flowchart of 400 steps, 2000 linked points and a chart of 50,000 values, peaked at 730 MiB on WebKitGTK from nixpkgs and at 865 MiB on Ubuntu 26.04's, and at 269 MiB on macOS, where the drawing itself is not counted. On Ubuntu that took turning off the drawing of a canvas through OpenGL, which without a graphics card made it 1730 MiB, past the limit. Measured on nixpkgs' on 2026-12-26: 20,000 shapes and a 4K canvas took 419 MiB, and an empty page 142 MiB.
 
 ### Messages
 
-Every message counts, an object as much as a text, and one that is too long ends the page. **The deck can refuse a message only once the engine has copied it into the app's process**, so a page can still make the app hold one message as large as it can build. A text of 256 MiB took the app's process to 1.1 GiB on WebKitGTK and macOS 15, and to 532 MiB on macOS 26, before the page was ended. The page's own memory limit is what keeps that text from being larger still. A second one does not follow, as the page is ended by then.
+Every message counts, an object as much as a text, and one that is too long ends the page.
+
+The app can refuse a message only once the engine has copied it into the app's process. **On Linux and macOS nothing longer than the limit gets that far.** The engine's way into the app, `webkit.messageHandlers.ipc`, exists only in a script world of the deck's own, which shares the document with the page but none of its objects or functions. The page's `window.ipc` sends its text as an event of the window; `src/courier.js`, in the other world, hears it, looks at its kind, its length and how many there were, and passes on the text or a number that says what was wrong. A page can send such events itself, and gets no further with that. The limits in the app stay, for the day that something gets past the courier. Measured on WebKitGTK on 2026-12-27: with a text of 128 MiB, an array as large, 2000 texts of 1 MiB and 20,000 of 64 KiB sent past `window.ipc`, the app's process grew by 16 MiB at most; without the courier's limits the text alone made it grow by 510 MiB.
+
+**On Windows a page reaches the engine's way in**, `chrome.webview.postMessage`, as WebView2 gives it to every script and has no worlds for an app's. So there a page can still make the app hold one message as large as the page can build, up to its memory limit, before the page is ended for it.
 
 ### The clipboard, and WebRTC on Windows, are held by a script
 
-WebKit and Chromium let a script copy while the user presses something, and have no setting an app can reach that says otherwise. So `src/guard.js` runs first in every frame of a page, and takes away `document.execCommand`, `navigator.clipboard`, and keeps the page from hearing `copy` and `cut`. **It is a weaker kind of protection than the others**: it holds as long as no engine gives a script another way, where the rest are the engine's or the system's own.
+WebKit and Chromium let a script copy while the user presses something, and have no setting an app can reach that says otherwise. So `src/guard.js` runs first in every frame of a page, and takes away `document.execCommand`, `navigator.clipboard`, and keeps the page from hearing `copy` and `cut`. It also takes away `document.open`, `write` and `writeln`: called once the page has loaded, they take every listener off the window, the guard's too. What the guard calls it keeps from before the page's first script, so a page that replaces the built-ins changes nothing for it. **It is a weaker kind of protection than the others**: it holds as long as no engine gives a script another way, where the rest are the engine's or the system's own.
 
-On Linux what is selected is on a clipboard at once, the one a middle click pastes, and a script can select without any press. So there `src/selection.js` also takes away the ways a script selects text, and gives each text field a caret before a script can focus it, as WebKit otherwise selects all of the field. A field in a shadow tree that the page's HTML declares is not covered.
+On Linux what is selected is on a clipboard at once, the one a middle click pastes, and a script can select without any press. So there `src/selection.js` also takes away the ways a script selects text, and gives each text field a caret before a script can focus it, as WebKit otherwise selects all of the field. It hears of a shadow tree only when a script makes it, so the crate renames the attribute that declares one in the page's HTML (`shadowrootmode`), and such a tree is not made.
 
 On Windows a script takes WebRTC away in the same manner: Chromium's switch for it, `--force-webrtc-ip-handling-policy`, let WebView2 send UDP all the same.
 
@@ -147,13 +165,14 @@ The app calls `close_all` before it exits, for the reason a close ends the proce
 | `-[WKPreferences _setPeerConnectionEnabled:]` | WebRTC off | Refused |
 | `-[WKWebView _webProcessIdentifier]` | Which process to measure | Refused |
 | `_WKWebsiteDataStoreConfiguration`'s `setAllowsServerPreconnect:` and `-[WKWebsiteDataStore _initWithConfiguration:]` | Preconnect off | Refused |
+| `+[WKPreferences _features]` and `-[WKPreferences _setEnabled:forFeature:]` | Canvases drawn in the page's own process | Ignored: they are drawn in the shared one, uncounted |
 | `-[WKPreferences _setDNSPrefetchingEnabled:]` | Name prefetching off before Safari 18.4 | Ignored: the content rules do it from there on |
 
 The proxy does not stop a page from reaching the Mac's own addresses, `127.0.0.1` among them: measured on macOS 26, with the policy and the content rules off. Those two are what holds there.
 
 The proxy is public but starts at macOS 14, so pages with scripts are refused on macOS 13 and older, which the app itself still starts on. The proxy's functions are looked up while running: linked, they would keep the whole app from starting there. That is also why Wry's `mac-proxy` feature stays off.
 
-**Windows (WebView2).** Each page has a browser process and a data folder of its own, and ending that process ends the page. The crate holds the process open from the start, so its number cannot come to mean another process; where Windows does not let it be ended, the app gets `Event::NotEnded`. Chromium connects for some requests before its policy drops them, so there the proxy is what keeps the connection in. WebView2 has no switch for fullscreen, which there fills only the page's own rectangle. No test sees a name lookup on Windows, and no release publishes a Windows build yet, so CI records the result there and does not block on it.
+**Windows (WebView2).** Each page has a browser process and a data folder of its own, and ending that process ends the page. The crate holds the process open from the start, so its number cannot come to mean another process; where Windows does not let it be ended, the app gets `Event::NotEnded`. Chromium connects for some requests before its policy drops them, so there the proxy is what keeps the connection in. A page can hand the app one message of any size ([Messages](#messages)). WebView2 has no switch for fullscreen, which there fills only the page's own rectangle. No test sees a name lookup on Windows, and no release publishes a Windows build yet, so CI records the result there and does not block on it.
 
 ## The tests
 
@@ -180,11 +199,13 @@ On 2026-12-27, in CI, on the WebKitGTK of Ubuntu's runner, macOS 26.7 and 15.8, 
 | Fullscreen | Held | Held | Held | No switch |
 | Clipboard, by a script | Held, the middle-click one too | Held | Held | Held |
 
-Two pages not hearing each other, and an address for another app (`mailto:`) going nowhere, held on all four and have no control anywhere. macOS 14, the oldest a page opens on, is not checked: GitHub offers no such machine any more. macOS 15 was checked from a temporary commit; CI runs macOS 26. On macOS 15, 3 of about 160 test processes failed before a page was opened, because the test's own plain view did not answer within 20 or 60 seconds; the cause is not known.
+Two pages not hearing each other held on all four and has no control anywhere. Pressing an address for another app (`mailto:`) leaves the page as it was; that no other app is started is not checked. macOS 14, the oldest a page opens on, is not checked: GitHub offers no such machine any more. macOS 15 was checked from a temporary commit; CI runs macOS 26. On macOS 15, 3 of about 160 test processes failed before a page was opened, because the test's own plain view did not answer within 20 or 60 seconds; the cause is not known.
 
 ```bash
 DAD_PAGE_ENGINE_TESTS=1 cargo nextest run -p agent-page --test engine
 ```
+
+Some scenarios take gigabytes when a protection fails, so run them under a limit, for example `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`. A run on Linux can leave a core file of a `WebKitWebProcess`: a page whose control leaves it running outlives the test, and ten seconds later WebKit aborts that process itself (`crashAfter10Seconds`, with `WebProcess didn't exit as expected after the UI process connection was closed` in the log).
 
 Without the variable the scenarios are listed as ignored, so `cargo test-fast` neither needs a display nor puts windows on yours. On Linux without a display, wrap it in `xvfb-run -a -s "-noreset"`. With the Nix WebKitGTK of the devbox shell, Xvfb also needs Mesa named: set `__EGL_VENDOR_LIBRARY_FILENAMES` to `50_mesa.json` of a Mesa from the same nixpkgs as `tauri-deps/flake.nix`, or the web process aborts on `Could not create default EGL display`.
 
