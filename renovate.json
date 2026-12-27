@@ -16,9 +16,11 @@
     "schedule": ["before 9am on monday"]
   },
   "vulnerabilityAlerts": {
+    "description": "`vulnerabilityAlerts` reads GitHub's Dependabot alerts, which are disabled for this repository, so on its own it gives Renovate no signal (issue #3047: RUSTSEC-2026-0724 turned the required `security` check red with no Renovate PR). `osvVulnerabilityAlerts` below adds the OSV database, which includes the RustSec advisories `cargo audit` reads; the settings in this block apply to the PRs it raises too. Renovate looks up direct dependencies there, so an advisory on a crate that is only in Cargo.lock still reaches us through `cargo audit` and the weekly lock file maintenance.",
     "enabled": true,
     "schedule": ["at any time"]
   },
+  "osvVulnerabilityAlerts": true,
   "customManagers": [
     {
       "customType": "regex",
