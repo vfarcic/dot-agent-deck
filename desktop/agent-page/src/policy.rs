@@ -11,9 +11,6 @@ use crate::protections::{Boundary, Protections};
 /// The scheme only a page's own view answers.
 pub(crate) const SCHEME: &str = "deckpage";
 
-/// The page's address as Wry is given it.
-pub(crate) const DOCUMENT: &str = "deckpage://page/";
-
 /// WebKit's content rules, in place before the page: they drop every request
 /// that could leave the machine. The page's own address and `data:` match none.
 #[cfg(not(windows))]
@@ -22,12 +19,13 @@ pub(crate) const FILTER: &str = r#"[
   {"trigger": {"url-filter": "^ws"}, "action": {"type": "block"}}
 ]"#;
 
-/// The page's address as the engine reports it: WebView2 has no custom schemes,
-/// so Wry serves one there as a host of an `https` address.
-pub(crate) const ENGINE_DOCUMENT: &str = if cfg!(windows) {
+/// The page's address: WebView2 has no custom schemes, so Wry serves one there as
+/// a host of an `https` address. It turns one into the other only for a view that
+/// is built with its address, and a page's is given one later.
+pub(crate) const DOCUMENT: &str = if cfg!(windows) {
     "https://deckpage.page/"
 } else {
-    DOCUMENT
+    "deckpage://page/"
 };
 
 /// The scripts a page may load by name, from `lib/<name>`. None are bundled yet.
@@ -42,7 +40,7 @@ fn policy(protections: &Protections) -> Option<String> {
         return None;
     }
     let mut policy = format!(
-        "default-src 'none'; script-src 'unsafe-inline' {ENGINE_DOCUMENT}lib/; \
+        "default-src 'none'; script-src 'unsafe-inline' {DOCUMENT}lib/; \
          style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; \
          frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; \
          base-uri 'none'; form-action 'none'"
@@ -109,7 +107,7 @@ pub(crate) struct Gate {
 
 impl Gate {
     pub(crate) fn allows(&self, url: &str) -> bool {
-        match url.strip_prefix(ENGINE_DOCUMENT) {
+        match url.strip_prefix(DOCUMENT) {
             Some("") => !self.loaded.replace(true),
             Some(rest) => rest.starts_with('#') && self.loaded.get(),
             None => false,
@@ -145,7 +143,7 @@ mod tests {
         assert_eq!(
             page.headers()["Content-Security-Policy"],
             format!(
-                "default-src 'none'; script-src 'unsafe-inline' {ENGINE_DOCUMENT}lib/; \
+                "default-src 'none'; script-src 'unsafe-inline' {DOCUMENT}lib/; \
                  style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; \
                  frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; \
                  base-uri 'none'; form-action 'none'{webrtc}; sandbox allow-scripts allow-forms"
@@ -180,11 +178,11 @@ mod tests {
     fn the_page_loads_once_and_goes_nowhere_after() {
         let gate = Gate::default();
         assert!(!gate.allows("https://example.com/"));
-        assert!(!gate.allows(&format!("{ENGINE_DOCUMENT}#early")));
-        assert!(gate.allows(ENGINE_DOCUMENT));
-        assert!(gate.allows(&format!("{ENGINE_DOCUMENT}#section")));
+        assert!(!gate.allows(&format!("{DOCUMENT}#early")));
+        assert!(gate.allows(DOCUMENT));
+        assert!(gate.allows(&format!("{DOCUMENT}#section")));
         for url in [
-            ENGINE_DOCUMENT,
+            DOCUMENT,
             "about:blank",
             "data:text/html,x",
             "blob:null/0",
@@ -192,8 +190,8 @@ mod tests {
             "javascript:alert(1)",
             "https://example.com/#section",
             "tauri://localhost/",
-            &format!("{ENGINE_DOCUMENT}lib/x.js"),
-            &format!("{ENGINE_DOCUMENT}?a#b"),
+            &format!("{DOCUMENT}lib/x.js"),
+            &format!("{DOCUMENT}?a#b"),
         ] {
             assert!(!gate.allows(url), "{url}");
         }

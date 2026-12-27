@@ -1,5 +1,6 @@
 //! WebKitGTK. Every view gets its own web process, as each has its own context.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,7 @@ use wry::{
     ProxyConfig, ProxyEndpoint, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix,
 };
 
+use crate::once::{self, Once};
 use crate::protections::Boundary;
 use crate::{Bounds, Core, End, OpenError, Page};
 
@@ -111,24 +113,34 @@ impl View {
         let Some(manager) = self.webview.webview().user_content_manager() else {
             return ready(false);
         };
-        // The user's own folder: WebKit maps what it compiled from there.
-        let folder = glib::user_cache_dir().join("dot-agent-deck/page-filter");
-        let rules = glib::Bytes::from_static(crate::policy::FILTER.as_bytes());
-        let waiting: Box<Waiting> = Box::new((manager, Box::new(ready)));
-        // SAFETY: the store and the rules outlive the call, which holds its own
-        // references; `filtered` takes `waiting` back, and is called once.
-        unsafe {
-            let store = ffi::webkit_user_content_filter_store_new(folder.to_glib_none().0);
-            ffi::webkit_user_content_filter_store_save(
-                store,
-                c"page".as_ptr(),
-                rules.to_glib_none().0,
-                std::ptr::null_mut(),
-                Some(filtered),
-                Box::into_raw(waiting).cast(),
-            );
-            glib::gobject_ffi::g_object_unref(store.cast());
-        }
+        let add = move |filter: Option<&Filter>| {
+            if let Some(Filter(filter)) = filter {
+                // SAFETY: a live filter, of which the manager takes a reference.
+                unsafe {
+                    ffi::webkit_user_content_manager_add_filter(manager.to_glib_none().0, *filter)
+                };
+            }
+            ready(filter.is_some());
+        };
+        once::want(&FILTER, add, || {
+            // The user's own folder: WebKit maps what it compiled from there.
+            let folder = glib::user_cache_dir().join("dot-agent-deck/page-filter");
+            let rules = glib::Bytes::from_static(crate::policy::FILTER.as_bytes());
+            // SAFETY: the store and the rules outlive the call, which holds its
+            // own references.
+            unsafe {
+                let store = ffi::webkit_user_content_filter_store_new(folder.to_glib_none().0);
+                ffi::webkit_user_content_filter_store_save(
+                    store,
+                    c"page".as_ptr(),
+                    rules.to_glib_none().0,
+                    std::ptr::null_mut(),
+                    Some(filtered),
+                    std::ptr::null_mut(),
+                );
+                glib::gobject_ffi::g_object_unref(store.cast());
+            }
+        });
     }
 
     pub(crate) fn load(&self, url: &str) -> wry::Result<()> {
@@ -169,29 +181,27 @@ impl View {
 }
 
 /// Who waits for the filter: the page's view, and what goes on once it is there.
-type Waiting = (webkit2gtk::UserContentManager, Box<dyn Fn(bool)>);
+/// The compiled rules, whose one reference is kept as long as the app runs.
+#[derive(Clone)]
+struct Filter(*mut ffi::WebKitUserContentFilter);
+
+thread_local!(static FILTER: RefCell<Once<Filter>> = const { RefCell::new(Once::Not) });
 
 unsafe extern "C" fn filtered(
     store: *mut glib::gobject_ffi::GObject,
     result: *mut GAsyncResult,
-    waiting: glib::ffi::gpointer,
+    _: glib::ffi::gpointer,
 ) {
-    // SAFETY: WebKit calls this on the main thread with the store and the data
-    // `View::filter` gave it, and hands over one reference to the filter.
-    unsafe {
-        let (manager, ready) = *Box::from_raw(waiting.cast::<Waiting>());
-        let filter = ffi::webkit_user_content_filter_store_save_finish(
+    // SAFETY: WebKit calls this on the main thread with the store, and hands over
+    // one reference to the filter.
+    let filter = unsafe {
+        ffi::webkit_user_content_filter_store_save_finish(
             store.cast(),
             result,
             std::ptr::null_mut(),
-        );
-        if filter.is_null() {
-            return ready(false);
-        }
-        ffi::webkit_user_content_manager_add_filter(manager.to_glib_none().0, filter);
-        ffi::webkit_user_content_filter_unref(filter);
-        ready(true);
-    }
+        )
+    };
+    once::finish(&FILTER, (!filter.is_null()).then_some(Filter(filter)));
 }
 
 #[cfg(feature = "test-openings")]

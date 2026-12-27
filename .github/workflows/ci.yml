@@ -1969,7 +1969,12 @@ jobs:
       - name: The page view keeps a page in (WKWebView)
         if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}
         timeout-minutes: 30
-        run: cargo test --workspace --test engine
+        # The file makes macOS ask the test's own name server about one made-up
+        # domain, so the test sees a name looked up.
+        run: |
+          sudo mkdir -p /etc/resolver
+          printf 'nameserver 127.0.0.1\nport 53535\n' | sudo tee /etc/resolver/page-engine.example.com
+          cargo test --workspace --test engine
         env:
           DAD_PAGE_ENGINE_TESTS: "1"
       # `--workspace` (issue #489), for the reason spelled out on the

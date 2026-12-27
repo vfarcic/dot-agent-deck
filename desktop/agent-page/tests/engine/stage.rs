@@ -49,7 +49,9 @@ impl Stage {
             log: Rc::default(),
             longest_stall: Duration::ZERO,
         };
-        let ready = stage.wait(Duration::from_secs(20), |stage| {
+        // Long, as this is about the machine: once, on macOS 15 in CI, it took more
+        // than 20 seconds for two tests on end.
+        let ready = stage.wait(Duration::from_secs(60), |stage| {
             stage.app_answers_within(Duration::from_secs(1))
         });
         assert!(ready, "the app's own view never answered");

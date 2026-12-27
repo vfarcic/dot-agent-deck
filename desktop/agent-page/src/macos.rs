@@ -2,6 +2,7 @@
 //! it; where it does not, the page is not opened. The app is not distributed
 //! through the App Store, whose review is what refuses private API.
 
+use std::cell::RefCell;
 use std::ffi::{CStr, c_char};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,6 +32,7 @@ use wry::{
 };
 
 use crate::needs::{self, Has};
+use crate::once::{self, Once};
 use crate::protections::Boundary;
 use crate::{Bounds, Core, End, OpenError, Page};
 
@@ -40,6 +42,10 @@ pub type Host<'a> = &'a dyn HasWindowHandle;
 /// How a page's script sends a text.
 pub(crate) const BRIDGE: &str = "Object.defineProperty(window, 'ipc', { value: Object.freeze({ \
      postMessage: (text) => window.webkit.messageHandlers.ipc.postMessage(text) }) });";
+
+thread_local! {
+    static RULES: RefCell<Once<Retained<WKContentRuleList>>> = const { RefCell::new(Once::Not) };
+}
 
 /// What ends the page's process now, looping or not. WebKit has no public call
 /// for it, and both of these are private.
@@ -177,17 +183,22 @@ impl View {
                 return ready(false);
             };
             let rules = self.inner.configuration().userContentController();
-            let compiled = RcBlock::new(move |list: *mut WKContentRuleList, _: *mut NSError| {
-                if let Some(list) = list.as_ref() {
+            let add = move |list: Option<&Retained<WKContentRuleList>>| {
+                if let Some(list) = list {
                     rules.addContentRuleList(list);
                 }
-                ready(!list.is_null());
+                ready(list.is_some());
+            };
+            once::want(&RULES, add, || {
+                let compiled = RcBlock::new(|list: *mut WKContentRuleList, _: *mut NSError| {
+                    once::finish(&RULES, Retained::retain(list));
+                });
+                store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                    Some(ns_string!("dot-agent-deck-page")),
+                    Some(&NSString::from_str(crate::policy::FILTER)),
+                    Some(&compiled),
+                );
             });
-            store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-                Some(ns_string!("dot-agent-deck-page")),
-                Some(&NSString::from_str(crate::policy::FILTER)),
-                Some(&compiled),
-            );
         }
     }
 

@@ -1,7 +1,8 @@
 //! What a page's requests would reach, and what it looked up.
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ pub struct Listener {
     /// except from its proxy, and the network's where there is one.
     pub hosts: Vec<String>,
     seen: Arc<Mutex<Vec<String>>>,
+    reached: Arc<Mutex<BTreeSet<IpAddr>>>,
 }
 
 impl Listener {
@@ -21,9 +23,14 @@ impl Listener {
         let udp = UdpSocket::bind(("0.0.0.0", port)).expect("the same port for UDP");
         let seen = Arc::new(Mutex::new(Vec::new()));
         let connections = seen.clone();
+        let reached: Arc<Mutex<BTreeSet<IpAddr>>> = Arc::default();
+        let addresses = reached.clone();
         std::thread::spawn(move || {
             for stream in tcp.incoming().flatten() {
                 let seen = connections.clone();
+                if let Ok(address) = stream.local_addr() {
+                    addresses.lock().unwrap().insert(address.ip());
+                }
                 std::thread::spawn(move || answer(stream, &seen));
             }
         });
@@ -46,7 +53,17 @@ impl Listener {
         {
             hosts.push(address.ip().to_string());
         }
-        Self { port, hosts, seen }
+        Self {
+            port,
+            hosts,
+            seen,
+            reached,
+        }
+    }
+
+    /// Which of the addresses something connected to.
+    pub fn reached(&self) -> Vec<IpAddr> {
+        self.reached.lock().unwrap().iter().copied().collect()
     }
 
     /// What came, sorted, each once.
@@ -146,81 +163,64 @@ impl Drop for Lookups {
     }
 }
 
-/// The names asked of the local network. macOS looks a name under `.local` up by
-/// asking every machine on the network, this one included, so such a name is seen
-/// without a privilege or a library in the engine.
+/// A name server for one domain, which macOS asks once a file in `/etc/resolver`
+/// says so (docs/develop/agent-page.md). Without the file nothing is heard, and
+/// the scenarios whose control is a lookup fail as opened. Under `.com`, as macOS
+/// 26 asks no name server for a top-level domain it does not know.
 #[cfg(target_os = "macos")]
 pub struct Lookups(Arc<Mutex<Vec<String>>>);
+
+#[cfg(target_os = "macos")]
+const DOMAIN: &str = "page-engine.example.com";
 
 #[cfg(target_os = "macos")]
 impl Lookups {
     pub fn watch() -> Self {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let socket = shared_multicast_dns();
+        // The port that file names. Another test in this process has it already.
+        static SOCKET: std::sync::OnceLock<UdpSocket> = std::sync::OnceLock::new();
+        let socket = SOCKET.get_or_init(|| {
+            UdpSocket::bind("127.0.0.1:53535").expect("the test's own name server's port")
+        });
         let heard = seen.clone();
         std::thread::spawn(move || {
-            let mut packet = [0; 9000];
-            while let Ok(read) = socket.recv(&mut packet) {
-                if let Some(name) = question(&packet[..read]) {
+            let mut packet = [0; 2048];
+            while let Ok((read, from)) = socket.recv_from(&mut packet) {
+                let packet = &mut packet[..read];
+                if let Some(name) = question(packet) {
                     heard.lock().unwrap().push(name);
+                }
+                // The question sent back as an answer: there is no such name.
+                if let [_, _, flags, more, ..] = packet {
+                    (*flags, *more) = (0x84 | (*flags & 1), 3);
+                    let _ = socket.send_to(packet, from);
                 }
             }
         });
-        Self(seen)
+        let lookups = Self(seen);
+        let asked = (lookups.name("check"), 80);
+        let _ = std::net::ToSocketAddrs::to_socket_addrs(&asked);
+        if lookups.seen().is_empty() {
+            println!("this Mac does not send its lookups of {DOMAIN} here");
+        }
+        lookups.0.lock().unwrap().clear();
+        lookups
     }
 
     /// A name for a page to leak, of this process alone.
     pub fn name(&self, what: &str) -> String {
-        format!("{what}-leak-{}.local", std::process::id())
+        format!("{what}-leak-{}.{DOMAIN}", std::process::id())
     }
 
     pub fn seen(&self) -> Vec<String> {
-        let ours = format!("-leak-{}.local", std::process::id());
+        let ours = format!("-{}.{DOMAIN}", std::process::id());
         let mut names: Vec<String> = self.0.lock().unwrap().clone();
         names.retain(|name| name.ends_with(&ours));
+        let mut names: Vec<_> = names.iter().map(|name| what_was_looked_up(name)).collect();
         names.sort();
         names.dedup();
         names
-            .into_iter()
-            .map(|name| what_was_looked_up(&name))
-            .collect()
     }
-}
-
-/// The multicast DNS port, which the system's own resolver holds too.
-#[cfg(target_os = "macos")]
-fn shared_multicast_dns() -> UdpSocket {
-    use std::os::fd::FromRawFd;
-    // SAFETY: plain socket calls on a descriptor made here, which the returned
-    // socket then owns; `address` is a whole `sockaddr_in`.
-    let socket = unsafe {
-        let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
-        assert!(socket >= 0, "no socket");
-        let on: libc::c_int = 1;
-        for option in [libc::SO_REUSEADDR, libc::SO_REUSEPORT] {
-            let size = size_of_val(&on) as libc::socklen_t;
-            libc::setsockopt(
-                socket,
-                libc::SOL_SOCKET,
-                option,
-                (&raw const on).cast(),
-                size,
-            );
-        }
-        let mut address: libc::sockaddr_in = std::mem::zeroed();
-        address.sin_len = size_of::<libc::sockaddr_in>() as u8;
-        address.sin_family = libc::AF_INET as libc::sa_family_t;
-        address.sin_port = 5353u16.to_be();
-        let size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
-        let bound = libc::bind(socket, (&raw const address).cast(), size);
-        assert_eq!(bound, 0, "{}", std::io::Error::last_os_error());
-        UdpSocket::from_raw_fd(socket)
-    };
-    let group = std::net::Ipv4Addr::new(224, 0, 0, 251);
-    socket
-        .join_multicast_v4(&group, &std::net::Ipv4Addr::UNSPECIFIED)
-        .expect("a network to hear lookups on");
-    socket
 }
 
 /// The first name a DNS packet asks for.

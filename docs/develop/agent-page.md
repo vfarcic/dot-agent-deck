@@ -37,11 +37,11 @@ A system that lacks one of them does not get the page: `open` returns `OpenError
 
 A thread of its own measures each page's process ten times a second and ends it past `MAX_PAGE_MEMORY`, so that happens too while the app's main thread is busy. Between two measurements a page can go past the limit. What is measured is the page's own process: on macOS and Linux that is what its script holds, and on Windows all of the page's browser. On macOS WebKit draws in a process the app's views share, and what a page takes there is not counted. A page whose memory cannot be measured for twenty seconds is ended as well.
 
-The limit is 1.5 GiB, and four pages may be open at once, so they take 6 GiB at the most. Measured on WebKitGTK on 2026-12-26: Mermaid, D3 and Chart.js in one page, drawing a flowchart of 400 steps, 2000 linked points and a chart of 50,000 values, peaked at 728 MiB; 20,000 shapes and a 4K canvas took 419 MiB, and an empty page 142 MiB.
+The limit is 1.5 GiB, and four pages may be open at once, so they take 6 GiB at the most. Measured on WebKitGTK on 2026-12-26: Mermaid, D3 and Chart.js in one page, drawing a flowchart of 400 steps, 2000 linked points and a chart of 50,000 values, peaked at 728 MiB, and at 267 MiB on macOS, where the drawing itself is not counted; 20,000 shapes and a 4K canvas took 419 MiB, and an empty page 142 MiB.
 
 ### Messages
 
-Every message counts, an object as much as a text, and one that is too long ends the page. **The deck can refuse a message only once the engine has copied it into the app's process**, so a page can still make the app hold one message as large as it can build. A text of 256 MiB took the app's process to 1.1 GiB on WebKitGTK before the page was ended, about four times the text. The page's own memory limit is what keeps that text from being larger still. A second one does not follow, as the page is ended by then.
+Every message counts, an object as much as a text, and one that is too long ends the page. **The deck can refuse a message only once the engine has copied it into the app's process**, so a page can still make the app hold one message as large as it can build. A text of 256 MiB took the app's process to 1.1 GiB on WebKitGTK and macOS 15, and to 532 MiB on macOS 26, before the page was ended. The page's own memory limit is what keeps that text from being larger still. A second one does not follow, as the page is ended by then.
 
 ### The clipboard is held by a script
 
@@ -69,6 +69,8 @@ The app calls `close_all` before it exits, for the reason a close ends the proce
 | `_WKWebsiteDataStoreConfiguration`'s `setAllowsServerPreconnect:` and `-[WKWebsiteDataStore _initWithConfiguration:]` | Preconnect off | Refused |
 | `-[WKPreferences _setDNSPrefetchingEnabled:]` | Name prefetching off before Safari 18.4 | Ignored: the content rules do it from there on |
 
+The proxy does not stop a page from reaching the Mac's own addresses, `127.0.0.1` among them: measured on macOS 26, with the policy and the content rules off. Those two are what holds there.
+
 The proxy is public but starts at macOS 14, so pages with scripts are refused on macOS 13 and older, which the app itself still starts on. The proxy's functions are looked up while running: linked, they would keep the whole app from starting there. That is also why Wry's `mac-proxy` feature stays off.
 
 **Windows (WebView2).** Each page has a browser process and a data folder of its own, and ending that process ends the page. The crate holds the process open from the start, so its number cannot come to mean another process; where Windows does not let it be ended, the app gets `Event::NotEnded`. WebView2 has no switch for fullscreen, which there fills only the page's own rectangle. No test sees a name lookup on Windows.
@@ -82,6 +84,12 @@ DAD_PAGE_ENGINE_TESTS=1 cargo nextest run -p agent-page --test engine
 ```
 
 Without the variable the scenarios are listed as ignored, so `cargo test-fast` neither needs a display nor puts windows on yours. On Linux without a display, wrap it in `xvfb-run -a -s "-noreset"`. With the Nix WebKitGTK of the devbox shell, Xvfb also needs Mesa named: set `__EGL_VENDOR_LIBRARY_FILENAMES` to `50_mesa.json` of a Mesa from the same nixpkgs as `tauri-deps/flake.nix`, or the web process aborts on `Could not create default EGL display`.
+
+On macOS a name lookup is heard by the test's own name server, for one made-up domain. macOS asks it once a file says so; without the file the scenarios whose control is a lookup fail as `::opened`:
+
+```bash
+printf 'nameserver 127.0.0.1\nport 53535\n' | sudo tee /etc/resolver/page-engine.example.com
+```
 
 To add a scenario, write a function in `scenarios.rs` that returns what it saw get out, and list it in `SCENARIOS` with what must be off and everything it must then see. Where one protection hides a hole in another, the scenario keeps the hiding one off in both runs, as `requests` does with the proxy. A press or a copy goes through the window system or the engine's own command (`agent_page::probe`), so the engine takes it for the user's. These replace what is on your clipboard.
 

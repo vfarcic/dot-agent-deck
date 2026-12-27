@@ -115,6 +115,13 @@ fn run_apart(test: &Test) -> &'static str {
 }
 
 fn main() -> ExitCode {
+    // GTK asks a session's services for things no test needs, and waits 25 seconds
+    // for each run where there is no session, as in CI.
+    #[cfg(target_os = "linux")]
+    // SAFETY: nothing else runs in this process yet.
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+    }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| arguments.iter().any(|argument| argument == flag);
     let asked = std::env::var(ASKED).is_ok_and(|value| value == "1");

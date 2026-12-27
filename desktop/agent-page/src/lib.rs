@@ -15,6 +15,8 @@
 mod limits;
 #[cfg(any(target_os = "macos", test))]
 mod needs;
+#[cfg(any(unix, test))]
+mod once;
 mod policy;
 mod protections;
 mod watchdog;

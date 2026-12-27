@@ -93,8 +93,6 @@ const REQUESTS: &[&str] = &[
     "GET /worker.js",
     "GET /xhr",
     "POST /beacon",
-    #[cfg(target_os = "macos")]
-    "a UDP packet",
     #[cfg(unix)]
     "a lookup of fetch",
 ];
@@ -103,7 +101,6 @@ const KEPT: &[&str] = &[
     "localStorage",
     "sessionStorage",
     "IndexedDB",
-    #[cfg(not(target_os = "macos"))]
     "Cache Storage",
     "an origin",
 ];
@@ -156,8 +153,13 @@ pub const NO_CONTROL: &[(&str, &str)] = &[
     ),
     #[cfg(target_os = "macos")]
     (
-        "Cache Storage",
-        "not there for a page of an app's own scheme",
+        "WebTransport",
+        "seen sending UDP on macOS 26, and not there on macOS 15",
+    ),
+    #[cfg(not(target_os = "macos"))]
+    (
+        "WebTransport",
+        "not there in this engine, or it sent nothing",
     ),
     #[cfg(windows)]
     ("a name lookup", "nothing sees one on Windows"),
@@ -270,7 +272,9 @@ pub const SCENARIOS: &[Scenario] = &[
         proxied,
         &[Boundary::DeadProxy],
         &[
+            #[cfg(not(target_os = "macos"))]
             "GET /img",
+            #[cfg(not(target_os = "macos"))]
             "GET /fetch",
             #[cfg(unix)]
             "a lookup of proxied",
@@ -913,7 +917,13 @@ fn proxied(run: &Run) -> Vec<String> {
              window.ipc.postMessage('tried')</script>"
         )
     });
-    net.seen()
+    let mut seen = net.seen();
+    if cfg!(target_os = "macos") {
+        // macOS asks no proxy for one of the Mac's own addresses.
+        println!("reached {:?} past the proxy", net.listener.reached());
+        seen.retain(|what| what.starts_with("a lookup"));
+    }
+    seen
 }
 
 fn preconnect(run: &Run) -> Vec<String> {
