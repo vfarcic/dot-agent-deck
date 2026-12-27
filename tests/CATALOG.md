@@ -21805,6 +21805,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the real `LinkEnd::peer_input_through` (`substrate/doorbell/004`; the stand-in reads the counts the same way), the ring's queueing in `ring_step`, or a connection change between queueing and the answer.
 - **Platform coverage:** mac+linux.
 
+##### substrate/doorbell/006 — The deck machine's own Codex key bindings do not hold the doorbell of a Codex in Substrate.
+- **Layer:** L1/fast unit (`src/agent_pty.rs`), the key-binding check a ring runs first (`ring_keys_refuse`), on a recorded Codex 0.164.0 pane and on the same generation with a stand-in `RemoteTerminal`.
+- **Agent:** none; recorded Codex output.
+- **Asserts:** a `config.toml` that cannot be parsed, then one binding `b` in the list, refuses the machine deck's generation (`keymap_unreadable`, `key_binding`) and does not refuse the one on an agent host, which keeps no key-binding check at all, so neither the card nor the projection can hold on one.
+- **Does not assert:** a binding made inside the sandbox's own Codex settings, which nothing reads; a ring into a real Codex in Substrate.
+- **Platform coverage:** mac+linux.
+
 #### substrate/pane
 
 ##### substrate/pane/001 — The TUI starts an agent on a cluster deck, shows the running pane and its placement/status, and closes its agent.

@@ -797,7 +797,7 @@ impl AgentPtyRegistry {
     /// read them, refuses it. The files are read on a thread of the check's
     /// own with no lock held, and a read that outlasts `bound` counts as
     /// unreadable, now and for the card.
-    async fn ring_keys_refuse(
+    pub(crate) async fn ring_keys_refuse(
         &self,
         generation: &Generation,
         bound: Duration,
@@ -806,9 +806,11 @@ impl AgentPtyRegistry {
         if generation.agent != Some(AgentType::Codex) {
             return None;
         }
-        let unreadable = Some(RingKeysHold::Unreadable.clause());
         let Some(keys) = generation.doorbell.ring_keys().cloned() else {
-            return unreadable;
+            // PRD #2662: an agent host's Codex reads its own files, not the
+            // deck machine's, so none of them says anything of its rings.
+            let here = generation.doorbell.remote().is_none();
+            return here.then(|| RingKeysHold::Unreadable.clause());
         };
         let held = keys.hold();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -3012,7 +3014,7 @@ mod typed_supervision_tests {
 }
 
 #[cfg(test)]
-mod remote_job_tests {
+pub(crate) mod remote_job_tests {
     use super::*;
     use crate::doorbell_generation::{InputMark, InputSettled, RemoteTerminal};
     use spec::spec;
@@ -3022,7 +3024,7 @@ mod remote_job_tests {
     /// to it, and the host's counts of those it reported done and of those
     /// it discarded with a generation that ended, on one connection.
     #[derive(Default)]
-    struct HostCounts {
+    pub(crate) struct HostCounts {
         sent: AtomicU64,
         done: AtomicU64,
         discarded: AtomicU64,

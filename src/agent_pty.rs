@@ -35126,6 +35126,43 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
+    /// Scenario: Recorded Codex runs beside a `config.toml` that binds `b` to accept a list row, so a ring on a machine deck is refused. The same generation with its terminal on an agent host is not refused by it: the file is not in that agent's sandbox. Neither an earlier read's verdict nor a file nobody can read holds it there.
+    #[spec("substrate/doorbell/006")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_006_the_decks_own_codex_files_do_not_hold_a_sandboxs_doorbell() {
+        use super::doorbell_ring::remote_job_tests::HostCounts;
+        use crate::doorbell_generation::GenerationDoorbell;
+        const PANE: &str = "pane-codex-sandbox";
+        const BOUND: Duration = Duration::from_secs(10);
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, _typed, dir) = codex_empty_composer(&registry, PANE);
+        let config = dir.path().join("config.toml");
+        for (text, clause) in [
+            ("not toml [", "keymap_unreadable"),
+            ("[tui.keymap.list]\naccept = \"b\"\n", "key_binding"),
+        ] {
+            std::fs::write(&config, text).unwrap();
+            let mut generation = registry.doorbell_generation(PANE, &id).unwrap();
+            let refused = registry.ring_keys_refuse(&generation, BOUND).await;
+            assert_eq!(refused, Some(clause), "a machine deck's Codex");
+
+            let keys = generation.doorbell.ring_keys().unwrap().clone();
+            generation.doorbell = Arc::new(
+                GenerationDoorbell::new(
+                    false,
+                    #[cfg(unix)]
+                    None,
+                )
+                .with_ring_keys(keys)
+                .with_remote(Some(Arc::new(HostCounts::default()))),
+            );
+            let refused = registry.ring_keys_refuse(&generation, BOUND).await;
+            assert_eq!(refused, None, "{clause}: a sandbox's Codex");
+            assert!(generation.doorbell.ring_keys().is_none(), "{clause}");
+        }
+        registry.shutdown_all();
+    }
+
     /// Scenario: While recorded Codex runs, its `config.toml` can't be parsed, then binds `b` to accept a list row, then binds nothing again, with a ring after each: none types a byte. The first refusal passes with the file and says nothing of key bindings; the binding holds for the generation and carries the `key_binding` detail. The user's own typed press still reaches that same Codex. In a second pane the unreadable file becomes a harmless one, and the next ring types its head.
     #[spec("inbox/doorbell/058")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

@@ -299,14 +299,19 @@ impl GenerationDoorbell {
     }
 
     /// The key-binding check a ring of a Codex runs first; `None` for a
-    /// generation built without one, whose bindings nobody can read.
+    /// generation built without one, whose bindings nobody can read, and for one
+    /// on an agent host.
     pub fn ring_keys(&self) -> Option<&Arc<CodexRingKeys>> {
         self.ring_keys.as_ref()
     }
 
     /// PRD #2662 M3: this generation's terminal is `remote`'s, on an agent
-    /// host: its input-mode evidence and its writes are the host's.
+    /// host: its input-mode evidence and its writes are the host's, and the
+    /// key bindings in this machine's files are not its agent's.
     pub fn with_remote(mut self, remote: Option<std::sync::Arc<dyn RemoteTerminal>>) -> Self {
+        if remote.is_some() {
+            self.ring_keys = None;
+        }
         self.remote = remote;
         self
     }
