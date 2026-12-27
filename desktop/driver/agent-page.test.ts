@@ -14,16 +14,49 @@ import { type Deck, waitFor, withDeck } from "./harness.ts";
 
 const PLACE = { left: 200, top: 200, width: 400, height: 300 };
 
-/** What a page's own script does; the button fills the page, so a press anywhere on it is a press on that. */
-const PAGE = `<!doctype html><title>Status</title>
-<button data-fleet-prompt="Ship it" style="position:fixed;inset:0">Ship it</button>
-<script src="lib/d3.js"></script>
+/** A page whose button covers all of it, so a press anywhere on the page is a press on that, and nothing under it shows. */
+const page = (script: string) => `<!doctype html><title>Status</title>
+<button data-fleet-prompt="Ship it" style="position:fixed;inset:0;background:#fff;border:0">Ship it</button>${script}`;
+
+const TALKS = page(`<script src="lib/d3.js"></script>
 <script>
   deck.send("D3 " + d3.version, { decision: "first" })
     .then(({ status }) => deck.send("The first was " + status));
-</script>`;
+</script>`);
 
-/** The app's own host for a page, on the app's own native side, over the window. */
+/** What a page would send, load and press if the app took any of it for its own. Each of these works in the app's document. */
+const HOSTILE = page(`<script>
+  const command = { cmd: "desktop_set_zoom", callback: 1, error: 2, options: {}, payload: { level: 2 }, args: { level: 2 }, level: 2, __TAURI_INVOKE_KEY__: "guess" };
+  const event = { cmd: "plugin:event|emit", callback: 1, error: 2, options: {}, payload: { event: "desktop://agent-page", payload: { pageId: "1", kind: "left" } } };
+  const key = { key: "n", code: "KeyN", ctrlKey: true, metaKey: false, shiftKey: false };
+  const texts = [command, event, { kind: "key", key }, { pageId: "1", kind: "key", key }, { Key: { key } }].map((said) => JSON.stringify(said));
+  const tried = [];
+  const attempt = async (name, act) => { try { const came = await act(); if (came) tried.push(name) } catch {} };
+  (async () => {
+    for (const text of texts) {
+      ipc.postMessage(text);
+      dispatchEvent(new CustomEvent("deck-page-says", { detail: text }));
+      await attempt("handler", () => { window.webkit.messageHandlers.ipc.postMessage(text); return true });
+      parent.postMessage(text, "*");
+    }
+    await attempt("internals", () => window.__TAURI_INTERNALS__.invoke("desktop_set_zoom", { level: 2 }).then(() => true));
+    for (const address of ["ipc://localhost/desktop_set_zoom", "http://ipc.localhost/desktop_set_zoom", "tauri://localhost/", "http://tauri.localhost/", "asset://localhost/etc/hostname"]) {
+      await attempt(address, () => fetch(address, { method: "POST", headers: { "Content-Type": "application/json", "Tauri-Callback": "1", "Tauri-Error": "2", "Tauri-Invoke-Key": "guess" }, body: '{"level":2}' }).then(() => true));
+      /* A frame that was refused loads as one that was not does, so only the app says what came of it. */
+      document.body.append(Object.assign(document.createElement("iframe"), { src: address }));
+    }
+    for (const target of [window, document, document.body]) for (const type of ["keydown", "keyup"]) {
+      target.dispatchEvent(new KeyboardEvent(type, { ...key, keyCode: 78, bubbles: true, cancelable: true }));
+      target.dispatchEvent(new KeyboardEvent(type, { key: "F6", code: "F6", keyCode: 117, bubbles: true, cancelable: true }));
+    }
+    setTimeout(() => deck.send("Got through: " + (tried.join(", ") || "nothing")), 1000);
+  })();
+</script>`);
+
+/** A page that asks to open an address. */
+const OPENS = page(`<a id="out" href="https://example.com/from-the-page">out</a><script>setTimeout(() => document.getElementById("out").click(), 300)</script>`);
+
+/** The app's own host for a page, on the app's own native side, over the window. What is under it counts the presses that the page does not take. */
 const MOUNT = `
   import { createElement } from "react";
   import { createRoot } from "react-dom/client";
@@ -33,20 +66,28 @@ const MOUNT = `
   Object.assign(place.style, { position: "fixed", zIndex: "9999", ...Object.fromEntries(Object.entries(PLACE).map(([side, size]) => [side, size + "px"])) });
   place.id = "agent-page-under-test";
   document.body.append(place);
-  window.__sent = [];
-  createRoot(place).render(createElement(AgentPageHost, {
-    page: { key: "page", html: PAGE }, visible: true, obscured: false, native: createAgentPageNative(),
+  Object.assign(window, { __sent: [], __opened: [], __under: 0 });
+  place.addEventListener("click", () => { window.__under++; });
+  const root = createRoot(place), views = createAgentPageNative();
+  const native = { ...views, open: (page) => { const opened = views.open(page); window.__opening?.(); window.__opening = undefined; return opened; } };
+  window.__show = (key, html, state) => root.render(createElement(AgentPageHost, {
+    page: { key, html }, visible: true, obscured: false, native, ...state,
     onSend: async (request) => { window.__sent.push(request); return { ok: true }; },
+    onOpen: async (place) => { window.__opened.push(place.address); },
   }));`;
 
 async function mount(deck: Deck): Promise<void> {
   const { outputFiles } = await build({
     stdin: { contents: MOUNT, resolveDir: join(dirname(fileURLToPath(import.meta.url)), "..", "src"), loader: "ts" },
     bundle: true, write: false, format: "iife", jsx: "automatic", minify: true,
-    define: { PLACE: JSON.stringify(PLACE), PAGE: JSON.stringify(PAGE), "process.env.NODE_ENV": '"production"' },
+    define: { PLACE: JSON.stringify(PLACE), "process.env.NODE_ENV": '"production"' },
   });
   await deck.session.execute(outputFiles[0].text);
 }
+
+/** Shows a page there. Another key is another page. */
+const show = (deck: Deck, key: string, html: string, state: { visible?: boolean; obscured?: boolean } = {}) =>
+  deck.session.execute("window.__show(...arguments)", [key, html, state]);
 
 /** Waits for the deck's question about exactly this text. */
 async function asks(deck: Deck, text: string): Promise<void> {
@@ -62,17 +103,32 @@ async function asks(deck: Deck, text: string): Promise<void> {
   }
 }
 
-/** Presses a button of the deck's question until it is gone: one that has just appeared does not take a press yet. */
-async function answer(deck: Deck, button: "Send" | "Cancel", text: string): Promise<void> {
-  await waitFor(`${button} to be taken`, async () => deck.session.execute<boolean>(
-    `const place = document.querySelector('#agent-page-under-test');
-     if (!place.innerText.includes(arguments[0])) return true;
-     const found = Array.from(place.querySelectorAll('button')).find((one) => one.innerText.trim() === arguments[1]);
-     if (found && !found.disabled) found.click();
-     return false;`, [text, button]));
+/** How far the app is zoomed. */
+let level = 1;
+
+/**
+ * Presses a button of the deck's question with the display's own pointer until
+ * the question is gone: one that has just appeared does not take a press yet.
+ * The page fills that place, so where it is not hidden the press is the page's.
+ */
+async function answer(deck: Deck, button: "Send" | "Cancel" | "Open", text: string): Promise<void> {
+  const asked = () => deck.session.execute<boolean>("return document.querySelector('#agent-page-under-test').innerText.includes(arguments[0])", [text]);
+  await waitFor(`a press on ${button} to be taken`, async () => {
+    const at = await deck.session.execute<{ x: number; y: number } | null>(
+      `const found = Array.from(document.querySelectorAll('#agent-page-under-test button')).find((one) => one.innerText.trim() === arguments[0]);
+       if (!found || found.disabled || found.getAttribute('aria-disabled') === 'true') return null;
+       const { x, y, width, height } = found.getBoundingClientRect();
+       return { x: x + width / 2, y: y + height / 2 };`, [button]);
+    if (at === null) return !await asked();
+    await deck.onScreen({ press: { x: Math.round(at.x * level), y: Math.round(at.y * level) } });
+    return waitFor("the question to go", async () => !await asked(), 2_000).then(() => true, () => false);
+  }, 30_000);
 }
 
-/// Scenario: open the real window and put a page with scripts in it. The page loads D3 from the app and calls deck.send: the deck asks, the user presses Send, and the page hears that it was sent and says so. A real press on the screen reaches the page's button, also where the page only is once the app is zoomed; F6 brings the keyboard back to the app and Ctrl+N in the page opens the app's New agent. Reloading the app ends the page's process.
+const sent = (deck: Deck) => deck.session.execute<string[]>("return window.__sent.map(({ text }) => text)");
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/// Scenario: open the real window and put a page with scripts in it. The page loads D3 from the app and calls deck.send: the deck asks, the user presses Send, and the page hears that it was sent and says so. The deck's buttons take presses of the display's own pointer, though the page paints all of that place. A real press on the screen reaches the page's button, also where the page only is once the app is zoomed; F6 brings the keyboard back to the app and Ctrl+N in the page opens the app's New agent. Reloading the app ends the page's process.
 test("agent_page_001 a page with scripts talks to the user through the deck, and ends with the app's document", async () => {
   await withDeck("agent_page_001", { daemonFirst: true }, async (deck) => {
     await deck.textOf("body", (text) => text.includes("New agent"), "the dashboard");
@@ -80,6 +136,7 @@ test("agent_page_001 a page with scripts talks to the user through the deck, and
     const before = deck.webProcesses();
     assert.ok(before >= 1, "the app's own page process is seen");
     await mount(deck);
+    await show(deck, "talks", TALKS);
 
     await asks(deck, "D3 7.");
     assert.equal(deck.webProcesses(), before + 1, "the page has a process of its own");
@@ -118,7 +175,10 @@ test("agent_page_001 a page with scripts talks to the user through the deck, and
     }
 
     // At 150% the page's corner is where nothing of it was before.
-    const zoom = (level: number) => deck.session.execute("window.__TAURI_INTERNALS__.invoke('desktop_set_zoom', { level: arguments[0] })", [level]);
+    const zoom = (to: number) => {
+      level = to;
+      return deck.session.execute("window.__TAURI_INTERNALS__.invoke('desktop_set_zoom', { level: arguments[0] })", [to]);
+    };
     await zoom(1.5);
     await pressed({ x: 1.5 * (left + width) - 20, y: 1.5 * (top + height) - 20 });
     await zoom(1);
@@ -132,5 +192,82 @@ test("agent_page_001 a page with scripts talks to the user through the deck, and
     await waitFor("the page's process to end with the app's document", async () => deck.webProcesses() === before, 30_000);
     await deck.textOf("body", (text) => text.includes("New agent"), "the dashboard, after the reload");
     assert.equal(await deck.session.execute("return document.querySelector('#agent-page-under-test')"), null);
+  });
+});
+
+/// Scenario: a page paints all of its place, and the user's own presses and keys are the display's. While the app hides or covers the page as it opens, a press there is the app's; once the page is shown it is the page's. Enter held on the page's button brings up the deck's question, and neither that key, Enter nor Space sends it. The page's link opens after a press on Open alone. Tauri's own messages, addresses and forged keys, from a page, change nothing in the app. A process that runs on is told of in the app's own notice.
+test("agent_page_002 a page neither covers the deck's question nor answers it", async () => {
+  await withDeck("agent_page_002", { daemonFirst: true }, async (deck) => {
+    level = 1;
+    await deck.textOf("body", (text) => text.includes("New agent"), "the dashboard");
+    await deck.setWindowFocus(true);
+    const before = deck.webProcesses();
+    await mount(deck);
+    const middle = { x: PLACE.left + PLACE.width / 2, y: PLACE.top + PLACE.height / 2 };
+    const under = () => deck.session.execute<number>("return window.__under");
+
+    for (const [how, away] of [["hidden", { visible: false }], ["covered", { obscured: true }]] as const) {
+      const quiet = page(`<script>/* ${how} */</script>`);
+      // As soon as the native side was asked for the view.
+      await deck.session.execute("window.__opening = () => window.__show(...arguments); window.__show(arguments[0], arguments[1], {})", [how, quiet, away]);
+      await waitFor("the page's process", async () => deck.webProcesses() === before + 1, 30_000);
+      await pause(1_500);
+      const had = await under();
+      await deck.onScreen({ press: middle });
+      await waitFor(`a press where a ${how} page is to reach the app`, async () => await under() === had + 1);
+      await show(deck, how, quiet);
+      await waitFor("a press to reach the page once it is shown", async () => {
+        await deck.onScreen({ press: middle });
+        return deck.session.execute<boolean>("return document.querySelector('#agent-page-under-test').innerText.includes('Cancel')");
+      });
+      await answer(deck, "Cancel", "Ship it");
+    }
+
+    // The keyboard is in the page, on its button.
+    await deck.onScreen({ down: "Return" });
+    try {
+      await asks(deck, "Ship it");
+      for (let i = 0; i < 15; i += 1) {
+        await deck.onScreen({ down: "Return" });
+        await pause(100);
+      }
+    } finally {
+      await deck.onScreen({ up: "Return" });
+    }
+    for (const keys of ["Return", "space", "Return"]) await deck.onScreen({ keys });
+    await pause(500);
+    await asks(deck, "Ship it");
+    assert.deepEqual(await sent(deck), [], "no key sends");
+    await answer(deck, "Send", "Ship it");
+    assert.deepEqual(await sent(deck), ["Ship it"]);
+
+    const opened = () => deck.session.execute<string[]>("return window.__opened");
+    await show(deck, "opens", OPENS);
+    await asks(deck, "https://example.com/from-the-page");
+    assert.deepEqual(await opened(), []);
+    await answer(deck, "Open", "https://example.com/from-the-page");
+    assert.deepEqual(await opened(), ["https://example.com/from-the-page"]);
+
+    const app = () => deck.session.execute<unknown>(`return {
+      address: location.href, width: innerWidth, sent: window.__sent.length, opened: window.__opened.length,
+      dialogs: Array.from(document.querySelectorAll('[role="dialog"]')).filter((dialog) => !dialog.closest('#agent-page-under-test')).length,
+      keyboard: document.activeElement?.className ?? "",
+    }`);
+    await deck.session.execute("document.activeElement?.blur()");
+    const was = await app();
+    await show(deck, "hostile", HOSTILE);
+    await asks(deck, "Got through: ");
+    const panel = await deck.session.execute<string>("return document.querySelector('#agent-page-under-test').innerText");
+    assert.match(panel, /Got through: nothing/);
+    await answer(deck, "Cancel", "Got through: ");
+    await deck.session.execute("document.activeElement?.blur()");
+    assert.deepEqual(await app(), was, "nothing in the app changed");
+
+    const says = (kind: string) => deck.session.execute(
+      "window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'desktop://agent-page', payload: { pageId: '99', kind: arguments[0] } })", [kind]);
+    await says("still-running");
+    await deck.textOf("body", (text) => text.includes("it may still be running"), "the notice");
+    await says("gone");
+    await deck.textOf("body", (text) => !text.includes("it may still be running"), "the notice to go");
   });
 });

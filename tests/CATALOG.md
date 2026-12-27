@@ -19768,8 +19768,17 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Test:** `desktop/driver/agent-page.test.ts`, `agent_page_001`.
 - **Layer:** native Tauri/WebKitGTK driver with a real daemon. Nothing in the app opens such a page yet, so the scenario bundles the app's own host component and mounts it in the window, on the app's own commands and native view.
 - **Agent:** none; an HTML string.
-- **Asserts:** the page has a process of its own, loads D3 from the app and sends a text the deck asks about; Send passes it on and the page hears that it was sent; a real press on the display reaches the page's button, at 100% and where the page only is at 150% zoom; F6 pressed in the page brings the keyboard back to the app, and Ctrl+N there opens New agent; reloading the app ends the page's process and leaves nothing of it.
+- **Asserts:** the page has a process of its own, loads D3 from the app and sends a text the deck asks about; Send passes it on and the page hears that it was sent; Send and Cancel take presses of the display's own pointer, though the page paints all of their place; a real press on the display reaches the page's button, at 100% and where the page only is at 150% zoom; F6 pressed in the page brings the keyboard back to the app, and Ctrl+N there opens New agent; reloading the app ends the page's process and leaves nothing of it.
 - **Does not assert:** the Brief tab choosing the view, the app's own web process dying, or what holds the page in (`desktop/agent-page/tests/engine`).
+- **Platform coverage:** Linux WebKitGTK only.
+
+##### desktop/agent-page/032 — A page neither covers the deck's question nor answers it.
+
+- **Test:** `desktop/driver/agent-page.test.ts`, `agent_page_002`.
+- **Layer:** native Tauri/WebKitGTK driver with a real daemon, mounted as in 028. Presses and keys are the display's own.
+- **Agent:** none; HTML strings.
+- **Asserts:** a page hidden or covered while it is being opened leaves its place to the app, and takes presses once it is shown; Enter held on the page's button, Enter and Space do not send what the page asks for, and a press on Send does; an address opens after a press on Open and not before; Tauri's messages, IPC addresses and forged key events, tried by a page, get no answer and leave the app's address, zoom, dialogs, keyboard and what was sent as they were; the app's notice about a page that may still be running comes and goes with the events.
+- **Does not assert:** a real process that cannot be ended (`a_process_that_runs_on_is_told_of_and_counted` in the crate's engine tests).
 - **Platform coverage:** Linux WebKitGTK only.
 
 ## Desktop configuration generation scenarios
@@ -20915,7 +20924,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 
 - **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`), the page's document in a frame that runs its scripts.
 - **Agent:** none; the native side's `window.ipc` is a stand-in.
-- **Asserts:** the function is there before the page's first script; the exact text and decision leave once under the call's number; an answer to another call is ignored; sent, cancelled and refused with a reason settle the promise; a missing, long or second text and a bad decision are refused in the page without a message to the deck.
+- **Asserts:** the function is there before the page's first script; the exact text and decision leave once under the call's number; an answer to another call is ignored; sent, cancelled and refused with a reason settle the promise; a missing, long or second text and a bad decision are refused in the page without a message to the deck; a decision is counted in characters and not in a string's units, here and where the app reads the message.
 - **Does not assert:** the crate carrying either message (`desktop/agent-page/tests/engine`), or the user's answer (023).
 - **Platform coverage:** browser-independent script behavior.
 
@@ -20923,7 +20932,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 
 - **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
 - **Agent:** none.
-- **Asserts:** with `JSON`, `Promise`, `Map`, `call` and `apply` replaced and `deck` assigned to and deleted, `deck.send` still sends the exact text and settles.
+- **Asserts:** with `JSON`, `Promise`, `Map`, `call` and `apply` replaced and `deck` assigned to and deleted, `deck.send` still sends the exact text and settles; it also settles with options that throw when read and with a `toJSON` that throws, and takes the next text after that.
 - **Does not assert:** the merges and marks in such a page, which use the same built-ins and may stop.
 - **Platform coverage:** browser-independent script behavior.
 
@@ -21006,6 +21015,30 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Asserts:** after a merge the new state shows, typing goes on at the caret, the script's drawing stays and its script has run once; a real click on a declared button reaches the deck; the policy blocks nothing of the deck's.
 - **Does not assert:** the native view and its other protections.
 - **Platform coverage:** Chromium and WebKit.
+
+##### desktop/agent-page/029 — Two pages at once keep apart.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), two hosts over the app's one adapter, injected Tauri calls.
+- **Agent:** none.
+- **Asserts:** each question is in its own page's place, hides that page alone, and is answered to it alone; one page's end leaves the other going; unmounting one closes its view alone.
+- **Does not assert:** two native views (`pages_opened_at_once_keep_apart` in the crate's engine tests).
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/030 — A page that opens while something is in its way is not shown.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), injected Tauri calls with a deferred open.
+- **Agent:** none.
+- **Asserts:** a page hidden or covered during its open is never shown until nothing is in its way, and is given its place again before it is.
+- **Does not assert:** the native view starting hidden (032, and `a_page_is_hidden_until_it_is_shown` in the crate's engine tests).
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/031 — The app says that a closed page may still be running.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), the app's hook over injected Tauri calls.
+- **Agent:** none.
+- **Asserts:** the notice comes with no page on the screen, counts the pages, stays closed for a page the user closed it for, comes back for another, and goes once all are gone.
+- **Does not assert:** the notice in the app's shell (032).
+- **Platform coverage:** browser-independent React behavior.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
