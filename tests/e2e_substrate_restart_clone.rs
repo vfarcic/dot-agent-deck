@@ -161,6 +161,14 @@ fn restart_054_a_start_still_cloning_goes_on_after_the_deck_is_replaced() {
             .block_on(held.client.attach_as_viewer(&held.id, Some((31, 97))))
             .unwrap();
         held.rt.block_on(pane.write_input(b"after\n")).unwrap();
+        // The next daemon tells the agent's host the client's size once it is
+        // linked to it, which a busy machine can put after the clone.
+        assert!(
+            wait(|| held
+                .placement()
+                .is_some_and(|at| at.link == LinkView::Connected)),
+            "the next daemon is linked to the agent's host"
+        );
         held.release();
         let seen = held.shown(&mut pane, Some("GOT:after"));
         assert!(seen.contains("checked out feature at"), "{seen:?}");

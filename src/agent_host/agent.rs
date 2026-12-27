@@ -405,7 +405,7 @@ impl AgentSlot {
     /// or report its exit. A generation stopped or replaced meanwhile does
     /// not start, and one stopped while its process was starting is
     /// signalled once there is one to signal.
-    pub(super) fn prepared(&self, host: &Arc<Host>, spec: StartSpec, made: Result<(), String>) {
+    pub(super) fn prepared(&self, host: &Arc<Host>, mut spec: StartSpec, made: Result<(), String>) {
         let generation = spec.generation;
         // What stopped it: a newer generation replaced it, or a signal.
         let stopped = || match &self.lock().preparing {
@@ -420,6 +420,11 @@ impl AgentSlot {
                 error: None,
             }));
         };
+        // Its first look at its terminal finds the size a client gave it
+        // during the checkout; one that comes while it starts follows below.
+        if let Some(size) = self.lock().preparing.as_ref().and_then(|p| p.size) {
+            (spec.rows, spec.cols) = size;
+        }
         let spawned = match (stopped(), made) {
             (Some(signo), _) => Err(Err(signo)),
             (None, Err(error)) => Err(Ok(error)),
