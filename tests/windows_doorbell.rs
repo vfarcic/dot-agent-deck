@@ -1174,6 +1174,13 @@ fn windows_doorbell_018_the_card_says_why_after_a_startup_question_was_answered(
         "{}",
         agent.state()
     );
+    // The message settles while the prompt hook still runs; the agent has its
+    // text once the hook has ended.
+    assert!(
+        wait_until(WAIT, || agent.file("taken").contains(body)),
+        "{}",
+        agent.state()
+    );
     assert_eq!(agent.file("taken").matches(body).count(), 1);
     assert_eq!(agent.notices(&message), 0, "{}", agent.state());
 }
