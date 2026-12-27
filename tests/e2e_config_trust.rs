@@ -2952,8 +2952,8 @@ fn assert_told_once(attach: &Path, pane: &str, needle: &str) {
 /// on its own, saying the deck asked and that `dispatch` asked, with `a
 /// approve · Esc deny`; the refusal in the caller's inbox says the approval was
 /// requested in the deck and that a notice will follow. A retry while it is
-/// open raises no second request. Pressing `a` approves (the status line says
-/// so, `trust list` reads it current, the daemon lists no request), the
+/// open raises no second request. Pressing `a` approves (the review closes with
+/// no message, `trust list` reads it current, the daemon lists no request), the
 /// caller's inbox gets one deck notice saying it was approved and to retry, and
 /// the retried dispatch starts the orchestration in the unit's worktree.
 #[spec("config-trust/request/001")]
@@ -3033,7 +3033,6 @@ fn request_001_a_refused_dispatch_is_approved_inside_the_deck_and_the_retry_star
 
     let_the_request_arm(&deck);
     deck.send_keys(b"a");
-    deck.wait_for_string("Approved orchestration 'trust-orch'");
     deck.wait_for_absence(REQUEST_FOOTER);
     assert!(
         common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
@@ -3048,6 +3047,11 @@ fn request_001_a_refused_dispatch_is_approved_inside_the_deck_and_the_retry_star
             .lines()
             .any(|l| l.contains(ORCH) && state_word(l) == Some("current")),
         "the approval made in the deck is the stored one:\n{listed}"
+    );
+    let grid = deck.snapshot_grid();
+    assert!(
+        !grid.contains("Approved orchestration"),
+        "approving says nothing (issue #3052).\nGrid:\n{grid}"
     );
     // Issue #2348: the refused caller is told, once, and only then retries.
     assert_told_once(attach, &caller, APPROVED_NOTICE);

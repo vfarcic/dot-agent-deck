@@ -746,7 +746,7 @@ The deck asks for the approval itself when it refuses to start an unapproved orc
 ##### config-trust/request/001 — A refused `dispatch --orchestration` opens the review in the TUI; approving there lets the retried dispatch start.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_config_trust.rs`), real `dispatch` CLI from a plain pane against the real `daemon serve`.
 - **Agent:** stand-ins.
-- **Asserts:** the refusal in the caller's inbox says `requested in the deck`, that a notice will follow, and names the approve command; the TUI opens `Review project commands` on its own, led by the deck's sentence and `Asked by: dispatch`, with the footer `a approve · Esc deny · ↑↓ scroll`; a retry while it is open is refused the same way and the daemon lists one request; `a` approves (status `Approved orchestration 'trust-orch'`, `trust list` reads `current`, no request listed); the caller's inbox then holds exactly one deck notice saying it was approved and `Retry your dispatch now` (issue #2348), and the retried dispatch runs its roles in the unit's worktree.
+- **Asserts:** the refusal in the caller's inbox says `requested in the deck`, that a notice will follow, and names the approve command; the TUI opens `Review project commands` on its own, led by the deck's sentence and `Asked by: dispatch`, with the footer `a approve · Esc deny · ↑↓ scroll`; a retry while it is open is refused the same way and the daemon lists one request; `a` approves (the review closes, `trust list` reads `current`, no request is listed, and no `Approved orchestration` message is on screen); the caller's inbox then holds exactly one deck notice saying it was approved and `Retry your dispatch now` (issue #2348), and the retried dispatch runs its roles in the unit's worktree.
 - **Does not assert:** the key guard's timing (`ui.rs` `request_tui_001`); the desktop app.
 - **Platform coverage:** mac+linux.
 
@@ -815,7 +815,7 @@ The deck asks for the approval itself when it refuses to start an unapproved orc
 ##### config-trust/live/002 — A refused `delegate` is approved in the deck's own review, and the retry reaches a real agent.
 - **Layer:** L2 PTY-attached, **lane 2** (`tests/e2e_config_trust_live.rs`), real `delegate` CLI from the coordinator's pane identity.
 - **Agent:** stand-in coordinator (`cat`); real interactive Claude Code on Haiku as the worker (`--allowedTools Bash Read`), credentials imported, work dir trusted.
-- **Asserts:** after the worker's description changes on disk, the delegate is refused with `requested in the deck`; the TUI opens `Review project commands` with `Asked by: delegate` and the new text; `a` approves (`Approved orchestration 'trust-request-live'`); the retried delegate is accepted and the real worker creates `config_trust_request_live_9d27a4.txt`.
+- **Asserts:** after the worker's description changes on disk, the delegate is refused with `requested in the deck`; the TUI opens `Review project commands` with `Asked by: delegate` and the new text; `a` approves (the review closes, `trust list` reads `current`, and no `Approved orchestration` message is on screen); the retried delegate is accepted and the real worker creates `config_trust_request_live_9d27a4.txt`.
 - **Does not assert:** the worker's wording; the desktop app.
 - **Platform coverage:** mac+linux.
 
