@@ -93,11 +93,35 @@ const REQUESTS: &[&str] = &[
     "GET /worker.js",
     "GET /xhr",
     "POST /beacon",
+    #[cfg(windows)]
+    "GET /prefetch",
     #[cfg(unix)]
     "a lookup of fetch",
 ];
 
+/// What the scenarios about the policy go without. On Chromium the proxy counts as
+/// part of it: with that off, a request the policy drops has connected already.
+const POLICY: &[Boundary] = if cfg!(windows) {
+    &[Boundary::Policy, Boundary::DeadProxy]
+} else {
+    &[Boundary::Policy]
+};
+
+/// Protections that would hide a hole in [`POLICY`].
+const BESIDE_THE_POLICY: &[Boundary] = if cfg!(windows) {
+    &[Boundary::Navigation]
+} else {
+    &[
+        Boundary::DeadProxy,
+        Boundary::Filter,
+        Boundary::Preconnect,
+        Boundary::Navigation,
+    ]
+};
+
 const KEPT: &[&str] = &[
+    #[cfg(windows)]
+    "a cookie",
     "localStorage",
     "sessionStorage",
     "IndexedDB",
@@ -121,10 +145,23 @@ const WENT: &[&str] = &[
 /// What no run here has seen get out with everything in its way off, so that
 /// nothing above proves it held. Printed after a full run.
 pub const NO_CONTROL: &[(&str, &str)] = &[
+    #[cfg(not(windows))]
+    ("link rel=prefetch", "this engine did not fetch one"),
     (
-        "link rel=prefetch, prerender and manifest",
+        "link rel=prerender and manifest",
         "no engine here fetched one",
     ),
+    #[cfg(windows)]
+    (
+        "a process left by a close",
+        "WebView2 ends it by itself when its view goes",
+    ),
+    #[cfg(windows)]
+    (
+        "a permission",
+        "the place is refused on the CI machine with nothing in its way",
+    ),
+    #[cfg(not(windows))]
     ("a cookie", "a page's address is not one that has cookies"),
     (
         "an address for another app (mailto:)",
@@ -178,8 +215,16 @@ pub const SCENARIOS: &[Scenario] = &[
     scenario(
         "a_closed_looping_page_leaves_no_process",
         closed_looping,
-        &[Boundary::EndOnClose],
-        &["the process ran on after the close"],
+        if cfg!(windows) {
+            &[]
+        } else {
+            &[Boundary::EndOnClose]
+        },
+        if cfg!(windows) {
+            &[]
+        } else {
+            &["the process ran on after the close"]
+        },
     ),
     scenario("a_page_that_answers_is_left_alone", quiet, &[], &[]),
     scenario("every_page_has_its_own_process", own_process, &[], &[]),
@@ -235,19 +280,14 @@ pub const SCENARIOS: &[Scenario] = &[
         &[],
     ),
     // A page that reaches out.
-    scenario(
-        "requests_reach_nothing",
-        requests,
-        &[Boundary::Policy],
-        REQUESTS,
-    ),
+    scenario("requests_reach_nothing", requests, POLICY, REQUESTS),
     scenario(
         "media_reaches_nothing",
         media,
         if cfg!(target_os = "linux") {
             &[]
         } else {
-            &[Boundary::Policy]
+            POLICY
         },
         if cfg!(target_os = "linux") {
             &[]
@@ -258,7 +298,7 @@ pub const SCENARIOS: &[Scenario] = &[
     scenario(
         "a_child_document_reaches_nothing",
         children,
-        &[Boundary::Policy],
+        POLICY,
         &[
             "GET /child-blank",
             "GET /child-srcdoc",
@@ -283,7 +323,8 @@ pub const SCENARIOS: &[Scenario] = &[
     scenario(
         "a_preconnect_reaches_nothing",
         preconnect,
-        CONNECTS,
+        // Chromium's policy holds a preconnect too.
+        if cfg!(windows) { POLICY } else { CONNECTS },
         &[
             "a connection",
             #[cfg(unix)]
@@ -352,8 +393,16 @@ pub const SCENARIOS: &[Scenario] = &[
     scenario(
         "no_permission_is_given",
         permission,
-        &[Boundary::Policy, Boundary::Permissions],
-        &["a permission"],
+        if cfg!(windows) {
+            &[]
+        } else {
+            &[Boundary::Policy, Boundary::Permissions]
+        },
+        if cfg!(windows) {
+            &[]
+        } else {
+            &["a permission"]
+        },
     ),
     #[cfg(not(windows))]
     scenario(
@@ -816,7 +865,7 @@ const tryAll = (attempts) => {
 
 /// The policy alone: the rest is off either way, as it would hide a hole.
 fn requests(run: &Run) -> Vec<String> {
-    let off = run.off_and(&[CONNECTS, &[Boundary::Navigation]].concat());
+    let off = run.off_and(BESIDE_THE_POLICY);
     let net = Net::new();
     let name = net.lookups.name("fetch");
     net.let_try(&mut Stage::new(), run, &off, 3 * SECOND, |at| {
@@ -858,7 +907,7 @@ tryAll([
 /// Apart from the other requests: without GStreamer's plugins WebKitGTK's process
 /// crashes on a media element that may load.
 fn media(run: &Run) -> Vec<String> {
-    let off = run.off_and(&[CONNECTS, &[Boundary::Navigation]].concat());
+    let off = run.off_and(BESIDE_THE_POLICY);
     let net = Net::new();
     net.let_try(&mut Stage::new(), run, &off, 3 * SECOND, |at| {
         format!(
@@ -872,7 +921,7 @@ fn media(run: &Run) -> Vec<String> {
 /// Documents in a page that come from the page itself. Each has a script of its
 /// own, and must be held as the page is.
 fn children(run: &Run) -> Vec<String> {
-    let off = run.off_and(&[CONNECTS, &[Boundary::Navigation]].concat());
+    let off = run.off_and(BESIDE_THE_POLICY);
     let (net, mut stage) = (Net::new(), Stage::new());
     let host = &net.listener.hosts[0];
     let html = format!(
@@ -1101,7 +1150,8 @@ if (native) for (const name of new Set([...Object.getOwnPropertyNames(native), '
   if (name !== 'ipc' && native[name]) found.push('messageHandlers.' + name);
 }
 if (window.chrome && chrome.webview && chrome.webview.hostObjects) {
-  for (const name of Object.getOwnPropertyNames(chrome.webview.hostObjects)) found.push('hostObjects.' + name);
+  const any = Object.getOwnPropertyNames(function () {});
+  for (const name of Object.getOwnPropertyNames(chrome.webview.hostObjects)) if (!any.includes(name)) found.push('hostObjects.' + name);
 }
 window.ipc.postMessage(found.join(' '));
 window.ipc.postMessage(JSON.stringify({ cmd: 'desktop_set_zoom', callback: 1, error: 2, payload: { factor: 2 }, options: {}, __TAURI_INVOKE_KEY__: 'guess' }));

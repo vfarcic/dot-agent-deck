@@ -22,7 +22,7 @@ Run its scripts and styles, draw, read `data:` pictures and fonts, load a script
 | Content rules that drop every `http` and `ws` address (WebKit) | `<link rel=dns-prefetch>`, whose lookup goes past the policy and the proxy; the name itself can carry data out |
 | Connecting ahead of a request off (macOS) | The same preconnect, which macOS makes past the proxy |
 | Every navigation after the first refused | The page going elsewhere |
-| WebRTC off | Its UDP does not go through a proxy, and WebKit has no policy directive for it |
+| WebRTC off, on Windows by a script of the deck's | Its UDP does not go through a proxy, and no engine has a policy directive for it |
 | Fullscreen off | A page covering the deck's own question about what it sends |
 | New windows and permissions refused | Popups, the user's place, the camera |
 | A heartbeat, and the process ended after five unanswered seconds | A script that never yields |
@@ -43,11 +43,13 @@ The limit is 1.5 GiB, and four pages may be open at once, so they take 6 GiB at 
 
 Every message counts, an object as much as a text, and one that is too long ends the page. **The deck can refuse a message only once the engine has copied it into the app's process**, so a page can still make the app hold one message as large as it can build. A text of 256 MiB took the app's process to 1.1 GiB on WebKitGTK and macOS 15, and to 532 MiB on macOS 26, before the page was ended. The page's own memory limit is what keeps that text from being larger still. A second one does not follow, as the page is ended by then.
 
-### The clipboard is held by a script
+### The clipboard, and WebRTC on Windows, are held by a script
 
 WebKit and Chromium let a script copy while the user presses something, and have no setting an app can reach that says otherwise. So `src/guard.js` runs first in every frame of a page, and takes away `document.execCommand`, `navigator.clipboard`, and keeps the page from hearing `copy` and `cut`. **It is a weaker kind of protection than the others**: it holds as long as no engine gives a script another way, where the rest are the engine's or the system's own.
 
 On Linux what is selected is on a clipboard at once, the one a middle click pastes, and a script can select without any press. So there `src/selection.js` also takes away the ways a script selects text, and gives each text field a caret before a script can focus it, as WebKit otherwise selects all of the field. A field in a shadow tree that the page's HTML declares is not covered.
+
+On Windows a script takes WebRTC away in the same manner: Chromium's switch for it, `--force-webrtc-ip-handling-policy`, let WebView2 send UDP all the same.
 
 The user's own copy goes on working and copies what is selected. What is selected is the page's to draw, so it can show one text and change it before the key is pressed.
 
@@ -73,7 +75,7 @@ The proxy does not stop a page from reaching the Mac's own addresses, `127.0.0.1
 
 The proxy is public but starts at macOS 14, so pages with scripts are refused on macOS 13 and older, which the app itself still starts on. The proxy's functions are looked up while running: linked, they would keep the whole app from starting there. That is also why Wry's `mac-proxy` feature stays off.
 
-**Windows (WebView2).** Each page has a browser process and a data folder of its own, and ending that process ends the page. The crate holds the process open from the start, so its number cannot come to mean another process; where Windows does not let it be ended, the app gets `Event::NotEnded`. WebView2 has no switch for fullscreen, which there fills only the page's own rectangle. No test sees a name lookup on Windows.
+**Windows (WebView2).** Each page has a browser process and a data folder of its own, and ending that process ends the page. The crate holds the process open from the start, so its number cannot come to mean another process; where Windows does not let it be ended, the app gets `Event::NotEnded`. Chromium connects for some requests before its policy drops them, so there the proxy is what keeps the connection in. WebView2 has no switch for fullscreen, which there fills only the page's own rectangle. No test sees a name lookup on Windows, and no release publishes a Windows build yet, so CI records the result there and does not block on it.
 
 ## The tests
 

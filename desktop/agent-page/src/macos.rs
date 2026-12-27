@@ -123,7 +123,9 @@ impl View {
             let preferences = config.preferences();
             // Private. What keeps names from being looked up before Safari 18.4;
             // from there on `filter` does, and this does nothing.
-            if preferences.respondsToSelector(sel!(_setDNSPrefetchingEnabled:)) {
+            if protections.hold(Boundary::Filter)
+                && preferences.respondsToSelector(sel!(_setDNSPrefetchingEnabled:))
+            {
                 let () = msg_send![&*preferences, _setDNSPrefetchingEnabled: false];
             }
             if protections.hold(Boundary::WebRtc) {

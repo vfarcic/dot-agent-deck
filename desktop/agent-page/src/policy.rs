@@ -34,7 +34,7 @@ pub type Libraries = Arc<dyn Fn(&str) -> Option<Cow<'static, [u8]>> + Send + Syn
 /// No request leaves a page: its own scripts and styles run inline, pictures and
 /// fonts come as `data:`, and scripts load only from the deck's libraries.
 /// `sandbox` gives it an origin of its own, so no storage, and no popups.
-/// `webrtc` is Chromium's; WebKit has no such directive and does not know it.
+/// No engine has a directive that stops WebRTC.
 fn policy(protections: &Protections) -> Option<String> {
     if !protections.hold(Boundary::Policy) {
         return None;
@@ -45,9 +45,6 @@ fn policy(protections: &Protections) -> Option<String> {
          frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; \
          base-uri 'none'; form-action 'none'"
     );
-    if cfg!(windows) && protections.hold(Boundary::WebRtc) {
-        policy.push_str("; webrtc 'block'");
-    }
     if protections.hold(Boundary::Sandbox) {
         policy.push_str("; sandbox allow-scripts allow-forms");
     }
@@ -135,18 +132,13 @@ mod tests {
     fn the_page_is_served_with_the_whole_policy() {
         let page = get("", none());
         assert_eq!(page.body().as_ref(), b"<p>Hi</p>");
-        let webrtc = if cfg!(windows) {
-            "; webrtc 'block'"
-        } else {
-            ""
-        };
         assert_eq!(
             page.headers()["Content-Security-Policy"],
             format!(
                 "default-src 'none'; script-src 'unsafe-inline' {DOCUMENT}lib/; \
                  style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; \
                  frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; \
-                 base-uri 'none'; form-action 'none'{webrtc}; sandbox allow-scripts allow-forms"
+                 base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms"
             )
             .as_str()
         );

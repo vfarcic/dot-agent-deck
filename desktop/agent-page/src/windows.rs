@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 use webview2_com::{
@@ -53,6 +54,10 @@ pub(crate) struct View {
     _folder: Folder,
 }
 
+const NO_WEBRTC: &str = "for (const name of Object.getOwnPropertyNames(window)) \
+     if (/^(webkit)?RTC/.test(name)) \
+     Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false });";
+
 impl View {
     pub(crate) fn open(host: Host<'_>, page: &Page, core: &Rc<Core>) -> Result<Self, OpenError> {
         let failed = |error: String| OpenError::Failed(error);
@@ -66,10 +71,13 @@ impl View {
             arguments
                 .push_str(" --proxy-server=http://127.0.0.1:1 --proxy-bypass-list=<-loopback>");
         }
+        let mut base = WebViewBuilder::new_with_web_context(&mut context);
         if core.protections.hold(Boundary::WebRtc) {
-            arguments.push_str(" --force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+            // Chromium has no policy directive against WebRTC, and its switch
+            // `--force-webrtc-ip-handling-policy` did not stop WebView2 (runtime of
+            // 2026-12-27). So a script takes it away, in every frame.
+            base = base.with_initialization_script_for_main_only(NO_WEBRTC, false);
         }
-        let base = WebViewBuilder::new_with_web_context(&mut context);
         let webview = crate::shape(base, core, page)
             .with_https_scheme(true)
             .with_additional_browser_args(arguments)
@@ -202,6 +210,9 @@ pub(crate) struct Meter(Arc<Browser>);
 struct Browser {
     handle: HANDLE,
     pid: u32,
+    /// Windows refuses to end a process that is on its way out, which is no
+    /// failure once it has taken the order.
+    told: AtomicBool,
 }
 
 // SAFETY: a process handle may be used and closed from any thread.
@@ -225,7 +236,11 @@ impl Meter {
             let mut pid = 0;
             webview.webview().BrowserProcessId(&mut pid)?;
             let handle = OpenProcess(rights, false, pid)?;
-            Ok(Self(Arc::new(Browser { handle, pid })))
+            Ok(Self(Arc::new(Browser {
+                handle,
+                pid,
+                told: AtomicBool::new(false),
+            })))
         }
     }
 
@@ -259,11 +274,18 @@ impl Meter {
 
     /// Whether the process is over.
     pub(crate) fn kill(&self) -> bool {
+        if self.0.told.load(Relaxed) {
+            return true;
+        }
         // SAFETY: calls on a handle that is held.
-        unsafe {
+        let ended = unsafe {
             TerminateProcess(self.0.handle, 1).is_ok()
                 || WaitForSingleObject(self.0.handle, 0) == WAIT_OBJECT_0
+        };
+        if ended {
+            self.0.told.store(true, Relaxed);
         }
+        ended
     }
 }
 

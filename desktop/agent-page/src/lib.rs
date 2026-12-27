@@ -263,9 +263,9 @@ pub fn close_all() {
 
 /// The page of that id, unless it is over.
 fn live(id: PageId) -> Option<Rc<Live>> {
-    PAGES
-        .with_borrow(|pages| pages.get(&id).cloned())
-        .filter(|page| !page.core.is_over())
+    // An engine may still call while the app's thread is ending, after `PAGES`.
+    let page = PAGES.try_with(|pages| pages.borrow().get(&id).cloned());
+    page.ok().flatten().filter(|page| !page.core.is_over())
 }
 
 fn open_protected(
