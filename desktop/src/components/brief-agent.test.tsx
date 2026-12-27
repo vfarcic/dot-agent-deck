@@ -128,7 +128,7 @@ it("desktop/fleet-view/015: empty Brief waits for the page the agent was asked f
   await waitFor(() => expect(within(panel).getByTestId("brief-waiting")).toBeVisible());
   expect(within(panel).getByTestId("brief-waiting")).toHaveTextContent(WAITING);
   expect(panel).not.toHaveTextContent(/has not sent a page/i);
-  expect(announced(panel)).toHaveLength(1);
+  await waitFor(() => expect(announced(panel)).toHaveLength(1));
   const [status] = announced(panel);
   const key = Object.keys(runtime.briefViews)[0];
   drawn.rerender(<BriefShell runtime={{ ...runtime, briefViews: { ...runtime.briefViews, [key]: { ...runtime.briefViews[key] } } }} />);
@@ -136,6 +136,38 @@ it("desktop/fleet-view/015: empty Brief waits for the page the agent was asked f
   expect(screen.queryByRole("textbox", { name: "Message the dispatcher" })).toBeNull();
   expect(screen.queryByTestId("fleet-view-unowned")).toBeNull();
   await waitFor(() => expect(runtime.requestBrief).toHaveBeenCalledTimes(1));
+});
+
+/// Scenario: open Brief on an agent whose earlier request is still outstanding, go to Terminal and come back, then visit another agent and return. Each opening shows the picture at once and finds the status empty, then fills that same element, so it is read out once per opening.
+it("desktop/fleet-view/015: reopening Brief on an outstanding request reads the wait out again", async () => {
+  const { panel } = emptyBrief({ askedAt: "2026-12-26T10:00:00Z" });
+  const silent = (shown: HTMLElement) => {
+    expect(within(shown).getByTestId("brief-waiting"), "the picture does not wait for the status").toBeVisible();
+    const [region, ...others] = within(shown).getAllByRole("status");
+    expect(others).toEqual([]);
+    expect(region, "the status is there before its words").toBeEmptyDOMElement();
+    return region;
+  };
+  const filled = async (shown: HTMLElement, region: HTMLElement) => {
+    await waitFor(() => expect(region).toHaveTextContent(WAITING));
+    expect(announced(shown), "the words arrive in the element that was mounted empty").toEqual([region]);
+  };
+  const first = silent(panel);
+  await filled(panel, first);
+
+  fireEvent.click(terminal());
+  await waitFor(() => expect(first).toBeEmptyDOMElement());
+  brief();
+  expect(silent(panel)).toBe(first);
+  await filled(panel, first);
+
+  fireEvent.click(screen.getByRole("button", { name: "Next agent" }));
+  fireEvent.click(screen.getByRole("button", { name: "Previous agent" }));
+  brief();
+  const again = screen.getByRole("tabpanel", { name: "Brief" });
+  const region = silent(again);
+  expect(region, "a new region, so its words must arrive after it").not.toBe(first);
+  await filled(again, region);
 });
 
 /// Scenario: the deck says the agent was asked before its page record has arrived. The waiting status is already read out, and the record arriving keeps that same status rather than reading it out again.

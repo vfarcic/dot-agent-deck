@@ -173,7 +173,7 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
     return (
       <>
         {/* One element while there is no page, before and after the deck's record of the agent arrives, so the wait is read out once. */}
-        {!row?.view && <p className="overview-sr-only" role="status">{waiting ? BRIEF_WAITING_WORDS : ""}</p>}
+        {!row?.view && <BriefWaitingStatus waiting={waiting && selected} />}
         {!connected && (
           <p className="overview-banner fleet-notice" role="status" data-testid="brief-deck-silent">
             <span>{deck ? deckName(deck.connection) : "This agent's deck"} is not answering, so {row ? "this Brief may be out of date and" : "its Brief cannot be read and"} the agent cannot be asked. It updates when the deck answers again.</span>
@@ -221,6 +221,25 @@ function briefOf(briefs: FleetViewState, deckId: string | undefined, agent: Agen
   const rows = (briefs.viewsOf(deckId)?.dispatchers ?? []).filter((row) => row.agentId === agent.id);
   return rows.find((row) => row.incarnation !== undefined && row.incarnation === agent.incarnation)
     ?? rows.find((row) => row.incarnation === undefined || agent.incarnation === undefined);
+}
+
+/** How long the wait has to last, or to be over, before its status says so. */
+const BRIEF_STATUS_SETTLE_MS = 100;
+
+/**
+ * The wait for a first page, for a screen reader; the picture says it to
+ * everyone else, at once. A status is read out when its text changes, not
+ * reliably when it is inserted with text, so this one is mounted empty and
+ * filled in a later task, also when Brief opens on a request that was already
+ * outstanding. It empties while Terminal is selected, so each opening says it.
+ */
+function BriefWaitingStatus({ waiting }: { waiting: boolean }) {
+  const [said, setSaid] = useState(false);
+  useEffect(() => {
+    const settled = window.setTimeout(() => setSaid(waiting), BRIEF_STATUS_SETTLE_MS);
+    return () => window.clearTimeout(settled);
+  }, [waiting]);
+  return <p className="overview-sr-only" role="status">{said ? BRIEF_WAITING_WORDS : ""}</p>;
 }
 
 function BriefNote({ children, testId }: { children: string; testId: string }) {
