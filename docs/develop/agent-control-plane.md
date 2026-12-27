@@ -236,7 +236,7 @@ Every `DaemonMessage` is gated by `hook_provenance::classify` (`src/daemon.rs:76
 | `InboxPublish`, `InboxOffer` | `src/inbox_pubsub.rs:390`, `:509` | the sender's whole dispatch tree (`resolve_scope`, `src/inbox.rs:2135`), siblings and root dispatcher included; offers only from an orchestrator or dispatcher (`src/inbox_pubsub.rs:247`) | wider by design, kept ([5.3](#53-gaps-and-what-this-pr-does-about-each)) |
 | `Question` | `src/daemon.rs:2910` | self: the event's pane is forced to the attested pane | scoped |
 | `CardPublish` | `src/agent_cards.rs:3637` | self: writes the slot `entry_key(pane_id, agent_id)` | scoped |
-| `FleetViewSend` | `src/fleet_view_store.rs:1817` | own units: only a live dispatcher (`src/fleet_view_store.rs:734`), showing units it dispatched (`:1072`) | scoped |
+| `FleetViewSend` | `src/fleet_view_store.rs` (`handle_send`) | own page only: the live agent in the pane, whatever its role (PRD #3014) | scoped |
 | `HookCapabilities`, `InputMode`, `GetSeed`, `ComposerInvocation` | `src/daemon.rs:8989`, `:9192`, `:9325`, `:9060` | self or no target | scoped |
 
 ### 5.2 Attach-protocol verbs in the agent set
@@ -307,8 +307,8 @@ Swept on 2026-12-07: the role templates in `.dot-agent-deck.toml` and `assets/ro
 | 12 | `agent-event --type …` | agent event, hook | Pi extension (`pi-extension/src/orchestrator.ts:194`, `:231`) | unchanged |
 | 13 | `wrap --agent codex -- codex …` | agent events, hook | the Codex pane's root process (`src/wrap.rs`) | unchanged |
 | 14 | `card publish …` | `HookCapabilities` + `CardPublish`, hook; with `--field`, `AgentCardCatalog`, attach | every dispatched unit (`src/card_catalog.rs:1752-1753`, appended by `src/dispatch.rs:1009-1018`) | unchanged |
-| 15 | `fleet catalog …` | none (reads files) | dispatchers asked by the fleet view (`src/fleet_view_store.rs:132-138`) | unchanged |
-| 16 | `fleet send --file …` | `HookCapabilities` + `FleetViewSend`, hook | dispatchers (same) | unchanged |
+| 15 | `brief catalog …` (alias `fleet`) | none (reads files) | any agent asked for its Brief (`request_text`, `src/fleet_view_store.rs`) | unchanged |
+| 16 | `brief send --file …` (alias `fleet`) | `HookCapabilities` + `FleetViewSend`, hook | any agent asked (same) | unchanged |
 | 17 | `inbox send --folder … --text …` | `Hello` + `AddressedMessage`, attach, with claim | orchestrators and standalone agents replying (`src/orchestrator_context.rs:259-266`, `src/orchestrator_address.rs:673`, `:817`); a dispatcher relaying to a unit (`issue-queue` SKILL.md:381) | unchanged |
 | 18 | `roles`, `roles --json` | `ListAgents`, attach | orchestrators and messaging agents (`src/orchestrator_context.rs:269-270`, `src/orchestrator_address.rs:477-833`); the `tag-release` cleanup, which protects every folder a live agent works in (`.claude/skills/tag-release/cleanup.sh:744-745`) | **scoped with no visible effect**: deck-wide as before, as the directory projection, which carries every field either caller reads ([5.4](#54-the-agent-directory-projection)) |
 | 19 | `close <name>`, `close --all [--json] [--yes]`, `close --unit-id …` | `Hello` + `CloseAgents`, attach, with claim | dispatchers (`src/authoring_seeds.rs:146`; `issue-queue` SKILL.md:267, `:455`, `:472`; `code-cleanup` SKILL.md:341) | **scoped with no visible effect**: already limited to the caller's own units; only the claimless form is newly refused, and no released workflow sends it |

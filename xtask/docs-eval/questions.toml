@@ -494,36 +494,36 @@ none = []
 regex = []
 
 [[question]]
-id = "fleet-view-01"
-page = "fleet-view"
-question = "Which command does a dispatcher run to send its fleet view to the deck?"
-all = ["dot-agent-deck fleet send"]
+id = "brief-01"
+page = "brief"
+question = "Which command does an agent run to send its Brief to the deck?"
+all = ["dot-agent-deck brief send"]
 any = []
 none = []
 regex = []
 
 [[question]]
-id = "fleet-view-02"
-page = "fleet-view"
-question = "Which environment variable do I set when starting the desktop app so the Fleet view shows up?"
-all = ["DOT_AGENT_DECK_EXPERIMENTAL"]
+id = "brief-02"
+page = "brief"
+question = "An agent's Brief says a press is Not confirmed. Which button asks the deck what became of the press without sending anything?"
+all = ["Check again"]
 any = []
 none = []
 regex = []
 
 [[question]]
-id = "fleet-view-03"
-page = "fleet-view"
-question = "How do I tell the dispatchers in my repository what their fleet views should show? Which table and key go in .dot-agent-deck.toml?"
+id = "brief-03"
+page = "brief"
+question = "How do I tell the agents in my repository what their Brief should show? Which table and key go in .dot-agent-deck.toml?"
 all = ["fleet_view", "guidance"]
 any = []
 none = []
 regex = []
 
 [[question]]
-id = "fleet-view-04"
-page = "fleet-view"
-question = "My Codex dispatcher runs in Codex's workspace-write sandbox and fleet send cannot reach the deck. What option do I start Codex with?"
+id = "brief-04"
+page = "brief"
+question = "My Codex agent runs in Codex's workspace-write sandbox and brief send cannot reach the deck. What option do I start Codex with?"
 all = ["sandbox_workspace_write.network_access=true"]
 any = []
 none = []
