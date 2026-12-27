@@ -886,8 +886,7 @@ fn hidden(run: &Run) -> Vec<String> {
     seen
 }
 
-/// The menu of a `<select>` and that of the other mouse button are windows of their
-/// own, over the deck's question about what the page asks for.
+/// Scenario: open a page's select list and context menu, then hide the page, including a press just before hiding. Each menu must close with its page and stay closed until the page is shown; report a lingering menu before trying to open it again.
 #[cfg(target_os = "linux")]
 fn menus(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
@@ -908,6 +907,7 @@ fn menus(run: &Run) -> Vec<String> {
             agent_page::set_visible(id, false);
             if !stage.wait(SECOND, |stage| stage.menus() == 0) {
                 seen.push(format!("{what} outlived its page"));
+                return seen;
             }
             agent_page::set_visible(id, true);
         }

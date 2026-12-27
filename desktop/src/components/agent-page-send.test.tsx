@@ -68,7 +68,7 @@ describe("desktop/agent-page — the deck's Send panel", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  /// Scenario: a send request appears while an existing deck control has focus, and an immediate click or Enter arrives. Send does not take focus, neither early action sends, and a fresh click after the reading delay sends once.
+  /// Scenario: a send request appears while an existing deck control has focus, and an immediate click or Enter arrives. Send does not take focus, presses through 499 milliseconds send nothing, and a fresh click at 500 milliseconds sends once.
   it("desktop/agent-page/005: arrival does not focus Send or accept an accidental immediate confirmation", async () => {
     const previous = document.createElement("button");
     previous.textContent = "Existing deck control";
@@ -85,14 +85,18 @@ describe("desktop/agent-page — the deck's Send panel", () => {
       await act(async () => { vi.advanceTimersByTime(100); });
       fireEvent.click(button);
       expect(onSend).not.toHaveBeenCalled();
-      await ready();
+      await act(async () => { vi.advanceTimersByTime(399); });
+      fireEvent.click(button);
+      expect(onSend).not.toHaveBeenCalled();
+      await act(async () => { vi.advanceTimersByTime(1); });
       fireEvent.click(button);
       expect(onSend).toHaveBeenCalledTimes(1);
     } finally { previous.remove(); }
   });
 
-  /// Scenario: a page proposes blank text, a text above the fleet limit, a refused character or a command leader after whitespace. The panel explains the same fleet-policy refusal and has no enabled Send action.
+  /// Scenario: a page proposes an empty string, whitespace alone, a text above the fleet limit, a refused character or a command leader after whitespace. The panel explains the same fleet-policy refusal and has no enabled Send action.
   it.each([
+    ["empty string", ""],
     ["blank", " \t\n "],
     ["over the character limit", "a".repeat(FLEET_LIMITS.sentText + 1)],
     ["a refused character", "Keep\u200Bmain"],

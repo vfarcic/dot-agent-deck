@@ -20836,8 +20836,8 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 
 - **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`), controlled clock.
 - **Agent:** none.
-- **Asserts:** Send does not take focus; immediate Enter and clicks, including a click at 100 ms, send nothing; a fresh click after 600 ms sends.
-- **Does not assert:** exact readiness timing between those bounds, native focus transfer or browser-generated keyboard activation.
+- **Asserts:** Send does not take focus; immediate Enter and clicks, including clicks at 100 ms and 499 ms, send nothing; a fresh click at 500 ms sends once.
+- **Does not assert:** native focus transfer or browser-generated keyboard activation.
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/agent-page/006 — A waiting proposal is neither replaced nor followed by a queued proposal.
@@ -20852,7 +20852,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 
 - **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
 - **Agent:** none.
-- **Asserts:** blank text, text beyond the existing fleet limit, a refused character and command leaders after whitespace have no enabled Send and show a reason; the nonblank reasons match the existing fleet validators; the exact code-point limit is accepted without truncation, including astral characters.
+- **Asserts:** an empty string, whitespace alone, text beyond the existing fleet limit, a refused character and command leaders after whitespace have no enabled Send and show a reason; the nonblank reasons match the existing fleet validators; the exact code-point limit is accepted without truncation, including astral characters.
 - **Does not assert:** every refused Unicode range (the fleet text-policy tests cover that) or daemon-side validation.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -20878,7 +20878,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Agent:** none.
 - **Asserts:** an app dialog or menu obstruction hides the view, an inactive tab keeps it hidden, clearing only one obstruction does not show it, and returning to an unobscured tab restores it; an initially hidden tab does not request visible=true.
 - **Does not assert:** the Brief tab wiring the obstruction flag, native stacking or an actual on-screen flash.
-- **Platform coverage:** browser-independent React behavior.
+- **Platform coverage:** browser-independent React behavior. The Linux native companion `a_menu_goes_with_its_page` (`desktop/agent-page/tests/engine/scenarios.rs`) opens select and context menus and checks they close when the page is hidden, reporting a lingering menu before a second press can mask it as a failure to open.
 
 ##### desktop/agent-page/011 — Foreign, hidden and malformed page events cannot raise Send.
 
@@ -21024,12 +21024,12 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** two native views (`pages_opened_at_once_keep_apart` in the crate's engine tests).
 - **Platform coverage:** browser-independent React behavior.
 
-##### desktop/agent-page/030 — A page that opens while something is in its way is not shown.
+##### desktop/agent-page/030 — The host requests hiding a late view and placement before showing it.
 
 - **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), injected Tauri calls with a deferred open.
 - **Agent:** none.
-- **Asserts:** a page hidden or covered during its open is never shown until nothing is in its way, and is given its place again before it is.
-- **Does not assert:** the native view starting hidden (032, and `a_page_is_hidden_until_it_is_shown` in the crate's engine tests).
+- **Asserts:** the host requests hiding a view whose open finishes while its tab is hidden or covered; it requests no showing until the page is visible and unobscured, then sends its bounds before asking to show it.
+- **Does not assert:** actual native visibility or a view starting hidden (032, and `a_page_is_hidden_until_it_is_shown` in the crate's engine tests). Observing the host's native calls cannot prove a late view does not flash before those calls arrive.
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/agent-page/031 — The app says that a closed page may still be running.

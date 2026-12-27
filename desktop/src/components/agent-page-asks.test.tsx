@@ -54,7 +54,7 @@ function crate() {
   }));
   const settle = () => act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); });
   return {
-    native, settle,
+    native, settle, calls,
     async opens(...ids: string[]) { ids.forEach((id, i) => opened[i](id)); opened.length = 0; await settle(); },
     async emit(event: AgentPageEvent) { await act(async () => { for (const listener of listeners) listener({ payload: event }); }); await settle(); },
     said: (command: string, id: string) => calls.filter(([made, { pageId }]) => made === command && pageId === id).map(([, args]) => args),
@@ -95,20 +95,27 @@ describe("desktop/agent-page — what a page asks for, and what it hears", () =>
     expect(app.said("close", "2")).toHaveLength(0);
   });
 
-  /// Scenario: the user goes to another tab, or opens a dialog, while a page is still being opened, and the page's place moves meanwhile. The page is not shown when it has opened; it is once nothing is in its way, and is put in its place before that.
-  it.each([["hidden", { visible: false }], ["covered", { obscured: true }]])("desktop/agent-page/030: a page %s while it opens stays off the screen", async (_how, away) => {
+  /// Scenario: the user goes to another tab, or opens a dialog, while a page is still being opened. The host asks the native adapter to hide the late view and requests its bounds before asking to show it on return; actual native visibility is checked by the engine scenario.
+  it.each([["hidden", { visible: false }], ["covered", { obscured: true }]])("desktop/agent-page/030: a host %s during open requests hiding, then placement before showing", async (_how, away) => {
     const app = crate();
     const host = (state: object) => <AgentPageHost page={{ key: "page", html: "<script></script>" }} visible obscured={false} native={app.native} onSend={async () => ({ ok: true })} {...state} />;
     const drawn = render(host({}));
     await app.settle();
     drawn.rerender(host(away));
     await app.opens("1");
+    expect(app.said("set_visible", "1")).toEqual([{ pageId: "1", visible: false }]);
     expect(app.said("set_visible", "1").filter(({ visible }) => visible)).toEqual([]);
     const placed = app.said("set_bounds", "1").length;
+    const beforeReturn = app.calls.length;
     drawn.rerender(host({}));
     await app.settle();
     expect(app.said("set_visible", "1").at(-1)).toEqual({ pageId: "1", visible: true });
     expect(app.said("set_bounds", "1").length).toBeGreaterThan(placed);
+    const returning = app.calls.slice(beforeReturn);
+    const placement = returning.findIndex(([command, { pageId }]) => command === "set_bounds" && pageId === "1");
+    const showing = returning.findIndex(([command, { pageId, visible }]) => command === "set_visible" && pageId === "1" && visible === true);
+    expect(placement).toBeGreaterThanOrEqual(0);
+    expect(showing).toBeGreaterThan(placement);
   });
 
   /// Scenario: a page is closed and its process runs on, then another's does too. The app says so once for each, though no page is on the screen, and again after the user closed the notice only for the second; it stops saying so once both are gone.
