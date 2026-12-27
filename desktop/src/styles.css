@@ -802,7 +802,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 
 /* One setting, one row: a two-column grid — a label column, a gutter, then the
    control immediately beside it (PRD #803's density rule —
-   docs/develop/desktop-gui.md). The sheet is 780px wide and full height, so
+   docs/develop/desktop-gui-settings.md). The sheet is 780px wide and full height, so
    vertical space is what every section is competing for.
 
    The label column is a fixed 132px, not `auto`, and that is the whole reason
@@ -860,7 +860,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .settings-row select { min-width: 96px; height: 28px; padding: 0 7px; border: 1px solid var(--line-strong); border-radius: 5px; color: var(--ink); background: var(--paper); font-size: var(--text-base); }
 .settings-row select:disabled { color: var(--faint); background: var(--paper-sunken); cursor: not-allowed; }
 
-/* Panel prose, which `docs/develop/desktop-gui.md` allows only for a
+/* Panel prose, which `docs/develop/desktop-gui-settings.md` allows only for a
    consequence the reader has to act on. The one instance is the browser
    preview's "use your browser's zoom instead"; it never renders in the
    packaged app. Sized below the row label deliberately — it is a consequence,

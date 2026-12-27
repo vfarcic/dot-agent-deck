@@ -5,7 +5,7 @@
 // under `desktop/e2e` structurally cannot reach — it drives the built web
 // bundle with fixture data, so it has no IPC, no `desktop://` event stream, no
 // daemon and no PTY — and nothing is here that the browser tier already
-// answers. `docs/develop/desktop-gui.md` ("The driver tier") has what these
+// answers. `docs/develop/desktop-gui-driver-tier.md` has what these
 // cover and, at the same length, what they do not.
 
 import assert from "node:assert/strict";

@@ -1,0 +1,42 @@
+# Fast-tier tests
+
+Read this page before you add a test that runs in `cargo test-fast`, above all one under `xtask/` that reads the checkout, starts an interpreter or runs git, and before you change the test aliases in `.cargo/config.toml`. For the e2e tier see [`e2e-lanes.md`](e2e-lanes.md).
+
+## What belongs here
+
+`cargo test-fast` is the gate everyone runs per task, and CI's `test`, `build-windows` and `build-macos` jobs run the same selection. A test belongs in it when it is quick, uses no external network, does not sleep for a fixed time, and works in memory or in a `tempfile::tempdir()`.
+
+**A script or tool whose safety lives only at run time belongs here too.** No compile step sees that a shell script kills the wrong process or that a cleanup tool deletes the wrong directory, and `cargo clippy` stays green when such a test is gutted to `assert!(true)`. That is why the tests for `clean_tmp.rs`, `reap-orphans.sh`, `junit-strip-output.py` and the skills' scripts are in `xtask/linkage-check`.
+
+## When a test may do more
+
+**Read the checkout** when the checkout is what the test is about: the version pins in `devbox.json` against the workflows (`pin_lockstep.rs`), the published pages (`xtask/site`), a workflow's own shell block (`release_workflow_wiring.rs`). Otherwise build a synthetic tree in a temp directory.
+
+**Run an interpreter** (`bash`, `python3`, `node`, `jq`, `perl`) when the thing under test is a script. When the interpreter is missing, print `SKIP:` and return. Gate the test with `#[cfg(unix)]` when it relies on a Unix `PATH`: a Windows runner can resolve `bash` to the WSL stub.
+
+**Run git** only when git's own behaviour, or the tracked file list, is what the test needs, and then isolate it. An inherited `GIT_DIR`, which a rebase, a bisect or a commit hook sets, outranks both `current_dir` and `git -C`, and has made a fixture commit into the repository it named (#834). So every git command in such a test:
+
+- clears `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE` and `GIT_DISCOVERY_ACROSS_FILESYSTEM`;
+- sets `GIT_CEILING_DIRECTORIES` to the **parent** of the fixture's root, because naming the root itself does not stop the search;
+- points `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` at a path that does not exist, sets `GIT_CONFIG_NOSYSTEM=1`, and clears `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT`.
+
+Copy an existing helper instead of writing your own:
+
+| you need | copy |
+| --- | --- |
+| throwaway repositories | `Sandbox` in `xtask/linkage-check/src/repo_state.rs` |
+| to read the real checkout, without writing | `checkout_git` in `xtask/site/src/tests.rs`, or `affected_checks::git` for a plain file list (it clears the location variables only) |
+| a script that pushes | `pr_screenshots.rs`, which also sets `GIT_ALLOW_PROTOCOL=file` so that a regression reaches no network |
+| a script on a terminal, or one that makes Unix sockets | `sandbox_run.rs`, which keeps its fixtures under `/tmp` because macOS's temp path is too long for a socket |
+
+A test that reads the checkout through `checkout_git` fails with git's "dubious ownership" message when another user owns the checkout, because `safe.directory` lives in the global config it ignores.
+
+## `--workspace` stays on all three aliases
+
+The workspace root is itself a package and there is no `default-members`, so without `--workspace` cargo selects the root package alone. The tests in `xtask/` and the desktop crate then run in no gate, while clippy still compiles them and stays green. That was the state until issue #489. CI's test jobs pass the flag for the same reason, on every platform. It is separate from the platform difference in clippy, where the Windows and macOS jobs run a bare `cargo clippy` ([`lint-gate.md`](lint-gate.md#the-feature-off-arms-and-which-jobs-lint-them)).
+
+**The desktop crate stays in `cargo test-fast`, by decision** ([issue #906](https://github.com/vfarcic/dot-agent-deck/issues/906#issuecomment-5562326190)). It added about 2.7 s to an incremental test build. Excluding it would not avoid the cold build of its dependencies, because rule 2's clippy compiles them anyway, and it would make the local selection differ from CI's. If a run dies on `libgdk-3.so.0`, your devbox shell is stale: `scripts/devbox-check-gtk.sh` prints the remedy.
+
+## A red that only your machine shows
+
+Some deck tests in `src/daemon_composer_reader_tests.rs` (`probe_014_*`, `probe_059_*`) treat the test process as a Claude Code whose working directory is the checkout, so the deck reads the Claude settings there: `.claude/settings.json`, your untracked `.claude/settings.local.json`, and `/etc/claude-code`. Those tests fail if one of these files sets `HOME` or `CLAUDE_CONFIG_DIR` in its `env`, cannot be parsed, or has a member at any depth, not only in `env`, that is named `__proto__`, or, in upper or lower case, is named `VISUAL`, `EDITOR`, `policyHelper` or `policyHelpers` or starts with `DOT_AGENT_DECK_`. They fail with `Keymap(Editor)` or `Keymap(Unmeasured)` and stay green in CI. Move the file aside to run them.

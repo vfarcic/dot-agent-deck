@@ -259,8 +259,8 @@ mod prd_skills;
 /// parsing `/proc`, and every property that makes that safe — the never-kill
 /// list, the two-part MCP identification, the stat-field arithmetic past a comm
 /// containing spaces, and the pid-reuse check before escalating — is a RUNTIME
-/// one that no compile step sees. Same argument `docs/develop/e2e-lanes.md` ("`--workspace`
-/// on all three aliases, and the fast-tier exceptions") records for
+/// one that no compile step sees. Same argument `docs/develop/fast-tier-tests.md`
+/// ("What belongs here") records for
 /// `clean_tmp.rs`. Tests only; driven against a synthetic `PROC_ROOT` with
 /// signals recorded rather than sent, so no test ever signals a real process.
 ///

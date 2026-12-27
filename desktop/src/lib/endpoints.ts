@@ -542,7 +542,7 @@ export function sameEndpointSection(left: EndpointSettingsDto, right: EndpointSe
  * telling you about this section" is representable and the merge can preserve
  * what is on disk — `a_client_that_cannot_render_endpoints_cannot_delete_them`
  * in `settings.rs` is the Rust half of it, and
- * `docs/develop/desktop-gui.md`'s *`Option<EndpointSettings>` is merge
+ * `docs/develop/desktop-gui-remote-decks.md`'s *`Option<EndpointSettings>` is merge
  * protection* section states the obligation it puts on this side: round-trip
  * the section, and **never fabricate a default for it**.
  *

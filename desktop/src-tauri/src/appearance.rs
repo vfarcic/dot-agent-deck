@@ -165,9 +165,8 @@ mod tests {
     /// What that costs is small and worth naming: these two run on Linux and
     /// macOS — both required checks — and what they assert is which string the
     /// plugin holds, which no platform can answer differently. The desktop app
-    /// does not ship on Windows either (`ensure_desktop_orchestration_platform_
-    /// supported` blocks its orchestrations there, and `docs/develop/desktop-gui.md`
-    /// names only WebKitGTK and WKWebView). The alternative was losing the
+    /// does not ship on Windows either
+    /// (`docs/develop/desktop-gui-packaging.md`, "What is not built"). The alternative was losing the
     /// seam assertion on every platform, or leaving the entire workspace's
     /// Windows test run unable to start.
     #[cfg(not(windows))]
@@ -181,10 +180,9 @@ mod tests {
         /// [`Plugin::initialization_script`] is what Tauri collects from the
         /// plugin store when it builds a webview, and an initialization script
         /// runs before the document is parsed. So a mode reaching this method
-        /// is a mode that reaches the root before the first paint. What no test
-        /// in this repo can assert is the paint itself (#823: no driver-level
-        /// tier; #836: jsdom has no layout) — that half is a manual check
-        /// against a real window.
+        /// is a mode that reaches the root before the first paint. The paint
+        /// itself is checked by hand against a real window
+        /// (`docs/develop/desktop-gui-manual-checks.md`).
         #[test]
         fn the_plugin_hands_the_webview_the_script_for_the_stored_mode() {
             for mode in MODES {

@@ -224,7 +224,7 @@ if [ "$USE_VALS_FLAG" = 1 ] && ! dpkg -s google-cloud-cli >/dev/null 2>&1; then
   APT_PACKAGES+=(google-cloud-cli)
 fi
 # --desktop: what the desktop app's driver tier needs at run time besides the
-# WebKitGTK build set devbox provides (docs/develop/desktop-gui.md): the set
+# WebKitGTK build set devbox provides (docs/develop/desktop-gui-driver-tier.md): the set
 # ci.yml's desktop-driver job installs, less the -dev packages. The
 # WebKitWebDriver package is webkitgtk-webdriver from Ubuntu 26.04 and
 # webkit2gtk-driver before it. The browser tier's runtime libraries and fonts
@@ -831,7 +831,7 @@ if [ -n "$REPO_URL" ]; then
   [ -x "$REPO_DIR/scripts/install-reaper-timer.sh" ] && "$REPO_DIR/scripts/install-reaper-timer.sh"
   # --desktop: the desktop app's browser tier runs in Playwright's Chromium and
   # WebKit; `--with-deps` installs their runtime libraries and fonts with apt
-  # (docs/develop/desktop-gui.md, "The browser tier").
+  # (docs/develop/desktop-gui-browser-tier.md).
   if [ "$DESKTOP_FLAG" = 1 ] && [ -f "$REPO_DIR/desktop/package.json" ]; then
     step "Playwright browsers for $REPO_DIR/desktop"
     (cd "$REPO_DIR" && devbox run -- bash -c 'cd desktop && pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium webkit')

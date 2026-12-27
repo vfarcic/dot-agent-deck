@@ -8,7 +8,7 @@
  * the document is all this panel does — `useQuestionNotifications` reads the
  * setting from the same document on its next check.
  *
- * A select, by `docs/develop/desktop-gui.md`'s cardinality rule: more than four
+ * A select, by `docs/develop/desktop-gui-settings.md`'s cardinality rule: more than four
  * exclusive choices. A value the file holds that is not one of the presets (a
  * hand-edited `notify = 7`) is offered as its own option, so opening this panel
  * never silently rewrites it.
