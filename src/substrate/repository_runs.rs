@@ -911,8 +911,8 @@ fn joined(run: &Path) -> Result<Vec<(String, String)>, String> {
     ))
 }
 
-/// What closing `panes` leaves in the repository, when they hold the
-/// orchestrator of a team that has branches there, or the one agent of a
+/// What closing `panes` leaves in the repository, when they are the whole of
+/// a team that has branches there, or the one agent of a
 /// dispatch. Blocking.
 pub(crate) fn left_branches(
     registry: &AgentPtyRegistry,
@@ -940,11 +940,23 @@ pub(crate) fn left_branches(
     let lead = records.find(|record| is_start(record.tab_membership.as_ref()))?;
     let Some(TabMembership::Orchestration {
         orchestration_cwd: Some(project),
+        orchestration_id: team,
         ..
     }) = lead.tab_membership
     else {
         return None;
     };
+    // While another of the team runs on, it uses them.
+    let runs_on = registry.agent_records().into_iter().any(|record| {
+        let of_the_team = matches!(&record.tab_membership, Some(TabMembership::Orchestration {
+            orchestration_id, ..
+        }) if *orchestration_id == team);
+        let closes = |pane: &String| panes.contains(pane);
+        of_the_team && !record.pane_id_env.as_ref().is_some_and(closes)
+    });
+    if runs_on {
+        return None;
+    }
     let project = Path::new(&project);
     let (run, team, patterns, key) = branches_in(registry, project)?;
     let team = Team::from(&team);
@@ -1769,7 +1781,7 @@ mod tests {
         assert_eq!(own("coder 2"), first);
     }
 
-    /// Scenario: A team's orchestrator is closed. The question names the branches of its run, the base first, and that of a worker that joined later once, however often it started. Closing a worker names none.
+    /// Scenario: A team's orchestrator is closed. The question names the branches of its run, the base first, and that of a worker that joined later once, however often it started. Closing a worker names none, and neither does closing the orchestrator while a worker runs on.
     #[spec("substrate/branches/003")]
     #[test]
     fn branches_003_the_close_names_the_branches_of_the_run() {
@@ -1800,6 +1812,10 @@ mod tests {
         let coder = deck.insert_idle_member_for_test("coder", "o-1", false);
         deck.set_test_member_orchestration_cwd(&coder, run.project_dir.clone());
         assert_eq!(left_branches(&deck, &["coder".into()]), None);
+        // The coder goes on using them.
+        assert_eq!(left_branches(&deck, &["lead".into()]), None);
+        let whole = left_branches(&deck, &["lead".into(), "coder".into()]);
+        assert_eq!(whole.unwrap().branches, names);
     }
 
     /// Scenario: The lead of a team prepared from a repository lost its conversation. The deck tells it its role and its task again, from what it keeps with the run; the coder is told nothing, and neither is a lead whose folder is not a run's.

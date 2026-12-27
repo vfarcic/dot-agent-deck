@@ -1071,10 +1071,8 @@ export function stopAgentConfirmation(agent: OverviewAgent, connection: Connecti
     title: instance ? "Close this instance only?" : `Close ${name}?`,
     label: "Close agent",
     busyLabel: "Stopping…",
-    // PRD #2662: an agent in Substrate has no worktree, but closing its whole team leaves branches.
-    worktreePreview: agent.placement
-      ? group && worktreePreview({ previewWorktreeClose }, agent.daemonId, group.agents)
-      : worktreePreview({ previewWorktreeClose }, agent.daemonId, [agent]),
+    // PRD #2662: closing a whole team in Substrate leaves branches, and that is what the orchestrator's question leads with.
+    worktreePreview: worktreePreview({ previewWorktreeClose }, agent.daemonId, agent.placement && group && agent.tab.kind === "orchestration" && agent.tab.isStartRole ? group.agents : [agent]),
     action: ({ keepWorktree }: { keepWorktree: boolean }) => settle({ type: "stop_agent", deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation, ...(keepWorktree ? { keepWorktree: true } : {}) }),
     // Issue #1958: the dialog offers the box only when the preview names a worktree the deck can keep.
     keepWorktree: true,

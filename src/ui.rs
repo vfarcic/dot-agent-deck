@@ -9194,8 +9194,7 @@ fn close_preview_for_plan(
         ClosePlan::Instance { pane_id, .. } => in_substrate(pane_id),
         _ => pane_ids.iter().any(in_substrate),
     };
-    // One agent, or a worker, leaves none.
-    if pane_ids.is_empty() || (sandboxed && !matches!(plan, ClosePlan::Tab { .. })) {
+    if pane_ids.is_empty() {
         return ClosePreview {
             in_substrate: sandboxed,
             ..ClosePreview::default()
@@ -39897,6 +39896,14 @@ mod tests {
             !ids[0].is_empty() && !is_dead_slot_pane_id(&ids[0]),
             "{ids:?}"
         );
+
+        // PRD #2662: one role's close asks about that role alone, so it is
+        // told nothing of what closing the whole team leaves.
+        let one = ClosePlan::Pane {
+            pane_id: expected[1].clone(),
+            session_id: "s".into(),
+        };
+        assert_eq!(close_plan_pane_ids(&one, &tm), expected[1..2]);
 
         // The Dashboard is never closable, so a plan pointing at it yields
         // nothing to ask about rather than a panic.

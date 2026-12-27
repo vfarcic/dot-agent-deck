@@ -72,9 +72,10 @@ it("substrate/pane/001: an orchestration in Substrate keeps each role's mark aft
   check("43");
 });
 
-/// Scenario: On a deck whose agents run in Substrate, press Close on a role, then close the whole orchestration. Each question says that closing deletes the sandbox, or the sandboxes, and everything in it, and offers no worktree to keep. What the deck says of the branches the team leaves is shown with it. The same question on a deck outside a cluster says nothing of sandboxes and asks about the worktree.
+/// Scenario: On a deck whose agents run in Substrate, press Close on a role, then close the whole orchestration. Each question says that closing deletes the sandbox, or the sandboxes, and everything in it, and offers no worktree to keep. What the deck says of the branches the team leaves is shown where the question closes the whole team, the orchestrator's among them, and not where it closes one role. The same question on a deck outside a cluster says nothing of sandboxes and asks about the worktree.
 it("substrate/work/003: closing agents in Substrate says their sandboxes are deleted and offers no worktree", async () => {
-  const preview = vi.fn(async () => ({ kept: null, keepWorktree: null, leftBranches: { note: "The team's branches stay.", command: "git push" } }));
+  // As the deck answers: only a close of the whole team leaves its branches.
+  const preview = vi.fn(async (_deckId: string, panes: { paneId: string }[]) => ({ kept: null, keepWorktree: null, leftBranches: panes.length > 1 ? { note: "The team's branches stay.", command: "git push" } : null }));
   const ask = (placement: string | undefined, open: () => void) => {
     const fleet = fleetWithOrchestration().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => (agent.tab.kind === "orchestration" && placement ? { ...agent, placement } : agent)) }));
     const view = render(<AgentOverview runtime={{ ...runtime(vi.fn(), fleet), previewWorktreeClose: preview } as unknown as DeckRuntimeState} onNavigate={vi.fn()} />);
@@ -82,6 +83,7 @@ it("substrate/work/003: closing agents in Substrate says their sandboxes are del
     return view;
   };
   const closeRole = () => fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "42")).getByTestId("overview-stop-agent"));
+  const closeLead = () => fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "41")).getByTestId("overview-stop-agent"));
   const closeTeam = () => fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "42").closest<HTMLElement>(".overview-card, .overview-group")!).getByTestId("overview-close-orchestration"));
   const one = "The agent's sandbox and everything in it will be deleted.";
   const team = "The agents' sandboxes and everything in them will be deleted.";
@@ -89,6 +91,12 @@ it("substrate/work/003: closing agents in Substrate says their sandboxes are del
   let view = ask("Substrate", closeRole);
   expect(confirmation()).toHaveTextContent(one);
   expect(within(confirmation()!).queryByRole("checkbox")).toBeNull();
+  await waitFor(() => expect(confirmation()).not.toHaveTextContent("Checking"));
+  expect(preview).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("left-branches")).toBeNull();
+  view.unmount();
+  view = ask("Substrate", closeLead);
+  expect(await screen.findByTestId("left-branches")).toHaveTextContent("The team's branches stay.");
   view.unmount();
   view = ask("Substrate", closeTeam);
   expect(confirmation()).toHaveTextContent(team);
