@@ -822,14 +822,6 @@ impl AgentPtyRegistry {
             crate::doorbell_activation::LatchedRelease::Known(release) => Some(release.clone()),
             _ => None,
         };
-        if cfg!(windows)
-            && agent == Some(AgentType::Codex)
-            && released.as_ref().is_some_and(|release| {
-                !crate::doorbell_activation::codex_reads_pastes_on_windows(release)
-            })
-        {
-            return Err(crate::input_mode::ModeClause::PasteAsKeys.as_str());
-        }
         let (profile_id, staged, settle) = match &verdict {
             Activation::Go {
                 profile,
@@ -838,6 +830,14 @@ impl AgentPtyRegistry {
             } => (*profile, *staged, *settle),
             Activation::NoGo(no_go) => return Err(no_go.clause()),
         };
+        if cfg!(windows)
+            && agent == Some(AgentType::Codex)
+            && released.as_ref().is_some_and(|release| {
+                !crate::doorbell_activation::codex_reads_pastes_on_windows(release)
+            })
+        {
+            return Err(crate::input_mode::ModeClause::PasteAsKeys.as_str());
+        }
         // `Go` names the profile of the agent's own facts; the screen must
         // be read under that profile too, which it is once the evidence has
         // taken up the agent's type.
@@ -3422,5 +3422,37 @@ mod typed_supervision_tests {
             supervise_typed(progress, async { TypeOutcome::Submitted }).await,
             TypeOutcome::Submitted
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A switch that is off is the reason a person can do something about, so
+    /// it is given before the release of an old Codex.
+    #[test]
+    fn an_old_codex_with_its_doorbell_off_is_turned_off() {
+        let registry = AgentPtyRegistry::new();
+        let clause = |codex, minor| {
+            let switch = crate::doorbell_switch::DoorbellSwitch {
+                codex,
+                ..Default::default()
+            };
+            let release = semver::Version::new(0, minor, 0);
+            let latch = crate::doorbell_activation::LatchedRelease::Known(release);
+            registry
+                .typing_for(false, Some(AgentType::Codex), latch, None, &switch)
+                .err()
+        };
+        assert_eq!(clause(false, 170), Some("turned_off"));
+        // With no screen read yet, the profile is what holds one that may run.
+        let old = if cfg!(windows) {
+            "paste_as_keys"
+        } else {
+            "unknown_agent"
+        };
+        assert_eq!(clause(true, 170), Some(old));
+        assert_eq!(clause(true, 178), Some("unknown_agent"));
     }
 }

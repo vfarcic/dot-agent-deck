@@ -11475,6 +11475,113 @@ mod quota_admission_tests {
     }
 }
 
+/// PRD #2828: [`typed_prompt_refusal`] over real processes, since on Windows the
+/// deck's shim stays above the agent it started.
+#[cfg(all(test, windows))]
+mod typed_prompt_on_windows_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+
+    /// The test's folder, and the programs still to be started, each by the one
+    /// before it.
+    const CHAIN: &str = "DAD_TEST_PROMPT_CHAIN";
+
+    fn start(dir: &Path, programs: &[PathBuf]) -> Child {
+        let module = module_path!().split_once("::").unwrap().1;
+        let rest = std::iter::once(dir).chain(programs[1..].iter().map(PathBuf::as_path));
+        Command::new(&programs[0])
+            .args(["--exact", &format!("{module}::runs_the_next_program")])
+            .arg("--nocapture")
+            .env(CHAIN, std::env::join_paths(rest).unwrap())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Not a test of its own: one program of the chain. The last one says which
+    /// process it is. Each stays until the test ends it.
+    #[test]
+    fn runs_the_next_program() {
+        let Some(chain) = std::env::var_os(CHAIN) else {
+            return;
+        };
+        let chain: Vec<PathBuf> = std::env::split_paths(&chain).collect();
+        let (dir, programs) = chain.split_first().unwrap();
+        let next = (!programs.is_empty()).then(|| start(dir, programs));
+        if next.is_none() {
+            let written = dir.join("hook.tmp");
+            std::fs::write(&written, std::process::id().to_string()).unwrap();
+            std::fs::rename(&written, dir.join("hook")).unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while !dir.join("end").exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(mut next) = next {
+            let _ = next.wait();
+        }
+    }
+
+    struct Running(Child, tempfile::TempDir);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.1.path().join("end"), "");
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The refusal of a prompt whose hook is below `agents`, each a Claude Code
+    /// or the deck's shim for it, under a daemon.
+    async fn refusal_below(agents: &[&str]) -> Option<&'static str> {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for made in ["bin", "real"] {
+            std::fs::create_dir(at(made)).unwrap();
+        }
+        std::fs::write(at("bin/about-these-programs.txt"), "").unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), at("deck.exe")).unwrap();
+        std::fs::hard_link(at("deck.exe"), at("bin/claude.exe")).unwrap();
+        std::fs::copy(at("deck.exe"), at("real/claude.exe")).unwrap();
+        let programs: Vec<PathBuf> = std::iter::once(&"deck.exe")
+            .chain(agents)
+            .chain(["deck.exe"].iter())
+            .map(|name| at(name))
+            .collect();
+        let daemon = start(dir.path(), &programs);
+        let running = Running(daemon, dir);
+        let hook = running.1.path().join("hook");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !hook.exists() {
+            assert!(std::time::Instant::now() < deadline, "no hook ran");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let peer = std::fs::read_to_string(&hook).unwrap().parse().unwrap();
+        let request = serde_json::from_value(serde_json::json!({
+            "pane_id": "p", "consumer": "doorbell_hook"
+        }))
+        .unwrap();
+        let state = SharedState::default();
+        typed_prompt_refusal(&state, &request, Some(peer), Some(running.0.id()))
+            .await
+            .map(|(code, _)| code)
+    }
+
+    #[tokio::test]
+    async fn a_prompt_below_the_decks_shim_is_the_users() {
+        const SHIM: &str = "bin/claude.exe";
+        const CLAUDE: &str = "real/claude.exe";
+        assert_eq!(refusal_below(&[SHIM, CLAUDE]).await, None);
+        assert_eq!(
+            refusal_below(&[SHIM, CLAUDE, SHIM, CLAUDE]).await,
+            Some(ComponentRefusal::NestedAgent.code())
+        );
+    }
+}
+
 // PRD #42 M2/review: these tests bind a real Unix socket, chmod it via
 // `PermissionsExt`, and spawn `/bin/sh` agents — none of which exist on
 // Windows. Gate the whole block to Unix so the Windows `cargo nextest run`

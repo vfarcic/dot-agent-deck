@@ -452,18 +452,37 @@ mod of_a_process {
         }
     }
 
-    struct Codex(std::process::Child, tempfile::TempDir);
+    /// The process, the test's folder, and for the deck's shim the deck it is a
+    /// link to, which runs too.
+    struct Codex(
+        std::process::Child,
+        tempfile::TempDir,
+        Option<std::process::Child>,
+    );
 
     impl Drop for Codex {
         fn drop(&mut self) {
             // Lets a process below it end by itself, before it is waited for.
             let _ = std::fs::write(self.1.path().join("end"), "");
+            let _ = std::fs::write(self.1.path().join("deck/end"), "");
             let deadline = Instant::now() + Duration::from_secs(10);
             while matches!(self.0.try_wait(), Ok(None)) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(50));
             }
             let _ = self.0.kill();
             let _ = self.0.wait();
+            if let Some(mut deck) = self.2.take() {
+                let _ = deck.kill();
+                let _ = deck.wait();
+            }
+        }
+    }
+
+    fn wait_for(file: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !file.exists() {
+            assert!(Instant::now() < deadline, "no {}", file.display());
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -481,24 +500,20 @@ mod of_a_process {
         }
 
         /// [`Self::start_launcher`] where the launcher is the deck's shim: a
-        /// hard link in a folder a deck marked. What it starts is `real`.
+        /// hard link in a folder a deck marked, to a deck that runs. What it starts is `real`.
         fn start_shim(real: &str) -> Self {
             Self::start_above(r"bin\codex.exe", real)
         }
 
         fn start_above(launcher: &str, real: &str) -> Self {
             let codex = Self::start_with(launcher, &[], Some(real));
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while !codex.1.path().join("started").exists() {
-                assert!(Instant::now() < deadline, "the real Codex never started");
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            wait_for(&codex.1.path().join("started"));
             codex
         }
 
         fn start_with(name: &str, more: &[&str], starts: Option<&str>) -> Self {
             let dir = crate::test_temp::tempdir().unwrap();
-            for made in ["home", "repo", "real-home", "bin"] {
+            for made in ["home", "repo", "real-home", "bin", "deck"] {
                 std::fs::create_dir(dir.path().join(made)).unwrap();
             }
             let program = dir.path().join(name);
@@ -507,6 +522,19 @@ mod of_a_process {
             std::fs::hard_link(&copy, &program).unwrap();
             std::fs::write(dir.path().join("bin/about-these-programs.txt"), "").unwrap();
             let module = module_path!().split_once("::").unwrap().1;
+            let deck = name.starts_with("bin").then(|| {
+                let deck = std::process::Command::new(&copy)
+                    .args(["--exact", &format!("{module}::waits_as_codex")])
+                    .arg("--nocapture")
+                    .env(WAITS, dir.path().join("deck"))
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                wait_for(&dir.path().join("deck/started"));
+                deck
+            });
             let mut command = std::process::Command::new(&program);
             if let Some(name) = starts {
                 let real = dir.path().join("real");
@@ -528,7 +556,7 @@ mod of_a_process {
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
-            Self(child, dir)
+            Self(child, dir, deck)
         }
 
         fn write(&self, at: &str, text: &str) {
@@ -580,6 +608,22 @@ mod of_a_process {
             "[tui.keymap.list]\naccept = \"b\"\n",
         );
         assert!(matches!(codex.asked(), Err(RingKeysHold::Bound(_))));
+    }
+
+    /// What the deck knows its shim by, while the deck the shim is a link to
+    /// runs: Windows gives the name the shim was started by, not the deck's.
+    #[test]
+    fn windows_gives_a_shim_its_own_name_while_the_deck_runs() {
+        let codex = Codex::start_shim("codex-nightly.exe");
+        let shim = codex.0.id();
+        let listed = crate::platform::proc::listed_processes().unwrap();
+        let name = &listed.iter().find(|one| one.pid == shim).unwrap().program;
+        let path = crate::platform::proc::executable_of(shim).unwrap();
+        assert!(
+            name == "codex.exe" && path.ends_with("bin/codex.exe"),
+            "Windows lists the shim as {name}, at {}",
+            path.display()
+        );
     }
 
     /// The shim's own Codex home binds a letter, which a shim that counted
