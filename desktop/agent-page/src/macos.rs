@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char};
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
@@ -31,17 +32,17 @@ use wry::{
     dpi::{LogicalPosition, LogicalSize},
 };
 
+use crate::keys::Pressed;
 use crate::needs::{self, Has};
 use crate::once::{self, Once};
 use crate::protections::Boundary;
-use crate::{Bounds, Core, End, OpenError, Page};
+use crate::{Bounds, Core, End, OpenError, Page, PageId};
 
 /// The window a page is laid over.
 pub type Host<'a> = &'a dyn HasWindowHandle;
 
-/// How a page's script sends a text.
-pub(crate) const BRIDGE: &str = "Object.defineProperty(window, 'ipc', { value: Object.freeze({ \
-     postMessage: (text) => window.webkit.messageHandlers.ipc.postMessage(text) }) });";
+/// What takes a text of a page's script.
+pub(crate) const HANDLER: &str = "window.webkit.messageHandlers.ipc";
 
 thread_local! {
     static RULES: RefCell<Once<Retained<WKContentRuleList>>> = const { RefCell::new(Once::Not) };
@@ -93,6 +94,8 @@ pub(crate) struct View {
     inner: Retained<WKWebView>,
     end_process: EndProcess,
     meter: Meter,
+    /// Sees the keys pressed in the app's windows until it is removed.
+    keys: Option<Retained<AnyObject>>,
 }
 
 impl View {
@@ -165,11 +168,13 @@ impl View {
                     .setElementFullscreenEnabled(false);
             }
         }
+        let keys = watch_keys(id, &inner);
         Ok(Self {
             webview,
             inner,
             end_process,
             meter: Meter::default(),
+            keys,
         })
     }
 
@@ -208,14 +213,15 @@ impl View {
         self.webview.load_url(url)
     }
 
-    /// Calls `answered` once the page's script yields. Not through Wry, which
-    /// drops the callback of a script it is given before the page has loaded.
-    pub(crate) fn ask(&self, answered: impl Fn() + 'static) {
+    /// Runs a script of the deck's, and calls `answered` once it has run. Not
+    /// through Wry, which drops the callback of a script it is given before the
+    /// page has loaded.
+    pub(crate) fn run(&self, script: &str, answered: impl Fn() + 'static) {
         let done = RcBlock::new(move |_: *mut AnyObject, _: *mut NSError| answered());
         // SAFETY: called on the main thread; the block is copied by WebKit.
         unsafe {
             self.inner
-                .evaluateJavaScript_completionHandler(&NSString::from_str("1"), Some(&done));
+                .evaluateJavaScript_completionHandler(&NSString::from_str(script), Some(&done));
         }
     }
 
@@ -254,6 +260,92 @@ impl View {
     pub(crate) fn set_visible(&self, visible: bool) {
         let _ = self.webview.set_visible(visible);
     }
+
+    pub(crate) fn set_zoom(&self, factor: f64) {
+        let _ = self.webview.zoom(factor);
+    }
+
+    pub(crate) fn focus(&self) {
+        let _ = self.webview.focus();
+    }
+
+    pub(crate) fn has_keyboard(&self) -> bool {
+        // SAFETY: a plain getter, on the main thread.
+        let window: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.inner, window] };
+        window.is_some_and(|window| has_keyboard(&window, &self.inner))
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        if let (Some(keys), Some(event)) = (self.keys.take(), AnyClass::get(c"NSEvent")) {
+            // SAFETY: what `watch_keys` was given, removed once.
+            unsafe {
+                let () = msg_send![event, removeMonitor: &*keys];
+            }
+        }
+    }
+}
+
+/// Whether the view a window's keys go to is `page`, or in it.
+fn has_keyboard(window: &AnyObject, page: &WKWebView) -> bool {
+    // SAFETY: AppKit's own getters, on the main thread. What gets a window's keys
+    // may be the window, which is in no view.
+    unsafe {
+        let first: Option<Retained<NSObject>> = msg_send![window, firstResponder];
+        first.is_some_and(|first| {
+            first.respondsToSelector(sel!(isDescendantOf:))
+                && msg_send![&*first, isDescendantOf: page]
+        })
+    }
+}
+
+/// Takes the app's keys while the page has the keyboard. AppKit asks a monitor
+/// ahead of the window, and so ahead of the page.
+fn watch_keys(id: PageId, page: &Retained<WKWebView>) -> Option<Retained<AnyObject>> {
+    const KEY_DOWN: u64 = 1 << 10;
+    const SHIFT: usize = 1 << 17;
+    const CONTROL: usize = 1 << 18;
+    const OPTION: usize = 1 << 19;
+    const COMMAND: usize = 1 << 20;
+    const F6: u16 = 97;
+    let page = page.clone();
+    let taken = move |event: &AnyObject| {
+        // SAFETY: getters of a key event, on the main thread.
+        unsafe {
+            let window: Option<Retained<AnyObject>> = msg_send![event, window];
+            if !window.is_some_and(|window| has_keyboard(&window, &page)) {
+                return false;
+            }
+            let code: u16 = msg_send![event, keyCode];
+            let held: usize = msg_send![event, modifierFlags];
+            let types: Option<Retained<NSString>> = msg_send![event, charactersIgnoringModifiers];
+            let character = types.and_then(|types| types.to_string().chars().next());
+            if character.is_none() && code != F6 {
+                return false;
+            }
+            crate::pressed(
+                id,
+                Pressed {
+                    character: character.filter(|_| code != F6),
+                    command: held & (CONTROL | COMMAND) != 0,
+                    alt: held & OPTION != 0,
+                    shift: held & SHIFT != 0,
+                },
+            )
+        }
+    };
+    let monitor = RcBlock::new(move |event: NonNull<AnyObject>| -> *mut AnyObject {
+        // SAFETY: AppKit gives the monitor a live event.
+        if taken(unsafe { event.as_ref() }) {
+            std::ptr::null_mut()
+        } else {
+            event.as_ptr()
+        }
+    });
+    let event = AnyClass::get(c"NSEvent")?;
+    // SAFETY: AppKit copies the block, and answers what `removeMonitor:` takes.
+    unsafe { msg_send![event, addLocalMonitorForEventsMatchingMask: KEY_DOWN, handler: &*monitor] }
 }
 
 #[cfg(feature = "test-openings")]
@@ -298,6 +390,43 @@ impl View {
                     let () = msg_send![&*self.inner, mouseUp: &*event];
                 }
             }
+        }
+    }
+
+    /// Through the app, as a key of the keyboard's comes.
+    pub(crate) fn press(&self, key: crate::probe::Key) {
+        const KEY_DOWN: usize = 10;
+        const COMMAND: usize = 1 << 20;
+        let (types, code, held) = match key {
+            crate::probe::Key::Command(character) => (character.to_string(), 0u16, COMMAND),
+            // What AppKit says F6 types.
+            crate::probe::Key::F6 => ("\u{f709}".to_string(), 97, 0),
+        };
+        let types = NSString::from_str(&types);
+        let nowhere: Option<&AnyObject> = None;
+        // SAFETY: AppKit's own ways to make a key event and to hand it to the app,
+        // on the main thread.
+        unsafe {
+            let window: Option<Retained<AnyObject>> = msg_send![&*self.inner, window];
+            let number: isize = msg_send![&*window.expect("a page in a window"), windowNumber];
+            let event: Option<Retained<AnyObject>> = msg_send![
+                AnyClass::get(c"NSEvent").expect("AppKit"),
+                keyEventWithType: KEY_DOWN,
+                location: NSPoint::new(0.0, 0.0),
+                modifierFlags: held,
+                timestamp: 0f64,
+                windowNumber: number,
+                context: nowhere,
+                characters: &*types,
+                charactersIgnoringModifiers: &*types,
+                isARepeat: false,
+                keyCode: code,
+            ];
+            let app: Retained<AnyObject> = msg_send![
+                AnyClass::get(c"NSApplication").expect("AppKit"),
+                sharedApplication
+            ];
+            let () = msg_send![&*app, postEvent: &*event.expect("a key event"), atStart: false];
         }
     }
 

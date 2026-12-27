@@ -14,12 +14,21 @@ use wry::{
     ProxyConfig, ProxyEndpoint, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix,
 };
 
+use crate::keys::Pressed;
 use crate::once::{self, Once};
 use crate::protections::Boundary;
 use crate::{Bounds, Core, End, OpenError, Page};
 
+pub use gtk::Overlay;
+
 /// The overlay the app's own webview is the base of ([`overlay_over`]).
-pub type Host<'a> = &'a gtk::Overlay;
+pub type Host<'a> = &'a Overlay;
+
+/// Calls `ended` when the process of the app's own webview is gone, which the app
+/// is not told of otherwise. Its pages are over it still.
+pub fn watch_app(view: &webkit2gtk::WebView, ended: impl Fn() + 'static) {
+    view.connect_web_process_terminated(move |_, _| ended());
+}
 
 /// Puts `view`, the app's own webview, into an overlay that pages can be laid
 /// over, in the place it had in its box.
@@ -30,12 +39,13 @@ pub fn overlay_over(view: &impl IsA<gtk::Widget>) -> Option<gtk::Overlay> {
     overlay.add(view);
     parent.pack_start(&overlay, true, true, 0);
     overlay.show_all();
+    // Out of its box it lost the keyboard, which the window then has for nobody.
+    view.grab_focus();
     Some(overlay)
 }
 
-/// How a page's script sends a text.
-pub(crate) const BRIDGE: &str = "Object.defineProperty(window, 'ipc', { value: Object.freeze({ \
-     postMessage: (text) => window.webkit.messageHandlers.ipc.postMessage(text) }) });";
+/// What takes a text of a page's script.
+pub(crate) const HANDLER: &str = "window.webkit.messageHandlers.ipc";
 
 /// A selection is a clipboard of its own here.
 pub(crate) const GUARD: &str = include_str!("selection.js");
@@ -100,6 +110,22 @@ impl View {
         inner.connect_script_dialog(|_, _| true);
         let id = core.id;
         inner.connect_web_process_terminated(move |_, _| crate::end(id, End::Crashed));
+        inner.connect_key_press_event(move |_, event| {
+            let held = |mask| event.state().contains(mask);
+            let key = event.keyval();
+            let character = key.to_unicode();
+            let taken = (character.is_some() || key == gtk::gdk::keys::constants::F6)
+                && crate::pressed(
+                    id,
+                    Pressed {
+                        character,
+                        command: held(gtk::gdk::ModifierType::CONTROL_MASK),
+                        alt: held(gtk::gdk::ModifierType::MOD1_MASK),
+                        shift: held(gtk::gdk::ModifierType::SHIFT_MASK),
+                    },
+                );
+            taken.into()
+        });
         view.set_bounds(page.bounds);
         view.holder.show_all();
         Ok(view)
@@ -147,13 +173,14 @@ impl View {
         self.webview.load_url(url)
     }
 
-    /// Calls `answered` once the page's script yields. Not through Wry, which
-    /// drops the callback of a script it is given before the page has loaded.
-    pub(crate) fn ask(&self, answered: impl Fn() + 'static) {
+    /// Runs a script of the deck's, and calls `answered` once it has run. Not
+    /// through Wry, which drops the callback of a script it is given before the
+    /// page has loaded.
+    pub(crate) fn run(&self, script: &str, answered: impl Fn() + 'static) {
         let nothing: Option<&gtk::gio::Cancellable> = None;
         self.webview
             .webview()
-            .evaluate_javascript("1", None, None, nothing, move |_| answered());
+            .evaluate_javascript(script, None, None, nothing, move |_| answered());
     }
 
     pub(crate) fn end_process(&self) -> bool {
@@ -177,6 +204,18 @@ impl View {
 
     pub(crate) fn set_visible(&self, visible: bool) {
         self.holder.set_visible(visible);
+    }
+
+    pub(crate) fn set_zoom(&self, factor: f64) {
+        self.webview.webview().set_zoom_level(factor);
+    }
+
+    pub(crate) fn focus(&self) {
+        self.webview.webview().grab_focus();
+    }
+
+    pub(crate) fn has_keyboard(&self) -> bool {
+        self.webview.webview().is_focus()
     }
 }
 
@@ -205,6 +244,9 @@ unsafe extern "C" fn filtered(
 }
 
 #[cfg(feature = "test-openings")]
+use crate::probe;
+
+#[cfg(feature = "test-openings")]
 impl View {
     pub(crate) fn end_call(&self) -> &'static str {
         "webkit_web_view_terminate_web_process"
@@ -231,6 +273,36 @@ impl View {
                     (*button).state = GDK_BUTTON1_MASK;
                 }
                 gdk_event_set_device(event, mouse.to_glib_none().0);
+                gtk::ffi::gtk_main_do_event(event);
+                gdk_event_free(event);
+            }
+        }
+    }
+
+    pub(crate) fn press(&self, key: probe::Key) {
+        use gtk::gdk::ffi::*;
+        let view = self.webview.webview();
+        let window = view.window().expect("a page on the screen");
+        let seat = view.display().default_seat().expect("a seat");
+        let keyboard = seat.keyboard().expect("a keyboard");
+        let (value, held) = match key {
+            // SAFETY: a table of numbers.
+            probe::Key::Command(character) => (
+                unsafe { gdk_unicode_to_keyval(character as u32) },
+                GDK_CONTROL_MASK,
+            ),
+            probe::Key::F6 => (GDK_KEY_F6 as u32, 0),
+        };
+        for kind in [GDK_KEY_PRESS, GDK_KEY_RELEASE] {
+            // SAFETY: as in `click`.
+            unsafe {
+                let event = gdk_event_new(kind);
+                let key = event.cast::<GdkEventKey>();
+                (*key).window = window.to_glib_full();
+                (*key).time = (glib::monotonic_time() / 1000) as u32;
+                (*key).keyval = value;
+                (*key).state = held;
+                gdk_event_set_device(event, keyboard.to_glib_none().0);
                 gtk::ffi::gtk_main_do_event(event);
                 gdk_event_free(event);
             }

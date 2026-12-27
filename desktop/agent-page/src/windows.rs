@@ -1,15 +1,20 @@
 //! WebView2. Each page has a data folder of its own, and so a browser process of
 //! its own: that is what ending a page ends.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, ICoreWebView2Controller,
+};
 use webview2_com::{
-    ExecuteScriptCompletedHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler,
-    take_pwstr,
+    AcceleratorKeyPressedEventHandler, ExecuteScriptCompletedHandler, FocusChangedEventHandler,
+    ProcessFailedEventHandler, WebMessageReceivedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -22,7 +27,11 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
-use windows::core::{PWSTR, w};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VIRTUAL_KEY, VK_0, VK_ADD, VK_CONTROL, VK_F6, VK_MENU, VK_N, VK_NUMPAD0,
+    VK_OEM_MINUS, VK_OEM_PLUS, VK_SHIFT, VK_SUBTRACT,
+};
+use windows::core::{HSTRING, PWSTR};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{
     Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
@@ -31,18 +40,47 @@ use wry::{
 #[cfg(feature = "test-openings")]
 use {
     webview2_com::CallDevToolsProtocolMethodCompletedHandler,
-    windows::core::{HSTRING, PCWSTR},
+    windows::core::{PCWSTR, w},
 };
 
+use crate::keys::Pressed;
 use crate::protections::Boundary;
-use crate::{Bounds, Core, End, OpenError, Page};
+use crate::{Bounds, Core, End, OpenError, Page, PageId};
 
 /// The window a page is laid over.
 pub type Host<'a> = &'a dyn HasWindowHandle;
 
-/// How a page's script sends a text.
-pub(crate) const BRIDGE: &str = "Object.defineProperty(window, 'ipc', { value: Object.freeze({ \
-     postMessage: (text) => window.chrome.webview.postMessage(text) }) });";
+/// Calls `ended` when the app's own document went with its process, which the app
+/// is not told of otherwise. Its pages are over it still.
+pub fn watch_app(app: &ICoreWebView2Controller, ended: impl Fn() + 'static) {
+    let failed = ProcessFailedEventHandler::create(Box::new(move |_, event| {
+        // WebView2 starts any other process again, and the document stays.
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+        if let Some(event) = event {
+            // SAFETY: a getter of the event the handler is given.
+            unsafe { event.ProcessFailedKind(&mut kind)? };
+        }
+        if [
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        ]
+        .contains(&kind)
+        {
+            ended();
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: calls on a live view of the app's, on its own thread.
+    unsafe {
+        if let Ok(view) = app.CoreWebView2() {
+            let _ = view.add_ProcessFailed(&failed, &mut token);
+        }
+    }
+}
+
+/// What takes a text of a page's script.
+pub(crate) const HANDLER: &str = "window.chrome.webview";
 
 /// What this system needs beside `guard.js`.
 pub(crate) const GUARD: &str = "";
@@ -51,6 +89,7 @@ pub(crate) struct View {
     /// Dropped before the folder, which the browser holds open.
     webview: WebView,
     meter: Meter,
+    has_keyboard: Rc<Cell<bool>>,
     _folder: Folder,
 }
 
@@ -117,9 +156,11 @@ impl View {
                 )
                 .map_err(|error| failed(error.to_string()))?;
         }
+        let has_keyboard = watch_keys(id, &webview).map_err(|error| failed(error.to_string()))?;
         Ok(Self {
             webview,
             meter,
+            has_keyboard,
             _folder: folder,
         })
     }
@@ -135,15 +176,18 @@ impl View {
         self.webview.load_url(url)
     }
 
-    /// Calls `answered` once the page's script yields.
-    pub(crate) fn ask(&self, answered: impl Fn() + 'static) {
+    /// Runs a script of the deck's, and calls `answered` once it has run.
+    pub(crate) fn run(&self, script: &str, answered: impl Fn() + 'static) {
         let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, _| {
             answered();
             Ok(())
         }));
-        // SAFETY: a call on the view's own thread.
+        // SAFETY: a call on the view's own thread, with a string that outlives it.
         unsafe {
-            let _ = self.webview.webview().ExecuteScript(w!("1"), &done);
+            let _ = self
+                .webview
+                .webview()
+                .ExecuteScript(&HSTRING::from(script), &done);
         }
     }
 
@@ -164,6 +208,70 @@ impl View {
     pub(crate) fn set_visible(&self, visible: bool) {
         let _ = self.webview.set_visible(visible);
     }
+
+    pub(crate) fn set_zoom(&self, factor: f64) {
+        let _ = self.webview.zoom(factor);
+    }
+
+    pub(crate) fn focus(&self) {
+        let _ = self.webview.focus();
+    }
+
+    pub(crate) fn has_keyboard(&self) -> bool {
+        self.has_keyboard.get()
+    }
+}
+
+/// Takes the app's keys while the page has the keyboard, which WebView2 offers to
+/// the app ahead of the page. Answers whether the page has it.
+fn watch_keys(id: PageId, webview: &WebView) -> windows::core::Result<Rc<Cell<bool>>> {
+    let has_keyboard = Rc::new(Cell::new(false));
+    let mut token = 0;
+    // SAFETY: calls on the view just built, on its own thread, and in the handler
+    // on the event it is given.
+    unsafe {
+        let controller = webview.controller();
+        for (gets, is) in [(true, true), (false, false)] {
+            let has_keyboard = has_keyboard.clone();
+            let handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
+                has_keyboard.set(is);
+                Ok(())
+            }));
+            if gets {
+                controller.add_GotFocus(&handler, &mut token)?;
+            } else {
+                controller.add_LostFocus(&handler, &mut token)?;
+            }
+        }
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, event| {
+            let Some(event) = event else { return Ok(()) };
+            let (mut kind, mut key) = (COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, 0);
+            event.KeyEventKind(&mut kind)?;
+            event.VirtualKey(&mut key)?;
+            let key = VIRTUAL_KEY(key as u16);
+            let character = match key {
+                VK_OEM_PLUS | VK_ADD => Some('+'),
+                VK_OEM_MINUS | VK_SUBTRACT => Some('-'),
+                VK_0 | VK_NUMPAD0 => Some('0'),
+                VK_N => Some('n'),
+                VK_F6 => None,
+                _ => return Ok(()),
+            };
+            let held = |key: VIRTUAL_KEY| GetKeyState(key.0.into()) < 0;
+            let pressed = Pressed {
+                character,
+                command: held(VK_CONTROL),
+                alt: held(VK_MENU),
+                shift: held(VK_SHIFT),
+            };
+            if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && crate::pressed(id, pressed) {
+                event.SetHandled(true)?;
+            }
+            Ok(())
+        }));
+        controller.add_AcceleratorKeyPressed(&handler, &mut token)?;
+    }
+    Ok(has_keyboard)
 }
 
 #[cfg(feature = "test-openings")]
@@ -189,6 +297,10 @@ impl View {
             self.tell_browser(w!("Input.dispatchMouseEvent"), &mouse);
         }
     }
+
+    /// Not done: what the engine is sent this way does not come past the app, and
+    /// what the system is sent goes to whichever window is in front.
+    pub(crate) fn press(&self, _: crate::probe::Key) {}
 
     pub(crate) fn copy_all(&self) {
         for (key, command) in [("a", "selectAll"), ("c", "copy")] {

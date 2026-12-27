@@ -12,6 +12,7 @@
 //! `docs/develop/agent-page.md` has the reason for each protection and what was
 //! measured on which platform; `tests/engine` checks them on the real engine.
 
+mod keys;
 mod limits;
 #[cfg(any(target_os = "macos", test))]
 mod needs;
@@ -36,17 +37,25 @@ use std::time::Instant;
 
 use wry::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebViewBuilder};
 
+use keys::Pressed;
 use limits::{Limiter, Verdict};
 use policy::Gate;
 use protections::Protections;
 use watchdog::{Beat, Watchdog};
 
+pub use keys::Shortcut;
 pub use limits::{MAX_MESSAGE_BYTES, MAX_MESSAGES_A_SECOND, MAX_OPEN_PAGES, MAX_PAGE_MEMORY};
 pub use platform::Host;
+#[cfg(not(target_os = "macos"))]
+pub use platform::watch_app;
 #[cfg(target_os = "linux")]
-pub use platform::overlay_over;
+pub use platform::{Overlay, overlay_over};
 pub use policy::Libraries;
 pub use protections::Boundary;
+
+/// Whether this build can open a page with protections off. The app refuses to be
+/// built with one that can.
+pub const TEST_OPENINGS: bool = cfg!(feature = "test-openings");
 
 /// Runs a job on the app's main thread, later. Never at once, even when called
 /// there: a view must not be taken down inside one of its own callbacks.
@@ -55,6 +64,21 @@ pub type MainThread = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 /// One opened page. A page opened again is another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PageId(u64);
+
+impl fmt::Display for PageId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::str::FromStr for PageId {
+    type Err = std::num::ParseIntError;
+
+    /// Any number is one, whether or not a page of that id was ever open.
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
+        id.parse().map(Self)
+    }
+}
 
 /// Where a page is drawn, in logical pixels from the window's top left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,6 +100,11 @@ pub enum Event {
     Loaded,
     /// A text the page sent. See the note on trust at the top of this crate.
     Message(String),
+    /// The user pressed one of the app's keys in the page, which did not get it.
+    Shortcut(Shortcut),
+    /// The page had the keyboard and is not on the screen any more, so nothing
+    /// has it until the app gives it to something.
+    LostKeyboard,
     /// The page is over and its view is gone. Open it again to start it again.
     Ended(End),
     /// As [`Event::Ended`], but the system did not let the deck end the page's
@@ -153,6 +182,16 @@ struct Shared {
     asked: AtomicBool,
 }
 
+impl Live {
+    fn set_visible(&self, visible: bool) {
+        let had_keyboard = !visible && self.view.has_keyboard();
+        self.view.set_visible(visible);
+        if had_keyboard {
+            (self.core.events)(self.core.id, Event::LostKeyboard);
+        }
+    }
+}
+
 impl Core {
     fn is_over(&self) -> bool {
         self.shared.over.load(Relaxed)
@@ -219,6 +258,25 @@ pub mod probe {
         }
     }
 
+    /// A key of the app's, with Control or on a Mac Command held, or F6.
+    #[derive(Clone, Copy)]
+    pub enum Key {
+        Command(char),
+        F6,
+    }
+
+    /// Presses a key in the page, through the window system's own events.
+    pub fn press(id: PageId, key: Key) {
+        if let Some(page) = live(id) {
+            page.view.press(key);
+        }
+    }
+
+    /// Whether the page has the keyboard.
+    pub fn has_keyboard(id: PageId) -> bool {
+        live(id).is_some_and(|page| page.view.has_keyboard())
+    }
+
     /// Selects all of the page and copies it, as the user's keys do.
     pub fn copy_all(id: PageId) {
         if let Some(page) = live(id) {
@@ -237,7 +295,34 @@ pub fn set_bounds(id: PageId, bounds: Bounds) {
 /// dialog, menu or popover of its own is open over it.
 pub fn set_visible(id: PageId, visible: bool) {
     if let Some(page) = live(id) {
-        page.view.set_visible(visible);
+        page.set_visible(visible);
+    }
+}
+
+/// Tells the page's scripts something. **Data only**: `text` is what the
+/// functions given to `window.ipc.listen` in the page are called with, written
+/// into the call as a string, and what they answer is dropped. The page cannot
+/// put another object in the place of `window.ipc`, and a page that tampers with
+/// anything else changes what it hears itself. One that has not loaded yet hears
+/// nothing.
+pub fn tell(id: PageId, text: &str) {
+    if let Some(page) = live(id) {
+        let call = format!("window.ipc.receive({})", literal(text));
+        page.view.run(&call, || {});
+    }
+}
+
+/// Draws the page larger or smaller, as the app does itself.
+pub fn set_zoom(id: PageId, factor: f64) {
+    if let Some(page) = live(id) {
+        page.view.set_zoom(factor);
+    }
+}
+
+/// Puts the keyboard in the page.
+pub fn focus(id: PageId) {
+    if let Some(page) = live(id) {
+        page.view.focus();
     }
 }
 
@@ -359,7 +444,7 @@ fn shape<'a>(builder: WebViewBuilder<'a>, core: &Rc<Core>, page: &Page) -> WebVi
         // Not Wry's own: on macOS and Windows its handler drops what is not text,
         // or not from an address, before it could be counted, and on Linux it
         // writes an object out as text, which nested arrays make endless.
-        .with_initialization_script(platform::BRIDGE);
+        .with_initialization_script(bridge());
     if guarded {
         // In every frame, as each has a clipboard of its own.
         for script in [include_str!("guard.js"), platform::GUARD] {
@@ -370,6 +455,46 @@ fn shape<'a>(builder: WebViewBuilder<'a>, core: &Rc<Core>, page: &Page) -> WebVi
         builder = builder.with_initialization_script("window.__TAURI_INTERNALS__ = {}");
     }
     builder
+}
+
+/// How a page's scripts and the deck tell each other texts. Not writable, so it
+/// stays what the deck calls.
+fn bridge() -> String {
+    format!(
+        "(() => {{ const hears = []; Object.defineProperty(window, 'ipc', {{ value: Object.freeze({{ \
+         postMessage: (text) => {}.postMessage(text), \
+         listen: (hear) => {{ hears.push(hear); }}, \
+         receive: (text) => {{ for (const hear of hears) hear(text); }} }}) }}); }})();",
+        platform::HANDLER
+    )
+}
+
+/// `text` as a string of the page's language, with nothing in it that could end
+/// the string.
+fn literal(text: &str) -> String {
+    let mut literal = String::with_capacity(text.len() + 2);
+    literal.push('"');
+    for character in text.chars() {
+        match character {
+            '"' | '\\' => literal.extend(['\\', character]),
+            // Two of these end a line of a script, though not of JSON.
+            '\u{2028}' | '\u{2029}' | '\0'..='\u{1f}' | '\u{7f}' => {
+                literal.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            _ => literal.push(character),
+        }
+    }
+    literal.push('"');
+    literal
+}
+
+/// Acts on a key pressed in a page. Whether the page is not to get it.
+fn pressed(id: PageId, key: Pressed) -> bool {
+    let (Some(shortcut), Some(page)) = (keys::shortcut(key), live(id)) else {
+        return false;
+    };
+    (page.core.events)(id, Event::Shortcut(shortcut));
+    true
 }
 
 /// Takes one message from a page: a text of so many bytes, which is copied out of
@@ -409,7 +534,7 @@ fn end(id: PageId, why: End) {
 
 /// Hides an ended page now and drops its view later, outside its callbacks.
 fn take_down(page: &Live) {
-    page.view.set_visible(false);
+    page.set_visible(false);
     let id = page.core.id;
     (page.core.main)(Box::new(move || {
         let gone = PAGES.with_borrow_mut(|pages| pages.remove(&id));
@@ -464,12 +589,32 @@ fn beat(id: PageId) {
     }
     let beat = page.core.watchdog.borrow_mut().beat();
     match beat {
-        Beat::Ask => page.view.ask(move || {
+        Beat::Ask => page.view.run("1", move || {
             if let Some(page) = live(id) {
                 page.core.watchdog.borrow_mut().answered();
             }
         }),
         Beat::Wait => {}
         Beat::Hung => end(id, End::Unresponsive),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_for_a_page_cannot_end_the_string_it_is_in() {
+        assert_eq!(literal("Kept — 🦀"), "\"Kept — 🦀\"");
+        assert_eq!(
+            literal("\");alert(1)//\\\n\u{2028}\0"),
+            r#""\");alert(1)//\\\u000a\u2028\u0000""#
+        );
+    }
+
+    #[test]
+    fn an_id_is_read_back_from_its_text() {
+        assert_eq!(PageId(7).to_string().parse(), Ok(PageId(7)));
+        assert!("7;8".parse::<PageId>().is_err());
     }
 }
