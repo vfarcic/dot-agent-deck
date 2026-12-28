@@ -93,7 +93,7 @@ describe("Start again (PRD #2662 M9h)", () => {
     const row = await screen.findByTestId("overview-ended-role");
     expect(within(row).getAllByText(WHY)).toHaveLength(1);
     fireEvent.click(within(row).getByRole("button", { name: "Start again" }));
-    expect(await screen.findByTestId("new-agent-repository")).toHaveValue(URL);
+    await waitFor(() => expect(screen.getByTestId("new-agent-repository")).toHaveValue(URL));
     expect(api.failedStart).toHaveBeenCalledExactlyOnceWith(CLUSTER, "7");
     for (const [field, value] of [["branch", "next"], ["cpu", "4"], ["memory", ""], ["name", "widgets"], ["task", "Fix the build."]]) {
       expect(screen.getByTestId(`new-agent-${field}`)).toHaveValue(value);
@@ -128,7 +128,7 @@ describe("Start again (PRD #2662 M9h)", () => {
     render(<DeckShell runtime={runtimeOf(api, {})} initialView={{ kind: "agent", deckId: CLUSTER, agentId: "7", from: "overview" }} />);
     expect(await screen.findByTestId("start-again-7")).toHaveAccessibleName("Start again");
     fireEvent.keyDown(screen.getByTestId("start-again-7"), { key: "t" });
-    expect(await screen.findByTestId("new-agent-command")).toHaveValue("claude --model haiku");
+    await waitFor(() => expect(screen.getByTestId("new-agent-command")).toHaveValue("claude --model haiku"));
   });
 
   /** Scenario: The deck does not say that a failed start can be made again: an agent another agent asked for, a worker, or a team that was given work. Neither its row nor its pane offers Start again, and `t` does nothing. When the deck refuses to say what a start was given, the app shows why and opens no form. */
