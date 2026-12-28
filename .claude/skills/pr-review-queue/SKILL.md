@@ -327,9 +327,9 @@ Every run ends with [`code-cleanup`](../code-cleanup/SKILL.md)'s "At the end of 
 
 ## Step 10 — Close the finished units
 
-Close each unit of this run once its work is done, without being asked (the maintainer's decision of 2026-12-28, issue #3059). Check when its report arrives, and again when its PR settles. It is done when you have relayed its report and one of these holds:
+Close each unit of this run once its work is done, without being asked (the maintainer's decision of 2026-12-28, issue #3059). Check when its report arrives, and again when its PR settles. It is done when you have relayed its report and both hold:
 
-- its PR is closed, or merged; if the unit merged it, `main`'s CI run for the merge commit has also finished green;
-- the report leaves nothing for the user to answer in the unit's pane: no push, comment, approval, merge or held run waiting for their say-so.
+- its PR is merged or closed, or the report leaves nothing for the user to answer in the unit's pane: no push, comment, approval, merge or held run waiting for their say-so;
+- if the unit merged the PR, `main`'s CI run for the merge commit finished green.
 
 Every other unit stays open. Close by [`issue-queue`](../issue-queue/SKILL.md#step-11--close-the-finished-units) step 11, its rules on refusals included. A unit's own branch has no PR, so pick the units from that step's listing by the branches this run's dispatches reported. Report which you closed, which stay open, and why.
