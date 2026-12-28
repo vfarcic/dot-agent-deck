@@ -5110,6 +5110,18 @@ fn ended_role_for<'a>(
         .map(|held| &held.role)
 }
 
+/// PRD #2662 M9h: the agent of `session`'s card, when it did not start and a
+/// person may start it again.
+fn failed_to_start(ui: &UiState, snapshot: &AppState, session: &SessionState) -> Option<String> {
+    let pane = session.pane_id.as_deref()?;
+    let agent = session.agent_id.as_deref();
+    if let Some(role) = ended_role_for(ui, pane, agent, &session.incarnation) {
+        let again = role.placement.as_ref().is_some_and(|view| view.start_again);
+        return again.then(|| role.agent_id.clone());
+    }
+    snapshot.failed_start_to_repeat(pane).map(str::to_string)
+}
+
 /// The agent type a card shows: the one its agent reported, else the one its
 /// pane was started with ([`UiState::pane_declared_agent`]). `None` reads `No
 /// agent`.
@@ -7488,6 +7500,9 @@ pub enum Action {
     ManageDeck(manage_deck_view::Press),
     /// PRD #2662 M5a: open the selected card's blocked hosts (default `b`).
     OpenBlockedHosts,
+    /// PRD #2662 M9h: open New agent filled in with what the selected card's
+    /// failed start was given (default `t`).
+    StartAgain,
     /// PRD #2662 M9f: open the review of the start from a repository that
     /// waits for a person: the footer's marker, or its key.
     OpenWaitingApproval,
@@ -11869,6 +11884,11 @@ fn handle_normal_key(
     if kb.matches(KbAction::BlockedHosts, &key) && total > 0 {
         return Action::OpenBlockedHosts;
     }
+    // PRD #2662 M9h: start the selected agent again (default `t`). The
+    // dispatcher resolves the card.
+    if kb.matches(KbAction::StartAgain, &key) && total > 0 {
+        return Action::StartAgain;
+    }
     // PRD #2662 M9f: the start from a repository that waits (default `p`).
     // Needs no card.
     if kb.matches(KbAction::ReviewApproval, &key) {
@@ -15988,6 +16008,19 @@ fn dispatch_action(
                         .to_string(),
                     std::time::Instant::now(),
                 ));
+            }
+        }
+        Action::StartAgain => {
+            let session = selected_id.and_then(|sid| snapshot.sessions.get(sid));
+            let failed = session.and_then(|session| failed_to_start(ui, snapshot, session));
+            match failed {
+                Some(agent) => repository_view::open_again(ui, agent),
+                None => {
+                    ui.status_message = Some((
+                        "Start again is for what you started and what did not start.".to_string(),
+                        std::time::Instant::now(),
+                    ));
+                }
             }
         }
         Action::Blocked(press) => blocked_view::press(ui, press),
@@ -25484,7 +25517,17 @@ fn render_card_grid(
                     &session.incarnation,
                 )
             }) {
-                render_ended_role_card(frame, card_area, ended, is_selected, card_number, ui.mode);
+                let again = ended.placement.as_ref().is_some_and(|p| p.start_again);
+                let again = again.then(|| start_again_line(&ui.keybindings));
+                render_ended_role_card(
+                    frame,
+                    card_area,
+                    ended,
+                    is_selected,
+                    card_number,
+                    ui.mode,
+                    again.as_deref(),
+                );
                 ui.card_rects.push((flat_index, card_area));
                 continue;
             }
@@ -25524,6 +25567,12 @@ fn render_card_grid(
                             .start_failed_line()
                             .or_else(|| placement.kept_line())
                     })
+                    .as_deref(),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements?.failed_start_to_repeat(pane_id))
+                    .map(|_| start_again_line(&ui.keybindings))
                     .as_deref(),
                 &session
                     .pane_id
@@ -30388,10 +30437,14 @@ fn render_help_overlay(
             "  {:<16}Waiting approval",
             n(KbAction::ReviewApproval)
         )),
-        // PRD #2662 M9d: Add a deck.
-        Line::from(format!("  {:<16}Add a deck", n(KbAction::AddDeck))),
-        // PRD #2662 M9e: Remove deck, on a deck in a cluster.
-        Line::from(format!("  {:<16}Remove deck", n(KbAction::RemoveDeck))),
+        // PRD #2662 M9h: the selected agent, which did not start.
+        Line::from(format!("  {:<16}Start again", n(KbAction::StartAgain))),
+        // PRD #2662 M9d, M9e: one row for both, since a 40-row terminal has no
+        // other to spare.
+        Line::from(format!(
+            "  {:<16}Add a deck / remove deck",
+            format!("{} / {}", n(KbAction::AddDeck), n(KbAction::RemoveDeck))
+        )),
         // PRD #2905: the What's new list stays reachable after its hint is
         // dismissed. In this column, which has rows to spare for it, so the
         // overlay does not grow taller.
@@ -32908,6 +32961,9 @@ fn render_ended_role_card(
     is_selected: bool,
     card_number: Option<u8>,
     mode: UiMode,
+    // PRD #2662 M9h: what the card's Start again key is, for a role a person
+    // may start again ([`start_again_line`]).
+    again: Option<&str>,
 ) {
     let error = palette::status_color(&SessionStatus::Error);
     let title_bold = text_primary().add_modifier(Modifier::BOLD);
@@ -32976,8 +33032,17 @@ fn render_ended_role_card(
     let line = |text: String, style: Style| {
         Line::from(truncate_styled_segments(vec![(text, style)], width))
     };
-    let mut lines = vec![line(ended.reason(), Style::default().fg(error))];
-    if mark_row && let Some(mark) = &mark {
+    let mut lines = vec![line(
+        with_start_again(ended.reason(), again, rows),
+        Style::default().fg(error),
+    )];
+    if let Some(again) = again.filter(|_| rows > 1) {
+        lines.push(line(again.to_string(), text_primary()));
+    }
+    if mark_row
+        && rows > lines.len()
+        && let Some(mark) = &mark
+    {
         lines.push(line(mark.trim().to_string(), mark_style));
     }
     let output = &ended.last_output;
@@ -33000,6 +33065,21 @@ fn render_ended_role_card(
         }
     }
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// PRD #2662 M9h: how the card of an agent that did not start offers to start
+/// it again; the desktop's button says the same.
+fn start_again_line(keys: &KeybindingConfig) -> String {
+    format!("{}: Start again", keys.notation(KbAction::StartAgain))
+}
+
+/// `why` an agent did not start as the first of a card's `rows`: where that is
+/// the one row, after `again`, which a cut would hide.
+fn with_start_again(why: String, again: Option<&str>, rows: usize) -> String {
+    match again {
+        Some(again) if rows == 1 => format!("{again} · {why}"),
+        _ => why,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -33045,6 +33125,9 @@ fn render_session_card(
     // sandbox kept ([`crate::agent_pty::PlacementView::kept_line`]), the line
     // the desktop's tile shows. Only the live card grid sets it.
     start_failed: Option<&str>,
+    // PRD #2662 M9h: what the card's Start again key is ([`start_again_line`]),
+    // when a person may start the agent again.
+    again: Option<&str>,
     // PRD #2662 M9a: the agent was taken back after the deck restarted
     // ([`crate::agent_pty::PlacementView::restart_lines`]), the lines the
     // desktop's pane header shows. Only the live card grid sets them.
@@ -33497,10 +33580,14 @@ fn render_session_card(
     // reads "No agent" too, which a start that failed before the agent ran
     // always does.
     if let Some(start_failed) = start_failed {
+        let rows = usize::from(inner.height);
         attention.push((
-            start_failed.to_string(),
+            with_start_again(start_failed.to_string(), again, rows),
             Style::default().fg(palette::status_color(&SessionStatus::Error)),
         ));
+        if let Some(again) = again.filter(|_| rows > 1) {
+            attention.push((again.to_string(), text_primary()));
+        }
     }
 
     // PRD #2662 M5a: hosts the agent's network refused; `b` lists them.
@@ -34978,6 +35065,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 None,
                 None,
                 None,
+                None,
                 &[],
                 None,
             );
@@ -35055,6 +35143,7 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     now,
                     false,
+                    None,
                     None,
                     None,
                     None,
@@ -47331,6 +47420,11 @@ mod tests {
                     selected,
                     Some(2),
                     UiMode::Normal,
+                    ended
+                        .placement
+                        .as_ref()
+                        .filter(|p| p.start_again)
+                        .map(|_| "t: Start again"),
                 );
             })
             .unwrap();
@@ -49216,6 +49310,7 @@ mod tests {
                         None,
                         None,
                         None,
+                        None,
                         &[],
                         None,
                     );
@@ -49332,6 +49427,7 @@ mod tests {
                         None,
                         now,
                         false,
+                        None,
                         None,
                         None,
                         None,
@@ -49481,6 +49577,7 @@ mod tests {
                     None,
                     Utc::now(),
                     is_orchestrator,
+                    None,
                     None,
                     None,
                     None,
@@ -49755,6 +49852,74 @@ mod tests {
         assert!(stats.contains("1 error"), "{stats}");
     }
 
+    /// PRD #2662 M9h (rule 22): the card of an agent that did not start names
+    /// the key that starts it again, also where the card has one row, and no
+    /// key when a person may not start it again.
+    #[test]
+    fn a_card_whose_start_failed_offers_to_start_it_again() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let drawn = |height: u16, start_again: bool| {
+            let mut state = AppState::default();
+            let mut session = make_session(SessionStatus::Idle);
+            session.session_id = "s-7".into();
+            session.pane_id = Some("7".into());
+            state.sessions.insert(session.session_id.clone(), session);
+            let view = PlacementView {
+                link: LinkView::StartFailed,
+                start_error: Some("no room".into()),
+                start_again,
+                ..PlacementView::default()
+            };
+            state.set_pane_placement("7", "1", view);
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            let sessions: Vec<&SessionState> = state.sessions.values().collect();
+            let id = "s-7".to_string();
+            let backend = ratatui::backend::TestBackend::new(60, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_card_grid(
+                        frame,
+                        frame.area(),
+                        &mut ui,
+                        &sessions,
+                        &[&id],
+                        1,
+                        0,
+                        Utc::now(),
+                        None,
+                        Some(&state),
+                    );
+                })
+                .unwrap();
+            buffer_to_string(terminal.backend().buffer())
+        };
+        for height in [14, 5] {
+            let card = drawn(height, true);
+            assert!(card.contains("t: Start again"), "{height}: {card}");
+            assert!(card.contains("Did not start: no room"), "{height}: {card}");
+            let without = drawn(height, false);
+            assert!(!without.contains("Start again"), "{height}: {without}");
+        }
+    }
+
+    /// PRD #2662 M9h: a role that ended because it never started says why on
+    /// its card, and the key that starts its team again, also in one row.
+    #[test]
+    fn an_ended_card_that_never_started_offers_to_start_it_again() {
+        let mut ended =
+            ended_substrate_reviewer(crate::agent_pty::LinkView::StartFailed, "no room");
+        if let Some(placement) = ended.placement.as_mut() {
+            placement.start_error = Some("no room".into());
+            placement.start_again = true;
+        }
+        for height in [6, 3] {
+            let card = ended_card_text(&ended, 60, height, true);
+            assert!(card.contains("t: Start again"), "{height}: {card}");
+            assert!(card.contains("Did not start: no room"), "{height}: {card}");
+        }
+    }
+
     /// PRD #2662 M9a (rule 22): a card whose agent's start failed for good
     /// reads Error where its status goes, as the desktop's row, pane and card
     /// do, never `No agent` or the status a session it never had would give,
@@ -49785,6 +49950,7 @@ mod tests {
                         Some("Substrate · start failed"),
                         None,
                         Some("Did not start: the cluster has no room for the agent"),
+                        None,
                         &[],
                         None,
                     );
@@ -49835,6 +50001,7 @@ mod tests {
                     Utc::now(),
                     false,
                     Some(placement),
+                    None,
                     None,
                     None,
                     &[],
@@ -50288,6 +50455,7 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
+                    None,
                     None,
                     None,
                     None,

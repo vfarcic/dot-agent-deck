@@ -33,6 +33,7 @@ import { CLUSTER_SETUP_WORDS } from "../lib/clusterSetup";
 import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
 import { PullRequestBadge } from "./PullRequestBadge";
 import { OpenFleetReference, OpenPullRequest } from "../lib/githubLinks";
+import { START_AGAIN, StartAgainContext, isStartAgainKey } from "../lib/startAgain";
 import { orchestrationTitle } from "../lib/agentNames";
 import { restoreWarningText } from "../lib/restoreWarning";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath, displayText, displayTitle, displayUptime, domIdentity, rendersBlank } from "../lib/displayText";
@@ -93,7 +94,7 @@ export type OverviewAgent = Pick<
   /* PRD #2662 M5a — the row's Blocked line, and the list it opens. */
   | "blockedHosts" | "blockedLine"
   /* PRD #2662 M9h — why an agent did not start, or ended with its sandbox kept: the row says it, and it needs the user. */
-  | "startFailedLine" | "keptLine"
+  | "startFailedLine" | "keptLine" | "startAgain"
 > & {
   /**
    * HONEST, and optional exactly as `AgentSession.cwd` is. It was optional here
@@ -156,6 +157,7 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(agent.blockedLine ? { blockedLine: agent.blockedLine } : {}),
     ...(agent.startFailedLine ? { startFailedLine: agent.startFailedLine } : {}),
     ...(agent.keptLine ? { keptLine: agent.keptLine } : {}),
+    ...(agent.startAgain ? { startAgain: true } : {}),
     ...withHoldWords(inboxAttentionWords(agent.inbox)),
   };
 }
@@ -270,18 +272,20 @@ export interface OverviewGroup {
    * groups have them.
    */
   endedRoles?: EndedRole[];
+  /** The deck that lists them (PRD #2662 M9h). */
+  endedOn?: string;
 }
 
 /**
  * Issue #1965 — `groups` with each orchestration's exited roles attached, from
  * the deck's own reply.
  */
-function withEndedRoles(groups: OverviewGroup[], endedRoles: readonly EndedRole[] | undefined): OverviewGroup[] {
+function withEndedRoles(groups: OverviewGroup[], endedRoles: readonly EndedRole[] | undefined, deckId: string | undefined): OverviewGroup[] {
   if (!endedRoles?.length) return groups;
   const withRows = groups.map((group) => {
     if (group.kind !== "orchestration") return group;
     const ended = endedRolesOf(endedRoles, group.id, new Set(group.agents.map(roleSlotOf)));
-    return ended.length ? { ...group, endedRoles: ended } : group;
+    return ended.length ? { ...group, endedRoles: ended, endedOn: deckId } : group;
   });
   // An orchestration every role of which has exited has no live agent to
   // build its group from, so it gets one of its own, headed as the TUI's tab
@@ -299,6 +303,7 @@ function withEndedRoles(groups: OverviewGroup[], endedRoles: readonly EndedRole[
       subtitle: role.displayTitle ? role.orchestrationName : undefined,
       agents: [],
       endedRoles: endedRolesOf(endedRoles, id, new Set()),
+      endedOn: deckId,
     });
   }
   if (!orphaned.size) return withRows;
@@ -1364,7 +1369,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   }, [arrangedFleet]);
   const decks = useMemo(() => arrangedFleet.map((deck, at): FleetDeck => {
     const deckAgents = deck.agents.map(toOverviewAgent);
-    const groups = withEndedRoles(groupAgents(deckAgents), deck.endedRoles);
+    const groups = withEndedRoles(groupAgents(deckAgents), deck.endedRoles, deck.connection.deckId);
     const matchingAgents = filtering ? filterDashboardAgents(deckAgents, filter, overviewFilterFacts) : deckAgents;
     // Issue #1965: an exited role has no agent for a filter to match, so a
     // filtered view leaves the exited rows out; Show all brings them back.
@@ -1913,7 +1918,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const shownDecks = useMemo(() => (!needsYouRowsOnly ? decks : decks.map((deck): FleetDeck => {
     if (!deck.connected) return deck;
     const kept = deck.matchingAgents.filter(agentNeedsYou);
-    const shown = withEndedRoles(groupAgents(kept), endedNeedingYou(deck));
+    const shown = withEndedRoles(groupAgents(kept), endedNeedingYou(deck), deck.snapshot.connection.deckId);
     return {
       ...deck,
       sections: deck.groups.flatMap((group) => {
@@ -3503,7 +3508,7 @@ function OverviewGroupCard({ group, now, columns }: { group: OverviewGroup; now:
         </thead>
         <tbody className="overview-rows" role="rowgroup">
           {group.agents.map((agent) => <OverviewRow key={agentDomKey(agent)} agent={agent} hoistedCwd={hoistedCwd} now={now} columns={columns} />)}
-          {group.endedRoles?.map((role) => <EndedRoleRow key={`ended-${role.agentId}`} role={role} />)}
+          {group.endedRoles?.map((role) => <EndedRoleRow key={`ended-${role.agentId}`} role={role} deckId={group.endedOn} />)}
         </tbody>
       </table>
     </article>
@@ -3512,11 +3517,14 @@ function OverviewGroupCard({ group, now, columns }: { group: OverviewGroup; now:
 
 /**
  * Issue #1965 — an orchestration role whose agent exited: which role, the
- * `Exited` status, why, and the last lines its pane showed. A row with no
- * control: there is no terminal to open, since the role's agent is gone, so it
- * carries nothing to click. Spans every column, whichever are on screen.
+ * `Exited` status, why, and the last lines its pane showed. There is no
+ * terminal to open, since the role's agent is gone, so its one control is
+ * **Start again** (PRD #2662 M9h), on a team that did not start. Spans every
+ * column, whichever are on screen.
  */
-function EndedRoleRow({ role }: { role: EndedRole }) {
+function EndedRoleRow({ role, deckId }: { role: EndedRole; deckId?: string }) {
+  const startAgain = useContext(StartAgainContext);
+  const again = startAgain && role.startAgain && deckId !== undefined ? () => startAgain({ deckId, agentId: role.agentId }) : undefined;
   const name = displayIdentity(role.roleName, DISPLAY_LIMITS.name, `role ${role.roleIndex + 1}`);
   const reason = displayText(role.reason, DISPLAY_LIMITS.title);
   /* PRD #2662 M3: a role that ran in Substrate keeps its badge, the TUI's ended card's words. */
@@ -3529,6 +3537,11 @@ function EndedRoleRow({ role }: { role: EndedRole }) {
           {placement && <span className="placement-badge" data-testid="overview-ended-placement" title={`Ran in ${placement}`}>{placement}</span>}
           <span className="status-label status-failed">{ENDED_ROLE_WORDS.status}</span>
           <span className="overview-ended-reason">{reason}</span>
+          {again && <button type="button" className="button secondary compact start-again" data-testid="overview-ended-start-again" aria-keyshortcuts="t" onClick={again} onKeyDown={(event) => {
+            if (!isStartAgainKey(event)) return;
+            event.preventDefault();
+            again();
+          }}><kbd aria-hidden="true">t</kbd> {START_AGAIN}</button>}
         </div>
         {role.lastOutput.length > 0 && (
           <div className="overview-ended-output">
@@ -3583,6 +3596,9 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   const shownLease = shownWriteLease(agent.writeLease);
   const restoreWarningRow = restoreWarningText(agent.restoreWarning);
   const overLine = agent.startFailedLine ?? agent.keptLine;
+  /* PRD #2662 M9h: the button, or `t` with the row focused. */
+  const startAgain = useContext(StartAgainContext);
+  const again = startAgain && agent.startAgain ? () => startAgain({ deckId: agent.daemonId, agentId: agent.id }) : undefined;
   /*
     PRD #1105 M5 — the only thing this milestone adds to a card, and the limit
     is deliberate: #745's commitment is that these rows stay terminal-free, so
@@ -3680,6 +3696,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
             {restoreWarningRow && <span className="overview-restore-warning" data-testid="overview-restore-warning" title={restoreWarningRow}>{restoreWarningRow}</span>}
             {/* PRD #2662 M9h — the TUI card's line for an agent that did not start, or ended with its sandbox kept. */}
             {overLine && <span className="overview-restore-warning" data-testid="overview-over-line" title={overLine}>{overLine}</span>}
+            {again && <button type="button" className="button secondary compact start-again" data-testid="overview-start-again" aria-keyshortcuts="t" onClick={again}><kbd aria-hidden="true">t</kbd> {START_AGAIN}</button>}
             {/*
               PRD #2662 M5a — the TUI card's Blocked line, in its words: hosts
               the agent's network refused. It opens the list with the allows,
@@ -3848,6 +3865,11 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
     openAgent(agent);
   });
   const openFromRowKey = openAgent && ((event: ReactKeyboardEvent<HTMLTableRowElement>) => {
+    if (again && isStartAgainKey(event)) {
+      event.preventDefault();
+      again();
+      return;
+    }
     if (!rowKeyOpens(event)) return;
     event.preventDefault();
     openAgent(agent);

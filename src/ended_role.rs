@@ -136,7 +136,12 @@ impl EndedRole {
     /// with is the one the deck gave the pane as it closed it. Worded from
     /// the fields already on the wire, so a client older than these words
     /// shows that exit code instead.
+    ///
+    /// PRD #2662 M9h: one that never started says why, as an agent's card does.
     pub fn reason(&self) -> String {
+        if let Some(why) = self.did_not_start() {
+            return why;
+        }
         if self.link_lost() {
             return REASON_LINK_LOST.to_string();
         }
@@ -146,6 +151,9 @@ impl EndedRole {
     /// `<role> exited: <reason>`, or `<role> ended: <reason>` for a role the
     /// deck lost.
     pub fn headline(&self) -> String {
+        if let Some(why) = self.did_not_start() {
+            return format!("{}: {why}", self.role_name);
+        }
         let template = if self.link_lost() {
             HEADLINE_LINK_LOST
         } else {
@@ -154,6 +162,11 @@ impl EndedRole {
         template
             .replace("{role}", &self.role_name)
             .replace("{reason}", &self.reason())
+    }
+
+    /// Why this role never started ([`crate::agent_pty::PlacementView::start_failed_line`]).
+    fn did_not_start(&self) -> Option<String> {
+        self.placement.as_ref()?.start_failed_line()
     }
 
     /// Whether the deck lost this role's Substrate link for good, as its

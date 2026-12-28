@@ -14,7 +14,7 @@ use dot_agent_deck::daemon_client::{ClientError, DaemonClient, GatedQuery};
 use dot_agent_deck::event::{PreparedOrchestration, ProjectRole};
 use dot_agent_deck::substrate::repository::{
     PreparedRepositoryStart, READING_CLIENT_LIMIT, RepositoryAnswer, RepositorySource,
-    RepositoryStart, ResolvedRepository,
+    RepositoryStart, ResolvedRepository, StartAgain,
 };
 use dot_agent_deck::substrate::repository_review::{self as words, Review};
 use dot_agent_deck::substrate::{settings::SizeSettings, sizes};
@@ -163,19 +163,37 @@ pub(crate) async fn desktop_start_from_repository(
     approves: bool,
     command: Option<String>,
     task: Option<String>,
+    replaces: Option<String>,
 ) -> Result<StartAnswer, String> {
     crate::ensure_main_webview(&webview)?;
     let within = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
     let answer = asked(deck(&state, &deck_id).await?, within, async move |client| {
         let agent = command.map(|command| (command, None));
         client
-            .prepare_repository_start(repository, commit, &start, agent, task, approves, None)
+            .prepare_repository_start(repository, commit, &start, agent, task, approves, replaces)
             .await
     });
     Ok(match answer.await? {
         RepositoryAnswer::Prepared(prepared) => StartAnswer::Prepared(prepared),
         RepositoryAnswer::Asks(now) => StartAnswer::Review(now.into()),
     })
+}
+
+/// PRD #2662 M9h: what the failed start of `agent_id` was given, for the New
+/// agent form.
+#[tauri::command]
+pub(crate) async fn desktop_read_failed_start(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    agent_id: String,
+) -> Result<StartAgain, String> {
+    crate::ensure_main_webview(&webview)?;
+    let within = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
+    asked(deck(&state, &deck_id).await?, within, async move |client| {
+        client.read_start(agent_id).await
+    })
+    .await
 }
 
 /// The start an agent asked for that waits as request `id` with `digest`;
@@ -250,6 +268,8 @@ mod tests {
             words::APPROVED.to_string(),
             words::APPROVE_ONLY.to_string(),
             words::REVOKE.to_string(),
+            words::replaces(true).to_string(),
+            words::replaces(false).to_string(),
             words::revoked(of).replace(of, "${url}"),
             words::denied("team build").replace("team build", "${name}"),
             words::settled("team build").replace("team build", "${name}"),

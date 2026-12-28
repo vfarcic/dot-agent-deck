@@ -2260,6 +2260,36 @@ desktopScenario("substrate-start-failed", async (page) => {
   await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("no worker has room for the actor");
 });
 
+// PRD #2662 M9h — a team whose orchestrator did not start: its row says why,
+// with Start again, and Needs you counts it.
+async function teamNotStarted(page: Page): Promise<Locator> {
+  await overview(page, "docs", "&substrate=1&substrate-team=start-failed");
+  const row = page.getByTestId("overview-ended-role");
+  await expect(row).toContainText("Did not start: the cluster has no room for the agent");
+  await expect(row.getByRole("button", { name: "Start again" })).toBeVisible();
+  return row;
+}
+
+desktopScenario("substrate-start-again-row", async (page) => {
+  await teamNotStarted(page);
+  await expect(page.getByTestId("overview-needs-you-count")).toHaveText("1");
+});
+
+// New agent, filled in with what that start was given.
+desktopScenario("substrate-start-again-form", async (page) => {
+  await (await teamNotStarted(page)).getByRole("button", { name: "Start again" }).click();
+  await expect(page.getByTestId("new-agent-task")).toHaveValue("Fix the build.");
+});
+
+// Its review, scrolled to what Start closes.
+desktopScenario("substrate-start-again-review", async (page) => {
+  await (await teamNotStarted(page)).getByRole("button", { name: "Start again" }).click();
+  await expect(page.getByTestId("new-agent-task")).toHaveValue("Fix the build.");
+  const review = await reviewStart(page);
+  await expect(review.getByTestId("repository-review-closes")).toHaveText("The team that did not start is closed, with its sandboxes.");
+  await review.getByTestId("repository-review-closes").scrollIntoViewIfNeeded();
+});
+
 // PRD #2662 M9b — an agent that exited by itself, whose sandbox the deck
 // kept: the tile wears `Substrate · ended`, says `Ended:`, why and that a
 // close deletes the sandbox, and its terminal takes no input.

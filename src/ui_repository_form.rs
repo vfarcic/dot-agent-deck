@@ -16,10 +16,10 @@ use super::*;
 use crate::daemon_client::{ClientError, DaemonClient, GatedQuery};
 use crate::daemon_protocol::{TrustRequest, TrustRequestList};
 use crate::embedded_pane::DaemonLink;
-use crate::project_config::OrchestrationRoleConfig;
+use crate::project_config::{BranchPatterns, OrchestrationRoleConfig};
 use crate::substrate::repository::{
     PreparedRepositoryStart, READING_CLIENT_LIMIT, RepositoryAnswer, RepositorySource,
-    RepositoryStart, RepositoryTrust, ResolvedRepository,
+    RepositoryStart, RepositoryTrust, ResolvedRepository, StartAgain,
 };
 use crate::substrate::repository_review::{self as words, Mark, Review};
 use crate::substrate::settings::{SizeSettings, SubstrateSettingsView};
@@ -28,6 +28,10 @@ use crate::substrate::sizes;
 /// How long opening the form waits for the deck's sizes: the key press waits
 /// on it. Without them the form still opens, naming no number.
 const SIZES_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How long **Start again** waits for what the failed start was given: the key
+/// press waits on it.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long any other answer is waited for.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -271,6 +275,29 @@ impl Starts {
     }
 }
 
+/// PRD #2662 M9h: a start that failed, and what of it the form has no field
+/// for.
+struct Again {
+    agent: String,
+    team: Option<String>,
+    branches: Option<BranchPatterns>,
+}
+
+impl Again {
+    /// The review opens on the same team, its branches named as they were.
+    fn open_on(&self, review: &mut Reviewing) {
+        let mut teams = review.of.starts.iter();
+        let same = teams.position(|start| start.orchestration == self.team);
+        let Some(at) = same else { return };
+        review.at = at;
+        if let Some(named) = &self.branches
+            && let Ok(start) = words::with_branches(&review.of.starts[at], &named.base, &named.role)
+        {
+            review.of.starts[at] = start;
+        }
+    }
+}
+
 /// The form while it is open, and while the start it sent is under way: a
 /// refused start comes back to it ([`refused`]).
 pub(super) struct RepositoryForm {
@@ -285,6 +312,8 @@ pub(super) struct RepositoryForm {
     step: Step,
     /// The start an agent asked for, when this is its review.
     waiting: Option<TrustRequest>,
+    /// The failed start that this one is made in place of.
+    again: Option<Again>,
     link: Option<DaemonLink>,
     tx: mpsc::Sender<Answer>,
     rx: mpsc::Receiver<Answer>,
@@ -302,6 +331,7 @@ impl RepositoryForm {
             refusal: None,
             step: Step::Form,
             waiting: None,
+            again: None,
             link: None,
             tx,
             rx,
@@ -312,6 +342,35 @@ impl RepositoryForm {
 
     fn team(&self) -> bool {
         self.starts == Starts::Team
+    }
+
+    /// Fill it in with what the failed start of `agent` was given.
+    fn fill(&mut self, agent: String, was: StartAgain) {
+        self.starts = match (&was.orchestration, was.dispatcher) {
+            (Some(_), _) => Starts::Team,
+            (None, true) => Starts::Dispatcher,
+            (None, false) => Starts::Agent,
+        };
+        let size = was.size.unwrap_or_default();
+        for (field, value) in [
+            (Field::Repository, Some(was.repository.url)),
+            (Field::Branch, was.repository.branch),
+            (Field::Subdirectory, was.repository.subdirectory),
+            (Field::Cpu, size.cpu),
+            (Field::Memory, size.memory),
+            (Field::Name, was.name),
+            (Field::Command, was.command),
+            (Field::Task, was.task),
+        ] {
+            *self.value_mut(field) = value.unwrap_or_default();
+        }
+        self.again = Some(Again {
+            agent,
+            team: was.orchestration,
+            branches: was.branches,
+        });
+        // The keyboard on the last field, where Enter reviews.
+        self.focused = *self.fields().last().unwrap_or(&Field::Repository);
     }
 
     fn fields(&self) -> &'static [Field] {
@@ -495,6 +554,7 @@ impl RepositoryForm {
             return;
         };
         let task = self.given(Field::Task).filter(|_| self.team());
+        let replaces = self.again.as_ref().map(|again| again.agent.clone());
         self.ask(
             ANSWER_TIMEOUT,
             Answer::Prepared,
@@ -504,7 +564,7 @@ impl RepositoryForm {
                     let agent = command.map(|command| (command, None));
                     client
                         .prepare_repository_start(
-                            source, commit, &start, agent, task, approves, None,
+                            source, commit, &start, agent, task, approves, replaces,
                         )
                         .await
                 })
@@ -636,6 +696,31 @@ pub(super) fn open(ui: &mut UiState) {
     ui.mode = UiMode::RepositoryForm;
 }
 
+/// Open the form filled in with what the failed start of `agent` was given,
+/// to start it again (PRD #2662 M9h).
+pub(super) fn open_again(ui: &mut UiState, agent: String) {
+    let Some(link) = ui.substrate.link.clone() else {
+        return;
+    };
+    let id = agent.clone();
+    let asked = async { tokio::time::timeout(READ_TIMEOUT, link.client.read_start(id)).await };
+    let was = match link.runtime.block_on(asked) {
+        Ok(Ok(GatedQuery::Answered(was))) => was,
+        Ok(Ok(GatedQuery::Unsupported)) => return say(ui, words::TOO_OLD),
+        Ok(Err(ClientError::Server(why))) => return say(ui, &plain(&why)),
+        Ok(Err(other)) => return say(ui, &other.to_string()),
+        Err(_) => return say(ui, "the deck did not answer in time"),
+    };
+    open(ui);
+    if let Some(form) = ui.repository_form.as_mut() {
+        form.fill(agent, was);
+    }
+}
+
+fn say(ui: &mut UiState, why: &str) {
+    ui.status_message = Some((why.to_string(), Instant::now()));
+}
+
 /// Open the review of the oldest start from a repository that waits for a
 /// person; `false` when none does.
 pub(super) fn open_waiting(ui: &mut UiState, snapshot: &AppState) -> bool {
@@ -726,7 +811,11 @@ pub(super) fn drain(ui: &mut UiState) -> Option<Box<NewPaneRequest>> {
                     form.refusal = Some(why.to_string());
                     form.step = Step::Form;
                 } else {
-                    form.step = Step::Review(Box::new(Reviewing::new(found)));
+                    let mut review = Reviewing::new(found);
+                    if let Some(again) = &form.again {
+                        again.open_on(&mut review);
+                    }
+                    form.step = Step::Review(Box::new(review));
                 }
             }
             Answer::Read(Err(why)) => {
@@ -748,6 +837,8 @@ pub(super) fn drain(ui: &mut UiState) -> Option<Box<NewPaneRequest>> {
             Answer::Prepared(Ok(RepositoryAnswer::Prepared(prepared))) => {
                 let request = form.request(prepared)?;
                 form.step = Step::Sent;
+                // The deck closed it.
+                form.again = None;
                 ui.pending_last_command = record_candidate(&request.command);
                 ui.mode = UiMode::Normal;
                 return Some(Box::new(request));
@@ -1194,6 +1285,10 @@ fn review_rows(form: &RepositoryForm, review: &Reviewing, width: usize) -> Vec<L
         }
     }
     out.push(Line::default());
+    if let Some(again) = &form.again {
+        let closes = words::replaces(again.team.is_some());
+        out.extend(rows(" ", closes, width, text_primary()));
+    }
     let approves = match (&form.waiting, mark) {
         (Some(_), _) => words::APPROVE_ONLY,
         (None, Mark::Trusted) => words::APPROVED,

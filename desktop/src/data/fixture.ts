@@ -641,13 +641,13 @@ export const FIXTURE_UNCONFIRMED_ID = "m-oj4hazfz-5d1c2e7a90b34f61";
  * drew, a full-screen repaint. The words are the crate's (`START_FAILED_LEAD`,
  * `RESTARTED_LINE` and `UNCONFIRMED_LEAD` in `src/agent_pty.rs`).
  */
-export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Partial<Pick<AgentSession, "startFailedLine" | "keptLine" | "restartLines" | "status" | "daemonStatus">> | undefined {
+export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Partial<Pick<AgentSession, "startFailedLine" | "startAgain" | "keptLine" | "restartLines" | "status" | "daemonStatus">> | undefined {
   const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate");
   const line = (sentence: string) => `\r\n[dot-agent-deck] ${sentence}\r\n`;
   if (requested === "start-failed") {
     // The daemon's status for a start that failed for good (`map_agent` in
     // `desktop/src-tauri/src/dto.rs`): Error, as the TUI's card reads it.
-    return { transcript: line(FIXTURE_NO_ROOM), startFailedLine: `Did not start: ${FIXTURE_NO_ROOM}`, status: "failed", daemonStatus: "error" };
+    return { transcript: line(FIXTURE_NO_ROOM), startFailedLine: `Did not start: ${FIXTURE_NO_ROOM}`, startAgain: true, status: "failed", daemonStatus: "error" };
   }
   if (requested === "ended") {
     // PRD #2662 M9b: an agent that exited by itself, its sandbox kept until
@@ -1036,7 +1036,7 @@ function launcherBypassedDocsAgents(): AgentSession[] {
  * it does not reach the coder. The TUI's images run the same team (`SUBSTRATE_TEAM_CONFIG` in
  * `tests/e2e_docs_screenshots.rs`); change the two together.
  */
-export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep" | "blocked" | "missed";
+export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep" | "blocked" | "missed" | "start-failed";
 
 /** PRD #2662 M9f — what that team leaves in its repository, in the deck's words (`LeftBranches` in `src/substrate/repository.rs`). */
 export const FIXTURE_LEFT_BRANCHES = {
@@ -1058,6 +1058,7 @@ export function substrateTeamScene(): SubstrateTeamScene | undefined {
   if (sceneParam("substrate-team", "asleep")) return "asleep";
   if (sceneParam("substrate-team", "blocked")) return "blocked";
   if (sceneParam("substrate-team", "missed")) return "missed";
+  if (sceneParam("substrate-team", "start-failed")) return "start-failed";
   return undefined;
 }
 
@@ -1085,6 +1086,17 @@ function substrateTeamEndedRoles(): EndedRole[] {
     lastOutput: ["[dot-agent-deck] the agent host restarted, and the agent with it. Its sandbox was kept, with its clone and files. Close the agent to delete it."],
     placement: "Substrate · link lost",
   }));
+}
+
+/**
+ * PRD #2662 M9h — the `start-failed` scene's ended role: the orchestrator,
+ * which the cluster had no room for, in the daemon's words
+ * (`PlacementView::start_failed_line`). A person may start its team again.
+ */
+function substrateTeamNotStarted(): EndedRole[] {
+  const [seat] = substrateTeamEndedRoles();
+  const reason = `Did not start: ${FIXTURE_NO_ROOM}`;
+  return [{ ...seat, reason, headline: `${seat.roleName}: ${reason}`, lastOutput: [`[dot-agent-deck] ${FIXTURE_NO_ROOM}`], placement: "Substrate · start failed", startAgain: true }];
 }
 
 const SUBSTRATE_TEAM_ROLES = [
@@ -1117,6 +1129,7 @@ function substrateTeamBlocked(scene: SubstrateTeamScene, role: string): Pick<Age
 /** Each role's badge in the scene. */
 function substrateTeamPlacement(scene: SubstrateTeamScene, role: string): string {
   if (scene === "starting") return "Substrate · starting";
+  if (scene === "start-failed") return "Substrate";
   if (scene === "asleep") return role === "reviewer" ? "Substrate · asleep" : "Substrate";
   if (scene === "blocked" || scene === "missed") return substrateTeamBlocked(scene, role).blockedHosts ? "Substrate · blocked" : "Substrate";
   return role === "coder" ? "Substrate · reconnecting" : "Substrate";
@@ -1129,13 +1142,14 @@ function substrateTeamStarted(scene: SubstrateTeamScene): boolean {
 
 /** Whether `role` is idle at its prompt in the scene: the sleeping reviewer. */
 function substrateTeamRoleIdle(scene: SubstrateTeamScene, role: string): boolean {
-  return scene === "asleep" && role === "reviewer";
+  return scene === "start-failed" || (scene === "asleep" && role === "reviewer");
 }
 
 function substrateTeamAgents(scene: SubstrateTeamScene): AgentSession[] {
   /* With the link lost, every role has ended: the deck lists no agent of the team. */
   if (scene === "link-lost") return [];
-  return SUBSTRATE_TEAM_ROLES.map((seat, index) => {
+  const seats = SUBSTRATE_TEAM_ROLES.map((seat, index) => ({ seat, index })).filter(({ index }) => scene !== "start-failed" || index > 0);
+  return seats.map(({ seat, index }) => {
     const started = substrateTeamStarted(scene);
     const idle = substrateTeamRoleIdle(scene, seat.name);
     const placement = substrateTeamPlacement(scene, seat.name);
@@ -1928,6 +1942,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
     ...(docs ? { hostMetrics: fixtureHostMetrics("local") } : {}),
     // PRD #2662 M3: the team's roles that ended when the deck lost their links.
     ...(state === "docs" && substrateTeamScene() === "link-lost" ? { endedRoles: substrateTeamEndedRoles() } : {}),
+    ...(state === "docs" && substrateTeamScene() === "start-failed" ? { endedRoles: substrateTeamNotStarted() } : {}),
     ...(state === "docs" && onDemand === "crashed" ? { endedRoles: onDemandEndedRoles() } : {}),
   };
 }

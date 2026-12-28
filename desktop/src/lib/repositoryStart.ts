@@ -23,6 +23,10 @@ export const APPROVES = "Start approves this on this deck, for later starts too.
 export const APPROVED = "Already approved on this deck: Start starts it.";
 /** What Approve does for a start an agent asked for. */
 export const APPROVE_ONLY = "An agent asked to start this. Approve approves it on this deck, for later starts too, and tells the agent, which starts it when it tries again.";
+/** What Start also does when it starts again a team that did not start. */
+export const REPLACES_TEAM = "The team that did not start is closed, with its sandboxes.";
+/** The same for one agent. */
+export const REPLACES_AGENT = "The agent that did not start is closed.";
 export const REVOKE = "Revoke trust: agents that run now carry on, and nothing new starts from this repository until a person starts it again.";
 /** The state of a start with no approval. */
 export const NEW_STATE = "New: no person has approved it on this deck.";
@@ -87,6 +91,22 @@ export interface AskedRepositoryStart {
   task?: string;
   /** The size of each agent's sandbox, where it is not the project file's or the deck's. */
   size?: { cpu?: string; memory?: string };
+  /** The agent whose failed start this one is made in place of: the deck closes it. */
+  replaces?: string;
+}
+
+/** What a start that failed was given, as the deck kept it (`StartAgain` in `src/substrate/repository.rs`). */
+export interface FailedStart {
+  repository: AgentRepository;
+  /** The team; absent for one agent. */
+  orchestration?: string;
+  command?: string;
+  dispatcher?: boolean;
+  name?: string;
+  task?: string;
+  /** How the team's branches were named, when a person named them for that start. */
+  branches?: { base: string; role: string };
+  size?: { cpu?: string; memory?: string };
 }
 
 /** What the deck prepared, for the start that names it. */
@@ -107,6 +127,8 @@ export interface RepositoryStartApi {
   /** What waits as `request`; with `revision`, approved as it was shown at that one. */
   waiting(deckId: string, request: TrustRequest, revision?: number): Promise<ReviewedRepository>;
   revoke(deckId: string, url: string): Promise<void>;
+  /** What the failed start of `agentId` was given. */
+  failedStart(deckId: string, agentId: string): Promise<FailedStart>;
 }
 
 /** The live API, over the Tauri commands. */
@@ -118,14 +140,17 @@ export function tauriRepositoryStartApi(invoke: () => Promise<Invoke>): Reposito
     async nameBranches({ url, branch, commit }, start, base, role) {
       return (await invoke())<ReviewedStart>("desktop_name_repository_branches", { url, branch: branch ?? null, commit, start, base, role });
     },
-    async start(deckId, { repository, command, task }, commit, start, approves) {
-      return (await invoke())<RepositoryStartAnswer>("desktop_start_from_repository", { deckId, repository, commit, start, approves, command: command ?? null, task: task ?? null });
+    async start(deckId, { repository, command, task, replaces }, commit, start, approves) {
+      return (await invoke())<RepositoryStartAnswer>("desktop_start_from_repository", { deckId, repository, commit, start, approves, command: command ?? null, task: task ?? null, replaces: replaces ?? null });
     },
     async waiting(deckId, { id, digest }, revision) {
       return (await invoke())<ReviewedRepository>("desktop_review_waiting_start", { deckId, id, digest, approve: revision ?? null });
     },
     async revoke(deckId, url) {
       await (await invoke())<boolean>("desktop_revoke_repository_trust", { deckId, url });
+    },
+    async failedStart(deckId, agentId) {
+      return (await invoke())<FailedStart>("desktop_read_failed_start", { deckId, agentId });
     },
   };
 }
@@ -233,6 +258,11 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
     async waiting(deckId, request, approve) {
       if (approve !== undefined) approved();
       return resolve(deckId, { repository: { url: request.project } });
+    },
+    async failedStart(_deckId, agentId) {
+      /* The preview's team is led by agent 1. */
+      if (agentId !== "1") return { repository: { url: FIXTURE_REPOSITORY }, command: "claude", size: { memory: "16Gi" } };
+      return { repository: { url: FIXTURE_REPOSITORY }, orchestration: "build", name: "widgets", task: "Fix the build.", size: { cpu: "4" } };
     },
     async revoke() {
       revision += 1;

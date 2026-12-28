@@ -43,8 +43,8 @@ expression: buf
    │  o                  open pull request               ,               substrate connection            │    
    │  u / ctrl+u         upgrade (update badge)          b               blocked hosts                   │    
    │  u                  upgrade all daemons             p               waiting approval                │    
-   │  a / c              restart notice: list / dismiss  a               add a deck                      │    
-   │  i / x              interrupted work: list / hide   d               remove deck                     │    
+   │  a / c              restart notice: list / dismiss  t               start again                     │    
+   │  i / x              interrupted work: list / hide   a / d           add a deck / remove deck        │    
    │  pageup / pagedown  scroll focused pane                                                             │    
    │  v                  copy mode (select & copy)       updates                                         │    
    │  ?                  toggle this help                w / h           what's new: list / dismiss      │    

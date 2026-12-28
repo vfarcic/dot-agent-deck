@@ -23040,6 +23040,18 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a killed daemon (`start/022` replaces one).
 - **Platform coverage:** Unix.
 
+##### substrate/start/026 — A person starts a failed team again from its card.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_review.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** the orchestrator's card says why and `t: Start again`; `t` opens New agent filled in; the review says what is closed; Start runs the team, and the failed one is gone.
+- **Does not assert:** the desktop (`start/027`).
+- **Platform coverage:** linux.
+
+##### substrate/start/027 — What did not start is started again in the desktop app.
+- **Test:** vitest `substrate/start/027: …` in `desktop/src/StartAgain.test.tsx`; Playwright `Start again` in `desktop/e2e/new-agent.spec.ts`.
+- **Asserts:** Start again, or `t`, on the Dashboard's row and in the pane opens New agent filled in with what the start was given; the review opens on the same team with its branches named as they were and says what is closed; Start names what it replaces; it is offered only where the deck offers it, and a refusal is shown.
+- **Does not assert:** a real deck (`start/022`).
+
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
 - **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.
 - **Agent:** none.

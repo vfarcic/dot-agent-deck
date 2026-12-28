@@ -1273,6 +1273,8 @@ export interface AgentSession {
    * closes it to start over.
    */
   startFailedLine?: string;
+  /** PRD #2662 M9h: a person may start this agent, which did not start, again. */
+  startAgain?: boolean;
   /**
    * HONEST. PRD #2662 M9b — the card's line for an agent that ended without
    * being closed, whose sandbox was kept: `Ended: <why>. Its sandbox was
@@ -1417,6 +1419,8 @@ export interface EndedRole {
    * good, `Substrate` when it ended otherwise. Absent for a local role.
    */
   placement?: string;
+  /** PRD #2662 M9h: a person may start its team, which did not start, again. */
+  startAgain?: boolean;
 }
 
 export interface DeckSnapshot {

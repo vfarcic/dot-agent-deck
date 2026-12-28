@@ -28,6 +28,7 @@ import { agentTitle } from "../lib/agentNames";
 import { configActionVerb, OVERVIEW_CLOCK_TICK_MS } from "./AgentOverview";
 import { PullRequestBadge } from "./PullRequestBadge";
 import { OpenPullRequest } from "../lib/githubLinks";
+import { START_AGAIN, StartAgainContext, isStartAgainKey } from "../lib/startAgain";
 import { questionBadgeText } from "../lib/questionAge";
 import { TerminalViewport } from "./TerminalViewport";
 import { reportRefusal, type AppControls } from "../lib/appControls";
@@ -356,6 +357,32 @@ export function AgentTile({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [request]);
+  /*
+   * PRD #2662 M9h: `t` starts again an agent that did not start, from inside
+   * its tile, or from its open pane with nothing focused. Never while text is
+   * typed.
+   */
+  const startAgain = useContext(StartAgainContext);
+  const offered = startAgain !== undefined && agent.startAgain === true && !held;
+  const again = offered ? () => startAgain({ deckId: agent.daemonId, agentId: agent.id }) : undefined;
+  const pressAgain = useRef(again);
+  pressAgain.current = again;
+  useEffect(() => {
+    if (!offered) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const tileNode = tileRef.current;
+      if (!isStartAgainKey(event) || event.defaultPrevented || !tileNode) return;
+      const focused = document.activeElement;
+      if (focused instanceof Element && focused.closest("input, textarea, select, [contenteditable='true']")) return;
+      const pane = focused?.closest("[aria-modal='true']");
+      const here = focused && focused !== document.body ? tileNode.contains(focused) || (pane?.contains(tileNode) ?? false) : focusOnOpen.current;
+      if (!here) return;
+      event.preventDefault();
+      pressAgain.current?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [offered]);
 
   return (
     <article
@@ -491,6 +518,10 @@ export function AgentTile({
                 words. Display only; the tile's close is how it ends. */}
             {agent.startFailedLine && (
               <p className="agent-delivery-notice" role="status" data-testid={`start-failed-line-${agent.id}`}>{agent.startFailedLine}</p>
+            )}
+            {/* PRD #2662 M9h: New agent, filled in with what that start was given. */}
+            {again && (
+              <button type="button" className="button secondary compact start-again" data-testid={`start-again-${agent.id}`} aria-keyshortcuts="t" onClick={again}><kbd aria-hidden="true">t</kbd> {START_AGAIN}</button>
             )}
             {/* PRD #2662 M9b: the agent ended and its sandbox was kept, in the
                 TUI card's words. Display only; closing the agent deletes it. */}

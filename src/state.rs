@@ -11102,6 +11102,13 @@ impl AppState {
         self.pane_placements.get(pane_id).map(|(_, p)| p)
     }
 
+    /// PRD #2662 M9h: `pane_id`'s agent, when it did not start and a person
+    /// may start it again.
+    pub fn failed_start_to_repeat(&self, pane_id: &str) -> Option<&str> {
+        let (agent, placement) = self.pane_placements.get(pane_id)?;
+        placement.start_again.then_some(agent.as_str())
+    }
+
     /// PRD #2662 M9a, M9b: whether `pane_id`'s agent is over until it is
     /// closed: its start failed for good, or it ended with its sandbox kept
     /// ([`crate::agent_pty::PlacementView::is_over`]). Its card reads Error.

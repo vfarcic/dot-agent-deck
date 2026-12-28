@@ -47,10 +47,14 @@ const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : 
  * a click or key already under way when the text appears answers nothing. The
  * keys are the TUI's: `s` or `a`, `d`, `r`, and `b` for **Advanced**.
  */
-export function RepositoryReviewDialog({ deckName, url, read: readIt, start: startIt, revoke: revokeIt, nameBranches, onBack, onDeny }: {
+export function RepositoryReviewDialog({ deckName, url, team, closes, read: readIt, start: startIt, revoke: revokeIt, nameBranches, onBack, onDeny }: {
   deckName: string;
   /** What is read; absent for a start that waits, which the deck keeps as it was asked for. */
   url?: string;
+  /** The team it opens on, when it still has it; otherwise the project file's default. */
+  team?: string;
+  /** What Start also closes, said above what it approves. */
+  closes?: string;
   read: () => Promise<ReviewedRepository>;
   /** Start or approve what is shown; what it answers is reviewed again. */
   start: (commit: string, start: DeckRepositoryStart, approves: boolean) => Promise<ReviewedRepository | undefined>;
@@ -74,8 +78,8 @@ export function RepositoryReviewDialog({ deckName, url, read: readIt, start: sta
   const [naming, setNaming] = useState<{ base: string; role: string }>();
   const mounted = useRef(true);
   const waiting = onDeny !== undefined;
-  const latest = useRef({ readIt, onBack, waiting });
-  latest.current = { readIt, onBack, waiting };
+  const latest = useRef({ readIt, onBack, waiting, team });
+  latest.current = { readIt, onBack, waiting, team };
 
   /* One reading for the dialog's life: what is asked does not change under it. */
   useEffect(() => {
@@ -85,7 +89,8 @@ export function RepositoryReviewDialog({ deckName, url, read: readIt, start: sta
       (answer) => {
         if (!current) return;
         if (answer.starts.length === 0) throw new Error("The repository has nothing of that to start.");
-        setAt(Math.max(0, answer.starts.findIndex(({ start }) => start.default === true)));
+        const same = answer.starts.findIndex(({ start }) => start.orchestration !== undefined && start.orchestration === latest.current.team);
+        setAt(same >= 0 ? same : Math.max(0, answer.starts.findIndex(({ start }) => start.default === true)));
         setFound(answer);
       },
     ).catch((cause: unknown) => {
@@ -264,6 +269,7 @@ export function RepositoryReviewDialog({ deckName, url, read: readIt, start: sta
             {role.facts.map(fact)}
           </div>
         ))}
+        {closes !== undefined && <p className="trust-intro" data-testid="repository-review-closes">{closes}</p>}
         <p className="trust-intro" data-testid="repository-review-approves">{waiting ? APPROVE_ONLY : shown.review.mark === "trusted" ? APPROVED : APPROVES}</p>
       </div>}
       {shown && !naming && !read && <p className="trust-notice" data-testid="repository-review-read-on">{READ_ON}</p>}

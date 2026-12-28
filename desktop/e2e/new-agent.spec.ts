@@ -496,3 +496,41 @@ test.describe("the New agent flow", () => {
     await expect(opener).toBeFocused();
   });
 });
+
+test.describe("Start again (PRD #2662 M9h)", () => {
+  /** Scenario: a team's orchestrator did not start. In a wide window, the smallest one and a narrow one, its row shows Start again whole; `t` on it opens New agent over the Dashboard with the task it was given and the cursor in it, and Enter reviews it. */
+  test("a team that did not start is started again from its row", async ({ page }) => {
+    for (const [width, height] of [[1600, 1000], [1024, 680], [420, 700]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/?fixture=1&state=docs&substrate=1&substrate-team=start-failed");
+      const again = page.getByTestId("overview-ended-role").getByRole("button", { name: "Start again" });
+      await again.scrollIntoViewIfNeeded();
+      await expect(again).toBeInViewport({ ratio: 1 });
+      await again.focus();
+      await page.keyboard.press("t");
+      await expect(page.getByTestId("new-agent-task")).toBeFocused();
+      await expect(page.getByTestId("new-agent-task")).toHaveValue("Fix the build.");
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("repository-review-closes")).toContainText("The team that did not start is closed");
+    }
+  });
+
+  /** Scenario: one agent did not start and its pane is open, where the keyboard is after the start. `t` opens New agent over the pane, filled in with its command, and typing `t` there types it. */
+  test("t in the pane of an agent that did not start opens the filled-in form", async ({ page }) => {
+    await page.goto("/?fixture=1&state=docs&substrate=start-failed");
+    await page.getByTestId("overview-new-agent").click();
+    await page.getByTestId("new-agent-repository").fill("https://github.com/acme/widgets");
+    await page.getByTestId("new-agent-command").fill("claude");
+    await page.getByTestId("new-agent-start").click();
+    await expect(page.getByTestId("repository-review")).toHaveAttribute("data-keys-ready", "true");
+    await page.keyboard.press("s");
+    await expect(page.getByTestId("agent-pane-overlay").getByRole("button", { name: "Start again" })).toBeVisible();
+    await page.keyboard.press("t");
+    const command = page.getByTestId("new-agent-command");
+    await expect(command).toBeFocused();
+    await expect(command).toHaveValue("claude");
+    await page.keyboard.press("t");
+    await expect(command).toHaveValue("claudet");
+    await expect(page.getByTestId("new-agent-dialog")).toHaveCount(1);
+  });
+});

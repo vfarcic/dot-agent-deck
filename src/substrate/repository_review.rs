@@ -48,6 +48,16 @@ pub const APPROVED: &str = "Already approved on this deck: Start starts it.";
 pub const APPROVE_ONLY: &str = "An agent asked to start this. Approve approves it on this deck, \
      for later starts too, and tells the agent, which starts it when it tries again.";
 
+/// What **Start** also does when it starts again what did not start: a team,
+/// or one agent.
+pub fn replaces(team: bool) -> &'static str {
+    if team {
+        "The team that did not start is closed, with its sandboxes."
+    } else {
+        "The agent that did not start is closed."
+    }
+}
+
 /// What **Revoke trust** does.
 pub const REVOKE: &str = "Revoke trust: agents that run now carry on, and nothing new starts from \
      this repository until a person starts it again.";

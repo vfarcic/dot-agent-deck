@@ -4,7 +4,8 @@ import { LaunchCleanupError } from "../lib/actionError";
 import { CleanupWarning } from "./CleanupWarning";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { RepositoryReviewDialog } from "./RepositoryReviewDialog";
-import type { AskedRepositoryStart, DeckRepositoryStart, PreparedRepositoryStart } from "../lib/repositoryStart";
+import { REPLACES_AGENT, REPLACES_TEAM, type AskedRepositoryStart, type DeckRepositoryStart, type FailedStart, type PreparedRepositoryStart, type ReviewedRepository } from "../lib/repositoryStart";
+import type { StartAgainTarget } from "../lib/startAgain";
 import { EMPTY_REPOSITORY_START, NO_COMMAND, NO_REPOSITORY, REVIEW_FIRST, RepositoryStartFields, repositoryRequest, type DeckSizes } from "./RepositoryStartFields";
 import { Prose } from "./Prose";
 import { isNotApproved, useProjectTrustReview, type ProjectTrustView } from "../lib/projectTrust";
@@ -49,6 +50,8 @@ import type { WhatsNewRelease } from "../lib/whatsNew";
 export type NewAgentRuntime = Pick<DeckRuntimeState, "fleet" | "runAction" | "clearError"> & Required<Pick<DeckRuntimeState, "listDirectories" | "newAgentOptions">> & Pick<DeckRuntimeState, "newAgentOrchestrations" | "projectTrustState" | "approveProjectTrust" | "substrate" | "repositoryStart">;
 
 export interface NewAgentDialogProps {
+  /** PRD #2662 M9h — the failed start that `draft` was filled in from: starting closes that agent. */
+  again?: StartAgainTarget & { start: FailedStart };
   runtime: NewAgentRuntime;
   /** The deck the flow was opened from — a deck header's affordance — which the deck field preselects — and chooses — when it can take a spawn. */
   initialDeckId?: string;
@@ -289,7 +292,7 @@ function messageOf(cause: unknown): string {
  * caller left. What's new's Ask your agent shows only Command. Without one,
  * nothing here changes.
  */
-export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppeared, onNotAppeared, appearTimeoutMs = NEW_AGENT_APPEAR_TIMEOUT_MS, variant }: NewAgentDialogProps) {
+export function NewAgentDialog({ runtime, initialDeckId, draft, again, onClose, onAppeared, onNotAppeared, appearTimeoutMs = NEW_AGENT_APPEAR_TIMEOUT_MS, variant }: NewAgentDialogProps) {
   const titleId = useId();
   const commandHintId = useId();
   /** PRD #2905: what a variant hides, and the deck it is limited to. */
@@ -376,6 +379,10 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const [command, setCommand] = useState("");
   /** PRD #2662 M9a — what a start on a deck in a cluster asks for in place of a directory and a Mode. */
   const [repository, setRepository] = useState<RepositoryStart>(EMPTY_REPOSITORY_START);
+  /** PRD #2662 M9h — the failed start that this one is made in place of, until the deck has closed it. */
+  const [failed, setFailed] = useState(again);
+  /* Another deck knows nothing of it. */
+  const replacing = failed && deck?.deckId === failed.deckId ? failed : undefined;
   /** PRD #2662 M9f — what the deck reads and the review shows; absent while the form is what is up. */
   const [reviewing, setReviewing] = useState<AskedRepositoryStart>();
   const taskRef = useRef<HTMLInputElement>(null);
@@ -907,7 +914,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         setCommand(saved.command);
       }
       if (saved.repository) setRepository(saved.repository);
-      const notes = draftHasEdits(saved) ? [DRAFT_RESTORED] : [];
+      const notes = draftHasEdits(saved) && !again ? [DRAFT_RESTORED] : [];
       if (saved.deckId !== undefined) {
         const savedName = displayText(saved.deckName ?? "The daemon", DISPLAY_LIMITS.name);
         if (eligible && preselected.deckId === saved.deckId) {
@@ -1309,14 +1316,31 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setFormCleanup(undefined);
     if (missing !== undefined) return;
     const task = repository.task.trim();
-    setReviewing({ ...repositoryRequest(repository), ...(repository.starts === "team" ? (task ? { task } : {}) : { command }) });
+    setReviewing({ ...(replacing ? { replaces: replacing.agentId } : {}), ...repositoryRequest(repository), ...(repository.starts === "team" ? (task ? { task } : {}) : { command }) });
   };
 
   const repositoryApi = runtime.repositoryStart;
 
+  /** What the repository can start; the team that is started again with its branches named as they were. */
+  const readRepository = async (deckId: string, asked: AskedRepositoryStart, api: NonNullable<typeof repositoryApi>): Promise<ReviewedRepository> => {
+    const found = await api.resolve(deckId, asked);
+    const named = replacing?.start.branches;
+    const at = found.starts.findIndex(({ start }) => start.orchestration !== undefined && start.orchestration === replacing?.start.orchestration);
+    if (!named || at < 0) return found;
+    try {
+      const same = await api.nameBranches(found, found.starts[at].start, named.base, named.role);
+      return { ...found, starts: found.starts.map((one, index) => index === at ? same : one) };
+    } catch {
+      /* Its project file's names, which the review shows. */
+      return found;
+    }
+  };
+
   /** Start what the review approved: the deck fills in what a team's roles run. */
   const startReviewed = (prepared: PreparedRepositoryStart, start: DeckRepositoryStart) => {
     setReviewing(undefined);
+    /* The deck closed it. */
+    setFailed(undefined);
     if (!deck) return;
     const from = { ...repositoryRequest(repository).repository, prepared: prepared.prepared };
     if (repository.starts !== "team") {
@@ -1448,8 +1472,11 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     if (focusRequest.to === "deck") {
       deckListRef.current?.focus();
     } else if (focusRequest.to === "form") {
+      // PRD #2662 M9h: a form that is filled in already waits at its last
+      // field, as the TUI's does: Enter reviews it.
+      const last = replacing ? commandRef.current ?? taskRef.current : null;
       // A variant that hides Name starts at Command (PRD #2905).
-      (repositoryRef.current ?? nameRef.current ?? commandRef.current)?.focus();
+      (last ?? repositoryRef.current ?? nameRef.current ?? commandRef.current)?.focus();
     } else {
       if (listingState === "loading" || listingState === "idle") return;
       // With no listing there is nothing to choose, and another deck is the
@@ -1962,7 +1989,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         <RepositoryReviewDialog
           deckName={deck.name}
           url={reviewing.repository.url}
-          read={() => repositoryApi.resolve(deck.deckId, reviewing)}
+          {...(replacing ? { team: replacing.start.orchestration, closes: replacing.start.orchestration === undefined ? REPLACES_AGENT : REPLACES_TEAM } : {})}
+          read={() => readRepository(deck.deckId, reviewing, repositoryApi)}
           start={async (commit, start, approves) => {
             const answer = await repositoryApi.start(deck.deckId, reviewing, commit, start, approves);
             if ("review" in answer) return answer.review;

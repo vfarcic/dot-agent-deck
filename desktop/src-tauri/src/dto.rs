@@ -204,6 +204,9 @@ pub struct DesktopEndedRole {
     /// local role, and from a daemon that predates it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement: Option<String>,
+    /// PRD #2662 M9h: a person may start its team, which did not start, again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub start_again: bool,
 }
 
 impl From<dot_agent_deck::ended_role::EndedRole> for DesktopEndedRole {
@@ -212,6 +215,7 @@ impl From<dot_agent_deck::ended_role::EndedRole> for DesktopEndedRole {
             reason: ended.reason(),
             headline: ended.headline(),
             placement: ended.placement.as_ref().map(|p| p.badge()),
+            start_again: ended.placement.as_ref().is_some_and(|p| p.start_again),
             pane_id: ended.pane_id,
             agent_id: ended.agent_id,
             role_index: ended.role_index,
@@ -1089,6 +1093,10 @@ pub struct DesktopAgent {
     /// absent otherwise, and from a daemon predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_failed_line: Option<String>,
+    /// PRD #2662 M9h: a person may start it again
+    /// ([`dot_agent_deck::agent_pty::PlacementView::start_again`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub start_again: bool,
     /// PRD #2662 M9b: the card's line for an agent that ended without being
     /// closed, whose sandbox was kept, in the TUI card's words
     /// ([`dot_agent_deck::agent_pty::PlacementView::kept_line`]); absent
@@ -2717,6 +2725,7 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .as_ref()
             .and_then(|p| p.start_failed_line())
             .map(safe_message),
+        start_again: record.placement.as_ref().is_some_and(|p| p.start_again),
         kept_line: record
             .placement
             .as_ref()

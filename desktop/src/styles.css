@@ -1790,6 +1790,11 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 /* PRD #1790 PR C: the cell wraps for the warning alone, which takes a line of its own under the name, so the name keeps its width and the sentence is read whole. */
 .overview-agent-name:has(.overview-restore-warning) { flex-wrap: wrap; }
 .overview-restore-warning { order: 1; flex: 1 0 100%; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
+/* PRD #2662 M9h — Start again, under the row's reason, or beside an exited role's. */
+.start-again { flex: 0 0 auto; }
+.overview-agent-name > .start-again { order: 1; }
+.overview-ended-head:has(.start-again) { flex-wrap: wrap; }
+.overview-ended-head:has(.start-again) .overview-ended-reason { white-space: normal; overflow-wrap: anywhere; }
 /* PRD #2662 M5a — the row's Blocked line, which opens the blocked hosts list. */
 .overview-agent-name:has(.overview-blocked-line) { flex-wrap: wrap; }
 .overview-blocked-line { order: 1; flex: 0 1 auto; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }

@@ -22,6 +22,8 @@ import { AddDeckDialog, AddDeckOpener, type AddDeckOpening, type AddDeckStarted 
 import { chooseDeckSelection } from "./components/DeckSelector";
 import { CLUSTER_SETUP_WORDS, type AddedDeck } from "./lib/clusterSetup";
 import { SettingsSheet } from "./components/SettingsSheet";
+import { StartAgainContext, startAgainDraft, type StartAgainTarget } from "./lib/startAgain";
+import type { FailedStart } from "./lib/repositoryStart";
 import { OpenFleetReference, OpenPullRequest, linkAnswers, type FleetReferenceTarget, type LinkAnswer } from "./lib/githubLinks";
 import { isCommitUrl, isIssueUrl } from "./lib/checkedReferences";
 import { isPullRequestUrl } from "./lib/pullRequest";
@@ -671,6 +673,21 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     setWhatsNewAsking(true);
     void readWhatsNewAsk().then(open, (cause: unknown) => open({ intro: "", directory: null, problem: cause instanceof Error ? cause.message : String(cause) }));
   }, [askWhatsNewList, readWhatsNewAsk]);
+  /* PRD #2662 M9h: Start again, on the dashboard and in a pane alike. */
+  const [startAgain, setStartAgain] = useState<StartAgainTarget & { start: FailedStart }>();
+  const repositoryStart = runtime.repositoryStart;
+  const startAgainRuntime = useMemo<NewAgentRuntime | undefined>(() => (
+    whatsNewFormRuntime && repositoryStart ? { ...whatsNewFormRuntime, repositoryStart, substrate: runtime.substrate } : undefined
+  ), [repositoryStart, runtime.substrate, whatsNewFormRuntime]);
+  const startAgainAsked = useRef(false);
+  const openStartAgain = useCallback((target: StartAgainTarget) => {
+    if (!repositoryStart || startAgainAsked.current) return;
+    startAgainAsked.current = true;
+    void repositoryStart.failedStart(target.deckId, target.agentId).then(
+      (start) => setStartAgain({ ...target, start }),
+      (cause: unknown) => setTrustNotice({ message: cause instanceof Error ? cause.message : String(cause) }),
+    ).finally(() => { startAgainAsked.current = false; });
+  }, [repositoryStart]);
   const closeWhatsNewForm = useCallback(() => setWhatsNewForm(undefined), []);
   const star = useStarPrompt(runtime, setStarNotice, !whatsNew.launched);
   /**
@@ -928,10 +945,11 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const reopenWhatsNew = whatsNew.reopen;
   const whatsNewContext = useMemo(() => ({ show: () => { setOverlay("settings", false); reopenWhatsNew(); } }), [reopenWhatsNew, setOverlay]);
   /* PRD #2905 review — what every startup dialog waits behind, a list reopened from Settings (on its way or open) included; the star reminder also waits for the connection banner, What's new does not (`WhatsNewGate`). That only one of them opens at a time is each gate's `useStartupTurn`, not a condition here. */
-  const startupDialogsClear = startupNotice.launched && !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !whatsNew.reopened && !overlaysOpen.settings;
+  const startupDialogsClear = startupNotice.launched && !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !startAgain && !whatsNew.reopened && !overlaysOpen.settings;
   const starReady = !connectionBanner && startupDialogsClear;
   return (
     <WhatsNewContext.Provider value={whatsNewContext}>
+    <StartAgainContext.Provider value={startAgainRuntime ? openStartAgain : undefined}>
     <OpenPullRequest.Provider value={openPullRequest}>
     <OpenFleetReference.Provider value={openCheckedFleetReference}>
       <AddDeckOpener.Provider value={openAddDaemon}>
@@ -962,6 +980,23 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
             }}
           />
         )}
+        {startAgain && startAgainRuntime && (
+          <NewAgentDialog
+            runtime={startAgainRuntime}
+            initialDeckId={startAgain.deckId}
+            draft={startAgainDraft(startAgain.deckId, startAgain.start)}
+            again={startAgain}
+            onClose={() => setStartAgain(undefined)}
+            onAppeared={(target) => {
+              setStartAgain(undefined);
+              openAgentView(railContext, { ...target, from: "overview" });
+            }}
+            onNotAppeared={({ deckName: onDeck, agentName }) => {
+              setStartAgain(undefined);
+              setTrustNotice({ message: `Started ${agentName ? displayText(agentName, DISPLAY_LIMITS.name) : "an agent"} on ${onDeck}, but the daemon has not listed it yet.` });
+            }}
+          />
+        )}
         <StarPromptGate due={star.due} ready={starReady} onChoose={star.choose} />
         <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady} onChoose={antigravityNotice.choose} />
         {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. */}
@@ -972,6 +1007,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       </AddDeckOpener.Provider>
     </OpenFleetReference.Provider>
     </OpenPullRequest.Provider>
+    </StartAgainContext.Provider>
     </WhatsNewContext.Provider>
   );
 }

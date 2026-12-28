@@ -5810,6 +5810,7 @@ pub fn run() {
             repository_start::desktop_start_from_repository,
             repository_start::desktop_review_waiting_start,
             repository_start::desktop_revoke_repository_trust,
+            repository_start::desktop_read_failed_start,
             agent_permission::desktop_answer_agent_permission,
             star_prompt::desktop_star_prompt_launch,
             star_prompt::desktop_star_prompt_choose,

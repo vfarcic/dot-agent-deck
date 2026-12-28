@@ -65,6 +65,23 @@ command = "{coder}"
         directory::serve_as(self.files.path(), URL);
     }
 
+    /// Whether a branch is in the way of those a team's start makes.
+    fn blocks(&self, blocks: bool) {
+        let served = common::harness_temp_root().join("directory-repository/served");
+        let repository = std::fs::read_dir(served).unwrap().next().unwrap().unwrap();
+        let git = |args: &[&str]| {
+            let out = common::fixture_git(&repository.path(), self.files.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        match blocks {
+            true => git(&["branch", "deck"]),
+            false => git(&["branch", "-D", "deck"]),
+        }
+    }
+
     /// The review of the team, read to its end.
     fn reviewed(&self) -> String {
         review::review_team(&self.deck, URL, "Fix the build.");
@@ -111,6 +128,38 @@ fn trust_016_a_person_starts_a_team_from_its_review() {
     // The tab shows one role's pane; the second card is the coder's.
     repository.deck.send_keys(b"\x042");
     repository.deck.wait_for_string("coder-IS-UP");
+    let mut roles = repository.roles();
+    roles.sort();
+    assert_eq!(roles, ["coder", "lead"]);
+}
+
+/// Scenario: A person starts a team with a task in the TUI, and it does not start, as a branch is in the way. Its orchestrator's card says why and `t: Start again`; `t` opens New agent filled in with the repository, the team and the task, and the review says that the team that did not start is closed. With the branch gone, Start runs the team in a new tab, and its old one is gone.
+#[spec("substrate/start/026")]
+#[test]
+fn start_026_a_person_starts_a_failed_team_again_from_its_card() {
+    let repository = Repository::new();
+    let deck = &repository.deck;
+    repository.blocks(true);
+    repository.reviewed();
+    deck.send_keys(b"s");
+    deck.wait_for_string("Did not start:");
+    deck.wait_for_string("t: Start again");
+    deck.send_keys(b"\x041");
+    deck.send_keys(b"t");
+    deck.wait_until_grid("the filled-in form", |grid| {
+        ["New Agent", URL, "Fix the build."]
+            .iter()
+            .all(|shown| grid.contains(shown))
+    });
+    repository.blocks(false);
+    // The keyboard is on the last field, so Enter reviews.
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Commit:");
+    review::read_to_the_end(deck);
+    deck.wait_for_string("The team that did not start is closed, with its sandboxes.");
+    deck.send_keys(b"s");
+    deck.wait_for_string("lead-IS-UP");
+    deck.wait_for_absence("Did not start:");
     let mut roles = repository.roles();
     roles.sort();
     assert_eq!(roles, ["coder", "lead"]);

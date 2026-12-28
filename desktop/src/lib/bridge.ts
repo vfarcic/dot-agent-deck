@@ -530,6 +530,7 @@ export interface DesktopAgentDto {
   networkNote?: string | null;
   /** PRD #2662 M9a — the card's line for a start that failed for good, in the crate's words. */
   startFailedLine?: string | null;
+  startAgain?: boolean | null;
   /** PRD #2662 M9b — the card's line for an agent that ended with its sandbox kept, in the crate's words. */
   keptLine?: string | null;
   /** PRD #2662 M9a — the lines for an agent taken back after the deck restarted, in the crate's words. */
@@ -2354,6 +2355,7 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(typeof agent.startFailedLine === "string" && agent.startFailedLine.trim() !== ""
       ? { startFailedLine: displayText(agent.startFailedLine, DISPLAY_LIMITS.prompt) }
       : {}),
+    ...(agent.startAgain === true ? { startAgain: true } : {}),
     // PRD #2662 M9b — ended with its sandbox kept, the TUI card's line.
     ...(typeof agent.keptLine === "string" && agent.keptLine.trim() !== ""
       ? { keptLine: displayText(agent.keptLine, DISPLAY_LIMITS.prompt) }
