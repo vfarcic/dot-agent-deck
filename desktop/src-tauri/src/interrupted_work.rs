@@ -259,6 +259,6 @@ pub(crate) async fn dismiss(
     })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "interrupted_work_tests.rs"]
 mod tests;

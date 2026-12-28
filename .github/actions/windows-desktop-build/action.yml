@@ -44,7 +44,9 @@ runs:
           --output "$dir/nsis.zip" \
           "https://github.com/tauri-apps/binary-releases/releases/download/nsis-${NSIS_VERSION}/nsis-${NSIS_VERSION}.zip"
         echo "${NSIS_SHA256}  $dir/nsis.zip" | sha256sum --check --strict
-        unzip -q "$dir/nsis.zip" -d "$dir"
+        # Windows' own tar, which reads zip files. The runner's bash has no unzip,
+        # and its tar does not read them.
+        "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$dir/nsis.zip")" -C "$(cygpath -w "$dir")"
         test -f "$dir/nsis-${NSIS_VERSION}/makensis.exe"
         echo "NSIS_PATH=$(cygpath -w "$dir/nsis-${NSIS_VERSION}")" >> "$GITHUB_ENV"
     # `embedBootstrapper` (desktop/src-tauri/tauri.windows.conf.json) puts

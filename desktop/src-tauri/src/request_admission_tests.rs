@@ -194,17 +194,8 @@ struct ReplacedDeck {
 
 impl ReplacedDeck {
     fn start(tag: &str, swap_at: SwapAt, replacement: AttachResponse) -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("dad-{tag}-{}-{unique}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create the scratch dir");
-        let socket = dir.join("s");
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind the deck");
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-            .expect("restate 0o600 on the socket inode");
+        let (dir, socket) = crate::test_listener::scratch_socket(tag);
+        let listener = crate::test_listener::bind_owner_only(&socket).expect("bind the deck");
         let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
         let replacement_hellos = Arc::new(AtomicUsize::new(0));
         let replacement = capable(replacement);
@@ -216,7 +207,7 @@ impl ReplacedDeck {
                 let mut swapped = false;
                 // Held so a subscription stays open while the test reads.
                 let mut open = Vec::new();
-                while let Ok((stream, _peer)) = listener.accept().await {
+                while let Ok(stream) = listener.accept().await {
                     let (mut reader, mut writer) = stream.into_split();
                     let mut follow_on = true;
                     let mut checked = false;
@@ -535,7 +526,7 @@ async fn a_prepared_role_start_after_a_swap_sends_the_replacement_nothing() {
             .client
             .start_agent_with_prep_token(
                 StartAgentOptions {
-                    command: Some("cat".into()),
+                    command: Some(crate::test_listener::IDLE_COMMAND.into()),
                     ..role_options()
                 },
                 Some("prep-token"),

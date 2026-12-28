@@ -34,11 +34,11 @@ mod webview_boundary_tests;
 // nothing to a normal build.
 // Tests only: the held client's acting requests against a replaced daemon
 // (PRD #1666 part 2).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod request_admission_tests;
 // Tests only: an action on an agent reaches the daemon process that listed it,
 // never a same-build restart that reuses the id (PRD #1666 part 2).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod restart_binding_tests;
 #[cfg(test)]
 mod selection_capture;
@@ -57,9 +57,9 @@ mod whats_new;
 // crate's shared upgrade procedure.
 mod upgrade;
 mod upgrade_all;
-// Tests only: binding the production attach server's listener without the
-// process-umask flip (issue #1078).
-#[cfg(all(test, unix))]
+// Tests only: the endpoints and listeners test daemons serve on, on every
+// platform and without the process-umask flip (issue #1078).
+#[cfg(test)]
 mod test_listener;
 
 use std::collections::HashMap;
@@ -7976,20 +7976,17 @@ command = "configured-planner"
     ///
     /// Only the classification is exercised here; what the launch then does
     /// with it is `an_indeterminate_start_the_deck_does_not_list_is_reported_as_unconfirmed`.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_start_whose_connection_drops_is_indeterminate_and_a_refusal_is_not() {
         use dot_agent_deck::daemon_protocol::{
             AttachResponse, DAEMON_CAPABILITIES, KIND_REQ, KIND_RESP, PROTOCOL_VERSION, read_frame,
             write_frame,
         };
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().expect("a scratch dir for the socket");
-        let socket = dir.path().join("s");
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind the scripted deck");
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-            .expect("restate 0o600 on the socket inode");
+        let socket = crate::test_listener::endpoint_in(dir.path());
+        let listener =
+            crate::test_listener::bind_owner_only(&socket).expect("bind the scripted deck");
         // Each call opens its own short-lived connection, and
         // `start_prepared_role` re-handshakes before every start — so the
         // script is: hello, the start that is dropped, hello, the start that is
@@ -7997,7 +7994,7 @@ command = "configured-planner"
         let deck = tokio::spawn(async move {
             let mut answered_starts = 0usize;
             loop {
-                let Ok((stream, _peer)) = listener.accept().await else {
+                let Ok(stream) = listener.accept().await else {
                     return;
                 };
                 let (mut reader, mut writer) = stream.into_split();

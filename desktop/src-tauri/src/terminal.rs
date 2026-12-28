@@ -720,7 +720,6 @@ impl DesktopState {
     /// The scope it supplies is captured now and names this session's own deck,
     /// so the boundary stays armed and simply has nothing to object to.
     #[cfg(test)]
-    #[cfg(unix)]
     fn insert_unique_session(
         &self,
         session_id: String,
@@ -1550,6 +1549,7 @@ async fn detach_matching(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dot_agent_deck::platform::ipc::IpcListener;
 
     #[test]
     fn opaque_session_ids_are_stable_and_distinct() {
@@ -1599,7 +1599,6 @@ mod tests {
 
     /// A lease on a local deck, which holds no child and needs no ssh — enough
     /// to stand in for the one an attach takes (PRD #741 M9).
-    #[cfg(unix)]
     async fn fixture_lease() -> Arc<crate::endpoint_tunnels::TunnelLease> {
         use dot_agent_deck::daemon_client::{Endpoint, LocalEndpoint};
         crate::endpoint_tunnels::EndpointTunnels::default()
@@ -1611,13 +1610,41 @@ mod tests {
     }
 
     /// A deck to file a fixture session under, named by its socket path.
-    #[cfg(unix)]
     fn fixture_deck(path: &str) -> Endpoint {
         use dot_agent_deck::daemon_client::LocalEndpoint;
         Endpoint::Local(LocalEndpoint::at(path))
     }
 
-    #[cfg(unix)]
+    /// The writer of a session nobody reads from: no fixture session's writes
+    /// or teardown are looked at.
+    struct NoPeer(tokio::io::Sink);
+
+    impl dot_agent_deck::platform::transport::HalfCloseOnDrop for NoPeer {}
+
+    impl tokio::io::AsyncWrite for NoPeer {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            bytes: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::pin::Pin::new(&mut self.0).poll_write(cx, bytes)
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.0).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
     fn fixture_session(
         agent_id: &str,
         generation: u64,
@@ -1631,20 +1658,13 @@ mod tests {
         )
     }
 
-    #[cfg(unix)]
     fn fixture_session_on(
         endpoint: Endpoint,
         agent_id: &str,
         generation: u64,
         transport: Arc<crate::endpoint_tunnels::TunnelLease>,
     ) -> TerminalSession {
-        let (stream, _peer) = tokio::net::UnixStream::pair().unwrap();
-        // PRD #741 M3: the native split then boxed, matching what
-        // `AttachConnection::into_split` hands production — a
-        // `tokio::io::split` half here would be a fixture whose teardown
-        // differs from the real one.
-        let (_, writer) = stream.into_split();
-        let writer = TransportWriteHalf::new(writer);
+        let writer = TransportWriteHalf::new(NoPeer(tokio::io::sink()));
         TerminalSession {
             agent_id: agent_id.into(),
             endpoint,
@@ -1658,7 +1678,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn registry_keeps_only_one_session_per_agent() {
         // Every session publish revalidates against the applied selection, a
@@ -1686,7 +1705,6 @@ mod tests {
 
     /// A settings document selecting the whole fleet, with one remote row per
     /// host — the state under which two decks are observed at once.
-    #[cfg(unix)]
     fn fleet_settings(hosts: &[&str]) -> crate::settings::DesktopSettings {
         fleet_selecting(hosts, crate::settings::Selection::All)
     }
@@ -1694,7 +1712,6 @@ mod tests {
     /// The same document under an explicit selection, so a test can move the
     /// SELECTED deck without changing which decks are observed and vice versa —
     /// the two axes PRD #1105 separated.
-    #[cfg(unix)]
     fn fleet_selecting(
         hosts: &[&str],
         selection: crate::settings::Selection,
@@ -1721,7 +1738,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn row_id(index: usize) -> String {
         format!("deck00000000000{index}")
     }
@@ -1729,7 +1745,6 @@ mod tests {
     /// The endpoint the row at `index` resolves to, read off the `All` form of
     /// the same hosts — where `connectable_endpoints()` is the local deck
     /// followed by each row in order.
-    #[cfg(unix)]
     fn row_endpoint(hosts: &[&str], index: usize) -> Endpoint {
         fleet_settings(hosts)
             .connectable_endpoints()
@@ -1745,7 +1760,6 @@ mod tests {
     /// different endpoints, so the first is about the id rather than about the
     /// function answering with the selected deck whatever it is handed — which
     /// is exactly what `trusted_daemon` did and what this replaces.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_deck_id_resolves_to_its_own_observed_endpoint() {
         // Every session publish revalidates against the applied selection, a
@@ -1781,7 +1795,6 @@ mod tests {
     /// Falling back is the failure mode worth naming: it would turn a stale or
     /// forged deck id into a silent attach against whatever deck is in force —
     /// the original defect, reachable through the new parameter.
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_unobserved_deck_id_is_refused_rather_than_falling_back() {
         // Every session publish revalidates against the applied selection, a
@@ -1810,7 +1823,6 @@ mod tests {
     /// and `planner` on the local deck are the ordinary case. The registry
     /// evicted by bare agent id, so attaching the second closed the first —
     /// tearing down a pane the user was watching on another machine.
-    #[cfg(unix)]
     #[tokio::test]
     async fn the_session_registry_keeps_one_session_per_agent_per_deck() {
         // Every session publish revalidates against the applied selection, a
@@ -1870,7 +1882,6 @@ mod tests {
     /// for it. Once deck A leaves the observed set its receiver reports the
     /// channel closed, which is what switches the watcher's arm off instead of
     /// letting a closed channel complete it on every pass.
-    #[cfg(unix)]
     #[test]
     fn a_refetch_nudge_reaches_only_the_deck_it_names() {
         let state = DesktopState::default();
@@ -1920,7 +1931,6 @@ mod tests {
     /// blank start never overwrites it — and deck B, where nothing was started,
     /// offers nothing: the memory is per deck, never global. A later non-blank
     /// start on A replaces the value, and a deck that leaves the fleet keeps it.
-    #[cfg(unix)]
     #[test]
     fn the_last_command_is_remembered_per_deck_and_a_blank_one_is_not() {
         let state = DesktopState::default();
@@ -1948,7 +1958,6 @@ mod tests {
     }
 
     /// `detach_agent_on` ends one deck's `planner` and leaves the other's.
-    #[cfg(unix)]
     #[tokio::test]
     async fn detaching_one_decks_agent_leaves_the_other_decks_namesake() {
         // Every session publish revalidates against the applied selection, a
@@ -1979,7 +1988,6 @@ mod tests {
     }
 
     /// Scenario: one deck holds two terminal sessions for agent `planner` — one attached on the daemon process `a` before a same-build restart, one on its successor `b`. Detaching `a`'s agent, as a stop on it or a stale card's open does, ends only `a`'s session and leaves `b`'s terminal open.
-    #[cfg(unix)]
     #[tokio::test]
     async fn handshake_013_detaching_an_agent_leaves_a_successors_namesake() {
         let _selection = crate::dto::SELECTION_LOCK.lock().await;
@@ -2011,7 +2019,6 @@ mod tests {
     /// `retarget_selection` used to detach everything whenever the selected deck
     /// moved; what ends a session now is its deck leaving the set this app
     /// connects to, because that is when its transport and its watcher go.
-    #[cfg(unix)]
     #[tokio::test]
     async fn only_the_departed_decks_sessions_are_detached() {
         // Every session publish revalidates against the applied selection, a
@@ -2047,7 +2054,6 @@ mod tests {
 
     /// `detach_deck` ends one deck's sessions — what Stop/Replace daemon does —
     /// and no other deck's.
-    #[cfg(unix)]
     #[tokio::test]
     async fn detaching_one_deck_leaves_every_other_decks_sessions() {
         // Every session publish revalidates against the applied selection, a
@@ -2089,7 +2095,6 @@ mod tests {
     /// way" trap. This one moves the SELECTED deck while the session's deck
     /// stays observed, which is exactly the case the two rules disagree about:
     /// the old one tore the pane down, the new one keeps it.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_selection_move_keeps_a_still_observed_decks_terminal() {
         // Every session publish revalidates against the applied selection, a
@@ -2139,7 +2144,6 @@ mod tests {
     /// `if moved` gate could not see at all. Its transport is about to be
     /// retained away and its watcher ended, so there is nothing left for the
     /// stream to ride on.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_deck_leaving_the_fleet_loses_its_terminal_without_the_selection_moving() {
         // Every session publish revalidates against the applied selection, a
@@ -2186,7 +2190,6 @@ mod tests {
     /// What a save's deck work does once the save has published its settings:
     /// [`crate::apply_selection`] minus the watcher start and the emit, which
     /// need a running app.
-    #[cfg(unix)]
     async fn put_published_in_force(state: &DesktopState) -> Option<bool> {
         let mut applied = state.saved_selections.in_order().await;
         crate::retarget_to_published(state, &mut applied).await
@@ -2205,7 +2208,6 @@ mod tests {
     /// to finish before the older one resumes, which is the interleaving the
     /// issue names: without ordering, the older save's stale deck set is
     /// applied last and tears down what the newer one kept.
-    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn an_older_save_paused_in_its_detach_does_not_undo_a_newer_save() {
         let _selection = crate::dto::SELECTION_LOCK.lock().await;
@@ -2337,7 +2339,6 @@ mod tests {
     /// went to another machine's same-id agent, and under the daemon's
     /// viewer size policy that reflows its PTY and every other client
     /// watching it.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_resize_reaches_the_deck_its_session_was_attached_over() {
         // Every session publish revalidates against the applied selection, a
@@ -2452,35 +2453,34 @@ mod tests {
     /// Point this test's LOCAL deck at `socket` and bind a listener on it,
     /// owner-only. The local deck moves back when the returned guard drops.
     ///
-    /// The 0o600 restatement is `daemon_bridge`'s `bind_trusted` reason
-    /// verbatim: the client refuses a socket the ambient umask left group- or
-    /// world-accessible, and flipping the process umask around `bind(2)` is the
-    /// wrong tool in a shared-process test run.
-    #[cfg(unix)]
+    /// Bound as [`crate::test_listener`] says: the client refuses a socket the
+    /// ambient umask left group- or world-accessible, and flipping the process
+    /// umask around `bind(2)` is the wrong tool in a shared-process test run.
     fn bind_local_deck(
         socket: &std::path::Path,
     ) -> (
-        tokio::net::UnixListener,
+        IpcListener,
         crate::local_deck::test_override::LocalDeckOverride,
     ) {
-        use std::os::unix::fs::PermissionsExt;
         let local_deck = crate::local_deck::test_override::point_local_deck_at(socket);
-        let listener = tokio::net::UnixListener::bind(socket).expect("bind the scripted deck");
-        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
-            .expect("restate 0o600 on the socket inode");
+        let listener =
+            crate::test_listener::bind_owner_only(socket).expect("bind the scripted deck");
         (listener, local_deck)
     }
 
     /// A short socket path in a fresh temp dir. Deliberately short — a Unix
     /// socket path is capped near 100 bytes and a long temp root silently
     /// fails to bind.
-    #[cfg(unix)]
     fn scratch_socket(tag: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::Builder::new()
-            .prefix(tag)
-            .tempdir_in("/tmp")
-            .expect("a scratch dir for the socket");
-        let socket = dir.path().join("s");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(tag);
+        let dir = if cfg!(windows) {
+            builder.tempdir()
+        } else {
+            builder.tempdir_in("/tmp")
+        }
+        .expect("a scratch dir for the socket");
+        let socket = crate::test_listener::endpoint_in(dir.path());
         (dir, socket)
     }
 
@@ -2491,7 +2491,6 @@ mod tests {
     /// other side of the split this milestone made. So a channel that drops
     /// what it is handed is not a stub standing in for a tested thing; it is
     /// the whole of what this code path uses.
-    #[cfg(unix)]
     fn fixture_channel() -> Channel<Response> {
         Channel::new(|_body: tauri::ipc::InvokeResponseBody| Ok(()))
     }
@@ -2501,7 +2500,6 @@ mod tests {
     /// detached, which removes the session record first. Either way the deck's
     /// held handshake is gone by the time the End event is published, so a
     /// reopen it prompts handshakes afresh, and the session is forgotten.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_stream_end_distrusts_its_deck_before_it_is_published() {
         use dot_agent_deck::daemon_protocol::AttachResponse;
@@ -2580,13 +2578,11 @@ mod tests {
     /// anything has distrusted the deck the tile reopens on another channel.
     /// The reopen is refused, naming both protocols, and the replacement is
     /// sent no attach — the held handshake does not admit it.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_reopen_on_still_held_trust_checks_the_protocol_on_its_own_attach() {
         use dot_agent_deck::daemon_protocol::{
             AttachResponse, KIND_REQ, KIND_RESP, PROTOCOL_VERSION,
         };
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::atomic::AtomicUsize;
         use std::time::Duration;
 
@@ -2624,13 +2620,12 @@ mod tests {
         );
 
         std::fs::remove_file(&socket).unwrap();
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let listener = crate::test_listener::bind_owner_only(&socket).unwrap();
         let admissions = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&admissions);
         let replacement = tokio::spawn(async move {
             let mut streams = Vec::new();
-            while let Ok((stream, _)) = listener.accept().await {
+            while let Ok(stream) = listener.accept().await {
                 let (reader, writer) = stream.into_split();
                 let mut reader =
                     dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
@@ -2698,11 +2693,9 @@ mod tests {
     /// replacement is sent no attach. With Connect anyway chosen for the
     /// session, the same reopen attaches on its checked connection, while a
     /// replacement on the next protocol is still refused with no attach.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_reopen_against_a_contract_break_is_refused_as_connect_refuses_it() {
         use dot_agent_deck::daemon_protocol::{AttachResponse, KIND_REQ, KIND_RESP};
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::atomic::AtomicUsize;
         use std::time::Duration;
 
@@ -2744,15 +2737,14 @@ mod tests {
             }
 
             std::fs::remove_file(&socket).unwrap();
-            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let listener = crate::test_listener::bind_owner_only(&socket).unwrap();
             let admissions = Arc::new(AtomicUsize::new(0));
             let count = Arc::clone(&admissions);
             let unchecked = Arc::new(AtomicUsize::new(0));
             let unchecked_count = Arc::clone(&unchecked);
             let replacement = tokio::spawn(async move {
                 let mut streams = Vec::new();
-                while let Ok((stream, _)) = listener.accept().await {
+                while let Ok(stream) = listener.accept().await {
                     let (reader, writer) = stream.into_split();
                     let mut reader =
                         dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
@@ -2848,13 +2840,11 @@ mod tests {
     }
 
     /// Scenario: With cached-handshake age pinned to zero at its actual lookup, a terminal reaches EOF and its daemon socket is replaced before watcher invalidation. Reopening must refuse a different protocol with zero attach requests; the same-protocol control must really reopen a terminal stream, and cache expiry cannot satisfy either case.
-    #[cfg(unix)]
     #[tokio::test]
     async fn terminal_reopen_after_eof_rechecks_protocol_before_cached_trust() {
         use dot_agent_deck::daemon_protocol::{
             AttachResponse, KIND_REQ, KIND_RESP, PROTOCOL_VERSION,
         };
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::atomic::AtomicUsize;
         use std::time::Duration;
 
@@ -2906,15 +2896,14 @@ mod tests {
             // a fix at this EOF boundary or at reopen can satisfy the pin.
             terminal_stream_ended(&state, &first.result.session_id, first.result.generation).await;
             std::fs::remove_file(&socket).unwrap();
-            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let listener = crate::test_listener::bind_owner_only(&socket).unwrap();
             let admissions = Arc::new(AtomicUsize::new(0));
             let count = Arc::clone(&admissions);
             let hellos = Arc::new(AtomicUsize::new(0));
             let hello_count = Arc::clone(&hellos);
             let replacement = tokio::spawn(async move {
                 let mut streams = Vec::new();
-                while let Ok((stream, _)) = listener.accept().await {
+                while let Ok(stream) = listener.accept().await {
                     let (reader, writer) = stream.into_split();
                     let mut reader =
                         dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
@@ -3000,7 +2989,6 @@ mod tests {
 
     /// A `Hello` reply this build classifies as `Connected`, so
     /// `require_compatible()` passes.
-    #[cfg(unix)]
     fn matching_hello() -> dot_agent_deck::daemon_protocol::AttachResponse {
         use dot_agent_deck::daemon_protocol::{AttachResponse, PROTOCOL_VERSION};
         let mut reply = AttachResponse::hello(PROTOCOL_VERSION)
@@ -3013,17 +3001,14 @@ mod tests {
     /// The daemon process every scripted deck's `Hello` names
     /// ([`matching_hello`]), so a terminal opened on one of its cards is bound
     /// to it (PRD #1666 part 2, G-fix5).
-    #[cfg(unix)]
     const FIXTURE_PROCESS: &str = "fixture-process";
 
-    #[cfg(unix)]
     fn fixture_incarnation() -> Incarnation {
         Incarnation::from(Some(FIXTURE_PROCESS.to_string()))
     }
 
     /// The daemon process of a deck served in this test process by the real
     /// attach handler, which names this process.
-    #[cfg(unix)]
     fn this_process() -> Incarnation {
         Incarnation::from(Some(
             dot_agent_deck::daemon_protocol::daemon_instance_id().to_string(),
@@ -3036,9 +3021,8 @@ mod tests {
     /// connection; `reply` answers the request after that check. Ungated
     /// requests receive `reply` directly. `hold` lets a test stand between a request
     /// arriving and its answer, which is where both defects live.
-    #[cfg(unix)]
     async fn answer_one(
-        listener: &tokio::net::UnixListener,
+        listener: &IpcListener,
         reply: dot_agent_deck::daemon_protocol::AttachResponse,
         arrived: Option<tokio::sync::oneshot::Sender<()>>,
         hold: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -3047,7 +3031,7 @@ mod tests {
         dot_agent_deck::platform::transport::TransportWriteHalf,
     ) {
         use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP};
-        let (stream, _peer) = listener.accept().await.expect("accept one client");
+        let stream = listener.accept().await.expect("accept one client");
         let (reader, writer) = stream.into_split();
         let mut reader = dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
         let mut writer = TransportWriteHalf::new(writer);
@@ -3107,7 +3091,6 @@ mod tests {
     /// `detaching_one_decks_agent_leaves_the_other_decks_namesake` is green
     /// either way: it proves `detach_agent_on` honours its deck argument, and
     /// the defect was in the argument.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_selection_move_during_a_stop_detaches_the_stopped_decks_session() {
         // Every session publish revalidates against the applied selection, a
@@ -3244,7 +3227,6 @@ mod tests {
     /// The refusal's wording is `DeckScope::revalidate`'s business. What the
     /// audit requires is that nothing durable is installed, and an empty
     /// registry says that whatever the message.
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_attach_whose_deck_is_removed_mid_handshake_publishes_no_session() {
         // Every session publish revalidates against the applied selection, a
@@ -3341,9 +3323,8 @@ mod tests {
     /// the result proves nothing. What separates them is whether a credential
     /// was presented to a host the user had already removed: the unfixed code
     /// opens the handshake connection, and the fixed code never reaches
-    /// `DaemonLinks::trusted`. `try_accept` after the fact is the discriminator,
+    /// `DaemonLinks::trusted`. An accept after the fact is the discriminator,
     /// and it needs no message matching.
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_attach_queued_behind_the_gate_never_reaches_a_deck_removed_while_it_waited() {
         // Every session publish revalidates against the applied selection, a
@@ -3387,19 +3368,15 @@ mod tests {
         let (attached, ()) = tokio::join!(attaching, removing);
 
         attached.expect_err("an attach for a deck removed while it queued must not succeed");
-        // Non-blocking rather than a timeout, and that is a correctness point
-        // rather than a saving: `attached` has already resolved, and the
-        // unfixed code cannot fail without first connecting — so any connection
-        // it opened is already sitting in this listener's backlog. There is
-        // nothing left to wait for, and a timeout would only add a way for the
-        // mutation check to pass for the wrong reason under load.
-        let raw = listener.into_std().expect("take the std listener back");
-        raw.set_nonblocking(true).expect("ask for WouldBlock");
+        // The wait is not for a connection to arrive: `attached` has already
+        // resolved, and the unfixed code cannot fail without first connecting,
+        // so any connection it opened is already waiting at this listener. It
+        // gives the runtime its turn to report one, which it does before it
+        // lets a timer expire, also under load.
         assert!(
-            matches!(
-                raw.accept(),
-                Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock
-            ),
+            tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+                .await
+                .is_err(),
             "the refusal must land BEFORE the handshake, so no credential is presented \
              to a host the user has removed"
         );
@@ -3417,7 +3394,6 @@ mod tests {
 
     /// One real daemon over a scratch socket: the production attach server,
     /// on a listener [`crate::test_listener::bind_owner_only`] made.
-    #[cfg(unix)]
     struct FocusDeck {
         _dir: tempfile::TempDir,
         socket: std::path::PathBuf,
@@ -3426,7 +3402,6 @@ mod tests {
         server: tokio::task::JoinHandle<()>,
     }
 
-    #[cfg(unix)]
     impl FocusDeck {
         fn start(tag: &str) -> Self {
             use dot_agent_deck::daemon_client::LocalEndpoint;
@@ -3458,7 +3433,7 @@ mod tests {
             use dot_agent_deck::agent_pty::{DOT_AGENT_DECK_PANE_ID, SpawnOptions};
             self.registry
                 .spawn_agent(SpawnOptions {
-                    command: Some("cat"),
+                    command: Some(crate::test_listener::IDLE_COMMAND),
                     env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id.to_string())],
                     ..SpawnOptions::default()
                 })
@@ -3475,7 +3450,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     impl Drop for FocusDeck {
         fn drop(&mut self) {
             self.server.abort();
@@ -3492,7 +3466,6 @@ mod tests {
     /// [`Self::start_holding_hello`] holds its `hello` replies until
     /// [`Self::release_hello`], which keeps a claim waiting on the deck's link
     /// handshake — unsent — for as long as a test needs.
-    #[cfg(unix)]
     struct OlderDeck {
         _dir: tempfile::TempDir,
         endpoint: Endpoint,
@@ -3502,7 +3475,6 @@ mod tests {
         server: tokio::task::JoinHandle<()>,
     }
 
-    #[cfg(unix)]
     impl OlderDeck {
         fn start(tag: &str, advertised: Option<Vec<&'static str>>) -> Self {
             Self::start_gated(tag, advertised, true)
@@ -3517,11 +3489,9 @@ mod tests {
             use dot_agent_deck::daemon_protocol::{
                 AttachResponse, CAP_FOCUS_GAINED, KIND_REQ, KIND_RESP,
             };
-            use std::os::unix::fs::PermissionsExt;
             let (dir, socket) = scratch_socket(tag);
-            let listener = tokio::net::UnixListener::bind(&socket).expect("bind the older deck");
-            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-                .expect("restate 0o600 on the socket inode");
+            let listener =
+                crate::test_listener::bind_owner_only(&socket).expect("bind the older deck");
             let ops = Arc::new(Mutex::new(Vec::new()));
             let hellos = Arc::new(AtomicU64::new(0));
             let hello_gate = tokio::sync::watch::Sender::new(hello_open);
@@ -3533,7 +3503,7 @@ mod tests {
                 let hellos = Arc::clone(&hellos);
                 let mut gate = hello_gate.subscribe();
                 tokio::spawn(async move {
-                    while let Ok((stream, _)) = listener.accept().await {
+                    while let Ok(stream) = listener.accept().await {
                         let (reader, writer) = stream.into_split();
                         let mut reader =
                             dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
@@ -3601,7 +3571,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     impl Drop for OlderDeck {
         fn drop(&mut self) {
             self.server.abort();
@@ -3610,7 +3579,6 @@ mod tests {
 
     /// A session on `deck` that registered a viewer, as a desktop attach does
     /// against a daemon with the PRD #882 size policy.
-    #[cfg(unix)]
     fn viewer_session_on(
         deck: &Endpoint,
         agent_id: &str,
@@ -3626,7 +3594,6 @@ mod tests {
     /// deck id attaches there — the production path a pane takes. The local
     /// deck moves back when the returned guard drops; the selection stays
     /// applied, so the caller holds `SELECTION_LOCK`.
-    #[cfg(unix)]
     fn select_local_deck(deck: &FocusDeck) -> crate::local_deck::test_override::LocalDeckOverride {
         let local_deck = crate::local_deck::test_override::point_local_deck_at(&deck.socket);
         crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
@@ -3643,7 +3610,6 @@ mod tests {
     /// third after every link was dropped and re-established. All three
     /// viewers carry the one client id this process generated, and asking for
     /// that id again returns the same one.
-    #[cfg(unix)]
     #[tokio::test]
     async fn every_attach_on_every_deck_names_the_one_desktop_client() {
         // Every session publish revalidates against the applied selection, a
@@ -3719,7 +3685,6 @@ mod tests {
     /// record the desktop as their last-focused client, once each, and C is
     /// sent nothing. Another client then claims A, and the window LOSING focus
     /// claims nothing back.
-    #[cfg(unix)]
     #[tokio::test]
     async fn gaining_window_focus_claims_focus_on_every_deck_with_a_viewer() {
         // Every session publish revalidates against the applied selection, a
@@ -3795,7 +3760,6 @@ mod tests {
     /// PRD #819's verbs, as every release through v0.40.2 does. The window
     /// gains focus: the current deck records the claim, and the older deck is
     /// sent nothing but the link's handshake.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_deck_that_does_not_advertise_focus_gained_is_never_sent_the_claim() {
         // Every session publish revalidates against the applied selection, a
@@ -3849,7 +3813,6 @@ mod tests {
     /// receives `focus-gained`. On a second such deck the window gains focus
     /// twice while the first claim is held: the deck receives exactly one claim,
     /// and the first reports it was superseded.
-    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_claim_still_unsent_when_the_window_focus_changes_is_never_sent() {
         // Every session publish revalidates against the applied selection, a
@@ -3915,7 +3878,6 @@ mod tests {
     /// pane is closed, the window gains focus with no viewer anywhere (so there
     /// is nothing to claim), and the pane is opened again: that attach claims
     /// focus on its deck.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_pane_opened_while_the_window_is_focused_claims_focus_on_its_deck() {
         // Every session publish revalidates against the applied selection, a
@@ -3968,7 +3930,6 @@ mod tests {
     }
 
     /// Scenario: a card is listed before a same-build restart, then Open is requested for its recycled agent id. No successor terminal may be established, no PTY output or keyboard input may cross, and the returned failure must say that the agent is gone; a card opened on its original incarnation still works.
-    #[cfg(unix)]
     #[tokio::test]
     async fn handshake_013_opening_a_stale_card_transfers_no_pty_bytes() {
         use crate::restart_binding_tests::RestartingDeck;
@@ -4050,7 +4011,6 @@ mod tests {
     }
 
     /// Scenario (PRD #1666 part 2, G-fix5): a terminal is open on agent `1` of a deck, the deck restarts as the same build, and the tile opens agent `1` again from the restarted deck's own row, on the same channel. The open session from before the restart is not reused for it: the restarted deck gets an attach of its own. Reopening the same row without a restart reuses the session (control).
-    #[cfg(unix)]
     #[tokio::test]
     async fn handshake_013_a_session_from_before_a_restart_is_not_reused_for_its_successor() {
         use crate::restart_binding_tests::RestartingDeck;
@@ -4112,7 +4072,6 @@ mod tests {
     /// agent `1` has another client's viewer `v1`. The tile's next resize is
     /// sent to nobody and fails as "that agent is gone (the deck restarted)";
     /// a terminal on a deck that did not restart resizes its agent (control).
-    #[cfg(unix)]
     #[tokio::test]
     async fn handshake_013_a_resize_after_a_restart_moves_no_recycled_viewer() {
         use crate::restart_binding_tests::RestartingDeck;

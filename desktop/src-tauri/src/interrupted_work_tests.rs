@@ -3,6 +3,7 @@
 //! another daemon process than the one named, and a supporting one.
 
 use super::*;
+use crate::test_listener::bind_owner_only;
 use dot_agent_deck::daemon_protocol::{
     AttachRequest, AttachResponse, CAP_HELLO_FOLLOW_ON, CAP_INTERRUPTED_WORK, CAP_RESTORE_AGENTS,
     KIND_REQ, KIND_RESP, PROTOCOL_VERSION, read_frame, write_frame,
@@ -11,6 +12,7 @@ use dot_agent_deck::interrupted_work::{
     DismissStopReason, DismissStopped, RECLAIM_WOULD_REMOVE, ReclaimVerdict, RefusalReason,
     RestoreRefusal, RestoreRefused, RestoredAgent,
 };
+use dot_agent_deck::platform::ipc::IpcListener;
 
 const INSTANCE: &str = "daemon-process-a";
 
@@ -20,7 +22,7 @@ fn scratch() -> (tempfile::TempDir, std::path::PathBuf) {
         .prefix("dad-iw-")
         .tempdir()
         .expect("a scratch directory");
-    let socket = dir.path().join("s");
+    let socket = crate::test_listener::endpoint_in(dir.path());
     (dir, socket)
 }
 
@@ -28,12 +30,12 @@ fn scratch() -> (tempfile::TempDir, std::path::PathBuf) {
 /// `capabilities` as process `instance`, then, when the client sends one,
 /// the request after it with `answer`. Returns every request it was sent.
 async fn daemon(
-    listener: tokio::net::UnixListener,
+    listener: IpcListener,
     capabilities: Vec<&'static str>,
     instance: &'static str,
     answer: impl FnOnce(&AttachRequest) -> AttachResponse,
 ) -> Vec<AttachRequest> {
-    let (stream, _) = listener.accept().await.expect("accept the client");
+    let stream = listener.accept().await.expect("accept the client");
     let (mut rd, mut wr) = stream.into_split();
     let mut seen = Vec::new();
     let mut answer = Some(answer);
@@ -74,7 +76,7 @@ fn sent_after_hello(seen: &[AttachRequest]) -> Vec<&AttachRequest> {
 async fn an_old_daemon_is_unsupported_and_sent_nothing() {
     for verb in 0..4 {
         let (_dir, socket) = scratch();
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let listener = bind_owner_only(&socket).expect("bind");
         let server = tokio::spawn(daemon(
             listener,
             vec![CAP_HELLO_FOLLOW_ON],
@@ -109,7 +111,7 @@ async fn an_old_daemon_is_unsupported_and_sent_nothing() {
 #[tokio::test]
 async fn another_daemon_process_is_sent_no_reclaim() {
     let (_dir, socket) = scratch();
-    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let listener = bind_owner_only(&socket).expect("bind");
     let server = tokio::spawn(daemon(listener, supported(), "daemon-process-b", |_| {
         panic!("a reclaim reached another daemon process")
     }));
@@ -127,7 +129,7 @@ async fn another_daemon_process_is_sent_no_reclaim() {
 #[tokio::test]
 async fn a_supporting_daemon_answers_a_dry_run_sent_with_no_pane_claim() {
     let (_dir, socket) = scratch();
-    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let listener = bind_owner_only(&socket).expect("bind");
     let server = tokio::spawn(daemon(listener, supported(), INSTANCE, |_| {
         let mut response = AttachResponse::ok();
         response.interrupted_reclaim = Some(ReclaimOutcome {
@@ -169,7 +171,7 @@ async fn a_supporting_daemon_answers_a_dry_run_sent_with_no_pane_claim() {
 #[tokio::test]
 async fn dismiss_sends_exactly_the_ids_never_all() {
     let (_dir, socket) = scratch();
-    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let listener = bind_owner_only(&socket).expect("bind");
     let server = tokio::spawn(daemon(listener, supported(), INSTANCE, |_| {
         let mut response = AttachResponse::ok();
         response.interrupted_dismiss = Some(DismissOutcome::default());
@@ -222,13 +224,13 @@ fn the_reply_serialises_as_the_webview_reads_it() {
 /// Stops once no client connects for a while. Returns every request sent
 /// after a `Hello`.
 async fn daemon_per_request(
-    listener: tokio::net::UnixListener,
+    listener: IpcListener,
     processes: Vec<&'static str>,
     mut answer: impl FnMut(usize, &AttachRequest) -> Option<AttachResponse>,
 ) -> Vec<AttachRequest> {
     let mut seen = Vec::new();
     let mut n = 0usize;
-    while let Ok(Ok((stream, _))) =
+    while let Ok(Ok(stream)) =
         tokio::time::timeout(std::time::Duration::from_millis(500), listener.accept()).await
     {
         let process = processes[n.min(processes.len() - 1)];
@@ -300,7 +302,7 @@ fn dismissed_ids(seen: &[AttachRequest]) -> Vec<(Vec<String>, bool, bool)> {
 #[tokio::test]
 async fn dismiss_sends_more_ids_than_one_request_admits_in_bounded_batches() {
     let (_dir, socket) = scratch();
-    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let listener = bind_owner_only(&socket).expect("bind");
     let server = tokio::spawn(daemon_per_request(
         listener,
         vec![INSTANCE],
@@ -338,7 +340,7 @@ async fn dismiss_sends_more_ids_than_one_request_admits_in_bounded_batches() {
 async fn a_later_batch_that_fails_stops_the_rest_and_says_why() {
     for refused in [true, false] {
         let (_dir, socket) = scratch();
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let listener = bind_owner_only(&socket).expect("bind");
         let server = tokio::spawn(daemon_per_request(
             listener,
             vec![INSTANCE],
@@ -388,7 +390,7 @@ async fn a_later_batch_that_fails_stops_the_rest_and_says_why() {
 #[tokio::test]
 async fn a_daemon_replaced_between_batches_is_sent_no_further_batch() {
     let (_dir, socket) = scratch();
-    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let listener = bind_owner_only(&socket).expect("bind");
     let server = tokio::spawn(daemon_per_request(
         listener,
         vec![INSTANCE, "daemon-process-b"],
@@ -448,7 +450,7 @@ fn restored_agent() -> RestoredAgent {
 async fn a_daemon_without_restore_agents_is_sent_no_restore() {
     for verb in 0..2 {
         let (_dir, socket) = scratch();
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let listener = bind_owner_only(&socket).expect("bind");
         let server = tokio::spawn(daemon(listener, supported(), INSTANCE, |_| {
             panic!("a restore reached a daemon that does not restore agents")
         }));
@@ -484,7 +486,7 @@ async fn a_daemon_without_restore_agents_is_sent_no_restore() {
 async fn a_restore_is_sent_as_chosen_with_no_pane_claim() {
     for mode in [RestoreMode::Continue, RestoreMode::Only] {
         let (_dir, socket) = scratch();
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let listener = bind_owner_only(&socket).expect("bind");
         let server = tokio::spawn(daemon(listener, restoring(), INSTANCE, |_| {
             let mut response = AttachResponse::ok();
             response.interrupted_restore = Some(RestoreOutcome {
@@ -519,7 +521,7 @@ async fn a_restore_is_sent_as_chosen_with_no_pane_claim() {
 #[tokio::test]
 async fn a_start_over_is_sent_to_the_named_process_only() {
     let (_dir, socket) = scratch();
-    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let listener = bind_owner_only(&socket).expect("bind");
     let server = tokio::spawn(daemon(listener, restoring(), "daemon-process-b", |_| {
         panic!("a start-over reached another daemon process")
     }));
@@ -532,7 +534,7 @@ async fn a_start_over_is_sent_to_the_named_process_only() {
     assert!(sent_after_hello(&server.await.unwrap()).is_empty());
 
     let (_dir, socket) = scratch();
-    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let listener = bind_owner_only(&socket).expect("bind");
     let server = tokio::spawn(daemon(listener, restoring(), INSTANCE, |_| {
         let mut response = AttachResponse::ok();
         response.interrupted_start_over = Some(StartOverOutcome {
@@ -567,7 +569,7 @@ async fn a_start_over_is_sent_to_the_named_process_only() {
     );
 
     let (_dir, socket) = scratch();
-    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let listener = bind_owner_only(&socket).expect("bind");
     let server = tokio::spawn(daemon(listener, restoring(), INSTANCE, |_| {
         let mut response = AttachResponse::ok();
         response.interrupted_start_over = Some(StartOverOutcome {
@@ -594,7 +596,7 @@ async fn a_start_over_is_sent_to_the_named_process_only() {
 #[tokio::test]
 async fn a_person_can_send_the_saved_task_through_the_desktop_bridge() {
     let (_dir, socket) = scratch();
-    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let listener = bind_owner_only(&socket).expect("bind");
     let server = tokio::spawn(daemon(
         listener,
         vec![
@@ -629,7 +631,7 @@ async fn closing_the_restart_notice_tells_only_the_daemon_process_that_raised_it
         (capable, "daemon-process-b", false),
     ] {
         let (_dir, socket) = scratch();
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let listener = bind_owner_only(&socket).expect("bind");
         let server = tokio::spawn(daemon(listener, capabilities, process, |_| {
             AttachResponse::ok()
         }));

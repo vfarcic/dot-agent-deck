@@ -430,13 +430,11 @@ impl Default for DaemonLinks {
 
 impl DaemonLinks {
     #[cfg(test)]
-    #[cfg(unix)]
     pub(crate) fn pin_cache_age_for_test(&self, age: Duration) {
         *self.test_cache_age.lock().unwrap() = Some(age);
     }
 
     #[cfg(test)]
-    #[cfg(unix)]
     pub(crate) fn assert_fresh_cache_clock_for_test(&self) {
         assert_eq!(
             *self.test_cache_age.lock().unwrap(),
@@ -770,7 +768,6 @@ impl DaemonLinks {
     /// "the map is empty" is the direct statement of that, where a second
     /// `trusted()` re-handshaking is an inference from it.
     #[cfg(test)]
-    #[cfg(unix)]
     pub(crate) async fn held(&self) -> usize {
         self.links.lock().await.len()
     }
@@ -778,7 +775,6 @@ impl DaemonLinks {
     /// [`Self::held`] from synchronous code, such as a publish callback;
     /// `None` while someone else holds the map.
     #[cfg(test)]
-    #[cfg(unix)]
     pub(crate) fn held_now(&self) -> Option<usize> {
         self.links.try_lock().ok().map(|links| links.len())
     }
@@ -790,7 +786,6 @@ impl DaemonLinks {
     /// ask. The counter itself is unconditional so the field's cost is the same
     /// in both builds.
     #[cfg(test)]
-    #[cfg(unix)]
     pub(crate) fn handshake_count(&self) -> usize {
         self.handshakes.load(Ordering::Relaxed)
     }
@@ -2148,8 +2143,22 @@ fn daemon_binary_name() -> &'static str {
 }
 
 fn resolve_daemon_executable() -> Result<PathBuf, String> {
-    if let Some(raw) = std::env::var_os("DOT_AGENT_DECK_BINARY") {
-        let path = PathBuf::from(raw);
+    resolve_daemon_executable_from(
+        std::env::var_os("DOT_AGENT_DECK_BINARY").map(PathBuf::from),
+        std::env::current_exe().ok(),
+        std::env::var_os("PATH"),
+    )
+}
+
+/// The CLI this app starts as its daemon: `configured`, or the one beside the
+/// app at `current_exe`, where a bundle puts it, or in a folder above it, or the
+/// first on `path`.
+fn resolve_daemon_executable_from(
+    configured: Option<PathBuf>,
+    current_exe: Option<PathBuf>,
+    path: Option<std::ffi::OsString>,
+) -> Result<PathBuf, String> {
+    if let Some(path) = configured {
         if is_executable_file(&path) {
             return Ok(path);
         }
@@ -2159,7 +2168,7 @@ fn resolve_daemon_executable() -> Result<PathBuf, String> {
         ));
     }
 
-    if let Ok(current_exe) = std::env::current_exe()
+    if let Some(current_exe) = current_exe
         && let Some(parent) = current_exe.parent()
     {
         let sibling = parent.join(daemon_binary_name());
@@ -2175,7 +2184,7 @@ fn resolve_daemon_executable() -> Result<PathBuf, String> {
         }
     }
 
-    if let Some(path_env) = std::env::var_os("PATH") {
+    if let Some(path_env) = path {
         for directory in std::env::split_paths(&path_env) {
             let candidate = directory.join(daemon_binary_name());
             if is_executable_file(&candidate) {
@@ -2440,13 +2449,15 @@ pub(crate) async fn reconnect_and_snapshot(
 
 /// The allowance switches' test guard, for `terminal`'s tests of the held
 /// client's admission under Connect anyway.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) use tests::AllowanceGuard;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_listener::{IDLE_COMMAND, scratch_socket};
     use dot_agent_deck::daemon_client::LocalEndpoint;
+    use dot_agent_deck::platform::ipc::{IpcListener, IpcReadHalf, IpcWriteHalf};
     use std::sync::{Mutex, MutexGuard};
 
     /// The env var and the session flag are both process-global, so the tests
@@ -3655,36 +3666,19 @@ mod tests {
     // in-crate unit test; there is no Tauri e2e harness to reach it from
     // outside (PRD #819, *Testing: what rule 4 means here*).
     //
-    // Every item in this section is `#[cfg(unix)]`, helpers included: the
-    // scripted daemon is a `tokio::net::UnixListener`, which does not exist on
-    // Windows, and `scratch_socket` has no caller once the tests are gated off.
-    // The live connect path is therefore unverified on Windows: `hello()` is
-    // not itself gated, and the `IpcStream::connect` it calls is a **named
-    // pipe** there rather than a Unix socket, so what is missing on Windows is
-    // the test, not the code.
+    // The scripted daemons listen on `platform::ipc::IpcListener`, a Unix socket
+    // or a named pipe, so the local deck's connect path is tested on Windows
+    // too. What stays `#[cfg(unix)]` needs a remote deck, which the app reaches
+    // through a Unix-only tunnel, or a shell script (PRD #2829).
     // -----------------------------------------------------------------------
 
     /// A one-shot daemon: accept one connection, read one request frame, answer
     /// with `response`. Returns the request bytes it was sent, so the test can
     /// assert what the desktop actually asked for rather than only what it did
     /// with the answer.
-    ///
-    /// It binds a plain `tokio::net::UnixListener` rather than
-    /// `platform::ipc::IpcListener`, deliberately: that helper flips the
-    /// **process umask** around its `bind(2)` to create the inode owner-only,
-    /// and a process-global umask is exactly the wrong thing under a plain
-    /// `cargo test`, where the whole module shares one process. Measured: with
-    /// the umask at `0o177`, a sibling test's `create_dir_all` produced a
-    /// directory with no execute bit and the next `bind` in it failed `EACCES`.
-    /// Nothing here needs the owner-only inode — the socket lives in a
-    /// per-test temp directory and no daemon is trusting it.
-    #[cfg(unix)]
-    async fn scripted_daemon(
-        listener: tokio::net::UnixListener,
-        response: AttachResponse,
-    ) -> Vec<u8> {
+    async fn scripted_daemon(listener: IpcListener, response: AttachResponse) -> Vec<u8> {
         use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, read_frame, write_frame};
-        let (stream, _peer) = listener.accept().await.expect("accept one client");
+        let stream = listener.accept().await.expect("accept one client");
         let (mut reader, mut writer) = stream.into_split();
         let (kind, payload) = read_frame(&mut reader)
             .await
@@ -3698,29 +3692,13 @@ mod tests {
         payload
     }
 
-    /// A socket path inside a fresh temp directory, plus the directory itself so
-    /// the caller can clean it up. Deliberately short: a Unix socket path is
-    /// capped near 100 bytes, and a long temp root silently fails to bind.
-    #[cfg(unix)]
-    fn scratch_socket(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("dad-{tag}-{}-{unique}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create the scratch dir");
-        let socket = dir.join("s");
-        (dir, socket)
-    }
-
     /// The happy path, end to end over a real socket: `hello()` connects, sends
     /// a `Hello` carrying this build's own protocol version and stamp, and hands
     /// the daemon's reply to the classifier.
-    #[cfg(unix)]
     #[tokio::test]
     async fn hello_frames_a_real_request_and_classifies_the_reply_it_gets_back() {
         let (dir, socket) = scratch_socket("hello-ok");
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let listener = bind_trusted(&socket);
         let client_build = dot_agent_deck::build_id::local_build_id();
         let mut reply = AttachResponse::hello(PROTOCOL_VERSION)
             .with_running_agents(RunningAgentsSummary::default());
@@ -3763,11 +3741,10 @@ mod tests {
     /// protocol version is refused by the live path, not merely by the
     /// classifier in isolation — and it advertises no override, because the wire
     /// check is not negotiable.
-    #[cfg(unix)]
     #[tokio::test]
     async fn hello_refuses_a_real_daemon_on_a_different_protocol_version() {
         let (dir, socket) = scratch_socket("hello-proto");
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let listener = bind_trusted(&socket);
         let daemon = tokio::spawn(scripted_daemon(
             listener,
             AttachResponse::hello(PROTOCOL_VERSION + 1),
@@ -3798,7 +3775,6 @@ mod tests {
     /// No daemon at all is a transport error rather than a classification, and
     /// it must surface as `Err` instead of being dressed up as some verdict —
     /// `get_snapshot` turns it into the disconnected snapshot.
-    #[cfg(unix)]
     #[tokio::test]
     async fn hello_reports_a_missing_daemon_as_a_transport_failure() {
         let (dir, socket) = scratch_socket("hello-gone");
@@ -3833,22 +3809,16 @@ mod tests {
     // PRD #741 M4(a) — the held link
     // -----------------------------------------------------------------------
 
-    /// Bind a scripted daemon's socket at a mode the trust check accepts.
+    /// Bind a scripted daemon's endpoint so that the trust check accepts it.
     ///
-    /// `establish()` runs `verify_endpoint_trusted` on the inode before it
+    /// `establish()` runs `verify_endpoint_trusted` on the endpoint before it
     /// connects (M2's property 2, which M4(a) moves off the per-refresh path
-    /// without moving it out of the way), so a fixture socket left at the
-    /// ambient umask would be refused before any handshake happened. Restating
-    /// 0o600 afterwards rather than borrowing `IpcListener::bind`'s
-    /// umask-before-bind dance, for the reason `scripted_daemon` already gives:
-    /// that dance flips a PROCESS-global umask.
-    #[cfg(unix)]
-    fn bind_trusted(socket: &std::path::Path) -> tokio::net::UnixListener {
-        use std::os::unix::fs::PermissionsExt;
-        let listener = tokio::net::UnixListener::bind(socket).expect("bind the scripted daemon");
-        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
-            .expect("restate 0o600 on the socket inode");
-        listener
+    /// without moving it out of the way), so a Unix socket left at the ambient
+    /// umask would be refused before any handshake happened. How the test
+    /// listener avoids that without a process-global umask flip is in
+    /// [`crate::test_listener`].
+    fn bind_trusted(socket: &std::path::Path) -> IpcListener {
+        crate::test_listener::bind_owner_only(socket).expect("bind the scripted daemon")
     }
 
     /// A scripted daemon that answers `replies.len()` connections, one request
@@ -3866,16 +3836,15 @@ mod tests {
     /// daemon last gave, plus `hello-follow-on`, and the request after it on
     /// the same connection takes the next scripted reply. So a gated request
     /// still costs one connection and one reply from `replies`.
-    #[cfg(unix)]
     async fn scripted_daemon_sequence(
-        listener: tokio::net::UnixListener,
+        listener: IpcListener,
         replies: Vec<AttachResponse>,
     ) -> usize {
         use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, read_frame, write_frame};
         let mut accepted = 0usize;
         let mut last_hello: Option<AttachResponse> = None;
         for reply in replies {
-            let (stream, _peer) = listener.accept().await.expect("accept one client");
+            let stream = listener.accept().await.expect("accept one client");
             accepted += 1;
             let (mut reader, mut writer) = stream.into_split();
             let (kind, payload) = read_frame(&mut reader)
@@ -3914,7 +3883,6 @@ mod tests {
     /// `reply`, advertising `hello-follow-on` as well: what a protocol-12 daemon
     /// answers the `Hello` a gated request opens its connection with, so the
     /// request can follow on that connection (PRD #1666 part 2).
-    #[cfg(unix)]
     fn with_follow_on(mut reply: AttachResponse) -> AttachResponse {
         let capabilities = reply.capabilities.get_or_insert_with(Vec::new);
         let follow_on = dot_agent_deck::daemon_protocol::CAP_HELLO_FOLLOW_ON;
@@ -3929,7 +3897,6 @@ mod tests {
 
     /// One row in a `ListAgents` reply. Only the fields the snapshot mapping
     /// reads are populated; the rest is what a freshly-spawned agent carries.
-    #[cfg(unix)]
     fn listed_agent(id: &str, pane_id: &str) -> dot_agent_deck::daemon_client::AgentRecord {
         dot_agent_deck::daemon_client::AgentRecord {
             input_held: None,
@@ -3955,7 +3922,6 @@ mod tests {
     }
 
     /// A `Hello` reply this build classifies as `Connected`.
-    #[cfg(unix)]
     fn matching_hello() -> AttachResponse {
         let mut reply = AttachResponse::hello(PROTOCOL_VERSION)
             .with_running_agents(RunningAgentsSummary::default());
@@ -3970,7 +3936,6 @@ mod tests {
     /// The scripted daemon is told to answer exactly one connection, so a
     /// regression that re-handshakes does not merely fail a counter: the second
     /// `trusted()` finds nothing accepting and reports a transport error.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_held_link_is_reused_and_costs_one_handshake() {
         let (dir, socket) = scratch_socket("m4a-reuse");
@@ -4020,7 +3985,6 @@ mod tests {
     /// The cross-deck half — two callers on DIFFERENT decks never waiting for
     /// each other — is
     /// [`tests::an_unresponsive_deck_does_not_queue_another_decks_handshake`].
-    #[cfg(unix)]
     #[tokio::test]
     async fn concurrent_first_uses_of_one_deck_still_collapse_into_one_handshake() {
         let (dir, socket) = scratch_socket("m3-collapse");
@@ -4057,7 +4021,6 @@ mod tests {
     /// against whatever is at the address now. This is what every replacement
     /// route goes through — the watcher losing its event stream, Stop, Replace,
     /// and the in-app build-mismatch allowance.
-    #[cfg(unix)]
     #[tokio::test]
     async fn invalidating_a_link_makes_the_next_call_handshake_again() {
         let (dir, socket) = scratch_socket("m4a-invalidate");
@@ -4095,7 +4058,6 @@ mod tests {
     /// told to list afresh; the other deck's held link is the same object
     /// afterwards, no handshake was spent on it and its watcher was told nothing
     /// (issue #1994, PR #2322 review).
-    #[cfg(unix)]
     #[tokio::test]
     async fn reconnecting_one_deck_re_handshakes_that_deck_and_leaves_the_other_held() {
         let _selection = crate::dto::SELECTION_LOCK.lock().await;
@@ -4187,7 +4149,7 @@ mod tests {
         let daemon = tokio::spawn(async move {
             use dot_agent_deck::daemon_protocol::{KIND_RESP, read_frame, write_frame};
             // The handshake, held until the fleet has moved…
-            let (stream, _peer) = listener.accept().await.expect("accept the handshake");
+            let stream = listener.accept().await.expect("accept the handshake");
             let (mut reader, mut writer) = stream.into_split();
             let _ = read_frame(&mut reader).await;
             let _ = accepted_tx.send(());
@@ -4244,7 +4206,7 @@ mod tests {
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let daemon = tokio::spawn(async move {
             use dot_agent_deck::daemon_protocol::{KIND_RESP, read_frame, write_frame};
-            let (stream, _peer) = listener.accept().await.expect("accept the handshake");
+            let stream = listener.accept().await.expect("accept the handshake");
             let (mut reader, mut writer) = stream.into_split();
             let _ = read_frame(&mut reader).await;
             let _ = accepted_tx.send(());
@@ -4298,7 +4260,6 @@ mod tests {
 
     /// `invalidate_all` is the whole-store form, used where the reason to
     /// distrust what is held is not specific to one deck.
-    #[cfg(unix)]
     #[tokio::test]
     async fn invalidate_all_drops_every_held_link() {
         let (dir, socket) = scratch_socket("m4a-invalidate-all");
@@ -4325,7 +4286,6 @@ mod tests {
     /// terminal on it ended). The reply then arrives as Connected. The caller
     /// gets its answer, but nothing is held for the deck afterwards, so the
     /// next ask handshakes again; without the distrust, it is held (control).
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_in_flight_handshake_holds_nothing_once_its_deck_is_distrusted() {
         use dot_agent_deck::daemon_protocol::{KIND_RESP, read_frame, write_frame};
@@ -4335,7 +4295,7 @@ mod tests {
             let (arrived_tx, arrived) = tokio::sync::oneshot::channel::<()>();
             let (release, release_rx) = tokio::sync::oneshot::channel::<()>();
             let daemon = tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.expect("accept the handshake");
+                let stream = listener.accept().await.expect("accept the handshake");
                 let (reader, writer) = stream.into_split();
                 let mut reader =
                     dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
@@ -4387,7 +4347,6 @@ mod tests {
     /// kept the old entry when the new handshake failed would keep reporting a
     /// deck as connected after it stopped answering, which is the one outcome a
     /// held classification must never produce.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_re_establishment_leaves_nothing_held() {
         let (dir, socket) = scratch_socket("m4a-fail");
@@ -4401,6 +4360,7 @@ mod tests {
 
         // The daemon is gone and so is its socket: the trust check now fails on
         // the missing inode, before anything connects.
+        #[cfg(unix)]
         std::fs::remove_file(&socket).expect("remove the endpoint");
         links.invalidate(&endpoint).await;
         let err = links
@@ -4677,7 +4637,6 @@ mod tests {
     /// instead — the same `registry.agent_records()` the daemon answers `Hello`
     /// from, only taken later. Here the handshake claims 7 and the listing
     /// carries 2; the snapshot must say 2.
-    #[cfg(unix)]
     #[tokio::test]
     async fn the_snapshots_agent_count_comes_from_the_listing_not_the_held_handshake() {
         let (dir, socket) = scratch_socket("m4a-count");
@@ -4738,7 +4697,6 @@ mod tests {
     /// been held. It could not: the daemon's `handle_connection` answers exactly
     /// one request per connection and then returns, so 1.0 is the floor a client
     /// can reach on its own.
-    #[cfg(unix)]
     #[tokio::test]
     async fn ten_refreshes_cost_one_handshake_and_ten_listings() {
         const REFRESHES: usize = 10;
@@ -4753,7 +4711,7 @@ mod tests {
                 tokio::select! {
                     _ = &mut stop_rx => return (hellos, listings),
                     accepted = listener.accept() => {
-                        let (stream, _peer) = accepted.expect("accept one client");
+                        let stream = accepted.expect("accept one client");
                         let (mut rd, mut wr) = stream.into_split();
                         let reply = |request| match request {
                             AttachRequest::ListAgents => {
@@ -4814,9 +4772,8 @@ mod tests {
     /// own connection (PRD #1666 part 2), and a listing sent on an unchecked
     /// connection panics the daemon, so every test using it also pins that the
     /// snapshot's listing is gated.
-    #[cfg(unix)]
     async fn counting_daemon(
-        listener: tokio::net::UnixListener,
+        listener: IpcListener,
         records: Vec<dot_agent_deck::daemon_client::AgentRecord>,
         mut stop: tokio::sync::oneshot::Receiver<()>,
     ) -> (usize, usize) {
@@ -4825,7 +4782,7 @@ mod tests {
             tokio::select! {
                 _ = &mut stop => return (hellos, listings),
                 accepted = listener.accept() => {
-                    let (stream, _peer) = accepted.expect("accept one client");
+                    let stream = accepted.expect("accept one client");
                     let (mut rd, mut wr) = stream.into_split();
                     let reply = |request| match request {
                         AttachRequest::ListAgents => {
@@ -4847,14 +4804,13 @@ mod tests {
     /// `Hello { follow_on: true }` is answered with it plus `hello-follow-on`,
     /// and the request after it with `reply`. Any other first frame is a
     /// request sent without the gate's check, and panics.
-    #[cfg(unix)]
     async fn serve_gated_or_hello(
-        rd: &mut tokio::net::unix::OwnedReadHalf,
-        wr: &mut tokio::net::unix::OwnedWriteHalf,
+        rd: &mut IpcReadHalf,
+        wr: &mut IpcWriteHalf,
         reply: impl FnOnce(AttachRequest) -> AttachResponse,
     ) -> bool {
         use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, read_frame, write_frame};
-        async fn request(rd: &mut tokio::net::unix::OwnedReadHalf) -> AttachRequest {
+        async fn request(rd: &mut IpcReadHalf) -> AttachRequest {
             let (kind, payload) = read_frame(rd)
                 .await
                 .expect("read the request frame")
@@ -4862,7 +4818,7 @@ mod tests {
             assert_eq!(kind, KIND_REQ);
             serde_json::from_slice(&payload).expect("decode the request")
         }
-        async fn answer(wr: &mut tokio::net::unix::OwnedWriteHalf, reply: &AttachResponse) {
+        async fn answer(wr: &mut IpcWriteHalf, reply: &AttachResponse) {
             let encoded = serde_json::to_vec(reply).expect("serialize the reply");
             write_frame(wr, KIND_RESP, &encoded)
                 .await
@@ -4888,7 +4844,6 @@ mod tests {
     }
 
     /// One `ToolStart` for the agent the fixtures list.
-    #[cfg(unix)]
     fn fixture_tool_event(n: usize) -> dot_agent_deck::event::BroadcastMsg {
         use dot_agent_deck::event::{AgentEvent, AgentType, BroadcastMsg, EventType};
         BroadcastMsg::Event(AgentEvent {
@@ -4921,7 +4876,6 @@ mod tests {
     /// The scripted daemon counts; it is not told how many connections to
     /// expect, so a regression that re-fetches shows up as a number rather than
     /// as a hang.
-    #[cfg(unix)]
     #[tokio::test]
     async fn ten_folded_refreshes_cost_one_handshake_and_one_listing() {
         const REFRESHES: usize = 10;
@@ -4980,7 +4934,6 @@ mod tests {
     /// A `SessionStart` names an agent whose `display_name`, `tab_membership`,
     /// `rows`/`cols` and `spawned_at_ms` are registry facts no event carries, so
     /// it must cost a fetch **at once** rather than waiting for the floor.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_session_start_spends_a_connection_to_complete_the_new_row() {
         use dot_agent_deck::event::{AgentEvent, AgentType, BroadcastMsg, EventType};
@@ -5039,7 +4992,6 @@ mod tests {
     ///
     /// This is the milestone's sharpest failure mode — the event stream is now
     /// the correctness spine, so "the stream died" has to fail closed.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_dead_subscription_can_never_leave_a_confident_list_on_screen() {
         let (dir, socket) = scratch_socket("m4b-spine");
@@ -5082,7 +5034,6 @@ mod tests {
     /// On the cached path the banner's agent count and the rendered rows come
     /// from the same list, so they can be up to a reconciliation interval old
     /// TOGETHER but can never disagree with each other.
-    #[cfg(unix)]
     #[tokio::test]
     async fn the_cached_count_and_the_cached_rows_always_agree() {
         let (dir, socket) = scratch_socket("m4b-count");
@@ -5117,7 +5068,6 @@ mod tests {
 
     /// Passing no view is the unchanged path, and every caller but the watcher
     /// takes it: three refreshes, three listings, exactly as M4(a) left them.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_caller_with_no_view_still_fetches_every_time() {
         let (dir, socket) = scratch_socket("m4b-noview");
@@ -5156,7 +5106,6 @@ mod tests {
     /// shows **Replace daemon** only once it reads zero. Here the daemon reports
     /// two live agents and then none; the second refresh must see the zero
     /// rather than a number held from the first.
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_incompatible_daemon_is_reclassified_on_every_refresh() {
         let (dir, socket) = scratch_socket("m4a-incompat");
@@ -5216,7 +5165,6 @@ mod tests {
 
     /// One `ToolStart` naming a specific deck's agent, so a fold can be traced
     /// back to the deck that broadcast it.
-    #[cfg(unix)]
     fn tool_event_for(
         pane_id: &str,
         agent_id: &str,
@@ -5245,7 +5193,6 @@ mod tests {
 
     /// The active tool the snapshot shows for `id`, or `None` if that agent is
     /// not in it at all.
-    #[cfg(unix)]
     fn active_tool_of(snapshot: &DesktopSnapshot, id: &str) -> Option<String> {
         snapshot
             .agents
@@ -5274,7 +5221,6 @@ mod tests {
     /// snapshot answered FOR a deck carries that deck's agents and that deck's
     /// identity. Every emit goes through this function, so a merged watcher that
     /// mislabelled would fail here whatever its task topology.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_fold_for_one_deck_never_reaches_another_decks_snapshot() {
         let (dir_a, socket_a) = scratch_socket("m3-fold-a");
@@ -5383,7 +5329,6 @@ mod tests {
     /// identity file or jump host — `dto::tests::the_snapshot_fleet_is_the_observed_set_selected_first`
     /// is where that pair is pinned, because it needs a settings document
     /// rather than a listening socket.
-    #[cfg(unix)]
     #[tokio::test]
     async fn two_decks_running_the_same_agent_id_never_share_one_deck_identity() {
         let (dir_a, socket_a) = scratch_socket("m3-ident-a");
@@ -5455,14 +5400,13 @@ mod tests {
     /// fires — the write half is kept bound rather than dropped, because
     /// dropping it shuts the socket down and the client would see EOF instead of
     /// a stall.
-    #[cfg(unix)]
     async fn unresponsive_daemon(
-        listener: tokio::net::UnixListener,
+        listener: IpcListener,
         accepted: tokio::sync::oneshot::Sender<()>,
         release: tokio::sync::oneshot::Receiver<()>,
     ) {
         use dot_agent_deck::daemon_protocol::read_frame;
-        let (stream, _peer) = listener.accept().await.expect("accept one client");
+        let stream = listener.accept().await.expect("accept one client");
         let (mut reader, _writer) = stream.into_split();
         let _ = read_frame(&mut reader).await;
         let _ = accepted.send(());
@@ -5478,14 +5422,13 @@ mod tests {
     /// parks a caller and then lets it **succeed**, so the test can act on the
     /// map while an establishment is in flight and then watch what that
     /// establishment does with its result.
-    #[cfg(unix)]
     async fn stalled_then_answering_daemon(
-        listener: tokio::net::UnixListener,
+        listener: IpcListener,
         accepted: tokio::sync::oneshot::Sender<()>,
         release: tokio::sync::oneshot::Receiver<()>,
     ) {
         use dot_agent_deck::daemon_protocol::{KIND_RESP, read_frame, write_frame};
-        let (stream, _peer) = listener.accept().await.expect("accept one client");
+        let stream = listener.accept().await.expect("accept one client");
         let (mut reader, mut writer) = stream.into_split();
         let _ = read_frame(&mut reader).await;
         let _ = accepted.send(());
@@ -5520,7 +5463,6 @@ mod tests {
     /// `EndpointTunnels::acquire`, whose stall would have to be an `ssh` spawn.
     /// That one is pinned at its publish seam instead —
     /// `endpoint_tunnels::tests::a_transport_whose_deck_left_mid_establishment_is_not_published`.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_link_established_across_an_invalidation_is_not_published() {
         let (dir, socket) = scratch_socket("m8-strand");
@@ -5577,7 +5519,6 @@ mod tests {
     ///
     /// Without this, a `trusted()` that never published anything would pass the
     /// test above.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_link_established_with_nothing_moving_under_it_is_published() {
         let (dir, socket) = scratch_socket("m8-keep");
@@ -5645,7 +5586,6 @@ mod tests {
     /// peer that is never going to write — and the runtime advances to the
     /// timeout because that is the only deadline left. Real socket I/O, real
     /// silence, and none of the fifteen seconds spent.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_deck_that_takes_the_connection_and_never_answers_is_reported_rather_than_awaited() {
         let (dir, socket) = scratch_socket("m14-silent");
@@ -5717,7 +5657,6 @@ mod tests {
     /// three orders of magnitude of headroom, because `.config/nextest.toml`
     /// keeps `retries = 0` and a flaky timing test here would be worse than no
     /// test at all.
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_unresponsive_deck_does_not_queue_another_decks_handshake() {
         let (dir_stalled, socket_stalled) = scratch_socket("m3-stall");
@@ -5823,7 +5762,6 @@ mod tests {
     /// root crate's own tests cover that helper.
     ///
     /// [`bind_attach_listener`]: dot_agent_deck::daemon_protocol::bind_attach_listener
-    #[cfg(unix)]
     struct RealDeck {
         dir: std::path::PathBuf,
         endpoint: Endpoint,
@@ -5835,7 +5773,6 @@ mod tests {
         server: tokio::task::JoinHandle<()>,
     }
 
-    #[cfg(unix)]
     impl RealDeck {
         fn start(tag: &str) -> Self {
             use dot_agent_deck::daemon_protocol::serve_attach_with_counter;
@@ -5908,7 +5845,7 @@ mod tests {
             use dot_agent_deck::agent_pty::{DOT_AGENT_DECK_PANE_ID, SpawnOptions};
             self.registry
                 .spawn_agent(SpawnOptions {
-                    command: Some("cat"),
+                    command: Some(IDLE_COMMAND),
                     env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id.to_string())],
                     ..SpawnOptions::default()
                 })
@@ -5934,7 +5871,6 @@ mod tests {
     /// still names the daemon process that answered, so a restarted deck that
     /// lists nobody is told apart from the process before it; a deck that is
     /// not answering names none.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_connected_snapshot_names_its_process_even_with_no_agents() {
         let deck = RealDeck::start("g7c-process");
@@ -5984,7 +5920,6 @@ mod tests {
     /// `dto::tests::the_snapshot_fleet_is_the_observed_set_selected_first`. It
     /// also says nothing about what the webview renders: no test in this
     /// repository can (#953).
-    #[cfg(unix)]
     #[tokio::test]
     async fn two_real_daemons_serving_the_same_agent_id_never_share_one_deck_identity() {
         let deck_a = RealDeck::start("m9-ident-a");
@@ -6066,7 +6001,6 @@ mod tests {
     /// **What it does not prove.** That the *watcher* stamps its own endpoint on
     /// what it emits — that needs an `AppHandle` and is the `R: Runtime` refactor
     /// deferred to #953, recorded as a residual at M3 and unchanged here.
-    #[cfg(unix)]
     #[tokio::test]
     async fn one_real_decks_broadcast_never_reaches_another_real_decks_stream_or_fold() {
         let deck_a = RealDeck::start("m9-fold-a");
@@ -6162,7 +6096,6 @@ mod tests {
     /// The tool name a broadcast names, for the wire-level half of the fold
     /// test — `active_tool_of` reads a rendered snapshot, this reads the frame
     /// that produced it.
-    #[cfg(unix)]
     fn tool_name_of(msg: &dot_agent_deck::event::BroadcastMsg) -> Option<String> {
         match msg {
             dot_agent_deck::event::BroadcastMsg::Event(event) => event.tool_name.clone(),
@@ -6190,7 +6123,6 @@ mod tests {
     /// bounds a degradation rather than a stall. The stall is the sibling test
     /// below, and the deterministic scripted version is
     /// [`tests::an_unresponsive_deck_does_not_queue_another_decks_handshake`].
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_killed_real_deck_degrades_alone_and_the_survivor_answers_in_full() {
         let survivor = RealDeck::start("m9-alive");
@@ -6296,7 +6228,6 @@ mod tests {
     /// local snapshot, for the reason the scripted sibling gives:
     /// `.config/nextest.toml` keeps `retries = 0`, so a flaky timing test here
     /// would be worse than no test at all.
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_unresponsive_deck_does_not_queue_a_real_decks_whole_snapshot() {
         use dot_agent_deck::daemon_protocol::read_frame;
@@ -6533,7 +6464,6 @@ mod tests {
     /// state under which the old arm went to the wrong deck. The local deck
     /// moves back when the returned guard drops; the selection stays applied,
     /// so the caller holds `SELECTION_LOCK`.
-    #[cfg(unix)]
     fn apply_all_decks_over(
         local: &RealDeck,
         settings: &crate::settings::DesktopSettings,
@@ -6557,10 +6487,9 @@ mod tests {
     /// A plain `cat` agent with a name no fixture agent carries, so where it
     /// landed can be read off either registry without trusting ids, which both
     /// daemons mint from their own counters.
-    #[cfg(unix)]
     fn plain_start(name: &str) -> crate::StartAgentRequest {
         crate::StartAgentRequest {
-            command: Some("cat".into()),
+            command: Some(IDLE_COMMAND.into()),
             cwd: None,
             display_name: Some(name.into()),
             rows: Some(24),
@@ -6713,7 +6642,6 @@ mod tests {
     /// and the action says the stop could not be checked and how to stop
     /// anyway, as the TUI's Stop does. A regression to the pid stop takes this
     /// test process down: the scripted daemon is in it.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_local_stop_that_cannot_be_checked_stops_nothing() {
         use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, read_frame, write_frame};
@@ -7009,7 +6937,6 @@ mod tests {
     /// terminal escape, or with a bidi override that would reverse the tab's
     /// text. It is refused with the launch's own sentence before any deck is
     /// contacted, so the name cannot reach a tab it could not be drawn in.
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_orchestration_launch_with_an_unusable_run_name_is_refused_before_any_deck() {
         let state = crate::terminal::DesktopState::default();
@@ -7294,10 +7221,8 @@ mod tests {
     /// `authoring-kind`, for a deck that lists directories and answers options
     /// but cannot compose a seed.
     ///
-    /// A plain `UnixListener` for `scripted_daemon`'s reason, and reached as a
-    /// REMOTE row: a local deck's inode must pass the owner-only trust check,
-    /// which a plain bind does not arrange, and a remote row's transport is the
-    /// forwarded socket `insert_route` names.
+    /// Reached as a REMOTE row, whose transport is the forwarded socket
+    /// `insert_route` names.
     #[cfg(unix)]
     struct OlderDeck {
         dir: std::path::PathBuf,
@@ -7318,12 +7243,12 @@ mod tests {
                 DAEMON_CAPABILITIES, KIND_REQ, KIND_RESP, read_frame, write_frame,
             };
             let (dir, socket) = scratch_socket(tag);
-            let listener = tokio::net::UnixListener::bind(&socket).expect("bind the older deck");
+            let listener = bind_trusted(&socket);
             let refused = Arc::new(AtomicUsize::new(0));
             let server = {
                 let refused = Arc::clone(&refused);
                 tokio::spawn(async move {
-                    while let Ok((stream, _peer)) = listener.accept().await {
+                    while let Ok(stream) = listener.accept().await {
                         let (mut reader, mut writer) = stream.into_split();
                         let Ok(Some((KIND_REQ, payload))) = read_frame(&mut reader).await else {
                             continue;
@@ -7792,14 +7717,13 @@ mod tests {
             };
             use dot_agent_deck::new_agent_options::NewAgentOptions;
             let (dir, socket) = scratch_socket(tag);
-            let listener =
-                tokio::net::UnixListener::bind(&socket).expect("bind the pre-#1540 deck");
+            let listener = bind_trusted(&socket);
             let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
             let server = {
                 let requests = Arc::clone(&requests);
                 tokio::spawn(async move {
                     let mut minted = 0u32;
-                    while let Ok((stream, _peer)) = listener.accept().await {
+                    while let Ok(stream) = listener.accept().await {
                         let (mut reader, mut writer) = stream.into_split();
                         // A gate's `Hello { follow_on: true }` is followed by
                         // one more request on this connection (PRD #1666 part 2).
@@ -8598,7 +8522,6 @@ instead = "the search box's filter chips"
     /// through the real store API, in a store private to this test process —
     /// the daemon these tests run in-process prepares only an approved
     /// orchestration, and they are about the launch, not the approval.
-    #[cfg(unix)]
     fn approve_project(project: &std::path::Path) {
         use dot_agent_deck::project_trust::{TrustStore, approve_all};
         use_test_trust_store();
@@ -8607,7 +8530,6 @@ instead = "the search box's filter chips"
 
     /// Point this test process's approval store at a private directory, once,
     /// so no test reads or writes the user's own approvals.
-    #[cfg(unix)]
     fn use_test_trust_store() {
         use dot_agent_deck::project_trust::TrustStore;
         static STORE: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
@@ -9336,7 +9258,7 @@ start = true
         for (role_name, role_index) in [("orchestrator", 0), ("worker-1", 1), ("reviewer-1", 2)] {
             client
                 .start_agent(StartAgentOptions {
-                    command: Some("cat".into()),
+                    command: Some(IDLE_COMMAND.into()),
                     cwd: Some(cwd.clone()),
                     display_name: Some(role_name.into()),
                     rows: 24,
@@ -9533,7 +9455,6 @@ start = true
     /// role's name holds a space, quotes, an accent and a text-direction
     /// character. The review shows every command and name escaped, quotes as
     /// written.
-    #[cfg(unix)]
     #[tokio::test]
     async fn the_review_shows_the_commands_and_names_escaped() {
         use crate::trust_review::{DesktopProjectTrust, project_trust_state_on};
@@ -9708,7 +9629,7 @@ start = true
         let agent_id = daemon
             .client
             .start_agent(dot_agent_deck::daemon_client::StartAgentOptions {
-                command: Some("cat".into()),
+                command: Some(IDLE_COMMAND.into()),
                 ..Default::default()
             })
             .await
@@ -9731,7 +9652,6 @@ start = true
     }
 
     /// Scenario: a deck one declared break behind is refused while a different deck is selected. Connect anyway handshakes and lists the refused deck, returns its identity and reports no failure; the selected deck receives no protected request.
-    #[cfg(unix)]
     #[tokio::test]
     async fn connect_anyway_connects_the_refused_deck_and_reports_no_failure() {
         let _selection = crate::dto::SELECTION_LOCK.lock().await;
@@ -9779,7 +9699,6 @@ start = true
     /// Issue #1472: a deck that stopped answering by the time the user
     /// confirmed is reported, in words that say what to do — never announced
     /// as connected, and never pointed at a Reconnect that retries another deck.
-    #[cfg(unix)]
     #[tokio::test]
     async fn connect_anyway_reports_a_deck_that_stopped_answering() {
         let _guard = AllowanceGuard::acquire();
@@ -9801,7 +9720,6 @@ start = true
     /// Issue #1472: the allowance never reaches a protocol difference, so a
     /// deck that turned out to speak another protocol is reported as one the
     /// button cannot help with rather than left looking refused for no reason.
-    #[cfg(unix)]
     #[tokio::test]
     async fn connect_anyway_reports_a_protocol_difference_it_cannot_get_past() {
         let _guard = AllowanceGuard::acquire();
@@ -9823,6 +9741,199 @@ start = true
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    // -- the installed app's own CLI (PRD #2829) -----------------------------
+
+    /// A file named `name` in `folder` that passes for a program.
+    fn place_program(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+        std::fs::create_dir_all(folder).expect("create the folder");
+        let program = folder.join(name);
+        std::fs::write(&program, "").expect("place the program");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("make it executable");
+        }
+        program
+    }
+
+    /// Scenario: the app is installed in a folder of its own whose name holds a
+    /// space, with its CLI beside it. It takes that CLI with no `PATH` at all,
+    /// and with another copy on `PATH`; `DOT_AGENT_DECK_BINARY` goes before both.
+    #[test]
+    fn the_installed_app_takes_the_cli_beside_it_before_one_on_path() {
+        let machine = tempfile::tempdir().expect("a scratch machine");
+        let installed = machine.path().join("AppData").join("DOT Deck");
+        let app = place_program(&installed, "dot-agent-deck-desktop.exe");
+        let bundled = place_program(&installed, daemon_binary_name());
+        let elsewhere = machine.path().join("bin");
+        let other = place_program(&elsewhere, daemon_binary_name());
+        let path = Some(elsewhere.into_os_string());
+
+        let resolve = |configured: Option<&std::path::PathBuf>, path: &Option<_>| {
+            resolve_daemon_executable_from(configured.cloned(), Some(app.clone()), path.clone())
+        };
+        assert_eq!(resolve(None, &None), Ok(bundled.clone()));
+        assert_eq!(resolve(None, &path), Ok(bundled.clone()));
+        assert_eq!(resolve(Some(&other), &path), Ok(other.clone()));
+
+        std::fs::remove_file(&bundled).expect("remove the bundled CLI");
+        assert_eq!(resolve(None, &path), Ok(other));
+        let missing = resolve(Some(&bundled), &path).expect_err("it is not there");
+        assert!(missing.contains("DOT_AGENT_DECK_BINARY"), "{missing}");
+        let missing = resolve(None, &None).expect_err("there is no CLI anywhere");
+        assert!(missing.contains("was not found"), "{missing}");
+    }
+
+    /// Set on the copy of this test program that stands in for the installed
+    /// app in the test below; its value is the folder it was installed in.
+    const INSTALLED_IN: &str = "DAD_TEST_INSTALLED_IN";
+
+    /// Scenario: the app and the real CLI are copied into a `DOT Deck` folder
+    /// and the app runs from there with only the system's programs on `PATH`.
+    /// It finds no daemon and offers Start daemon, starts the CLI beside it and
+    /// connects, reconnects to the same daemon, stops it, offers Start daemon
+    /// again, and starts another one.
+    ///
+    /// The app is this test program, run again from the folder, so the steps
+    /// are the crate's own and the daemon behind them is a real process.
+    #[tokio::test]
+    async fn an_installed_app_starts_reconnects_to_and_stops_the_cli_beside_it() {
+        if let Some(folder) = std::env::var_os(INSTALLED_IN) {
+            return drive_the_daemon_as_the_app_installed_in(std::path::Path::new(&folder)).await;
+        }
+        let this = std::env::current_exe().expect("this test program");
+        let cli = this
+            .ancestors()
+            .skip(1)
+            .map(|folder| folder.join(daemon_binary_name()))
+            .find(|candidate| candidate.is_file())
+            .expect(
+                "the CLI is built beside this test program by `--workspace`; \
+                 run `cargo build` to run this test alone",
+            );
+        // Beside the build and not in the temporary folder, which may be in
+        // memory: the two programs are large.
+        let machine = tempfile::Builder::new()
+            .prefix("installed-app-")
+            .tempdir_in(this.parent().expect("a folder"))
+            .expect("a scratch machine");
+        let folder = machine.path().join("DOT Deck");
+        std::fs::create_dir(&folder).expect("create the install folder");
+        let app = folder.join(if cfg!(windows) { "app.exe" } else { "app" });
+        for (from, to) in [(&this, &app), (&cli, &folder.join(daemon_binary_name()))] {
+            // A link is instant, and Windows does not delete one whose program
+            // is still running under the other name.
+            if cfg!(windows) || std::fs::hard_link(from, to).is_err() {
+                std::fs::copy(from, to).expect("install the program");
+            }
+        }
+        let (short, socket) = scratch_socket("installed");
+        let hook = if cfg!(windows) {
+            std::path::PathBuf::from(format!("{}-hook", socket.display()))
+        } else {
+            short.join("h")
+        };
+        let home = machine.path().join("home");
+        std::fs::create_dir(&home).expect("create the home folder");
+        let system_programs = if cfg!(windows) {
+            let root = std::env::var_os("SystemRoot").expect("Windows sets SystemRoot");
+            std::path::Path::new(&root)
+                .join("System32")
+                .into_os_string()
+        } else {
+            "/usr/bin:/bin".into()
+        };
+        let ran = std::process::Command::new(&app)
+            .args([
+                "--exact",
+                "--nocapture",
+                "daemon_bridge::tests::an_installed_app_starts_reconnects_to_and_stops_the_cli_beside_it",
+            ])
+            .current_dir(&home)
+            .env(INSTALLED_IN, &folder)
+            .env("PATH", system_programs)
+            .env_remove("DOT_AGENT_DECK_BINARY")
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+            .env("CODEX_HOME", home.join(".codex"))
+            .env("DOT_AGENT_DECK_ATTACH_SOCKET", &socket)
+            .env("DOT_AGENT_DECK_SOCKET", &hook)
+            .env("DOT_AGENT_DECK_STATE_DIR", home.join("state"))
+            .env("DOT_AGENT_DECK_SESSION", home.join("session.toml"))
+            .env("DOT_AGENT_DECK_SCHEDULES", home.join("schedules.toml"))
+            .env("DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS", "0")
+            // A daemon a failure leaves behind ends by itself.
+            .env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "60")
+            .output()
+            .expect("run the installed app");
+        let _ = std::fs::remove_dir_all(short);
+        let output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert!(ran.status.success(), "{output}");
+        assert!(output.contains("1 passed"), "the app's half ran: {output}");
+    }
+
+    async fn drive_the_daemon_as_the_app_installed_in(folder: &std::path::Path) {
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
+        assert_eq!(
+            resolve_daemon_executable(),
+            Ok(folder.join(daemon_binary_name()))
+        );
+        let state = crate::terminal::DesktopState::default();
+        let links = &state.daemon;
+        let look = BootstrapOptions {
+            start_if_missing: false,
+        };
+        let start = BootstrapOptions {
+            start_if_missing: true,
+        };
+
+        let absent = bootstrap(&look, links).await;
+        assert_eq!(absent.connection.status, ConnectionStatus::Disconnected);
+        assert_eq!(reason_json(&absent)["action"], "start-daemon");
+
+        let mut processes = Vec::new();
+        for round in ["first", "second"] {
+            let started = bootstrap(&start, links).await;
+            assert_eq!(
+                started.connection.status,
+                ConnectionStatus::Connected,
+                "{round} start: {:?} {:?}",
+                started.connection.error,
+                started.connection.error_detail
+            );
+            let process = started.connection.incarnation.clone();
+            assert!(!process.is_unnamed());
+
+            let deck = started.connection.deck_id.clone();
+            let scope = crate::dto::DeckScope::resolve(Some(&deck)).expect("the local deck");
+            let again = reconnect_and_snapshot(&scope, &state)
+                .await
+                .expect("the local deck is still observed");
+            assert_eq!(again.connection.status, ConnectionStatus::Connected);
+            assert_eq!(again.connection.incarnation, process, "the same daemon");
+
+            let (_, message) = crate::stop_daemon_action(&state, &deck, false)
+                .await
+                .expect("a daemon without agents stops");
+            assert!(message.starts_with("Daemon stopped"), "{message}");
+            let stopped = bootstrap(&look, links).await;
+            assert_eq!(stopped.connection.status, ConnectionStatus::Disconnected);
+            assert_eq!(reason_json(&stopped)["kind"], "not-running");
+            processes.push(process);
+        }
+        assert_ne!(
+            processes[0], processes[1],
+            "two daemons, one after the other"
+        );
+    }
+
     // -- issue #1490: why a deck is not connected ----------------------------
 
     /// The `disconnectedReason` a snapshot carries, as the webview reads it.
@@ -9834,7 +9945,6 @@ start = true
 
     /// Nothing listening at a local deck's socket: no daemon runs there, so
     /// the deck offers Start daemon, and names this machine as its host.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_local_deck_with_nothing_listening_offers_start_daemon() {
         let (dir, socket) = scratch_socket("i1490-absent");
@@ -9852,7 +9962,6 @@ start = true
 
     /// A daemon is listening and the handshake fails: it is running and the app
     /// is not connected to it, so the deck offers Reconnect, never Start daemon.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_local_deck_whose_daemon_fails_the_handshake_offers_reconnect() {
         let (dir, socket) = scratch_socket("i1490-live");
@@ -9860,7 +9969,7 @@ start = true
         // Accepts every connection and hangs up without a reply.
         let daemon = tokio::spawn(async move {
             loop {
-                let Ok((stream, _peer)) = listener.accept().await else {
+                let Ok(stream) = listener.accept().await else {
                     break;
                 };
                 drop(stream);
@@ -10191,7 +10300,6 @@ start = true
     /// The requests a replaced daemon must never be sent once the app has
     /// stopped being able to say it is compatible: every one the held client's
     /// gate covers.
-    #[cfg(unix)]
     const PROTECTED_OPS: &[&str] = &[
         "list-agents",
         "subscribe-events",
@@ -10209,7 +10317,6 @@ start = true
     /// an attach — as a daemon that kept the familiar request variants would.
     /// Every request after the replacement is recorded by its `op`, `Hello`s
     /// apart, which are counted.
-    #[cfg(unix)]
     struct SwappedDeck {
         dir: std::path::PathBuf,
         socket: std::path::PathBuf,
@@ -10219,7 +10326,6 @@ start = true
         server: tokio::task::JoinHandle<()>,
     }
 
-    #[cfg(unix)]
     impl SwappedDeck {
         fn start(tag: &str, replacement: AttachResponse) -> Self {
             use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, read_frame, write_frame};
@@ -10238,7 +10344,7 @@ start = true
                     // Held so a subscription or an attach stays open while the
                     // test reads what was sent.
                     let mut open = Vec::new();
-                    while let Ok((stream, _peer)) = listener.accept().await {
+                    while let Ok(stream) = listener.accept().await {
                         let (mut reader, mut writer) = stream.into_split();
                         let mut follow_on = true;
                         let mut checked = false;
@@ -10327,7 +10433,6 @@ start = true
     /// The three replacements the swap pins run against: the same build (the
     /// control, which must be served), the next attach protocol, and the same
     /// protocol one declared contract break behind.
-    #[cfg(unix)]
     fn replacements() -> [(&'static str, AttachResponse, bool); 3] {
         let mut newer = matching_hello();
         newer.server_version = Some(PROTOCOL_VERSION + 1);
@@ -10349,7 +10454,6 @@ start = true
     /// that still holds the first daemon's classification, is refused and the
     /// replacement is sent no subscription; replaced by the same build, the
     /// subscription goes through on the connection that answered its Hello.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_watcher_subscription_after_a_swap_sends_the_replacement_nothing() {
         let _guard = AllowanceGuard::acquire();
@@ -10401,7 +10505,6 @@ start = true
     /// listing is refused and never sent, the snapshot shows no agents, and the
     /// next snapshot shows the deck refused rather than connected; replaced by
     /// the same build, the replacement's agent is listed on a checked connection.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_snapshot_listing_after_a_swap_sends_the_replacement_nothing() {
         let _guard = AllowanceGuard::acquire();
@@ -10455,7 +10558,6 @@ start = true
     /// attach protocol, or one a declared contract break behind. The start is
     /// refused and the replacement starts nothing; replaced by the same build,
     /// the agent starts there on the connection that answered its Hello.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_new_agent_start_after_a_swap_sends_the_replacement_nothing() {
         let _selection = crate::dto::SELECTION_LOCK.lock().await;
@@ -10496,7 +10598,6 @@ start = true
     }
 
     /// Scenario: with Connect anyway chosen for the session, the snapshot lists agents and New agent starts on a replacement one declared contract break behind, each on a checked connection. A replacement on the next protocol is still refused, and a second deck on that protocol receives no listing, subscription or start under the session allowance.
-    #[cfg(unix)]
     #[tokio::test]
     async fn connect_anyway_admits_the_requests_of_a_deck_a_break_behind() {
         let _selection = crate::dto::SELECTION_LOCK.lock().await;

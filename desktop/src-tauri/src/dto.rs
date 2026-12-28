@@ -1696,7 +1696,6 @@ pub struct DesktopLaunchCleanupFailure {
 impl DesktopActionError {
     /// The sentence either variant carries.
     #[cfg(test)]
-    #[cfg(unix)]
     pub fn message(&self) -> &str {
         match self {
             Self::Message(message) => message,
@@ -3938,7 +3937,6 @@ impl DeckScope {
     /// nothing to object to. A test about the boundary itself captures one of
     /// these and *then* moves the fleet.
     #[cfg(test)]
-    #[cfg(unix)]
     pub(crate) fn capturing(endpoint: Endpoint) -> Self {
         Self {
             endpoint,
