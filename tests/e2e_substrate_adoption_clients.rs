@@ -167,6 +167,84 @@ fn restart_024_the_last_status_is_shown_after_the_deck_is_replaced() {
     deck.wait_for_string("No active agents");
 }
 
+/// Scenario: On a deck whose agents run in Substrate, an OpenCode agent's provider refuses it because the usage limit is reached, so its card reads Blocked. Replace the deck's daemon while the TUI stays open. After the restart notice the new daemon lists the agent as blocked by a usage limit with the same reset time and without the provider's own message, and its card still reads Blocked.
+#[spec("substrate/restart/082")]
+#[test]
+fn restart_082_a_blocked_agent_is_still_blocked_after_the_deck_is_replaced() {
+    use dot_agent_deck::quota_block::BlockedKind;
+    use dot_agent_deck::state::SessionStatus;
+    let resets = chrono::Utc::now().timestamp() + 3 * 60 * 60;
+    let limit = format!(
+        r#"{{"session_id":"ses_e2e2662","event":"session.error","error_name":"APIError","error_message":"PROVIDERS-WORDS","response_markers":{{"error":{{"type":"usage_limit_reached","resets_at":{resets}}}}}}}"#
+    );
+    let (_fixture, deck) = tui_with_agent_as(
+        &[],
+        &opencode_reporting(&[&limit], "OPENCODE-BLOCKED"),
+        "",
+        "opencode",
+    );
+    let blocked = || {
+        common::agent_records_on(deck.attach_socket_path())
+            .first()
+            .and_then(|record| record.live.as_ref()?.blocked.clone())
+    };
+    deck.wait_for_string("OPENCODE-BLOCKED");
+    status_becomes(&deck, SessionStatus::Blocked);
+    let before = blocked().expect("why it is blocked");
+    assert_eq!(before.detail.as_deref(), Some("PROVIDERS-WORDS"));
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string(RESTART_NOTICE);
+    status_becomes(&deck, SessionStatus::Blocked);
+    let after = blocked().expect("why it is blocked");
+    assert_eq!(after.kind, BlockedKind::UsageLimit);
+    assert_eq!(after.resets_at_ms, Some(resets * 1000));
+    assert_eq!(after.detected_at_ms, before.detected_at_ms);
+    assert_eq!(after.detail, None);
+    deck.send_keys(b"\x04");
+    deck.wait_for_string("● Blocked");
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI while the cluster has no room for it. Replace the deck's daemon while the TUI stays open: the card still reads `Substrate · start failed` with `Did not start:` and the reason. Close it and replace the daemon again: the deck lists no agent.
+#[spec("substrate/start/021")]
+#[test]
+fn start_021_a_failed_start_is_still_shown_after_the_deck_is_replaced() {
+    const NO_ROOM: &str = "the cluster has no room for the agent";
+    let (_fixture, deck) = tui_with_agent(
+        &[("DOT_AGENT_DECK_E2E_DIRECT_START_FAIL", NO_ROOM)],
+        "#!/bin/sh\nexec cat\n",
+    );
+    deck.wait_for_string("Did not start:");
+    deck.send_keys(b"\x04"); // to the dashboard, where the card is
+    let failed = || {
+        common::agent_records_on(deck.attach_socket_path())
+            .first()
+            .and_then(|record| record.placement.clone())
+            .and_then(|placement| placement.start_error)
+    };
+    assert_eq!(failed().as_deref(), Some(NO_ROOM));
+
+    replace_tui_daemon(&deck);
+
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(20), || failed().as_deref()
+            == Some(NO_ROOM)),
+        "the new daemon lists the failed start: {:?}",
+        failed()
+    );
+    deck.wait_until_grid("the card after the restart", |grid| {
+        grid.contains("Substrate · start failed") && grid.contains("Did not start:")
+    });
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+
+    replace_tui_daemon(&deck);
+    assert!(common::agent_records_on(deck.attach_socket_path()).is_empty());
+}
+
 /// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI, and post a deck message to it that it never fetches. Replace the deck's daemon while the TUI stays open. The agent's card says DOT Deck restarted and that the message may not have reached the agent and is not sent again, naming its id.
 #[spec("substrate/restart/025")]
 #[test]

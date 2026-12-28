@@ -2321,6 +2321,8 @@ impl SavedStart<'_> {
             started: false,
             not_deleted: None,
             closing: false,
+            failed: None,
+            run: launch.run().map(str::to_string),
             checkout: launch.checkout().cloned(),
             approved: launch.approved().cloned(),
             size: launch.size().clone(),
@@ -2394,7 +2396,7 @@ fn settle_in_map(
     let gate = Arc::clone(state);
     let gate_key = key.to_string();
     launch.gate_close(Box::new(move || {
-        gate.closing(&gate_key)
+        gate.close(&gate_key)
             .map_err(|e| crate::substrate::cluster_state::close_not_recorded(&e))
     }));
     let closing = Arc::clone(state);
@@ -2406,6 +2408,13 @@ fn settle_in_map(
             closing.kept(&closing_key, why.clone());
             why
         })
+    }));
+    let failed = Arc::clone(state);
+    let failed_key = key.to_string();
+    launch.on_start_failed(Box::new(move |why| {
+        if let Err(e) = failed.start_failed(&failed_key, why) {
+            tracing::warn!(error = %e, "cluster state: why an agent did not start could not be kept");
+        }
     }));
     let kept = Arc::clone(state);
     let kept_key = key.to_string();
@@ -2457,20 +2466,46 @@ impl AgentPtyRegistry {
     }
 }
 
-/// PRD #2662 M9a: settle each agent of `state` at a daemon's start: one never
-/// started, or closed with an actor that could not be deleted then or whose
-/// deletion was never confirmed ([`crate::substrate::cluster_state::SavedAgent::closing`]), is handed
-/// to `remove` and forgotten once that succeeds (kept, with the reason, for
-/// the next start to try again otherwise); every other one to `adopt`. An
-/// agent that cannot be adopted stays in the map, its reason logged.
+/// PRD #2662 M9h: why an agent did not start, when the deck stopped before it
+/// knew how the start went.
+#[cfg(unix)]
+pub(crate) const RESTARTED_BEFORE_IT_STARTED: &str = "DOT Deck restarted before the agent started";
+
+/// PRD #2662 M9a: settle each agent of `state` at a daemon's start: one
+/// closed with an actor that could not be deleted then or whose deletion was
+/// never confirmed ([`crate::substrate::cluster_state::SavedAgent::closing`]),
+/// or that only read a repository, is handed to `remove` and forgotten once
+/// that succeeds (kept, with the reason, for the next start to try again
+/// otherwise); every other one to `adopt`. An agent that cannot be adopted
+/// stays in the map, its reason logged. PRD #2662 M9h: one that never started
+/// is adopted as a failed start
+/// ([`crate::substrate::cluster_state::SavedAgent::failed`]), which is saved
+/// first.
 #[cfg(unix)]
 pub(crate) fn adopt_or_remove(
     state: &crate::substrate::cluster_state::ClusterState,
     mut remove: impl FnMut(&crate::substrate::cluster_state::SavedAgent) -> Result<(), String>,
     mut adopt: impl FnMut(&crate::substrate::cluster_state::SavedAgent) -> Result<String, String>,
 ) {
-    for saved in state.agents() {
-        if !saved.started || saved.closing || saved.not_deleted.is_some() {
+    for mut saved in state.agents() {
+        let unsettled = saved.failed.is_none() && !saved.closing && saved.not_deleted.is_none();
+        // A reading of a repository runs no agent.
+        if unsettled && !saved.started && saved.generation > 0 {
+            match state.start_failed(&saved.session_key, RESTARTED_BEFORE_IT_STARTED) {
+                Ok(()) => {
+                    saved.failed = Some(crate::substrate::cluster_state::FailedStart {
+                        why: RESTARTED_BEFORE_IT_STARTED.to_string(),
+                        host_gone: false,
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+                }
+            }
+        }
+        if saved.failed.is_none()
+            && (!saved.started || saved.closing || saved.not_deleted.is_some())
+        {
             let removed = remove(&saved);
             match &removed {
                 Ok(()) => {
@@ -16649,6 +16684,7 @@ impl AgentPtyRegistry {
             // disk before the host is asked, so the map never names an agent
             // older than one the host runs, and a restart that cannot be kept
             // there starts nothing (security audit of M9a part 2, finding 5).
+            let over = launch.is_over_for_good();
             let mut before = None;
             state
                 .update(&key, |kept| {
@@ -16662,6 +16698,10 @@ impl AgentPtyRegistry {
                     // A dispatcher that was restarted is one no more.
                     kept.authoring_kind = entry.authoring_kind;
                     kept.generation = last + 1;
+                    // On a session that is over, the next one fails as it did.
+                    if !over {
+                        kept.failed = None;
+                    }
                     // Recheck 6 of M9a, R2: the messages the run before had
                     // not confirmed were sent to it, not to this one; a
                     // failed start puts them back with the rest.
@@ -16758,7 +16798,7 @@ impl AgentPtyRegistry {
     /// PRD #2662 M9a: the agents of this cluster deck's actor map, as the
     /// daemon process before this one left them. One whose host was never
     /// reached is a failed start: its actor, which Substrate may have made
-    /// after that daemon went, is deleted. Every other one is registered
+    /// after that daemon went, is deleted, and it stays listed. Every other one is registered
     /// again under its own id, pane and capability, and its link attaches
     /// to the running agent; nothing is started. Run before the daemon
     /// serves clients, so the first answer already lists them. Answers the
@@ -16786,6 +16826,10 @@ impl AgentPtyRegistry {
             crate::substrate::removal::resume();
             for saved in state.agents() {
                 let removed = crate::substrate::launch::remove_left_host(&registry, &saved);
+                // What did not start is not listed again either.
+                if let Err(e) = state.close(&saved.session_key) {
+                    tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+                }
                 state.ended(&saved.session_key, &removed);
             }
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -16922,23 +16966,47 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// The launch over the host `saved` was left on.
+    #[cfg(unix)]
+    pub(crate) fn saved_launch(
+        self: &Arc<Self>,
+        saved: &crate::substrate::cluster_state::SavedAgent,
+    ) -> Result<crate::agent_link::remote_pty::RemoteLaunch, String> {
+        #[cfg(test)]
+        if let Some(host) = self.next_adoption.lock().unwrap().take() {
+            return Ok(crate::substrate::launch::resumed(host, saved));
+        }
+        crate::substrate::launch::adopt(self, saved)
+    }
+
+    /// PRD #2662 M9h: a launch that lists `saved` as the start that failed it
+    /// is, and ends what may be left of its host.
+    #[cfg(unix)]
+    fn never_started(
+        self: &Arc<Self>,
+        saved: &crate::substrate::cluster_state::SavedAgent,
+        failed: &crate::substrate::cluster_state::FailedStart,
+    ) -> crate::agent_link::remote_pty::RemoteLaunch {
+        use crate::agent_link::remote_pty::RemoteLaunch;
+        let left = (!failed.host_gone).then(|| self.saved_launch(saved));
+        let cleanup = Box::new(move || match left {
+            Some(left) => left?.remove_host(),
+            None => Ok(()),
+        });
+        let launch = RemoteLaunch::never_started(&failed.why, cleanup)
+            .with_session_key(saved.session_key.clone())
+            .with_saved_host(saved.host.clone());
+        crate::substrate::launch::resumed(launch, saved)
+    }
+
     #[cfg(unix)]
     fn adopt_one(
         self: &Arc<Self>,
         saved: &crate::substrate::cluster_state::SavedAgent,
     ) -> Result<String, String> {
-        #[cfg(test)]
-        let seam = self
-            .next_adoption
-            .lock()
-            .unwrap()
-            .take()
-            .map(|host| crate::substrate::launch::resumed(host, saved));
-        #[cfg(not(test))]
-        let seam: Option<crate::agent_link::remote_pty::RemoteLaunch> = None;
-        let launch = Arc::new(match seam {
-            Some(launch) => launch,
-            None => crate::substrate::launch::adopt(self, saved)?,
+        let launch = Arc::new(match &saved.failed {
+            Some(failed) => self.never_started(saved, failed),
+            None => self.saved_launch(saved)?,
         });
         if let Some(state) = self.cluster_state() {
             settle_in_map(&launch, &state, &saved.session_key);

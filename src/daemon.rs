@@ -2988,10 +2988,12 @@ where
         let status = state.pane_status_of(&pane)?;
         let session = state.pane_hook_session_id(&pane)?;
         let agent = registry.pane_current_agent_id(&pane)?;
+        let blocked = state.pane_blocked_reason(&pane);
         crate::substrate::cluster_state::SavedStatus::of_card(
             &session,
             &agent_type,
             &status,
+            blocked.as_ref(),
             timestamp,
         )
         .map(|saved| {

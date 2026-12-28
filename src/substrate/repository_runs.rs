@@ -360,7 +360,11 @@ fn prepare_blocking(
             None => Ok(RepositoryAnswer::Asks(alone(&dir, &waiting)?)),
         };
     };
-    trust::note_told(&dir, &url, started, now)?;
+    // PRD #2662 M9h: what only an agent was told stays news for the person
+    // who reviews the start next.
+    if ask.agent.is_none() {
+        trust::note_told(&dir, &url, started, now)?;
+    }
     let name = waiting.called();
     crate::trust_requests::settle_repositories(
         &dir,
@@ -1134,8 +1138,8 @@ pub(crate) fn may_run_again(
     ))
 }
 
-/// Delete the runs nothing on the deck needs: a team's is kept while one of
-/// its agents is, and any for [`UNUSED_FOR`] after it was prepared.
+/// Delete the runs nothing on the deck needs: one is kept while an agent
+/// started from it is, and any for [`UNUSED_FOR`] after it was prepared.
 pub(crate) fn prune(registry: &AgentPtyRegistry) {
     let Some(state) = registry.cluster_state() else {
         return;
@@ -1147,7 +1151,7 @@ pub(crate) fn prune(registry: &AgentPtyRegistry) {
             Some(TabMembership::Orchestration {
                 orchestration_cwd, ..
             }) => run_of(Path::new(&orchestration_cwd?)).map(str::to_string),
-            _ => None,
+            _ => agent.run,
         })
         .collect();
     let old = |path: &Path| {
@@ -1671,6 +1675,32 @@ mod tests {
         let shown = view(&deck, &known, &feature());
         let news = vec!["role coder's size changed".to_string()];
         assert_eq!(shown.trust, RepositoryTrust::Trusted { news });
+    }
+
+    /// Scenario: The size a trusted team asks for its coder changes, and an agent starts the team: the agent is told. A person who reviews the team afterwards is still shown the change, and once they start it themselves the next review shows none.
+    #[spec("substrate/trust/020")]
+    #[test]
+    fn trust_020_a_change_an_agent_was_told_stays_news_for_a_person() {
+        let (_dir, deck) = deck();
+        let known = read("told", 'a', &feature(), CONFIG, &[]);
+        let shown = view(&deck, &known, &feature());
+        prepared(&deck, ask("told", &known, &feature(), &shown, true));
+        let config = CONFIG.replace(
+            "command = \"codex\"",
+            "command = \"codex\"\nsize = { cpu = 1.5 }",
+        );
+        let known = read("told", 'b', &feature(), &config, &[]);
+        let shown = view(&deck, &known, &feature());
+        let news = vec!["role coder's size changed".to_string()];
+        let mut by_agent = ask("told", &known, &feature(), &shown, false);
+        by_agent.agent = planner();
+        assert_eq!(prepared(&deck, by_agent).news, news);
+        let shown = view(&deck, &known, &feature());
+        assert_eq!(shown.trust, RepositoryTrust::Trusted { news: news.clone() });
+        let by_person = ask("told", &known, &feature(), &shown, false);
+        assert_eq!(prepared(&deck, by_person).news, news);
+        let shown = view(&deck, &known, &feature());
+        assert_eq!(shown.trust, RepositoryTrust::Trusted { news: Vec::new() });
     }
 
     /// Scenario: A deck whose agents get 1 CPU and 2Gi starts a team's coder, whose project file asks for 3 CPU. The sandbox is asked for with 3 CPU and the deck's memory.

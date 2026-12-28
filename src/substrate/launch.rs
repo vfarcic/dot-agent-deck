@@ -23,7 +23,11 @@ pub(crate) fn build(
     let (approved, size) = super::repository_runs::admit(registry, opts)?.unzip();
     let size = size.unwrap_or_default();
     let launch = on_a_host(registry, opts, registry.credentials(), &size, For::AnAgent)?;
-    Ok(launch.with_approved(approved).with_size(size))
+    let run = opts
+        .repository
+        .as_ref()
+        .and_then(|source| source.prepared.clone());
+    Ok(launch.with_approved(approved).with_size(size).with_run(run))
 }
 
 /// What a sandbox is made for.
@@ -241,6 +245,7 @@ pub(crate) fn resumed(
         .with_own_hosts(saved.allowed.clone())
         .with_approved(saved.approved.clone())
         .with_size(saved.size.clone())
+        .with_run(saved.run.clone())
         .with_unconfirmed(saved.unconfirmed.clone());
     match &saved.checkout {
         Some(checkout) => launch.with_checkout(checkout.clone()),
@@ -257,7 +262,7 @@ pub(crate) fn remove_left_host(
     registry: &Arc<AgentPtyRegistry>,
     saved: &super::cluster_state::SavedAgent,
 ) -> Result<(), String> {
-    adopt(registry, saved)?.remove_host()
+    registry.saved_launch(saved)?.remove_host()
 }
 
 /// The pane `saved` ran in, as its start named it.

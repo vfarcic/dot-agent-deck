@@ -319,6 +319,11 @@ pub struct RemoteLaunch {
     /// PRD #2662 M9b: what decides whether the host is kept when the session
     /// ends ([`Fate`]); shared with the session.
     fate: Arc<Fate>,
+    /// PRD #2662 M9h: the prepared start it was made for ([`Self::with_run`]).
+    run: Option<String>,
+    /// PRD #2662 M9h: why its agent did not start under an earlier daemon
+    /// process ([`Self::never_started`]).
+    never_started: Option<Reason>,
 }
 
 /// PRD #2662 M9b: what decides whether an agent's host, which holds its work,
@@ -342,6 +347,17 @@ struct Fate {
     start_cancelled: Mutex<bool>,
     /// Why the session ended for good, once it did.
     why: Mutex<Option<String>>,
+    /// Told why the agent never started ([`RemoteLaunch::on_start_failed`]).
+    start_failed: Mutex<Option<StartFailedSaver>>,
+}
+
+/// PRD #2662 M9h: keeps why an agent never started.
+struct StartFailedSaver(Box<dyn Fn(&str) + Send + Sync>);
+
+impl std::fmt::Debug for StartFailedSaver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StartFailedSaver")
+    }
 }
 
 impl Fate {
@@ -355,6 +371,15 @@ impl Fate {
                 .clone()
                 .unwrap_or_else(|| "its connection to the deck ended".to_string()),
         )
+    }
+
+    /// The agent never started, for `why`: kept before its pane ends and
+    /// before its host is.
+    fn start_failed(&self, why: &Reason) {
+        let saver = self.start_failed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(StartFailedSaver(save)) = &*saver {
+            save(&why.0);
+        }
     }
 
     fn lock_why(&self) -> std::sync::MutexGuard<'_, Option<String>> {
@@ -546,7 +571,51 @@ impl RemoteLaunch {
             start_steps: None,
             withheld: Arc::default(),
             fate: Arc::default(),
+            run: None,
+            never_started: None,
         }
+    }
+
+    /// PRD #2662 M9h: a launch that starts nothing, for an agent that did not
+    /// start under an earlier daemon process, for `why`: adopted
+    /// ([`Self::adopt`]), its pane says so and ends, and `cleanup` ends what
+    /// may be left of its host.
+    pub fn never_started(why: &str, cleanup: Cleanup) -> Self {
+        let why = Reason::of(why);
+        let transport = Arc::new(NeverStarted(why.0.clone()));
+        Self {
+            never_started: Some(why),
+            ..Self::new_checked(transport, false, None, cleanup)
+        }
+    }
+
+    /// PRD #2662 M9h: told why the agent never started, once that is known.
+    pub fn on_start_failed(&self, save: Box<dyn Fn(&str) + Send + Sync>) {
+        let mut saver = self
+            .fate
+            .start_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *saver = Some(StartFailedSaver(save));
+    }
+
+    /// PRD #2662 M9h: whether the session ended for good, so that no next
+    /// generation can start on it.
+    pub fn is_over_for_good(&self) -> bool {
+        self.live_session()
+            .is_some_and(|session| session.core.failure().is_some())
+    }
+
+    /// PRD #2662 M9h: the prepared start it was made for, when it was from a
+    /// repository.
+    pub fn with_run(mut self, run: Option<String>) -> Self {
+        self.run = run;
+        self
+    }
+
+    /// [`Self::with_run`]'s.
+    pub fn run(&self) -> Option<&str> {
+        self.run.as_deref()
     }
 
     /// PRD #2662 M9a: the host is `host`, which the deck's actor map keeps so
@@ -938,8 +1007,8 @@ impl RemoteLaunch {
             self.sleeper.clone(),
             Arc::clone(&self.net),
             OpenExtras {
-                adopt_boot_id: Some(boot_id),
-                adopt_generation: Some(generation),
+                adopt_boot_id: self.never_started.is_none().then_some(boot_id),
+                adopt_generation: self.never_started.is_none().then_some(generation),
                 on_attached: None,
                 adopt_unconfirmed: self.unconfirmed.clone(),
                 restarted: Arc::clone(&self.restarted),
@@ -952,6 +1021,12 @@ impl RemoteLaunch {
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
         let core = Arc::clone(&session.core);
+        // So its first listing already says that it did not start.
+        if let Some(why) = &self.never_started {
+            let _gens = core.lock_gens();
+            *core.start_failure() = Some(why.clone());
+            *core.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
+        }
         #[cfg(test)]
         if let Some(hold) = self
             .before_registration
@@ -1662,6 +1737,26 @@ struct Core {
     /// Test seam ([`StartStep`]).
     #[cfg(test)]
     start_steps: Option<StartSteps>,
+}
+
+/// The host of [`RemoteLaunch::never_started`]: none, for this reason.
+#[derive(Debug)]
+struct NeverStarted(String);
+
+impl LinkTransport for NeverStarted {
+    fn prepare(&self) -> super::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Err(self.0.clone()) })
+    }
+
+    fn dial(
+        &self,
+    ) -> super::transport::BoxFuture<'_, std::io::Result<Box<dyn super::transport::LinkIo>>> {
+        Box::pin(async { Err(std::io::Error::other(self.0.clone())) })
+    }
+
+    fn describe(&self) -> String {
+        "an agent that did not start".to_string()
+    }
 }
 
 /// PRD #2662 M9a: what ends an agent's host once its session ends: stops
@@ -3098,6 +3193,7 @@ impl Core {
             }
             *self.start_failure() = Some(why.clone());
         }
+        self.fate.start_failed(why);
         self.poke_watcher();
     }
 
@@ -3124,6 +3220,7 @@ impl Core {
             *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
         }
         if never_ran {
+            self.fate.start_failed(&why);
             self.poke_watcher();
         } else {
             self.set_link(LinkState::Failed);

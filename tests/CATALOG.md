@@ -22776,6 +22776,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a password that holds a space.
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/trust/020 — A change an agent was told stays news for a person.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** an agent's start of a trusted team is told a changed size; a person's next review still lists it, and the review after the person's own start does not.
+- **Does not assert:** the drawing of the review.
+- **Platform coverage:** mac+linux.
+
 #### substrate/sizes
 
 ##### substrate/sizes/001 — Each number of a size says who named it.
@@ -22962,6 +22969,41 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** the New agent form stays open with git's reason and what was typed, and the deck lists no agent.
 - **Does not assert:** the desktop's dialog (`NewAgentDialog.test.tsx` holds a refused start's text).
+- **Platform coverage:** linux.
+
+##### substrate/start/017 — A failed start stays listed until it is closed.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none: a Substrate stand-in that refuses the sandbox.
+- **Asserts:** two daemons after the one that saw the failure each list the agent under its id with the same `Did not start:` line, ask Substrate for nothing again and name no problem in the settings; once it is closed, the next daemon lists nothing.
+- **Does not assert:** the drawing in either client (`start/021` holds the TUI's).
+- **Platform coverage:** Unix.
+
+##### substrate/start/018 — A failed start survives a stop between any two writes.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the deck's saved state as it is before the reason is saved, before the sandbox is being deleted, before the deletion is confirmed and after it, and for a clone that failed: the next daemon deletes a sandbox that may be left, once, lists the agent with its reason, and the daemon after it deletes nothing; a deletion that fails is named in the settings and tried again.
+- **Does not assert:** Substrate's Control API (`substrate/kind/040` reaches a real one).
+- **Platform coverage:** Unix.
+
+##### substrate/start/019 — A recorded close of a failed start is finished after a restart.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the deck stops between the record of the close and the sandbox's deletion; the next daemon deletes the sandbox and lists nothing.
+- **Does not assert:** a close from a client.
+- **Platform coverage:** Unix.
+
+##### substrate/start/020 — A team role's failed start is listed after a restart.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the next daemon lists the role as ended, in the same pane, role and team, with the same `Did not start:` line.
+- **Does not assert:** how either client draws an ended role.
+- **Platform coverage:** Unix.
+
+##### substrate/start/021 — A failed start is still shown after the deck is replaced.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), on the direct host stand-in.
+- **Agent:** none: the start is refused.
+- **Asserts:** the TUI's card reads `Substrate · start failed` and `Did not start:` with the reason before and after the daemon is replaced; after a close and another replacement the deck lists no agent.
+- **Does not assert:** the desktop.
 - **Platform coverage:** linux.
 
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
@@ -23159,7 +23201,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/011 — A daemon killed while Substrate makes the actor leaves no stray actor.
 - **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
 - **Agent:** none: a transport whose actor request never gets its answer.
-- **Asserts:** the start is in the actor map, naming its actor, before Substrate is asked for it; the next daemon process, reading the saved state as it was at that moment, hands that actor to the remover, adopts nothing, and forgets the entry on disk.
+- **Asserts:** the start is in the actor map, naming its actor, before Substrate is asked for it; the next daemon process, reading the saved state as it was at that moment, hands that actor to the remover, runs nothing, and lists the agent as a start that failed until a person closes it.
 - **Does not assert:** Substrate's Control API deleting the actor (`substrate/kind/030` reaches a real one); the remover here is the test's.
 - **Platform coverage:** Unix.
 
@@ -23512,6 +23554,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** closing one of two finished units leaves the other's outcome only; a save after the deck let go of its agents to stop still has it.
 - **Does not assert:** the outcome a running deck keeps in memory.
 - **Platform coverage:** mac+linux.
+
+##### substrate/restart/082 — A blocked agent is still blocked after the deck is replaced.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), on the direct host stand-in.
+- **Agent:** a shell script that reports a usage limit through the real OpenCode hook.
+- **Asserts:** the new daemon lists the agent as blocked by a usage limit, with the same reset and detection times and without the provider's own message, and the TUI's card reads Blocked.
+- **Does not assert:** that a real provider's refusal has this shape (`e2e_quota_blocked.rs` holds the shapes).
+- **Platform coverage:** linux.
 
 ##### substrate/restart/073 — A team from a repository goes on after its deck is killed.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with the real CLI in each role's sandbox.

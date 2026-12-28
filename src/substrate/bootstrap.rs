@@ -259,6 +259,8 @@ fn saved(launch: &RemoteLaunch) -> Option<SavedAgent> {
         started: false,
         not_deleted: None,
         closing: false,
+        failed: None,
+        run: None,
         checkout: None,
         approved: None,
         size: Default::default(),

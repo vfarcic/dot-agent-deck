@@ -20,7 +20,8 @@
 //! after a restart, and keeps the agent's pane.
 //!
 //! On start ([`ClusterState::open`]), an entry whose agent never reported
-//! starting is a failed start, whose actor is deleted; every other entry is
+//! starting is a failed start, whose actor is deleted and which stays listed
+//! until a person closes it ([`SavedAgent::failed`]); every other entry is
 //! adopted: registered again under its own id and pane, its link attached
 //! anew, its agent never started again.
 
@@ -124,6 +125,15 @@ pub struct SavedAgent {
     /// start deletes it again until that is confirmed, as one with a reason.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closing: bool,
+    /// PRD #2662 M9h: it never started, and is listed with why until a person
+    /// closes it, whichever daemon process runs by then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<FailedStart>,
+    /// PRD #2662 M9h: the start from a repository the deck prepared for it
+    /// ([`super::repository::PreparedRepositoryStart::prepared`]), kept as
+    /// long as the agent is listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
     /// The repository its host cloned, with the branch and the folder the
     /// agent starts in (review of M9a part 2, finding 4): an adopted agent's
     /// pane restart starts there again, in the clone the host kept. Its URL
@@ -162,6 +172,17 @@ pub struct SavedAgent {
     pub unconfirmed: Vec<String>,
 }
 
+/// PRD #2662 M9h: why a [`SavedAgent`] never started.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedStart {
+    /// The reason its pane and its card gave, with nothing in it that looks
+    /// like a credential.
+    pub why: String,
+    /// Its host is gone: nothing of it is left but this entry.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_gone: bool,
+}
+
 /// PRD #2662 M9a: how an agent last said it stands, as the actor map keeps
 /// it: its session, its kind and its status, never what it was doing (no
 /// tool, prompt or detail).
@@ -171,6 +192,18 @@ pub struct SavedStatus {
     pub agent_type: crate::event::AgentType,
     pub event_type: crate::event::EventType,
     pub timestamp: chrono::DateTime<chrono::Utc>,
+    /// PRD #2662 M9h: which provider limit stopped it, while one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<SavedBlock>,
+}
+
+/// PRD #2662 M9h: a provider's limit an agent waits on. The provider's own
+/// message is not kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedBlock {
+    pub kind: crate::quota_block::BlockedKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
 }
 
 /// PRD #2662 M9a (final review, finding 3): the next revision of a card
@@ -188,23 +221,26 @@ impl SavedStatus {
     /// 1): the card's own standing, as the deck folded the agent's reports,
     /// kept as the one event that shows it again. Working of any kind is
     /// kept as `Thinking`, so the map is written when the standing changes,
-    /// not at each tool the agent runs. `None` for a status the deck cannot
-    /// show again from one event (blocked, with its reason), and for a
-    /// session id that is not plain ([`plain_session_id`]).
+    /// not at each tool the agent runs. A blocked card keeps which limit it
+    /// waits on (`blocked`). `None` for a status this build does not know, and
+    /// for a session id that is not plain ([`plain_session_id`]).
     pub fn of_card(
         session_id: &str,
         agent_type: &crate::event::AgentType,
         status: &crate::state::SessionStatus,
+        blocked: Option<&crate::quota_block::BlockedReason>,
         timestamp: chrono::DateTime<chrono::Utc>,
     ) -> Option<Self> {
         use crate::event::EventType as E;
         use crate::state::SessionStatus as S;
+        let blocked = blocked.filter(|_| *status == S::Blocked);
         let event_type = match status {
             S::Thinking | S::Working | S::Compacting => E::Thinking,
             S::WaitingForInput => E::WaitingForInput,
             S::Idle | S::Waiting => E::Idle,
             S::Error => E::Error,
-            _ => return None,
+            S::Blocked => E::QuotaBlocked,
+            S::Unknown => return None,
         };
         if !plain_session_id(session_id) {
             return None;
@@ -213,7 +249,14 @@ impl SavedStatus {
             session_id: session_id.to_string(),
             agent_type: agent_type.clone(),
             event_type,
-            timestamp,
+            // The card counts a block from when it was reported.
+            timestamp: blocked
+                .and_then(|why| chrono::DateTime::from_timestamp_millis(why.detected_at_ms))
+                .unwrap_or(timestamp),
+            blocked: blocked.map(|why| SavedBlock {
+                kind: why.kind,
+                resets_at_ms: why.resets_at_ms,
+            }),
         })
     }
 
@@ -223,11 +266,30 @@ impl SavedStatus {
         self.session_id == other.session_id
             && self.agent_type == other.agent_type
             && self.event_type == other.event_type
+            && self.blocked == other.blocked
     }
 
     /// The event that shows it again for the agent `agent_id` in `pane_id`,
     /// as its own report would: the event's other fields are their defaults.
     pub fn event(&self, pane_id: &str, agent_id: &str) -> Option<crate::event::AgentEvent> {
+        use crate::quota_block as quota;
+        let mut metadata = std::collections::HashMap::new();
+        if let Some(block) = &self.blocked {
+            let now = chrono::Utc::now().timestamp_millis();
+            metadata.insert(
+                quota::QUOTA_BLOCKED_KIND_METADATA_KEY,
+                block.kind.as_wire().to_string(),
+            );
+            if let Some(at) = block
+                .resets_at_ms
+                .filter(|at| quota::reset_at_is_plausible(*at, now))
+            {
+                metadata.insert(
+                    quota::QUOTA_BLOCKED_RESETS_AT_MS_METADATA_KEY,
+                    at.to_string(),
+                );
+            }
+        }
         serde_json::from_value(serde_json::json!({
             "session_id": self.session_id,
             "agent_type": self.agent_type,
@@ -235,6 +297,7 @@ impl SavedStatus {
             "timestamp": self.timestamp,
             "pane_id": pane_id,
             "agent_id": agent_id,
+            "metadata": metadata,
         }))
         .ok()
     }
@@ -674,6 +737,42 @@ impl ClusterState {
         Ok(())
     }
 
+    /// A person closes `session_key`'s agent: [`Self::closing`], and in the
+    /// same write the end of its [`SavedAgent::failed`], so a deck that stops
+    /// from here on does not list it again. One whose host is gone is
+    /// forgotten.
+    pub fn close(&self, session_key: &str) -> std::io::Result<()> {
+        let failed = {
+            let agents = self.lock_agents();
+            agents.get(session_key).and_then(|kept| kept.failed.clone())
+        };
+        let Some(failed) = failed else {
+            return self.closing(session_key);
+        };
+        if failed.host_gone {
+            return self.forget(session_key);
+        }
+        self.update(session_key, |kept| {
+            kept.failed = None;
+            kept.closing = true;
+        })?;
+        self.closing(session_key)
+    }
+
+    /// `session_key`'s agent did not start, for `why`: it stays in the map,
+    /// on disk before its host is ended, until [`Self::close`]. Nothing for
+    /// one being closed, or whose reason is kept already.
+    pub fn start_failed(&self, session_key: &str, why: &str) -> std::io::Result<()> {
+        self.update(session_key, |kept| {
+            if !kept.closing && kept.failed.is_none() {
+                kept.failed = Some(FailedStart {
+                    why: why.to_string(),
+                    host_gone: false,
+                });
+            }
+        })
+    }
+
     /// Whether the map can be written now: written again as it is (PRD #2662
     /// M9b).
     pub fn check_writable(&self) -> std::io::Result<()> {
@@ -695,13 +794,20 @@ impl ClusterState {
     }
 
     /// The session of `session_key`'s agent ended and `done` says whether
-    /// its host was ended with it: forget the agent once it was, and keep it
+    /// its host was ended with it: forget the agent once it was (one that
+    /// never started stays, its host gone, until [`Self::close`]), and keep it
     /// with the reason otherwise, for the next daemon start to end it. A
     /// failed write keeps the entry as [`Self::closing`] left it, in memory
     /// with the reason too, so this process names it and the next start
     /// deletes it rather than adopting it.
     pub fn ended(&self, session_key: &str, done: &Result<(), String>) {
         let kept = match done {
+            Ok(()) if self.agent_failed(session_key) => self.update(session_key, |kept| {
+                if let Some(failed) = &mut kept.failed {
+                    failed.host_gone = true;
+                }
+                kept.not_deleted = None;
+            }),
             Ok(()) => self.forget(session_key),
             Err(why) => {
                 let mut agents = self.lock_agents();
@@ -720,6 +826,12 @@ impl ClusterState {
         if let Err(e) = kept {
             tracing::warn!(error = %e, "cluster state: the actor map could not be written");
         }
+    }
+
+    fn agent_failed(&self, session_key: &str) -> bool {
+        self.lock_agents()
+            .get(session_key)
+            .is_some_and(|kept| kept.failed.is_some())
     }
 
     /// Generation `generation` of `session_key`'s agent was adopted with
@@ -795,6 +907,7 @@ impl ClusterState {
         let kept = self.lock_kept().clone();
         self.lock_agents()
             .values()
+            .filter(|agent| !agent.failed.as_ref().is_some_and(|failed| failed.host_gone))
             .filter_map(|agent| {
                 let sandbox = match &agent.host {
                     SavedHost::Actor { name } => format!("the sandbox {name}"),
@@ -815,8 +928,13 @@ impl ClusterState {
                     }
                     None => return None,
                 };
+                let what = if agent.failed.is_some() {
+                    "did not start"
+                } else {
+                    "was closed"
+                };
                 Some(format!(
-                    "agent {} was closed, but {sandbox} could not be deleted: {why}. \
+                    "agent {} {what}, but {sandbox} could not be deleted: {why}. \
                      DOT Deck tries again each time it starts.",
                     agent.agent_id
                 ))
@@ -914,6 +1032,8 @@ mod tests {
             started: false,
             not_deleted: None,
             closing: false,
+            failed: None,
+            run: None,
             checkout: None,
             approved: None,
             size: Default::default(),
@@ -1440,6 +1560,7 @@ mod tests {
                 session_id,
                 &crate::event::AgentType::ClaudeCode,
                 &crate::state::SessionStatus::Idle,
+                None,
                 chrono::Utc::now(),
             )
         };

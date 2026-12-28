@@ -3892,7 +3892,7 @@ impl crate::agent_link::transport::LinkTransport for AskedForAnActor {
     }
 }
 
-/// Scenario: A cluster deck starts an agent, and the daemon is killed while Substrate is still making its actor: the deck's saved state is copied at that moment. The next daemon process, reading that copy, deletes the actor the start asked for and forgets it, and adopts nothing, so no actor is left behind.
+/// Scenario: A cluster deck starts an agent, and the daemon is killed while Substrate is still making its actor: the deck's saved state is copied at that moment. The next daemon process, reading that copy, takes the start for one that failed, saves that first, and hands it on as such, which deletes the actor it asked for (`substrate/start/018`), so no actor is left behind.
 #[spec("substrate/restart/011")]
 #[test]
 fn restart_011_a_daemon_killed_while_substrate_makes_the_actor_leaves_no_stray_actor() {
@@ -3948,26 +3948,20 @@ fn restart_011_a_daemon_killed_while_substrate_makes_the_actor_leaves_no_stray_a
             name: actor.clone()
         }
     );
-    let mut removed = Vec::new();
-    let mut adopted = 0;
+    let mut listed = Vec::new();
     crate::agent_pty::adopt_or_remove(
         &next,
+        |_| panic!("it stays listed until a person closes it"),
         |saved| {
-            removed.push(saved.host.clone());
-            Ok(())
-        },
-        |_| {
-            adopted += 1;
+            listed.push(saved.failed.clone().map(|failed| failed.why));
             Ok(String::new())
         },
     );
-    assert_eq!(removed, vec![SavedHost::Actor { name: actor }]);
-    assert_eq!(adopted, 0);
+    let why = Some(crate::agent_pty::RESTARTED_BEFORE_IT_STARTED.to_string());
+    assert_eq!(listed, vec![why.clone()]);
     drop(next);
-    assert!(
-        ClusterState::open(&killed).unwrap().agents().is_empty(),
-        "the removed start is forgotten on disk"
-    );
+    let kept = ClusterState::open(&killed).unwrap().agents();
+    assert_eq!(kept[0].failed.clone().map(|failed| failed.why), why);
     registry.shutdown_all();
 }
 
@@ -4660,6 +4654,7 @@ fn restart_039_card_status_saves_keep_the_order_the_deck_folded_them() {
         agent_type: AgentType::ClaudeCode,
         event_type,
         timestamp: chrono::Utc::now(),
+        blocked: None,
     };
     let saved = || {
         state.agents()[0]
@@ -6408,4 +6403,345 @@ fn restart_069_a_rollback_never_deletes_the_sandbox_of_an_agent_that_started() {
     assert!(!ran.exists(), "the agent the rollback closes was started");
     assert_eq!(deleted.load(Ordering::SeqCst), 1);
     registry.shutdown_all();
+}
+
+/// A launch whose sandbox `name` Substrate refuses to make, for `why`.
+fn refused_launch(
+    why: &'static str,
+    key: &str,
+    name: &str,
+    deleted: &Arc<std::sync::atomic::AtomicUsize>,
+) -> RemoteLaunch {
+    let deleted = Arc::clone(deleted);
+    RemoteLaunch::new(
+        Arc::new(Refused(why)),
+        false,
+        None,
+        Box::new(move || {
+            deleted.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .with_session_key(key.to_string())
+    .with_saved_host(crate::substrate::cluster_state::SavedHost::Actor { name: name.into() })
+}
+
+/// The failed start `registry` lists as `id`, for `why`.
+fn is_listed_as_failed(registry: &crate::agent_pty::AgentPtyRegistry, id: &str, why: &str) {
+    wait_for("the failed start is listed", || {
+        !registry.failed_start_records().is_empty()
+    });
+    let listed = registry.failed_start_records();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].id, id);
+    let placement = listed[0].placement.clone().expect("its placement");
+    assert_eq!(placement.link, crate::agent_pty::LinkView::StartFailed);
+    assert_eq!(
+        placement.start_failed_line().as_deref(),
+        Some(format!("Did not start: {why}").as_str())
+    );
+    assert_eq!(placement.kept, None);
+    assert!(registry.agent_records().is_empty(), "no live agent");
+}
+
+/// Scenario: Substrate refuses an agent's sandbox, and the deck's daemon is replaced twice. Each new daemon lists the agent under its id with the same `Did not start:` line, asks nothing of Substrate again and names no problem in its settings. The person closes it, and the next daemon lists nothing.
+#[spec("substrate/start/017")]
+#[test]
+fn start_017_a_failed_start_stays_listed_until_it_is_closed() {
+    const NO_ROOM: &str = "no worker has room for the actor";
+    let dir = crate::test_temp::tempdir().unwrap();
+    let state_dir = dir.path().join("deck-state");
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (first, state) = cluster_daemon(&state_dir);
+    let id = opened(
+        &first,
+        refused_launch(NO_ROOM, &"17".repeat(32), "deck-1-p-start-017", &deleted),
+        "s017",
+        "exec cat",
+    );
+    is_listed_as_failed(&first, &id, NO_ROOM);
+    wait_for("the sandbox is deleted", || {
+        deleted.load(Ordering::SeqCst) == 1
+    });
+    first.shutdown_all();
+    drop(first);
+    drop(state);
+
+    for _ in 0..2 {
+        let (next, state) = cluster_daemon(&state_dir);
+        assert!(next.adopt_saved_agents().is_empty(), "it has no status");
+        is_listed_as_failed(&next, &id, NO_ROOM);
+        assert!(shown_in(&next, &id).contains(NO_ROOM), "its pane says why");
+        assert!(state.not_deleted().is_empty(), "{:?}", state.not_deleted());
+        next.shutdown_all();
+        drop(next);
+        drop(state);
+    }
+
+    let (last, state) = cluster_daemon(&state_dir);
+    last.adopt_saved_agents();
+    is_listed_as_failed(&last, &id, NO_ROOM);
+    last.close_agent(&id).expect("closed");
+    assert!(last.failed_start_records().is_empty());
+    assert!(state.agents().is_empty(), "a close forgets it at once");
+    assert_eq!(deleted.load(Ordering::SeqCst), 1);
+    last.shutdown_all();
+    drop(last);
+    drop(state);
+    let (after, _state) = cluster_daemon(&state_dir);
+    after.adopt_saved_agents();
+    assert!(after.failed_start_records().is_empty());
+}
+
+/// Scenario: A deck stops between each pair of writes it makes for an agent that did not start: before its reason was saved, before its sandbox was being deleted, before the deletion was confirmed, and after it; and for one whose repository could not be cloned. The next daemon deletes a sandbox that may be left, once, and lists the agent with its reason; the daemon after that finds nothing more to delete. A deletion that fails is named in the settings and tried again by the next daemon, with the agent listed meanwhile.
+#[spec("substrate/start/018")]
+#[test]
+fn start_018_a_failed_start_survives_a_stop_between_any_two_writes() {
+    use crate::substrate::cluster_state::{FailedStart, SavedAgent};
+    const NO_ROOM: &str = "no worker has room for the actor";
+    let failed = |host_gone| {
+        Some(FailedStart {
+            why: NO_ROOM.into(),
+            host_gone,
+        })
+    };
+    type Change = Box<dyn Fn(&mut SavedAgent)>;
+    let cuts: Vec<(&str, Change, &str, usize)> = vec![
+        (
+            "no reason saved",
+            Box::new(|_| {}),
+            crate::agent_pty::RESTARTED_BEFORE_IT_STARTED,
+            1,
+        ),
+        (
+            "the reason saved",
+            Box::new(move |a| a.failed = failed(false)),
+            NO_ROOM,
+            1,
+        ),
+        (
+            "being deleted",
+            Box::new(move |a| {
+                a.failed = failed(false);
+                a.closing = true;
+            }),
+            NO_ROOM,
+            1,
+        ),
+        (
+            "deleted",
+            Box::new(move |a| {
+                a.failed = failed(true);
+                a.closing = true;
+            }),
+            NO_ROOM,
+            0,
+        ),
+        (
+            "a clone that failed",
+            Box::new(move |a| {
+                a.failed = failed(false);
+                a.started = true;
+            }),
+            NO_ROOM,
+            1,
+        ),
+    ];
+    for (n, (what, change, why, deletions)) in cuts.into_iter().enumerate() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let state_dir = dir.path().join("deck-state");
+        let key = format!("{n:02}").repeat(32);
+        let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let launch = || refused_launch(NO_ROOM, &key, "deck-1-p-start-018", &deleted);
+        let (first, state) = cluster_daemon(&state_dir);
+        let id = opened(&first, launch(), "s018", "exec cat");
+        is_listed_as_failed(&first, &id, NO_ROOM);
+        wait_for("the first daemon settled it", || {
+            deleted.load(Ordering::SeqCst) == 1
+                && state
+                    .agents()
+                    .iter()
+                    .all(|a| a.failed.as_ref().is_some_and(|failed| failed.host_gone))
+        });
+        let mut saved = state.agents().pop().expect("kept by the map");
+        first.shutdown_all();
+        saved.failed = None;
+        saved.closing = false;
+        saved.started = false;
+        change(&mut saved);
+        state.save(saved).unwrap();
+        drop(first);
+        drop(state);
+        deleted.store(0, Ordering::SeqCst);
+
+        // A deletion that fails first, where there is one to make.
+        if deletions > 0 {
+            let (next, state) = cluster_daemon(&state_dir);
+            next.adopt_next_on(
+                RemoteLaunch::new_checked(
+                    Arc::new(Refused("never dialled")),
+                    false,
+                    None,
+                    Box::new(|| Err("Substrate refused: fabricated outage".into())),
+                )
+                .with_session_key(key.clone()),
+            );
+            next.adopt_saved_agents();
+            is_listed_as_failed(&next, &id, why);
+            wait_for(&format!("{what}: the failed deletion is a problem"), || {
+                state
+                    .not_deleted()
+                    .iter()
+                    .any(|problem| problem.contains("fabricated outage"))
+            });
+            next.shutdown_all();
+            drop(next);
+            drop(state);
+        }
+        for _ in 0..2 {
+            let (next, state) = cluster_daemon(&state_dir);
+            next.adopt_next_on(launch());
+            next.adopt_saved_agents();
+            is_listed_as_failed(&next, &id, why);
+            wait_for(&format!("{what}: its sandbox is deleted once"), || {
+                deleted.load(Ordering::SeqCst) == deletions
+                    && state
+                        .agents()
+                        .iter()
+                        .all(|a| a.failed.as_ref().is_some_and(|failed| failed.host_gone))
+            });
+            assert!(state.not_deleted().is_empty(), "{what}");
+            next.shutdown_all();
+            drop(next);
+            drop(state);
+        }
+        assert_eq!(deleted.load(Ordering::SeqCst), deletions, "{what}");
+    }
+}
+
+/// Scenario: A person closes an agent whose repository could not be cloned, and the deck stops before its sandbox is deleted. The next daemon deletes the sandbox and lists nothing: a close that was recorded is not undone by the reason the agent had failed for.
+#[spec("substrate/start/019")]
+#[test]
+fn start_019_a_recorded_close_of_a_failed_start_is_finished_after_a_restart() {
+    use crate::agent_link::frame::Checkout;
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let killed = served.dir.path().join("killed");
+    let key = "19".repeat(32);
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (first, state) = cluster_daemon(&state_dir);
+    let (from, to) = (state_dir.clone(), killed.clone());
+    // What the map holds on disk as the sandbox's deletion begins.
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        None,
+        Box::new(move || {
+            std::fs::create_dir_all(&to).unwrap();
+            for file in ["actor-map.json", "cluster-state-format"] {
+                std::fs::copy(from.join(file), to.join(file)).unwrap();
+            }
+        }),
+    )
+    .with_session_key(key.clone())
+    .with_saved_host(crate::substrate::cluster_state::SavedHost::Actor {
+        name: "deck-1-p-start-019".into(),
+    })
+    // Not one plain folder name, so the host refuses the checkout.
+    .with_checkout(Checkout {
+        name: "../widgets".into(),
+        url: "https://example.test/team/widgets.git".into(),
+        branch: None,
+        subdir: None,
+        commit: None,
+        new_branches: None,
+    });
+    let id = opened(&first, launch, "s019", "exec cat");
+    wait_for("the clone fails", || {
+        first.failed_start_records().len() == 1
+    });
+    let why = state.agents()[0]
+        .failed
+        .clone()
+        .expect("its reason is kept with its sandbox")
+        .why;
+    let line = first.failed_start_records()[0]
+        .placement
+        .as_ref()
+        .and_then(|p| p.start_failed_line())
+        .unwrap();
+    assert_eq!(line, format!("Did not start: {why}"));
+    assert!(!killed.exists(), "the sandbox stays until the close");
+    first.close_agent(&id).expect("closed");
+    wait_for("the close deletes the sandbox", || {
+        state.agents().is_empty()
+    });
+    first.shutdown_all();
+
+    let (next, state) = cluster_daemon(&killed);
+    next.adopt_next_on(kept_launch(
+        &served.socket,
+        &key,
+        "deck-1-p-start-019",
+        &deleted,
+    ));
+    next.adopt_saved_agents();
+    assert_eq!(deleted.load(Ordering::SeqCst), 1);
+    assert!(next.failed_start_records().is_empty());
+    assert!(state.agents().is_empty());
+}
+
+/// Scenario: A role of a team in a cluster deck does not start because Substrate refuses its sandbox, and the deck's daemon is replaced. The new daemon lists the role as ended in its team's place, with the same reason.
+#[spec("substrate/start/020")]
+#[test]
+fn start_020_a_roles_failed_start_is_listed_after_a_restart() {
+    use crate::agent_pty::{SpawnOptions, TabMembership};
+    const NO_ROOM: &str = "no worker has room for the actor";
+    let dir = crate::test_temp::tempdir().unwrap();
+    let state_dir = dir.path().join("deck-state");
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (first, state) = cluster_daemon(&state_dir);
+    first.run_next_agent_on(refused_launch(
+        NO_ROOM,
+        &"20".repeat(32),
+        "deck-1-p-start-020",
+        &deleted,
+    ));
+    first
+        .spawn_agent(SpawnOptions {
+            command: Some("exec cat"),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "s020".into())],
+            tab_membership: Some(TabMembership::Orchestration {
+                name: "feature".into(),
+                role_index: 1,
+                role_name: "coder".into(),
+                is_start_role: false,
+                orchestration_cwd: Some("/work".into()),
+                orchestration_id: Some("orch-020".into()),
+                display_title: None,
+            }),
+            ..SpawnOptions::default()
+        })
+        .expect("the pane opens");
+    let ended = |registry: &crate::agent_pty::AgentPtyRegistry| {
+        wait_for("the role is listed as ended", || {
+            !registry.ended_roles().is_empty()
+        });
+        let role = registry.ended_roles().remove(0);
+        let line = role.placement.and_then(|p| p.start_failed_line());
+        (role.pane_id, role.role_name, role.orchestration_id, line)
+    };
+    let before = ended(&first);
+    assert_eq!(
+        before.3.as_deref(),
+        Some("Did not start: no worker has room for the actor")
+    );
+    wait_for("the sandbox is deleted", || {
+        deleted.load(Ordering::SeqCst) == 1
+    });
+    first.shutdown_all();
+    drop(first);
+    drop(state);
+    let (next, _state) = cluster_daemon(&state_dir);
+    next.adopt_saved_agents();
+    assert_eq!(ended(&next), before);
 }
