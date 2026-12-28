@@ -142,6 +142,9 @@ pub const LINUX_ONLY_TUI: &[&str] = &[
     // PRD #2662 M9a: staged with the agent-host processes and the daemon
     // replacement the Linux-only Substrate restart tests use.
     "substrate-start-failed",
+    "substrate-start-again-row",
+    "substrate-start-again-form",
+    "substrate-start-again-review",
     "substrate-ended",
     "substrate-restart-unconfirmed",
     "substrate-kept-sandbox",
@@ -684,6 +687,21 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "substrate-start-failed",
         description: "An agent in Substrate whose start failed for good: its pane and card read `Substrate · start failed`, with `Did not start:` and the cluster's reason.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-start-again-row",
+        description: "An agent or a team in Substrate that did not start, on the dashboard: why, and Start again.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-start-again-form",
+        description: "New agent as Start again opens it: filled in with what the failed start was given.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-start-again-review",
+        description: "The end of that start's review: what did not start is closed.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

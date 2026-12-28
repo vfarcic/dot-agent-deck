@@ -22145,10 +22145,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** provider authentication or a private repository on an actual git host.
 - **Platform coverage:** Linux with KinD.
 
-##### substrate/kind/037 — A full cluster refuses another agent visibly, and the agent stays listed as failed until it is closed.
+##### substrate/kind/037 — A full cluster refuses another agent visibly, and the agent stays listed as failed until it is started again.
 - **Layer:** L2 synthetic daemon and attached terminal, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); requires the cluster, image, dummy Secret and stub, and fails its preflight instead of skipping under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 - **Agent:** shell stand-ins, dummy git credentials only.
-- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start, approved while there was room to read its repository, displays in its terminal the complete no-room reason within 30 seconds, plain and without the `UNTRUSTED-SUBSTRATE-TEXT` frame; the deck lists it as a start that failed within 30 seconds, its reason exactly the deck's words with Substrate's framed as `[UNTRUSTED-SUBSTRATE-TEXT: … :END-UNTRUSTED-SUBSTRATE-TEXT]`; its attach stream ends within 20 seconds; and closing it removes its record. The shared fixture guard closes every filler and deletes its actors. Each filler starts right after the sandbox that read its repository was deleted, on the worker that one leaves.
+- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start, approved while there was room to read its repository, displays in its terminal the complete no-room reason within 30 seconds, plain and without the `UNTRUSTED-SUBSTRATE-TEXT` frame; the deck lists it as a start that failed within 30 seconds, its reason exactly the deck's words with Substrate's framed as `[UNTRUSTED-SUBSTRATE-TEXT: … :END-UNTRUSTED-SUBSTRATE-TEXT]`; its attach stream ends within 20 seconds; and, once a filler was closed, starting it again reads what it was given, prepares the start and removes its record. The shared fixture guard closes every filler and deletes its actors. Each filler starts right after the sandbox that read its repository was deleted, on the worker that one leaves.
 - **Does not assert:** a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
 - **Platform coverage:** Linux with KinD.
 
@@ -22157,6 +22157,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** shell stand-ins; dummy git credential only.
 - **Asserts:** both roles of an approved team show the approved commit though the branch moved on; a changed prompt is a notice, while an added role and a narrowed settings file each wait for a person; after a SIGKILL of the daemon the coder's report reaches the lead once; after another, a task the coder had not confirmed is reported to the lead.
 - **Does not assert:** a deck installed in the cluster, or a client's screens.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/040 — What needs a person is still marked after the deck's pod is deleted.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs and undoes the chart as `substrate/kind/033` does; self-skips without the cluster, images, dummy Secret and stub.
+- **Agent:** a shell stand-in; dummy git credential only.
+- **Asserts:** with an agent that waits for a person, a dispatched start no person approved and a start that asked for more memory than the cluster has, the pod that replaces a deleted one lists all three as before, the failed start with the same reason, and the TUI shows `Did not start:`, `Needs Input` and `1 approval waiting`; once the failed one is closed, the pod after it does not list it.
+- **Does not assert:** a pod deleted between two writes (`substrate/start/018`, `substrate/start/019`, `substrate/start/025`), or the desktop UI.
 - **Platform coverage:** Linux with KinD.
 
 ##### substrate/kind/042 — A sidecar capturing the deck pod's loopback sees only TLS ciphertext.

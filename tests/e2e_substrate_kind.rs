@@ -482,11 +482,11 @@ fn kind_036_repository_clone_uses_the_chosen_size_and_close_deletes_actor() {
     wait_deleted(&cluster, &actor, DELETED);
 }
 
-/// Scenario: Fill both KinD workers with shell agents started by this test, then start a third agent of the same size. Its attached terminal must show Substrate's plain no-room reason promptly, the deck lists it as a start that failed with that reason framed as Substrate's text, its attach stream ends, and closing it removes its record; the fixture closes the two filler agents afterward.
+/// Scenario: Fill both KinD workers with shell agents started by this test, then start a third agent of the same size. Its attached terminal must show Substrate's plain no-room reason promptly, the deck lists it as a start that failed with that reason framed as Substrate's text, and its attach stream ends. Close one of the two and start the refused one again: the deck gives back what it was given, prepares the start and closes the one that failed.
 #[spec("substrate/kind/037")]
 #[test]
 fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
-    let Some((_cluster, deck, _cleanup)) = repository_deck() else {
+    let Some((cluster, deck, _cleanup)) = repository_deck() else {
         return;
     };
     let rt = repository::runtime();
@@ -500,6 +500,7 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
     let script = "stty -echo; printf 'KIND037-FILLER-READY\\n'; exec cat";
     let third = approved_repository_actor(&deck, "kind-037-rejected", script);
     let mut fillers = Vec::new();
+    let mut filler_ids = Vec::new();
     for pane in ["kind-037-fill-one", "kind-037-fill-two"] {
         let id = start_repository_actor(&deck, pane, script);
         let mut attached = rt.block_on(client.attach(&id)).unwrap();
@@ -509,6 +510,7 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
             "KIND037-FILLER-READY",
         ));
         fillers.push(attached);
+        filler_ids.push(id);
     }
     let rejected = start_approved(&deck, third);
     let mut pane = rt.block_on(client.attach(&rejected)).unwrap();
@@ -582,14 +584,44 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
         !seen.contains("UNTRUSTED-SUBSTRATE-TEXT"),
         "the pane shows a person the plain reason, without the frame:\n{seen}"
     );
-    rt.block_on(client.stop_agent(&rejected)).unwrap();
+    // Start again, once there is room: the deck closes the one that failed.
+    let failed = rt.block_on(client.list_agents()).unwrap();
+    let failed = failed.iter().find(|record| record.id == rejected).unwrap();
+    assert!(failed.placement.as_ref().unwrap().start_again);
+    let filler = fillers.remove(0);
+    let actor = actor_of(&cluster, &deck.socket, "kind-037-fill-one").unwrap();
+    drop(filler);
+    rt.block_on(client.stop_agent(&filler_ids[0])).unwrap();
+    wait_deleted(&cluster, &actor, DELETED);
+    let was = repository::request(
+        &deck.socket,
+        serde_json::json!({"op":"read-start","agent_id":rejected}),
+    );
+    let was = &was["start_again"];
+    assert_eq!(was["repository"]["url"], STUB_REPOSITORY, "{was}");
+    let mut asked = serde_json::json!({"repository":was["repository"],
+        "command":was["command"], "agent_type":"pi"});
+    asked["op"] = "resolve-repository".into();
+    let found = repository::reading(&deck.socket, asked.clone());
+    let found = &found["resolved_repository"];
+    asked["op"] = "prepare-repository-orchestration".into();
+    asked["size"] = was["size"].clone();
+    asked["commit"] = found["commit"].clone();
+    asked["digest"] = found["starts"][0]["digest"].clone();
+    asked["approve"] = found["starts"][0]["revision"].clone();
+    asked["replaces"] = rejected.clone().into();
+    let prepared = repository::reading(&deck.socket, asked);
+    assert!(
+        prepared["prepared_repository"].is_object(),
+        "the failed start is made again: {prepared}"
+    );
     assert!(
         common::wait_until(Duration::from_secs(30), || rt
             .block_on(client.list_agents())
             .unwrap()
             .iter()
             .all(|record| record.id != rejected)),
-        "closing the failed agent must remove its record"
+        "starting it again must close the failed agent"
     );
     eprintln!("KIND037 refusal={seen:?}; record_removed=true; stream_ended=true");
 }

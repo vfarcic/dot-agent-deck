@@ -57,7 +57,7 @@ While a filter is set, a line under the header says what you see, such as `Showi
 
 ## Show only the agents that need you
 
-Open the **⋯** menu right of **Refresh** and choose **Needs you only**. The table then shows only the agents whose status is **NEEDS INPUT** or **BLOCKED**.
+Open the **⋯** menu right of **Refresh** and choose **Needs you only**. The table then shows only the agents whose status is **NEEDS INPUT** or **BLOCKED**, and, on a deck in a cluster, those that did not start or ended with their sandbox kept, until you close them.
 
 A **Needs you only ×** chip beside **Filter** turns it off. It combines with [the filter](#filter-the-dashboard). When no agent needs you, a line says so, and names each daemon that is not answering, since its agents are not counted. The TUI has no Needs you only.
 

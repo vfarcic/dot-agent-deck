@@ -270,6 +270,7 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `substrate_connection` | `,` | Open the [Substrate connection](substrate.md#set-the-deck-up-from-the-tui) form |
 | `blocked_hosts` | `b` | Open the selected agent's [Blocked hosts](substrate-credentials.md#when-an-agent-is-blocked) list, for an agent in Substrate |
 | `review_approval` | `p` | On a deck in a cluster, open the review of a [start that waits for approval](substrate.md#run-an-agent-in-substrate) |
+| `start_again` | `t` | On a deck in a cluster, [start the selected agent again](substrate.md#when-an-agent-does-not-start), one that did not start |
 | `add_deck` | `A` | Open [Add a deck](remote-kubernetes.md#add-a-deck-in-a-cluster), to add a deck on another machine or in a Kubernetes cluster |
 | `remove_deck` | `D` | Attached to a deck in a cluster: [remove it](remote-kubernetes.md#remove-a-deck-in-a-cluster), after one confirmation |
 | `restart_notice` / `dismiss_restart_notice` | `a` / `c` | Show / dismiss the restart notice |

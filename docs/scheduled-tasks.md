@@ -4,7 +4,7 @@ A schedule in DOT Deck (`dot-agent-deck`) runs a prompt on a cron timetable: whe
 
 Schedules run inside the deck's daemon, not in a client: each daemon runs the schedules in [the schedules file](#the-schedules-file) on its own machine, and only while it runs ([Keep schedules running](#keep-schedules-running)). To have agents work through a repository's open issues, see [Work through a repository's open issues](#work-through-a-repositorys-open-issues).
 
-Both clients create schedules through an authoring agent and show the agents a run starts. Listing, pausing, running now and deleting are in the CLI and the TUI's [Schedules manager](#the-tuis-schedules-manager); the desktop app has no schedule manager.
+Both clients create schedules through an authoring agent and show the agents a run starts. Listing, pausing, running now and deleting are in the CLI and the TUI's [Schedules manager](#the-tuis-schedules-manager); the desktop app has no schedule manager. A [deck in a Kubernetes cluster](substrate.md) has no schedules: keep them on a deck on your machine or a server.
 
 ## Before you start
 

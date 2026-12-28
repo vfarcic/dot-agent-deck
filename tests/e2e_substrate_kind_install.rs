@@ -494,6 +494,111 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
     rt.block_on(client.stop_agent(&agent)).unwrap();
 }
 
+/// Scenario: Install a deck on KinD and open it with `connect` in a terminal. One agent dispatches work no person approved and then waits for the person; a second start asks for more memory than the cluster has. Delete the deck's pod: the new pod still lists the agent as waiting, the start that waits for approval and the start that failed with its reason, and the terminal shows all three. Close the failed one: another new pod no longer lists it.
+#[spec("substrate/kind/040")]
+#[test]
+fn kind_040_what_needs_a_person_is_still_marked_after_the_pod_is_deleted() {
+    use dot_agent_deck::agent_pty::LinkView;
+    use dot_agent_deck::state::SessionStatus;
+    let Some(install) = Install::first("kind040", None) else {
+        return;
+    };
+    register(&install);
+    let rt = repository::runtime();
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
+    let client = DaemonClient::new(address.clone());
+
+    // One command for both: a repository keeps one approval for each kind of
+    // agent. The second never runs it.
+    let script = format!(
+        "stty -echo; \"$DOT_AGENT_DECK_EXE\" dispatch gadget --repo {REPOSITORY} --single \
+         --command claude --task KIND040; \"$DOT_AGENT_DECK_EXE\" agent-event --type waiting; \
+         printf '%s-%s\\n' KIND040 WAITS; exec cat"
+    );
+    let asking = repository::approve_and_start(&address, start_body(&script, "kind040-asking"));
+    assert_eq!(asking["ok"], true, "{asking}");
+    let asking = asking["id"].as_str().unwrap().to_string();
+    let mut pane = rt.block_on(client.attach(&asking)).unwrap();
+    let mut seen = String::new();
+    rt.block_on(read_until(
+        &mut pane,
+        &mut seen,
+        "KIND040-WAITS",
+        FIRST_START,
+    ));
+    drop(pane);
+    let mut body = start_body(&script, "kind040-failed");
+    body["size"]["memory"] = serde_json::json!("900Gi");
+    let failed = repository::approve_and_start(&address, body);
+    assert_eq!(failed["ok"], true, "{failed}");
+    let failed = failed["id"].as_str().unwrap().to_string();
+
+    let waits = || {
+        common::agent_records_on(&address).iter().any(|record| {
+            record.id == asking
+                && record
+                    .live
+                    .as_ref()
+                    .is_some_and(|live| live.status == SessionStatus::WaitingForInput)
+        })
+    };
+    let why = || {
+        common::agent_records_on(&address)
+            .into_iter()
+            .find(|record| record.id == failed)
+            .and_then(|record| record.placement)
+            .filter(|placement| placement.link == LinkView::StartFailed)
+            .and_then(|placement| placement.start_error)
+    };
+    let approvals = || {
+        let listed = rt.block_on(client.trust_requests());
+        listed.ok().flatten().map_or(0, |list| list.requests.len())
+    };
+    assert!(
+        common::wait_until(BACK, || waits() && why().is_some() && approvals() == 1),
+        "before the restart: waits {}, failed {:?}, approvals {}",
+        waits(),
+        why(),
+        approvals()
+    );
+    let reason = why();
+
+    let replace_pod = || {
+        let old = install.pod_uid();
+        let pod = ["-n", &install.namespace, "delete", "pod", &install.pod()];
+        install.kubectl_ok(&pod);
+        install.wait_rollout();
+        assert_ne!(install.pod_uid(), old, "a new pod replaces the deleted one");
+    };
+    let tui = Terminal::new(
+        &["connect", &install.name],
+        &install.env(),
+        install.home.path(),
+    );
+    tui.wait("Did not start:", SHOWN);
+    replace_pod();
+    assert!(
+        common::wait_until(BACK, || waits() && why() == reason && approvals() == 1),
+        "after the restart: waits {}, failed {:?}, was {reason:?}, approvals {}",
+        waits(),
+        why(),
+        approvals()
+    );
+    for shown in ["Did not start:", "Needs Input", "1 approval waiting"] {
+        tui.wait(shown, BACK);
+    }
+
+    rt.block_on(client.stop_agent(&failed)).unwrap();
+    replace_pod();
+    assert!(
+        common::wait_until(BACK, waits),
+        "the agent is taken back again"
+    );
+    assert_eq!(why(), None, "a failed start that was closed stays closed");
+    rt.block_on(client.stop_agent(&asking)).unwrap();
+}
+
 /// The alpine image the capture sidecar is built from, pinned.
 const CAPTURE_BASE: &str =
     "alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf";

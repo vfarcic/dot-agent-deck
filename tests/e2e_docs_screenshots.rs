@@ -7822,6 +7822,69 @@ fn docs_screenshot_substrate_start_failed() {
     });
 }
 
+/// A deck in a cluster that has no room, on its dashboard with the agent that
+/// did not start selected.
+#[cfg(target_os = "linux")]
+fn agent_that_did_not_start() -> (tempfile::TempDir, TuiDeck) {
+    let (fixture, deck) = substrate_repository_agent(
+        &[(
+            "DOT_AGENT_DECK_E2E_DIRECT_START_FAIL",
+            "the cluster has no room for the agent: no worker has room for the actor",
+        )],
+        "#!/bin/sh\nexec cat\n",
+    );
+    deck.wait_for_string("Did not start:");
+    deck.send_keys(b"\x04");
+    deck.wait_for_string("COMMAND");
+    (fixture, deck)
+}
+
+/// Scenario: On a deck in a cluster whose cluster has no room, start an agent
+/// from a repository, then go to the dashboard. Capture its card with why it
+/// did not start and `t: Start again`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_start_again_row() {
+    html_dir();
+    let (_fixture, deck) = agent_that_did_not_start();
+    capture(&deck, "substrate-start-again-row", |grid| {
+        words(grid).contains("t: Start again")
+    });
+}
+
+/// Scenario: Press `t` on the card of an agent that did not start. Capture
+/// New agent, filled in with what that start was given.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_start_again_form() {
+    html_dir();
+    let (_fixture, deck) = agent_that_did_not_start();
+    deck.send_keys(b"t");
+    capture(&deck, "substrate-start-again-form", |grid| {
+        grid.contains("New Agent") && grid.contains(repository::URL)
+    });
+}
+
+/// Scenario: Press `t` on the card of an agent that did not start, review it
+/// and read to the end. Capture the line that says what Start closes.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_start_again_review() {
+    html_dir();
+    let (_fixture, deck) = agent_that_did_not_start();
+    deck.send_keys(b"t");
+    deck.wait_for_string("New Agent");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Commit:");
+    directory::review::read_to_the_end(&deck);
+    capture(&deck, "substrate-start-again-review", |grid| {
+        words(grid).contains("The agent that did not start is closed.")
+    });
+}
+
 /// Scenario: On a deck in a cluster, start an agent from a repository in New
 /// agent whose command prints a line and exits. Capture its card reading
 /// `Substrate · ended`, with `Ended:`, why, and that its sandbox was kept, then
