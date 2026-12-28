@@ -4564,3 +4564,179 @@ fn the_windows_release_guards_reject_mutations() {
         assert!(rejected, "mutation accepted: {label}");
     }
 }
+
+const WINDOWS_DESKTOP_ACTION: &str = ".github/actions/windows-desktop-build/action.yml";
+const USES_WINDOWS_DESKTOP: &str = "./.github/actions/windows-desktop-build";
+
+/// The checks on the Windows installer's build action, over its text so the
+/// mutation test can feed it an edited copy.
+fn assert_windows_desktop_action(text: &str) {
+    let all_steps = action_steps(text);
+    let find = |needle: &str| {
+        all_steps
+            .iter()
+            .position(|s| s.contains(needle))
+            .unwrap_or_else(|| panic!("{WINDOWS_DESKTOP_ACTION} has no step with `{needle}`"))
+    };
+    let compiler_at = find("| sha256sum --check --strict");
+    let webview_at = find("$signature.Status -ne 'Valid' -or $signer -cne 'Microsoft Corporation'");
+    let build_at = find("pnpm exec tauri build");
+    let baked_at = find("verify-baked-version.sh \"$cli\" \"$DAD_VERSION\" \"$sha\"");
+    let collect_at = find("dist-desktop/dot-agent-deck-desktop-windows-amd64.exe");
+    assert!(
+        compiler_at < build_at && webview_at < build_at,
+        "what the bundler runs or embeds must be checked before it builds"
+    );
+    assert!(build_at < baked_at && baked_at < collect_at);
+    assert!(
+        all_steps[compiler_at].contains("echo \"NSIS_PATH="),
+        "without NSIS_PATH the bundler uses whichever makensis the runner has"
+    );
+    assert!(
+        all_steps[collect_at].contains("!= \"$WEBVIEW2_SETUP_SHA256\""),
+        "the bootstrapper in the installer must be the one whose signature was checked"
+    );
+    for required in [
+        "DAD_VERSION: ${{ inputs.version }}",
+        "RUSTC_WRAPPER: \"\"",
+        "RUSTFLAGS: -C target-feature=+crt-static",
+    ] {
+        assert!(
+            all_steps[build_at].lines().any(|l| l.trim() == required),
+            "{WINDOWS_DESKTOP_ACTION}'s build step lost `{required}`"
+        );
+    }
+    for step in &all_steps {
+        for key in ["if:", "continue-on-error:"] {
+            assert!(
+                !step.lines().any(|l| {
+                    let l = l.trim();
+                    l.strip_prefix("- ").unwrap_or(l).starts_with(key)
+                }),
+                "{WINDOWS_DESKTOP_ACTION} sets `{key}`, so a check can be skipped or ignored \
+                 while the build stays green.\n{step}"
+            );
+        }
+    }
+}
+
+/// The checks on `ci.yml`'s `build-windows-desktop`, over the workflow's text.
+fn assert_windows_desktop_job(ci: &str) {
+    let all = jobs(ci);
+    let block = job(&all, "build-windows-desktop");
+    assert!(
+        !code(block).contains("continue-on-error"),
+        "`build-windows-desktop` has a non-fatal step"
+    );
+    let steps: Vec<String> = steps(block).iter().map(|s| step_code(s)).collect();
+    let build_at = step_index(&steps, USES_WINDOWS_DESKTOP, |s| {
+        step_uses(s) == Some(USES_WINDOWS_DESKTOP)
+    });
+    let smoke_at = step_index(&steps, "windows-desktop-smoke.ps1", |s| {
+        s.contains("./.github/scripts/windows-desktop-smoke.ps1 -Installer")
+    });
+    assert!(build_at < smoke_at);
+    assert_eq!(step_value(&steps[smoke_at], "if"), None);
+    assert!(
+        code(block)
+            .lines()
+            .any(|l| l.trim()
+                == "INSTALLER_VERSION: 0.0.0-windows-desktop-check.${{ github.run_id }}"),
+        "CI must inject a per-run sentinel version"
+    );
+    // release.yml publishes what `dot-agent-deck-*` and `desktop-bundle-*` match.
+    let names: Vec<String> = steps
+        .iter()
+        .filter(|s| step_uses(s).is_some_and(|u| u.starts_with("actions/upload-artifact@")))
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| l.strip_prefix("          name: "))
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["ci-windows-desktop-installer-attempt-${{ github.run_attempt }}"],
+        "the installer CI builds must have a name no release job downloads"
+    );
+}
+
+/// Scenario: Reads the action that builds the Windows installer and checks it
+/// verifies the installer compiler and the WebView2 bootstrapper before it
+/// builds, injects the version and finds it in the bundled CLI, and has no step
+/// that can be skipped or ignored.
+#[test]
+fn the_windows_installer_build_checks_what_it_downloads_and_the_version() {
+    assert_windows_desktop_action(&read_repo_file(WINDOWS_DESKTOP_ACTION));
+}
+
+/// Scenario: Reads ci.yml and checks `build-windows-desktop` builds the
+/// installer through the shared action, tries it on the runner, and keeps it
+/// under a name no release job publishes.
+#[test]
+fn ci_builds_and_tries_the_windows_installer_and_publishes_nothing() {
+    assert_windows_desktop_job(&read_repo_file(".github/workflows/ci.yml"));
+}
+
+/// Scenario: Feeds the two guards above an action without the hash check, the
+/// signature check, the pinned compiler or the static C runtime, and a job with
+/// a publishable artifact name, a skippable smoke test and its own build, and
+/// checks each edit is rejected.
+#[test]
+fn the_windows_installer_guards_reject_mutations() {
+    let action = read_repo_file(WINDOWS_DESKTOP_ACTION);
+    let ci = read_repo_file(".github/workflows/ci.yml");
+    let build: &dyn Fn(&str) = &assert_windows_desktop_action;
+    let job: &dyn Fn(&str) = &assert_windows_desktop_job;
+    let smoke = "      - name: Install, use, reinstall and uninstall it\n";
+    let cases = [
+        (
+            "NSIS unchecked",
+            replace_once(&action, "| sha256sum --check --strict", ">/dev/null"),
+            build,
+        ),
+        (
+            "NSIS not used",
+            replace_once(&action, "echo \"NSIS_PATH=", "echo \"UNUSED="),
+            build,
+        ),
+        (
+            "bootstrapper unchecked",
+            replace_once(&action, "$signer -cne 'Microsoft Corporation'", "$false"),
+            build,
+        ),
+        (
+            "static C runtime dropped",
+            replace_once(
+                &action,
+                "        RUSTFLAGS: -C target-feature=+crt-static\n",
+                "",
+            ),
+            build,
+        ),
+        (
+            "publishable artifact name",
+            replace_once(
+                &ci,
+                "name: ci-windows-desktop-installer-attempt-",
+                "name: desktop-bundle-windows-amd64-",
+            ),
+            job,
+        ),
+        (
+            "smoke test skippable",
+            replace_once(&ci, smoke, &format!("{smoke}        if: false\n")),
+            job,
+        ),
+        (
+            "shared build dropped",
+            replace_once(&ci, USES_WINDOWS_DESKTOP, "./.github/actions/other"),
+            job,
+        ),
+    ];
+    for (label, mutated, guard) in cases {
+        let rejected =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guard(&mutated))).is_err();
+        assert!(rejected, "mutation accepted: {label}");
+    }
+}

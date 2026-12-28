@@ -563,8 +563,8 @@ impl EndpointTunnels {
 
 // The tunnel itself is Unix-only (`remote_tunnel`'s `mod tunnel` is
 // `#[cfg(unix)]`), so on Windows this type exists only far enough to keep
-// `DesktopState` and every signature that threads it compiling. Windows desktop
-// needs #754 and is out of PRD #741's scope; the seam is here so that PRD does
+// `DesktopState` and every signature that threads it compiling. Remote decks
+// from the Windows app are PRD #2829's to add; the seam is here so that it does
 // not have to reshape every call site as well.
 #[cfg(not(unix))]
 #[derive(Debug)]

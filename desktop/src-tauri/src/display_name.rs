@@ -2,7 +2,8 @@
 //! files carry (issue #2664 follow-up, the maintainer's decision of
 //! 2026-12-06).
 //!
-//! `tauri.conf.json`'s `productName` stays "Agent Deck": Tauri derives the
+//! `tauri.conf.json`'s `productName` stays "Agent Deck" for macOS and Linux:
+//! Tauri derives the
 //! macOS bundle's directory (`Agent Deck.app`), the Debian package
 //! (`agent-deck`) and the release's bundle file names from it, and the
 //! updater ([`dot_agent_deck::self_upgrade::DESKTOP_APP_BUNDLE`],
@@ -16,10 +17,11 @@
 //!   panel, whose name Tauri's default menu takes from the compiled
 //!   `productName` rather than from the bundle.
 //! - Linux: `linux/desktop-entry.desktop`, the `.deb`'s desktop entry.
-//! - Windows: nothing. Tauri takes the executable's file description and the
-//!   installers' shortcut names from `productName` and has no separate
-//!   display-name setting, so showing "DOT Deck" there means renaming the
-//!   installed files.
+//! - Windows: `tauri.windows.conf.json`, which Tauri merges over
+//!   `tauri.conf.json` in a Windows build, sets `productName` itself. Tauri
+//!   takes the executable's file description, the install folder, the shortcuts
+//!   and the uninstall entry from it and has no separate display-name setting.
+//!   No released Windows app had another name (PRD #2829).
 //!
 //! The tests below read those files and fail when one of them drifts from the
 //! others.
@@ -229,7 +231,7 @@ mod tests {
 
     // `MockRuntime` needs Tauri's `test` feature, which `Cargo.toml` enables
     // off Windows only (`appearance.rs`'s `wiring` module says why); Windows
-    // ships no desktop build and installs no default menu either.
+    // installs no default menu either.
     #[cfg(not(windows))]
     #[test]
     fn display_name_005_the_about_panel_name_follows_the_platform() {
@@ -242,5 +244,37 @@ mod tests {
             product_name()
         };
         assert_eq!(context.package_info().name, expected);
+    }
+
+    #[test]
+    fn display_name_006_windows_installs_per_user_as_dot_deck() {
+        let conf = json("tauri.windows.conf.json");
+        assert_eq!(conf["productName"], DISPLAY_NAME);
+        let windows = &conf["bundle"]["windows"];
+        assert_eq!(
+            windows["nsis"]["installMode"], "currentUser",
+            "installing must not need an administrator"
+        );
+        assert_eq!(
+            windows["webviewInstallMode"]["type"], "embedBootstrapper",
+            "Tauri's default has the installer fetch WebView2's setup over plain HTTP and run it"
+        );
+        let hooks = windows["nsis"]["installerHooks"]
+            .as_str()
+            .expect("the installer has this repo's hooks");
+        let hooks = read(hooks);
+        for (define, value) in [
+            ("DECK_CLI", "dot-agent-deck.exe"),
+            ("DECK_CLI_ASIDE", "dot-agent-deck.old-*.exe"),
+        ] {
+            let line = format!("!define {define} \"{value}\"");
+            assert!(hooks.lines().any(|l| l == line), "the hooks have {line}");
+        }
+        for ending in ["TerminateProcess", "KillProcess", "taskkill", "daemon stop"] {
+            assert!(
+                !hooks.contains(ending),
+                "the installer must not end a daemon, and with it the user's agents: {ending}"
+            );
+        }
     }
 }

@@ -701,7 +701,7 @@ async fn resolve_disclosure(
 
 // The tunnel is Unix-only (`remote_tunnel`'s `mod tunnel` is `#[cfg(unix)]`),
 // so on Windows a remote deck is reported as exactly that rather than as a
-// transport failure. Windows desktop needs #754 and is out of PRD #741's scope.
+// transport failure. Remote decks from the Windows app are PRD #2829's to add.
 #[cfg(not(unix))]
 async fn test_remote(
     id: &EndpointId,

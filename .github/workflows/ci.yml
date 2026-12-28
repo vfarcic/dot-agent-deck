@@ -64,10 +64,9 @@ on:
   # runs every job. They exist so an agent's pre-PR sweep can drop the halves
   # it already has: `build_macos=false` when its gates ran on macOS,
   # `linux_jobs=false` for the non-Linux jobs alone, and (issue #2827)
-  # `build_windows=false` to leave out `build-windows` and
-  # `build-windows-release`, so
+  # `build_windows=false` to leave out the Windows jobs, so
   # `-f linux_jobs=false -f build_windows=false` is `build-macos` alone and
-  # `-f linux_jobs=false -f build_macos=false` is the two Windows jobs alone.
+  # `-f linux_jobs=false -f build_macos=false` is the Windows jobs alone.
   # The inputs are read only on this event; every other event ignores them.
   workflow_dispatch:
     inputs:
@@ -76,7 +75,7 @@ on:
         type: boolean
         default: true
       build_windows:
-        description: Run build-windows and build-windows-release (the only Windows jobs). false skips them.
+        description: Run the Windows jobs (build-windows, desktop-web-windows, build-windows-release and build-windows-desktop). false skips them.
         type: boolean
         default: true
       linux_jobs:
@@ -324,6 +323,43 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: vitest-attempt-${{ github.run_attempt }}
+          path: desktop/junit/vitest.xml
+          if-no-files-found: warn
+
+  # PRD #2829: `desktop-web`'s tests and build on Windows, where the installer's
+  # frontend is built and where a developer of the Windows app runs them. A job
+  # of its own rather than steps of `build-windows`: it needs no Rust, so it
+  # answers in minutes. Advisory, like `desktop-web`.
+  desktop-web-windows:
+    needs: changes
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The same pnpm and Node as `desktop-web`, for the reasons given there.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+      # Attempt-named for the reason spelled out on `build-macos`.
+      - name: Preserve this attempt's vitest results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vitest-windows-attempt-${{ github.run_attempt }}
           path: desktop/junit/vitest.xml
           if-no-files-found: warn
 
@@ -1747,22 +1783,22 @@ jobs:
       # so a new warning shows there first. The macOS
       # jobs do not set it while their test link prints the `__eh_frame` note
       # (#2847), which cargo counts as a warning.
-      - run: cargo build
+      #
+      # `--workspace` on both (PRD #2829): without it cargo takes the root
+      # package alone, and the desktop crate's Windows code was linted nowhere.
+      - run: cargo build --workspace
         env:
           CARGO_BUILD_WARNINGS: deny
-      # Match the Linux `build` job's clippy invocation (no --all-targets) so a
-      # clippy lint in a test can't fail Windows-only and be unreproducible on
-      # the Linux pre-push gate (PRD #42 review S1).
-      - run: cargo clippy -- -D warnings
+      # No `--all-targets`, so that a clippy lint in a test cannot fail
+      # Windows-only and be unreproducible on the Linux pre-push gate (PRD #42
+      # review S1), and no `e2e` features, whose Unix-only L2 tier does not
+      # compile for Windows.
+      - run: cargo clippy --workspace -- -D warnings
       # test-fast tier only (CLAUDE.md #5): protocol/state + L1 render tests.
       # No `e2e` feature (needs real agents + LLM APIs) and no linkage-check /
       # `cargo xtask docs` steps — those stay on the Linux job.
       #
-      # `--workspace` (issue #489) — and note this does NOT mirror the clippy
-      # step above, which deliberately stays bare. That divergence is caused by
-      # `--all-targets --features e2e`, whose Unix-only L2 tier yields dozens of
-      # E0425s against the Windows target; `--workspace` is not part of it and
-      # has no such mechanism. The flag is here because `test-fast` in
+      # `--workspace` (issue #489): the flag is here because `test-fast` in
       # .cargo/config.toml carries it on EVERY platform: a Windows contributor
       # typing `cargo test-fast` now runs the xtask tests, so this job has to
       # run them too or a Windows-only break in them is invisible on PRs and
@@ -1846,6 +1882,67 @@ jobs:
           path: target/${{ matrix.target }}/release/dot-agent-deck.exe
           if-no-files-found: error
           retention-days: 7
+
+  # PRD #2829 — the desktop app's Windows installer, which nothing publishes
+  # yet (docs/develop/desktop-gui-packaging.md, "The Windows installer"): built
+  # as a release would build it, then installed, used, reinstalled and removed
+  # on this runner.
+  #
+  # On manual runs only, for the reasons `build-windows-release` gives: it is a
+  # release build of two programs, and nobody can download the result.
+  # `build-windows` and `desktop-web-windows` compile, lint and test the same
+  # code on pull requests.
+  #
+  # The artifact's name must stay outside `desktop-bundle-*` and
+  # `dot-agent-deck-*`, which release.yml downloads and publishes;
+  # `release_workflow_wiring.rs` checks that.
+  build-windows-desktop:
+    needs: changes
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && github.event_name == 'workflow_dispatch' && inputs.build_windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      INSTALLER_VERSION: 0.0.0-windows-desktop-check.${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile
+      - name: Build the installer
+        id: build
+        uses: ./.github/actions/windows-desktop-build
+        with:
+          target: x86_64-pc-windows-msvc
+          version: ${{ env.INSTALLER_VERSION }}
+      # Before the smoke test, so that a person can look at an installer that
+      # failed it. Not a release: it reports the sentinel version above
+      # (docs/develop/ci-on-demand.md).
+      - name: Keep the installer for trying on a Windows desktop
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ci-windows-desktop-installer-attempt-${{ github.run_attempt }}
+          path: ${{ steps.build.outputs.installer }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install, use, reinstall and uninstall it
+        shell: pwsh
+        env:
+          INSTALLER: ${{ steps.build.outputs.installer }}
+        run: ./.github/scripts/windows-desktop-smoke.ps1 -Installer $env:INSTALLER -Version $env:INSTALLER_VERSION
 
   # macOS (host = aarch64-apple-darwin) compile + clippy + unit-test gate,
   # mirroring build-windows. macOS is otherwise built ONLY in the release

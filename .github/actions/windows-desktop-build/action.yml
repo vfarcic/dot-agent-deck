@@ -1,0 +1,145 @@
+# PRD #2829 — the Windows installer of the desktop app: one per-user NSIS
+# `.exe` that carries the matching `dot-agent-deck.exe`. `ci.yml`'s
+# `build-windows-desktop` runs it with a sentinel version on manual runs. No
+# release publishes a Windows build yet; when one does, `release.yml` runs this
+# same action, so that what CI proves is what a tag builds
+# (docs/develop/desktop-gui-packaging.md, "The Windows installer").
+# `release_workflow_wiring.rs` checks it.
+#
+# The job that uses it checks out the repository, sets up Rust for the target,
+# pnpm and Node, and runs `pnpm install --frozen-lockfile` in `desktop/`. pnpm's
+# setup is not in here because `scripts/check-pin-lockstep.sh` and Renovate look
+# for its version in `.github/workflows/`.
+name: windows-desktop-build
+description: Build the DOT Deck desktop app's Windows installer with an injected version, and check the version of the CLI it carries.
+inputs:
+  target:
+    description: The Rust target triple to build. Only x86_64-pc-windows-msvc is supported.
+    required: true
+  version:
+    description: The version the app, the installer and the bundled CLI report. Must be non-empty.
+    required: true
+outputs:
+  installer:
+    description: The installer's path, relative to the repository root.
+    value: dist-desktop/dot-agent-deck-desktop-windows-amd64.exe
+runs:
+  using: composite
+  steps:
+    # Tauri's bundler uses the `makensis` it finds on PATH, whatever version a
+    # runner image carries, and otherwise downloads this archive and checks it by
+    # SHA-1. `NSIS_PATH` goes before both, so the compiler is the pinned one. The
+    # version is the one `@tauri-apps/cli` in desktop/pnpm-lock.yaml would
+    # download; the bundler checks its own plugin, `nsis_tauri_utils`, by SHA-256.
+    - name: Fetch the pinned NSIS
+      shell: bash
+      env:
+        NSIS_VERSION: "3.13"
+        NSIS_SHA256: ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8
+      run: |
+        set -euo pipefail
+        dir=$(cygpath -u "$RUNNER_TEMP")/nsis
+        mkdir -p "$dir"
+        curl --fail --silent --show-error --location --proto '=https' --retry 3 \
+          --output "$dir/nsis.zip" \
+          "https://github.com/tauri-apps/binary-releases/releases/download/nsis-${NSIS_VERSION}/nsis-${NSIS_VERSION}.zip"
+        echo "${NSIS_SHA256}  $dir/nsis.zip" | sha256sum --check --strict
+        unzip -q "$dir/nsis.zip" -d "$dir"
+        test -f "$dir/nsis-${NSIS_VERSION}/makensis.exe"
+        echo "NSIS_PATH=$(cygpath -w "$dir/nsis-${NSIS_VERSION}")" >> "$GITHUB_ENV"
+    # `embedBootstrapper` (desktop/src-tauri/tauri.windows.conf.json) puts
+    # Microsoft's WebView2 installer into ours. Microsoft gives it no versioned
+    # address, so there is no hash to pin; its signature is what says it is
+    # Microsoft's. The bundler uses the file it finds in this folder and
+    # downloads its own, unchecked, only when there is none.
+    - name: Fetch the WebView2 bootstrapper and check its signature
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $dir = Join-Path $env:LOCALAPPDATA 'tauri'
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $file = Join-Path $dir 'MicrosoftEdgeWebview2Setup.exe'
+        Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $file -MaximumRetryCount 3 -RetryIntervalSec 5
+        $signature = Get-AuthenticodeSignature $file
+        $signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.GetNameInfo('SimpleName', $false) }
+        Write-Host "$file is signed by '$signer' ($($signature.Status))"
+        if ($signature.Status -ne 'Valid' -or $signer -cne 'Microsoft Corporation') {
+          Remove-Item $file
+          throw 'The WebView2 bootstrapper does not carry a valid Microsoft Corporation signature.'
+        }
+        "WEBVIEW2_SETUP_SHA256=$((Get-FileHash $file).Hash)" >> $env:GITHUB_ENV
+    - name: Build the installer
+      shell: bash
+      working-directory: desktop
+      env:
+        # Issue #250: the version being built, not what `git describe` finds.
+        DAD_VERSION: ${{ inputs.version }}
+        TARGET: ${{ inputs.target }}
+        # `.cargo/config.toml`'s rustc wrapper is a bash script, which Windows
+        # cannot execute (issue #2669). Empty is cargo's "no wrapper".
+        RUSTC_WRAPPER: ""
+        # Link the C runtime in, for the app and the CLI beside it, as in
+        # `.github/actions/windows-release-build`.
+        RUSTFLAGS: -C target-feature=+crt-static
+      run: |
+        set -euo pipefail
+        if [ "$TARGET" != x86_64-pc-windows-msvc ]; then
+          echo "::error::no Windows installer is built for ${TARGET}."
+          exit 1
+        fi
+        if [ -z "$DAD_VERSION" ]; then
+          echo "::error::the version to build is empty."
+          exit 1
+        fi
+        # As in release.yml's `desktop-bundle`: no tracked file carries the
+        # version, and one merged `--config` turns bundling on.
+        jq --arg v "$DAD_VERSION" '. + {version: $v}' \
+          src-tauri/tauri.bundle.conf.json > src-tauri/tauri.release.conf.json
+        # `exec`, so that `pretauri` does not first build a debug daemon that
+        # nothing here uses.
+        pnpm exec tauri build --ci --target "$TARGET" \
+          --config src-tauri/tauri.release.conf.json --bundles nsis
+    - name: Verify the injected version is baked into the bundled CLI
+      shell: bash
+      env:
+        DAD_VERSION: ${{ inputs.version }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        cli="desktop/src-tauri/binaries/dot-agent-deck-$TARGET.exe"
+        sha=$(git rev-parse HEAD)
+        bash .github/scripts/verify-baked-version.sh "$cli" "$DAD_VERSION" "$sha"
+        if grep -a -q -E -- "-g${sha:0:7}[0-9a-f]*-dirty" "$cli"; then
+          echo "::error::${cli} was built from a modified checkout (its build id ends in -dirty):"
+          git status --porcelain
+          exit 1
+        fi
+        for exe in "$cli" "target/$TARGET/release/dot-agent-deck-desktop.exe"; do
+          if grep -a -q -i -F 'vcruntime140' "$exe"; then
+            echo "::error::${exe} needs VCRUNTIME140.dll, so it does not start on a machine without the Visual C++ Redistributable. The build lost +crt-static."
+            exit 1
+          fi
+        done
+    # A build whose `--config` got lost makes no bundle and still exits 0, and
+    # one whose version got lost names its bundle 0.1.0.
+    - name: Collect the installer under its release name
+      shell: bash
+      env:
+        DAD_VERSION: ${{ inputs.version }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        setup="target/$TARGET/release/bundle/nsis/DOT Deck_${DAD_VERSION}_x64-setup.exe"
+        if [ ! -f "$setup" ]; then
+          echo "::error::tauri build left no installer at ${setup}."
+          ls -la "target/$TARGET/release/bundle" "target/$TARGET/release/bundle/nsis" || true
+          exit 1
+        fi
+        used=$(sha256sum "$(cygpath -u "$LOCALAPPDATA")/tauri/MicrosoftEdgeWebview2Setup.exe" | cut -d' ' -f1)
+        if [ "${used^^}" != "$WEBVIEW2_SETUP_SHA256" ]; then
+          echo "::error::the bundler replaced the WebView2 bootstrapper whose signature was checked."
+          exit 1
+        fi
+        mkdir -p dist-desktop
+        cp "$setup" dist-desktop/dot-agent-deck-desktop-windows-amd64.exe
+        ls -la dist-desktop

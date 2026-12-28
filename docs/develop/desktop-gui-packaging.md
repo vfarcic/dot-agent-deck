@@ -44,7 +44,40 @@ The desktop section of the notes is the installation instruction that travels wi
 - The quarantine workaround appears only when the `.dmg` is unsigned.
 - The Linux half speaks for itself. "Your OS will warn you" is false for a `.deb`.
 
+## The Windows installer
+
+No release publishes it yet, for the reason the CLI's Windows builds are not published ([Native Windows](windows.md)). `.github/actions/windows-desktop-build` builds it as `dot-agent-deck-desktop-windows-amd64.exe`, and `ci.yml`'s `build-windows-desktop` runs that action [on a dispatch](ci-on-demand.md#where-build-windows-desktop-runs). A release that publishes it calls the same action.
+
+- **What it is:** one unsigned x86_64 NSIS installer that installs for the current user, without administrator rights, into `%LOCALAPPDATA%\DOT Deck`. The app, the matching `dot-agent-deck.exe` and `uninstall.exe` are in that folder. The app finds its CLI there, because it looks beside its own program before it looks on `PATH`.
+- **Its name is DOT Deck everywhere**, because `tauri.windows.conf.json` sets `productName`. Tauri merges that file over `tauri.conf.json` in every Windows build, so it needs no `--config`. macOS and Linux keep `Agent Deck`, by which the updater finds them.
+- **Its options are Tauri's:** `/S` is silent, `/P` shows progress only, `/D=<folder>` comes last and picks the folder, `/R` starts the app afterwards. A silent installer ends a running app without asking; it does not touch the daemon.
+
+### What the build downloads
+
+| Download | How it is checked |
+|---|---|
+| NSIS, the installer compiler | SHA-256 in the action, which hands it to Tauri through `NSIS_PATH`. Without that, Tauri uses the `makensis` on the runner's `PATH`, or downloads the same file and checks its SHA-1. When Tauri moves to another NSIS, move the version and the hash in the action with it |
+| `nsis_tauri_utils`, Tauri's plugin | SHA-256, by Tauri |
+| Microsoft's WebView2 bootstrapper | Its Authenticode signature, in the action. Microsoft publishes it at one address without a version, so there is no hash to pin |
+
+**Keep `webviewInstallMode` at `embedBootstrapper`.** With Tauri's default, `downloadBootstrapper`, the installer fetches the bootstrapper on the user's machine through NSISdl, which speaks plain HTTP, and runs it unchecked. The embedded bootstrapper downloads WebView2 itself, and only on a machine that has none.
+
+### A daemon that runs from the installed copy
+
+Windows does not overwrite or delete the file of a running program, and ending the daemon ends the user's agents. **So the installer never ends a daemon.** `desktop/src-tauri/windows/installer-hooks.nsh` does this instead:
+
+- **Installing over a copy** renames `dot-agent-deck.exe` to `dot-agent-deck.old-<16 hex digits>.exe`, which Windows allows while it runs, and writes the new one. The daemon and its agents go on, on the old version. The app then treats that daemon as it does any older one, and the user decides when to replace it. The renamed file goes when nothing runs from it: at the next start of a daemon or TUI from that folder (`src/self_upgrade/replace_running.rs`, which uses the same name), or at the next install. When the new CLI could not be written, the old one gets its name back.
+- **Uninstalling** says that the daemon is running and that the agents go on, and asks; **Cancel** is the default and changes nothing. A silent uninstall does not ask. The app, the shortcuts and the uninstall entry go. `dot-agent-deck.exe` stays while a daemon runs from that folder, because the agents' hooks and commands call it too, and a `RunOnce` entry deletes it with its folder at the next sign-in. That command does nothing when the app was installed again, and installing again removes the entry.
+- **A logon task is not removed.** `dot-agent-deck daemon install` may have registered one that names the bundled CLI. An uninstall leaves it, and it then points at a file that is gone.
+
+### What CI checks
+
+`.github/scripts/windows-desktop-smoke.ps1` installs silently, reads the versions, the shortcuts and the uninstall entry, and starts the installed app with nothing but Windows' own programs on `PATH`. It presses **Start daemon** in the window and checks that the daemon runs from the installed CLI. Then it installs over the running copy, uninstalls with the daemon running, runs the sign-in clean-up by hand, and compares what each step leaves. It covers no dialog, no machine without WebView2, no real sign-out and no SmartScreen.
+
+**To compile the installer script on Linux**, put placeholder programs at `target/x86_64-pc-windows-msvc/release/dot-agent-deck-desktop.exe` and `desktop/src-tauri/binaries/dot-agent-deck-x86_64-pc-windows-msvc.exe`, set `NSIS_PATH` to the `bin` folder of nixpkgs' `nsis`, and run `pnpm exec tauri bundle --target x86_64-pc-windows-msvc --config src-tauri/tauri.bundle.conf.json --bundles nsis` in `desktop/`. It takes seconds and finds mistakes in the hooks' syntax. Remove the placeholders afterwards.
+
 ## What is not built
 
 - **AppImage**, on purpose: its bundler downloads third-party artifacts at build time, among them shell scripts from a `master` ref.
-- **Windows**: issue [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829). A Windows app could not reach a remote daemon today, because `ssh -L` forwards to a local Unix socket and the app's transport on Windows is a named pipe ([the alternative](desktop-gui-remote-decks.md#why-ssh--l-and-what-was-rejected)). `prepare-sidecar.sh` already handles the `.exe` suffix, and `xtask/linkage-check/src/sidecar_staging.rs` covers it.
+- **Windows on ARM.** [The installer](#the-windows-installer) is x86_64 only.
+- **Remote decks in the Windows app**: issue [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829). A Windows app cannot reach a remote daemon today, because `ssh -L` forwards to a local Unix socket and the app's transport on Windows is a named pipe ([the alternative](desktop-gui-remote-decks.md#why-ssh--l-and-what-was-rejected)).

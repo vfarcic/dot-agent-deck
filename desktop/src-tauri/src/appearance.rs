@@ -164,9 +164,9 @@ mod tests {
     ///
     /// What that costs is small and worth naming: these two run on Linux and
     /// macOS — both required checks — and what they assert is which string the
-    /// plugin holds, which no platform can answer differently. The desktop app
-    /// does not ship on Windows either
-    /// (`docs/develop/desktop-gui-packaging.md`, "What is not built"). The alternative was losing the
+    /// plugin holds, which no platform can answer differently. The installed
+    /// app itself does start on Windows, where `ci.yml`'s
+    /// `build-windows-desktop` drives it. The alternative was losing the
     /// seam assertion on every platform, or leaving the entire workspace's
     /// Windows test run unable to start.
     #[cfg(not(windows))]

@@ -17,7 +17,7 @@ Since PRD [#2828](https://github.com/vfarcic/dot-agent-deck/issues/2828) a Windo
 
 | Not there on Windows | Where | What the user sees |
 |---|---|---|
-| The desktop app | Reaching a Windows deck from it is [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829) | `remote test` says so |
+| The desktop app, beyond its own machine | The app builds, installs and runs a local daemon on Windows ([the installer](desktop-gui-packaging.md#the-windows-installer), not published either). Reaching a remote deck from a Windows app, and a Windows deck from any app, is [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829) | `remote test` says so |
 | Devin's hooks | `src/devin_hooks_manage.rs`: Devin's docs name no shell for hooks on Windows | A card without status, and a message from `hooks install` |
 | Background commands | `platform::proc::process_table` answers `None` | No **Waiting** for background work |
 | The check of an input box that something was typed into | `src/composer_probe/`, Linux only | As on macOS, the deck holds its notice until the next prompt |
