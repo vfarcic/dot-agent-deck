@@ -19687,6 +19687,12 @@ These entries are Vitest + Testing Library tests in the webview (`cd desktop && 
 - **Asserts:** Needs you only leaves fewer rows, the waiting agent among them; the count drawn on the ⋯ equals the rows left; the chip lies inside the window, and pressing it brings every row back.
 - **Does not assert:** a Tauri webview.
 
+##### desktop/dashboard-view/007 — Agents that did not start or ended in the cluster need you.
+- **Test:** vitest `desktop/dashboard-view/007: …` in `desktop/src/components/DashboardMoreMenus.test.tsx`.
+- **Layer:** desktop overview (jsdom).
+- **Asserts:** the ⋯ counts an agent that did not start, one that ended with its sandbox kept, and a team role that did not start; Needs you only shows those with their reasons, and leaves out an ordinary error and a role that ended on a deck on a machine.
+- **Does not assert:** the drawing.
+
 ##### desktop/more-menu/001 — The ⋯ menu opens, moves and closes from the keyboard, with menu roles, and is placed inside the window.
 - **Test:** vitest `desktop/more-menu/001: …` in `desktop/src/components/MoreMenu.test.tsx`.
 - **Layer:** the shared `MoreMenu` component (jsdom), and its placement arithmetic.

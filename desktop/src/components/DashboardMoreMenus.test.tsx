@@ -71,6 +71,30 @@ describe("the Dashboard's ⋯ menu", () => {
     expect(tableRows()).toEqual(all);
   });
 
+  /// Scenario: a cluster deck lists an agent that did not start, one that ended with its sandbox kept, one with an ordinary error, and a team role that did not start. The ⋯ counts the first two and the role, and Needs you only shows them and leaves the ordinary error out. A role that ended on a deck on a machine is not counted.
+  it("desktop/dashboard-view/007: agents that did not start or ended in the cluster need you", () => {
+    const { snapshot, ...rest } = runtime({ local: { lead: "running", refused: "failed", gone: "failed", broken: "failed" } });
+    const agents = snapshot.agents.map((agent) => ({
+      ...agent,
+      ...(agent.displayName === "refused" ? { startFailedLine: "Did not start: the cluster has no room for the agent" } : {}),
+      ...(agent.displayName === "gone" ? { keptLine: "Ended: the agent exited by itself. Its sandbox was kept, with its clone and files. Close the agent to delete it." } : {}),
+    }));
+    const role = (roleIndex: number, roleName: string, placement?: string) => ({
+      paneId: `ended-${roleIndex}`, agentId: `9${roleIndex}`, roleIndex, roleName, orchestrationId: "team-1", orchestrationName: "feature",
+      reason: "its command exited (code 1)", headline: `${roleName} exited: its command exited (code 1)`, lastOutput: [], ...(placement ? { placement } : {}),
+    });
+    const deck = { ...snapshot, agents, endedRoles: [role(0, "planner", "Substrate · start failed"), role(1, "reviewer")] };
+    render(<AgentOverview runtime={{ ...rest, snapshot: deck, fleet: [deck] }} onNavigate={vi.fn()} />);
+    const endedRows = () => screen.queryAllByTestId("overview-ended-role").map((row) => row.querySelector(".overview-ended-name")?.textContent);
+    expect(screen.getByTestId("overview-needs-you-count").textContent).toBe("3");
+    expect(endedRows()).toEqual(["planner", "reviewer"]);
+
+    pressNeedsYouOnly();
+    expect(tableRows()).toEqual(["gone", "refused"]);
+    expect(endedRows()).toEqual(["planner"]);
+    expect(screen.getAllByTestId("overview-over-line").map((line) => line.textContent?.split(":")[0]).sort()).toEqual(["Did not start", "Ended"]);
+  });
+
   /// Scenario: with Needs you only on, the last agent that needed you goes back to work. The daemon's section says in one line that no agent needs you, and the ⋯ carries no count.
   it("desktop/dashboard-view/002: with Needs you only on and nobody needing you, the daemon says so", () => {
     const view = render(<AgentOverview runtime={runtime()} onNavigate={vi.fn()} />);

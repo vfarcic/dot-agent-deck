@@ -66,9 +66,19 @@ export function statusWordLabel(word: StatusWord): string {
   return word.replace("_", " ");
 }
 
-/** Whether an agent in this status is waiting on the user: Needs input or Blocked. What Needs you only shows, and where Next needing you goes. */
-export function statusNeedsYou(status: AgentStatus): boolean {
-  return status === "needs_input" || status === "blocked";
+/**
+ * Whether an agent is waiting on the user: it needs input or is blocked, or
+ * it runs in Substrate and did not start, or ended with its sandbox kept. What
+ * Needs you only shows, and where Next needing you goes. An ordinary Error is
+ * none of these: the agent is still there to go on.
+ */
+export function agentNeedsYou(agent: { status: AgentStatus; startFailedLine?: string; keptLine?: string }): boolean {
+  return agent.status === "needs_input" || agent.status === "blocked" || Boolean(agent.startFailedLine || agent.keptLine);
+}
+
+/** The same, for a team role whose agent is gone: only one that ran in Substrate, which stays there until a person closes it. */
+export function endedRoleNeedsYou(role: { placement?: string }): boolean {
+  return Boolean(role.placement);
 }
 
 /**

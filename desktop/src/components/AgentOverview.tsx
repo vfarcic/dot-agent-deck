@@ -4,7 +4,7 @@ import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
 import { type AgentSession, type AgentStatus, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget, type BlockedHostTarget } from "../types";
 import { BlockedHostsDialog, refusedWords } from "./BlockedHostsDialog";
-import { STATUS_WORD_ORDER, statusNeedsYou, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
+import { STATUS_WORD_ORDER, agentNeedsYou, endedRoleNeedsYou, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
 import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
 import { buildDashboardFilterHeader, clearDashboardFilter, clearDashboardFilterAndShowOverview, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
 import { reportRefusal, openAgentView, type AppControls, type AgentViewTarget } from "../lib/appControls";
@@ -92,6 +92,8 @@ export type OverviewAgent = Pick<
   | "sandboxSize"
   /* PRD #2662 M5a — the row's Blocked line, and the list it opens. */
   | "blockedHosts" | "blockedLine"
+  /* PRD #2662 M9h — why an agent did not start, or ended with its sandbox kept: the row says it, and it needs the user. */
+  | "startFailedLine" | "keptLine"
 > & {
   /**
    * HONEST, and optional exactly as `AgentSession.cwd` is. It was optional here
@@ -152,6 +154,8 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(agent.sandboxSize ? { sandboxSize: agent.sandboxSize } : {}),
     ...(agent.blockedHosts ? { blockedHosts: agent.blockedHosts } : {}),
     ...(agent.blockedLine ? { blockedLine: agent.blockedLine } : {}),
+    ...(agent.startFailedLine ? { startFailedLine: agent.startFailedLine } : {}),
+    ...(agent.keptLine ? { keptLine: agent.keptLine } : {}),
     ...withHoldWords(inboxAttentionWords(agent.inbox)),
   };
 }
@@ -1880,7 +1884,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   /* Every agent of the daemons that answer, in the Table's order, with
      whether the filter keeps it: what the open pane moves among. */
   const stepOrder = useMemo<SteppedAgent[]>(() => decks.flatMap((deck) => (deck.connected
-    ? deck.groups.flatMap((group) => group.agents.map((agent) => ({ deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation !== undefined ? { incarnation: agent.incarnation } : {}), needsYou: statusNeedsYou(agent.status), shown: deck.matchingAgents.includes(agent) })))
+    ? deck.groups.flatMap((group) => group.agents.map((agent) => ({ deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation !== undefined ? { incarnation: agent.incarnation } : {}), needsYou: agentNeedsYou(agent), shown: deck.matchingAgents.includes(agent) })))
     : [])), [decks]);
   const openStepped = useCallback((agent: SteppedAgent) => {
     openAgentView(overviewControls, { deckId: agent.deckId, agentId: agent.agentId, from: "overview", incarnation: agent.incarnation });
@@ -1895,20 +1899,21 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     return undefined;
   }, [decks, overviewControls]);
   const fleetView = useFleetView({ runtime, shown: fleetShown, open: view.mode === "fleet", openAgent: openFleetAgent, openReference: openFleetReference });
-  /* How many agents on screen need the user, by their status, after the
-     dashboard filter; a daemon that is not answering is said to be uncounted. */
-  const needYouCount = decks.reduce((total, deck) => total + (deck.connected ? deck.matchingAgents.filter((agent) => statusNeedsYou(agent.status)).length : 0), 0);
+  /* How many agents on screen need the user, after the dashboard filter, which
+     hides ended roles; a daemon that is not answering is said to be uncounted. */
+  const endedNeedingYou = useCallback((deck: FleetDeck) => (filtering ? [] : (deck.snapshot.endedRoles ?? []).filter(endedRoleNeedsYou)), [filtering]);
+  const needYouCount = decks.reduce((total, deck) => total + (deck.connected ? deck.matchingAgents.filter(agentNeedsYou).length + endedNeedingYou(deck).length : 0), 0);
   const needYouDescription = needsYouCountDescription(needYouCount, decks.filter((deck) => !deck.connected).map((deck) => deckName(deck.snapshot.connection)));
   /*
     PR #2491 decision 2026-11-25 — Needs you only, in the Table view: each
-    daemon shows only the rows of the agents whose status asks for the user. A
+    daemon shows only the rows of the agents that wait on the user. A
     group with none is left out, and a daemon with none says so in one line.
   */
   const needsYouRowsOnly = view.mode === "table" && view.needsYouOnly;
   const shownDecks = useMemo(() => (!needsYouRowsOnly ? decks : decks.map((deck): FleetDeck => {
     if (!deck.connected) return deck;
-    const kept = deck.matchingAgents.filter((agent) => statusNeedsYou(agent.status));
-    const shown = groupAgents(kept);
+    const kept = deck.matchingAgents.filter(agentNeedsYou);
+    const shown = withEndedRoles(groupAgents(kept), endedNeedingYou(deck));
     return {
       ...deck,
       sections: deck.groups.flatMap((group) => {
@@ -1918,7 +1923,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       shownCount: kept.length,
       needsYouOnly: true,
     };
-  })), [decks, needsYouRowsOnly]);
+  })), [decks, endedNeedingYou, needsYouRowsOnly]);
   /* Issue #2801 — the decks shown, by id, in the dashboard's order: what Move up and Move down move among. */
   const movableDeckIds = useMemo(() => decks.flatMap((deck) => (deck.snapshot.connection.deckId === undefined ? [] : [deck.snapshot.connection.deckId])), [decks]);
   const deckMoveContext = useMemo(() => ({ moveDeck }), [moveDeck]);
@@ -3577,6 +3582,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   const name = displayIdentity(agent.displayName, DISPLAY_LIMITS.name, unnamedAgentLabel(agent));
   const shownLease = shownWriteLease(agent.writeLease);
   const restoreWarningRow = restoreWarningText(agent.restoreWarning);
+  const overLine = agent.startFailedLine ?? agent.keptLine;
   /*
     PRD #1105 M5 — the only thing this milestone adds to a card, and the limit
     is deliberate: #745's commitment is that these rows stay terminal-free, so
@@ -3672,6 +3678,8 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               so it opens the agent like the rest of the row.
             */}
             {restoreWarningRow && <span className="overview-restore-warning" data-testid="overview-restore-warning" title={restoreWarningRow}>{restoreWarningRow}</span>}
+            {/* PRD #2662 M9h — the TUI card's line for an agent that did not start, or ended with its sandbox kept. */}
+            {overLine && <span className="overview-restore-warning" data-testid="overview-over-line" title={overLine}>{overLine}</span>}
             {/*
               PRD #2662 M5a — the TUI card's Blocked line, in its words: hosts
               the agent's network refused. It opens the list with the allows,

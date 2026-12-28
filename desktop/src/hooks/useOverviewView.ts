@@ -11,7 +11,7 @@ export interface SteppedAgent {
   deckId: string;
   agentId: string;
   incarnation?: string;
-  /** Whether its status asks for the user (`statusNeedsYou`). */
+  /** Whether it waits on the user (`agentNeedsYou`). */
   needsYou: boolean;
   /** Whether the dashboard filter keeps it. A move skips an agent it hides, whose place in the order still says where a move starts. */
   shown: boolean;
