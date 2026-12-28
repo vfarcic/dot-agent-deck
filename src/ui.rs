@@ -15878,21 +15878,13 @@ fn dispatch_action(
                     restore_held_orchestration(ui, pane, state, tab_manager, frame_area, pending);
                 }
                 // Issue #2330: the attempt the deck refused is retried by
-                // whatever made it; approving here starts nothing.
-                TrustPromptPurpose::Request {
-                    asked_by,
-                    return_to,
-                    ..
-                } => {
+                // whatever made it; approving here starts nothing. Issue
+                // #3052: an approval says nothing, and clears an earlier
+                // status such as "nothing was approved", now out of date.
+                TrustPromptPurpose::Request { return_to, .. } => {
                     ui.mode = return_to;
                     if approved {
-                        ui.status_message = Some((
-                            crate::trust_prompt::request_approved_message(
-                                &prompt.view.orchestration,
-                                &asked_by,
-                            ),
-                            std::time::Instant::now(),
-                        ));
+                        ui.status_message = None;
                     }
                 }
             }
@@ -55276,8 +55268,8 @@ mod tests {
 
     /// Scenario: The daemon lists a request while the user types in a pane.
     /// The review opens on its own, takes no key at first, and once armed `a`
-    /// approves the digest it showed, opens nothing, says the approval was
-    /// recorded, and returns to the pane.
+    /// approves the digest it showed, opens nothing, returns to the pane, and
+    /// leaves the status line empty, an earlier message included.
     #[test]
     fn request_tui_001_a_request_opens_the_review_and_a_approves_starting_nothing() {
         let tmp = tempdir().expect("tempdir");
@@ -55308,6 +55300,10 @@ mod tests {
         );
 
         arm(&mut ui);
+        ui.status_message = Some((
+            "nothing was approved. Review the new text.".to_string(),
+            std::time::Instant::now(),
+        ));
         let action = handle_trust_prompt_key(a, &mut ui);
         assert!(matches!(action, Action::ApproveProjectTrust));
         dispatch_against(action, &mut ui, pc.as_ref(), &mut tm);
@@ -55318,10 +55314,7 @@ mod tests {
         );
         assert_eq!(ui.mode, UiMode::PaneInput, "back where the user was");
         let status = ui.status_message.as_ref().map(|(m, _)| m.as_str());
-        assert_eq!(
-            status,
-            Some("Approved orchestration 'review'. It starts when dispatch tries again.")
-        );
+        assert_eq!(status, None, "an approval leaves no status line");
         // The same request, still listed until the daemon's next list, does
         // not open again.
         poll_trust_requests(&mut ui, &snapshot, pc.as_ref());

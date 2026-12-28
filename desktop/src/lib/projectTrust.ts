@@ -78,11 +78,6 @@ export const CANCEL = "Cancel";
  */
 export const REQUEST_KEYS_ARM_MS = 400;
 
-/** What the app says once a request's text is approved, the TUI's status line. */
-export function requestApprovedNotice(orchestration: string, askedBy: string): string {
-  return `Approved orchestration '${orchestration}'. It starts when ${askedBy} tries again.`;
-}
-
 /** What the app says once a request is declined, the TUI's status line. */
 export function requestDeniedNotice(orchestration: string): string {
   return `Declined orchestration '${orchestration}'. The deck will not ask about this text again until it restarts.`;
