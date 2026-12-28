@@ -154,14 +154,14 @@ pub struct ProjectConfig {
     /// role or an orchestration by hand need not know about the inbox.
     pub inbox: InboxConfig,
     /// Issue #2616: the `[fleet_view]` table — what this repository tells a
-    /// dispatcher composing its fleet view. Absent means nothing to add.
+    /// agent composing its Brief. Absent means nothing to add.
     pub fleet_view: FleetViewConfig,
 }
 
 /// Issue #2616: `[fleet_view]`, as written.
 ///
 /// Read leniently on purpose: a wrong shape here is reported (by
-/// `dot-agent-deck validate` and by `fleet catalog`) rather than failing the
+/// `dot-agent-deck validate` and by `brief catalog`) rather than failing the
 /// whole file, because the daemon re-reads this file on every delegate and a
 /// typo in a dispatcher's guidance must not stop an orchestration.
 ///
@@ -172,7 +172,7 @@ pub struct ProjectConfig {
 /// [`FleetViewConfig::problems`] names such a key so `validate` can say so.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FleetViewConfig {
-    /// `guidance`: prose `dot-agent-deck fleet catalog` prints at its end,
+    /// `guidance`: prose `dot-agent-deck brief catalog` prints at its end,
     /// for the dispatcher composing a view in this repository. `None` when
     /// absent, blank or not text.
     pub guidance: Option<String>,

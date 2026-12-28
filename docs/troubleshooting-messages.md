@@ -178,7 +178,7 @@ The agent's card in the TUI, and its pane in the desktop app, say `waiting: a Co
 - **To hand over the waiting message now**, type a prompt in Codex's pane.
 - **To get automatic delivery back**, give the action another key. Look under `[tui.keymap.list]` and `[tui.keymap.approval]` in `~/.codex/config.toml` (or `config.toml` in the folder `CODEX_HOME` names), in the project's `.codex/config.toml`, in any `-c` option you start Codex with, and in the machine-wide `/etc/codex` (on Windows `OpenAI\Codex\config.toml` in the ProgramData folder, usually `C:\ProgramData\OpenAI\Codex\config.toml`) if your machine has it. A combination such as `alt-b`, or a letter not listed above, is fine. Then restart Codex from the deck once it has taken its messages.
 
-The [deck log](troubleshooting.md#enabling-debug-logs) names the action, such as `list.accept`, and where it was set (`user`, `project`, `system` or `command line`) in its `clause="key_binding"` line. You see the same line when one of those two sections holds a key the deck can't read. What you send from the [Fleet view](fleet-view.md) still reaches Codex. Other agents are not affected: the deck reads these settings for Codex alone.
+The [deck log](troubleshooting.md#enabling-debug-logs) names the action, such as `list.accept`, and where it was set (`user`, `project`, `system` or `command line`) in its `clause="key_binding"` line. You see the same line when one of those two sections holds a key the deck can't read. What you send by pressing a button in a [Brief](brief.md) still reaches Codex. Other agents are not affected: the deck reads these settings for Codex alone.
 
 ### A Codex card on Windows says the deck can't type its notice
 
@@ -186,7 +186,7 @@ The [deck log](troubleshooting.md#enabling-debug-logs) names the action, such as
 
 The deck types a notice into Codex only when none of it can act as a key in one of Codex's dialogs. When it can't be sure, the messages wait and Codex's card says why. **To hand them over now, type a prompt in Codex's pane.** To get automatic delivery back:
 
-- `waiting: this console hands the deck's notice to Codex as separate keys. Send it a prompt, or restart Codex. If that does not help, update Codex and Windows.` Codex checks once, as it starts, whether it can take a paste as a whole, and on a busy machine it can miss the answer. Once it has taken its messages, restart Codex from the deck, with fewer agents starting at once. If the card says it again, update Codex to 0.175.0 or later, then Windows. What you send from the Fleet view waits for the same reason.
+- `waiting: this console hands the deck's notice to Codex as separate keys. Send it a prompt, or restart Codex. If that does not help, update Codex and Windows.` Codex checks once, as it starts, whether it can take a paste as a whole, and on a busy machine it can miss the answer. Once it has taken its messages, restart Codex from the deck, with fewer agents starting at once. If the card says it again, update Codex to 0.175.0 or later, then Windows. What you send by pressing a button in a [Brief](brief.md) waits for the same reason.
 - `waiting: the deck can't read this Codex's key bindings. Send it a prompt.` The deck reads the key bindings of the Codex running in the pane. Start it as `codex` or `codex.exe`, not under another program name or as an administrator from an ordinary deck, and check that its `config.toml` files are valid and can be opened. The words go by themselves when Codex was only just starting.
 
 ### The doorbell misbehaves after an agent update

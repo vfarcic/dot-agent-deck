@@ -1,4 +1,5 @@
-import type { AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EndedRole, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, WorkflowStage } from "../types";
+import type { AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EndedRole, EvidenceItem, FleetDispatcher, HostLevel, HostMetricsReport, NewAgentOption, WorkflowStage } from "../types";
+import briefParts from "./fleet-view.dispatcher.json";
 import type { PendingQuestionDto } from "../lib/pendingQuestion";
 import type { ProjectTrustRole, TrustChange } from "../lib/projectTrust";
 import type { SelfCopy, SelfUpgradeApi, SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
@@ -717,6 +718,16 @@ const DOCS_IMPL_TRANSCRIPT = [
   "Next: wire it into CheckoutView and cover the failed-payment path.",
   "",
 ].join("\r\n");
+/** What the Brief scene's agent shows in its terminal, so that going to Brief and back can be seen to keep it. */
+const BRIEF_AGENT_TRANSCRIPT = [
+  "\u001b[1m›\u001b[0m Map the checkout flow and propose a retry design.",
+  "",
+  "\u001b[36m•\u001b[0m Read src/components/CheckoutView.tsx",
+  "\u001b[36m•\u001b[0m Read src/api/payments.ts",
+  "",
+  "The retry design is ready for your decision.",
+  "",
+].join("\r\n");
 const docsAgents: AgentSession[] = [
   crowdedAgent({ id: "1", displayName: "Plan / architecture", role: "Claude code", cli: "claude", status: "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: DOCS_UP_MINUTES.plan, quietForMinutes: DOCS_QUIET_MINUTES, lastUserPrompt: "Map the checkout flow and propose a retry design.", tab: { kind: "dashboard" } }),
   { ...crowdedAgent({ id: "2", displayName: "Desktop implementation", role: "Codex", cli: "codex", status: "running", cwd: DOCS_CWD, toolCount: 0, upForMinutes: DOCS_UP_MINUTES.impl, quietForMinutes: DOCS_QUIET_MINUTES, activeTool: "Edit", activeToolDetail: "src/components/RetryPayment.tsx", lastUserPrompt: "Add the retry action to the checkout view.", tab: { kind: "dashboard" } }), transcript: DOCS_IMPL_TRANSCRIPT },
@@ -894,49 +905,39 @@ function launcherWarningDocsAgents(): AgentSession[] {
     }));
 }
 
-/** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */
-export function fleetViewScene(): boolean {
-  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fleet-view") === "1";
+/** PRD #3014 — which sample page the `docs` scene's Brief holds, by `brief=` in the URL: `1` the one made of the deck's own parts, `page` one the agent designed itself, `empty` none yet. */
+export function briefScene(): "parts" | "page" | "empty" | undefined {
+  const asked = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("brief");
+  return asked === "1" ? "parts" : asked === "page" || asked === "empty" ? asked : undefined;
 }
 
-/** PRD #2557 — the Fleet scene's dispatcher pane, and the pane of the agent that belongs to no dispatcher. */
-const FIXTURE_FLEET_DISPATCHER_PANE = "docs-pane-1";
-const FIXTURE_FLEET_UNOWNED_PANE = "docs-pane-4";
+/** PRD #3014 — the id of the Brief scene's agent with a sample page: "Plan / architecture". */
+export const FIXTURE_BRIEF_AGENT = "1";
 
-/**
- * PRD #2557 — the `docs` agents as the Fleet scene's deck runs them: the
- * first is a dispatcher, the next two its units, and the last an agent the
- * user started on their own. Each carries its pane, which is how the deck's
- * fleet listing names the agents that belong to no dispatcher.
- */
-function fleetViewAgents(): AgentSession[] {
-  return docsAgents.map((agent) => ({
-    ...agent,
-    paneId: `docs-pane-${agent.id}`,
-    ...(agent.id === "1" ? { displayName: "dispatcher", authoringKind: "dispatcher" as const } : {}),
-  }));
-}
+/** A page an agent designed itself, with a button that sends an instruction and one that opens a web page. */
+const FIXTURE_BRIEF_PAGE = `<!doctype html><html><head><style>h1 { color: rebeccapurple; }</style></head><body><h1>Release train</h1><button id="hold" data-fleet-prompt="Hold the release — keep café, $HOME and &#96;main&#96;.&#10;Ask me before merging.">Hold release</button><button id="notes" data-fleet-open="https://example.com/release-notes">Read release notes</button></body></html>`;
 
-/**
- * PRD #2557 — the Fleet scene's listing: the dispatcher with the round-three
- * view a real dispatcher composed (`fleet-view.dispatcher.json`), revision 3,
- * and the agent that belongs to no dispatcher.
- */
-export function fixtureFleetViews(messages: unknown[]): FleetViews {
+/** PRD #3014 — one agent's Brief in that scene: the sample page for {@link FIXTURE_BRIEF_AGENT}, and none for any other. */
+export function fixtureBrief(agent: AgentSession, sample: "parts" | "page" | "empty"): FleetDispatcher {
+  const messages: unknown[] = sample === "page"
+    ? [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [{ id: "root", component: "Column", children: ["page"] }, { id: "page", component: "HtmlPage", html: FIXTURE_BRIEF_PAGE }] } },
+    ]
+    : structuredClone(briefParts) as unknown[];
   return {
-    deckId: FIXTURE_DAEMON_ID,
-    dispatchers: [{
-      dispatcherPaneId: FIXTURE_FLEET_DISPATCHER_PANE,
-      agentId: "1",
-      name: "dispatcher",
-      status: "idle",
-      view: { revision: 3, viewId: "fixture-dispatcher-3-0123456789abcdef", composedAt: "2026-11-27T20:40:00Z", messages },
-      checkedRefs: {},
-      askedAt: null,
-      notAnswering: false,
-      deliveries: [],
-    }],
-    unownedAgents: [FIXTURE_FLEET_UNOWNED_PANE],
+    dispatcherPaneId: agent.paneId!,
+    agentId: agent.id,
+    name: agent.displayName,
+    status: "idle",
+    typedPresses: true,
+    view: agent.id === FIXTURE_BRIEF_AGENT && sample !== "empty"
+      ? { revision: 3, viewId: "fixture-dispatcher-3-0123456789abcdef", composedAt: "2026-11-27T20:40:00Z", messages, ...(sample === "page" ? { catalogVersion: 3 } : {}) }
+      : null,
+    checkedRefs: {},
+    askedAt: null,
+    notAnswering: false,
+    deliveries: [],
   };
 }
 
@@ -1634,8 +1635,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
   const messagingParam = state === "docs" && typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("messaging") : null;
   const messaging = messagingParam === "1" || messagingParam === "attention" || messagingParam === "codex-untrusted";
   const onDemand = onDemandScene();
-  const docsInScene = state === "docs" && fleetViewScene()
-      ? fleetViewAgents()
+  const docsInScene = state === "docs" && briefScene()
+      ? docsAgents.map((agent) => ({ ...agent, paneId: `docs-pane-${agent.id}`, ...(agent.id === FIXTURE_BRIEF_AGENT ? { transcript: BRIEF_AGENT_TRANSCRIPT } : {}) }))
       : state === "docs" && (sceneParam("launcher", "bypassed") || sceneParam("launcher", "missing"))
         ? launcherWarningDocsAgents()
       : state === "docs" && onDemand

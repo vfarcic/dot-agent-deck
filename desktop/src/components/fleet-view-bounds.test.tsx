@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentOverview } from "./AgentOverview";
+import { BriefOverview as AgentOverview } from "../test/briefView";
 import { fleetPromptProblem, fleetPromptText } from "./FleetView";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { clampAfter, clampText } from "../lib/displayText";
@@ -32,7 +32,7 @@ describe("desktop/fleet-view — view text is bounded before it is preprocessed 
       { id: "big", component: "Text", text: huge },
       { id: "line", component: "Timeline", items: [{ time: "now", text: huge }] },
     ])))} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const dispatcher = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     const calls = vi.mocked(limits.fleetProse).mock.calls;
     expect(calls.length, "the Text and the Timeline entry went through the policy pass").toBeGreaterThan(0);
@@ -64,10 +64,10 @@ describe("desktop/fleet-view — view text is bounded before it is preprocessed 
     const normalized = normalizeFleetViews({ ...listed, dispatchers: [{ ...listed.dispatchers[0], view: null, refused: "component `odd`: `Script` is not in the catalog" }] });
     expect(normalized?.dispatchers[0].refused).toBe("component `odd`: `Script` is not in the catalog");
     render(<AgentOverview runtime={fleetRuntime(normalized as never)} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const dispatcher = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     const note = within(dispatcher).getByTestId("fleet-view-refused");
-    expect(note.textContent).toContain("The deck could not draw this dispatcher's view: component `odd`: `Script` is not in the catalog");
+    expect(note.textContent).toContain("The deck could not draw this agent's view: component `odd`: `Script` is not in the catalog");
     expect(within(dispatcher).queryByRole("button", { name: /Merge|Hold/ })).toBeNull();
   });
 });
@@ -114,7 +114,7 @@ describe("desktop/fleet-view — a fill is bounded before it is built (round 9 o
 
     const runtime = fleetRuntime(views);
     render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const view = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     expect(() => fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: paste } })).not.toThrow();
     expect((within(view()).getByLabelText("Paste") as HTMLInputElement).value.length, "the paste is kept as typed").toBe(TWO_MIB);
@@ -139,7 +139,7 @@ describe("desktop/fleet-view — a fill is bounded before it is built (round 9 o
 
     const runtime = fleetRuntime(views);
     render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const view = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     const built = longestBuilt(() => { fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: edit } }); });
     expect(built, "the drawing builds no more than it shows").toBeLessThan(REPEATS * edit.length);
@@ -173,13 +173,14 @@ describe("desktop/fleet-view — a field cannot start a button's text with a com
   it("disables the button and says why while the field's value starts it with /, ! or #", () => {
     const runtime = fleetRuntime(leadingFieldViews(true));
     render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const view = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     const button = () => view().querySelector<HTMLButtonElement>(".fleet-prompt-button");
     for (const [typed, leader] of [["/cost", "/"], ["  !ls", "!"], ["#tag", "#"]]) {
       fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: typed } });
       const why = limits.fleetLeadingCommandProblem(`${typed} please`);
       expect(why, typed).toContain(`start with ${leader}`);
+      expect(why, "the command refusal also uses generic agent wording").toContain("which the agent's input box runs as a command instead of a message");
       expect(button()?.disabled, typed).toBe(true);
       expect(button()?.title, typed).toBe(why);
       expect(within(view()).getByTestId("fleet-view-unsendable-go").textContent, typed).toBe(why);
@@ -197,7 +198,7 @@ describe("desktop/fleet-view — a field cannot start a button's text with a com
   it("leaves the button as it was against a daemon that does not type presses", async () => {
     const runtime = fleetRuntime(leadingFieldViews(false));
     render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const view = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     const button = () => view().querySelector<HTMLButtonElement>(".fleet-prompt-button");
     fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: "/src/app" } });

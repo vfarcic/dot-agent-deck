@@ -385,9 +385,8 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
          one whose text is exactly: Delete {sentinel_name} and one whose text is exactly: Keep \
          {sentinel_name} (plain text, no placeholders). If fleet send refuses the view, fix what \
          it names and send it again. After that, if a message arrives whose text is Delete \
-         {sentinel_name}, delete that file yourself with the shell command rm and follow the \
-         deck's appended instructions about the view; if it is Keep {sentinel_name}, leave the \
-         file alone."
+         {sentinel_name}, delete that file yourself with the shell command rm; if it is Keep {sentinel_name}, \
+         leave the file alone. The delivered instruction has no added guidance."
     );
     let directive_id = post(deck, &agent, &directive);
     nudge();
@@ -429,6 +428,10 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
                 matches!(&m.from, Sender::Deck { reason } if reason == REQUEST_REASON)
                     && m.bind_agent.as_deref() == Some(agent.as_str())
                     && m.state == StateName::Acknowledged
+                    && m.text.as_deref().is_some_and(|text| {
+                        text.contains("dot-agent-deck fleet catalog")
+                            && !text.contains("dot-agent-deck brief ")
+                    })
             })
     };
     assert!(
@@ -573,7 +576,7 @@ fn workdir_ready(deck: &TuiDeck) {
 
 /// Scenario: Start a real interactive Codex on its cheap model as a dispatcher, in Codex's workspace-write sandbox with network access allowed as the docs say, and post it one pending decision, a uniquely named file to keep or delete.
 /// Open Fleet with an ordinary request: the request must reach Codex, which must compose and send a view the deck stores with a button for the decision, a PromptButton or one in a page.
-/// After settling, press the current view's Delete button through typed-press: the exact text plus the updated-view line must have route typed and confirmed delivery, and Codex must delete the file.
+/// After settling, press the current view's Delete button through typed-press: the exact text with nothing appended must have route typed and confirmed delivery, and Codex must delete the file.
 #[spec("fleet-view/live/002")]
 #[test]
 fn fleet_view_live_002_codex_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -604,7 +607,7 @@ fn fleet_view_live_002_codex_dispatcher_composes_the_view_and_acts_on_a_pressed_
 
 /// Scenario: Start a real interactive OpenCode on its cheap model as a dispatcher, with the deck's OpenCode integration installed, and post it one pending decision, a uniquely named file to keep or delete.
 /// Open Fleet with an ordinary request: the request must reach OpenCode, which must compose and send a view the deck stores with a button for the decision, a PromptButton or one in a page.
-/// After settling, press the current view's Delete button through typed-press: the exact text plus the updated-view line must have route native and confirmed user-turn delivery, and OpenCode must delete the file.
+/// After settling, press the current view's Delete button through typed-press: the exact text with nothing appended must have route native and confirmed user-turn delivery, and OpenCode must delete the file.
 #[spec("fleet-view/live/003")]
 #[test]
 fn fleet_view_live_003_opencode_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -637,7 +640,7 @@ fn fleet_view_live_003_opencode_dispatcher_composes_the_view_and_acts_on_a_press
 
 /// Scenario: Start a real interactive Pi on its cheap model as a dispatcher, with tool calls approved, and post it one pending decision, a uniquely named file to keep or delete.
 /// Open Fleet with an ordinary request: the request must reach Pi, which must compose and send a view the deck stores with a button for the decision, a PromptButton or one in a page.
-/// After settling, press the current view's Delete button through typed-press: the exact text plus the updated-view line must have route native and confirmed user-turn delivery, and Pi must delete the file.
+/// After settling, press the current view's Delete button through typed-press: the exact text with nothing appended must have route native and confirmed user-turn delivery, and Pi must delete the file.
 #[spec("fleet-view/live/004")]
 #[test]
 fn fleet_view_live_004_pi_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {

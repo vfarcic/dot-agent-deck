@@ -2,7 +2,7 @@
 
 The **Agent dashboard** is the main screen of the desktop app of DOT Deck (`dot-agent-deck`) and the one it opens on: every agent on the daemons you are watching, one row each. Click a row to open that agent's terminal, or press **New agent** to start one.
 
-It is the desktop counterpart of the TUI's dashboard, which shows the same agents as cards ([Session Management](../session-management.md)). With the experimental flag on, the Dashboard can also show your dispatcher's picture of its work ([Fleet View](../fleet-view.md)).
+It is the desktop counterpart of the TUI's dashboard, which shows the same agents as cards ([Session Management](../session-management.md)).
 
 ## Check what is running
 
@@ -86,6 +86,8 @@ Agent tiles show `✉N queued` while messages await acknowledgement and `✉ del
 3. Scroll up to read earlier output; a scrollbar shows how far back you are.
 4. To copy, drag across the output. Agents that handle the mouse themselves (Codex, OpenCode, Claude Code in fullscreen mode) copy when you release the button. Otherwise press your system's copy key: `⌘C` on macOS, `Ctrl+Shift+C` on Linux, `Ctrl+C` or `Ctrl+Shift+C` on Windows. Plain `Ctrl+C` interrupts the agent, except on Windows while text is highlighted: there it copies and clears the highlight, so pressing it again interrupts.
 5. Press **Back to dashboard**, the **×** in the header, or `Escape` when not typing in the terminal. While you type, `Escape` goes to the agent: press `Ctrl+D` first to move the keyboard out of the terminal, as in the TUI, and `Ctrl+D` again to type. The agent keeps running.
+
+The pane has two tabs, **Terminal** and **Brief**. **Brief** shows the page the agent composes for you about its work, with buttons to answer it ([Brief](../brief.md)); **Terminal** reads **Needs you** while the agent waits on you there. The TUI has no Brief.
 
 The header names the agent (`prd-1401 / coder` for an orchestration role), its command in muted text, its status and badges. Rename an agent in the TUI (`r`); the Dashboard has no rename. Below it, a line such as `Background: 2 commands, 1 subagent · 3h 12m` shows work left running after a turn, and **TIME** and **TOOLS** show how long the agent has run and how many tool calls it made.
 

@@ -100,6 +100,13 @@ fn serve(op: &str) -> AttachResponse {
             },
             dot_agent_deck::daemon_protocol::PrepareSpelling::Orchestration,
         ),
+        "get-brief" => serde_json::from_value(serde_json::json!({
+            "ok": true,
+            "brief": {"dispatcher_pane_id":"pane-1", "agent_id":"1", "name":"Builder", "status":"idle", "view":null, "asked_at":null}
+        })).unwrap(),
+        "request-brief" => serde_json::from_value(serde_json::json!({
+            "ok":true, "brief_request":{"asked":true, "asked_at":null}
+        })).unwrap(),
         "attach-stream" | "resize" => {
             let mut reply = AttachResponse::ok();
             reply.viewer = Some("v1".into());
@@ -107,16 +114,6 @@ fn serve(op: &str) -> AttachResponse {
             reply.applied_cols = Some(80);
             reply
         }
-        "list-fleet-views" => AttachResponse {
-            fleet_views: Some(dot_agent_deck::fleet_view_store::FleetViewList::default()),
-            ..AttachResponse::ok()
-        },
-        "send-fleet-view-message" => AttachResponse {
-            fleet_view_message: Some(dot_agent_deck::fleet_view_store::FleetControlResult {
-                message_id: "m-fleet-message".into(),
-            }),
-            ..AttachResponse::ok()
-        },
         "inbox-retry" | "inbox-cancel" => {
             let mut reply = AttachResponse::ok();
             reply.inbox_action = Some(InboxActionReply {
@@ -678,64 +675,6 @@ async fn a_keep_close_on_a_deck_that_never_answers_hello_is_refused_in_bound() {
     );
 }
 
-/// Scenario: Fleet lists the deck's dispatchers and the user types a message
-/// to dispatcher `1` in `pane-1`; the deck restarts as the same build before
-/// Send. The restarted daemon is sent no message and the send fails as the
-/// restart; a message bound to the restarted deck's own listing reaches it
-/// (control). Issue #2616, audit round 2's N1.
-#[tokio::test]
-async fn handshake_013_a_fleet_message_after_a_restart_reaches_nobody() {
-    let _selection = crate::dto::SELECTION_LOCK.lock().await;
-    let deck = RestartingDeck::start("n1-fleet", "a");
-    let _local = select(&deck);
-    let state = DesktopState::default();
-    let wire = crate::dto::deck_wire_id(&deck.endpoint());
-    let listed = || async {
-        let daemon = state.daemon.trusted(&deck.endpoint()).await.expect("link");
-        match daemon
-            .client
-            .list_fleet_views_identified()
-            .await
-            .expect("the deck lists its fleet views")
-        {
-            dot_agent_deck::daemon_client::GatedQuery::Answered((_, incarnation)) => incarnation,
-            dot_agent_deck::daemon_client::GatedQuery::Unsupported => {
-                panic!("the deck advertises fleet views")
-            }
-        }
-    };
-    let request = dot_agent_deck::fleet_view_store::FleetMessageRequest {
-        dispatcher_pane_id: "pane-1".into(),
-        expected_agent_id: "1".into(),
-        text: "Only for the listed dispatcher.".into(),
-        request_id: "message-bound".into(),
-    };
-
-    let before = listed().await;
-    assert_eq!(before.as_deref(), Some("a"));
-    deck.restart_as("b");
-    let sent = crate::fleet_message_on(&state, &wire, &request, &before).await;
-    assert_eq!(sent.err().as_deref(), Some(AGENT_GONE_AFTER_RESTART));
-    assert!(
-        !deck
-            .received_by("b")
-            .contains(&"send-fleet-view-message".to_string()),
-        "the successor must be sent nothing: {:?}",
-        deck.received_by("b")
-    );
-
-    let after = listed().await;
-    assert_eq!(after.as_deref(), Some("b"));
-    let sent = crate::fleet_message_on(&state, &wire, &request, &after)
-        .await
-        .expect("control: a message bound to the successor's own listing");
-    assert_eq!(sent, "m-fleet-message");
-    assert!(
-        deck.received_by("b")
-            .contains(&"send-fleet-view-message".to_string())
-    );
-}
-
 /// Scenario: an orchestration launch binds its run and starts a role, the deck
 /// restarts as the same build and numbers an unrelated agent the same, and
 /// the launch then rolls back. The restarted daemon is sent no stop, and the
@@ -847,4 +786,78 @@ async fn handshake_013_a_start_result_names_the_process_that_answered_it() {
     let bound = client.bound_to(Some("a".to_string()).into());
     assert_eq!(bound.launch_incarnation().as_deref(), Some("a"));
     assert!(client.launch_incarnation().is_unnamed());
+}
+
+/// Scenario: process A lists agent 1 in pane-1, then process B takes the same endpoint and reuses both ids. Reading and asking with A's captured incarnation are refused and B receives nothing; the same operations using B's own snapshot succeed.
+#[tokio::test]
+async fn brief_binding_001_native_reads_and_requests_never_reach_a_same_id_successor() {
+    let _selection = crate::dto::SELECTION_LOCK.lock().await;
+    let deck = RestartingDeck::start("brief-bound", "a");
+    let _local = select(&deck);
+    let state = DesktopState::default();
+    let wire = crate::dto::deck_wire_id(&deck.endpoint());
+    let old = listed_row(&deck, &state).await;
+    assert_eq!(old.id, "1");
+    assert_eq!(old.pane_id.as_deref(), Some("pane-1"));
+    assert_eq!(old.incarnation.as_deref(), Some("a"));
+    deck.restart_as("b");
+    let read = crate::get_brief_action(&state, &wire, "pane-1", "1", &old.incarnation).await;
+    assert!(read.unwrap_err().contains(AGENT_GONE_AFTER_RESTART));
+    for force in [false, true] {
+        let asked =
+            crate::request_brief_action(&state, &wire, "pane-1", "1", force, &old.incarnation)
+                .await;
+        assert!(asked.unwrap_err().contains(AGENT_GONE_AFTER_RESTART));
+    }
+    assert!(
+        deck.hellos("b") > 0,
+        "B really answered the carrying handshake"
+    );
+    assert_eq!(
+        deck.received_by("b"),
+        Vec::<String>::new(),
+        "no get-brief or request-brief reached B"
+    );
+    let current = listed_row(&deck, &state).await;
+    assert_eq!(current.id, old.id);
+    assert_eq!(current.pane_id, old.pane_id);
+    assert_eq!(current.incarnation.as_deref(), Some("b"));
+    let before = deck.received_by("b").len();
+    let read = crate::get_brief_action(&state, &wire, "pane-1", "1", &current.incarnation)
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(read).unwrap()["incarnation"], "b");
+    let asked =
+        crate::request_brief_action(&state, &wire, "pane-1", "1", true, &current.incarnation)
+            .await
+            .unwrap();
+    assert!(asked.asked);
+    assert_eq!(
+        &deck.received_by("b")[before..],
+        ["get-brief", "request-brief"]
+    );
+}
+
+/// Scenario: a card has no recorded daemon process. Both native Brief actions refuse it with the existing unidentified-agent sentence, and no agent-directed verb is sent to the endpoint.
+#[tokio::test]
+async fn brief_binding_001_native_actions_refuse_an_unknown_incarnation() {
+    let _selection = crate::dto::SELECTION_LOCK.lock().await;
+    let deck = RestartingDeck::start("brief-unknown", "a");
+    let _local = select(&deck);
+    let state = DesktopState::default();
+    let wire = crate::dto::deck_wire_id(&deck.endpoint());
+    let unknown = dot_agent_deck::daemon_client::Incarnation::default();
+    assert!(
+        crate::get_brief_action(&state, &wire, "pane-1", "1", &unknown)
+            .await
+            .unwrap_err()
+            .contains(dot_agent_deck::daemon_client::AGENT_IDENTITY_UNKNOWN)
+    );
+    assert!(
+        crate::request_brief_action(&state, &wire, "pane-1", "1", false, &unknown)
+            .await
+            .unwrap_err()
+            .contains(dot_agent_deck::daemon_client::AGENT_IDENTITY_UNKNOWN)
+    );
+    assert_eq!(deck.received_by("a"), Vec::<String>::new());
 }

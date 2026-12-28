@@ -40,7 +40,7 @@ The rail on the left has **Dashboard** and **Settings**.
 - Saving and restoring the workspace, and the quit dialog's **Detach** / **Stop**.
 - Installing the deck on a remote machine (`dot-agent-deck remote add`); the app can then [start](daemons.md#start-a-daemon-from-the-app) and [upgrade](daemons.md#upgrade-a-remote-daemon) its daemon.
 
-Desktop-only: one Dashboard over several [daemons](daemons.md) and, with the `experimental` flag, [Fleet View](../fleet-view.md).
+Desktop-only: one Dashboard over several [daemons](daemons.md), and [Brief](../brief.md), the page an agent composes for you about its work, beside its terminal.
 
 ## Upgrade the app
 
@@ -89,7 +89,7 @@ The reminder is shared with the TUI on the same machine: launches of either coun
 
 ## Features behind the `experimental` flag
 
-The Dashboard's [Fleet view](../fleet-view.md) is hidden unless the `experimental` flag is on.
+In this release the desktop app has no feature behind the `experimental` flag. [Brief](../brief.md) needs no flag.
 
 **How the desktop app reads the flag**: once, at start, from its environment. Set `DOT_AGENT_DECK_EXPERIMENTAL=1`, or set `DOT_AGENT_DECK_FEATURES_CONFIG` to the path of a `.dot-agent-deck.toml` whose `[features]` table sets `experimental = true`; `DOT_AGENT_DECK_EXPERIMENTAL` wins when both are set. The app does not look for `.dot-agent-deck.toml` in any directory. An app launched from the Dock, Finder or a Linux desktop menu does not inherit your shell profile's variables; on Linux, start it from a terminal: `DOT_AGENT_DECK_EXPERIMENTAL=1 dot-agent-deck-desktop`.
 

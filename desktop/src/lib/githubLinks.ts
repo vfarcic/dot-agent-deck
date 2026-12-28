@@ -8,18 +8,15 @@ import { createContext } from "react";
 export const OpenPullRequest = createContext<((target: { deckId: string; agentId: string }) => void) | undefined>(undefined);
 
 /**
- * Issue #2616 — an issue, pull request or default branch CI a dispatcher's
- * Fleet view names, at the address the deck checked: the dispatcher's deck,
- * pane and agent, and the component the view names it with. The shell opens
- * it only while that dispatcher's listing still holds that checked fact.
+ * Issue #2616 — an issue, pull request or default branch CI an agent's
+ * Brief names, at the address the deck checked: the agent's deck, pane and
+ * id, and the component the page names it with. The shell opens it only while
+ * that agent's Brief still holds that checked fact.
  */
 export type FleetReferenceTarget = { deckId: string; dispatcherPaneId: string; agentId: string; componentId: string; kind: "pull_request" | "issue" | "main_ci"; number?: number; url: string };
 
 /** Why nothing opened, or `undefined`: at once when the reference is refused, and once the browser was asked otherwise. */
 export type LinkAnswer = string | undefined | Promise<string | undefined>;
-
-/** Issue #2616 — open a {@link FleetReferenceTarget} in the user's browser. Provided by the shell. */
-export const OpenFleetReference = createContext<((target: FleetReferenceTarget) => LinkAnswer) | undefined>(undefined);
 
 /**
  * One place that says why a link did not open, for clicks whose answers can

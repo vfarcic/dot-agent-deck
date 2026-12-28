@@ -13,6 +13,7 @@ cargo install tauri-driver --locked --version <TAURI_DRIVER_VERSION in ci.yml>  
 sh ./scripts/driver-test.sh                                    # build the daemon and the app, then run
 sh ./scripts/driver-test.sh --no-build                         # run what is already built
 DAD_DRIVER_REPEAT=10 sh ./scripts/driver-test.sh --no-build    # flake check
+DAD_DRIVER_TEST_PATTERN=terminal_002 sh ./scripts/driver-test.sh --no-build   # one scenario
 pnpm test:driver:types                                         # type-check; the runner only strips types
 ```
 
@@ -24,7 +25,7 @@ The script's header says how it finds each tool and which `DAD_DRIVER_*` variabl
 
 **The Rust gates replace the binary that `--no-build` runs.** They rebuild the desktop crate with plain `cargo`, and that binary loads the dev server's address instead of the embedded bundle. The harness refuses such a window and names the cause. After running the gates, run the script without `--no-build`.
 
-`pull_request_001` is off unless you set `DAD_DRIVER_REAL_GITHUB=1`, because it uses the network and your own `gh` sign-in. CI leaves it off.
+`pull_request_001` is off unless you set `DAD_DRIVER_REAL_GITHUB=1`, because it uses the network and your own `gh` sign-in. `brief_016` is off unless you set `DAD_DRIVER_REAL_CLAUDE=1` or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, because it runs a real Claude agent on your own login. CI leaves both off.
 
 ## The scenarios
 
@@ -42,6 +43,8 @@ The comments beside each scenario record what it was measured against.
 | `add_deck_012_1` to `add_deck_012_5` | **Add a deck** starts an agent and opens its pane, or says why it could not. |
 | `ports_001` | The two ports given to `tauri-driver` always differ. It opens no window. |
 | `pull_request_001` | A real pull request badge opens the system browser. |
+| `brief_016` | A real Haiku agent composes its Brief, acts on a press in the page, and marks **Terminal** when it needs a permission. |
+| `brief_credentials_001` to `brief_credentials_008` | A run that copied a login removes it afterwards and keeps it out of the evidence it saves. They open no window. |
 
 ## Writing a scenario
 
@@ -66,7 +69,7 @@ These traps read as bugs in the app until you know them:
 ## What it does not cover
 
 - **macOS.** `tauri-driver` does not support it, because an embedded WKWebView has no WebDriver, so WKWebView is reached only [by hand](desktop-gui-manual-checks.md). `tauri-driver` supports Windows, which is not wired here.
-- **A real agent.** The agent is a shell or a stand-in, and no agent credential belongs in this job (CLAUDE.md rule 5).
+- **A real agent in CI.** Except in `brief_016`, the agent is a shell or a stand-in, and no agent credential belongs in this job (CLAUDE.md rule 5).
 - **Most of resize and zoom**: growing the window, a zoom past 110% or with the pane closed, opening or closing a pane while watching the PTY, and a real TUI's own view of a resize.
 - **Most of a fleet**: three or more decks, a deck that waits or is not configured, one that comes back after a stop, and a pane on the far deck. The far deck shares this machine's filesystem, so nothing here shows a window drawing a far host's paths.
 - **The sidecar and Replace daemon**: a debug binary carries no sidecar. Settings and orchestration launches are not reached either.

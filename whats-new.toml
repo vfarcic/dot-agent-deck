@@ -28,6 +28,20 @@
 # shows every entry.
 
 [[release]]
+version = "unreleased"
+
+[[release.entry]]
+kind = "removed"
+text = "The desktop Dashboard's Fleet view is removed, with its message box and the replies above it."
+page = "brief"
+instead = "Open an agent and choose Brief for its page; write to the agent in its terminal."
+
+[[release.entry]]
+kind = "new"
+text = "In the desktop app, every agent has a Brief tab beside its terminal: a page the agent composes about its work, with buttons to answer it."
+page = "brief"
+
+[[release]]
 version = "0.52.5"
 
 [[release.entry]]
@@ -68,4 +82,4 @@ page = "telemetry-reference"
 [[release.entry]]
 kind = "changed"
 text = "The experimental Fleet view in the desktop app updates its page in place and asks for a fresh view when you open it."
-page = "fleet-view"
+page = "brief"

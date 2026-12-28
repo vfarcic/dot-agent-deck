@@ -225,15 +225,16 @@ async fn fleet_control(
         Ok(turn) => turn,
         Err((code, why)) => return refused(&rid, code, why),
     };
-    let (agent_id, line) =
+    let agent_id =
         match crate::fleet_view_store::validate_control(registry, state, deadline, &control, true)
             .await
         {
             Ok(checked) => checked,
             Err((code, why)) => return refused(&rid, code, why),
         };
-    // The whole body the press sends, on every route (audit A1).
-    let body = line.under(&control.text);
+    // The whole body the press sends, on every route (audit A1): exactly what
+    // the control showed (PRD #3014).
+    let body = control.text.clone();
     if let Some(why) = press_text_refusal(TextAuthor::Agent, &body) {
         return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
     }
@@ -244,7 +245,7 @@ async fn fleet_control(
             let view_id = control.view_id.clone();
             let post = NativePost {
                 reason: crate::fleet_view_store::CONTROL_POST_REASON,
-                subject: format!("fleet control: {}", control.source_component_id),
+                subject: format!("brief control: {}", control.source_component_id),
             };
             let inbox_post = InboxPost {
                 reason: post.reason,
@@ -301,7 +302,8 @@ async fn fleet_control(
     }
 }
 
-/// A message from Fleet's "Message the dispatcher" field.
+/// A message from the "Message the dispatcher" field of a desktop from
+/// before PRD #3014.
 async fn fleet_message(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
@@ -313,7 +315,7 @@ async fn fleet_message(
         Ok(turn) => turn,
         Err((code, why)) => return refused(&rid, code, why),
     };
-    let (agent_id, line) = match crate::fleet_view_store::validate_message(
+    let agent_id = match crate::fleet_view_store::validate_message(
         registry, state, deadline, &message,
     )
     .await
@@ -323,7 +325,7 @@ async fn fleet_message(
     };
     // The whole body the press sends, on every route (audit A1): the user's
     // text may start with anything, but must show as itself.
-    let body = line.under(&message.text);
+    let body = message.text.clone();
     if let Some(why) = press_text_refusal(TextAuthor::User, &body) {
         return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
     }
@@ -338,11 +340,11 @@ async fn fleet_message(
             let inbox_post = InboxPost {
                 reason: post.reason,
                 subject: post.subject.clone(),
-                body: line.under(&format!(
+                body: format!(
                     "{}{}",
                     crate::fleet_view_store::MESSAGE_MARKER,
                     message.text
-                )),
+                ),
             };
             let delivery = match enqueue(registry, route, &pane_id, &agent_id, body, None, post) {
                 Ok(delivery) => delivery,
@@ -507,6 +509,10 @@ enum ComposerSource {
     /// Something entered the box and the deck has no check that could read
     /// it.
     InputHold,
+    /// The box reads empty, but the agent's input is held: a check of the box
+    /// hasn't ended, or input is still on its way to the agent
+    /// ([`AgentPtyRegistry::typed_input_held`]).
+    InputHeld,
 }
 
 /// The facts one admission reads for `agent_id` in `pane_id`, and whether a
@@ -635,6 +641,18 @@ async fn read_facts(
             }
             (ComposerReading::CannotCheck, ComposerSource::Screen)
         }
+    };
+    // PRD #3014: a check's empty read applies before the check ends, and the
+    // typing refuses while the check still holds the agent's input. The press
+    // waits for it here, as the doorbell's ring does: taken up and given back
+    // on each turn instead, it never waited long enough on one reason to go
+    // to the inbox, so a check that never ended held it for good.
+    let (composer, source) = if composer == ComposerReading::ProvenEmpty
+        && registry.typed_input_held(pane_id, agent_id)
+    {
+        (ComposerReading::CannotCheck, ComposerSource::InputHeld)
+    } else {
+        (composer, source)
     };
     if screen.is_some_and(|s| s.dialog) && status == StatusClass::Idle {
         status = StatusClass::NotReady;
@@ -1024,6 +1042,13 @@ async fn drive_one(
                 decisions.note_refusal(&first.id, &pane, &agent, why);
             }
         }
+        let input_held =
+            reason == WaitReason::CannotCheckInput && read.source == ComposerSource::InputHeld;
+        if input_held {
+            // The doorbell's own check of the box: it asks nothing while one
+            // is running, and the retry of one that got no answer once due.
+            registry.composer_probe_tick(&pane, &agent);
+        }
         if store.set_waiting(&pane, &agent, reason) {
             ring_ledgers(registry, &pane, &agent);
         }
@@ -1031,6 +1056,9 @@ async fn drive_one(
             .inbox_post_due(&first.id, std::time::Instant::now())
             .is_some()
         {
+            if input_held {
+                registry.log_typed_input_held(&pane, &agent, &first.id);
+            }
             handoffs.add(spawn_inbox_handoff(registry, typing, key, first.clone()));
         }
         return;

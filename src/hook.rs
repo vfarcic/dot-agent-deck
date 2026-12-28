@@ -3562,7 +3562,7 @@ pub fn send_fleet_view(request: &crate::event::FleetViewSendRequest) -> Gated {
     if request.kind.is_view() {
         return send_gated(&question, &mutation, confirms_fleet_view);
     }
-    // PRD #2737: a section update, a reply or a read only on a connection
+    // PRD #2737: a section update or a read only on a connection
     // whose answer also named the updates, so an older daemon is never sent
     // one it would read as a whole view.
     send_gated_at_within(
@@ -3591,7 +3591,7 @@ pub fn confirms_fleet_view_updates(line: &str) -> Result<(), Option<(String, Str
     Err(reply.code.zip(reply.message))
 }
 
-/// PRD #2737: the longest answer to `fleet get` the CLI reads: a whole view
+/// PRD #2737: the longest answer to `brief get` the CLI reads: a whole view
 /// ([`crate::fleet_view::MAX_VIEW_BYTES`]) escaped as JSON inside the answer,
 /// with room to spare.
 pub const FLEET_VIEW_GET_MAX_LINE: usize = 4 * 1024 * 1024;

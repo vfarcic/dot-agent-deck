@@ -8,11 +8,9 @@ use serde_json::{Value, json};
 #[path = "fleet_view_lines.rs"]
 pub mod lines;
 
-/// What a press of [`publish`]'s view, which has no page, ends with.
-pub const UPDATE: &str = lines::PRESS_WHOLE_VIEW;
-/// What a message to a dispatcher with that view ends with. Not every file that includes this module sends one.
-#[allow(dead_code)]
-pub const MESSAGE_UPDATE: &str = lines::MESSAGE_WHOLE_VIEW;
+pub fn inbox_body<'a>(text: &'a str, id: &str) -> &'a str {
+    lines::inbox_body(text, id)
+}
 
 pub fn fleet(endpoint: &impl Endpoint, pane: &Pane) -> Value {
     let reply = inbox::attach(endpoint, json!({"op":"list-fleet-views"}));
@@ -91,7 +89,7 @@ pub fn press(
     assert_eq!(result["outcome"], "accepted", "{reply}");
     assert_eq!(result["route"], route, "{reply}");
     if route == "native" {
-        assert_eq!(result["typed_text"], format!("{text}\n{UPDATE}"));
+        assert_eq!(result["typed_text"], text);
         assert!(result["delivery_id"].as_str().unwrap().starts_with("t-"));
     }
     result

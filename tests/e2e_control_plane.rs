@@ -471,6 +471,8 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
         json!({"op":"agent-opened", "pane_id":pane,"agent_id":id}),
         json!({"op":"list-fleet-views"}),
         json!({"op":"request-fleet-view", "dispatcher_pane_id":pane}),
+        json!({"op":"request-brief", "pane_id":pane,"agent_id":id,"catalog_version":3,"force":false}),
+        json!({"op":"get-brief", "pane_id":pane,"agent_id":id}),
         json!({"op":"send-fleet-view-message", "dispatcher_pane_id":pane,"expected_agent_id":id,"text":"forbidden","request_id":"refuse-message"}),
         json!({"op":"typed-press", "request_id":"refuse-press","press":{"kind":"fleet_message","dispatcher_pane_id":pane,"expected_agent_id":id,"text":"forbidden"}}),
         json!({"op":"cancel-typed-press", "delivery_id":"absent"}),
@@ -480,7 +482,7 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
     ]
 }
 
-/// Scenario: A stand-in agent sends every client-only request to its own daemon's client socket, both directly and after Hello. Each request must show the shared refusal, while client reads still work and the target pane remains running without typed input, a screen disclosure, a new agent or a schedule fire. The removed deck-answer and turn-reply requests are refused as unknown even from the person's own client socket.
+/// Scenario: A stand-in agent sends every client-only request, including Brief request and read, to its own daemon's client socket, both directly and after Hello. Each request must show the shared refusal, while client reads still work and the target pane remains running without typed input, a screen disclosure, a new agent or a schedule fire. The removed deck-answer and turn-reply requests are refused as unknown even from the person's own client socket.
 #[spec("control-plane/refuse/001")]
 #[test]
 fn control_plane_refuse_001_client_only_requests_are_refused_from_real_agent_ancestry() {

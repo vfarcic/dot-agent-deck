@@ -7510,10 +7510,10 @@ pub fn sender_provenance(from: &Sender, trust: BodyTrust) -> String {
                 "the user, by pressing an action on your agent card".to_string()
             }
             crate::fleet_view_store::REQUEST_POST_REASON => {
-                "dot-agent-deck itself, because the user opened the fleet view".to_string()
+                "dot-agent-deck itself, because the user opened your Brief".to_string()
             }
             crate::fleet_view_store::CONTROL_POST_REASON => {
-                "the user, by pressing a control in the fleet view you composed; the text is \
+                "the user, by pressing a control in the Brief you composed; the text is \
                 exactly what that control showed them"
                     .to_string()
             }

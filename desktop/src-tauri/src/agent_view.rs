@@ -70,6 +70,7 @@
 //! [`AppState::apply_event`]: dot_agent_deck::state::AppState::apply_event
 //! [`AppState::attach_live_sessions`]: dot_agent_deck::state::AppState::attach_live_sessions
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use dot_agent_deck::daemon_client::{AgentListing, AgentRecord, Incarnation};
@@ -241,21 +242,10 @@ pub(crate) struct AgentView {
     /// cached path, so a burst of folded events costs no host-metrics
     /// connection. Cleared with the list on a new subscription.
     host_metrics: Option<(dot_agent_deck::daemon_client::HostMetricsReport, Instant)>,
-    /// PRD #2557: a fleet-view doorbell rang (a view stored, a request sent
-    /// or gone unanswered, a delivery that changed), so the fleet views must
-    /// be re-read whichever view the dashboard shows.
-    fleet_views_due: bool,
-    /// PRD #2557: the deck's fleet membership may have moved — the
-    /// subscription is new, an agent started or ended, a role ended, an
-    /// orchestration changed, or the reconciliation tick fired. The listing
-    /// names every dispatcher and every agent that belongs to none, and the
-    /// daemon's doorbells only cover dispatchers it already holds a slot for,
-    /// so without these a dispatcher or unowned agent started while Fleet is
-    /// open would never be listed (review of 2026-11-28, finding 2). Acted on
-    /// only while Fleet is open ([`Self::take_fleet_views_due`]): on Table or
-    /// Cards the daemon is not asked to recompute a listing nobody shows, and
-    /// opening Fleet lists the views afresh anyway.
-    fleet_membership_due: bool,
+    /// PRD #3014: the panes of the agents whose Brief a doorbell said changed
+    /// (a page stored, a request sent or gone unanswered, a delivery that
+    /// moved) since the last [`Self::take_brief_changes`].
+    brief_changes: BTreeSet<String>,
 }
 
 impl Default for AgentView {
@@ -273,8 +263,7 @@ impl Default for AgentView {
             fetches: 0,
             folded: 0,
             host_metrics: None,
-            fleet_views_due: false,
-            fleet_membership_due: true,
+            brief_changes: BTreeSet::new(),
         }
     }
 }
@@ -305,19 +294,16 @@ impl AgentView {
         // PRD #1258 M4: a new subscription may be a different daemon process.
         self.host_metrics = None;
         self.due = Some(FetchReason::Resubscribed);
-        self.fleet_membership_due = true;
+        self.brief_changes.clear();
     }
 
-    /// PRD #2557: whether the fleet views must be re-read, clearing both
-    /// demands. A doorbell re-reads them whatever is on screen; a membership
-    /// change or the reconciliation tick only while `fleet_open` (the webview
-    /// says when Fleet opens and closes, `fleet_view_open`). A membership
-    /// demand met while Fleet is closed is dropped, not kept for later:
-    /// opening Fleet lists every deck's views itself.
-    pub(crate) fn take_fleet_views_due(&mut self, fleet_open: bool) -> bool {
-        let doorbell = std::mem::take(&mut self.fleet_views_due);
-        let membership = std::mem::take(&mut self.fleet_membership_due);
-        doorbell || (fleet_open && membership)
+    /// PRD #3014: the panes whose Brief changed since the last call, clearing
+    /// them. Nothing else asks for a Brief to be read again: not an agent
+    /// starting or ending, and not the reconciliation tick.
+    pub(crate) fn take_brief_changes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.brief_changes)
+            .into_iter()
+            .collect()
     }
 
     /// PRD #1258 M4: keep the host-metrics answer that came with the last fetch.
@@ -352,32 +338,24 @@ impl AgentView {
                 // restart that mints a new registry id on the same pane. One
                 // connection, rarely, buys not having to be right about that.
                 match event.event_type {
-                    EventType::SessionStart => {
-                        self.mark(FetchReason::SessionStart);
-                        self.fleet_membership_due = true;
-                    }
-                    EventType::SessionEnd => {
-                        self.mark(FetchReason::SessionEnd);
-                        self.fleet_membership_due = true;
-                    }
-                    // PRD #2557: a fleet-view doorbell, not a payload — re-read
-                    // the fleet views. One without a dispatcher is an older
-                    // daemon's agent-card doorbell (issue #3013): ignored.
-                    EventType::AgentCard
-                        if dot_agent_deck::fleet_view_store::doorbell_dispatcher(event)
-                            .is_some() =>
-                    {
-                        self.fleet_views_due = true
+                    EventType::SessionStart => self.mark(FetchReason::SessionStart),
+                    EventType::SessionEnd => self.mark(FetchReason::SessionEnd),
+                    // PRD #3014: a Brief doorbell, not a payload — it names the
+                    // agent's pane. One without a pane is an older daemon's
+                    // agent-card doorbell (issue #3013): ignored.
+                    EventType::AgentCard => {
+                        if let Some(pane) =
+                            dot_agent_deck::fleet_view_store::doorbell_dispatcher(event)
+                        {
+                            self.brief_changes.insert(pane.to_string());
+                        }
                     }
                     _ => {}
                 }
                 self.fold.apply_event(event.clone());
                 self.folded += 1;
             }
-            BroadcastMsg::OrchestrationSurface(_) => {
-                self.mark(FetchReason::OrchestrationSurface);
-                self.fleet_membership_due = true;
-            }
+            BroadcastMsg::OrchestrationSurface(_) => self.mark(FetchReason::OrchestrationSurface),
             BroadcastMsg::WorktreeKept(_) => self.mark(FetchReason::WorktreeKept),
             // PRD #1666 §2.8: an inbox message changed state, and the counts
             // the tile shows ride the record; see `FetchReason::Inbox`.
@@ -420,10 +398,7 @@ impl AgentView {
             // per coalescing window, which is what an equally busy known kind
             // costs.
             // Issue #1965: see `FetchReason::RoleEnded`.
-            BroadcastMsg::RoleEnded(_) => {
-                self.mark(FetchReason::RoleEnded);
-                self.fleet_membership_due = true;
-            }
+            BroadcastMsg::RoleEnded(_) => self.mark(FetchReason::RoleEnded),
             // PRD #1790 PR C: see `FetchReason::RestoreWarning`.
             BroadcastMsg::RestoreWarning(_) => self.mark(FetchReason::RestoreWarning),
             // PR #2660 fix24: sent only to a subscription that asked for
@@ -461,9 +436,6 @@ impl AgentView {
     /// Force the next refresh to fetch, without a specific transition behind it.
     pub(crate) fn mark_reconcile_due(&mut self) {
         self.mark(FetchReason::Reconcile);
-        // PRD #2557: the fleet listing's membership is reconciled on the same
-        // tick while Fleet is open (see `fleet_membership_due`).
-        self.fleet_membership_due = true;
     }
 
     /// A full `ListAgents` reply landed: it becomes the truth, and the fold is
@@ -1722,133 +1694,39 @@ mod tests {
         assert_eq!(background_of(&rendered, "8"), None);
     }
 
-    /// PRD #2557: a fleet-view doorbell rides `EventType::AgentCard` with its
-    /// dispatcher in the metadata, and re-reads the fleet views. The same event
-    /// with no dispatcher is an older daemon's agent-card doorbell, and reads
-    /// nothing.
+    /// PRD #3014: a Brief doorbell rides `EventType::AgentCard` with its
+    /// agent's pane in the metadata, and names that pane once however often it
+    /// rang. The same event with no pane is an older daemon's agent-card
+    /// doorbell and names nothing. Nothing else does either: not an agent
+    /// starting or ending, not the reconciliation tick and not a new
+    /// subscription, so an app that opened no Brief reads none.
     #[test]
-    fn only_a_fleet_view_doorbell_re_reads_the_fleet_views() {
+    fn only_a_brief_doorbell_names_an_agent_whose_brief_changed() {
         let mut view = AgentView::default();
-        // A new view owes one read.
-        assert!(view.take_fleet_views_due(true));
-        view.apply(&BroadcastMsg::Event(
-            dot_agent_deck::fleet_view_store::doorbell_event(
-                "p-dispatcher",
-                Some("a1"),
-                dot_agent_deck::fleet_view_store::CHANGE_VIEW,
-            ),
-        ));
-        assert!(
-            view.take_fleet_views_due(true),
-            "the fleet views are re-read"
-        );
-        view.apply(&BroadcastMsg::Event(event(
-            "p1",
-            "a1",
+        assert!(view.take_brief_changes().is_empty());
+        for pane in ["p2", "p1", "p2"] {
+            view.apply(&BroadcastMsg::Event(
+                dot_agent_deck::fleet_view_store::doorbell_event(
+                    pane,
+                    Some("a1"),
+                    dot_agent_deck::fleet_view_store::CHANGE_VIEW,
+                ),
+            ));
+        }
+        assert_eq!(view.take_brief_changes(), ["p1", "p2"]);
+        assert!(view.take_brief_changes().is_empty(), "taken once");
+        for kind in [
             EventType::AgentCard,
-        )));
-        assert!(
-            !view.take_fleet_views_due(true),
-            "an older daemon's card doorbell reads nothing"
-        );
-        view.resubscribed();
-        assert!(
-            view.take_fleet_views_due(true),
-            "a new subscription re-reads them"
-        );
-    }
-
-    /// Review of 2026-11-28, finding 2: with Fleet open on a deck that has no
-    /// dispatcher, a dispatcher or an agent that belongs to none can start.
-    /// The daemon rings no fleet-view doorbell for a dispatcher it holds no
-    /// slot for, so the fleet listing is re-read when an agent starts or ends,
-    /// a role ends, an orchestration changes, and on the reconciliation tick.
-    #[test]
-    fn membership_changes_and_the_reconciliation_tick_re_read_the_fleet_views() {
-        let mut view = AgentView::default();
-        assert!(view.take_fleet_views_due(true));
-        for (pane, kind) in [
-            ("p-new-dispatcher", EventType::SessionStart),
-            ("p-unowned", EventType::SessionEnd),
-        ] {
-            view.apply(&BroadcastMsg::Event(event(pane, "a9", kind.clone())));
-            assert!(
-                view.take_fleet_views_due(true),
-                "{kind:?} re-reads the fleet listing"
-            );
-        }
-        view.apply(&BroadcastMsg::Event(event(
-            "p1",
-            "a1",
+            EventType::SessionStart,
+            EventType::SessionEnd,
             EventType::ToolStart,
-        )));
-        assert!(
-            !view.take_fleet_views_due(true),
-            "an ordinary event does not"
-        );
+        ] {
+            view.apply(&BroadcastMsg::Event(event("p1", "a1", kind.clone())));
+            assert!(view.take_brief_changes().is_empty(), "{kind:?}");
+        }
         view.mark_reconcile_due();
-        assert!(
-            view.take_fleet_views_due(true),
-            "the reconciliation tick does"
-        );
-    }
-
-    /// Round-2 report, item 7: on Table or Cards (Fleet closed) the deck's
-    /// membership moving and the reconciliation tick re-read no fleet
-    /// listing — the PRD's "no cost for users who do not open Fleet" — while
-    /// a fleet-view doorbell still does; with Fleet open they all do.
-    #[test]
-    fn membership_and_ticks_re_read_the_fleet_views_only_while_fleet_is_open() {
-        let mut view = AgentView::default();
-        assert!(
-            !view.take_fleet_views_due(false),
-            "a new subscription lists nothing while Fleet is closed"
-        );
-        let membership: [&dyn Fn(&mut AgentView); 5] = [
-            &|v| {
-                v.apply(&BroadcastMsg::Event(event(
-                    "p-new",
-                    "a9",
-                    EventType::SessionStart,
-                )))
-            },
-            &|v| {
-                v.apply(&BroadcastMsg::Event(event(
-                    "p-old",
-                    "a8",
-                    EventType::SessionEnd,
-                )))
-            },
-            &|v| v.mark_reconcile_due(),
-            &|v| v.mark_reconcile_due(),
-            &|v| v.resubscribed(),
-        ];
-        for change in membership {
-            change(&mut view);
-            assert!(
-                !view.take_fleet_views_due(false),
-                "closed: no fleet listing is read"
-            );
-            // Dropped, not parked: opening Fleet lists on its own.
-            assert!(!view.take_fleet_views_due(true));
-        }
-        for change in membership {
-            change(&mut view);
-            assert!(
-                view.take_fleet_views_due(true),
-                "open: the listing is re-read"
-            );
-        }
-        view.apply(&BroadcastMsg::Event(
-            dot_agent_deck::fleet_view_store::doorbell_event(
-                "p-dispatcher",
-                Some("a1"),
-                dot_agent_deck::fleet_view_store::CHANGE_VIEW,
-            ),
-        ));
-        assert!(
-            view.take_fleet_views_due(false),
-            "a doorbell re-reads the views whatever is on screen"
-        );
+        assert!(view.take_brief_changes().is_empty());
+        view.resubscribed();
+        assert!(view.take_brief_changes().is_empty());
     }
 }

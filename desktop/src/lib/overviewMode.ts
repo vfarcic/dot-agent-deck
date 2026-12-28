@@ -1,28 +1,16 @@
-/** Which view the overview shows: PRD #2557 adds Fleet, offered only behind the experimental flag. */
-export type OverviewMode = "table" | "fleet";
-
-/** Where the overview remembers the mode, per client (this window's storage). */
+/** Where an earlier app remembered the dashboard's view, per window: the table, or the removed Cards (issue #3013) and Fleet (PRD #3014) views. */
 export const OVERVIEW_MODE_STORAGE_KEY = "dot-agent-deck.overview.mode";
 
-/** The removed Cards view's record of which cards were open (issue #3013). Nothing reads it; {@link readOverviewMode} deletes it. */
-export const REMOVED_CARDS_OPEN_STORAGE_KEY = "dot-agent-deck.cards.open";
+/** The removed Cards view's record of which cards were open (issue #3013). */
+const REMOVED_CARDS_OPEN_STORAGE_KEY = "dot-agent-deck.cards.open";
 
-/** The remembered mode; `table` when nothing usable is stored (the removed Cards view included, issue #3013) or storage is unavailable. */
-export function readOverviewMode(): OverviewMode {
+/** Compatibility: the dashboard is its table, whatever a window remembered of a view since removed, and what it remembered is deleted. */
+export function readOverviewMode(): "table" {
   try {
+    window.localStorage.removeItem(OVERVIEW_MODE_STORAGE_KEY);
     window.localStorage.removeItem(REMOVED_CARDS_OPEN_STORAGE_KEY);
-    const stored = window.localStorage.getItem(OVERVIEW_MODE_STORAGE_KEY);
-    return stored === "fleet" ? stored : "table";
   } catch {
-    return "table";
+    // Unavailable storage remembers nothing to delete.
   }
-}
-
-/** Remember `mode`; a storage that refuses the write leaves the choice for this session only. */
-export function writeOverviewMode(mode: OverviewMode): void {
-  try {
-    window.localStorage.setItem(OVERVIEW_MODE_STORAGE_KEY, mode);
-  } catch {
-    // Unavailable or full storage: the mode still applies until the window closes.
-  }
+  return "table";
 }

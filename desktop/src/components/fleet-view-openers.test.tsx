@@ -8,7 +8,7 @@ vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>terminal</pre>,
 }));
 
-import { DeckShell } from "../App";
+import { BriefShell as DeckShell, briefRuntime } from "../test/briefView";
 
 /*
  * Issue #2616, PR #2622 review — what a Fleet view's checked reference opens
@@ -59,9 +59,10 @@ function settingsStore() {
 /** The real shell on Fleet. */
 function drawShell(views: FleetViews, overrides: Partial<ReturnType<typeof fleetRuntime>> = {}) {
   const openGithubPage = vi.fn(async (_url: string): Promise<string | undefined> => undefined);
-  const runtime = { ...fleetRuntime(views), ...settingsStore(), openGithubPage, ...overrides };
+  const runtime = { ...briefRuntime(views), ...settingsStore(), openGithubPage, ...overrides };
+  if (overrides.requestFleetView) runtime.requestBrief = vi.fn(async (pane, _agent, force, deck) => overrides.requestFleetView!(pane, force, deck));
   render(<DeckShell runtime={runtime} initialView={{ kind: "overview" }} />);
-  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
   return { openGithubPage };
 }
 
@@ -73,7 +74,7 @@ function opener(reference: HTMLElement): HTMLElement {
 
 describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR #2622 review)", () => {
   beforeEach(() => {
-    window.history.replaceState({}, "", "/?fixture=1&experimental=1");
+    window.history.replaceState({}, "", "/?fixture=1");
     window.localStorage.clear();
     window.sessionStorage.clear();
     setDashboardFilter(clearDashboardFilter());
@@ -153,9 +154,9 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
     const { openGithubPage } = drawShell(referenceViews(issueFact(`https://github.com/${REPO}/issues/7`)), { requestFleetView } as unknown as Partial<ReturnType<typeof fleetRuntime>>);
     const dispatcher = screen.getByTestId(/^fleet-view-dispatcher-/);
     await act(async () => { fireEvent.click(within(dispatcher).getByRole("button", { name: "Refresh" })); });
-    expect(screen.getByText(/^The dispatcher was not asked again/)).toBeVisible();
+    expect(screen.getByText(/^The agent was not asked again/)).toBeVisible();
     await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-reference"))); });
     expect(openGithubPage).toHaveBeenCalledOnce();
-    expect(screen.getByText(/^The dispatcher was not asked again/)).toBeVisible();
+    expect(screen.getByText(/^The agent was not asked again/)).toBeVisible();
   });
 });
