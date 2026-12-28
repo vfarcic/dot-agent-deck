@@ -490,7 +490,8 @@ impl PaneLostReason {
 /// PRD #2662 M9a: what typing into the pane of an agent that never started
 /// says; the desktop's terminal says the same (`START_FAILED_NOTICE` in its
 /// `terminalInput.ts`, CLAUDE.md rule 22).
-pub const START_FAILED_MESSAGE: &str = "The agent did not start — pane is disconnected..";
+pub const START_FAILED_MESSAGE: &str =
+    "The agent did not start — pane is disconnected. Close it to start over.";
 
 /// PRD #2662 M9b: what a start says when its pane could not attach to an
 /// agent in Substrate, which is then not stopped.

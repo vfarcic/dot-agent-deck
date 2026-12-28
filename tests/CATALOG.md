@@ -19693,6 +19693,11 @@ These entries are Vitest + Testing Library tests in the webview (`cd desktop && 
 - **Asserts:** the ⋯ counts an agent that did not start, one that ended with its sandbox kept, and a team role that did not start; Needs you only shows those with their reasons, and leaves out an ordinary error and a role that ended on a deck on a machine.
 - **Does not assert:** the drawing.
 
+##### desktop/start-again/001 — What did not start is started again in the desktop app.
+- **Test:** vitest `desktop/start-again/001: …` in `desktop/src/StartAgain.test.tsx`; Playwright `Start again` in `desktop/e2e/new-agent.spec.ts`.
+- **Asserts:** Start again, or `t`, on the Dashboard's row and in the pane opens New agent filled in with what the start was given; the review opens on the same team with its branches named as they were and says what is closed; Start names what it replaces; it is offered only where the deck offers it, and a refusal is shown.
+- **Does not assert:** a real deck (`start/022`).
+
 ##### desktop/more-menu/001 — The ⋯ menu opens, moves and closes from the keyboard, with menu roles, and is placed inside the window.
 - **Test:** vitest `desktop/more-menu/001: …` in `desktop/src/components/MoreMenu.test.tsx`.
 - **Layer:** the shared `MoreMenu` component (jsdom), and its placement arithmetic.
@@ -23023,7 +23028,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
 - **Agent:** none: shells.
 - **Asserts:** after a restart of the deck the failed orchestrator is still offered, with what its start was given, and a running worker or an agent's request is refused; a start that is only reviewed closes nothing; the approved one closes the whole failed team and starts at the repository's newest commit; the same request once more is refused.
-- **Does not assert:** either client (`start/026`, `start/027`).
+- **Does not assert:** either client (`start/026`, `desktop/start-again/001`).
 - **Platform coverage:** linux.
 
 ##### substrate/start/023 — The orchestrator is told of a worker that did not start.
@@ -23051,13 +23056,8 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_review.rs`), on the direct host stand-in, the repository behind a git shim.
 - **Agent:** none: shells.
 - **Asserts:** the orchestrator's card says why and `t: Start again`; `t` opens New agent filled in; the review says what is closed; Start runs the team, and the failed one is gone.
-- **Does not assert:** the desktop (`start/027`).
+- **Does not assert:** the desktop (`desktop/start-again/001`).
 - **Platform coverage:** linux.
-
-##### substrate/start/027 — What did not start is started again in the desktop app.
-- **Test:** vitest `substrate/start/027: …` in `desktop/src/StartAgain.test.tsx`; Playwright `Start again` in `desktop/e2e/new-agent.spec.ts`.
-- **Asserts:** Start again, or `t`, on the Dashboard's row and in the pane opens New agent filled in with what the start was given; the review opens on the same team with its branches named as they were and says what is closed; Start names what it replaces; it is offered only where the deck offers it, and a refusal is shown.
-- **Does not assert:** a real deck (`start/022`).
 
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
 - **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.

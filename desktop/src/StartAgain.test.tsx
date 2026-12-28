@@ -87,7 +87,7 @@ describe("Start again (PRD #2662 M9h)", () => {
   beforeEach(() => localStorage.clear());
 
   /** Scenario: A team did not start, and its exited orchestrator's row on the Dashboard says why once, with Start again. Press it: New agent opens with the repository, branch, size, name and task that start had. Its review opens on the same team, not the project file's default, with its branches named as they were, and says that the team that did not start is closed; Start sends which one it replaces. */
-  it("substrate/start/027: a team is started again from its row, as it was given", async () => {
+  it("desktop/start-again/001: a team is started again from its row, as it was given", async () => {
     const api = apiOf(TEAM);
     render(<DeckShell runtime={runtimeOf(api, { endedRoles: [planner(true)] })} initialView={{ kind: "overview" }} />);
     const row = await screen.findByTestId("overview-ended-role");
@@ -111,7 +111,7 @@ describe("Start again (PRD #2662 M9h)", () => {
   });
 
   /** Scenario: One agent did not start. On the Dashboard `t` on its focused row, and in its open pane `t` or its button, open New agent filled in with its command, and the review says that the agent is closed. `t` with Ctrl opens nothing. */
-  it("substrate/start/027: one agent is started again with t, from its row and its pane", async () => {
+  it("desktop/start-again/001: one agent is started again with t, from its row and its pane", async () => {
     const one: FailedStart = { repository: { url: URL }, command: "claude --model haiku" };
     const api = apiOf(one);
     const { unmount } = render(<DeckShell runtime={runtimeOf(api, {})} initialView={{ kind: "overview" }} />);
@@ -132,7 +132,7 @@ describe("Start again (PRD #2662 M9h)", () => {
   });
 
   /** Scenario: The deck does not say that a failed start can be made again: an agent another agent asked for, a worker, or a team that was given work. Neither its row nor its pane offers Start again, and `t` does nothing. When the deck refuses to say what a start was given, the app shows why and opens no form. */
-  it("substrate/start/027: it is offered only where the deck offers it, and a refusal is shown", async () => {
+  it("desktop/start-again/001: it is offered only where the deck offers it, and a refusal is shown", async () => {
     const api = apiOf(TEAM);
     const { unmount } = render(<DeckShell runtime={runtimeOf(api, { startAgain: false })} initialView={{ kind: "agent", deckId: CLUSTER, agentId: "7", from: "overview" }} />);
     await screen.findByTestId("start-failed-line-7");

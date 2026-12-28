@@ -63,7 +63,7 @@ function leaseState(agent: AgentSession): SendResult | undefined {
  * failed for good says: the words the TUI shows when you type into the same
  * pane (`embedded_pane::START_FAILED_MESSAGE`, CLAUDE.md rule 22).
  */
-export const START_FAILED_NOTICE = "The agent did not start — pane is disconnected..";
+export const START_FAILED_NOTICE = "The agent did not start — pane is disconnected. Close it to start over.";
 
 /**
  * PRD #2662 M9b — what typing into the terminal of an agent that ended with
