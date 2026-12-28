@@ -579,7 +579,7 @@ have pi    || npm_missing+=(@earendil-works/pi-coding-agent)
 [ ${#npm_missing[@]} -eq 0 ] || sudo npm install -g --no-fund --no-audit "${npm_missing[@]}"
 # An installed Codex older than the repo's minimum (require-codex-version.sh,
 # beside this script) is upgraded, not only a missing one: `codex-big` needs it
-# for its model. The upgrade replaces the root-global npm install; if the Codex
+# to start. The upgrade replaces the root-global npm install; if the Codex
 # on PATH is still too old afterwards, a user-local copy shadows it, and that is
 # reported rather than passed over.
 hash -r

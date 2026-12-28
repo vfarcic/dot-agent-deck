@@ -1241,8 +1241,9 @@ pub static RECORDED_RELEASES: [RecordedRelease<'static>; 6] = [
             editor_probe: Measurement::Verified(CODEX_0_164_0_EDITOR_PROBE),
         },
     },
-    // Codex 0.160.0, the minimum `scripts/box/require-codex-version.sh`
-    // accepts and the incident's release, installed into a scratch npm prefix.
+    // Codex 0.160.0, the incident's release and at the time the minimum
+    // `scripts/box/require-codex-version.sh` accepted, installed into a scratch
+    // npm prefix.
     // Echo 30 of 30 (≤ 68 ms); the transcript's user message 30 of 30
     // (≤ 18 ms after the CR); hook 30 of 30 exact, the first prompts 1.6 s.
     // Dialogs as 0.164.0, the first at most 4.46 s after the anchor over 36

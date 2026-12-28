@@ -189,7 +189,7 @@ It prints `FILE=`, `LINE=` and `SOURCE=`:
 - **`SOURCE=findings`:** the area is the finding in `FINDING=`, and the `TARGET=` lines list all that survived. You may take more findings from the same tool into the PR, within the 300 lines. Verify each first. For cargo-shear, run a word-bounded `git grep` for the crate across the workspace, `#[path]`-shared files and build scripts included, and build without it. For knip, run a word-bounded search for the name across `desktop/`, with its tests, driver, Playwright and screenshot files.
 - **`SOURCE=draw`:** the area is the item that encloses the line: a function, `impl` block or `mod`; a test or test module; a Markdown section or numbered rule; a role's prompt. Read as far beyond it as judging it needs, and change only it and what that change directly requires in your owned set.
 
-The draw is weighted by file size. It skips files that an open PR or a running unit on this machine touches, files the 20 most recent `cleanup` PRs touched, and off-limits files. Findings skip the first and last of those.
+The draw is weighted by file size, and in instructions mode a file outside `docs/develop/`, which agents load, counts eight times its size. It skips files that an open PR or a running unit on this machine touches, files the 20 most recent `cleanup` PRs touched, and off-limits files. Findings skip the first and last of those.
 
 **If the area holds nothing worth changing, take another, at most three in all**: another `TARGET=` line, or, once every finding is judged, a draw without `--findings` (`pick-area.sh code --off-limits .dot-agent-deck/cleanup-off-limits.txt`). Report each area. Do not lower the bar to fill the run.
 

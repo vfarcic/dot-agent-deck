@@ -308,7 +308,7 @@ git worktree prune
 
 ## Step 7 — Where a unit's report is
 
-**The unit's final message is its report.** Do not ask units to write reports to an agreed file. `/verify-pr` also leaves `target/verify-pr/pr-<n>-report.md` in the unit's worktree. Closing the tab may leave that file on disk, and removing the worktree deletes it, so look there before you call a review lost.
+**The unit's final message is its report.** Do not ask units to write reports to an agreed file. `/verify-pr` also leaves `target/verify-pr/pr-<n>-report.md` in the unit's worktree. Closing the tab may leave that file on disk, and removing the worktree deletes it, so look there before you call a review lost, and before step 10 closes the unit.
 
 ## Step 8 — Report honestly
 
@@ -324,3 +324,12 @@ A finishing unit's report arrives as a turn that begins `dispatch: a unit you di
 ## Step 9 — End of run: dispatch the cleanup units
 
 Every run ends with [`code-cleanup`](../code-cleanup/SKILL.md)'s "At the end of a dispatch run", once every unit has finished: its PR is merged, closed or waiting for a person, and the unit has stopped. Confirm that from the PR's state, and from the unit's tab when it has not reported. Pass on the off-limits paths this run's tasks carried, if any, and report the cleanup units, and the modes that were not due, as step 8 does. The runner can skip the step. If they do, or they leave before it starts, say in the report that no cleanup units went out.
+
+## Step 10 — Close the finished units
+
+Close each unit of this run once its work is done, without being asked (the maintainer's decision of 2026-12-28, issue #3059). Check when its report arrives, and again when its PR settles. It is done when you have relayed its report and both hold:
+
+- its PR is merged or closed, or the report leaves nothing for the user to answer in the unit's pane: no push, comment, approval, merge or held run waiting for their say-so;
+- if the unit merged the PR, `main`'s CI run for the merge commit finished green.
+
+Every other unit stays open. Close by [`issue-queue`](../issue-queue/SKILL.md#step-11--close-the-finished-units) step 11, its rules on refusals included. A unit's own branch has no PR, so pick the units from that step's listing by the branches this run's dispatches reported. Report which you closed, which stay open, and why.
