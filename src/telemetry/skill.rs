@@ -84,7 +84,8 @@ pub fn is_skill_name(name: &str) -> bool {
 /// The user's own skill roots, from this process's environment: Claude Code's
 /// (`$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills`), `~/.agents/skills`
 /// and OpenCode's (`$XDG_CONFIG_HOME/opencode/skill(s)`, else under
-/// `~/.config`). Relative values are ignored.
+/// `~/.config`), where `~` is the folder those agents take it to be
+/// ([`crate::platform::paths::node_agent_home`]). Relative values are ignored.
 pub fn user_skill_roots() -> Vec<PathBuf> {
     let var = |key: &str| {
         std::env::var_os(key)
@@ -92,7 +93,9 @@ pub fn user_skill_roots() -> Vec<PathBuf> {
             .filter(|p| p.is_absolute())
     };
     user_skill_roots_from(
-        var("HOME").as_deref(),
+        crate::platform::paths::node_agent_home(|key| std::env::var_os(key))
+            .filter(|p| p.is_absolute())
+            .as_deref(),
         var("CLAUDE_CONFIG_DIR").as_deref(),
         var("XDG_CONFIG_HOME").as_deref(),
     )

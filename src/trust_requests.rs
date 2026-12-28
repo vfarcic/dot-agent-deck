@@ -111,7 +111,7 @@ pub struct RequestKey {
 impl RequestKey {
     pub fn of(check: &TrustCheck) -> Self {
         RequestKey {
-            project: check.project.display().to_string(),
+            project: crate::project_trust::plain(&check.project),
             orchestration: check.orchestration.clone(),
             digest: check.digest(),
         }
@@ -348,7 +348,7 @@ impl TrustRequestHub {
     ) -> (Raised, bool) {
         let asked = Asked {
             key: RequestKey::of(check),
-            config_dir: check.config_dir.display().to_string(),
+            config_dir: crate::project_trust::plain(&check.config_dir),
             repository: None,
         };
         self.raise_asked(asked, asked_by, caller)
@@ -873,7 +873,7 @@ pub fn refusal_for(
             return None;
         }
         let digest = check.digest();
-        let project = check.project.display().to_string();
+        let project = crate::project_trust::plain(&check.project);
         if served
             .hub
             .settle_approved_except(&project, &check.orchestration, &digest, caller)
@@ -1005,7 +1005,7 @@ pub fn note_approved(project: &Path, orchestration: &str, digest: &str) {
     }
     if served
         .hub
-        .settle_approved(&project.display().to_string(), orchestration, digest)
+        .settle_approved(&crate::project_trust::plain(project), orchestration, digest)
     {
         broadcast(&served);
     }
@@ -1133,6 +1133,19 @@ mod tests {
             verdict: TrustVerdict::NeverApproved,
             approved_roles: None,
         }
+    }
+
+    /// PRD #2828: a request names its folders as the user knows them, without
+    /// the `\\?\` prefix of Windows' canonical paths.
+    #[test]
+    fn a_request_shows_plain_windows_paths() {
+        let mut hub = TrustRequestHub::default();
+        let mut asked = check(r"\\?\C:\p", "team", "claude");
+        asked.config_dir = PathBuf::from(r"\\?\C:\p\wt");
+        assert_eq!(hub.raise(&asked, "dispatch"), (Raised::Pending, true));
+        let list = hub.list();
+        assert_eq!(list.requests[0].project, r"C:\p");
+        assert_eq!(list.requests[0].config_dir, r"C:\p\wt");
     }
 
     #[test]

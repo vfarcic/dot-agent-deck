@@ -319,8 +319,8 @@ pub struct InboxSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_hold: Option<crate::inbox_display::WakeHold>,
     /// PRD #1666 part 3 (Q35, OQ1): with [`Self::wake_hold`]
-    /// `cannot_check`, or `cannot_type` for a Codex key binding (issue
-    /// #2956), why. Absent from an older daemon's answer, and while
+    /// `cannot_check`, or `cannot_type` for a Codex the deck can't safely type into
+    /// (issue #2956), why. Absent from an older daemon's answer, and while
     /// there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_detail: Option<crate::inbox_display::HoldDetail>,

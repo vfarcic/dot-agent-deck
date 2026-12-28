@@ -271,6 +271,36 @@ impl ApprovalStore {
         });
     }
 
+    /// The project a person who typed `typed` means to revoke, where
+    /// `resolved` is its [`project_key_for_revoke`].
+    ///
+    /// `trust list` prints a Windows project without the `\\?\` it is stored
+    /// with ([`plain`]), and a folder that is gone cannot be resolved back to
+    /// that spelling. So an approval listed as exactly `typed` is the one meant,
+    /// before `resolved` is asked: Windows resolves `C:\proj.` to `C:\proj`,
+    /// which can be another project. No project is stored with that prefix on
+    /// another platform, and there this answers `resolved`.
+    pub fn key_to_revoke(&self, typed: &Path, resolved: PathBuf) -> PathBuf {
+        let stored = || self.approvals.iter().map(|a| &a.project);
+        let listed_as = |shown: &Path| {
+            stored().find(|project| {
+                // Not `plain`, which would make two names that are not
+                // Unicode the same one.
+                project.to_str().is_some_and(|text| {
+                    let plain = crate::platform::paths::without_verbatim_prefix(text);
+                    plain != text && Path::new(plain.as_ref()) == shown
+                })
+            })
+        };
+        if let Some(project) = listed_as(typed) {
+            return project.clone();
+        }
+        if stored().any(|project| *project == resolved) {
+            return resolved;
+        }
+        listed_as(&resolved).cloned().unwrap_or(resolved)
+    }
+
     /// Remove the approvals of `project` — of `orchestration` only, when
     /// named. Answers how many were removed.
     pub fn revoke(&mut self, project: &Path, orchestration: Option<&str>) -> usize {
@@ -358,6 +388,7 @@ pub fn approval_name(project: &Path, config_dir: &Path, loaded_name: &str) -> St
 /// The best spelling of `dir` for a store key when it may no longer exist
 /// (revoking an approval whose project is gone): its identity when it
 /// resolves, otherwise the path made absolute as written.
+/// [`ApprovalStore::key_to_revoke`] finds the stored spelling of it.
 pub fn project_key_for_revoke(dir: &Path) -> PathBuf {
     match project_identity(dir) {
         Ok(project) => project,
@@ -621,6 +652,99 @@ impl TrustCheck {
             &self.verdict,
         ))
     }
+
+    /// [`Self::refusal`] for a lead that is brought back in the folder it was
+    /// in, `loaded_name` being its team's name in the config there. That folder
+    /// cannot be renamed: a running lead is in it, and an interrupted one would
+    /// not be found again. So where no command can hold it, the person approves
+    /// the team in the New Agent form, which gives the folder to no shell.
+    /// Blocking.
+    pub fn restore_refusal(&self, loaded_name: &str) -> Option<String> {
+        self.restore_refusal_for(loaded_name, cfg!(windows))
+    }
+
+    /// [`Self::restore_refusal`] with the host as a parameter.
+    fn restore_refusal_for(&self, loaded_name: &str, windows_host: bool) -> Option<String> {
+        if self.verdict.is_approved() {
+            return None;
+        }
+        let how = self.approve_where_it_is(loaded_name, ", then try again.", windows_host);
+        Some(refusal_with(
+            &self.project,
+            &self.orchestration,
+            &self.verdict,
+            &how,
+        ))
+    }
+
+    /// [`Self::refusal`] for an orchestrator that runs, whose instructions are
+    /// not sent again. As in [`Self::restore_refusal`], its folder cannot be
+    /// renamed. Blocking.
+    pub fn rearm_refusal(&self, loaded_name: &str, windows_host: bool) -> Option<String> {
+        if self.verdict.is_approved() {
+            return None;
+        }
+        Some(refusal_with(
+            &self.project,
+            &self.orchestration,
+            &self.verdict,
+            &self.approve_a_running(loaded_name, windows_host),
+        ))
+    }
+
+    /// How a person approves the text of an orchestrator that runs, and when it
+    /// then gets its instructions.
+    fn approve_a_running(&self, loaded_name: &str, windows_host: bool) -> String {
+        const THEN: &str = ". The coordinator gets its instructions after its next compaction or \
+                            /clear.";
+        self.approve_where_it_is(loaded_name, THEN, windows_host)
+    }
+
+    /// How a person approves this text while its folder keeps its name: with
+    /// the command, or, where none can hold the folder, in the New Agent form,
+    /// `then` ending that sentence.
+    fn approve_where_it_is(&self, loaded_name: &str, then: &str, windows_host: bool) -> String {
+        let from_the_form =
+            match from_terminal_for(&self.config_dir, &self.orchestration, windows_host) {
+                FromTerminal::Run { .. } => None,
+                FromTerminal::First(_) => self.where_the_form_approves(loaded_name),
+            };
+        match from_the_form {
+            Some((folder, name)) => format!(
+                "Approve it in the deck: open the New Agent form on the folder {}, choose \
+                 '{name}' and approve it. That also starts the team there: close that one{then}",
+                plain(&folder)
+            ),
+            None => how_to_approve_for(
+                ApproveAfter::Refused,
+                &self.config_dir,
+                &self.orchestration,
+                windows_host,
+            ),
+        }
+    }
+
+    /// The folder on which the New Agent form approves exactly this text, and
+    /// the orchestration's name there: the project's, while its config has the
+    /// same team, else the one the text was read in, since an approval covers
+    /// one text. `None` when the form lists neither.
+    fn where_the_form_approves(&self, loaded_name: &str) -> Option<(PathBuf, String)> {
+        let in_project = || {
+            let config = read_config(&self.project).ok()?;
+            let same = config.orchestrations.iter().find(|orchestration| {
+                approval_name(&self.project, &self.project, &orchestration.name)
+                    == self.orchestration
+                    && role_texts(orchestration) == self.roles
+            })?;
+            Some((self.project.clone(), same.name.clone()))
+        };
+        let listed = |(folder, _): &(PathBuf, String)| {
+            crate::authoring_seeds::is_safe_authoring_path(&plain(folder))
+        };
+        in_project()
+            .filter(listed)
+            .or_else(|| Some((self.config_dir.clone(), loaded_name.to_string())).filter(listed))
+    }
 }
 
 /// The refusal text: names the orchestration, the project, whether it was never
@@ -638,14 +762,23 @@ pub fn refusal_text(
     orchestration: &str,
     verdict: &TrustVerdict,
 ) -> String {
+    refusal_with(
+        project,
+        orchestration,
+        verdict,
+        &how_to_approve(ApproveAfter::Refused, config_dir, orchestration),
+    )
+}
+
+/// [`refusal_text`] with what the person does as `how`.
+fn refusal_with(project: &Path, orchestration: &str, verdict: &TrustVerdict, how: &str) -> String {
     let Some(state) = verdict_phrase(verdict) else {
         return String::new();
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{orchestration}' of project {} {state}, so nothing from it was \
-         started. Review and approve it from a terminal outside the deck with: {}",
-        project.display(),
-        approve_command(config_dir, orchestration)
+         started. {how}",
+        plain(project),
     ))
 }
 
@@ -665,17 +798,20 @@ pub fn requested_refusal_text(check: &TrustCheck, told: bool) -> String {
         return String::new();
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
-        "orchestration '{}' of project {} {state}, so nothing from it was started. {} {} \
-         Or approve it from a terminal outside the deck with: {}",
+        "orchestration '{}' of project {} {state}, so nothing from it was started. {} {} {}",
         check.orchestration,
-        check.project.display(),
+        plain(&check.project),
         REQUESTED_IN_DECK,
         if told {
             REQUESTED_WILL_TELL
         } else {
             REQUESTED_RETRY
         },
-        approve_command(&check.config_dir, &check.orchestration)
+        how_to_approve(
+            ApproveAfter::Requested,
+            &check.config_dir,
+            &check.orchestration
+        )
     ))
 }
 
@@ -796,11 +932,14 @@ pub fn declined_refusal_text(check: &TrustCheck) -> String {
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{}' of project {} {state} and {DECLINED_IN_DECK}, so nothing from it \
-         was started. To start it, approve it from the deck's New Agent form or from a \
-         terminal outside the deck with: {}",
+         was started. {}",
         check.orchestration,
-        check.project.display(),
-        approve_command(&check.config_dir, &check.orchestration)
+        plain(&check.project),
+        how_to_approve(
+            ApproveAfter::Declined,
+            &check.config_dir,
+            &check.orchestration
+        )
     ))
 }
 
@@ -829,14 +968,135 @@ pub fn verdict_phrase(verdict: &TrustVerdict) -> Option<String> {
     })
 }
 
+/// `path` as a user knows it, without the prefix Windows' canonical paths carry.
+pub(crate) fn plain(path: &Path) -> String {
+    crate::platform::paths::without_verbatim_prefix(&path.to_string_lossy()).into_owned()
+}
+
+/// How a person approves an orchestration from a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FromTerminal {
+    /// By running this command.
+    Run {
+        command: String,
+        /// The orchestration's name is left out, so the command covers every
+        /// orchestration of the project.
+        every: bool,
+    },
+    /// Not before doing this ([`crate::platform::paths::pasted_untrusted_folder`]):
+    /// no command can hold the folder.
+    First(String),
+}
+
 /// `dot-agent-deck trust approve <dir> --orchestration <name>`, each argument
-/// quoted for a POSIX shell when it needs it.
-pub fn approve_command(config_dir: &Path, orchestration: &str) -> String {
-    format!(
-        "{APPROVE_VERB} {} --orchestration {}",
-        crate::platform::paths::shell_quote_if_needed(&config_dir.to_string_lossy()),
-        crate::platform::paths::shell_quote_if_needed(orchestration)
-    )
+/// quoted for the terminal a person pastes it into when it needs it.
+///
+/// Both come from the project, which is not trusted when this is shown. So on
+/// Windows ([`crate::platform::paths::pasted_untrusted_word`]) a name a shell
+/// could take for something else is left out, and the command then shows every
+/// orchestration of the folder before it asks; and for such a folder there is
+/// no command. The person is then never sent into the folder to run one there:
+/// `cmd.exe` looks for a program in the current folder first, so it would run
+/// the project's own `dot-agent-deck.bat`.
+pub fn from_terminal(config_dir: &Path, orchestration: &str) -> FromTerminal {
+    from_terminal_for(config_dir, orchestration, cfg!(windows))
+}
+
+/// [`from_terminal`] with the host as a parameter, so both spellings are
+/// tested on every host.
+fn from_terminal_for(config_dir: &Path, orchestration: &str, windows_host: bool) -> FromTerminal {
+    use crate::platform::paths::{pasted_untrusted_folder, pasted_untrusted_word};
+    let folder = match pasted_untrusted_folder(&config_dir.to_string_lossy(), windows_host) {
+        Ok(folder) => folder,
+        Err(first) => return FromTerminal::First(first),
+    };
+    match pasted_untrusted_word(orchestration, windows_host) {
+        Some(name) => FromTerminal::Run {
+            command: format!("{APPROVE_VERB} {folder} --orchestration {name}"),
+            every: false,
+        },
+        None => FromTerminal::Run {
+            command: format!("{APPROVE_VERB} {folder}"),
+            every: true,
+        },
+    }
+}
+
+/// The command of [`from_terminal`], or `None` when there is none.
+pub fn approve_command(config_dir: &Path, orchestration: &str) -> Option<String> {
+    approve_command_for(config_dir, orchestration, cfg!(windows))
+}
+
+/// [`approve_command`] with the host as a parameter.
+pub(crate) fn approve_command_for(
+    config_dir: &Path,
+    orchestration: &str,
+    windows_host: bool,
+) -> Option<String> {
+    match from_terminal_for(config_dir, orchestration, windows_host) {
+        FromTerminal::Run { command, .. } => Some(command),
+        FromTerminal::First(_) => None,
+    }
+}
+
+/// What a message says of a command with [`FromTerminal::Run`]'s `every`.
+pub const COVERS_EVERY: &str = "which covers every orchestration of the project";
+
+/// What follows [`FromTerminal::First`] in a message.
+pub const THEN_APPROVE: &str = "then start the orchestration again and approve it.";
+
+/// The message a [`from_terminal`] ends, which decides how it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApproveAfter {
+    /// The message names no other way: [`refusal_text`], a refused re-arm.
+    Refused,
+    /// The deck asked the attached clients: [`requested_refusal_text`].
+    Requested,
+    /// The user declined it: [`declined_refusal_text`].
+    Declined,
+}
+
+/// The end of a refusal: how a person approves `orchestration` of the config in
+/// `config_dir`. It ends in the command when there is one.
+pub fn how_to_approve(after: ApproveAfter, config_dir: &Path, orchestration: &str) -> String {
+    how_to_approve_for(after, config_dir, orchestration, cfg!(windows))
+}
+
+/// [`how_to_approve`] with the host as a parameter.
+fn how_to_approve_for(
+    after: ApproveAfter,
+    config_dir: &Path,
+    orchestration: &str,
+    windows_host: bool,
+) -> String {
+    match from_terminal_for(config_dir, orchestration, windows_host) {
+        FromTerminal::Run { command, every } => {
+            let lead = match after {
+                ApproveAfter::Refused => "Review and approve it",
+                ApproveAfter::Requested => "Or approve it",
+                ApproveAfter::Declined => {
+                    "To start it, approve it from the deck's New Agent form or"
+                }
+            };
+            let with = if every {
+                format!("with this command, {COVERS_EVERY}")
+            } else {
+                "with".to_string()
+            };
+            format!("{lead} from a terminal outside the deck {with}: {command}")
+        }
+        FromTerminal::First(first) => {
+            let lead = match after {
+                ApproveAfter::Refused => "First",
+                ApproveAfter::Requested => "Or, to approve it from a terminal, first",
+                ApproveAfter::Declined => {
+                    "To start it, approve it from the deck's New Agent form. To approve it from a \
+                     terminal instead, first"
+                }
+            };
+            format!("{lead} {first}, {THEN_APPROVE}")
+        }
+    }
 }
 
 /// The one check every daemon-resolved unattended spawn makes: re-read the
@@ -888,7 +1148,7 @@ pub fn log_refusal(path: &str, check: &TrustCheck) {
         tracing::warn!(
             path,
             project = %crate::untrusted_text::escape_control_and_bidi(
-                &check.project.display().to_string()
+                &plain(&check.project)
             ),
             orchestration = %crate::untrusted_text::escape_control_and_bidi(&check.orchestration),
             verdict = check.verdict.word(),
@@ -1022,16 +1282,14 @@ impl std::fmt::Display for TrustError {
             TrustError::NoConfig(dir) => write!(
                 f,
                 "{} has no {}",
-                dir.display(),
+                plain(dir),
                 crate::project_config::CONFIG_FILE_NAME
             ),
             TrustError::Config(e) => write!(f, "{e}"),
             TrustError::NoOrchestration { config_dir, name } => write!(
                 f,
                 "{} declares no orchestration named '{name}'",
-                config_dir
-                    .join(crate::project_config::CONFIG_FILE_NAME)
-                    .display()
+                plain(&config_dir.join(crate::project_config::CONFIG_FILE_NAME))
             ),
             TrustError::Store(e) => write!(f, "the project trust store: {e}"),
         }
@@ -1126,6 +1384,23 @@ pub struct ProjectTrustView {
     pub config_revision: Option<String>,
 }
 
+impl ProjectTrustView {
+    /// How a person approves this text for an orchestrator that runs in
+    /// [`Self::config_dir`], whose team is called `loaded_name` in the config
+    /// there ([`TrustCheck::rearm_refusal`]). Blocking.
+    pub fn how_to_approve_a_running(&self, loaded_name: &str, windows_host: bool) -> String {
+        TrustCheck {
+            project: PathBuf::from(&self.project),
+            config_dir: PathBuf::from(&self.config_dir),
+            orchestration: self.orchestration.clone(),
+            roles: self.roles.iter().map(|role| role.text.clone()).collect(),
+            verdict: TrustVerdict::NeverApproved,
+            approved_roles: None,
+        }
+        .approve_a_running(loaded_name, windows_host)
+    }
+}
+
 /// One role in a [`ProjectTrustView`]: its recorded text and how it compares.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustRoleView {
@@ -1141,8 +1416,8 @@ impl TrustCheck {
     /// This check as a client is shown it.
     pub fn view(&self) -> ProjectTrustView {
         ProjectTrustView {
-            project: self.project.display().to_string(),
-            config_dir: self.config_dir.display().to_string(),
+            project: plain(&self.project),
+            config_dir: plain(&self.config_dir),
             orchestration: self.orchestration.clone(),
             state: self.verdict.word().to_string(),
             roles: self
@@ -1304,20 +1579,11 @@ start = true
             .expect("an unapproved orchestration is refused");
         assert!(refusal.contains("'team'"), "{refusal}");
         assert!(refusal.contains("never approved"), "{refusal}");
-        assert!(
-            refusal.contains(&check.project.display().to_string()),
-            "{refusal}"
-        );
-        // The folder is quoted for the shell when it needs it, as every
-        // Windows path does for its `\`.
-        let folder = if cfg!(windows) {
-            format!("'{}'", project.display())
-        } else {
-            project.display().to_string()
-        };
+        assert!(refusal.contains(&plain(&check.project)), "{refusal}");
         assert!(
             refusal.contains(&format!(
-                "dot-agent-deck trust approve {folder} --orchestration team"
+                "dot-agent-deck trust approve {} --orchestration team",
+                project.display()
             )),
             "{refusal}"
         );
@@ -1667,6 +1933,68 @@ prompt_template = "Be brief."
         );
     }
 
+    /// PRD #2828: a lead that is brought back stays in its folder, so when no
+    /// command can hold that folder its refusal does not say to rename it, but
+    /// names a folder to approve the team on in the New Agent form. That is the
+    /// project's while its team is the lead's, and approving it there covers the
+    /// lead's worktree. Once the two differ it does not, and the worktree is
+    /// named, whose approval does.
+    #[test]
+    fn a_lead_in_a_hostile_folder_is_approved_from_the_form() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let store = TrustStore::at(scratch.path().join("state"));
+        let repo = scratch.path().join("repo");
+        write_config(&repo, TEAM);
+        git(&repo, scratch.path(), &["init", "--quiet"]);
+        crate::worktree_owner::pin_fixture_eol(&repo, scratch.path());
+        git(&repo, scratch.path(), &["add", "."]);
+        git(&repo, scratch.path(), &["commit", "--quiet", "-m", "init"]);
+        let unit = scratch.path().join("repo-$unit");
+        let path = unit.to_string_lossy().into_owned();
+        let args = ["worktree", "add", "--quiet", "-b", "unit", &path];
+        git(&repo, scratch.path(), &args);
+        let main = std::fs::canonicalize(&repo).unwrap();
+        let refusal = |windows| {
+            let check = inspect(&store, &unit, "team").unwrap();
+            check.restore_refusal_for("team", windows)
+        };
+        let form_on = |folder: &Path| format!("New Agent form on the folder {},", plain(folder));
+
+        let told = refusal(true).unwrap();
+        assert!(told.contains(&form_on(&main)), "{told}");
+        assert!(!told.contains("rename"), "{told}");
+        assert!(told.contains("close that one, then try again"), "{told}");
+        approve_now(&store, &repo, "team");
+        assert_eq!(refusal(true), None, "what it says to do is enough");
+
+        write_config(&unit, &TEAM.replace("claude", "claude --yolo"));
+        let told = refusal(true).unwrap();
+        assert!(told.contains(&form_on(&unit)), "{told}");
+        approve_now(&store, &unit, "team");
+        assert_eq!(refusal(true), None, "what it says to do is enough");
+
+        // An orchestrator that runs there is told the same, and when it gets
+        // its instructions, whichever check refused it.
+        write_config(&unit, &TEAM.replace("claude", "claude --other"));
+        let check = inspect(&store, &unit, "team").unwrap();
+        for told in [
+            check.rearm_refusal("team", true).unwrap(),
+            check.view().how_to_approve_a_running("team", true),
+        ] {
+            assert!(told.contains(&form_on(&unit)), "{told}");
+            assert!(!told.contains("rename"), "{told}");
+            assert!(told.ends_with("next compaction or /clear."), "{told}");
+        }
+        approve_now(&store, &unit, "team");
+        let check = inspect(&store, &unit, "team").unwrap();
+        assert_eq!(check.rearm_refusal("team", true), None);
+
+        // Where a command can hold the folder, it is still the command.
+        write_config(&unit, TEAM);
+        let told = refusal(false).unwrap();
+        assert!(told.contains(APPROVE_VERB), "{told}");
+    }
+
     /// Qodo's finding on PR #2256: an orchestration with no `name` is loaded
     /// under the directory's basename, which differs in a linked worktree, so
     /// its approval is keyed on the project's basename instead. The approval
@@ -1752,11 +2080,131 @@ prompt_template = "Be brief."
         assert_ne!(base, digest(Path::new("/p"), "o", &other));
     }
 
+    /// PRD #2828: a project is found under the spelling `trust list` prints
+    /// as well as the stored one, network folders included, and a name that
+    /// only resembles a stored one finds nothing of another project's.
+    #[test]
+    fn a_revoke_finds_the_stored_entry_under_either_spelling() {
+        let mut store = ApprovalStore::default();
+        for project in [
+            r"\\?\C:\team",
+            r"\\?\C:\proj",
+            r"\\?\C:\proj.",
+            r"\\?\UNC\server\share\team",
+        ] {
+            store.approve(Path::new(project), "o", Vec::new(), chrono::Utc::now());
+        }
+        for (typed, resolved, expected) in [
+            (r"C:\team", r"C:\team", r"\\?\C:\team"),
+            (r"\\?\C:\team", r"\\?\C:\team", r"\\?\C:\team"),
+            ("team", r"C:\team", r"\\?\C:\team"),
+            (
+                r"\\server\share\team",
+                r"\\server\share\team",
+                r"\\?\UNC\server\share\team",
+            ),
+            // As Windows resolves it, `C:\proj.` is `C:\proj`.
+            (r"C:\proj.", r"C:\proj", r"\\?\C:\proj."),
+            (r"C:\proj.", r"\\?\C:\proj", r"\\?\C:\proj."),
+            (r"C:\proj", r"\\?\C:\proj", r"\\?\C:\proj"),
+            (r"C:\tea", r"C:\tea", r"C:\tea"),
+            (r"C:\team\sub", r"C:\team\sub", r"C:\team\sub"),
+            (r"D:\team", r"D:\team", r"D:\team"),
+        ] {
+            assert_eq!(
+                store.key_to_revoke(Path::new(typed), resolved.into()),
+                Path::new(expected),
+                "{typed}"
+            );
+        }
+    }
+
     #[test]
     fn the_approve_command_quotes_what_a_shell_would_split() {
         assert_eq!(
-            approve_command(Path::new("/a b"), "my team"),
+            approve_command_for(Path::new("/a b"), "my team", false).unwrap(),
             "dot-agent-deck trust approve '/a b' --orchestration 'my team'"
         );
+        assert_eq!(
+            approve_command_for(Path::new(r"C:\a b"), "my team", true).unwrap(),
+            r#"dot-agent-deck trust approve "C:\a b" --orchestration "my team""#
+        );
+    }
+
+    /// PRD #2828: on Windows a name a shell could take for something else is
+    /// left out of the command, and each refusal then says what the command
+    /// covers. The other platforms quote both, as before.
+    #[test]
+    fn a_hostile_name_is_in_no_windows_command() {
+        let folder = Path::new(r"\\?\C:\a b");
+        for name in [
+            "$ & calc & ",
+            "%CMDCMDLINE:~0,1% & calc & ",
+            "my team\" --yes",
+        ] {
+            for (after, lead) in [
+                (ApproveAfter::Refused, "Review and approve it"),
+                (ApproveAfter::Requested, "Or approve it"),
+                (
+                    ApproveAfter::Declined,
+                    "To start it, approve it from the deck's New Agent form or",
+                ),
+            ] {
+                assert_eq!(
+                    how_to_approve_for(after, folder, name, true),
+                    format!(
+                        "{lead} from a terminal outside the deck with this command, which \
+                         covers every orchestration of the project: \
+                         dot-agent-deck trust approve \"C:\\a b\""
+                    )
+                );
+                assert_eq!(
+                    how_to_approve_for(after, folder, "team", true),
+                    format!(
+                        "{lead} from a terminal outside the deck with: \
+                         dot-agent-deck trust approve \"C:\\a b\" --orchestration team"
+                    )
+                );
+                assert_eq!(
+                    how_to_approve_for(after, Path::new("/$a"), name, false),
+                    format!(
+                        "{lead} from a terminal outside the deck with: \
+                         dot-agent-deck trust approve '/$a' --orchestration '{name}'"
+                    )
+                );
+            }
+        }
+    }
+
+    /// PRD #2828: a folder with such a name is in no Windows command, and
+    /// nobody is sent into it, where `cmd.exe` would run the project's own
+    /// `dot-agent-deck.bat`: the person renames it first.
+    #[test]
+    fn a_hostile_folder_is_renamed_before_it_is_approved() {
+        let folder = Path::new(r"\\?\C:\$x & calc");
+        assert_eq!(approve_command_for(folder, "team", true), None);
+        for (after, lead) in [
+            (ApproveAfter::Refused, "First"),
+            (
+                ApproveAfter::Requested,
+                "Or, to approve it from a terminal, first",
+            ),
+            (
+                ApproveAfter::Declined,
+                "To start it, approve it from the deck's New Agent form. To approve it from a \
+                 terminal instead, first",
+            ),
+        ] {
+            let told = how_to_approve_for(after, folder, "team", true);
+            assert_eq!(
+                told,
+                format!(
+                    "{lead} rename the folder C:\\$x & calc, whose name has a character a Windows \
+                     terminal could misread ($), trying again if Windows says a folder is in \
+                     use, then start the orchestration again and approve it."
+                )
+            );
+            assert!(!told.contains(APPROVE_VERB), "{told}");
+        }
     }
 }

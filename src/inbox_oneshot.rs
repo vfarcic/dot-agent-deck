@@ -36,6 +36,7 @@ use crate::event::{
     InboxOneShotSender, InboxStreamControl, InboxWaitReply,
 };
 use crate::inbox_receipt::{GenerationSpool, RevokeState};
+use crate::platform::ipc::Duplex;
 
 type Key = (String, u32, u32);
 
@@ -758,7 +759,6 @@ impl Ran {
     }
 }
 
-#[cfg(unix)]
 impl OneShotBatch {
     /// Report every attempt `not_handed` on `connection` without writing a
     /// byte: a one-shot that took the batch but cannot open its output (its
@@ -1393,7 +1393,6 @@ pub fn receipts_question(pane_id: &str, agent_id: Option<&str>, token: &str) -> 
 
 /// What the deck said when a one-shot asked whether it serves receipts
 /// ([`Connection::open_receipts`]).
-#[cfg(unix)]
 #[derive(Debug)]
 pub enum Opened {
     /// It serves them: the connection is ready for the one-shot's request.
@@ -1446,16 +1445,13 @@ pub const MAX_QUEUED_LINES: usize = 8;
 /// every wait lasts exactly as long as it did, and a line is read when it
 /// arrives rather than at the next poll. A quarter of a second keeps an idle
 /// waiting one-shot to four wakeups a second.
-#[cfg(unix)]
 const READ_POLL: Duration = Duration::from_millis(250);
 
 /// A socket read with [`READ_POLL`] as its timeout, read again whenever that
 /// timeout ends a read, so it returns only bytes, the end of the stream or
 /// an error other than the timeout, as a read with no timeout does.
-#[cfg(unix)]
-struct Polled(std::os::unix::net::UnixStream);
+struct Polled(Duplex);
 
-#[cfg(unix)]
 impl io::Read for Polled {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
@@ -1480,10 +1476,9 @@ impl io::Read for Polled {
 /// read. So [`Connection::arrivals`] is a non-blocking [`Incoming`] that
 /// never splits a line. A write through [`Connection::send`] is given the
 /// time left before its deadline.
-#[cfg(unix)]
 #[derive(Debug)]
 pub struct Connection {
-    stream: std::os::unix::net::UnixStream,
+    stream: Duplex,
     lines: std::sync::mpsc::Receiver<Option<InboxWaitReply>>,
     /// Lines read before the hand-over that its fence must still see.
     held: Vec<InboxWaitReply>,
@@ -1501,7 +1496,6 @@ pub struct Connection {
     handed_off: bool,
 }
 
-#[cfg(unix)]
 impl Connection {
     /// Connect to the deck at `path` and send `request`, one line, with no
     /// bound on the connect or the write, as an older dot-agent-deck does.
@@ -1509,7 +1503,7 @@ impl Connection {
     /// `None`) opens a connection this way; every other one-shot asks first
     /// ([`Connection::open_receipts`]).
     pub fn open(path: &Path, request: &str) -> io::Result<Connection> {
-        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+        let mut stream = crate::platform::ipc::IpcClient::connect(path)?.into_duplex()?;
         stream.write_all(format!("{request}\n").as_bytes())?;
         stream.flush()?;
         Connection::over(stream, MAX_LINE_BYTES)
@@ -1559,8 +1553,10 @@ impl Connection {
         if wait.is_zero() {
             return Opened::TimedOut;
         }
-        let stream = match crate::platform::ipc::IpcClient::connect_timeout(path, wait) {
-            Ok(client) => client.into_std(),
+        let stream = match crate::platform::ipc::IpcClient::connect_timeout(path, wait)
+            .and_then(crate::platform::ipc::IpcClient::into_duplex)
+        {
+            Ok(stream) => stream,
             Err(error) if error.kind() == io::ErrorKind::TimedOut => return Opened::TimedOut,
             // A listener running as another user, or a socket this user may
             // not connect to (its mode, or a directory above it): refused
@@ -1612,7 +1608,8 @@ impl Connection {
         }
         let stream = crate::platform::ipc::IpcClient::connect_timeout(path, wait)
             .ok()?
-            .into_std();
+            .into_duplex()
+            .ok()?;
         let mut connection = Connection::over(stream, MAX_LINE_BYTES).ok()?;
         connection.send(question, deadline).ok()?;
         loop {
@@ -1624,7 +1621,7 @@ impl Connection {
     }
 
     /// The connection on `stream`, reading lines of at most `max` bytes.
-    fn over(stream: std::os::unix::net::UnixStream, max: usize) -> io::Result<Connection> {
+    fn over(stream: Duplex, max: usize) -> io::Result<Connection> {
         let reading = stream.try_clone()?;
         reading.set_read_timeout(Some(READ_POLL))?;
         let (tx, lines) = std::sync::mpsc::sync_channel(MAX_QUEUED_LINES);
@@ -1815,7 +1812,9 @@ impl Connection {
         Arrivals(self)
     }
 
-    /// Done writing: the deck reads every line sent before this.
+    /// Done writing: the deck reads every line sent before this. A named pipe
+    /// cannot end one direction, and the deck, which acts on each line as it
+    /// reads it, sees the end when this connection is dropped.
     pub fn finish(&mut self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Write);
     }
@@ -1824,8 +1823,9 @@ impl Connection {
     /// (the transcript witness, as its stdin), and whether the next line it
     /// sends has to start with a newline ([`Connection::send`]'s `cut`).
     /// Dropping this end then leaves the socket open, since a shutdown acts
-    /// on the socket every copy of the descriptor shares.
-    pub fn hand_off(&mut self) -> io::Result<(std::os::unix::net::UnixStream, bool)> {
+    /// on the socket every copy of the descriptor shares. A named pipe has no
+    /// such shared end: there this process's end stays until it exits.
+    pub fn hand_off(&mut self) -> io::Result<(Duplex, bool)> {
         let stream = self.stream.try_clone()?;
         self.handed_off = true;
         Ok((stream, self.cut))
@@ -1841,7 +1841,6 @@ impl Connection {
 /// A connection given up shuts its socket, so its reader thread ends and the
 /// deck sees it close rather than wait out its idle window. One handed off
 /// ([`Connection::hand_off`]) is left open for the process that took it.
-#[cfg(unix)]
 impl Drop for Connection {
     fn drop(&mut self) {
         if !self.handed_off {
@@ -1851,10 +1850,8 @@ impl Drop for Connection {
 }
 
 /// See [`Connection::arrivals`].
-#[cfg(unix)]
 pub struct Arrivals<'a>(&'a mut Connection);
 
-#[cfg(unix)]
 impl Incoming for Arrivals<'_> {
     fn arrived(&mut self) -> Arrived {
         let connection = &mut *self.0;

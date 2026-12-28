@@ -73,7 +73,7 @@ It is refused, and nothing is sent, when:
 - the worker is already sending its report: delegate the addition as a new task once the report arrives;
 - the deck is older than `delegate --addendum`: the message says the daemon cannot take addenda. Wait for the `work-done` and delegate a follow-up.
 
-An addendum sent right after a `delegate` waits for that task to reach the worker, so it always arrives after the task. Both clients list it in the worker's messages like any other message, and the orchestrator is told if it does not reach the worker, or if the worker reports the task before taking it. Every agent the deck runs as a worker receives an addendum the way it receives a task; with OpenCode and Devin workers, the one report naming the task's id is not yet verified, as for any task. `--addendum` and `--supersede` cannot be combined: `--supersede` abandons the earlier task and replaces it, which restarts a `clear = true` worker.
+An addendum always arrives after the task it adds to. The orchestrator is told if it does not reach the worker, or if the worker reports the task before taking it. `--addendum` and `--supersede` cannot be combined: `--supersede` replaces the earlier task.
 
 A follow-up after the `work-done` is a new task, not an addendum, and a `clear = true` worker starts it with a fresh agent. The deck tells the orchestrator which workers start fresh for every task, so it restates what such a worker needs. If a role's work usually continues from one task to the next, such as a coder fixing review findings on its own change, set `clear = false` on it.
 
@@ -81,7 +81,7 @@ A follow-up after the `work-done` is a new task, not an addendum, and a `clear =
 
 With `clear = true` (the default), the deck replaces the worker's agent in the same pane for each task and queues the task for the new agent; its row or card keeps its name. With `clear = false`, the task goes to the running agent's inbox and the worker keeps its conversation. A `clear = true` worker whose agent exited is started again on its next task; restart a `clear = false` one with `pane restart` before delegating again.
 
-When several `clear = true` workers get tasks at once, the deck starts their agents at least 3 seconds apart, across the daemon, so their first requests do not hit the provider's rate limit; `DOT_AGENT_DECK_ROLE_START_SPACING_MS` in the daemon's environment changes that, and `0` turns it off ([Configuration](configuration-environment.md#daemon-behaviour)). If the new agent fails to start, the orchestrator is told ([A delegated worker never came up](orchestration.md#a-delegated-worker-never-came-up)).
+When several `clear = true` workers get tasks at once, the deck starts their agents at least 3 seconds apart, to stay within the provider's rate limit; `DOT_AGENT_DECK_ROLE_START_SPACING_MS` in the daemon's environment changes that, and `0` turns it off ([Configuration](configuration-environment.md#daemon-behaviour)). If the new agent fails to start, the orchestrator is told ([A delegated worker never came up](orchestration.md#a-delegated-worker-never-came-up)).
 
 ## Announcements and pooled jobs
 

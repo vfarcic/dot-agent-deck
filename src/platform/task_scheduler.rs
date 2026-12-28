@@ -14,7 +14,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::TaskScheduler::{ITaskFolder, ITaskService, TaskScheduler};
 use windows::Win32::System::Variant::VARIANT;
-use windows::core::{BSTR, HRESULT};
+use windows::core::BSTR;
 
 /// `OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION`.
 const OWNER_AND_DACL: i32 = 0x1 | 0x4;
@@ -40,11 +40,12 @@ pub(crate) fn security_descriptor_here(name: &str) -> io::Result<Option<String>>
         // the call.
         let task = match unsafe { root.GetTask(&BSTR::from(format!("\\{name}"))) } {
             Ok(task) => task,
-            Err(e) if e.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) => return Ok(None),
+            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(None),
             Err(e) => return Err(e),
         };
         // SAFETY: `task` is a live interface pointer.
-        unsafe { task.GetSecurityDescriptor(OWNER_AND_DACL) }.map(|sddl| Some(sddl.to_string()))
+        unsafe { task.GetSecurityDescriptor(OWNER_AND_DACL) }
+            .map(|sddl| Some(sddl.display().to_string()))
     })
 }
 

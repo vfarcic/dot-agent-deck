@@ -1804,6 +1804,10 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .blocked-hosts-list label { display: flex; gap: 8px; align-items: center; font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
 .blocked-hosts-status { margin: 0; font-size: var(--text-sm); }
 .blocked-hosts-status.failed { color: var(--red); }
+/* PRD #2828: what a press of Send saved task came to takes a line of its own too, because a refusal can hold a path and a command; the button stays where it is. */
+.overview-saved-task { display: contents; }
+.overview-agent-name:has(.overview-saved-task [role="status"]) { flex-wrap: wrap; }
+.overview-saved-task [role="status"] { order: 1; flex: 1 0 100%; min-width: 0; color: var(--muted); font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
 .more-menu { position: relative; flex: 0 0 auto; }
 .more-menu-opener { width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 4px; color: var(--faint); background: transparent; cursor: pointer; }
 .more-menu-opener:hover, .more-menu-opener:focus-visible, .more-menu-opener[aria-expanded="true"] { color: var(--teal); border-color: var(--teal-focus); background: var(--teal-soft); }

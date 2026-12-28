@@ -42,6 +42,7 @@ fn main() {
     let part = std::path::PathBuf::from(&record).with_extension("part");
     let mut out = std::fs::File::create(&part).unwrap();
     writeln!(out, "program={me}").unwrap();
+    writeln!(out, "cwd={}", std::env::current_dir().unwrap().display()).unwrap();
     for arg in &args {
         writeln!(out, "arg={arg}").unwrap();
     }
@@ -126,6 +127,7 @@ fn put(dir: &Path, name: &str, kind: Kind) -> PathBuf {
 #[derive(Debug, Default)]
 struct Record {
     program: PathBuf,
+    cwd: PathBuf,
     args: Vec<String>,
     env: Vec<(String, String)>,
 }
@@ -136,6 +138,7 @@ impl Record {
         for line in text.lines() {
             match line.split_once('=') {
                 Some(("program", path)) => record.program = path.into(),
+                Some(("cwd", path)) => record.cwd = path.into(),
                 Some(("arg", arg)) => record.args.push(arg.into()),
                 Some(("env", pair)) => {
                     // A name may start with `=` (`=C:`), so the first `=` that
@@ -217,14 +220,53 @@ impl Machine {
         path: &[&Path],
         command: &str,
     ) -> Result<Record, String> {
+        self.start_in(&self.project(), agent_type, path, Some(command))
+    }
+
+    /// The project folder as a share names it: the one Windows itself has for
+    /// each drive, which leads back to this computer.
+    fn project_on_the_network(&self) -> PathBuf {
+        let local = std::fs::canonicalize(self.project()).unwrap();
+        let local = local.to_str().unwrap().trim_start_matches(r"\\?\");
+        let (drive, rest) = local.split_once(':').expect("a path with a drive");
+        PathBuf::from(format!(r"\\localhost\{drive}${rest}"))
+    }
+
+    /// [`Self::start_as`] in the folder `cwd`, or a pane without a command.
+    fn start_in(
+        &self,
+        cwd: &Path,
+        agent_type: Option<AgentType>,
+        path: &[&Path],
+        command: Option<&str>,
+    ) -> Result<Record, String> {
+        self.start_with(Some(cwd), &[], agent_type, path, command)
+    }
+
+    /// [`Self::start_in`], or without a folder, and with `env` in place of the
+    /// variables of those names.
+    fn start_with(
+        &self,
+        cwd: Option<&Path>,
+        env: &[(&str, &Path)],
+        agent_type: Option<AgentType>,
+        path: &[&Path],
+        command: Option<&str>,
+    ) -> Result<Record, String> {
         let record = self.root.path().join("record.txt");
         let _ = std::fs::remove_file(&record);
+        let mut vars = self.env(path, &record);
+        vars.retain(|(name, _)| env.iter().all(|(other, _)| other != name));
+        vars.extend(
+            env.iter()
+                .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_string())),
+        );
         let id = self
             .registry
             .spawn_agent(SpawnOptions {
-                command: Some(command),
-                cwd: Some(self.project().to_str().unwrap()),
-                env: self.env(path, &record),
+                command,
+                cwd: cwd.map(|cwd| cwd.to_str().unwrap()),
+                env: vars,
                 agent_type,
                 ..SpawnOptions::default()
             })
@@ -585,6 +627,339 @@ fn an_agent_started_through_the_decks_wrapper_skips_the_project_folder() {
         "{:?}",
         record.env_names()
     );
+}
+
+/// Scenario: Start agents in a network folder (`\\localhost\C$\…`), where
+/// `cmd.exe` would run them in `C:\Windows`. An agent on `PATH`, with quoted
+/// arguments or none, and a Codex behind the deck's wrapper must work in that
+/// folder. What only `cmd.exe` can start (a batch file, a line of two commands,
+/// `cmd` itself, a pane without a command) must be refused with what to do, and
+/// start nothing.
+#[test]
+fn an_agent_in_a_network_folder_works_there_or_is_refused() {
+    let machine = Machine::new();
+    let tools = machine.folder("tools");
+    let agent = put(&tools, "agent", Kind::Exe);
+    let codex = put(&tools, "codex", Kind::Exe);
+    put(&tools, "batch", Kind::Cmd);
+    let share = machine.project_on_the_network();
+    // SAFETY: Windows' environment is safe to change from any thread.
+    unsafe {
+        std::env::set_var(
+            "DOT_AGENT_DECK_WRAP_BIN",
+            env!("CARGO_BIN_EXE_dot-agent-deck"),
+        )
+    };
+
+    for cwd in [
+        share.clone(),
+        PathBuf::from(share.to_str().unwrap().replacen(r"\\", r"\\?\UNC\", 1)),
+    ] {
+        for (kind, command, program, args) in [
+            (None, "agent", &agent, &[][..]),
+            (
+                None,
+                r#"agent --say "a & b" x"#,
+                &agent,
+                &["--say", "a & b", "x"],
+            ),
+            (
+                None,
+                r#"agent --allowedTools Bash(node:*) "Bash(npm run *)""#,
+                &agent,
+                &["--allowedTools", "Bash(node:*)", "Bash(npm run *)"],
+            ),
+            (Some(AgentType::Codex), "codex go", &codex, &["go"]),
+            (
+                Some(AgentType::Codex),
+                r#"codex "a & b""#,
+                &codex,
+                &["a & b"],
+            ),
+        ] {
+            let ran = machine
+                .start_in(&cwd, kind, &[&tools], Some(command))
+                .unwrap_or_else(|why| panic!("`{command}` in {}: {why}", cwd.display()));
+            assert!(same_file(&ran.program, program), "`{command}`: {ran:?}");
+            assert!(
+                ran.args
+                    .ends_with(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+            );
+            assert_eq!(ran.cwd, share, "`{command}`");
+        }
+        for (kind, command) in [
+            (None, Some("batch")),
+            (None, Some("batch go")),
+            (None, Some("agent one && agent two")),
+            (None, Some("cmd")),
+            (None, None),
+            (Some(AgentType::Codex), Some("batch go")),
+            (Some(AgentType::Codex), Some("set X=1&& codex")),
+        ] {
+            let refused = machine
+                .start_in(&cwd, kind.clone(), &[&tools], command)
+                .map(|ran| panic!("{command:?} ran: {ran:?}"))
+                .unwrap_err();
+            assert!(
+                refused.starts_with("connect the share to a drive letter")
+                    && refused.contains(&format!("{} is a network path", share.display())),
+                "{command:?}: {refused}"
+            );
+        }
+    }
+
+    // The wrapper typed by hand in that folder refuses the same.
+    let ran = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["wrap", "--", "batch", "go"])
+        .current_dir(&share)
+        .envs(machine.env(&[&tools], &machine.root.path().join("wrapped.txt")))
+        .env(
+            "DOT_AGENT_DECK_SOCKET",
+            format!(r"\\.\pipe\dad-nobody-{}", std::process::id()),
+        )
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        said.contains("connect the share to a drive letter"),
+        "{said}"
+    );
+    assert!(!machine.root.path().join("wrapped.txt").exists());
+}
+
+/// Scenario: Start agents without naming a folder, for a user whose own folder
+/// (`USERPROFILE`) is on a share, and in the device spelling of a share
+/// (`\\.\UNC\…`). One program works in that folder, and a line of two commands is
+/// refused with what to do, as in a share named the usual way.
+#[test]
+fn a_home_on_the_network_and_a_device_path_are_network_folders_too() {
+    let machine = Machine::new();
+    let tools = machine.folder("tools");
+    put(&tools, "agent", Kind::Exe);
+    let share = machine.project_on_the_network();
+    let device = PathBuf::from(share.to_str().unwrap().replacen(r"\\", r"\\.\UNC\", 1));
+    for (cwd, env) in [
+        (None, &[("USERPROFILE", share.as_path())][..]),
+        (Some(device.as_path()), &[]),
+    ] {
+        let start = |command| machine.start_with(cwd, env, None, &[&tools], Some(command));
+        let refused = start("agent one && agent two")
+            .map(|ran| panic!("{cwd:?} ran: {ran:?}"))
+            .unwrap_err();
+        assert!(
+            refused.starts_with("connect the share to a drive letter"),
+            "{cwd:?}: {refused}"
+        );
+        let ran = start("agent one").unwrap_or_else(|why| panic!("{cwd:?}: {why}"));
+        assert_eq!(ran.args, ["one"]);
+        assert_eq!(
+            ran.cwd.canonicalize().unwrap(),
+            share.canonicalize().unwrap()
+        );
+    }
+}
+
+/// Scenario: In a network folder, start an agent npm installed whose own `PATH`
+/// has no Node, though the deck's has one: it is refused because Node is missing,
+/// not with advice about drive letters. With a Node on the agent's `PATH`, that
+/// one runs the agent's script.
+#[test]
+fn an_npm_agent_in_a_network_folder_runs_with_its_own_node() {
+    let machine = Machine::new();
+    let (tools, nodes) = (machine.folder("tools"), machine.folder("nodes"));
+    let node = put(&nodes, "node", Kind::Exe);
+    let script = tools.join(r"node_modules\npms\cli.js");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "").unwrap();
+    std::fs::write(
+        tools.join("npms.cmd"),
+        "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\
+         IF EXIST \"%dp0%\\node.exe\" (\r\nSET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\nSET \"_prog=node\"\r\n\
+         SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\
+         endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\npms\\cli.js\" %*\r\n",
+    )
+    .unwrap();
+    // The deck's own `PATH`, which the agent does not get.
+    let decks = std::env::join_paths(
+        std::iter::once(nodes.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    // SAFETY: Windows' environment is safe to change from any thread.
+    unsafe { std::env::set_var("PATH", decks) };
+    let share = machine.project_on_the_network();
+    let start = |path: &Path| {
+        machine.start_with(Some(&share), &[("PATH", path)], None, &[], Some("npms go"))
+    };
+
+    let refused = start(&tools).map(|ran| panic!("ran: {ran:?}")).unwrap_err();
+    assert!(
+        refused.contains("needs Node.js") && !refused.contains("drive letter"),
+        "{refused}"
+    );
+    let both = PathBuf::from(std::env::join_paths([&tools, &nodes]).unwrap());
+    let ran = start(&both).unwrap();
+    assert!(same_file(&ran.program, &node), "{ran:?}");
+    assert!(same_file(Path::new(&ran.args[0]), &script), "{ran:?}");
+    assert_eq!(ran.args[1..], ["go"]);
+}
+
+/// A share connected to a drive letter, until this is dropped.
+struct Mapped(String);
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        let _ = Command::new("net")
+            .args(["use", &self.0, "/delete", "/y"])
+            .output();
+    }
+}
+
+/// Connect the administrative share `folder` is on to a free drive letter, and
+/// answer the folder under that letter.
+fn on_a_drive_letter(folder: &Path) -> (Mapped, PathBuf) {
+    let folder = folder.to_str().unwrap();
+    let (root, below) = folder.split_at(folder.find('$').unwrap() + 1);
+    let mapped = ('G'..='Y')
+        .map(|letter| format!("{letter}:"))
+        .find(|drive| {
+            !Path::new(&format!(r"{drive}\")).exists()
+                && Command::new("net")
+                    .args(["use", drive, root, "/persistent:no"])
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+        })
+        .map(Mapped)
+        .expect("connect a share to a drive letter");
+    let folder = PathBuf::from(format!("{}{below}", mapped.0));
+    (mapped, folder)
+}
+
+/// Scenario: Connect a share to a drive letter and choose a folder on it, as the
+/// desktop app's folder list does and as `dispatch --dir` does. Both keep the
+/// drive letter, and a line only `cmd.exe` can run starts there, in that folder.
+#[test]
+fn a_folder_chosen_on_a_mapped_drive_starts_a_shell_line() {
+    use dot_agent_deck::directory_listing::{DirectoryListingOptions, list_directories};
+
+    let machine = Machine::new();
+    let tools = machine.folder("tools");
+    put(&tools, "agent", Kind::Exe);
+    let share = machine.project_on_the_network();
+    let (_mapped, chosen) = on_a_drive_letter(&share);
+    assert!(
+        chosen
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with(r"\\?\UNC\localhost"),
+        "the drive is no share, so this proves nothing"
+    );
+    std::fs::create_dir(machine.project().join("inner")).unwrap();
+
+    let listed = list_directories(chosen.to_str(), &DirectoryListingOptions::default()).unwrap();
+    assert_eq!(Path::new(&listed.path), chosen);
+    assert_eq!(listed.parent.as_deref().map(Path::new), chosen.parent());
+    assert_eq!(listed.entries.len(), 1, "{listed:?}");
+    let inner = Path::new(&listed.path).join("inner");
+    let below_it = list_directories(inner.to_str(), &DirectoryListingOptions::default()).unwrap();
+    assert_eq!(Path::new(&below_it.path), chosen.join("inner"));
+
+    let dispatched = dot_agent_deck::dispatch::resolve_existing_dir(&chosen).unwrap();
+    assert_eq!(dispatched, chosen);
+    for cwd in [PathBuf::from(&listed.path), dispatched] {
+        let ran = machine
+            .start_in(&cwd, None, &[&tools], Some("agent one&& rem two"))
+            .unwrap_or_else(|why| panic!("{}: {why}", cwd.display()));
+        assert_eq!(ran.args, ["one"]);
+        assert_eq!(ran.cwd, chosen);
+    }
+}
+
+/// Scenario: One folder has two spellings, on a mapped drive and on the share the
+/// drive is connected to. While one `dispatch --dir` starts a unit in it by one of
+/// them, a second by the other is refused, and so is its removal. An agent that
+/// runs in a folder below it, or in it, keeps it from being removed under the other
+/// spelling too.
+#[test]
+fn a_folder_on_a_mapped_drive_is_the_one_on_its_share() {
+    use dot_agent_deck::dispatch::{DispatchContext, LaunchChoice, handle_dispatch_at};
+    use dot_agent_deck::event::DispatchShape;
+    use dot_agent_deck::worktree::{new_worktree_registry, worktree_still_in_use};
+
+    let machine = Machine::new();
+    let registry = &machine.registry;
+    let share = machine.project_on_the_network();
+    let (_mapped, drive) = on_a_drive_letter(&share);
+    std::fs::create_dir(machine.project().join("inner")).unwrap();
+    let canonical = share.canonicalize().unwrap();
+    assert_eq!(drive.canonicalize().unwrap(), canonical);
+    assert_ne!(share, canonical);
+
+    let (event_tx, _events) = tokio::sync::broadcast::channel(16);
+    let ctx = DispatchContext {
+        working_dir: machine.project(),
+        registry: registry.clone(),
+        event_tx,
+        worktrees: new_worktree_registry(),
+        default_command: None,
+        state: None,
+        caller: None,
+        caller_work: None,
+    };
+    let windows = std::env::var("SystemRoot").unwrap();
+    let ping = format!(r"{windows}\System32\ping.exe -n 60 127.0.0.1");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (first, second) in [(&drive, &share), (&share, &drive)] {
+        // As the first dispatch holds it: by the drive letter, or resolved.
+        let unit = dot_agent_deck::dispatch::resolve_existing_dir(first).unwrap();
+        let held = registry.hold_dir_for_dispatch(&unit, &canonical).unwrap();
+        let refused = runtime.block_on(handle_dispatch_at(
+            &ctx,
+            "second",
+            "task",
+            Some(&DispatchShape::SingleAgent),
+            LaunchChoice::default(),
+            second.to_str(),
+        ));
+        assert!(
+            !refused.success && refused.message.contains("another dispatch is starting"),
+            "{}: {}",
+            second.display(),
+            refused.message
+        );
+        assert!(registry.agent_records().is_empty(), "nothing was started");
+        assert!(registry.hold_dir_for_removal(second).is_none());
+        drop(held);
+        drop(registry.hold_dir_for_removal(second).expect("it is free"));
+
+        let runs_in = |folder: &Path| {
+            registry
+                .spawn_agent(SpawnOptions {
+                    command: Some(&ping),
+                    cwd: folder.to_str(),
+                    ..SpawnOptions::default()
+                })
+                .unwrap_or_else(|why| panic!("{}: {why}", folder.display()))
+        };
+        // A close that could not see the process end is asked again.
+        let close = |id: &str| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while let Err(why) = registry.close_agent(id) {
+                assert!(Instant::now() < deadline, "{why}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let below = runs_in(&first.join("inner"));
+        assert!(registry.dir_in_use(second), "{}", second.display());
+        assert!(registry.hold_dir_for_removal(second).is_none());
+        close(&below);
+        let there = runs_in(first);
+        let records = registry.agent_records_for_worktree_cleanup();
+        assert!(worktree_still_in_use(&records, second));
+        close(&there);
+    }
 }
 
 /// Scenario: Hand `cmd.exe` two lines, which runs the first and drops the second

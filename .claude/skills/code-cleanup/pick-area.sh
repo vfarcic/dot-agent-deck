@@ -70,6 +70,10 @@
 # by byte offset inside the chosen file, so a long function is likelier to be
 # hit than a short one, for the same reason.
 #
+# In instructions mode the files agents load (every owned file outside
+# docs/develop/) count LOADED_WEIGHT times their size. By size alone they are
+# about a tenth of the text, so nearly every draw landed on a maintainer page.
+#
 # The draw applies four filters, in this order:
 #   1. the mode's OWNED set (SKILL.md "The three modes"), minus files no
 #      cleanup should open as an area (snapshots, the catalog, generated or
@@ -316,19 +320,26 @@ skipped_recent=$(( $(wc -l <"$tmp/free1" | tr -d '[:space:]') - $(wc -l <"$tmp/f
 skipped_off=$(( $(wc -l <"$tmp/free2" | tr -d '[:space:]') - $(wc -l <"$tmp/free" | tr -d '[:space:]') ))
 [ -s "$tmp/free" ] || die "every owned file is busy, recently cleaned or off limits (busy $skipped_busy, recent $skipped_recent, off limits $skipped_off)"
 
-# Weighted draw: sizes in bytes, one random offset across their sum.
+# Weighted draw: sizes in bytes, one random offset across their weighted sum,
+# divided by the file's weight again to give a byte offset inside it.
+# 8 gives the loaded files about half the draws (issue #3059: 379 kB of them
+# against 2,974 kB under docs/develop/ on 2026-12-28).
+LOADED_WEIGHT=8
 while IFS= read -r f; do
   printf '%s\t%s\n' "$(wc -c <"$f" | tr -d '[:space:]')" "$f"
 done <"$tmp/free" >"$tmp/sized"
 
-pick=$(awk -F'\t' -v seed="$seed" '
+pick=$(awk -F'\t' -v seed="$seed" -v mode="$mode" -v loaded="$LOADED_WEIGHT" '
   BEGIN { srand(seed) }
-  { size[NR] = $1; name[NR] = $2; total += $1 }
+  {
+    weight[NR] = (mode == "instructions" && $2 !~ /^docs\/develop\//) ? loaded : 1
+    size[NR] = $1 * weight[NR]; name[NR] = $2; total += size[NR]
+  }
   END {
     if (total == 0) exit 1
     r = int(rand() * total)
     for (i = 1; i <= NR; i++) {
-      if (r < size[i]) { print r "\t" name[i]; exit }
+      if (r < size[i]) { print int(r / weight[i]) "\t" name[i]; exit }
       r -= size[i]
     }
   }' "$tmp/sized") || die "the free files total zero bytes"

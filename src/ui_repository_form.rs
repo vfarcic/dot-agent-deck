@@ -767,6 +767,7 @@ pub(super) fn waiting(ui: &UiState, snapshot: &AppState) -> usize {
 
 /// `why` as a person reads it.
 fn plain(why: &str) -> String {
+    let why = crate::daemon_client::without_refusal_labels(why);
     crate::untrusted_text::visible(&crate::untrusted_text::without_substrate_frame(why))
 }
 
@@ -2011,8 +2012,16 @@ mod tests {
         assert!(!busy(&ui), "the other team was only just shown");
         seen(&ui);
         press(&mut ui, Press::Start);
-        answered(&mut ui, Answer::Prepared(Err("it changed since".into())));
-        assert!(seen(&ui).contains("it changed since"));
+        answered(
+            &mut ui,
+            Answer::Prepared(Err("stale-revision: it changed since".into())),
+        );
+        let said = seen(&ui);
+        assert!(said.contains("it changed since"), "{said}");
+        assert!(
+            !said.contains("stale-revision"),
+            "no code of the deck's: {said}"
+        );
         press(&mut ui, Press::Start);
         let request = answered(&mut ui, prepared()).unwrap();
         assert_eq!(request.orchestration_config.unwrap().name, "build");

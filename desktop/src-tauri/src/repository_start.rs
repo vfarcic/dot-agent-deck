@@ -89,6 +89,7 @@ async fn asked<T>(
 
 fn plain(why: &str) -> String {
     use dot_agent_deck::untrusted_text::{visible, without_substrate_frame};
+    let why = dot_agent_deck::daemon_client::without_refusal_labels(why);
     safe_message(visible(&without_substrate_frame(why)))
 }
 
@@ -256,6 +257,16 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use dot_agent_deck::daemon_protocol::AttachResponse;
+
+    /// A refusal is the deck's sentence, without its internal code in front.
+    #[test]
+    fn a_refusal_shows_no_code() {
+        assert_eq!(
+            plain("stale-revision: it changed since"),
+            "it changed since"
+        );
+        assert_eq!(plain("no branch named next"), "no branch named next");
+    }
 
     /// The webview's own copy of the words is the TUI's (CLAUDE.md rule 22).
     #[test]

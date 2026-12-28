@@ -207,6 +207,16 @@ describe("inbox cards and hand-offs (S13)", () => {
     } finally { await bridge.dispose(); }
   });
 
+  /// Scenario: inbox/probe/018 — on Windows the deck cannot type for a waiting message because Codex's console would hand it the notice as separate keys, or because Codex's key bindings can't be read. The tile says which, in the words the TUI uses.
+  it.each(["paste_as_keys", "bindings_unreadable"] as const)("inbox/probe/018: a %s hold says why the deck does not type", (cause) => {
+    const dto = snapshot(1);
+    Object.assign(dto.agents[0].inbox!, { wakeHold: "cannot_type", holdDetail: { cause } });
+    render(card(mapDesktopSnapshot(dto).agents[0]));
+    const tile = screen.getByRole("article", { name: "test / Coder" });
+    expect(tile).toHaveTextContent(`${words.glyph}1 ${words.cannotTypeDetails[cause]}`);
+    expect(tile).not.toHaveTextContent(words.wakeHolds.cannot_type);
+  });
+
   /// Scenario: inbox/probe/018 — an older client receives a future hold without the stalled bit. Its card retains the generic waiting-to-wake fallback.
   it("inbox/probe/018: an unrecognized wordless hold keeps the generic fallback", () => {
     const dto = snapshot(1);

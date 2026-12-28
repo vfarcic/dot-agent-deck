@@ -12,7 +12,7 @@ Every restart counts: a crash, `dot-agent-deck daemon stop` or the TUI's **Stop*
 - **Started over without its conversation.** An agent the deck cannot restore that way, such as Devin, is started again in its folder with its command, as a new agent, when that command is the agent's program by itself. The deck sends it nothing, not even a dispatched unit's saved task: read the branch, then use [Send saved task](#send-saved-task) or tell it what to do.
 - **Not brought back.** Everything else stays listed for you to restore, reclaim or dismiss: an on-demand worker that was idle, a plain shell pane (even one you ran an agent in), an agent that had not reported its conversation yet, an agent whose earlier restore failed, an agent whose command gives it a task, an agent [warned while it ran](interrupted-work-restore.md#warned-while-it-runs), and an agent a check refused, for example because its folder moved ([When an agent is not restored](interrupted-work-restore.md#when-an-agent-is-not-restored)).
 
-A brought-back agent appears under the same name, as a row on the desktop dashboard and a card in the TUI, and waits for you. The deck judges "gives it a task" from the agent's command and options, so it does not see a task that a script of yours adds, a pipe sends, or that reaches an agent started by its full path.
+A brought-back agent appears under the same name, as a row on the desktop dashboard and a card in the TUI, and waits for you. The deck does not see a task that a script of yours adds, a pipe sends, or that reaches an agent started by its full path.
 
 **Close an agent to keep it from coming back.** A closed agent is finished, not interrupted. Stopping the deck on purpose still brings its agents back on the next start.
 
@@ -20,10 +20,10 @@ A brought-back agent appears under the same name, as a row on the desktop dashbo
 
 An orchestration comes back as a team (an [on-demand](orchestration-on-demand.md#after-compaction-and-after-a-restart) one without the workers that were idle), each role in its seat (the orchestration's group on the desktop dashboard, its tab in the TUI), and a dispatched unit's agents come back the same way. Each member waits for you, and the deck re-sends no task or report.
 
-- **Reports still reach the right agent.** A worker still reports to its orchestrator, and a unit to the agent that dispatched it, once that agent is back. A task keeps its id, and a unit keeps its id and name, whether or not it had reported, so its dispatcher can still follow it up with `inbox send --unit` and `dot-agent-deck close` still finds it, and no agent but its dispatcher can close it. A report sent while its recipient is not back yet is kept and listed in Interrupted work.
+- **Reports still reach the right agent.** A worker still reports to its orchestrator, and a unit to the agent that dispatched it, once that agent is back. Tasks and units keep their ids, so a unit's dispatcher can still follow it up with `inbox send --unit`, and is the only agent that can close it. A report sent while its recipient is not back yet is kept and listed in Interrupted work.
 - **Each member restored with its conversation is told who it is now**: its pane, role and orchestration, who it reports to, and which task or unit is still open. A restored orchestrator is told which tasks it is still waiting for.
 - **A `clear = true` worker** comes back with its conversation when it was mid-task, and starts over when it was between tasks, also while the team's branch has an open pull request.
-- **Reports nobody read are counted, not delivered.** The restored agent is told how many were kept; each stays listed with the work that sent it ([Reports nobody received](#reports-nobody-received)).
+- **Reports nobody read are counted, not delivered.** The restored agent is told how many; they stay listed ([Reports nobody received](#reports-nobody-received)).
 - A member whose agent cannot be restored with its conversation starts over in its seat.
 
 ### What you see after the restart
@@ -32,23 +32,23 @@ Both clients show a notice with the same words, in the corner of the desktop app
 
 > The deck restarted. Back with their conversations, waiting for you: coder, api-fix. Started over without their conversations: reviewer. reviewer: The agent cannot be restored with its conversation yet. Not brought back: docs-writer — see Interrupted work. docs-writer: The deck tried to restore the agent's conversation and could not.
 
-While agents are still coming back it reads `Bringing agents back after the restart…`. It says how many interrupted items are left, and for a started-over unit whose task was not sent, `Its saved task was not sent.` In the TUI, `a` shows all of it. From a shell, `interrupted list` prints the same words above the list for the running daemon's last restart, with the `dot-agent-deck send-saved-task <agent-id>` command for any unsent task.
+While agents are still coming back it reads `Bringing agents back after the restart…`. It also says how many interrupted items are left and which unit's saved task was not sent. In the TUI, `a` shows all of it. From a shell, `interrupted list` prints the same words above the list for the running daemon's last restart, with the `dot-agent-deck send-saved-task <agent-id>` command for any unsent task.
 
-**Close the notice** with `×` in the desktop app or `c` in the TUI. It then stays closed for that restart, in both clients and when you start either again; the next restart shows a notice of its own. Left open, it comes back when you start the client again. An agent you restore, start over, dismiss or reclaim is no longer named under `Not brought back`, and the notice goes by itself when it has nobody left to name. With an older daemon, closing it lasts until you start that client again.
+**Close the notice** with `×` in the desktop app or `c` in the TUI. It then stays closed for that restart in both clients; the next restart shows its own. Left open, it comes back when you start the client again. An agent you restore, start over, dismiss or reclaim is no longer named under `Not brought back`, and the notice goes by itself when it has nobody left to name. With an older daemon, closing it lasts until you start that client again.
 
-Starting the same command in the same folder while the deck is bringing it back is refused with `The deck is bringing this agent back after its restart.`
+Starting the same command in the same folder is refused while the deck brings that agent back (`The deck is bringing this agent back after its restart.`) and, while the agent runs, for five minutes after.
 
 **When the TUI starts again**, it restores your last session's panes except agents the deck brought back or listed (plain shells still start), and does not reopen a saved orchestration tab whose team the deck brought back or lists. A saved agent already back is refused with `This agent is already back after the deck restarted.`; one that is or may be listed, with `The deck did not start this agent from the saved workspace, because it is or may be listed in Interrupted work. …`. Start any missing pane yourself. The desktop app saves no workspace.
 
 ### Send saved task
 
-A dispatched unit the deck started over was not sent its saved task. Once you have read its branch, send it. For a dispatched team, the task goes to its lead, together with the lead's role and team:
+A dispatched unit the deck started over was not sent its saved task. Read its branch, then send it (in a dispatched team, the lead gets it, with its role and team):
 
 - **Desktop app**: **Send saved task** on the agent's row, or `T` on the dashboard when exactly one agent has a task waiting. The row then says `Saved task sent.`
 - **TUI**: select the card and press `T` (`send_saved_task` in [`keybindings.toml`](keyboard-shortcuts.md#actions-and-defaults)).
 - **From a shell**: `dot-agent-deck send-saved-task <agent-id>`, with the id `dot-agent-deck daemon status` prints. Exit 0 sent, 1 refused or failed, 2 the daemon cannot send saved tasks, 3 no daemon running.
 
-The task is sent once, and offered until the agent exits or the daemon restarts again; if that happens first, the unit is listed again, or the restart offers its task again, however many restarts it has been through. If the deck says it could not send the task, give it to the agent yourself from the `dispatch-task-*.md` file in the worktree's `.dot-agent-deck` folder.
+The task is sent once, and offered until the agent exits; after another restart it is offered again, or the unit is listed again. If the deck could not send it, give the agent the `dispatch-task-*.md` file in the worktree's `.dot-agent-deck` folder yourself.
 
 ### When nothing comes back on its own
 
@@ -58,12 +58,16 @@ The task is sent once, and offered until the agent exits or the daemon restarts 
 | The computer restarted since the agent ran: `The computer restarted since this agent ran, so the deck did not bring it back.` | Restore the ones you want by hand. |
 | The agent's command gives it a task, such as `claude "fix the login tests"`, `claude -p …`, `codex exec …` or `opencode run "…"`. For an agent whose options the deck does not know, such as Devin, any argument counts. | Restore it yourself if you want it to run again. |
 | The deck cannot tell whether the agent's old process is gone. | Start it over yourself once it has stopped. |
+| On Windows, another account on the computer can change the agent's folder or a folder above it. The listed agent names the folder and the account: `… can be changed by …, so the deck did not bring this agent back on its own.` A folder you make directly in `C:\` or `D:\`, and every folder inside it, is open to other accounts like that by default; folders in your user profile are not. | Restore it yourself, or close the folder to other accounts first: in its **Properties**, under **Security** and **Advanced**, disable inheritance and remove that account. |
+| On Windows, the folder is on a FAT or exFAT disk: `The disk of … keeps no file permissions …` | Restore it yourself, or move the project to an NTFS disk. An agent of a team needs the move. |
+| On Windows, the folder is on the network, also under a drive letter | Start the agent yourself, or move the project to a disk of the computer. |
+| On Windows, the deck runs as administrator and the agent did not: `The deck runs as administrator, and as far as it knows this agent did not, so the deck does not bring it back on its own: it would run as administrator too.` | Restore it from a deck started without administrator rights, or restore it here only if you want it to run as administrator too. |
 | `config.toml` exists but cannot be read: `The deck could not read its config file, …` | Fix the file, or set `DOT_AGENT_DECK_AUTO_RESTORE`. |
 | `The deck could not read its record of earlier restarts, …` | Restore by hand. |
 | You turned it off: the notice reads `The deck restarted; these agents were stopped: …` | Restore by hand. |
 | You stopped the deck while it was bringing agents back. | The rest come back at the next start. |
 
-The deck tries each agent once, brings back at most 64 per restart, and brings nothing back on native Windows.
+The deck tries each agent once and brings back at most 64 per restart.
 
 ### Turn off bringing agents back
 
@@ -77,7 +81,7 @@ The daemon reads it at each start; for a remote daemon, set it on that host. `DO
 
 ### Before you stop, restart or upgrade
 
-Before a restart the deck says what will become of each agent: `back with its conversation, waiting for you`, `starts over without its conversation; its saved task is not sent`, or `will not come back`, with the reason, such as `reviewer — will not come back. It was started outside the deck's launcher.` The desktop app's **Upgrade** and **Replace daemon** dialogs, the TUI's quit dialog (`When the deck starts again after Stop:`) and upgrade prompt, and `dot-agent-deck remote upgrade` all show it.
+Before a restart the deck says what will become of each agent: `back with its conversation, waiting for you`, `starts over without its conversation; its saved task is not sent`, or `will not come back`, with the reason, such as `reviewer — will not come back. It was not started through the deck's launcher.` The desktop app's **Upgrade** and **Replace daemon** dialogs, the TUI's quit dialog (`When the deck starts again after Stop:`) and upgrade prompt, and `dot-agent-deck remote upgrade` all show it.
 
 **A stop waits only for agents that would lose work.** `daemon stop`, `daemon restart`, the desktop app's **Stop daemon** and the TUI's **Stop** refuse while an agent runs that would start over or not come back, and name it; a `clear = true` worker between tasks does not hold the stop up. Both clients show a `Stop refused` dialog ending `To stop anyway, run: dot-agent-deck daemon stop --force`; neither stops anyway by itself. An upgrade asks before restarting a daemon that runs agents, and one with nobody to ask keeps the old daemon running.
 
@@ -182,7 +186,7 @@ An agent in a deck pane can run `interrupted list` and `interrupted show`, so a 
 | An agent did not come back after a restart | The notice names it under `Not brought back`, or a case in [When nothing comes back on its own](#when-nothing-comes-back-on-its-own) applies. | Open the item's details, which say why; restore it (`s`) or see [When an agent is not restored](interrupted-work-restore.md#when-an-agent-is-not-restored). |
 | The notice says an agent `was no longer listed in Interrupted work when the deck came to bring it back` | Its item left the list before the deck reached it, for example because it was dismissed. | If it is not running, start it again in its folder, or [dispatch the work again into that folder](dispatcher-mode.md#continue-work-in-an-existing-directory). |
 | An agent started working on its own right after the restart | A script, a pipe or a full-path launch gave it a task the deck did not see. | Stop it if needed; send tasks as messages instead, or [turn off bringing agents back](#turn-off-bringing-agents-back). |
-| `The deck could not check whether a stop is safe, so it stopped nothing.` | The daemon did not answer. | Try again, or use `daemon stop --force`. |
+| `The deck could not check whether a stop is safe, so it stopped nothing.` | The daemon did not answer. | Try again. If it still does not answer, run `dot-agent-deck daemon stop --force`, which then prints the command that ends the daemon, such as `kill 1234`, and run that command on the daemon's computer. |
 | `The deck could not read its whole work journal, …` | Part of the list's record is unreadable. | Reclaim and dismiss are refused until it reads again; remove a worktree yourself with `git worktree remove <worktree>` if needed, and report it with the [deck log](troubleshooting.md#enabling-debug-logs). |
 | `The list could not be refreshed, so it may be out of date.` | The daemon did not answer. | Open the list again; check `dot-agent-deck daemon status`. |
 | `pull request unknown` | The GitHub CLI is not installed, signed in, or answering. | Check `gh auth status`. Reclaim does not depend on it. |

@@ -132,7 +132,10 @@ pub struct SpawnRequest {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
-    #[error("failed to create working_dir {path:?}: {message}")]
+    #[error(
+        "failed to create working_dir \"{}\": {message}",
+        crate::platform::paths::shown(path)
+    )]
     WorkingDir { path: String, message: String },
     #[error("failed to spawn agent: {0}")]
     Agent(String),
@@ -416,7 +419,7 @@ pub fn decide_target_with_override(
                         "no orchestration with roles is defined in {}: add an \
                          `[[orchestrations]]` section with at least one role, or dispatch a \
                          single agent instead",
-                        dir.display()
+                        crate::platform::paths::shown(&dir.to_string_lossy())
                     )
                 })?;
             Ok(SpawnTarget::Orchestration {
@@ -429,7 +432,7 @@ pub fn decide_target_with_override(
             let cfg = config.ok_or_else(|| {
                 format!(
                     "no `.dot-agent-deck.toml` in {}, so no orchestration named '{want}' exists",
-                    dir.display()
+                    crate::platform::paths::shown(&dir.to_string_lossy())
                 )
             })?;
             // Roleless entries are skipped: two entries can resolve to the SAME
@@ -447,7 +450,7 @@ pub fn decide_target_with_override(
                         "{}: {count} orchestrations with roles are named '{want}' in {}; \
                          rename one to dispatch it",
                         crate::daemon_protocol::PROJECT_ERR_AMBIGUOUS_ORCHESTRATION,
-                        dir.display()
+                        crate::platform::paths::shown(&dir.to_string_lossy())
                     ));
                 }
                 Err(crate::project_resolve::OrchestrationLookup::Missing) => {
@@ -1655,9 +1658,8 @@ async fn abort_closed_orchestration(
 /// It fails nothing on its own: the caller is already returning the ORIGINAL
 /// spawn error, which is what the user needs to see, and adds to it what this
 /// returns about the roles it did not close ([`LeftRunning`]). Such a role keeps
-/// its worktree: the dispatch rollback counts the agents still rooted in the
-/// tree (`worktree::agents_rooted_in_worktree`) before it removes anything, and
-/// keeps the tree while one is.
+/// its worktree: the dispatch rollback holds the tree before it removes
+/// anything, which it cannot while a role runs there, and keeps it then.
 ///
 /// Uses the same close protocol as the `AttachRequest::StopAgent` handler
 /// (`begin_pane_close` → `close_agent` → `unregister_pane` → `finish_pane_close`)

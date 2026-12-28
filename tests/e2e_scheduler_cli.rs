@@ -319,3 +319,67 @@ fn cli_005_shape_flag_writes_lists_and_reloads() {
         "a refused --shape must not modify schedules.toml"
     );
 }
+
+/// Scenario: a running daemon holds three schedules: one whose folder cannot be
+/// created, one whose team's instructions cannot be published, and a good one.
+/// `schedule run-now` exits non-zero for the first two and prints why, without
+/// saying `ran`; `schedule list` then shows the team's refusal. For the good one
+/// it still prints `ran` and exits 0.
+#[spec("scheduler/cli/006")]
+#[test]
+fn cli_006_run_now_reports_a_run_that_started_nothing() {
+    let scratch = common::race_safe_tempdir();
+    let file = scratch.path().join("a-file");
+    std::fs::write(&file, b"in the way").unwrap();
+    let team = scratch.path().join("team");
+    let good = scratch.path().join("good");
+    std::fs::create_dir(&team).unwrap();
+    std::fs::create_dir(&good).unwrap();
+    std::fs::write(
+        team.join(".dot-agent-deck.toml"),
+        "[[orchestrations]]\nname = \"team\"\n\n\
+         [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n\n\
+         [[orchestrations.roles]]\nname = \"coder\"\ncommand = \"cat\"\n",
+    )
+    .unwrap();
+    std::fs::write(team.join(".dot-agent-deck"), b"in the way").unwrap();
+    let task = |name: &str, dir: &std::path::Path| {
+        format!(
+            "[[scheduled_tasks]]\nname = \"{name}\"\ncron = \"0 0 1 1 *\"\n\
+             working_dir = \"{}\"\ncommand = \"cat\"\nprompt = \"hello\"\nenabled = true\n\n",
+            dir.display()
+        )
+    };
+    let schedules = task("no-folder", &file.join("below"))
+        + &task("no-instructions", &team)
+        + &task("good", &good);
+    let daemon = common::spawn_daemon_serve(Some(&schedules), "0");
+    let run = |name: &str| {
+        let out = daemon.run_schedule_cli(&["run-now", "--name", name]);
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    for (name, why) in [
+        ("no-folder", "failed to create working_dir"),
+        ("no-instructions", ".dot-agent-deck could not be created"),
+    ] {
+        let (ok, out, err) = run(name);
+        assert!(!ok, "{name}: a run that started nothing fails: {out}{err}");
+        assert!(!out.contains("ran "), "{name}: {out}");
+        assert!(
+            err.contains(&format!("not started {name}: ")) && err.contains(why),
+            "{name}: says why: {err}"
+        );
+    }
+    assert!(daemon.agent_records().is_empty(), "nothing was started");
+    let listed = daemon.run_schedule_cli(&["list"]);
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(listed.contains("last fire refused"), "{listed}");
+
+    let (ok, out, err) = run("good");
+    assert!(ok && out.contains("ran good"), "{out}{err}");
+}

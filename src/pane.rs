@@ -34,6 +34,29 @@ pub enum PaneError {
     Client(crate::daemon_client::ClientError),
 }
 
+/// What [`PaneError::of_daemon`] puts in front of a client error.
+const OF_DAEMON: &str = "daemon: ";
+
+impl PaneError {
+    /// The message a pane error carries for the daemon client's `error`.
+    pub fn of_daemon(error: impl std::fmt::Display) -> String {
+        format!("{OF_DAEMON}{error}")
+    }
+
+    /// Why a start failed, for the user: a daemon's refusal in its own words,
+    /// without the names of the layers it passed, which would push the end of
+    /// a long one off the status row (PRD #2828); any other error whole.
+    pub fn start_failure_words(&self) -> String {
+        let refusal = match self {
+            Self::CommandFailed(message) | Self::MayHaveStarted(message) => message
+                .strip_prefix(OF_DAEMON)
+                .and_then(crate::daemon_client::start_refusal_words),
+            _ => None,
+        };
+        refusal.map_or_else(|| self.to_string(), str::to_string)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneDirection {
     Up,

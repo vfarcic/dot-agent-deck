@@ -83,7 +83,7 @@ The first time, and again after its roles' commands, descriptions or prompts cha
 
 ### 4. Give the orchestrator a request
 
-Type your request into the orchestrator's pane, for example *"Add input validation to the signup form and have it reviewed."* The deck has already told the orchestrator its roles and how to delegate.
+Type your request into the orchestrator's pane, for example *"Add input validation to the signup form and have it reviewed."*
 
 **Check each hand-off:**
 
@@ -128,11 +128,11 @@ These keys work in command mode (press `Ctrl+d` first if you are typing in a pan
 
 ### Zooming the focused pane
 
-`Ctrl+z` in command mode shows the focused pane over the whole frame; press it again to restore. While the border shows `[Z]` the sidebar is hidden, so you do not see a worker start waiting for you.
+`Ctrl+z` in command mode shows the focused pane over the whole frame; press it again to restore. While the border shows `[Z]`, the sidebar and its worker states are hidden.
 
 ### Prompt suggestions are off in workers
 
-The deck starts Claude Code workers with prompt suggestions off, since each costs a model request. The orchestrator keeps them as you configured Claude Code ([Configuration](configuration-environment.md#set-by-the-deck)).
+The deck starts Claude Code workers with prompt suggestions off, to save model requests. The orchestrator keeps your own setting ([Configuration](configuration-environment.md#set-by-the-deck)).
 
 ### Closing an orchestration
 
@@ -140,7 +140,7 @@ The deck starts Claude Code workers with prompt suggestions off, since each cost
 
 ### Restarting and spawning worker panes
 
-The orchestrator brings workers back, or adds roles, from its own pane. Ask it to, or it does so when it sees the need:
+The orchestrator brings workers back, or adds roles, when you ask or when it sees the need:
 
 - **`dot-agent-deck pane restart <role>`** replaces the worker's agent with a fresh one and drops the task it owed. Without `--force` it restarts only a worker whose agent has exited. A running but hung worker is refused with `has not crashed; pass --force to restart a healthy pane`: look at its pane, and if it is stuck run `dot-agent-deck pane restart <role> --force`. To keep force-restarts your decision, say so in the orchestrator's `prompt_template`.
 - **`dot-agent-deck pane spawn <role>`** starts a role that is in `.dot-agent-deck.toml` but not running in this orchestration: one you added to the file after it started, or one whose pane was closed. It is refused for a running role (to run two of a kind, add a role such as `reviewer2`, or use [on-demand workers](orchestration-on-demand.md)) and for the orchestrator. A renamed role is reachable under its new name only after you start the orchestration again.
@@ -149,7 +149,7 @@ Both run only in the orchestrator's pane, and are refused when the roles changed
 
 ### When the orchestrator's conversation is compacted or cleared
 
-When the orchestrator's conversation is compacted or cleared with `/clear`, the deck sends it its role again (its `prompt_template`, the workers, how to delegate and its task) so it keeps coordinating. For an orchestration started from the desktop app, by `dispatch` or by a schedule, the deck sends the instructions it started with; for one opened in the TUI with `Ctrl+n`, the TUI sends them while attached ([Approving Project Commands](project-trust.md#an-orchestrators-instructions-after-compaction-or-clear)).
+When the orchestrator's conversation is compacted or cleared with `/clear`, the deck sends it its role again (its `prompt_template`, the workers, how to delegate and its task) so it keeps coordinating. For an orchestration opened in the TUI with `Ctrl+n`, that needs the TUI attached ([Approving Project Commands](project-trust.md#an-orchestrators-instructions-after-compaction-or-clear)).
 
 | Orchestrator | After a compaction | After `/clear` |
 |---|---|---|
@@ -192,7 +192,7 @@ A project can define several `[[orchestrations]]` blocks; the desktop app's **Mo
 
 Orchestrations in different directories run side by side. For parallel work on one project, give each its own git worktree (`git worktree add ../myproject-feature-x -b feature-x`) and start the orchestration there; a [dispatcher](dispatcher-mode.md) does this for you.
 
-Two orchestrations in the same directory still route tasks correctly, but share the working tree and the `worker-task-<role>.md` and `work-done-<role>.md` files, so two `coder` roles overwrite each other's. The TUI's New Agent form warns `This directory already runs an orchestration.` before you start one, and the desktop app's **New agent** shows a similar warning.
+Two orchestrations in the same directory route tasks correctly but share the working tree and the task and report files, so two `coder` roles overwrite each other's. The TUI's New Agent form warns `This directory already runs an orchestration.` before you start one, and the desktop app's **New agent** shows a similar warning.
 
 ## When something goes wrong
 
@@ -220,6 +220,13 @@ The pane is not part of a running orchestration ([troubleshooting](troubleshooti
 ### `delegate` says "this delegate was NOT sent: every worker it reached still owes a work-done"
 
 The worker has not reported its earlier task ([One task per worker at a time](orchestration-delegation.md#one-task-per-worker-at-a-time)). If you believe it did, look for a refused `work-done` in its pane.
+
+### The team does not start and the TUI says "Team not started"
+
+The deck could not write the team's instructions to the project's `.dot-agent-deck` folder, or cannot start a team there; the message says why, in the desktop app too. Fix it and start the team again (in the TUI, `Enter` submits the same form again):
+
+- `.dot-agent-deck` is a file or a symlink, or the project is read-only.
+- **Windows:** the project is on a FAT or exFAT disk, or in a network folder (also under a drive letter). Move it to an NTFS disk of the computer.
 
 ### The worker received the task line but never started
 

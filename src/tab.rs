@@ -114,6 +114,31 @@ impl std::fmt::Display for Undone {
 }
 
 impl TabError {
+    /// Why a tab's start failed, for the user
+    /// ([`PaneError::start_failure_words`]).
+    pub fn start_failure_words(&self) -> String {
+        match self {
+            Self::Pane(source) => source.start_failure_words(),
+            Self::PartlyStarted {
+                started,
+                undone,
+                source,
+            } => format!(
+                "after {started} of its roles started or may have started: {}{undone}",
+                source.start_failure_words()
+            ),
+            Self::Role {
+                role,
+                undone,
+                source,
+            } => format!(
+                "role {role} did not start: {}{undone}",
+                source.start_failure_words()
+            ),
+            _ => self.to_string(),
+        }
+    }
+
     /// PRD #1790 Stage 4: whether any role of the tab started, or may have
     /// started, before this error ([`TabError::PartlyStarted`]).
     pub fn started_any(&self) -> bool {

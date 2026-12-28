@@ -31,19 +31,24 @@ export class LaunchCleanupError extends Error {
  * `{ message, summary, stopHeldBy }` (`DesktopActionError::StopRefused` in
  * `src-tauri/src/dto.rs`): the daemon's refusal word for word, and one line
  * per agent that holds the stop up with what would become of it. `message`
- * is every line on one string, for a caller that shows only a sentence.
+ * is every line on one string, for a caller that shows only a sentence. A stop
+ * the app did not send, because the daemon did not answer, comes the same way
+ * with a `hint` of its own (PRD #2828).
  */
 export class StopRefusedError extends Error {
   /** The daemon's refusal, word for word. */
   readonly summary: string;
   /** One line per agent that holds the stop up; possibly empty. */
   readonly heldBy: readonly string[];
+  /** What to do about it, where that is not the CLI's way to stop anyway. */
+  readonly hint: string | undefined;
 
-  constructor(message: string, summary: string, heldBy: readonly string[]) {
+  constructor(message: string, summary: string, heldBy: readonly string[], hint?: string) {
     super(message);
     this.name = "StopRefusedError";
     this.summary = summary;
     this.heldBy = heldBy;
+    this.hint = hint;
   }
 }
 
@@ -59,7 +64,7 @@ export function actionErrorFrom(cause: unknown): unknown {
   const record = cause as Record<string, unknown>;
   if (typeof record.message === "string" && typeof record.summary === "string" && Array.isArray(record.stopHeldBy)) {
     const heldBy = record.stopHeldBy.filter((line): line is string => typeof line === "string");
-    return new StopRefusedError(record.message, record.summary, heldBy);
+    return new StopRefusedError(record.message, record.summary, heldBy, typeof record.hint === "string" ? record.hint : undefined);
   }
   const stops = record.unconfirmedStops;
   if (typeof record.message !== "string" || !Array.isArray(stops) || stops.length === 0) return cause;

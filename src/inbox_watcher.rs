@@ -73,26 +73,18 @@ pub const TEST_KNOBS: [&str; 7] = [
     crate::inbox_oneshot::ENV_TEST_HOLD_AFTER_PRINT,
 ];
 
-#[cfg(not(unix))]
-pub fn wait_receipt_stream(_json: &str) -> std::process::ExitCode {
-    eprintln!("inbox wait --stream is not supported on this platform.");
-    std::process::ExitCode::FAILURE
-}
+pub use stream::wait_receipt_stream;
 
-#[cfg(unix)]
-pub use unix::wait_receipt_stream;
-
-#[cfg(unix)]
-mod unix {
+mod stream {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
     use std::process::ExitCode;
     use std::sync::{Arc, Condvar, Mutex, MutexGuard};
     use std::time::{Duration, Instant};
 
     use crate::event::{InboxAttemptCaps, InboxAttemptRef, InboxStreamControl, InboxWaitReply};
     use crate::inbox_receipt::{Cap, GenerationSpool, RecordKey, RecordStage};
+    use crate::platform::ipc::{Duplex, IpcClient};
 
     /// Keepalives without a snapshot after which the component counts as
     /// dead.
@@ -260,7 +252,7 @@ mod unix {
         (at.id.clone(), at.a, at.e)
     }
 
-    fn write_line(writer: &Mutex<UnixStream>, line: &str) -> std::io::Result<()> {
+    fn write_line(writer: &Mutex<Duplex>, line: &str) -> std::io::Result<()> {
         let mut writer = writer.lock().unwrap_or_else(|e| e.into_inner());
         writer.write_all(format!("{line}\n").as_bytes())?;
         writer.flush()
@@ -372,9 +364,97 @@ mod unix {
         failed
     }
 
+    /// Sends the daemon one control.
+    type Forward = Arc<dyn Fn(&InboxStreamControl) -> std::io::Result<()> + Send + Sync>;
+
+    /// Pass one line of the component's on. Its stage reports go first, each
+    /// published before the daemon is told, so a snapshot on the same line
+    /// that no longer holds a reported attempt gets it added, as one on the
+    /// next line does. Fails when the stream is over.
+    fn pass_on(
+        watch: &Arc<Watch>,
+        mut control: InboxStreamControl,
+        forward: &Forward,
+    ) -> std::io::Result<()> {
+        let handed = std::mem::take(&mut control.handed);
+        let committed = std::mem::take(&mut control.committed);
+        // An attempt the component did not retain is not rebound: nothing
+        // waits for its caps.
+        for answer in &control.resume_answers {
+            if answer.answer != "retained" {
+                watch.rebind((answer.id.clone(), answer.a, answer.e), None);
+            }
+        }
+        if !handed.is_empty() || !committed.is_empty() {
+            {
+                let mut shared = watch.lock();
+                for at in handed.iter().chain(&committed) {
+                    *shared.in_flight.entry(key(at)).or_default() += 1;
+                }
+            }
+            let forward = Arc::clone(forward);
+            let watch = Arc::clone(watch);
+            std::thread::spawn(move || {
+                let mut degraded = None;
+                if !handed.is_empty() {
+                    degraded = publish(&watch, RecordStage::Handed, &handed);
+                }
+                if !committed.is_empty() {
+                    degraded = publish(&watch, RecordStage::Committed, &committed).or(degraded);
+                }
+                let stages = InboxStreamControl {
+                    handed: handed.clone(),
+                    committed: if test_drops_committed() {
+                        Vec::new()
+                    } else {
+                        committed.clone()
+                    },
+                    degraded,
+                    ..InboxStreamControl::default()
+                };
+                if stages != InboxStreamControl::default() {
+                    let _ = forward(&stages);
+                }
+                let mut shared = watch.lock();
+                for at in handed.iter().chain(&committed) {
+                    let k = key(at);
+                    if let Some(count) = shared.in_flight.get_mut(&k) {
+                        *count -= 1;
+                        if *count == 0 {
+                            shared.in_flight.remove(&k);
+                        }
+                    }
+                }
+                drop(shared);
+                watch.rebound.notify_all();
+            });
+        }
+        if let Some(possess) = control.possess.as_mut() {
+            let mut shared = watch.lock();
+            shared.last_snapshot = Some(Instant::now());
+            for (id, a, e) in shared.in_flight.keys() {
+                if !possess
+                    .held
+                    .iter()
+                    .any(|h| &h.id == id && h.a == *a && h.e == *e)
+                {
+                    possess.held.push(InboxAttemptRef {
+                        id: id.clone(),
+                        a: *a,
+                        e: *e,
+                    });
+                }
+            }
+        }
+        if control != InboxStreamControl::default() {
+            forward(&control)?;
+        }
+        Ok(())
+    }
+
     pub fn wait_receipt_stream(json: &str) -> ExitCode {
         let path = crate::endpoint_resolve::client_socket_path();
-        let Ok(socket) = UnixStream::connect(&path) else {
+        let Ok(socket) = IpcClient::connect(&path).and_then(IpcClient::into_duplex) else {
             return ExitCode::SUCCESS;
         };
         let Ok(writer) = socket.try_clone() else {
@@ -391,7 +471,13 @@ mod unix {
         // The component's controls. Its closing our stdin is how it says it
         // is done, so the watcher then exits.
         {
-            let writer = Arc::clone(&writer);
+            let forward: Forward = {
+                let writer = Arc::clone(&writer);
+                Arc::new(move |control| match serde_json::to_string(control) {
+                    Ok(text) => write_line(&writer, &text),
+                    Err(_) => Ok(()),
+                })
+            };
             let watch = Arc::clone(&watch);
             std::thread::spawn(move || {
                 let stdin = std::io::stdin();
@@ -403,90 +489,12 @@ mod unix {
                     if line.is_empty() {
                         continue;
                     }
-                    let Ok(mut control) = serde_json::from_str::<InboxStreamControl>(line) else {
+                    let Ok(control) = serde_json::from_str::<InboxStreamControl>(line) else {
                         continue;
                     };
-                    let handed = std::mem::take(&mut control.handed);
-                    let committed = std::mem::take(&mut control.committed);
-                    // An attempt the component did not retain is not
-                    // rebound: nothing waits for its caps.
-                    for answer in &control.resume_answers {
-                        if answer.answer != "retained" {
-                            watch.rebind((answer.id.clone(), answer.a, answer.e), None);
-                        }
-                    }
-                    if let Some(possess) = control.possess.as_mut() {
-                        let mut shared = watch.lock();
-                        shared.last_snapshot = Some(Instant::now());
-                        for (id, a, e) in shared.in_flight.keys() {
-                            if !possess
-                                .held
-                                .iter()
-                                .any(|h| &h.id == id && h.a == *a && h.e == *e)
-                            {
-                                possess.held.push(InboxAttemptRef {
-                                    id: id.clone(),
-                                    a: *a,
-                                    e: *e,
-                                });
-                            }
-                        }
-                    }
-                    if control != InboxStreamControl::default()
-                        && let Ok(text) = serde_json::to_string(&control)
-                        && write_line(&writer, &text).is_err()
-                    {
+                    if pass_on(&watch, control, &forward).is_err() {
                         break;
                     }
-                    if handed.is_empty() && committed.is_empty() {
-                        continue;
-                    }
-                    {
-                        let mut shared = watch.lock();
-                        for at in handed.iter().chain(&committed) {
-                            *shared.in_flight.entry(key(at)).or_default() += 1;
-                        }
-                    }
-                    let writer = Arc::clone(&writer);
-                    let watch = Arc::clone(&watch);
-                    std::thread::spawn(move || {
-                        let mut degraded = None;
-                        if !handed.is_empty() {
-                            degraded = publish(&watch, RecordStage::Handed, &handed);
-                        }
-                        if !committed.is_empty() {
-                            degraded =
-                                publish(&watch, RecordStage::Committed, &committed).or(degraded);
-                        }
-                        let dropped = test_drops_committed();
-                        let stages = InboxStreamControl {
-                            handed: handed.clone(),
-                            committed: if dropped {
-                                Vec::new()
-                            } else {
-                                committed.clone()
-                            },
-                            degraded,
-                            ..InboxStreamControl::default()
-                        };
-                        if stages != InboxStreamControl::default()
-                            && let Ok(text) = serde_json::to_string(&stages)
-                        {
-                            let _ = write_line(&writer, &text);
-                        }
-                        let mut shared = watch.lock();
-                        for at in handed.iter().chain(&committed) {
-                            let k = key(at);
-                            if let Some(count) = shared.in_flight.get_mut(&k) {
-                                *count -= 1;
-                                if *count == 0 {
-                                    shared.in_flight.remove(&k);
-                                }
-                            }
-                        }
-                        drop(shared);
-                        watch.rebound.notify_all();
-                    });
                 }
                 // Told to stop: finish what is in flight first.
                 watch.drain();
@@ -639,6 +647,51 @@ mod unix {
                 failed.is_some(),
                 "a report whose wait ended unanswered is a failure, not a receipt"
             );
+        }
+    }
+
+    #[cfg(test)]
+    mod one_line_tests {
+        use super::*;
+        use crate::event::InboxPossess;
+        use spec::spec;
+
+        /// Scenario: A component reports on one line that the agent started on a message and that it no longer holds it, while the receipt of that report cannot be written yet. The snapshot the daemon gets still holds the message, so the daemon has no reason to hand it out again, and the report follows once the receipt is dealt with.
+        #[spec("inbox/opencode/064")]
+        #[test]
+        fn opencode_064_a_message_reported_and_let_go_on_one_line_stays_held_until_its_receipt() {
+            let watch = Arc::new(Watch::default());
+            let attempt = InboxAttemptRef {
+                id: "m-one-line".into(),
+                a: 1,
+                e: 1,
+            };
+            let (tx, sent) = std::sync::mpsc::channel();
+            let forward: Forward = Arc::new(move |control| {
+                let _ = tx.send(control.clone());
+                Ok(())
+            });
+            let line = InboxStreamControl {
+                possess: Some(InboxPossess {
+                    seq: 2,
+                    seen: 1,
+                    held: Vec::new(),
+                }),
+                committed: vec![attempt.clone()],
+                ..InboxStreamControl::default()
+            };
+            // The watcher has read no registration, so the receipt waits.
+            pass_on(&watch, line, &forward).unwrap();
+            let snapshot = sent.recv_timeout(Duration::from_secs(2)).unwrap();
+            watch.end();
+            assert_eq!(
+                snapshot.possess.map(|possess| possess.held),
+                Some(vec![attempt.clone()]),
+                "the daemon was told that nobody holds the message"
+            );
+            assert!(snapshot.committed.is_empty(), "no receipt was written yet");
+            let report = sent.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(report.committed, vec![attempt]);
         }
     }
 

@@ -420,6 +420,7 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
             Lookups {
                 session_of: |_| Some(1),
                 parent_of: |_| Some(1),
+                ended: |_| false,
             }
         } else {
             // A sender whose ancestry cannot be read, as an agent's pane
@@ -428,6 +429,7 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
             Lookups {
                 session_of: |_| None,
                 parent_of: |_| None,
+                ended: |_| false,
             }
         };
         let guard = test_lookups::install(&registry, lookups);

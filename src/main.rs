@@ -557,6 +557,11 @@ enum Commands {
         #[arg(long)]
         interrupted: bool,
     },
+    /// Read panes' console input modes for the daemon (PRD #2828). Run by the
+    /// daemon, not by hand.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    ConsoleModeReader,
     /// Report a question an agent is asking, and hold the connection open
     /// while it is asked (PRD #1631, PRD #2875). Run by the deck's OpenCode
     /// plugin and Pi extension, not by hand: the deck shows the question until
@@ -3169,6 +3174,9 @@ fn main() -> ExitCode {
     if let Some(code) = dot_agent_deck::telemetry::shim::run_if_invoked() {
         return code;
     }
+    // PRD #2828: an agent's plugin asks for its watcher's errors in a file;
+    // before clap, whose own complaints are among them.
+    dot_agent_deck::plugin_errors::redirect_if_asked();
     // PRD #89 M3.4: the `--continue` flag was removed — auto-restore is now the
     // default. Intercept a stale invocation before clap parsing so the user
     // gets a guiding message ("auto-restore is the default; just run
@@ -4041,6 +4049,8 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(windows)]
+        Some(Commands::ConsoleModeReader) => dot_agent_deck::console_mode::helper::run(),
         Some(Commands::AwaitAnswer {
             agent,
             question,
@@ -4267,6 +4277,9 @@ fn main() -> ExitCode {
                 link_listen,
                 link_dir,
             } => {
+                // PRD #2828: before anything is started, which would inherit
+                // the Ctrl-C a detached start switched off.
+                dot_agent_deck::platform::detach::accept_ctrl_c();
                 // PRD #2662: before any other work, so a cluster deck missing a
                 // file says so at once and starts nothing.
                 let deck_kind =
@@ -4496,7 +4509,7 @@ fn main() -> ExitCode {
                     service,
                 };
                 let path = dot_agent_deck::remote::default_remotes_path();
-                let executor = dot_agent_deck::remote::SystemSshExecutor::new();
+                let executor = dot_agent_deck::remote::SystemSshExecutor::for_add();
                 match dot_agent_deck::remote::add(&opts, &executor, &path) {
                     Ok(_) => ExitCode::SUCCESS,
                     Err(e) => {
@@ -7590,6 +7603,10 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
                 Ok(RunNowOutcome::SkippedStillRunning) => {
                     println!("skipped {name}: previous run still active");
                     ExitCode::SUCCESS
+                }
+                Ok(RunNowOutcome::Refused(why)) => {
+                    eprintln!("not started {name}: {why}");
+                    ExitCode::FAILURE
                 }
                 Err(e) => {
                     eprintln!("run-now failed: {e}");

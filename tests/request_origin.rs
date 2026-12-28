@@ -43,6 +43,7 @@ fn journal_restore_163_an_exited_panes_pid_does_not_refuse_a_person() {
     let person = Lookups {
         session_of: |_| Some(1),
         parent_of: |_| Some(1),
+        ended: |_| false,
     };
     assert_eq!(
         classify_with(Some(old_pid), &Default::default(), &person),
@@ -66,6 +67,7 @@ fn journal_restore_163_an_exited_panes_pid_does_not_refuse_a_person() {
                 1
             })
         },
+        ended: |_| false,
     };
     assert_eq!(
         classify_with(Some(u32::MAX), &panes, &parent),

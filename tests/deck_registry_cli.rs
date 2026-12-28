@@ -65,9 +65,9 @@ fn refused(
 }
 
 /// Scenario: Register one deck, in a cluster, and run `dot-agent-deck connect` with no name. It says it connects to that deck and reaches for its cluster, as it does for an only ssh remote, rather than saying that nothing is configured.
-#[spec("remote/connect/008")]
+#[spec("remote/connect/010")]
 #[test]
-fn connect_008_with_no_name_opens_the_only_deck_though_it_is_in_a_cluster() {
+fn connect_010_with_no_name_opens_the_only_deck_though_it_is_in_a_cluster() {
     let (shown, said, asked) = refused(&["connect"], "remotes = []\n", CLUSTER_DECK, "");
     assert!(
         shown.contains("Connecting to team-deck..."),
