@@ -307,7 +307,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 13;
+const PLUGIN_TEMPLATE_REVISION: u32 = 16;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -1183,7 +1183,54 @@ const handleMessagePartUpdated = (event, directory) => {{
 /// shape first, [`SERVER_V2_JS`]), the tool-call reports, and the 1.x
 /// factory, whose behaviour is unchanged by PRD #2050. The module's default
 /// export, at the end of [`SERVER_V2_JS`], carries both generations.
-const SERVER_ENTRY_JS: &str = r#"// One OpenCode event, in OpenCode 1.x's shape (`{ type, properties }`), as
+const SERVER_ENTRY_JS: &str = r#"// Issue #2944: where a session's turn stands: "running" from its busy status,
+// "interrupted" once its interrupt was reported. OpenCode 1.x says it twice:
+// the assistant message gets a `MessageAbortedError`, and `session.error`
+// names the same, but only once the turn had output (measured on 1.19.6). So
+// either is reported, and the second one of a turn is not. A message aborted
+// earlier and updated again says nothing new.
+const turnStates = new Map();
+const abortedMessages = new Set();
+const ABORTED = "MessageAbortedError";
+
+// The interrupt an assistant message records, as the `session.error` that
+// reports one; undefined for any other message.
+const interruptOfMessage = (info) => {
+  if (info?.role !== "assistant" || info.error?.name !== ABORTED || !idFits(info.id)) {
+    return undefined;
+  }
+  const known = abortedMessages.has(info.id);
+  rememberBounded(abortedMessages, info.id);
+  return !known && turnStates.get(sessionKey(info.sessionID)) === "running"
+    ? { type: "session.error", properties: { sessionID: info.sessionID, error: { name: ABORTED } } }
+    : undefined;
+};
+
+// Note what `event` says of its session's turn. Answers whether it repeats an
+// interrupt that was reported already.
+const repeatsInterrupt = (event) => {
+  const key = sessionKey(event?.properties?.sessionID);
+  const type = event?.type;
+  if (key === undefined) {
+    return false;
+  }
+  if (type === "session.error" && event.properties.error?.name === ABORTED) {
+    const repeated = turnStates.get(key) === "interrupted";
+    rememberBounded(turnStates, key, "interrupted");
+    return repeated;
+  }
+  if (type === "session.status" || type === "session.status.updated") {
+    const status = event.properties.status?.type;
+    if (status === "busy" || status === "retry") {
+      rememberBounded(turnStates, key, "running");
+    } else if (status === "idle" && turnStates.get(key) === "running") {
+      turnStates.delete(key);
+    }
+  }
+  return false;
+};
+
+// One OpenCode event, in OpenCode 1.x's shape (`{ type, properties }`), as
 // the deck reports it.
 const handleEvent = async (event, directory) => {
   const eventType = event?.type ?? "";
@@ -1192,6 +1239,10 @@ const handleEvent = async (event, directory) => {
     eventType === "message.updated"
   ) {
     recordUserMessage(event, directory);
+    const interrupt = interruptOfMessage(event?.properties?.info);
+    if (interrupt) {
+      await handleEvent(interrupt, directory);
+    }
     return;
   }
   if (eventType === "message.part.updated") {
@@ -1269,6 +1320,9 @@ const handleEvent = async (event, directory) => {
     return;
   }
   if (!event?.type?.startsWith("session.")) {
+    return;
+  }
+  if (repeatsInterrupt(event)) {
     return;
   }
   if (eventType === "session.created" || eventType === "session.updated") {
@@ -2237,7 +2291,10 @@ const interceptDoorbellV2 = async (input) => {
 /// one identical to it, tries it again.
 const USAGE_FILE_JS: &str = r#"// PRD #1858: each assistant message's usage, for the deck's run record.
 const USAGE_FILE = process.env.DOT_AGENT_DECK_USAGE_FILE;
-const USAGE_FILE_ON = typeof USAGE_FILE === "string" && USAGE_FILE.startsWith("/");
+const USAGE_ON_WINDOWS = process.platform === "win32";
+const USAGE_FILE_ON =
+  typeof USAGE_FILE === "string" &&
+  (USAGE_ON_WINDOWS ? /^([A-Za-z]:[\\/]|[\\/]{2})/.test(USAGE_FILE) : USAGE_FILE.startsWith("/"));
 const MAX_USAGE_MESSAGES = 256;
 const MAX_USAGE_STEPS = 256;
 const MAX_USAGE_FORGOTTEN = 4096;
@@ -2315,7 +2372,10 @@ const appendUsageLine = (text) => {
   try {
     const stat = fstatSync(fd);
     const own = typeof process.getuid !== "function" || stat.uid === process.getuid();
-    if (!stat.isFile() || !own || (stat.mode & 0o077) !== 0) return false;
+    // Windows has no mode bits, and Node reports a writable file's as 0666. The
+    // deck's folder there lets in this user alone.
+    const shared = !USAGE_ON_WINDOWS && (stat.mode & 0o077) !== 0;
+    if (!stat.isFile() || !own || shared) return false;
     const line = Buffer.from(text + "\n");
     return writeSync(fd, line) === line.length;
   } catch {
@@ -6680,7 +6740,6 @@ exit 0
             .is_ok()
     }
 
-    #[cfg(unix)]
     fn node_available() -> bool {
         std::process::Command::new("node")
             .arg("--version")
@@ -7071,6 +7130,62 @@ process.exit(0);
         let missing = dir.path().join("missing.usage.jsonl");
         run(&missing);
         assert!(!missing.exists());
+    }
+
+    /// PRD #2828: on Windows the plugin appends to the deck's usage file too,
+    /// though its path starts with a drive and Node reports it as readable by
+    /// everyone, which it says of every writable file there. Elsewhere the
+    /// same plugin is told it runs on Windows, with a path both take.
+    #[test]
+    fn opencode_plugin_appends_to_the_usage_file_on_windows() {
+        if !node_available() {
+            eprintln!("SKIP: node is not available");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("dot-agent-deck.mjs");
+        std::fs::write(&plugin, plugin_template("dot-agent-deck-not-here")).unwrap();
+        let usage = dir.path().join("run.usage.jsonl");
+        std::fs::write(&usage, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&usage, std::fs::Permissions::from_mode(0o666)).unwrap();
+        }
+        let named = if cfg!(windows) {
+            usage.display().to_string()
+        } else {
+            format!("/{}", usage.display())
+        };
+        let driver = dir.path().join("driver.mjs");
+        std::fs::write(
+            &driver,
+            r#"import { pathToFileURL } from "node:url";
+Object.defineProperty(process, "platform", { value: "win32" });
+const { default: { server: plugin } } = await import(pathToFileURL(process.argv[2]).href);
+const hooks = await plugin({ directory: "/work", client: {} });
+await hooks.event({ event: { type: "message.updated", properties: { info: { id: "msg_1", sessionID: "s1",
+  role: "assistant", modelID: "gpt-5.4-mini", time: { created: 1, completed: 2 }, finish: "stop",
+  tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 7, write: 0 } } } } } });
+process.exit(0);
+"#,
+        )
+        .unwrap();
+        let out = std::process::Command::new("node")
+            .arg(&driver)
+            .arg(&plugin)
+            .env("DOT_AGENT_DECK_USAGE_FILE", named)
+            .env("DOT_AGENT_DECK_INBOX_WATCHER_BACKOFF_MS", "3600000")
+            .output()
+            .expect("run node");
+        assert!(out.status.success(), "{out:?}");
+        let written = std::fs::read_to_string(&usage).unwrap();
+        let line: serde_json::Value = serde_json::from_str(written.trim())
+            .unwrap_or_else(|e| panic!("{e}: {written:?} {out:?}"));
+        assert_eq!(
+            (&line["id"], &line["input"]),
+            (&"msg_1".into(), &100.into())
+        );
     }
 
     /// PRD #1858: what the plugin writes, as the deck's reader takes it. A
@@ -9069,6 +9184,84 @@ await send("session.idle", { sessionID: "root" });
         );
     }
 
+    /// Scenario: OpenCode 1.x is interrupted. Before the turn's first output it
+    /// says so only on the assistant message (the events measured on 1.19.6);
+    /// after it, `session.error` follows. Each interrupted turn is reported to
+    /// the deck once, as the person's interrupt and before its idle. The old
+    /// message updated again, idle or during the next turn, and a message that
+    /// failed otherwise, report none (issue #2944).
+    #[cfg(unix)]
+    #[test]
+    fn opencode_v1_reports_an_interrupt_before_the_first_output_once() {
+        let turn = |id: &str, name: &str, error_follows: bool| {
+            let follows = if error_follows {
+                r#"await send("session.error", { sessionID: "root", error: { name: "MessageAbortedError", data: { message: "aborted" } } });"#
+            } else {
+                ""
+            };
+            format!(
+                r#"
+await status("busy");
+await assistant("{id}");
+await assistant("{id}", "{name}");
+await assistant("{id}", "{name}");
+{follows}
+await status("idle");
+await send("session.idle", {{ sessionID: "root" }});
+await assistant("{id}", "{name}");
+"#
+            )
+        };
+        let abort = "MessageAbortedError";
+        for (why, turns, interrupts) in [
+            ("before output", turn("a1", abort, false), 1),
+            ("after output", turn("a1", abort, true), 1),
+            ("another failure", turn("a1", "APIError", false), 0),
+            (
+                "the old message in the next turn",
+                turn("a1", abort, false)
+                    + r#"await status("busy"); await assistant("a1", "MessageAbortedError");"#,
+                1,
+            ),
+            (
+                "two turns",
+                turn("a1", abort, false) + &turn("a2", abort, true),
+                2,
+            ),
+        ] {
+            let Some(payloads) = run_plugin_driver(
+                &format!(
+                    r#"
+const hooks = await plugin({{ directory: "/work" }});
+const send = (type, properties) => hooks.event({{ event: {{ type, properties }} }});
+const status = (type) => send("session.status", {{ sessionID: "root", status: {{ type }} }});
+const assistant = (id, name) => send("message.updated", {{ sessionID: "root", info: {{ id, sessionID: "root",
+  role: "assistant", ...(name ? {{ error: {{ name, data: {{ message: "m" }} }} }} : {{}}) }} }});
+await send("session.created", {{ sessionID: "root", info: {{ id: "root", directory: "/work" }} }});
+{turns}"#
+                ),
+                &[],
+            ) else {
+                return;
+            };
+            let errors: Vec<usize> = (0..payloads.len())
+                .filter(|&i| payloads[i]["event"] == "session.error")
+                .collect();
+            assert_eq!(errors.len(), interrupts, "{why}: {payloads:#?}");
+            for at in errors {
+                let input = serde_json::from_value(payloads[at].clone()).unwrap();
+                let event = crate::hook::build_opencode_event(input).unwrap();
+                assert!(event.is_turn_interrupted(), "{why}: {event:?}");
+                assert_eq!(event.session_id, "root");
+                assert_eq!(
+                    payloads[at + 1]["status"],
+                    "idle",
+                    "{why}: told before the idle that lets messages through: {payloads:#?}"
+                );
+            }
+        }
+    }
+
     /// Scenario: Drive the generated OpenCode plugin under node with a root session that starts a child session (and a grandchild), as OpenCode's `task` tool does. The child's lifecycle reaches the deck as one `subagent.start` when it goes busy and one `subagent.stop` when it goes idle, fails or is deleted, filed under the root with the child's id; its creation, its prompt and its other session events are not sent as the root's, and its tool calls carry the child's id.
     #[cfg(unix)]
     #[spec("status/background/011")]
@@ -10655,8 +10848,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            13,
-            "fdb2a982ce53d4cb18d6225b17d74ebbcc0ed43e02bc7af7bbd5277b6a311305",
+            16,
+            "00716d7af8862be7d0f7d6f6f4f816be8837a90ee387f09af42e3ddfbbfac28e",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

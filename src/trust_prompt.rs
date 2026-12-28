@@ -28,7 +28,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use crate::daemon_client::GatedQuery;
+use crate::daemon_client::{GatedQuery, without_refusal_labels};
 use crate::project_config::OrchestrationConfig;
 use crate::project_trust::{ApprovedRole, ProjectTrustView, RoleChange, TrustCheck};
 use crate::trust_diff::{DiffRow, Part, ReviewChange, RowKind, shown_name};
@@ -288,7 +288,8 @@ pub fn decide(
             }
         }
         Err(e) => Gate::Refuse(escape_control_and_bidi(&format!(
-            "Orchestration not started: its approval could not be checked ({e})."
+            "Orchestration not started: its approval could not be checked ({}).",
+            without_refusal_labels(&e)
         ))),
     }
 }
@@ -352,6 +353,17 @@ pub fn decide_rearm(
     reread: impl FnOnce() -> Option<OrchestrationConfig>,
     local: impl FnOnce() -> TrustCheck,
 ) -> Rearm {
+    decide_rearm_for(answer, current, reread, local, cfg!(windows))
+}
+
+/// [`decide_rearm`] with the host as a parameter.
+fn decide_rearm_for(
+    answer: Result<GatedQuery<ProjectTrustView>, String>,
+    current: &OrchestrationConfig,
+    reread: impl FnOnce() -> Option<OrchestrationConfig>,
+    local: impl FnOnce() -> TrustCheck,
+    windows_host: bool,
+) -> Rearm {
     let lead = rearm_lead(&current.name);
     match answer {
         Ok(GatedQuery::Answered(view)) if view.state == "approved" => {
@@ -387,19 +399,18 @@ pub fn decide_rearm(
                 "was never approved"
             };
             refuse_rearm(format!(
-                "{lead}, because its config {state}. Review and approve it from a terminal \
-                 outside the deck with: {}",
-                crate::project_trust::approve_command(
-                    Path::new(&view.config_dir),
-                    &view.orchestration
-                )
+                "{lead}, because its config {state}. {}",
+                view.how_to_approve_a_running(&current.name, windows_host)
             ))
         }
-        Ok(GatedQuery::Unsupported) => match local().refusal() {
+        Ok(GatedQuery::Unsupported) => match local().rearm_refusal(&current.name, windows_host) {
             None => Rearm::Publish,
             Some(refusal) => refuse_rearm(format!("{lead}. {OLDER_DAEMON_NOTE} {refusal}")),
         },
-        Err(e) => refuse_rearm(format!("{lead}: its approval could not be checked ({e}).")),
+        Err(e) => refuse_rearm(format!(
+            "{lead}: its approval could not be checked ({}).",
+            without_refusal_labels(&e)
+        )),
     }
 }
 
@@ -1211,6 +1222,67 @@ mod tests {
             unused_check,
         );
         assert!(matches!(gate, Gate::Refuse(m) if m.contains("could not be checked")));
+    }
+
+    /// PRD #2828: a refused check is told in the daemon's sentence, without
+    /// the code in front of it, as in the desktop app (CLAUDE.md rule 22).
+    #[test]
+    fn a_refused_check_is_told_in_the_daemons_sentence() {
+        let refused = || {
+            Err(format!(
+                "{}: that path is not a project directory",
+                crate::daemon_protocol::PROJECT_ERR_UNRESOLVED
+            ))
+        };
+        let chosen = orchestration("cat");
+        match decide(refused(), &chosen, || None, unused_check) {
+            Gate::Refuse(message) => assert_eq!(
+                message,
+                "Orchestration not started: its approval could not be checked (that path is not \
+                 a project directory)."
+            ),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        match decide_rearm(refused(), &chosen, || None, unused_check) {
+            Rearm::Refuse(message) => assert!(
+                message.ends_with(
+                    ": its approval could not be checked (that path is not a project directory)."
+                ),
+                "{message}"
+            ),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// PRD #2828: Windows refuses to rename a folder a program runs in, so a
+    /// refused re-arm of a running orchestrator whose folder no command can
+    /// hold names the form that approves it, from either check.
+    #[test]
+    fn a_refused_rearm_does_not_ask_to_rename_the_folder_it_runs_in() {
+        let held = orchestration("cat");
+        let mut view = view_of(&held, "changed");
+        view.config_dir = "/work/50%off".to_string();
+        let local = || TrustCheck {
+            project: "/work/project".into(),
+            config_dir: "/work/50%off".into(),
+            orchestration: held.name.clone(),
+            roles: crate::project_trust::role_texts(&held),
+            verdict: crate::project_trust::TrustVerdict::NeverApproved,
+            approved_roles: None,
+        };
+        for answer in [Ok(GatedQuery::Answered(view)), Ok(GatedQuery::Unsupported)] {
+            for windows_host in [true, false] {
+                let answer = answer.clone();
+                let Rearm::Refuse(told) =
+                    decide_rearm_for(answer, &held, || None, local, windows_host)
+                else {
+                    panic!("expected a refusal");
+                };
+                assert!(!told.contains("rename"), "{told}");
+                let form = told.contains("New Agent form on the folder /work/50%off,");
+                assert_eq!(form, windows_host, "{told}");
+            }
+        }
     }
 
     /// Text a terminal would obey: ESC, BEL and RIGHT-TO-LEFT OVERRIDE.

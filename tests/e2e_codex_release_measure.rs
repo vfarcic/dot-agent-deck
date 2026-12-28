@@ -189,6 +189,12 @@ fn staged(rows: u16, cols: u16, trials: usize, hooks: Hooks) {
     let capture = record(&codex, kind, rows, cols, trials, hooks);
     let measured = head_echo::staged_trials(&capture);
     assert_eq!(measured.len(), trials);
+    // The recorder's Enter is the deck's: `SUBMIT_DELAY` from the echo.
+    let floor = SUBMIT_DELAY.as_secs_f64() * 1e3;
+    assert!(
+        measured.iter().all(|t| t.after_echo_ms >= floor),
+        "{measured:?}"
+    );
     // At 50 × 200 Codex draws its width witness from the start, so every
     // ring is read on Clean frames; at 24 × 80 a fresh Codex draws none before
     // its first turn, which is reported, not asserted.
@@ -199,6 +205,10 @@ fn staged(rows: u16, cols: u16, trials: usize, hooks: Hooks) {
         "Clean from admission to Enter on {} of {} rings",
         measured.iter().filter(|t| t.clean).count(),
         measured.len()
+    );
+    eprintln!(
+        "frames with other text in the composer, each ring: {:?}",
+        measured.iter().map(|t| t.other).collect::<Vec<_>>()
     );
     let head: Vec<f64> = measured.iter().map(|t| t.head_echo_ms).collect();
     let line: Vec<f64> = measured.iter().map(|t| t.line_echo_ms).collect();

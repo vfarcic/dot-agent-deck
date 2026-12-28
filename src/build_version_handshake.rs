@@ -153,6 +153,9 @@ pub enum HandshakeError {
     /// `TerminateProcess` on Windows (PRD #163 M3), with the same two shapes
     /// (`ERROR_ACCESS_DENIED` / `ERROR_INVALID_PARAMETER`).
     TerminateFailed(io::Error),
+    /// PRD #2828: this process runs in a pane of the daemon it would replace
+    /// and would end with it; nothing was stopped. Carries what to say.
+    InsideTheDeck(&'static str),
 }
 
 impl std::fmt::Display for HandshakeError {
@@ -175,6 +178,7 @@ impl std::fmt::Display for HandshakeError {
                 f,
                 "daemon predates the attach-protocol version field; this binary speaks v{local}"
             ),
+            Self::InsideTheDeck(why) => f.write_str(why),
             Self::TerminateTimedOut => write!(
                 f,
                 "daemon did not exit within {}s after SIGTERM; try `dot-agent-deck daemon stop --force`",
@@ -504,6 +508,9 @@ async fn terminate_and_recover(
     endpoint: &LocalEndpoint,
     consented: bool,
 ) -> Result<HandshakeOutcome, HandshakeError> {
+    if let Some(why) = crate::daemon_stop::would_end_with_daemon(probe.peer_pid) {
+        return Err(HandshakeError::InsideTheDeck(why));
+    }
     if probe.response.supervised {
         match hand_back_to_service(endpoint, &probe.response, consented).await {
             HandBack::Recovered => return Ok(HandshakeOutcome::Recovered),
@@ -1296,7 +1303,7 @@ fn interactive_prompt(
     forecast: &[Option<ComesBack>],
     protocol: ProtocolCheck,
 ) -> InteractiveDecision {
-    use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
     struct RawModeGuard;
@@ -1305,10 +1312,23 @@ fn interactive_prompt(
             let _ = disable_raw_mode();
         }
     }
+    struct MarkedPasteGuard;
+    impl Drop for MarkedPasteGuard {
+        fn drop(&mut self) {
+            let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
+        }
+    }
 
     let prompt = render_mismatch_prompt_with(daemon_build, local_build, agents, forecast, protocol);
+    // Dropped in reverse, so the reading has stopped before the terminal is
+    // put back.
+    let _ctrl_break = crate::platform::tty_state::ignore_ctrl_break();
     let raw_ok = enable_raw_mode().is_ok();
     let _guard = raw_ok.then_some(RawModeGuard);
+    // Before the question is drawn, so that no paste into it comes unmarked.
+    let _marked = MarkedPasteGuard;
+    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
+    let _reading = crate::terminal_input::start();
 
     let render = |body: &str| {
         let mut out = std::io::stdout().lock();
@@ -1328,35 +1348,67 @@ fn interactive_prompt(
     };
     render(&prompt);
 
+    // A read error in raw mode (terminal yanked, TTY closed) is functionally
+    // equivalent to the user dismissing. Decline safely (keeping the existing
+    // daemon) rather than looping on a broken fd.
+    read_answer().unwrap_or(InteractiveDecision::Decline)
+}
+
+/// How soon after a key another one shows that nobody pressed them: shorter
+/// than a held key's repeat, and not felt as a delay of the answer.
+const NOT_TYPED: Duration = Duration::from_millis(20);
+
+/// Wait for the key that answers the version question.
+///
+/// A paste never does. Most terminals mark one, and it is then no key at all
+/// ([`prompt_answer`]). Where none is marked, as on a Windows console, its keys
+/// arrive together, so a key with another right behind it answers nothing. A
+/// single character pasted there is the one that cannot be told from a key.
+fn read_answer() -> io::Result<InteractiveDecision> {
+    use crate::terminal_input::{poll, read};
     loop {
-        let ev = match event::read() {
-            Ok(ev) => ev,
-            // A read error in raw mode (terminal yanked, TTY closed) is
-            // functionally equivalent to the user dismissing. Decline
-            // safely (keeping the existing daemon) rather than looping on
-            // a broken fd.
-            Err(_) => return InteractiveDecision::Decline,
-        };
-        let Event::Key(KeyEvent {
-            code, modifiers, ..
-        }) = ev
-        else {
+        let Some(decision) = prompt_answer(&read()?) else {
             continue;
         };
-        match (code, modifiers) {
-            // The ONLY affirmative key: a single `s`/`S` (without Ctrl) restarts.
-            (KeyCode::Char('s' | 'S'), m) if !m.contains(KeyModifiers::CONTROL) => {
-                return InteractiveDecision::Restart;
-            }
-            // FIX 2: every other key declines → keep the existing daemon,
-            // matching the prompt's advertised "[any other key] keep current
-            // daemon" (D4 never-strand). This includes the explicit dismiss
-            // keys (`Esc`/`q`/`n`/`Enter`/`Ctrl+C`/`Ctrl+D`) and any
-            // unrecognized key, which previously fell through to a no-op
-            // `continue` that contradicted the rendered text.
-            _ => return InteractiveDecision::Decline,
+        let mut alone = true;
+        while poll(NOT_TYPED)? {
+            alone &= prompt_answer(&read()?).is_none();
+        }
+        if alone {
+            return Ok(decision);
         }
     }
+}
+
+/// What `event` answers to the version question, or `None` when it answers
+/// nothing.
+///
+/// Only a key **press** answers. Windows also reports each key's release, and
+/// the first event the prompt reads there is the release of the Enter that
+/// started the deck: counted as "any other key", it answered "keep" before the
+/// question could be read.
+fn prompt_answer(event: &crossterm::event::Event) -> Option<InteractiveDecision> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+
+    let Event::Key(key) = event else {
+        return None;
+    };
+    if key.kind != KeyEventKind::Press {
+        return None;
+    }
+    Some(match key.code {
+        // The ONLY affirmative key: a single `s`/`S` (without Ctrl) restarts.
+        KeyCode::Char('s' | 'S') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            InteractiveDecision::Restart
+        }
+        // FIX 2: every other key declines → keep the existing daemon,
+        // matching the prompt's advertised "[any other key] keep current
+        // daemon" (D4 never-strand). This includes the explicit dismiss
+        // keys (`Esc`/`q`/`n`/`Enter`/`Ctrl+C`/`Ctrl+D`) and any
+        // unrecognized key, which previously fell through to a no-op
+        // `continue` that contradicted the rendered text.
+        _ => InteractiveDecision::Decline,
+    })
 }
 
 #[cfg(test)]
@@ -1371,6 +1423,44 @@ mod tests {
         assert!(keep_daemon_requested(Some("1")));
         for value in [None, Some(""), Some("0"), Some("true"), Some(" 1")] {
             assert!(!keep_daemon_requested(value), "{value:?}");
+        }
+    }
+
+    /// PRD #2828: on Windows the release of the Enter that started the deck is
+    /// the first event the version question reads, and it must not answer it.
+    #[test]
+    fn only_a_key_press_answers_the_version_question() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        let key =
+            |code, modifiers, kind| Event::Key(KeyEvent::new_with_kind(code, modifiers, kind));
+        let none = KeyModifiers::NONE;
+        for code in [KeyCode::Enter, KeyCode::Char('s'), KeyCode::Char('x')] {
+            for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+                assert_eq!(prompt_answer(&key(code, none, kind)), None, "{code:?}");
+            }
+        }
+        assert_eq!(prompt_answer(&Event::FocusGained), None);
+        assert_eq!(prompt_answer(&Event::Paste("s".into())), None);
+        assert_eq!(prompt_answer(&Event::Resize(80, 24)), None);
+
+        let press = KeyEventKind::Press;
+        for code in [KeyCode::Char('s'), KeyCode::Char('S')] {
+            assert_eq!(
+                prompt_answer(&key(code, none, press)),
+                Some(InteractiveDecision::Restart)
+            );
+        }
+        for (code, modifiers) in [
+            (KeyCode::Enter, none),
+            (KeyCode::Esc, none),
+            (KeyCode::Char('x'), none),
+            (KeyCode::Char('s'), KeyModifiers::CONTROL),
+        ] {
+            assert_eq!(
+                prompt_answer(&key(code, modifiers, press)),
+                Some(InteractiveDecision::Decline),
+                "{code:?}"
+            );
         }
     }
 

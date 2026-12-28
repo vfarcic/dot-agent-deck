@@ -691,9 +691,9 @@ fn disk_usage(path: &std::path::Path) -> (Option<u64>, Option<u64>) {
     )
 }
 
-/// `(free, total)` bytes from `statvfs`'s fragment size, available blocks and
-/// total blocks.
-#[cfg(any(unix, test))]
+/// `(free, total)` bytes from a fragment size and the available and total
+/// counts of it: `statvfs`'s three figures, or Windows' byte counts with a
+/// fragment of one byte.
 fn disk_figures(fragment: u64, available: u64, blocks: u64) -> (Option<u64>, Option<u64>) {
     let total = blocks.checked_mul(fragment).filter(|&t| t > 0);
     // Free is only a reading beside a total: with a zero fragment size both
@@ -704,9 +704,34 @@ fn disk_figures(fragment: u64, available: u64, blocks: u64) -> (Option<u64>, Opt
     (free, total)
 }
 
-#[cfg(not(unix))]
-fn disk_usage(_path: &std::path::Path) -> (Option<u64>, Option<u64>) {
-    (None, None)
+/// `(free, total)` bytes of the volume holding `path`, a folder, via
+/// `GetDiskFreeSpaceExW`: what this user may still write there, and the size
+/// this user is given. On a volume with disk quotas both are the user's quota,
+/// where `statvfs`'s total is the whole file system.
+#[cfg(windows)]
+fn disk_usage(path: &std::path::Path) -> (Option<u64>, Option<u64>) {
+    use std::os::windows::ffi::OsStrExt as _;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let (mut free, mut total) = (0_u64, 0_u64);
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives the call,
+    // the two out-pointers are valid, and a null third one asks for nothing.
+    let read = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    } != 0;
+    if read {
+        disk_figures(1, free, total)
+    } else {
+        (None, None)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -714,9 +739,33 @@ fn read_memory() -> (Option<u64>, Option<u64>) {
     read_memory_from(std::path::Path::new("/proc/meminfo"))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// `(used, available)` bytes on Windows, from `GlobalMemoryStatusEx`: the
+/// physical memory a program can be given without writing anything to disk
+/// first (the standby list included, as `MemAvailable` includes the page
+/// cache), and the rest of the physical memory Windows manages.
+#[cfg(windows)]
 fn read_memory() -> (Option<u64>, Option<u64>) {
-    (None, None)
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `status` is ours, and `dwLength` holds its size, which is what
+    // the call needs to know how much it may write.
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+        return (None, None);
+    }
+    memory_figures(status.ullTotalPhys, status.ullAvailPhys)
+}
+
+/// `(used, available)` bytes from the total and the available physical
+/// memory. A total of zero is no reading, so neither figure is one.
+#[cfg(any(windows, test))]
+fn memory_figures(total: u64, available: u64) -> (Option<u64>, Option<u64>) {
+    if total == 0 {
+        return (None, None);
+    }
+    (total.checked_sub(available), Some(available))
 }
 
 /// `(used, available)` bytes on macOS: the total from `sysctl hw.memsize` and
@@ -944,6 +993,73 @@ mod tests {
 
 /// The macOS available-memory formula, run on every platform so a change to it
 /// is caught by the Linux tiers too.
+/// PRD #2828: the figures a Windows daemon reports are its own machine's.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use spec::spec;
+
+    /// Scenario: Sample this Windows machine the way the daemon does. Each of the three folders has a free and a total figure, memory has both of its figures, and the load is absent rather than zero.
+    #[spec("protocol/host-metrics/016")]
+    #[test]
+    fn protocol_host_metrics_016_a_windows_host_reports_disk_and_memory() {
+        let sample = measure_host();
+        assert_eq!(sample.disks.len(), 3);
+        for disk in &sample.disks {
+            let (free, total) = (
+                disk.free_bytes
+                    .unwrap_or_else(|| panic!("no free figure: {disk:?}")),
+                disk.total_bytes
+                    .unwrap_or_else(|| panic!("no total figure: {disk:?}")),
+            );
+            assert!(free <= total, "{disk:?}");
+            // A byte count, not a cluster count: a runner's disk is gigabytes.
+            assert!(total > 1 << 30, "{disk:?}");
+        }
+        let used = sample.memory_used_bytes.expect("memory used");
+        let available = sample.memory_available_bytes.expect("memory available");
+        assert!(
+            used > 0 && available > 0,
+            "{used} used, {available} available"
+        );
+        assert!(
+            used + available > 1 << 30,
+            "{used} used, {available} available"
+        );
+        assert_eq!(
+            sample.load_per_cpu, None,
+            "Windows publishes no load average"
+        );
+        assert!(sample.cpu_count.is_some_and(|cpus| cpus > 0));
+    }
+
+    /// A folder whose drive is not there has no figure, not a zero.
+    #[test]
+    fn a_drive_that_is_not_there_has_no_figure() {
+        let missing = ('D'..='Z')
+            .map(|letter| format!(r"{letter}:\"))
+            .find(|root| !std::path::Path::new(root).exists())
+            .expect("a drive letter nothing uses");
+        assert_eq!(disk_usage(std::path::Path::new(&missing)), (None, None));
+    }
+}
+
+#[cfg(test)]
+mod memory_figures_tests {
+    use super::memory_figures;
+    use spec::spec;
+
+    /// Scenario: Work out the two memory figures from a total and an available count. They add up to the total, none available is a real zero, and a total of zero gives no figure at all.
+    #[spec("protocol/host-metrics/017")]
+    #[test]
+    fn protocol_host_metrics_017_memory_without_a_total_is_no_reading() {
+        assert_eq!(memory_figures(16, 6), (Some(10), Some(6)));
+        assert_eq!(memory_figures(16, 0), (Some(16), Some(0)));
+        assert_eq!(memory_figures(0, 0), (None, None));
+        assert_eq!(memory_figures(4, 6), (None, Some(6)), "more than the total");
+    }
+}
+
 #[cfg(test)]
 mod macos_memory_formula_tests {
     use super::*;

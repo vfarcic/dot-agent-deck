@@ -70,8 +70,12 @@ pub const SHIM_PASSTHROUGH_ENV: &str = "DOT_AGENT_DECK_SHIM_PASSTHROUGH";
 /// [`crate::event::AgentEvent`]; an older daemon ignores it.
 pub const LAUNCH_LINE_KEY: &str = "launch_shimmed";
 
-/// The one reason the deck gives today ([`crate::agent_pty::AgentRecord::restore_warning`]).
+/// The usual reason ([`crate::agent_pty::AgentRecord::restore_warning`]).
 pub const OUTSIDE_LAUNCHER_REASON: &str = "it was started outside the deck's launcher.";
+
+/// The reason when there is no launcher to start it through
+/// ([`crate::telemetry::shim::is_missing`]).
+pub const LAUNCHER_MISSING_REASON: &str = "the deck's launcher could not be set up or was removed; the deck's log says more. Restart the deck to set it up again.";
 
 /// What both clients put in front of the reason.
 pub const RESTORE_WARNING_LEAD: &str = "Won't come back after a restart:";
@@ -303,18 +307,21 @@ impl LaunchCheck {
     /// a daemon whose own `PATH` is `daemon_path` and whose installed shim
     /// directory is `shim_dir`. [`Self::Awaiting`] only for an ordinary
     /// spawn — no restore's resume or Start over's fresh-start request —
-    /// whose `PATH` begins with the shim directory; [`Self::Unchecked`] off
-    /// Unix and without an installed shim.
+    /// whose `PATH` begins with the shim directory; [`Self::Unchecked`]
+    /// without an installed shim.
     pub fn for_spawn(
         env: &[(String, String)],
         daemon_path: Option<&str>,
         shim_dir: Option<&Path>,
     ) -> Self {
-        if !cfg!(unix) {
-            return Self::Unchecked;
-        }
         let Some(shim) = shim_dir.and_then(Path::to_str) else {
-            return Self::Unchecked;
+            // A deck that could not install its shim says so on the card; one
+            // that never tries has nothing to say.
+            return if crate::telemetry::shim::could_not_install() {
+                Self::Awaiting
+            } else {
+                Self::Unchecked
+            };
         };
         let value = |key: &str| {
             env.iter()
@@ -329,7 +336,7 @@ impl LaunchCheck {
         .iter()
         .any(|key| value(key).is_some_and(|v| !v.is_empty()));
         let path = value("PATH").or(daemon_path);
-        let shim_first = path.is_some_and(|p| p == shim || p.starts_with(&format!("{shim}:")));
+        let shim_first = path.is_some_and(|p| crate::telemetry::shim::leads(shim, p));
         if requested || !shim_first {
             Self::Unchecked
         } else {
@@ -418,7 +425,16 @@ impl LaunchCheck {
             },
             (_, _, None) => Self::Awaiting,
             (_, _, Some(shimmed)) => Self::Decided {
-                warning: (!shimmed).then(|| OUTSIDE_LAUNCHER_REASON.to_string()),
+                warning: (!shimmed).then(|| {
+                    let missing =
+                        resume_program(reported).is_some_and(crate::telemetry::shim::is_missing);
+                    if missing {
+                        LAUNCHER_MISSING_REASON
+                    } else {
+                        OUTSIDE_LAUNCHER_REASON
+                    }
+                    .to_string()
+                }),
                 conversation: reported_conversation,
             },
         };
@@ -636,6 +652,17 @@ mod tests {
             LaunchCheck::Awaiting,
             "a pane started as an agent is checked whatever its command"
         );
+    }
+
+    /// Scenario: the deck could not install its launcher. An agent starts all the same, and its first report without a mark gives the warning that names the launcher rather than the way the agent was started.
+    #[test]
+    fn a_launcher_that_could_not_be_installed_is_what_the_warning_names() {
+        crate::telemetry::shim::record_missing();
+        let claude = AgentType::ClaudeCode;
+        let mut check = LaunchCheck::for_spawn(&[], Some("/usr/bin"), None);
+        assert_eq!(check, LaunchCheck::Awaiting);
+        assert!(check.observe(Some(&claude), &claude, Some(false), LaunchBoundary::Started));
+        assert_eq!(check.warning(), Some(LAUNCHER_MISSING_REASON));
     }
 
     /// Scenario: an awaiting check is decided by the first report of the spawned agent that carries evidence: unshimmed warns, shimmed does not, and later reports of the same launch change neither. A report without the key, of another agent type, or of an agent the deck cannot resume decides nothing.

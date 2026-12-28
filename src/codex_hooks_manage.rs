@@ -134,27 +134,28 @@ const CODEX_HOOK_EVENTS: &[&str] = &[
 ];
 
 /// Resolve the active Codex home the way Codex itself does: `$CODEX_HOME` when
-/// set (and non-empty), else `$HOME/.codex`. Returns `None` when neither is
-/// available so a guarded caller never falls back to a throwaway/`/tmp` home —
-/// in production this is the user's REAL `~/.codex`, preserving auth/skills/
-/// history (per the PRD design).
+/// set (and non-empty), else `.codex` in the folder Codex takes `~` to be
+/// ([`crate::platform::paths::codex_agent_home`]): `$HOME` on Unix, the user's
+/// profile folder on Windows. Returns `None` when neither is available so a
+/// guarded caller never falls back to a throwaway/`/tmp` home — in production
+/// this is the user's REAL `~/.codex`, preserving auth/skills/history (per the
+/// PRD design).
 ///
-/// **Windows: deliberately a no-op, not an oversight (PRD #163 M1, reconfirmed in
-/// review).** `$HOME` is normally unset on Windows, so this returns `None` and
-/// every caller degrades to a documented skip. That is the correct outcome: the
-/// path we would have to guess belongs to a *third-party* tool, and Codex — not
-/// this project — decides where its home lives on Windows. Writing hooks into a
-/// location Codex does not read would be worse than not installing them: it looks
-/// like success and silently delivers nothing. Set `$CODEX_HOME` (which is
-/// honoured on every platform, above) to install Codex hooks on Windows.
+/// Until PRD #2828 the second half read `$HOME` on Windows too, which is
+/// normally unset there, and so installed nothing: where Codex keeps its home
+/// on Windows was not known, and hooks written elsewhere would look installed
+/// and deliver nothing. Codex's source settles it: it asks `dirs::home_dir`,
+/// which is what the lookup above asks.
 fn codex_home() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CODEX_HOME")
-        && !dir.is_empty()
-    {
-        return Some(PathBuf::from(dir));
-    }
-    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".codex"))
+    codex_home_from(|key| std::env::var_os(key))
+}
+
+/// [`codex_home`] in the environment `var` reads.
+fn codex_home_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    var("CODEX_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(crate::platform::paths::codex_agent_home(var)?.join(".codex")))
 }
 
 /// Whether a command string is a deck-authored hook, by EXACT signature: it is
@@ -1071,6 +1072,7 @@ fn probe_command(
     let mut command = Command::new(crate::platform::exe_lookup::program_to_start(
         codex.as_os_str(),
     ));
+    crate::platform::helper::HelperCommand::as_helper(&mut command);
     for key in inherited {
         if key.to_string_lossy().starts_with("OTEL_") {
             command.env_remove(key);
@@ -2863,6 +2865,26 @@ mod tests {
     }
 
     use super::*;
+
+    /// PRD #2828: without `CODEX_HOME`, or with it empty, the deck installs
+    /// where Codex looks: `.codex` in `HOME` on Unix, and in the account's
+    /// profile folder on Windows, whatever `HOME` says there.
+    #[test]
+    fn the_codex_home_is_the_one_codex_uses() {
+        let home = |codex_home: &'static str| {
+            codex_home_from(move |key| match key {
+                "CODEX_HOME" => Some(codex_home.into()),
+                "HOME" => Some("/unix-home".into()),
+                _ => None,
+            })
+        };
+        #[cfg(unix)]
+        let own = PathBuf::from("/unix-home/.codex");
+        #[cfg(windows)]
+        let own = dirs::home_dir().unwrap().join(".codex");
+        assert_eq!(home(""), Some(own));
+        assert_eq!(home("/elsewhere"), Some(PathBuf::from("/elsewhere")));
+    }
 
     /// Scenario (PRD #1666 part 3, round 2's U3): a startup trust write that
     /// failed, or that recorded none of the deck's hooks because none listed

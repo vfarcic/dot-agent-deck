@@ -51,6 +51,8 @@ export const INBOX_WORDS = {
   /** Issue #2956: `cannot_type`'s words by its detail's cause; its generic words for any other. */
   cannotTypeDetails: {
     key_binding: "waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.",
+    paste_as_keys: "waiting: this console hands the deck's notice to Codex as separate keys. Send it a prompt, or restart Codex. If that does not help, update Codex and Windows.",
+    bindings_unreadable: "waiting: the deck can't read this Codex's key bindings. Send it a prompt.",
   } as Partial<Record<string, string>>,
   /**
    * PRD #1666 part 3 (Q35): `cannot_check`'s words with a detail; `{cause}`

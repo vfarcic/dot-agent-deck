@@ -459,6 +459,11 @@ pub enum ForwardObservation {
 pub struct DoctorInputs {
     pub host_reachable: Option<bool>,
     pub remote_binary_present: Option<bool>,
+    /// What the remote said when it ran the deck's `--version` and that
+    /// failed. The session opened, so this is about the deck on the remote
+    /// and never about the connection. Producer controlled: [`render`]
+    /// escapes it on the way out.
+    pub remote_binary_failed: Option<String>,
     pub protocol_compatible: Option<bool>,
     pub ssh: ResolvedSshConfig,
     pub sshd: ResolvedSshdConfig,
@@ -822,7 +827,26 @@ pub fn classify(inputs: &DoctorInputs) -> Vec<CheckResult> {
     });
 
     // --- the deck's own install ------------------------------------------
+    let reinstall = if inputs.windows_host {
+        "Install the deck on that machine with Scoop, or run `dot-agent-deck remote add` again so it records where the deck is."
+    } else {
+        "Run `dot-agent-deck remote upgrade <name>` to (re)install it."
+    };
     checks.push(match inputs.remote_binary_present {
+        _ if inputs.remote_binary_failed.is_some() => {
+            let said = inputs.remote_binary_failed.as_deref().unwrap_or_default();
+            let said = if said.is_empty() {
+                String::new()
+            } else {
+                format!("It said: {said} — ")
+            };
+            CheckResult::new(
+                CheckId::RemoteBinary,
+                Verdict::Fail,
+                "the remote could not run the deck's version command",
+                &format!("{said}{reinstall}"),
+            )
+        }
         Some(true) => CheckResult::new(
             CheckId::RemoteBinary,
             Verdict::Pass,
@@ -833,7 +857,7 @@ pub fn classify(inputs: &DoctorInputs) -> Vec<CheckResult> {
             CheckId::RemoteBinary,
             Verdict::Fail,
             "the deck was not found at its expected install path on the remote",
-            "Run `dot-agent-deck remote upgrade <name>` to (re)install it.",
+            reinstall,
         ),
         // The hint has to follow the evidence. A probe that never ran because
         // ssh could not open a session at all is a different story from one
@@ -1920,6 +1944,10 @@ fn observe(
             inputs.host_reachable = Some(true);
             inputs.remote_binary_present = Some(false);
         }
+        Err(RemoteConnectError::RemoteBinaryFailed { detail, .. }) => {
+            inputs.host_reachable = Some(true);
+            inputs.remote_binary_failed = Some(first_line_capped(&detail));
+        }
         Err(RemoteConnectError::SpawnFailed { source, .. }) => {
             ssh_detail = Some(source.to_string());
         }
@@ -2273,6 +2301,7 @@ remoteforward 1080 [socks]:0
         DoctorInputs {
             host_reachable: Some(true),
             remote_binary_present: Some(true),
+            remote_binary_failed: None,
             protocol_compatible: Some(true),
             ssh: ResolvedSshConfig {
                 forwards: vec![ResolvedForward::RemoteDynamic {
@@ -3844,6 +3873,53 @@ remoteforward 1080 [socks]:0
                 stderr: String::new(),
             })
         }
+    }
+
+    /// A deck whose `--version` fails on the remote is a fault of that deck:
+    /// the host reads reachable, and the deck's own line fails quoting what
+    /// the remote said.
+    #[test]
+    fn a_deck_that_fails_on_the_remote_is_not_blamed_on_the_connection() {
+        struct Broken;
+        impl crate::remote::SshExecutor for Broken {
+            fn run(
+                &self,
+                _target: &SshTarget,
+                _command: &str,
+            ) -> Result<crate::remote::SshOutput, crate::remote::SshError> {
+                Ok(crate::remote::SshOutput {
+                    status: 126,
+                    stdout: String::new(),
+                    stderr: "cannot execute binary file: Exec format error\n".to_string(),
+                })
+            }
+        }
+        let target = SshTarget::parse("deck@prod.example.test", 22, None);
+        let observations = observe(
+            &Broken,
+            &target,
+            "prod",
+            "dot-agent-deck",
+            RemoteShell::Posix,
+            false,
+            |_| Ok(ResolvedSshConfig::default()),
+        );
+        let checks = classify(&observations.inputs);
+        assert_eq!(
+            check(&checks, CheckId::HostReachable).verdict,
+            Verdict::Pass
+        );
+        let binary = check(&checks, CheckId::RemoteBinary);
+        assert_eq!(binary.verdict, Verdict::Fail);
+        assert!(
+            binary.fix.contains("Exec format error") && binary.fix.contains("remote upgrade"),
+            "{binary:?}"
+        );
+        let mut out = Vec::new();
+        let overall = overall_verdict(&checks);
+        render(&mut out, "prod", &target, &observations, &checks, overall).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("ssh itself said"), "{text}");
     }
 
     /// PRD #164: from a Windows client the doctor sends neither the `sshd -T`

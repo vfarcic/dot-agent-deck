@@ -55,16 +55,40 @@ pub use windows::{
 // Unix counterparts are `mkdirat(…, 0o700)` and an `fstat` mode check, which
 // the spool does itself.
 #[cfg(windows)]
-pub(crate) use windows::{create_dir_owner_only, verify_dacl_owner_only};
+pub(crate) use windows::{
+    create_dir_owner_only, only_this_user_writes, others_can_change, others_can_open,
+    verify_dacl_owner_only,
+};
+/// PRD #2828: what a team's instructions need of a folder and a file.
+#[cfg(windows)]
+pub(crate) use windows::{
+    create_file_owner_only, is_on_network, keep_others_from_changing, keeps_permissions,
+};
+// Windows-only (PRD #2828): whether this process runs as administrator, which
+// decides the label on its pipes.
 #[cfg(all(windows, test))]
-pub(crate) use windows::{read_dacl, security_descriptor_from_sddl};
+pub(crate) use windows::object_label;
+#[cfg(windows)]
+pub(crate) use windows::runs_elevated;
+// What an agent's job is made and checked with (PRD #2828).
+#[cfg(windows)]
+pub(crate) use windows::{object_owner_sid, own_sddl};
+// Windows-only, for the usage records the deck reads (PRD #2828). Its Unix
+// counterpart is the reader's own `metadata.uid()` comparison.
+#[cfg(all(windows, test))]
+pub(crate) use windows::read_dacl;
+#[cfg(windows)]
+pub(crate) use windows::security_descriptor_from_sddl;
+#[cfg(windows)]
+pub(crate) use windows::verify_owner_is_user_or_administrators;
 // Windows-only (PRD #164): whether someone else could replace a program or edit
 // a task, and the upgrade staging folder's owner check. Their Unix
 // counterparts are `platform::paths::untrusted_writer` and the staging code's
 // own `metadata.uid()` comparison.
 #[cfg(windows)]
 pub(crate) use windows::{
-    make_own_dir_private, task_descriptor_untrusted_writer, untrusted_path_writer,
+    make_own_dir_private, task_descriptor_untrusted_writer, untrusted_folder_writer,
+    untrusted_path_writer,
 };
 
 /// An access-allowed ACE (`ACCESS_ALLOWED_ACE_TYPE`).

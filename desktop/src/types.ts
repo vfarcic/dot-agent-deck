@@ -115,7 +115,8 @@ export type WakeHold =
 /**
  * PRD #1666 part 3 (Q35): the daemon's `HoldDetail` — what stopped the check
  * of an agent's input box, or, with `cannot_type`, why the deck types nothing
- * (`key_binding`, issue #2956). `pathComponent` and `filesystem` are display text
+ * (`key_binding`, issue #2956; on Windows also `paste_as_keys` and
+ * `bindings_unreadable`). `pathComponent` and `filesystem` are display text
  * from the daemon, shown escaped and never run; `unknown` for a cause a newer
  * deck names.
  */
@@ -125,7 +126,7 @@ export type HoldDetail = {
   filesystem?: string;
 };
 /** PRD #1666 part 3 (Q35): the daemon's `HoldCause` wire values. */
-export type HoldCause = "filesystem" | "writable_directory" | "foreign_owner" | "acl" | "export_file" | "io" | "key_binding" | "unknown";
+export type HoldCause = "filesystem" | "writable_directory" | "foreign_owner" | "acl" | "export_file" | "io" | "key_binding" | "paste_as_keys" | "bindings_unreadable" | "unknown";
 /** PRD #1666 part 3 (Q35, core §7): the daemon's `InputHeldCause` wire values. */
 export type InputHeldCause =
   | "checking"
@@ -1210,8 +1211,8 @@ export interface AgentSession {
   /**
    * HONEST. PRD #1790 PR C — why this running agent will not come back after
    * a restart, as its daemon decided from how it was launched: the reason
-   * alone (today only "it was started outside the deck's launcher."). The
-   * tile shows it after `RESTORE_WARNING_LEAD`, the same sentence as the TUI
+   * alone ("it was started outside the deck's launcher.", or that the
+   * launcher could not be set up or was removed). The tile shows it after `RESTORE_WARNING_LEAD`, the same sentence as the TUI
    * card. Absent when the daemon did not say so. Never computed by this app.
    */
   restoreWarning?: string;

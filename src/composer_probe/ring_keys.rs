@@ -16,7 +16,8 @@
 //!
 //! **Where Codex runs** comes from its process where the deck can read it
 //! ([`running`], Linux), and otherwise from the command the pane was started
-//! with ([`Shell`]).
+//! with ([`Shell`]). On Windows it comes from the process alone, and a Codex
+//! the deck can't find, read or follow there is not rung ([`strictly`]).
 //!
 //! **A read** does file I/O that a stalled mount can block without bound, so
 //! it runs on a thread of its own, one at a time per generation
@@ -200,6 +201,12 @@ impl CodexRingKeys {
         let command = command.unwrap_or_default().to_string();
         Self::reading(move |child| {
             let follow = || Launch::of_command(&command, &env, start());
+            #[cfg(windows)]
+            return strictly(
+                child.map_or_else(|| Ok(vec![follow()]), every_codex),
+                &system,
+            );
+            #[cfg(not(windows))]
             let launch = match child.map_or(Ok(None), running) {
                 Ok(Some(launch)) => launch,
                 Ok(None) => follow(),
@@ -217,6 +224,7 @@ impl CodexRingKeys {
                     };
                 }
             };
+            #[cfg(not(windows))]
             launch.read(&system)
         })
     }
@@ -1166,9 +1174,147 @@ fn launch_of(pid: u32, start: Option<u64>, argv: &[String]) -> Result<Launch, st
     Ok(Launch::new(&args, env, Some(cwd), true))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn running(_child: u32) -> Result<Option<Launch>, std::io::ErrorKind> {
     Ok(None)
+}
+
+/// The answer where only a Codex the deck could follow is rung: every one of
+/// `launches` counts, and none found, or one the deck can't read or resolve,
+/// leaves the bindings unread. A binding found in any of them holds.
+#[cfg(any(test, windows))]
+fn strictly(launches: Result<Vec<Launch>, std::io::ErrorKind>, system: &Path) -> Reading {
+    use std::io::ErrorKind;
+    let unread = |why| {
+        let hold = Hold::Unreadable(super::keymap::Unreadable::Io(why));
+        Found::Unreadable(Source::Process, hold)
+    };
+    let found = match launches {
+        Err(why) => unread(why),
+        Ok(launches) if launches.is_empty() => unread(ErrorKind::NotFound),
+        Ok(launches) => launches.iter().fold(Found::Clear, |so_far, launch| {
+            match (so_far, launch.read(system)) {
+                (Found::Bound(..), _) => so_far,
+                (_, reading) if matches!(reading.found, Found::Bound(..)) => reading.found,
+                (Found::Unreadable(..), _) => so_far,
+                (_, reading) if !reading.resolved => unread(ErrorKind::Unsupported),
+                (_, reading) => reading.found,
+            }
+        }),
+    };
+    Reading {
+        found,
+        resolved: true,
+    }
+}
+
+/// Every Codex running in the pane whose child is `child`, by its own process:
+/// the folder it is in, and the variables and arguments it runs with. `Err`
+/// where one of them can't be read.
+#[cfg(windows)]
+fn every_codex(child: u32) -> Result<Vec<Launch>, std::io::ErrorKind> {
+    use crate::platform::proc;
+    use std::io::ErrorKind;
+    let listed = proc::listed_processes().ok_or(ErrorKind::WouldBlock)?;
+    let mut launches = Vec::new();
+    let shim = |pid| {
+        proc::executable_of(pid)
+            .is_some_and(|program| crate::telemetry::shim::waits_for_an_agent(&program))
+    };
+    for pid in codexes_below(child, &listed, shim) {
+        let start = proc::process_start_of(pid).ok_or(ErrorKind::WouldBlock)?;
+        let argv = proc::command_line_of(pid).ok_or(ErrorKind::WouldBlock)?;
+        let args = argv.get(1..).unwrap_or_default();
+        if is_server(args) {
+            continue;
+        }
+        let (folder, variables) =
+            proc::folder_and_variables_of(pid, start).map_err(|error| error.kind())?;
+        launches.push(windows_launch(args, &folder, &variables));
+    }
+    Ok(launches)
+}
+
+/// The launch of a Codex on Windows that runs in `folder` with `variables`.
+#[cfg(any(test, windows))]
+fn windows_launch(args: &[String], folder: &Path, variables: &[(OsString, OsString)]) -> Launch {
+    let args: Vec<Option<String>> = args
+        .iter()
+        // What stands for text that is not Unicode is not what Codex reads.
+        .map(|arg| (!arg.contains(char::REPLACEMENT_CHARACTER)).then(|| arg.clone()))
+        .collect();
+    let env = |name: &str| {
+        Ok(variables
+            .iter()
+            .find(|(set, _)| set.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone()))
+    };
+    Launch::new(&args, env, Some(windows_folder(folder)), true)
+}
+
+/// One process of a Windows snapshot.
+#[cfg(any(test, windows))]
+#[derive(Debug, Clone)]
+pub(crate) struct Listed {
+    pub(crate) pid: u32,
+    /// The recorded parent, which may have ended since.
+    pub(crate) parent: u32,
+    /// The file name of its program, which the snapshot holds also for a
+    /// process this user may not look into.
+    pub(crate) program: String,
+    /// When it started; `None` where Windows doesn't say.
+    pub(crate) started: Option<u64>,
+}
+
+/// The processes at or below `child` that run Codex on Windows, by the name of
+/// their program. One of them can be a launcher named Codex (Scoop's, Volta's
+/// and mise's are), which may start the real one through any other program and
+/// with other settings, and nothing here tells the two apart. So every process
+/// below `child` is followed, however deep, and what a Codex runs for its own
+/// work counts too where that is a Codex.
+///
+/// `shim` says which process is the deck's own launch shim. That is never the
+/// Codex, so it is followed and not named: below it alone, no Codex was found.
+///
+/// A recorded parent that started after its child is another process that got
+/// the parent's number. Where either start isn't known, it counts as the
+/// parent: one process too many can hold a notice, one too few can let it into
+/// a Codex the deck never read.
+#[cfg(any(test, windows))]
+fn codexes_below(child: u32, listed: &[Listed], shim: impl Fn(u32) -> bool) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::from([child]);
+    let mut queue = std::collections::VecDeque::from([child]);
+    while let Some(pid) = queue.pop_front() {
+        let this = listed.iter().find(|process| process.pid == pid);
+        if this.is_some_and(|process| is_codex_program(&process.program)) && !shim(pid) {
+            found.push(pid);
+        }
+        let started = this.and_then(|process| process.started);
+        for below in listed.iter().filter(|process| process.parent == pid) {
+            let reused = matches!((started, below.started), (Some(up), Some(down)) if up > down);
+            if !reused && seen.insert(below.pid) {
+                queue.push_back(below.pid);
+            }
+        }
+    }
+    found
+}
+
+/// Whether a program with the file name `name` is Codex on Windows: its own
+/// name, or the one its releases carry.
+#[cfg(any(test, windows))]
+fn is_codex_program(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    name == "codex" || name.starts_with("codex-x86_64-") || name.starts_with("codex-aarch64-")
+}
+
+/// Whether Codex's arguments make it a server that runs beside its screen.
+#[cfg(any(test, target_os = "linux", windows))]
+fn is_server(args: &[String]) -> bool {
+    args.first()
+        .is_some_and(|arg| arg == "app-server" || arg == "mcp-server")
 }
 
 /// How a process runs Codex.
@@ -1212,8 +1358,7 @@ fn codex_args(argv: &[String]) -> Option<(&[String], Runs)> {
         }
         _ => return None,
     };
-    let server = |arg: &String| arg == "app-server" || arg == "mcp-server";
-    (!args.first().is_some_and(server)).then_some((args, runs))
+    (!is_server(args)).then_some((args, runs))
 }
 
 /// The most shells inside each other [`Shell`] follows.

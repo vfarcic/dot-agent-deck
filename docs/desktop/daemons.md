@@ -82,6 +82,7 @@ A value the app refuses (a character ssh would misread, a key path that is not a
 | `This daemon and this app are different versions. …` | Usually two development builds. Run the same version of both. |
 | `The daemon turned this app away.` | Test again in a moment. If it keeps happening, restart the daemon on its host. |
 | `The ssh connection to <daemon> works, but nothing is listening on its daemon socket over there.` | [Start a daemon](#start-a-daemon-from-the-app) on the host, then test again. |
+| `ssh reached <daemon>, but the daemon there did not answer within 15 seconds.` (or `The daemon at <daemon> did not answer …` for this machine) | The daemon is running and stuck. On its machine, run `dot-agent-deck daemon stop --force`. It does not stop a stuck daemon, but prints the command that does, such as `kill 1234`: run that too. Its agents end with it. Then start the daemon again. |
 | `No daemon answered at <daemon>. Start DOT Deck on this machine, then test again.` | Start a daemon here, for example with `dot-agent-deck`. |
 | `This machine has not verified <daemon>'s host key.` | Run the `ssh` command shown under it once in a terminal, accept the key, then test again. |
 | `ssh reached <daemon> and the login was refused.` | Check **User** and **Key file**, and that a key with a passphrase is loaded in your ssh agent. |
@@ -140,7 +141,7 @@ Each daemon's Dashboard section has **Stop daemon** while that daemon answers. I
 
 Agents that come back with their conversation do not hold the stop up ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)). While agents that would start over or not come back, or an orchestration, run on the daemon, the stop is refused and the dialog turns into `Stop refused`, as the TUI's **Stop** does: the daemon's reason, one line per agent with what would become of it (such as `reviewer — will not come back`), and `To stop anyway, run: dot-agent-deck daemon stop --force`. Close those agents ([Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations)) and press **Stop daemon** again, or run that command on the daemon's computer. The app has no button that stops anyway.
 
-When the daemon cannot answer whether a stop is safe, the app stops nothing and says `The deck could not check whether a stop is safe, so it stopped nothing.` A remote daemon too old to be stopped from the app shows **Stop daemon** greyed out or gets that answer: stop it with `dot-agent-deck daemon stop` on its machine, or [upgrade it](#upgrade-a-remote-daemon).
+When the daemon cannot answer whether a stop is safe, the app stops nothing and the dialog says `The deck could not check whether a stop is safe, so it stopped nothing.` Try again; if the daemon still does not answer, `dot-agent-deck daemon stop --force` on its machine prints the command that ends it. A remote daemon too old to be stopped from the app shows **Stop daemon** greyed out or gets that answer: stop it with `dot-agent-deck daemon stop` on its machine, or [upgrade it](#upgrade-a-remote-daemon).
 
 **Check it worked:** the section shows **Daemon disconnected** with **Start daemon**. A remote daemon still closing after a few seconds is reported as still shutting down.
 

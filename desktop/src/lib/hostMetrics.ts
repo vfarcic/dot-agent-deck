@@ -11,7 +11,7 @@ export const HOST_TITLE = "Host of this deck";
 export const HOST_SUBTITLE = "The machine this deck's daemon runs on";
 const HOST_UNKNOWN = "unknown";
 export const HOST_NOT_AVAILABLE = "Host metrics are not available from this deck.";
-export const HOST_NOT_AVAILABLE_WHY = "Its daemon is an older version, or runs on Windows.";
+export const HOST_NOT_AVAILABLE_WHY = "Its daemon is an older version.";
 /** The deck header's host button text. */
 export const HOST_BUTTON_TEXT = "Host";
 /** PR #1672 — the popover's X: its accessible name and tooltip. */

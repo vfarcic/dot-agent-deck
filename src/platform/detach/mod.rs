@@ -6,6 +6,10 @@
 //! uses `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` creation flags, `NUL`
 //! stdin, and `CREATE_BREAKAWAY_FROM_JOB` when the launcher sits inside a
 //! kill-on-job-close Job Object.
+//!
+//! That process group has a cost on Windows: a process that heads one ignores
+//! Ctrl-C, and whatever it starts inherits that, agents and their programs
+//! included. [`accept_ctrl_c`] undoes it in the daemon.
 
 #[cfg(unix)]
 mod unix;
@@ -13,6 +17,10 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub use unix::{spawn_daemon_serve_detached_with_exe, spawn_daemon_serve_detached_without_env};
+pub use unix::{
+    accept_ctrl_c, spawn_daemon_serve_detached_with_exe, spawn_daemon_serve_detached_without_env,
+};
 #[cfg(windows)]
-pub use windows::{spawn_daemon_serve_detached_with_exe, spawn_daemon_serve_detached_without_env};
+pub use windows::{
+    accept_ctrl_c, spawn_daemon_serve_detached_with_exe, spawn_daemon_serve_detached_without_env,
+};

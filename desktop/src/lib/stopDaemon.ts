@@ -55,10 +55,10 @@ export function stopDaemonConfirmCopy(connection: ConnectionView): { title: stri
  * PRD #1790 review R10 — a refused Stop daemon as its dialog shows it, the
  * TUI's Stop refusal line for line: {@link STOP_REFUSED_TITLE}, the daemon's
  * summary, one line per agent that holds the stop up, and
- * {@link STOP_ANYWAY_HINT}. `undefined` for any other failure, which the
+ * {@link STOP_ANYWAY_HINT} or the crate's own hint. `undefined` for any other failure, which the
  * caller reports as it did.
  */
 export function stopRefusalFrom(cause: unknown): ConfirmRefusal | undefined {
   if (!(cause instanceof StopRefusedError)) return undefined;
-  return { title: STOP_REFUSED_TITLE, summary: cause.summary, lines: cause.heldBy, hint: STOP_ANYWAY_HINT };
+  return { title: STOP_REFUSED_TITLE, summary: cause.summary, lines: cause.heldBy, hint: cause.hint ?? STOP_ANYWAY_HINT };
 }

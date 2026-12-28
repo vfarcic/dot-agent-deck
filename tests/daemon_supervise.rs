@@ -10,6 +10,8 @@
 //!
 //! Fast tier, because `build-windows` runs no other: no PTY and no agent.
 
+#[path = "support/process_identity.rs"]
+mod process_identity;
 // Issue #322: fast-tier and does not link `tests/common/lib.rs`, so the
 // crate's temp-root resolver is `#[path]`-included instead.
 #[path = "../src/test_temp.rs"]
@@ -22,6 +24,7 @@ use std::time::{Duration, Instant};
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery, RestartDaemonRequest};
 use dot_agent_deck::daemon_protocol::{RestartDaemonReply, RestartSuccessor};
 use dot_agent_deck::daemon_supervise::RESTART_DELAY;
+use process_identity::Process;
 use spec::spec;
 
 /// How long a daemon may take to start or to go away. Generous: a debug build
@@ -76,13 +79,13 @@ impl Supervised {
         supervised
     }
 
-    /// The pid of the daemon that answers at the endpoint.
-    fn serving_pid(&self) -> Option<u32> {
+    /// The daemon that answers at the endpoint, or `None` when none does.
+    fn serving(&self) -> Option<Process> {
         self.runtime.block_on(async {
             let stream = dot_agent_deck::platform::ipc::IpcStream::connect(&self.attach)
                 .await
                 .ok()?;
-            dot_agent_deck::platform::peercred::peer_pid(&stream).ok()
+            Process::of(dot_agent_deck::platform::peercred::peer_pid(&stream).ok()?)
         })
     }
 
@@ -102,12 +105,12 @@ impl Supervised {
             .map(|hello| hello.supervised)
     }
 
-    /// Wait for another daemon than `old` to answer, and return its pid.
-    fn wait_for_a_new_daemon(&self, old: u32, after: &str) -> u32 {
+    /// Wait for another daemon than `old` to answer, and return it.
+    fn wait_for_a_new_daemon(&self, old: Process, after: &str) -> Process {
         let mut new = None;
         assert!(
             wait_until(WAIT, || {
-                new = self.serving_pid().filter(|pid| *pid != old);
+                new = self.serving().filter(|process| *process != old);
                 new.is_some() && self.hello_supervised() == Some(true)
             }),
             "no new daemon was started after {after}"
@@ -133,7 +136,7 @@ impl Supervised {
         let deadline = Instant::now() + RESTART_DELAY + STAYS_STOPPED;
         while Instant::now() < deadline {
             assert_eq!(
-                self.serving_pid(),
+                self.serving(),
                 None,
                 "a daemon is running again after {after}"
             );
@@ -154,8 +157,8 @@ impl Drop for Supervised {
         // The supervisor first, so it cannot answer the daemon's end.
         let _ = self.supervisor.kill();
         let _ = self.supervisor.wait();
-        if let Some(pid) = self.serving_pid() {
-            end_from_outside(pid);
+        if let Some(daemon) = self.serving() {
+            end_from_outside(daemon.pid);
         }
     }
 }
@@ -249,8 +252,8 @@ fn end_from_outside(pid: u32) {
 fn service_010_supervise_restarts_after_a_kill_and_an_upgrade_and_stops_on_daemon_stop() {
     let mut supervised = Supervised::start();
 
-    let first = supervised.serving_pid().expect("a daemon is serving");
-    end_from_outside(first);
+    let first = supervised.serving().expect("a daemon is serving");
+    end_from_outside(first.pid);
     let second = supervised.wait_for_a_new_daemon(first, "the daemon was killed");
 
     let reply = supervised
@@ -292,7 +295,7 @@ fn service_011_a_forced_stop_that_terminates_the_daemon_stays_stopped() {
     use dot_agent_deck::daemon_client::LocalEndpoint;
 
     let mut supervised = Supervised::start();
-    let pid = supervised.serving_pid().expect("a daemon is serving");
+    let pid = supervised.serving().expect("a daemon is serving").pid;
     // `daemon stop` holds this pin from its `Hello` to the end, too.
     let pinned = dot_agent_deck::platform::proc::pin_process(pid)
         .expect("pin the daemon")

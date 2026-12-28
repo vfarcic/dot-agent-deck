@@ -1,11 +1,3 @@
-// PRD #42 M8: the mock attach servers here bind Unix-domain sockets
-// (tokio::net::UnixListener/UnixStream) and set 0o600 socket perms via
-// PermissionsExt, so this suite is Unix-only at the source level.
-// `#![cfg(unix)]` makes the crate empty on Windows so the cross-platform test
-// build compiles; on Unix every test still runs exactly as before. A named-pipe
-// port of this harness for Windows is tracked by #164 (M10).
-#![cfg(unix)]
-
 //! PRD #76 M2.x — TUI session-list rehydration on bootstrap.
 //!
 //! The bug: in external-daemon mode the TUI never queried the daemon for
@@ -24,8 +16,6 @@
 //!     (the user can retry by reconnecting);
 //!   - race: an agent terminates between `list_agents` and `attach` — the
 //!     missing one is skipped, the rest still attach.
-
-#![cfg(unix)]
 
 // Issue #322. This crate is fast-tier and deliberately does NOT link
 // `tests/common/lib.rs`; pulling the PTY harness in would duplicate its ~530
@@ -55,22 +45,22 @@ fn approve(dir: &std::path::Path) {
 #[path = "common/child_lifetime_bound.rs"]
 mod child_lifetime_bound;
 
+#[cfg(unix)]
 #[path = "common/hook_capability.rs"]
 mod hook_capability;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dot_agent_deck::platform::ipc::{IpcListener, IpcStream};
 use tempfile::TempDir;
-use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinHandle;
 
 use chrono::Utc;
 use dot_agent_deck::agent_pty::{
-    AgentPtyRegistry, AgentRecord, DISPLAY_NAME_MAX_LEN, DOT_AGENT_DECK_AGENT_ID,
-    DOT_AGENT_DECK_PANE_ID, SpawnOptions, TabMembership,
+    AgentPtyRegistry, AgentRecord, DISPLAY_NAME_MAX_LEN, DOT_AGENT_DECK_PANE_ID, SpawnOptions,
+    TabMembership,
 };
 use dot_agent_deck::daemon::{Daemon, run_daemon_with};
 use dot_agent_deck::daemon_client::{DaemonClient, StartAgentOptions};
@@ -98,6 +88,41 @@ use std::sync::atomic::AtomicUsize;
 // can't inherit a 0o600 dir during that window.
 static HARNESS_BIND_LOCK: Mutex<()> = Mutex::new(());
 
+/// The endpoint `name` of the daemon whose files are in `dir`: a socket there,
+/// or on Windows a pipe named after it.
+fn endpoint(dir: &TempDir, name: &str) -> PathBuf {
+    #[cfg(unix)]
+    return dir.path().join(name);
+    #[cfg(windows)]
+    {
+        let unique = dir.path().file_name().unwrap().to_string_lossy();
+        format!(r"\\.\pipe\dot-agent-deck-{unique}-{name}").into()
+    }
+}
+
+/// Serve a mock daemon on `path`, for this account alone.
+fn bind_mock(path: &Path) -> IpcListener {
+    let listener = IpcListener::bind(path).expect("bind mock attach endpoint");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    listener
+}
+
+/// A pane's command that runs for half a minute.
+#[cfg(unix)]
+const SLEEPS: &str = "sh -c 'sleep 30'";
+#[cfg(windows)]
+const SLEEPS: &str = "ping -n 31 127.0.0.1";
+
+/// A pane's command that runs until the pane closes.
+#[cfg(unix)]
+const WAITS: &str = "cat";
+#[cfg(windows)]
+const WAITS: &str = "findstr x";
+
 struct Server {
     _dir: TempDir,
     path: PathBuf,
@@ -111,6 +136,7 @@ impl Drop for Server {
     }
 }
 
+#[cfg(unix)]
 const CLI_REHYDRATION_PANE: &str = "live-cli-rehydrate-pane-53d9a7";
 
 /// Full in-process daemon used only by `session/live/011`: unlike this file's
@@ -118,9 +144,11 @@ const CLI_REHYDRATION_PANE: &str = "live-cli-rehydrate-pane-53d9a7";
 /// `agent-event` CLI and the attach socket consumed by a fresh TUI hydrate.
 struct AgentEventDaemon {
     _dir: TempDir,
+    #[cfg_attr(not(unix), allow(dead_code))] // Read by `session/live/011`.
     hook_path: PathBuf,
     attach_path: PathBuf,
     registry: Arc<AgentPtyRegistry>,
+    #[cfg_attr(not(unix), allow(dead_code))] // Read by `session/live/011`.
     event_tx: tokio::sync::broadcast::Sender<BroadcastMsg>,
     state: SharedState,
     handle: JoinHandle<()>,
@@ -140,8 +168,8 @@ async fn start_agent_event_daemon() -> AgentEventDaemon {
     child_lifetime_bound::arm();
 
     let dir = test_temp::tempdir().expect("allocate real-agent-event daemon tempdir");
-    let hook_path = dir.path().join("hook.sock");
-    let attach_path = dir.path().join("attach.sock");
+    let hook_path = endpoint(&dir, "hook.sock");
+    let attach_path = endpoint(&dir, "attach.sock");
     let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
     let daemon = Daemon::with_attach(state.clone(), attach_path.clone())
         .with_idle_shutdown(None)
@@ -155,8 +183,8 @@ async fn start_agent_event_daemon() -> AgentEventDaemon {
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let hook_ready = tokio::net::UnixStream::connect(&hook_path).await.is_ok();
-        let attach_ready = tokio::net::UnixStream::connect(&attach_path).await.is_ok();
+        let hook_ready = IpcStream::connect(&hook_path).await.is_ok();
+        let attach_ready = IpcStream::connect(&attach_path).await.is_ok();
         if hook_ready && attach_ready {
             break;
         }
@@ -182,6 +210,7 @@ async fn start_agent_event_daemon() -> AgentEventDaemon {
 
 /// Run the real lifecycle CLI with exactly the pane/agent identity a daemon
 /// injects, then await its daemon broadcast so hydration cannot race ingestion.
+#[cfg(unix)]
 async fn run_real_agent_event(
     daemon: &AgentEventDaemon,
     pane_id: &str,
@@ -206,7 +235,10 @@ async fn run_real_agent_event(
             .env("HOME", &cwd)
             .env("DOT_AGENT_DECK_SOCKET", &hook_path)
             .env(DOT_AGENT_DECK_PANE_ID, &pane_id_owned)
-            .env(DOT_AGENT_DECK_AGENT_ID, &agent_id_owned)
+            .env(
+                dot_agent_deck::agent_pty::DOT_AGENT_DECK_AGENT_ID,
+                &agent_id_owned,
+            )
             .env("DOT_AGENT_DECK_PANE_CAPABILITY", token)
             .output()
             .expect("run real agent-event CLI for reconnect")
@@ -248,7 +280,7 @@ async fn start_real_server() -> Server {
     let (dir, path, listener) = {
         let _g = HARNESS_BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = test_temp::tempdir().unwrap();
-        let path = dir.path().join("attach.sock");
+        let path = endpoint(&dir, "attach.sock");
         let listener = bind_attach_listener(&path).expect("bind attach listener");
         (dir, path, listener)
     };
@@ -280,7 +312,7 @@ async fn start_server_with_state(
     let (dir, path, listener) = {
         let _g = HARNESS_BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = test_temp::tempdir().unwrap();
-        let path = dir.path().join("attach.sock");
+        let path = endpoint(&dir, "attach.sock");
         let listener = bind_attach_listener(&path).expect("bind attach listener");
         (dir, path, listener)
     };
@@ -368,7 +400,7 @@ async fn start_dummy_server_on(
     let (dir, path, listener) = {
         let _g = HARNESS_BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = test_temp::tempdir().unwrap();
-        let path = dir.path().join("attach.sock");
+        let path = endpoint(&dir, "attach.sock");
         let listener = bind_attach_listener(&path).expect("bind attach listener");
         (dir, path, listener)
     };
@@ -457,7 +489,7 @@ async fn hydrate_creates_panes_for_existing_agents() {
     for i in 0..3 {
         let id = client
             .start_agent(StartAgentOptions {
-                command: Some(format!("sh -c 'echo HYDRATE_MARKER_{i}; sleep 30'")),
+                command: Some(format!("echo HYDRATE_MARKER_{i}&& {SLEEPS}")),
                 ..Default::default()
             })
             .await
@@ -572,7 +604,7 @@ async fn hydrate_reports_list_agents_failure() {
     // failure as an empty daemon either: it answers `None` (PR #2660 review,
     // journal/restore/252), and the user can reconnect.
     let dir = test_temp::tempdir().unwrap();
-    let missing = dir.path().join("does-not-exist.sock");
+    let missing = endpoint(&dir, "does-not-exist.sock");
 
     let ctrl = Arc::new(EmbeddedPaneController::new(
         missing,
@@ -604,9 +636,9 @@ async fn hydrate_reports_list_agents_failure() {
 /// `AttachStream` for one of them. Mirrors the real daemon's response shape
 /// so the controller's `attach` call surfaces a typed `Server` error rather
 /// than a malformed-frame error.
-async fn run_partial_attach_server(listener: UnixListener) {
+async fn run_partial_attach_server(listener: IpcListener) {
     loop {
-        let (mut stream, _) = match listener.accept().await {
+        let mut stream = match listener.accept().await {
             Ok(s) => s,
             Err(_) => return,
         };
@@ -658,7 +690,7 @@ async fn run_partial_attach_server(listener: UnixListener) {
     }
 }
 
-async fn write_resp(s: &mut UnixStream, resp: &AttachResponse) -> std::io::Result<()> {
+async fn write_resp(s: &mut IpcStream, resp: &AttachResponse) -> std::io::Result<()> {
     let payload = serde_json::to_vec(resp).expect("AttachResponse must serialize");
     write_frame(s, KIND_RESP, &payload).await
 }
@@ -677,7 +709,7 @@ async fn hydrate_preserves_pane_id_from_agent_env() {
     let pane_env = "pane-from-env-7";
     let agent_id = client
         .start_agent(StartAgentOptions {
-            command: Some("sh -c 'sleep 30'".into()),
+            command: Some(SLEEPS.into()),
             env: vec![("DOT_AGENT_DECK_PANE_ID".to_string(), pane_env.to_string())],
             ..Default::default()
         })
@@ -717,9 +749,9 @@ async fn hydrate_preserves_pane_id_from_agent_env() {
 /// Mock that mimics an older daemon: replies to ListAgents with the legacy
 /// `agents` field only (no `agent_records`). Verifies that a newer client
 /// stays forward-compatible — pane hydrates with an allocated id, no panic.
-async fn run_legacy_list_server(listener: UnixListener) {
+async fn run_legacy_list_server(listener: IpcListener) {
     loop {
-        let (mut stream, _) = match listener.accept().await {
+        let mut stream = match listener.accept().await {
             Ok(s) => s,
             Err(_) => return,
         };
@@ -773,9 +805,8 @@ async fn hydrate_falls_back_to_allocated_id_for_legacy_daemon() {
     let (dir, path, listener) = {
         let _g = HARNESS_BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = test_temp::tempdir().unwrap();
-        let path = dir.path().join("attach.sock");
-        let listener = UnixListener::bind(&path).expect("bind mock attach socket");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let path = endpoint(&dir, "attach.sock");
+        let listener = bind_mock(&path);
         (dir, path, listener)
     };
     let server_handle = tokio::spawn(async move {
@@ -822,9 +853,9 @@ async fn hydrate_falls_back_to_allocated_id_for_legacy_daemon() {
 /// Mock that accepts the ListAgents REQ and never replies. Used to verify
 /// the hydration list-call timeout path: the controller must give up and
 /// return an empty hydration rather than blocking TUI startup forever.
-async fn run_silent_list_server(listener: UnixListener) {
+async fn run_silent_list_server(listener: IpcListener) {
     loop {
-        let (mut stream, _) = match listener.accept().await {
+        let mut stream = match listener.accept().await {
             Ok(s) => s,
             Err(_) => return,
         };
@@ -847,9 +878,8 @@ async fn hydrate_reports_list_agents_timeout() {
     let (dir, path, listener) = {
         let _g = HARNESS_BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = test_temp::tempdir().unwrap();
-        let path = dir.path().join("attach.sock");
-        let listener = UnixListener::bind(&path).expect("bind mock attach socket");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let path = endpoint(&dir, "attach.sock");
+        let listener = bind_mock(&path);
         (dir, path, listener)
     };
     let server_handle = tokio::spawn(async move {
@@ -891,9 +921,8 @@ async fn hydrate_skips_agent_that_disappears_between_list_and_attach() {
     let (dir, path, listener) = {
         let _g = HARNESS_BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = test_temp::tempdir().unwrap();
-        let path = dir.path().join("attach.sock");
-        let listener = UnixListener::bind(&path).expect("bind mock attach socket");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let path = endpoint(&dir, "attach.sock");
+        let listener = bind_mock(&path);
         (dir, path, listener)
     };
     let server_handle = tokio::spawn(async move {
@@ -953,7 +982,7 @@ async fn hydrate_drops_oversize_pane_id_env_at_capture() {
     let oversize: String = "a".repeat(200);
     let agent_id = client
         .start_agent(StartAgentOptions {
-            command: Some("sh -c 'sleep 30'".into()),
+            command: Some(SLEEPS.into()),
             env: vec![("DOT_AGENT_DECK_PANE_ID".to_string(), oversize.clone())],
             ..Default::default()
         })
@@ -1017,7 +1046,7 @@ async fn hydrate_drops_control_char_pane_id_env_at_capture() {
     let poison = "pane\x1b[31mctl";
     let agent_id = client
         .start_agent(StartAgentOptions {
-            command: Some("sh -c 'sleep 30'".into()),
+            command: Some(SLEEPS.into()),
             env: vec![("DOT_AGENT_DECK_PANE_ID".to_string(), poison.to_string())],
             ..Default::default()
         })
@@ -1087,7 +1116,7 @@ async fn duplicate_pane_id_env_is_rejected_at_spawn_time() {
     let shared_pane_env = "shared-pane-id";
     let agent_a = client
         .start_agent(StartAgentOptions {
-            command: Some("sh -c 'sleep 30'".into()),
+            command: Some(SLEEPS.into()),
             env: vec![(
                 "DOT_AGENT_DECK_PANE_ID".to_string(),
                 shared_pane_env.to_string(),
@@ -1099,7 +1128,7 @@ async fn duplicate_pane_id_env_is_rejected_at_spawn_time() {
 
     let err = client
         .start_agent(StartAgentOptions {
-            command: Some("sh -c 'sleep 30'".into()),
+            command: Some(SLEEPS.into()),
             env: vec![(
                 "DOT_AGENT_DECK_PANE_ID".to_string(),
                 shared_pane_env.to_string(),
@@ -1146,7 +1175,7 @@ async fn hydrate_preserves_agent_type_end_to_end() {
 
     let agent_id = client
         .start_agent(StartAgentOptions {
-            command: Some("sh -c 'sleep 30'".into()),
+            command: Some(SLEEPS.into()),
             agent_type: Some(AgentType::ClaudeCode),
             ..Default::default()
         })
@@ -1218,7 +1247,7 @@ async fn hydrate_preserves_agent_type_end_to_end_opencode() {
 
     let agent_id = client
         .start_agent(StartAgentOptions {
-            command: Some("sh -c 'sleep 30'".into()),
+            command: Some(SLEEPS.into()),
             agent_type: Some(AgentType::OpenCode),
             ..Default::default()
         })
@@ -1321,7 +1350,7 @@ async fn dead_role_stays_visible_on_reconnect_as_placeholder_card() {
         let pane_env = format!("pane-{role_name}");
         let id = client
             .start_agent(StartAgentOptions {
-                command: Some("sh -c 'sleep 30'".to_string()),
+                command: Some(SLEEPS.to_string()),
                 cwd: Some(cwd.clone()),
                 display_name: Some((*role_name).to_string()),
                 env: vec![("DOT_AGENT_DECK_PANE_ID".to_string(), pane_env)],
@@ -1529,7 +1558,7 @@ async fn route_002_reattach_rebuilds_two_same_cwd_orchestration_tabs_inner() {
         for (role_index, role_name) in role_names.iter().enumerate() {
             let id = client
                 .start_agent(StartAgentOptions {
-                    command: Some("sh -c 'sleep 30'".to_string()),
+                    command: Some(SLEEPS.to_string()),
                     cwd: Some(cwd.clone()),
                     display_name: Some(format!("{tab_tag}-{role_name}")),
                     env: vec![(
@@ -1835,8 +1864,8 @@ impl dot_agent_deck::scheduler::Notifier for LoudNotifier {
 fn dispatch_orchestration_config(name: &str) -> String {
     format!(
         "[[orchestrations]]\nname = \"{name}\"\n\n\
-         [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"sh -c 'sleep 30'\"\nstart = true\n\n\
-         [[orchestrations.roles]]\nname = \"coder\"\ncommand = \"sh -c 'sleep 30'\"\n"
+         [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"{SLEEPS}\"\nstart = true\n\n\
+         [[orchestrations.roles]]\nname = \"coder\"\ncommand = \"{SLEEPS}\"\n"
     )
 }
 
@@ -1961,7 +1990,7 @@ async fn dispatch_005_a_dispatched_orchestration_keeps_its_tab_label_across_reat
     for (role_index, role_name) in ["orchestrator", "coder"].iter().enumerate() {
         let id = client
             .start_agent(StartAgentOptions {
-                command: Some("sh -c 'sleep 30'".to_string()),
+                command: Some(SLEEPS.to_string()),
                 cwd: Some(interactive_cwd.clone()),
                 display_name: Some((*role_name).to_string()),
                 env: vec![(
@@ -2201,7 +2230,7 @@ async fn hydrate_sizes_parser_to_daemon_reported_pty_dims() {
     // / `record.cols` through `parser_init_dims` into `vt100::Parser::new`.
     let agent_id = client
         .start_agent(StartAgentOptions {
-            command: Some("sh -c 'sleep 30'".into()),
+            command: Some(SLEEPS.into()),
             rows: 40,
             cols: 120,
             ..Default::default()
@@ -2301,7 +2330,7 @@ async fn restore_007_warm_daemon_hydrates_orchestration_roles_in_order_inner() {
         let pane_env = format!("pane-{role_name}");
         let id = client
             .start_agent(StartAgentOptions {
-                command: Some("sh -c 'sleep 30'".to_string()),
+                command: Some(SLEEPS.to_string()),
                 cwd: Some(cwd.clone()),
                 display_name: Some((*role_name).to_string()),
                 env: vec![("DOT_AGENT_DECK_PANE_ID".to_string(), pane_env)],
@@ -2445,7 +2474,7 @@ async fn live_002_list_agents_attaches_live_snapshot_inner() {
     // case the PRD fixes. The event-derived type below must override it.
     let agent_id = registry
         .spawn_agent(SpawnOptions {
-            command: Some("sleep 30"),
+            command: Some(SLEEPS),
             env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
             agent_type: None,
             ..SpawnOptions::default()
@@ -2570,7 +2599,7 @@ async fn live_015_list_agents_reports_the_binary_the_daemon_resolved_inner() {
     // the two disagree and the reply has to pick the same one for both columns.
     let typed_id = registry
         .spawn_agent(SpawnOptions {
-            command: Some("sleep 30"),
+            command: Some(SLEEPS),
             env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
             agent_type: Some(AgentType::Codex),
             ..SpawnOptions::default()
@@ -2579,7 +2608,7 @@ async fn live_015_list_agents_reports_the_binary_the_daemon_resolved_inner() {
     // No identity at all — the pane the registry can name no binary for.
     let untyped_id = registry
         .spawn_agent(SpawnOptions {
-            command: Some("sleep 30"),
+            command: Some(SLEEPS),
             env: vec![(
                 DOT_AGENT_DECK_PANE_ID.to_string(),
                 "pane-cli-name-2".to_string(),
@@ -2605,7 +2634,7 @@ async fn live_015_list_agents_reports_the_binary_the_daemon_resolved_inner() {
     // PRD #2875: the record as it travels — read raw, so a field the typed
     // client no longer knows still shows — names its binary and carries no
     // prompt keys, which PRD #2875 removed with the reader they served.
-    let mut raw = UnixStream::connect(&path).await.expect("connect raw");
+    let mut raw = IpcStream::connect(&path).await.expect("connect raw");
     write_frame(&mut raw, KIND_REQ, br#"{"op":"list-agents"}"#)
         .await
         .expect("write raw list-agents");
@@ -2708,7 +2737,7 @@ async fn live_003_join_picks_newest_last_activity_inner() {
     let pane = "pane-dup";
     let agent_id = registry
         .spawn_agent(SpawnOptions {
-            command: Some("sleep 30"),
+            command: Some(SLEEPS),
             env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
             agent_type: None,
             ..SpawnOptions::default()
@@ -2812,7 +2841,7 @@ async fn live_004_hydrated_session_seeds_from_live_snapshot_with_fallback_inner(
     let pane_a = "pane-live-a";
     let agent_a = client
         .start_agent(StartAgentOptions {
-            command: Some("sh -c 'sleep 30'".into()),
+            command: Some(SLEEPS.into()),
             agent_type: None,
             env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_a.to_string())],
             ..Default::default()
@@ -2825,7 +2854,7 @@ async fn live_004_hydrated_session_seeds_from_live_snapshot_with_fallback_inner(
     let pane_b = "pane-bare-b";
     let agent_b = client
         .start_agent(StartAgentOptions {
-            command: Some("sh -c 'sleep 30'".into()),
+            command: Some(SLEEPS.into()),
             agent_type: Some(AgentType::OpenCode),
             env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_b.to_string())],
             ..Default::default()
@@ -3162,9 +3191,9 @@ fn has_control_bytes(s: &str) -> bool {
 /// TUI-side `list_agents` boundary must scrub control bytes from AND
 /// length-clamp every one of these strings before they can corrupt a rebuilt
 /// card — not just the `first_prompts` entries.
-async fn run_hostile_live_list_server(listener: UnixListener) {
+async fn run_hostile_live_list_server(listener: IpcListener) {
     loop {
-        let (mut stream, _) = match listener.accept().await {
+        let mut stream = match listener.accept().await {
             Ok(s) => s,
             Err(_) => return,
         };
@@ -3301,9 +3330,8 @@ async fn live_007_list_agents_sanitizes_and_clamps_hostile_live_snapshot_inner()
     let (dir, path, listener) = {
         let _g = HARNESS_BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = test_temp::tempdir().unwrap();
-        let path = dir.path().join("attach.sock");
-        let listener = UnixListener::bind(&path).expect("bind mock attach socket");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let path = endpoint(&dir, "attach.sock");
+        let listener = bind_mock(&path);
         (dir, path, listener)
     };
     let server_handle = tokio::spawn(async move {
@@ -3604,6 +3632,7 @@ fn live_010_rehydrate_preserves_history_and_view_only_writability() {
 }
 
 /// Scenario: Spawn a managed pane through the daemon attach API, drive it to `Thinking` through the real `agent-event --type running` CLI with the daemon-injected pane and agent ids, then hydrate a fresh TUI controller. Assert the rebuilt card restores `Thinking` rather than falling back to the bare `Idle` placeholder.
+#[cfg(unix)] // Its stand-in hands its token on through `sh`.
 #[spec("session/live/011")]
 #[test]
 fn live_011_real_agent_event_cli_status_survives_reconnect() {
@@ -3615,6 +3644,7 @@ fn live_011_real_agent_event_cli_status_survives_reconnect() {
     rt.block_on(live_011_real_agent_event_cli_status_survives_reconnect_inner());
 }
 
+#[cfg(unix)]
 async fn live_011_real_agent_event_cli_status_survives_reconnect_inner() {
     let daemon = start_agent_event_daemon().await;
     let cwd = test_temp::tempdir().expect("allocate real-agent-event pane cwd");
@@ -3746,7 +3776,7 @@ fn live_017_diagnostic_hydration_log_names_the_absorbed_step() {
         .expect("build hydration-log control runtime");
     let dir = test_temp::tempdir().expect("allocate hydration-log control tempdir");
     let controller =
-        EmbeddedPaneController::new(dir.path().join("absent.sock"), rt.handle().clone());
+        EmbeddedPaneController::new(endpoint(&dir, "absent.sock"), rt.handle().clone());
     let log = Arc::new(Mutex::new(Vec::new()));
     let hydrated = tracing::subscriber::with_default(hydration_log_subscriber(log.clone()), || {
         controller.hydrate_from_daemon()
@@ -3782,7 +3812,7 @@ fn live_017_diagnostic_registry_labels_live_and_retained_exited_records() {
     let _guard = rt.enter();
     let live = registry
         .spawn_agent(SpawnOptions {
-            command: Some("cat"),
+            command: Some(WAITS),
             ..SpawnOptions::default()
         })
         .expect("spawn live diagnostic control");
@@ -3853,21 +3883,21 @@ impl Drop for HydrationTrace {
 
 impl HydrationTrace {
     async fn start(daemon: &AgentEventDaemon) -> Self {
-        let path = daemon._dir.path().join("trace.sock");
-        let listener = UnixListener::bind(&path).expect("bind test-only hydration observer");
+        let path = endpoint(&daemon._dir, "trace.sock");
+        let listener = IpcListener::bind(&path).expect("bind test-only hydration observer");
         let entries = Arc::new(Mutex::new(Vec::new()));
         let transcript = entries.clone();
         let target = daemon.attach_path.clone();
         let registry = daemon.registry.clone();
         let handle = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
-            while let Ok((mut downstream, _)) = listener.accept().await {
+            while let Ok(mut downstream) = listener.accept().await {
                 let target = target.clone();
                 let transcript = transcript.clone();
                 let registry = registry.clone();
                 connections.spawn(async move {
                     let result: std::io::Result<()> = async {
-                        let mut upstream = UnixStream::connect(target).await?;
+                        let mut upstream = IpcStream::connect(&target).await?;
                         while let Some((kind, request)) = read_frame(&mut downstream).await? {
                             let parsed = serde_json::from_slice::<AttachRequest>(&request);
                             let listing = matches!(&parsed, Ok(AttachRequest::ListAgents));
@@ -3940,7 +3970,7 @@ async fn live_017_reconnect_adopts_the_daemons_pane_generation_inner() {
     let client = DaemonClient::new(daemon.attach_path.clone());
     let agent_id = client
         .start_agent(StartAgentOptions {
-            command: Some("cat".to_string()),
+            command: Some(WAITS.to_string()),
             cwd: Some(cwd.path().to_string_lossy().into_owned()),
             env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), PANE.to_string())],
             agent_type: Some(AgentType::Codex),

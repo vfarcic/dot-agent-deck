@@ -157,11 +157,12 @@ impl TunnelLease {
 /// derived from ssh's raw stderr rather than re-deriving it from scrubbed
 /// text. A caller that only has a banner to fill wants a sentence, and gets one
 /// from [`Display`].
-#[cfg(unix)]
 #[derive(Debug)]
 pub(crate) enum AcquireError {
     /// The tunnel itself refused. Boxed because `TunnelError` is much the
-    /// larger arm and `clippy::result_large_err` would otherwise object.
+    /// larger arm and `clippy::result_large_err` would otherwise object. Unix
+    /// only, as the tunnel is.
+    #[cfg(unix)]
     Tunnel(Box<dot_agent_deck::remote_tunnel::TunnelError>),
     /// Everything before the tunnel could be attempted: no `ssh` program on
     /// this machine, or a blocking task that did not come back. Neither says
@@ -169,10 +170,10 @@ pub(crate) enum AcquireError {
     Local(String),
 }
 
-#[cfg(unix)]
 impl std::fmt::Display for AcquireError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(unix)]
             Self::Tunnel(error) => error.fmt(f),
             Self::Local(message) => f.write_str(message),
         }
@@ -599,10 +600,13 @@ pub(crate) struct EndpointTunnels {
 
 #[cfg(not(unix))]
 impl EndpointTunnels {
-    pub(crate) async fn acquire(&self, endpoint: &Endpoint) -> Result<Arc<TunnelLease>, String> {
+    pub(crate) async fn acquire(
+        &self,
+        endpoint: &Endpoint,
+    ) -> Result<Arc<TunnelLease>, AcquireError> {
         let address = endpoint
             .connect_address()
-            .map_err(|error| error.to_string())?
+            .map_err(|error| AcquireError::Local(error.to_string()))?
             .to_path_buf();
         let key = endpoint.identity();
         let mut tunnels = self.tunnels.lock().await;

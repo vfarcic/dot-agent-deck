@@ -1,9 +1,7 @@
 //! Restart promises and stop refusals when launcher decisions cannot be
 //! persisted or finish out of order, and restart forecasts that account for
 //! every slot automatic startup spends.
-#![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 
 use dot_agent_deck::agent_pty::{AgentPtyRegistry, DOT_AGENT_DECK_PANE_ID, SpawnOptions};
@@ -30,6 +28,69 @@ ctor::declarative::ctor! {
         // SAFETY: pin this test binary's setting before libtest or a Tokio
         // runtime can start threads that read the process environment.
         unsafe { std::env::set_var(auto_restore::AUTO_RESTORE_ENV, "1") };
+    }
+}
+
+/// A pane's command that runs until the pane closes.
+#[cfg(unix)]
+const WAITS: &str = "exec /bin/cat";
+#[cfg(windows)]
+const WAITS: &str = "findstr x";
+
+/// A search path with nothing but the system's programs.
+fn system_path() -> String {
+    #[cfg(unix)]
+    return "/usr/bin:/bin".into();
+    #[cfg(windows)]
+    format!(r"{}\System32", std::env::var("SystemRoot").unwrap())
+}
+
+/// While held, no launch record can be replaced, and each can be read: the
+/// folder takes no new file, or on Windows each record is open without the
+/// right to delete it.
+struct RecordsHeld {
+    #[cfg(unix)]
+    folder: (std::path::PathBuf, std::fs::Permissions),
+    #[cfg(windows)]
+    _records: Vec<std::fs::File>,
+}
+
+impl RecordsHeld {
+    #[cfg(unix)]
+    fn new(folder: &std::path::Path) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let before = std::fs::metadata(folder).unwrap().permissions();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        Self {
+            folder: (folder.into(), before),
+        }
+    }
+
+    #[cfg(windows)]
+    fn new(folder: &std::path::Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let records = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .map(|path| {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ)
+                    .open(path)
+                    .unwrap()
+            })
+            .collect();
+        Self { _records: records }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RecordsHeld {
+    fn drop(&mut self) {
+        let (folder, before) = &self.folder;
+        std::fs::set_permissions(folder, before.clone()).unwrap();
     }
 }
 
@@ -65,13 +126,13 @@ impl Fixture {
         let agent = self
             .registry
             .spawn_agent(SpawnOptions {
-                command: Some("exec /bin/cat"),
+                command: Some(WAITS),
                 cwd: self.root.path().to_str(),
                 display_name: Some("surviving shell"),
                 env: vec![
                     (DOT_AGENT_DECK_PANE_ID.into(), "forecast-pane".into()),
                     ("HOME".into(), self.root.path().display().to_string()),
-                    ("PATH".into(), "/usr/bin:/bin".into()),
+                    ("PATH".into(), system_path()),
                 ],
                 agent_type: Some(AgentType::ClaudeCode),
                 ..SpawnOptions::default()
@@ -155,7 +216,7 @@ impl Drop for Fixture {
     }
 }
 
-/// Scenario: An absolute-path agent is warned after its launch-record directory becomes unwritable, then the directory recovers without another hook decision. The restart forecast and non-forced stop guard must still say its conversation will not come back.
+/// Scenario: An absolute-path agent is warned while its launch record cannot be rewritten, which then ends without another hook decision. The restart forecast and non-forced stop guard must still say its conversation will not come back.
 #[spec("journal/restore/144")]
 #[tokio::test]
 async fn journal_restore_144_a_failed_warning_write_still_blocks_stop() {
@@ -177,21 +238,20 @@ async fn journal_restore_144_a_failed_warning_write_still_blocks_stop() {
     );
 
     let dir = fixture.root.path().join(launch_records::DIR_NAME);
-    let permissions = std::fs::metadata(&dir).unwrap().permissions();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let held = RecordsHeld::new(&dir);
     let mut warned = launch_records::read_all(fixture.root.path())
         .unwrap()
         .remove(0);
     warned.outside_launcher = true;
     let failure = launch_records::write(fixture.root.path(), &warned);
     fixture.persist(&notice);
-    // Restore directory access even if a premise or the regression fails.
-    std::fs::set_permissions(&dir, permissions).unwrap();
-    assert_eq!(
-        failure.unwrap_err().kind(),
-        std::io::ErrorKind::PermissionDenied,
-        "premise: rewriting the readable launch record really failed"
-    );
+    // Writable again even if a premise or the regression fails.
+    drop(held);
+    let failure = failure.expect_err("premise: rewriting the readable launch record really failed");
+    #[cfg(unix)]
+    assert_eq!(failure.kind(), std::io::ErrorKind::PermissionDenied);
+    #[cfg(windows)]
+    eprintln!("rewriting the launch record: {failure}");
     assert!(
         !launch_records::read_all(fixture.root.path()).unwrap()[0].outside_launcher,
         "premise: disk still holds the earlier launch decision"

@@ -1716,16 +1716,15 @@ fn make_schedule_callback(
                         // checks the orchestration it chose against the
                         // approvals here, before anything is started.
                         if let crate::spawn::SpawnTarget::Orchestration { config, .. } = &target
-                            && crate::spawn::refuse_unless_approved(
+                            && let Err(error) = crate::spawn::refuse_unless_approved(
                                 dir,
                                 config,
                                 &req.task_name,
                                 &notifier,
                             )
                             .await
-                            .is_err()
                         {
-                            return;
+                            return Err(error.to_string());
                         }
                         req.resolved_target = Some(target)
                     }
@@ -1738,9 +1737,9 @@ fn make_schedule_callback(
                         );
                         notifier.notify(crate::scheduler::NotifyEvent::SpawnFailed {
                             task: req.task_name.clone(),
-                            message,
+                            message: message.clone(),
                         });
-                        return;
+                        return Err(message);
                     }
                 }
             }
@@ -1748,7 +1747,7 @@ fn make_schedule_callback(
             // it, and closing that pane ends the fire (`fire_settled`, below).
             req.work_id = open_fire_work(&registry, &req.task_name, &req.working_dir);
             let debounce = crate::spawn::reuse_debounce();
-            loop {
+            let result = loop {
                 match crate::spawn::spawn_or_reuse(
                     req.clone(),
                     new_tab_per_fire,
@@ -1761,7 +1760,7 @@ fn make_schedule_callback(
                 )
                 .await
                 {
-                    Ok(()) => break,
+                    Ok(()) => break Ok(()),
                     // PRD #1487 re-check, reviewer R3: refused because a restart
                     // holds the admission freeze. Not a failure of this task, so
                     // it is not reported as one: retried if the restart is called
@@ -1777,22 +1776,29 @@ fn make_schedule_callback(
                                 task = %req.task_name,
                                 "the daemon is going down; this fire is left to its successor"
                             );
-                            break;
+                            break Err("the deck is restarting".to_string());
                         }
                         info!(task = %req.task_name, "restart called off; firing again");
                     }
                     Err(e) => {
                         log_scheduled_spawn_error(&req.task_name, &e);
-                        break;
+                        // PRD #2828: nobody watches a scheduled fire, so the
+                        // refusal is kept for `schedule list` and the
+                        // Schedules manager, as an unapproved one is.
+                        if matches!(e, crate::spawn::SpawnError::OrchestratorContext(_)) {
+                            record_schedule_refusal(&req.task_name, &e.to_string()).await;
+                        }
+                        break Err(e.to_string());
                     }
                 }
-            }
+            };
             // PRD #1889: a fire whose pane still serves it closes with that
             // pane; one that re-posted into an existing pane, opened an
             // orchestration or spawned nothing closes now.
             if let Some(work) = &req.work_id {
                 registry.work().fire_settled(work);
             }
+            result
         })
     })
 }
@@ -1817,6 +1823,16 @@ async fn clear_schedule_refusal(task: &str) {
     let task = task.to_string();
     let _ = tokio::task::spawn_blocking(move || {
         crate::schedule_outcome::OutcomeStore::default_location().clear(&task)
+    })
+    .await;
+}
+
+/// Record that `task`'s fire started nothing, and why, off the runtime's
+/// threads.
+async fn record_schedule_refusal(task: &str, message: &str) {
+    let (task, message) = (task.to_string(), message.to_string());
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::schedule_outcome::OutcomeStore::default_location().record_refusal(&task, &message)
     })
     .await;
 }
@@ -7282,7 +7298,9 @@ async fn typed_prompt_refusal(
             peer,
             root,
             crate::platform::proc::parent_pid_of,
-            crate::platform::proc::executable_of,
+            // Not the deck's own shim: on Windows it stays above the agent,
+            // under the agent's name.
+            crate::telemetry::shim::agent_program_of,
             crate::opencode_mode::arguments_of,
         )
     })
@@ -7306,7 +7324,8 @@ async fn typed_prompt_refusal(
 /// unless that is a JavaScript runtime, which a launcher such as `npx` runs
 /// too. A conversation Claude Code itself moved to a background session is the
 /// pane's own, although its foreground sits above it
-/// ([`claude_background_origin`]). A walk that cannot say answers `false`, as
+/// ([`claude_background_origin`]). A process whose executable `executable_of`
+/// does not give is passed over. A walk that cannot say answers `false`, as
 /// the pin's nesting check does ([`nested_between`]).
 fn prompt_from_nested_agent(
     peer: u32,
@@ -7357,7 +7376,10 @@ fn runs_claude_code(
     let named = |path: &std::path::Path, name: &str| {
         path.file_name().and_then(|file| file.to_str()) == Some(name)
     };
-    if executable_name(exe) == "claude" {
+    let name = executable_name(exe);
+    // What an update on Windows is said to rename a running one to (not
+    // measured). Taken for Claude Code, it can only refuse more.
+    if name == "claude" || name.to_ascii_lowercase().starts_with("claude.exe.old.") {
         return true;
     }
     if exe.parent().is_some_and(|versions| {
@@ -7388,13 +7410,22 @@ fn runs_claude_code(
 /// Whether `exe` runs JavaScript programs, so that it says nothing about which
 /// program a process is.
 fn is_javascript_runtime(exe: &std::path::Path) -> bool {
-    matches!(executable_name(exe), "node" | "nodejs" | "bun" | "deno")
+    matches!(
+        executable_name(exe).as_str(),
+        "node" | "nodejs" | "bun" | "deno"
+    )
 }
 
-/// `exe`'s file name, without what Linux adds for one deleted since.
-fn executable_name(exe: &std::path::Path) -> &str {
+/// `exe`'s file name, without what Linux adds for one deleted since. One with
+/// Windows' `.exe`, which has it in any case, is answered without it and in
+/// lower case.
+fn executable_name(exe: &std::path::Path) -> String {
     let name = exe.file_name().and_then(|name| name.to_str()).unwrap_or("");
-    name.strip_suffix(" (deleted)").unwrap_or(name)
+    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    match name.to_ascii_lowercase().strip_suffix(".exe") {
+        Some(program) => program.to_string(),
+        None => name.to_string(),
+    }
 }
 
 /// Issue #2342: the foreground Claude Code process whose background session
@@ -7498,12 +7529,17 @@ fn waiter_background_origin(
     )
 }
 
-/// Whether `exe` is a POSIX-style shell, by its file name.
+/// Whether `exe` is a shell, by its file name: a POSIX-style one, or with
+/// `.exe` after it, in any case, also one of Windows' own.
 fn is_shell(exe: &std::path::Path) -> bool {
-    matches!(
-        executable_name(exe),
-        "sh" | "dash" | "bash" | "zsh" | "ksh" | "mksh" | "ash" | "fish" | "busybox"
-    )
+    let of_windows = exe
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    match executable_name(exe).as_str() {
+        "sh" | "dash" | "bash" | "zsh" | "ksh" | "mksh" | "ash" | "fish" | "busybox" => true,
+        "cmd" | "powershell" | "pwsh" => of_windows,
+        _ => false,
+    }
 }
 
 /// Audit F3: whether a process strictly between `peer` and `claimed` — one of
@@ -11435,6 +11471,113 @@ mod quota_admission_tests {
         assert_eq!(
             state.sessions["s"].status,
             crate::state::SessionStatus::Blocked
+        );
+    }
+}
+
+/// PRD #2828: [`typed_prompt_refusal`] over real processes, since on Windows the
+/// deck's shim stays above the agent it started.
+#[cfg(all(test, windows))]
+mod typed_prompt_on_windows_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+
+    /// The test's folder, and the programs still to be started, each by the one
+    /// before it.
+    const CHAIN: &str = "DAD_TEST_PROMPT_CHAIN";
+
+    fn start(dir: &Path, programs: &[PathBuf]) -> Child {
+        let module = module_path!().split_once("::").unwrap().1;
+        let rest = std::iter::once(dir).chain(programs[1..].iter().map(PathBuf::as_path));
+        Command::new(&programs[0])
+            .args(["--exact", &format!("{module}::runs_the_next_program")])
+            .arg("--nocapture")
+            .env(CHAIN, std::env::join_paths(rest).unwrap())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Not a test of its own: one program of the chain. The last one says which
+    /// process it is. Each stays until the test ends it.
+    #[test]
+    fn runs_the_next_program() {
+        let Some(chain) = std::env::var_os(CHAIN) else {
+            return;
+        };
+        let chain: Vec<PathBuf> = std::env::split_paths(&chain).collect();
+        let (dir, programs) = chain.split_first().unwrap();
+        let next = (!programs.is_empty()).then(|| start(dir, programs));
+        if next.is_none() {
+            let written = dir.join("hook.tmp");
+            std::fs::write(&written, std::process::id().to_string()).unwrap();
+            std::fs::rename(&written, dir.join("hook")).unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while !dir.join("end").exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(mut next) = next {
+            let _ = next.wait();
+        }
+    }
+
+    struct Running(Child, tempfile::TempDir);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.1.path().join("end"), "");
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The refusal of a prompt whose hook is below `agents`, each a Claude Code
+    /// or the deck's shim for it, under a daemon.
+    async fn refusal_below(agents: &[&str]) -> Option<&'static str> {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for made in ["bin", "real"] {
+            std::fs::create_dir(at(made)).unwrap();
+        }
+        std::fs::write(at("bin/about-these-programs.txt"), "").unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), at("deck.exe")).unwrap();
+        std::fs::hard_link(at("deck.exe"), at("bin/claude.exe")).unwrap();
+        std::fs::copy(at("deck.exe"), at("real/claude.exe")).unwrap();
+        let programs: Vec<PathBuf> = std::iter::once(&"deck.exe")
+            .chain(agents)
+            .chain(["deck.exe"].iter())
+            .map(|name| at(name))
+            .collect();
+        let daemon = start(dir.path(), &programs);
+        let running = Running(daemon, dir);
+        let hook = running.1.path().join("hook");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !hook.exists() {
+            assert!(std::time::Instant::now() < deadline, "no hook ran");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let peer = std::fs::read_to_string(&hook).unwrap().parse().unwrap();
+        let request = serde_json::from_value(serde_json::json!({
+            "pane_id": "p", "consumer": "doorbell_hook"
+        }))
+        .unwrap();
+        let state = SharedState::default();
+        typed_prompt_refusal(&state, &request, Some(peer), Some(running.0.id()))
+            .await
+            .map(|(code, _)| code)
+    }
+
+    #[tokio::test]
+    async fn a_prompt_below_the_decks_shim_is_the_users() {
+        const SHIM: &str = "bin/claude.exe";
+        const CLAUDE: &str = "real/claude.exe";
+        assert_eq!(refusal_below(&[SHIM, CLAUDE]).await, None);
+        assert_eq!(
+            refusal_below(&[SHIM, CLAUDE, SHIM, CLAUDE]).await,
+            Some(ComponentRefusal::NestedAgent.code())
         );
     }
 }
@@ -16005,7 +16148,7 @@ mod hook_ingestion_tests {
     }
 
     /// PRD #1666 hardening M2, where the deck cannot read the caller's user
-    /// (a platform that does not, as on Windows today): a component is
+    /// (on Windows, a client that does not let itself be identified): a component is
     /// admitted only from the pane's agent process tree, and a receiver only
     /// under an instance that is the caller's own ancestry; where the
     /// platform cannot say, best effort does not check.
@@ -16495,6 +16638,34 @@ mod hook_ingestion_tests {
                 req.mode,
                 req.session
             );
+        }
+    }
+
+    /// The shells an agent runs its commands and hooks through, on Windows
+    /// too, where the file name ends in `.exe` and its case says nothing. An
+    /// agent's own program is none.
+    #[test]
+    fn the_shells_of_every_system_are_shells_and_an_agent_is_not() {
+        for shell in [
+            "cmd.exe",
+            "PowerShell.EXE",
+            "pwsh.exe",
+            "bash.exe",
+            "sh.exe",
+            "bash",
+            "zsh",
+            "bash (deleted)",
+        ] {
+            assert!(is_shell(std::path::Path::new(shell)), "{shell}");
+        }
+        for program in [
+            "claude.exe",
+            "codex.exe",
+            "node.exe",
+            "dot-agent-deck.exe",
+            "cmd.com",
+        ] {
+            assert!(!is_shell(std::path::Path::new(program)), "{program}");
         }
     }
 
@@ -17354,6 +17525,52 @@ mod hook_ingestion_tests {
             );
         }
         assert!(!nested(("/usr/bin/python3", "python3 run.py"), native));
+        // Windows' own spelling of the same programs.
+        let windows = ("Claude.EXE", "claude -p hi");
+        assert!(nested(("claude.exe", "claude"), windows));
+        assert!(nested(("Node.exe", script), windows), "npm's, on node");
+        assert!(!nested(
+            ("node.exe", "node npx-cli.js claude"),
+            ("node.exe", "claude")
+        ));
+        let updated = ("claude.exe.old.1798312992404", "claude");
+        assert!(nested(updated, windows), "one updated while it runs");
+    }
+
+    /// PRD #2828: the deck's shim stays above the agent it started on Windows.
+    /// The lookup gives no program for it
+    /// ([`crate::telemetry::shim::agent_program_of`]), so a prompt typed into
+    /// the pane's Claude Code is the user's, and one below another is not.
+    #[test]
+    fn a_shim_above_claude_does_not_make_it_a_nested_one() {
+        // 10 shim ── 11 claude ── 12 hook
+        //                     └── 13 bash ── 14 shim ── 15 claude ── 16 cmd ── 17 hook
+        let parents = |pid: u32| match pid {
+            10 | 11 | 12 | 14..=17 => Some(pid - 1),
+            13 => Some(11),
+            _ => None,
+        };
+        let arguments = |_| Some(vec!["claude".to_string()]);
+        for claude in ["claude.exe", "node.exe"] {
+            let executables = |pid: u32| {
+                let exe = match pid {
+                    11 | 15 => claude,
+                    12 | 17 => "dot-agent-deck.exe",
+                    13 => "bash.exe",
+                    16 => "cmd.exe",
+                    _ => return None,
+                };
+                Some(std::path::PathBuf::from(exe))
+            };
+            // The pane's process is the shim, or what started it.
+            for root in [10, 9] {
+                let nested = |peer| {
+                    prompt_from_nested_agent(peer, Some(root), parents, executables, arguments)
+                };
+                assert!(!nested(12), "{claude} below the shim, from {root}");
+                assert!(nested(17), "{claude} below another, from {root}");
+            }
+        }
     }
 
     /// Review nit 1: a chain of shells deeper than the walk reads, below the

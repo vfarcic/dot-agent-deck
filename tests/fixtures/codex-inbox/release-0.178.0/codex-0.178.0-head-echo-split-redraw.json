@@ -1,0 +1,27 @@
+{
+  "cols": 80,
+  "edges": [],
+  "lines": [
+    "(digooc) dot-agent-deck: message m-vmmzd7sp-21184fbb4dab0244 waiting, run: dot-agent-deck inbox fetch"
+  ],
+  "points": {
+    "after-01": 7870,
+    "mark:cr-1": 5780,
+    "mark:rest-1": 3856,
+    "mark:trial-1": 2152
+  },
+  "read_lens": [
+    2152,
+    43,
+    1038,
+    530,
+    29,
+    64,
+    44,
+    14,
+    1866,
+    76,
+    2014
+  ],
+  "rows": 24
+}

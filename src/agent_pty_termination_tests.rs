@@ -58,14 +58,7 @@ fn hold_capture(
     registry: &AgentPtyRegistry,
     agent: &str,
 ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-    let (reached_tx, reached) = std::sync::mpsc::channel();
-    let (release, release_rx) = std::sync::mpsc::channel();
-    registry
-        .termination_holds
-        .lock()
-        .unwrap()
-        .insert(agent.to_string(), (reached_tx, release_rx));
-    (reached, release)
+    registry.hold_termination_for_test(agent)
 }
 
 /// Run the real reader over `steps` for a generation the registry holds

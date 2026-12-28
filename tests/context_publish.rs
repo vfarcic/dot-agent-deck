@@ -33,15 +33,14 @@
 //! same way `common::harness_tempdir()` does, for one module and two extra
 //! executions.
 
-// Every case below is about `open(2)` flags, `mkdir(2)` modes and Unix
-// permission bits. `#[cfg]`-ing the file out on Windows rather than weakening
-// the assertions is the disposition PRD #819 asks for: the publish's non-Unix
-// path is a NARROWER guarantee (no mode bits, a separate symlink lookup), and a
-// test that asserted the narrower thing on both would report the wider claim as
-// proven.
-#![cfg(unix)]
+// Windows has no modes and no umask, but an access list says as much (PRD
+// #2828): owner-only is a list that names the user alone and inherits nothing,
+// and a parent every user may change is what a wide umask is on Unix. So the
+// cases run on both, each with its platform's words for them, except those
+// about particular mode bits, which have a Windows counterpart below them.
 
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use dot_agent_deck::orchestrator_context::{
@@ -54,6 +53,12 @@ use dot_agent_deck::orchestrator_context::{
 // `tests/daemon_protocol.rs`.
 #[path = "../src/test_temp.rs"]
 mod test_temp;
+
+#[path = "support/folder_links.rs"]
+mod folder_links;
+#[cfg(windows)]
+use folder_links::windows_folders;
+use folder_links::{identity_of, link_file, link_folder};
 
 /// A canonical scratch project root.
 ///
@@ -99,6 +104,49 @@ fn publish(project: &Path, content: &str) -> PublishedContext {
     publish_orchestrator_context(project, content).expect("publish must succeed")
 }
 
+/// Nobody but the owner may do anything with the file `path`.
+fn assert_file_owner_only(path: &Path) {
+    #[cfg(unix)]
+    assert_eq!(mode_of(path), 0o600, "{} is owner-only", path.display());
+    #[cfg(windows)]
+    windows_folders::assert_owner_only(path);
+}
+
+/// Nobody but the owner may do anything with the folder `path`.
+fn assert_folder_owner_only(path: &Path) {
+    #[cfg(unix)]
+    assert_eq!(mode_of(path), 0o700, "{} is owner-only", path.display());
+    #[cfg(windows)]
+    windows_folders::assert_owner_only(path);
+}
+
+/// Run `create` in `project` where a file or folder created without a word
+/// about permissions is everybody's: a zero umask and a 0777 parent, or on
+/// Windows a parent whose entries all inherit that everybody may change them.
+fn where_everything_is_created_open<T>(project: &Path, create: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    {
+        // As permissive as a directory gets, so a mode inherited from the
+        // parent would be visible as 0o777 rather than as a plausible 0o755.
+        std::fs::set_permissions(project, std::fs::Permissions::from_mode(0o777))
+            .expect("widen the project directory");
+        // SAFETY: `umask(2)` is process-global and this test's process is its
+        // own under nextest. It is restored below so a future in-process
+        // harness change does not inherit it.
+        let previous = unsafe { libc::umask(0) };
+        let created = create();
+        // SAFETY: same call, restoring what was read above.
+        unsafe { libc::umask(previous) };
+        created
+    }
+    #[cfg(windows)]
+    {
+        windows_folders::open_to_everyone(project);
+        create()
+    }
+}
+
+#[cfg(unix)]
 fn mode_of(path: &Path) -> u32 {
     std::fs::symlink_metadata(path)
         .unwrap_or_else(|e| panic!("stat {}: {e}", path.display()))
@@ -132,7 +180,7 @@ fn residue(project: &Path) -> Vec<String> {
 fn a_symlinked_context_directory_is_refused_and_nothing_is_written_through_it() {
     let (_guard, project) = project();
     let (_elsewhere_guard, elsewhere) = self::project();
-    std::os::unix::fs::symlink(&elsewhere, context_dir(&project)).expect("symlink the component");
+    link_folder(&elsewhere, &context_dir(&project));
 
     let err = publish_orchestrator_context(&project, "leaked?")
         .expect_err("a symlinked .dot-agent-deck must be refused");
@@ -164,10 +212,18 @@ fn a_symlinked_context_directory_is_refused_and_nothing_is_written_through_it() 
 /// re-permissioned underneath it by the host's umask, so it says the mode it
 /// means.
 fn create_context_dir_owner_only(project: &Path) {
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(context_dir(project))
-        .expect("create .dot-agent-deck owner-only");
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(context_dir(project))
+    };
+    // It inherits from the test's own folder, which no other ordinary account
+    // may open.
+    #[cfg(windows)]
+    let created = std::fs::create_dir(context_dir(project));
+    created.expect("create .dot-agent-deck owner-only");
 }
 
 /// Case 2. A symlink at the retired fixed path is neither followed nor written
@@ -189,7 +245,7 @@ fn a_symlink_at_the_retired_fixed_path_is_not_followed() {
     std::fs::write(&target, "do not clobber me").expect("seed the link target");
 
     create_context_dir_owner_only(&project);
-    std::os::unix::fs::symlink(&target, fixed_path_file(&project)).expect("symlink the fixed path");
+    link_file(&target, &fixed_path_file(&project));
 
     let published = publish(&project, "the new context");
 
@@ -225,30 +281,10 @@ fn a_symlink_at_the_retired_fixed_path_is_not_followed() {
 #[test]
 fn creation_is_owner_only_under_a_permissive_umask_and_a_permissive_parent() {
     let (_guard, project) = project();
-    // As permissive as a directory gets, so a mode inherited from the parent
-    // would be visible as 0o777 rather than as a plausible 0o755.
-    std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o777))
-        .expect("widen the project directory");
-    // SAFETY: `umask(2)` is process-global and this test's process is its own
-    // under nextest. It is restored below so a future in-process harness change
-    // does not inherit it.
-    let previous = unsafe { libc::umask(0) };
+    let published = where_everything_is_created_open(&project, || publish(&project, "owner only"));
 
-    let published = publish(&project, "owner only");
-
-    // SAFETY: same call, restoring what was read above.
-    unsafe { libc::umask(previous) };
-
-    assert_eq!(
-        mode_of(&context_dir(&project)),
-        0o700,
-        "the context directory must be owner-only even with a zero umask and a 0777 parent"
-    );
-    assert_eq!(
-        mode_of(&published.path),
-        0o600,
-        "the context file must be owner-only even with a zero umask and a 0777 parent"
-    );
+    assert_folder_owner_only(&context_dir(&project));
+    assert_file_owner_only(&published.path);
 }
 
 /// Case 4. A publish that fails part-way leaves the previous context byte-for-
@@ -265,6 +301,8 @@ fn creation_is_owner_only_under_a_permissive_umask_and_a_permissive_parent() {
 /// says so rather than passing vacuously.
 #[test]
 fn a_failed_publish_leaves_the_previous_context_intact_and_no_residue() {
+    // SAFETY: `geteuid` reads the calling process's effective uid.
+    #[cfg(unix)]
     if unsafe { libc::geteuid() } == 0 {
         println!("SKIP: running as root, which ignores the directory mode this case relies on");
         return;
@@ -276,11 +314,18 @@ fn a_failed_publish_leaves_the_previous_context_intact_and_no_residue() {
         "a clean publish leaves nothing"
     );
 
+    #[cfg(unix)]
     std::fs::set_permissions(
         context_dir(&project),
         std::fs::Permissions::from_mode(0o500),
     )
     .expect("make .dot-agent-deck unwritable");
+    // To create a file in it and a folder in it.
+    #[cfg(windows)]
+    windows_folders::icacls(
+        &context_dir(&project),
+        &["/deny", &format!("*{}:(WD,AD)", windows_folders::own_sid())],
+    );
 
     let err = publish_orchestrator_context(&project, "the second context")
         .expect_err("a publish into an unwritable directory must fail");
@@ -289,11 +334,17 @@ fn a_failed_publish_leaves_the_previous_context_intact_and_no_residue() {
         "expected TempCreate, got {err:?}"
     );
 
+    #[cfg(unix)]
     std::fs::set_permissions(
         context_dir(&project),
         std::fs::Permissions::from_mode(0o700),
     )
     .expect("restore .dot-agent-deck");
+    #[cfg(windows)]
+    windows_folders::icacls(
+        &context_dir(&project),
+        &["/remove:d", &format!("*{}", windows_folders::own_sid())],
+    );
     assert_eq!(
         std::fs::read_to_string(&first.path).expect("read the context"),
         "the first context",
@@ -321,7 +372,7 @@ fn a_failed_publish_leaves_the_previous_context_intact_and_no_residue() {
 fn two_publishes_get_distinct_paths_and_neither_replaces_the_other() {
     let (_guard, project) = project();
     let a = publish(&project, "context A");
-    let a_inode = inode_of(&a.path);
+    let a_identity = identity_of(&a.path);
     let b = publish(&project, "context B");
 
     assert_ne!(a.path, b.path, "each publish needs a file of its own");
@@ -339,11 +390,11 @@ fn two_publishes_get_distinct_paths_and_neither_replaces_the_other() {
             std::fs::read_to_string(&published.path).expect("read a published context"),
             content
         );
-        assert_eq!(mode_of(&published.path), 0o600);
+        assert_file_owner_only(&published.path);
     }
     assert_eq!(
-        inode_of(&a.path),
-        a_inode,
+        identity_of(&a.path),
+        a_identity,
         "the second publish must not have replaced the first file"
     );
     let mut on_disk = published_files(&project);
@@ -384,13 +435,6 @@ fn a_stale_fixed_path_copy_is_never_refreshed() {
         "found {:?}",
         residue(&project)
     );
-}
-
-fn inode_of(path: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt as _;
-    std::fs::symlink_metadata(path)
-        .unwrap_or_else(|e| panic!("stat {}: {e}", path.display()))
-        .ino()
 }
 
 /// The generated-context bound refuses rather than truncates, and refuses
@@ -485,6 +529,7 @@ fn a_context_directory_that_is_a_regular_file_is_refused() {
 /// half of the pair. Keeping both halves is the point; either alone reads as the
 /// whole rule — this one is what pins the repair to the WRITE bits, since a
 /// repair that reached for `0o700` would fail here.
+#[cfg(unix)]
 #[test]
 fn an_existing_acceptable_context_directory_keeps_its_mode() {
     let (_guard, project) = project();
@@ -539,6 +584,7 @@ fn an_existing_acceptable_context_directory_keeps_its_mode() {
 /// instead would lock a shared group out of a directory it legitimately lists,
 /// which is precisely the untested interaction that got this cut from #303's
 /// release.
+#[cfg(unix)]
 #[test]
 fn a_group_or_world_writable_context_directory_is_repaired_and_published_into() {
     for (mode, repaired) in [
@@ -589,6 +635,7 @@ fn a_group_or_world_writable_context_directory_is_repaired_and_published_into() 
 /// configuration reaches it. This one never names a mode at all: it sets the
 /// umask a stock Debian/Ubuntu box has and lets `create_dir` produce whatever
 /// that produces, which is the exact shape the field report describes.
+#[cfg(unix)]
 #[test]
 fn a_context_directory_left_by_a_stock_umask_002_host_publishes_without_intervention() {
     let (_guard, project) = project();
@@ -623,16 +670,98 @@ fn a_context_directory_left_by_a_stock_umask_002_host_publishes_without_interven
 #[test]
 fn a_freshly_created_context_directory_satisfies_the_check_it_imposes() {
     let (_guard, project) = project();
-    // SAFETY: `umask(2)` swaps a per-process value; nextest runs one process per
-    // test, so nothing else here observes it. Same reasoning as
-    // `creation_is_owner_only_under_a_permissive_umask_and_a_permissive_parent`.
-    let previous = unsafe { libc::umask(0) };
-    let published = publish_orchestrator_context(&project, "first publish in a fresh project");
-    unsafe {
-        libc::umask(previous);
-    }
+    let published = where_everything_is_created_open(&project, || {
+        publish_orchestrator_context(&project, "first publish in a fresh project")
+    });
     let published = published.expect("a directory this publish creates must satisfy its own check");
 
-    assert_eq!(mode_of(&context_dir(&project)), 0o700);
-    assert_eq!(mode_of(&published.path), 0o600);
+    assert_folder_owner_only(&context_dir(&project));
+    assert_file_owner_only(&published.path);
+}
+
+/// Windows' half of `an_existing_acceptable_context_directory_keeps_its_mode`:
+/// a folder others may read but not change is left as it was found.
+#[cfg(windows)]
+#[test]
+fn an_existing_context_folder_others_may_only_read_keeps_its_permissions() {
+    let (_guard, project) = project();
+    let dir = context_dir(&project);
+    std::fs::create_dir(&dir).expect("create .dot-agent-deck");
+    let everyone = format!("*{}:(OI)(CI)RX", windows_folders::EVERYONE);
+    windows_folders::icacls(&dir, &["/grant", &everyone]);
+    assert_eq!(windows_folders::other_writers(&dir), [], "the premise");
+    let before = windows_folders::access(&dir);
+
+    let published =
+        publish_orchestrator_context(&project, "into an existing directory").expect("publish");
+
+    assert_eq!(windows_folders::access(&dir), before);
+    assert_file_owner_only(&published.path);
+}
+
+/// Windows' half of
+/// `a_group_or_world_writable_context_directory_is_repaired_and_published_into`
+/// and of the stock-umask case after it: in a project under `C:\`, every
+/// signed-in user may change a folder that was created without a word about
+/// permissions. Others lose that right, keep the right to read, and the context
+/// is published.
+#[cfg(windows)]
+#[test]
+fn a_context_folder_others_may_change_is_repaired_and_published_into() {
+    for inherited in [true, false] {
+        let (_guard, project) = project();
+        let dir = context_dir(&project);
+        if inherited {
+            windows_folders::open_to_everyone(&project);
+        }
+        std::fs::create_dir(&dir).expect("create .dot-agent-deck");
+        if !inherited {
+            windows_folders::open_to_everyone(&dir);
+        }
+        assert_ne!(windows_folders::other_writers(&dir), [], "the premise");
+
+        let published = publish_orchestrator_context(&project, "into a repaired directory")
+            .unwrap_or_else(|e| panic!("inherited: {inherited}: refused: {e:?}"));
+
+        assert_eq!(
+            windows_folders::other_writers(&dir),
+            [],
+            "inherited: {inherited}: others may still replace what is published"
+        );
+        assert_ne!(
+            windows_folders::other_readers(&dir),
+            [],
+            "inherited: {inherited}: others may no longer read the folder"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&published.path).expect("read the published context"),
+            "into a repaired directory"
+        );
+        assert_file_owner_only(&published.path);
+        assert!(residue(&project).is_empty(), "{:?}", residue(&project));
+    }
+}
+
+/// A folder of another account is refused: its owner may give themselves any
+/// right to it again, whatever it grants now. On Unix nobody but the owner can
+/// take the write bits away, so the repair fails there.
+#[cfg(windows)]
+#[test]
+fn a_context_folder_of_another_account_is_refused() {
+    let (_guard, project) = project();
+    let dir = context_dir(&project);
+    std::fs::create_dir(&dir).expect("create .dot-agent-deck");
+    // It takes an administrator to give a folder away, as it takes root.
+    let other = format!("*{}", windows_folders::LOCAL_SERVICE);
+    windows_folders::icacls(&dir, &["/setowner", &other]);
+
+    let err = publish_orchestrator_context(&project, "for somebody else's folder")
+        .expect_err("a folder of another account must be refused");
+
+    let told = err.client_sentence(&dir);
+    assert!(
+        !told.contains("chmod"),
+        "the advice is for another system: {told}"
+    );
+    assert!(published_files(&project).is_empty() && residue(&project).is_empty());
 }

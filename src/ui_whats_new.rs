@@ -349,6 +349,21 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig)
     }
 }
 
+/// How far the open list is scrolled; 0 when none is open.
+pub(super) fn list_scroll(ui: &UiState) -> usize {
+    ui.whats_new
+        .list
+        .as_ref()
+        .map_or(0, |list| list.scroll.get())
+}
+
+/// Put back what [`list_scroll`] answered, after a drawing that only measures.
+pub(super) fn set_list_scroll(ui: &UiState, scroll: usize) {
+    if let Some(list) = ui.whats_new.list.as_ref() {
+        list.scroll.set(scroll);
+    }
+}
+
 /// Draw the open list over `area`, answering its buttons' click targets.
 pub(super) fn render_overlay(frame: &mut Frame, area: Rect, ui: &UiState) -> Vec<(Action, Rect)> {
     match (ui.whats_new.list.as_ref(), ui.whats_new.running.as_ref()) {

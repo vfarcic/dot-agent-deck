@@ -725,6 +725,11 @@ pub fn prepare_orchestrator_context(
     task: Option<&str>,
     attendance: Attendance,
 ) -> Result<PreparedContext, ContextPublishError> {
+    // PRD #2828: here, because every way to start a team publishes through this.
+    #[cfg(windows)]
+    if let Some(why) = unsuitable_for_team(cwd) {
+        return Err(why);
+    }
     let task = task.map(str::trim).filter(|t| !t.is_empty());
     // Issue #550: resolved HERE rather than inside the composer so the composer
     // stays pure — it is the one piece the desktop, the TUI and the daemon all
@@ -760,12 +765,12 @@ pub struct PublishedPrompt {
 /// Write the orchestrator context to a file and return a one-liner to inject.
 /// Multi-line prompts don't submit in Claude Code via PTY, so we use a file reference.
 ///
-/// The `Option` return is kept for the INTERACTIVE path and nothing else: the
-/// `Ctrl+n` new-pane flow in `crate::ui`, and the re-arm
-/// [`reassert_orchestrator_prompt`] performs for it on compaction or `/clear`.
-/// A person is at that keyboard, the pane is on screen, and the degraded
-/// outcome — an orchestrator holding no pointer line — is one they can see and
-/// answer.
+/// The `Option` return is kept for the re-arm
+/// [`reassert_orchestrator_prompt`] performs on compaction or `/clear` in the
+/// TUI: the team is already running, and the next one tries again. The TUI's
+/// `Ctrl+n` start used it too until PRD #2828: a failed publish then started a
+/// team whose orchestrator never got its role, with the reason only in the
+/// log. It now calls [`prepare_orchestrator_context`] and starts nothing.
 ///
 /// **Issue #1065 took the daemon spawn path off this function.** `crate::spawn`
 /// called it and did `.unwrap_or_else(|| req.prompt.clone())`, which turned a
@@ -880,10 +885,9 @@ pub(crate) fn own_context_file_name<'a>(
 /// The read is capped at [`MAX_CONTEXT_BYTES`], the bound every publish
 /// enforces, so a file this process or the daemon wrote always fits.
 ///
-/// Off Unix the same checks are separate `symlink_metadata` lookups ahead of a
-/// path open, so an entry swapped between the two is not caught — the narrower
-/// guarantee [`open_context_dir`] already states for that platform. The size
-/// cap holds on both.
+/// On Windows the directory is held, which keeps its path true, and the opened
+/// file is refused unless it is the one at the path itself, which the target of
+/// a link is not. The size cap holds on both.
 fn read_context_file(project_dir: &std::path::Path, name: &str) -> std::io::Result<String> {
     read_context_file_and_mtime(project_dir, name).map(|(content, _)| content)
 }
@@ -908,14 +912,14 @@ fn read_context_file_and_mtime(
         libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
         0,
     )?;
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     let file = {
-        let _ = dir;
-        let path = context_dir_of(project_dir).join(name);
-        if !std::fs::symlink_metadata(&path)?.file_type().is_file() {
+        let path = entry_path(&dir, name)?;
+        let file = std::fs::File::open(&path)?;
+        if !crate::project_resolve::is_the_file_at(&file, &path) {
             return Err(std::io::Error::other("not a regular file"));
         }
-        std::fs::File::open(path)?
+        file
     };
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -1302,9 +1306,8 @@ pub struct PublishedContext {
 /// An open handle on a published context file, kept only to pin its inode
 /// ([`PublishedContext::held`]). Nothing reads or writes through it.
 ///
-/// Held on Unix only. Off Unix there is no identity to pin
-/// ([`crate::prep_token::inode_identity`] answers `None` there), and an open
-/// handle would only delay the removal of the name.
+/// Held on Unix only. Windows gives a deleted file's number to another one only
+/// with a new generation in it, so there is nothing to pin.
 ///
 /// Compares equal to every other `HeldContextFile`, like [`ContextDir`]: it
 /// exists so the value types carrying it can stay comparable, not as an
@@ -1375,6 +1378,10 @@ pub enum ContextPublishError {
         /// never reaches [`ContextPublishError::client_sentence`].
         repair: Option<std::io::Error>,
     },
+    /// Windows: this folder cannot hold what is for the user alone, or no
+    /// program can be started in it. The sentence says which folder, why, and
+    /// what to do.
+    FolderUnsuitable(String),
     /// `.dot-agent-deck` could not be created or opened as a directory — it is a
     /// regular file, the project directory does not exist, or the permissions
     /// forbid it.
@@ -1415,6 +1422,7 @@ impl ContextPublishError {
                      `chmod go-w` the directory"
                 )
             }
+            Self::FolderUnsuitable(why) => why.clone(),
             Self::ContextDirUnusable(e) => {
                 format!("{CONTEXT_DIR_NAME} could not be created or opened as a directory: {e}")
             }
@@ -1487,6 +1495,9 @@ impl ContextPublishError {
                  refused. On the machine running the daemon, run: chmod go-w {}",
                 posix_single_quote(&dir)
             ),
+            Self::FolderUnsuitable(why) => {
+                crate::config_validation::escape_multiline_for_terminal(why)
+            }
             Self::ContextDirUnusable(_) => {
                 format!("{dir} could not be created or opened as a directory")
             }
@@ -1539,26 +1550,24 @@ impl std::fmt::Display for ContextPublishError {
 /// What [`open_context_dir`] hands back so the publish can prove, after the
 /// fact, that it wrote into the directory it checked.
 ///
-/// A real open handle on Unix; a marker on other platforms, where a directory
-/// cannot be opened as a `File` without platform-specific flags and the
-/// symlink check is a separate lookup anyway.
+/// An open handle. On Windows it also keeps the directory from being renamed or
+/// replaced, which is what the path operations there rest on
+/// ([`crate::platform::held_dir`]).
 #[cfg(unix)]
 type ContextDirGuard = std::fs::File;
-#[cfg(not(unix))]
-#[derive(Debug)]
-struct ContextDirGuard;
+#[cfg(windows)]
+type ContextDirGuard = crate::platform::held_dir::HeldDir;
 
 /// The project directory a publish writes under, **held open** so that
 /// `.dot-agent-deck` is created and opened relative to it rather than by
 /// re-resolving the project pathname (issue #1395 item 5).
 ///
-/// On Unix an open directory descriptor; on other platforms the path itself,
-/// for the narrower guarantee [`open_context_dir`] states.
+/// On Unix an open directory descriptor. Windows opens nothing relative to one,
+/// so there it is a handle that keeps the directory's real path naming it.
 #[cfg(unix)]
 type ProjectDirGuard = std::fs::File;
-#[cfg(not(unix))]
-#[derive(Debug)]
-struct ProjectDirGuard(std::path::PathBuf);
+#[cfg(windows)]
+type ProjectDirGuard = crate::platform::held_dir::HeldDir;
 
 /// Open the project directory for [`create_context_dir`], [`open_context_dir`]
 /// and the git-exclude discovery to work relative to.
@@ -1578,9 +1587,9 @@ fn open_project_dir(project_dir: &std::path::Path) -> std::io::Result<ProjectDir
         .open(project_dir)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn open_project_dir(project_dir: &std::path::Path) -> std::io::Result<ProjectDirGuard> {
-    Ok(ProjectDirGuard(project_dir.to_path_buf()))
+    ProjectDirGuard::open_following(project_dir)
 }
 
 /// `openat(2)` relative to `dir`, answered as an owned `File`. `O_CLOEXEC` is
@@ -1688,15 +1697,128 @@ fn create_context_dir(project: &ProjectDirGuard) -> Result<(), ContextPublishErr
     }
 }
 
-/// The non-Unix arm of [`create_context_dir`]: a plain path `mkdir`, with no
-/// mode applied — see [`open_context_dir`]'s narrower guarantee.
-#[cfg(not(unix))]
+/// The Windows arm of [`create_context_dir`]: the directory is created with a
+/// protected access list that names this user alone, given in the same call. A
+/// disk that keeps no permissions is refused first.
+#[cfg(windows)]
 fn create_context_dir(project: &ProjectDirGuard) -> Result<(), ContextPublishError> {
-    match std::fs::create_dir(project.0.join(CONTEXT_DIR_NAME)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(ContextPublishError::ContextDirUnusable(e)),
+    match crate::platform::fsperm::keeps_permissions(project.file()) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(ContextPublishError::FolderUnsuitable(
+                no_team_without_permissions(&shown(project.path())),
+            ));
+        }
+        Err(e) => return Err(ContextPublishError::ContextDirUnusable(e)),
     }
+    crate::platform::fsperm::create_dir_owner_only(&project.path().join(CONTEXT_DIR_NAME))
+        .map(drop)
+        .map_err(ContextPublishError::ContextDirUnusable)
+}
+
+/// Why no team starts in `folder`, which is on a disk without file
+/// permissions. What to do comes first: the TUI shows it in one row.
+#[cfg(any(windows, test))]
+fn no_team_without_permissions(folder: &str) -> String {
+    format!(
+        "move the project to an NTFS disk: the disk of {folder} keeps no file permissions (FAT and \
+         exFAT keep none), so others could change the team's instructions there"
+    )
+}
+
+/// Why no team starts in `folder`, which is on the network. What to do comes
+/// first, as in [`no_team_without_permissions`].
+#[cfg(any(windows, test))]
+fn no_team_on_the_network(folder: &str) -> String {
+    format!(
+        "move or clone the project to a disk of this computer: {folder} is on the network, where \
+         no team starts on Windows (for a project in WSL, run the deck in WSL)"
+    )
+}
+
+/// Why no team can be started in the folder `dir`, as every way to start one
+/// asks before it publishes or starts anything (PRD #2828): Windows starts no
+/// program in it ([`unsuitable_project`]), or its disk keeps no permissions, so
+/// the team's instructions could not be kept from other accounts. `dir` is
+/// judged as it is given and as it resolves, since a drive letter or a link can
+/// lead to the network. `None` for a folder that cannot be opened, which the
+/// publish itself reports.
+#[cfg(windows)]
+pub(crate) fn unsuitable_for_team(dir: &std::path::Path) -> Option<ContextPublishError> {
+    use crate::platform::held_dir::HeldDir;
+
+    // First as given, so that a share is not even asked for the folder.
+    if let Some(why) = unsuitable_project(dir) {
+        return Some(why);
+    }
+    let real = std::fs::canonicalize(dir).ok()?;
+    if let Some(why) = unsuitable_project(&real) {
+        return Some(why);
+    }
+    let held = HeldDir::open_following(&real).ok()?;
+    matches!(
+        crate::platform::fsperm::keeps_permissions(held.file()),
+        Ok(false)
+    )
+    .then(|| ContextPublishError::FolderUnsuitable(no_team_without_permissions(&shown(&real))))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: what [`team_folder_refusal`] answers on this thread, on any
+    /// host, for a folder on a disk that suits no team.
+    pub(crate) static TEAM_FOLDER_REFUSAL: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Why no team can be started in the folder `dir`, as a client shows it
+/// before it asks for anything. Only Windows has such folders.
+pub(crate) fn team_folder_refusal(dir: &std::path::Path) -> Option<String> {
+    #[cfg(test)]
+    if let Some(why) = TEAM_FOLDER_REFUSAL.with(|why| why.borrow().clone()) {
+        return Some(why);
+    }
+    #[cfg(windows)]
+    {
+        unsuitable_for_team(dir).map(|why| why.client_sentence(&context_dir_of(dir)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// Why Windows starts no team in the folder `dir`, if that is so. A path on
+/// the network is one `cmd.exe` cannot start in: it runs in `C:\\Windows`
+/// instead, and a drive letter for a share is that same path once it is
+/// resolved, as a restore and the desktop's start do.
+#[cfg(windows)]
+pub(crate) fn unsuitable_project(dir: &std::path::Path) -> Option<ContextPublishError> {
+    use crate::platform::held_dir::{LONGEST_WORKING_FOLDER, startable};
+    use std::os::windows::ffi::OsStrExt as _;
+
+    let length = startable(dir).as_os_str().encode_wide().count();
+    let why = if crate::platform::fsperm::is_on_network(dir) {
+        no_team_on_the_network(&shown(dir))
+    } else if length > LONGEST_WORKING_FOLDER {
+        format!(
+            "the path {} has {length} characters, and Windows starts programs only in folders \
+             with at most {LONGEST_WORKING_FOLDER}; move the project to a shorter path",
+            shown(dir)
+        )
+    } else {
+        return None;
+    };
+    Some(ContextPublishError::FolderUnsuitable(why))
+}
+
+/// `path` as a user knows it.
+#[cfg(windows)]
+fn shown(path: &std::path::Path) -> String {
+    crate::platform::held_dir::startable(path)
+        .display()
+        .to_string()
 }
 
 /// Open `.dot-agent-deck`, refusing a symlinked final component.
@@ -1713,34 +1835,10 @@ fn create_context_dir(project: &ProjectDirGuard) -> Result<(), ContextPublishErr
 /// announced under. The handle is kept so the publish can compare it against
 /// that path afterwards.
 ///
-/// **On a platform without those flags the guarantee is narrower**, and is
-/// stated rather than papered over: the check is a separate `symlink_metadata`
-/// lookup from the write, so a component swapped between the two is not caught,
-/// no mode bits are applied at all (the Windows protected-DACL equivalent is
-/// not implemented), and [`ensure_context_dir_owner_writable_only`] has nothing
-/// to inspect or repair.
-///
-/// **The premise that used to excuse that was false, and PRD #819's audit was
-/// right to catch it.** This doc claimed the daemon is Unix-only, citing
-/// `bind_attach_listener` as a Unix-domain socket. It is not: `bind_attach_listener`
-/// returns a `crate::platform::ipc::IpcListener`, which is a **Windows named
-/// pipe** on Windows, with its own protected security descriptor — an active
-/// listener, not a stub. `#![cfg(unix)]` on the L2 tier bounds what is *tested*,
-/// which is not the same claim.
-///
-/// So the gap is closed at the boundary instead of being argued away:
-/// [`crate::daemon_protocol::AttachRequest::PrepareOrchestration`] — the one verb
-/// that lets a **peer** name the directory this publish writes into — is refused
-/// on non-Unix with [`crate::daemon_protocol::PROJECT_ERR_UNSUPPORTED_PLATFORM`],
-/// and `crate::daemon_protocol::DAEMON_CAPABILITIES` does not advertise it
-/// there. The narrower guarantee below therefore covers only the in-process TUI
-/// and spawn publishes, where the project directory comes from this process's
-/// own config. Implementing the DACL half with
-/// `crate::platform::fsperm::create_owner_only_dir` /
-/// `set_file_owner_only` remains available and would let the verb be enabled on
-/// Windows; it is deliberately not done here, because Windows desktop is out of
-/// PRD #819's scope and a refusal is a true statement where a half-built DACL
-/// would be a false one.
+/// On Windows the open is by path beneath the held project directory, which
+/// cannot be renamed or replaced meanwhile. It does not follow a link, refuses
+/// one, and keeps `.dot-agent-deck` in its place in turn
+/// ([`crate::platform::held_dir::HeldDir`]).
 #[cfg(unix)]
 fn open_context_dir(project: &ProjectDirGuard) -> Result<ContextDirGuard, ContextPublishError> {
     let name = context_dir_name_c();
@@ -1766,18 +1864,17 @@ fn open_context_dir(project: &ProjectDirGuard) -> Result<ContextDirGuard, Contex
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn open_context_dir(project: &ProjectDirGuard) -> Result<ContextDirGuard, ContextPublishError> {
-    let dir = project.0.join(CONTEXT_DIR_NAME);
-    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(ContextPublishError::ContextDirIsSymlink);
-    }
-    if !std::fs::metadata(&dir).is_ok_and(|m| m.is_dir()) {
-        return Err(ContextPublishError::ContextDirUnusable(
-            std::io::Error::other(format!("{CONTEXT_DIR_NAME} is not a directory")),
-        ));
-    }
-    Ok(ContextDirGuard)
+    let dir = project.path().join(CONTEXT_DIR_NAME);
+    ContextDirGuard::open(&dir).map_err(|e| {
+        // Asked only to word the refusal, as on Unix.
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            ContextPublishError::ContextDirIsSymlink
+        } else {
+            ContextPublishError::ContextDirUnusable(e)
+        }
+    })
 }
 
 /// Whether the directory `guard` was opened on is still the one at `dir`.
@@ -1800,10 +1897,10 @@ fn context_dir_unchanged(guard: &ContextDirGuard, dir: &std::path::Path) -> bool
     }
 }
 
-#[cfg(not(unix))]
-fn context_dir_unchanged(_guard: &ContextDirGuard, _dir: &std::path::Path) -> bool {
-    // No handle to compare against; see `open_context_dir`'s narrower guarantee.
-    true
+#[cfg(windows)]
+fn context_dir_unchanged(guard: &ContextDirGuard, dir: &std::path::Path) -> bool {
+    let held = crate::prep_token::inode_identity_of(guard.file());
+    held.is_some() && held == crate::prep_token::inode_identity_at(dir)
 }
 
 /// The `.dot-agent-deck` directory a publish checked, **held open**, and the
@@ -1850,9 +1947,9 @@ fn context_dir_unchanged(_guard: &ContextDirGuard, _dir: &std::path::Path) -> bo
 ///   write access to the directory, from which
 ///   [`ensure_context_dir_owner_writable_only`] removes group and other.
 ///
-/// Off Unix the handle is the path and every operation is a path operation —
-/// the narrower guarantee [`open_context_dir`] states, and the reason the
-/// daemon verb is refused there.
+/// Windows opens nothing relative to a handle. There every operation is one on
+/// `<real path>\\<name>`, and the handle keeps that path naming the directory
+/// that was checked.
 #[derive(Clone)]
 pub struct ContextDir {
     path: std::path::PathBuf,
@@ -1885,6 +1982,18 @@ fn single_component(name: &str) -> std::io::Result<std::ffi::CString> {
         return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
     }
     std::ffi::CString::new(name).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+}
+
+/// The path of the entry `name` of the held directory `dir`, or `InvalidInput`
+/// when that is no single component. It names that entry for as long as `dir`
+/// is held.
+#[cfg(windows)]
+fn entry_path(dir: &ContextDirGuard, name: &str) -> std::io::Result<std::path::PathBuf> {
+    // A colon would name a stream of a file, or a drive.
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    Ok(dir.path().join(name))
 }
 
 impl ContextDir {
@@ -1925,9 +2034,9 @@ impl ContextDir {
         Ok(unsafe { std::fs::File::from_raw_fd(fd) })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     fn create_new(&self, name: &str) -> std::io::Result<std::fs::File> {
-        create_owner_only_file(&self.path.join(name))
+        crate::platform::fsperm::create_file_owner_only(&entry_path(&self.guard, name)?)
     }
 
     /// Give the entry `from` of the held directory the name `to` there,
@@ -1980,10 +2089,10 @@ impl ContextDir {
         Ok(())
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     fn rename_noreplace(&self, from: &str, to: &str) -> std::io::Result<()> {
-        std::fs::hard_link(self.path.join(from), self.path.join(to))?;
-        let _ = std::fs::remove_file(self.path.join(from));
+        std::fs::hard_link(entry_path(&self.guard, from)?, entry_path(&self.guard, to)?)?;
+        let _ = self.unlink(from);
         Ok(())
     }
 
@@ -1993,7 +2102,7 @@ impl ContextDir {
         self.guard.sync_all()
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     fn sync(&self) -> std::io::Result<()> {
         Ok(())
     }
@@ -2013,9 +2122,9 @@ impl ContextDir {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     fn unlink(&self, name: &str) -> std::io::Result<()> {
-        std::fs::remove_file(self.path.join(name))
+        std::fs::remove_file(entry_path(&self.guard, name)?)
     }
 
     /// The inode identity of the entry `name` itself (a symlink is not
@@ -2039,12 +2148,9 @@ impl ContextDir {
         fstatat_nofollow(&self.guard, &single_component(name)?)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     fn identity_of(&self, name: &str) -> Option<crate::prep_token::InodeIdentity> {
-        std::fs::symlink_metadata(self.path.join(name))
-            .ok()
-            .as_ref()
-            .and_then(crate::prep_token::inode_identity)
+        crate::prep_token::inode_identity_at(&entry_path(&self.guard, name).ok()?)
     }
 }
 
@@ -2152,21 +2258,22 @@ fn ensure_context_dir_owner_writable_only(
     )
 }
 
-/// The non-Unix arm, and it is a **no-op rather than an equivalent**.
-///
-/// There is no mode model to inspect or repair here; the analogue is a protected
-/// DACL, and this module implements none (see [`open_context_dir`]). Rather than
-/// let that gap sit behind a claim it does not support, the daemon verb that
-/// would expose this write to a peer is refused outright on non-Unix — see
-/// [`crate::daemon_protocol::PROJECT_ERR_UNSUPPORTED_PLATFORM`]. What still
-/// reaches this line on such a platform is the in-process TUI publish, whose
-/// project directory comes from this process's own config rather than from
-/// another party.
-#[cfg(not(unix))]
+/// The Windows arm, by the directory's access list: other accounts lose the
+/// rights to change it and keep the others
+/// ([`crate::platform::fsperm::keep_others_from_changing`]). A directory of
+/// another account is refused, because its owner can take any right back.
+/// Administrators and the system count as this user does, as root does on Unix.
+#[cfg(windows)]
 fn ensure_context_dir_owner_writable_only(
-    _guard: &ContextDirGuard,
+    guard: &ContextDirGuard,
 ) -> Result<(), ContextPublishError> {
-    Ok(())
+    crate::platform::fsperm::keep_others_from_changing(guard.file()).map_err(|why| {
+        ContextPublishError::FolderUnsuitable(format!(
+            "the deck cannot keep other accounts from changing {}: {why}; delete or rename that \
+             folder and try again",
+            shown(guard.path())
+        ))
+    })
 }
 
 /// Whether `mode` lets group or other **write**.
@@ -2175,7 +2282,7 @@ fn ensure_context_dir_owner_writable_only(
 /// only: see [`ensure_context_dir_owner_writable_only`] for why read and execute
 /// are tolerated.
 ///
-/// **This and the two functions below carry `allow(dead_code)` off Unix**, and
+/// **This and the two functions below carry `allow(dead_code)` on Windows**, and
 /// the reason is a gate rather than a shrug: they are pure arithmetic over a
 /// mode, unit-tested on every host, but their only non-test caller is the
 /// `cfg(unix)` arm above — and `build-windows` runs the bare
@@ -2244,18 +2351,6 @@ fn unique_context_file_name() -> String {
     )
 }
 
-/// Create `path`, refusing an existing entry — the non-Unix arm of
-/// [`ContextDir::create_new`], which on Unix creates the file `0o600` with
-/// `O_NOFOLLOW` relative to the held directory instead. No mode or DACL is
-/// applied here; see [`open_context_dir`]'s narrower guarantee.
-#[cfg(not(unix))]
-fn create_owner_only_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-}
-
 /// Every check a write into `.dot-agent-deck` makes before it creates anything:
 /// the size bound, the owner-only directory creation, the symlink-refusing open
 /// and the group/other-write repair. Answers the project directory and the
@@ -2322,11 +2417,7 @@ fn write_context_file(
     // The identity is taken from the OPEN HANDLE, not from a later `stat` of the
     // name: a `stat` afterwards would report whichever inode happens to be at
     // that name by then, which is exactly what this value exists to detect.
-    Ok(file
-        .metadata()
-        .ok()
-        .as_ref()
-        .and_then(crate::prep_token::inode_identity))
+    Ok(crate::prep_token::inode_identity_of(file))
 }
 
 /// Publish `content` at a fresh
@@ -2359,10 +2450,8 @@ fn write_context_file(
 ///   cleared in place before anything is written — and the publish is refused if
 ///   that cannot be done — because a `0o600` file's directory entry is only as
 ///   safe as the directory holding it
-///   ([`ensure_context_dir_owner_writable_only`]). All of this is the **Unix**
-///   arm; the non-Unix arm applies no mode or DACL at all, which is why the
-///   daemon verb is refused there rather than claiming otherwise (see
-///   [`open_context_dir`]).
+///   ([`ensure_context_dir_owner_writable_only`]). On Windows the same holds of
+///   an access list that names this user alone and inherits nothing.
 /// * **Nothing existing is written through or over.** The open is
 ///   `create_new` (`O_CREAT | O_EXCL`) with `O_NOFOLLOW`, so an entry already at
 ///   the name — a file, a symlink planted there — fails the publish rather than
@@ -2535,7 +2624,8 @@ impl std::fmt::Display for ContextRemovalError {
 /// since the last publish widens the window with it. A replacement cannot turn
 /// the removal into anything but the removal of one name in that directory:
 /// `unlinkat` with no flags removes a symlink itself rather than its target and
-/// fails on a directory. Off Unix there is no mode model and no such bound.
+/// fails on a directory. On Windows the same holds of the directory's access
+/// list, and the removal is by a path the held directory keeps true.
 ///
 /// A missing file is success: the 14-day sweep, or the user, got there first.
 /// Whether another live orchestration still references the file is the
@@ -2582,8 +2672,8 @@ pub fn remove_ended_orchestration_context(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(ContextRemovalError::Unlink(e)),
     }
-    #[cfg(not(unix))]
-    match std::fs::symlink_metadata(context_dir.join(name)) {
+    #[cfg(windows)]
+    match entry_path(&dir.guard, name).and_then(std::fs::symlink_metadata) {
         Ok(m) if m.file_type().is_file() => {}
         Ok(_) => return Err(ContextRemovalError::NotARegularFile),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -2740,7 +2830,9 @@ fn write_coordination_file_as(
 
     let mut options = std::fs::OpenOptions::new();
     match overwrite {
-        Overwrite::Replace => options.create(true).write(true).truncate(true),
+        // On Windows the open does not refuse a link, so nothing is truncated
+        // before that has been checked.
+        Overwrite::Replace => options.create(true).write(true).truncate(cfg!(unix)),
         Overwrite::Refuse => options.create_new(true).write(true),
         // Not truncated at the open: the predicate has to read what is there
         // first, and a declined file must come out of this untouched.
@@ -2765,6 +2857,12 @@ fn write_coordination_file_as(
         // reports success. `O_NONBLOCK` for `read_config_file`'s reason: a plain
         // open of a FIFO blocks inside the open, before any check could run.
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // Opens a link itself, which the type check below then refuses.
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
     // Audit D3: a file this call creates is its own until the content is in,
     // and is removed again if anything after the create fails — never one
@@ -2808,6 +2906,8 @@ fn finish_coordination_write(
         use std::io::Seek as _;
         file.set_len(0)?;
         file.seek(std::io::SeekFrom::Start(0))?;
+    } else if cfg!(windows) {
+        file.set_len(0)?;
     }
     crate::platform::fsperm::set_file_owner_only(file)?;
 
@@ -2833,20 +2933,12 @@ thread_local! {
 /// by the time of that check is left alone. The check and the unlink are two
 /// steps, not one conditional unlink: a file renamed over `path` between them
 /// is removed instead (audit A2-2, accepted — it takes a concurrent writer in
-/// the coordination directory). Other platforms do not check.
+/// the coordination directory).
 fn remove_created_file(path: &std::path::Path, file: &std::fs::File) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        let (Ok(held), Ok(named)) = (file.metadata(), std::fs::symlink_metadata(path)) else {
-            return;
-        };
-        if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
-            return;
-        }
+    let held = crate::prep_token::inode_identity_of(file);
+    if held.is_none() || held != crate::prep_token::inode_identity_at(path) {
+        return;
     }
-    #[cfg(not(unix))]
-    let _ = file;
     if let Err(error) = std::fs::remove_file(path) {
         tracing::warn!(path = %path.display(), %error, "could not remove a coordination file left half-written");
     }
@@ -3081,8 +3173,9 @@ fn remove_retired_fixed_path(dir: &ContextDir) -> bool {
     let regular = dir
         .stat_of(CONTEXT_FILE_NAME)
         .is_ok_and(|st| file_type_bits(&st) == libc::S_IFREG);
-    #[cfg(not(unix))]
-    let regular = std::fs::symlink_metadata(dir.path().join(CONTEXT_FILE_NAME))
+    #[cfg(windows)]
+    let regular = entry_path(&dir.guard, CONTEXT_FILE_NAME)
+        .and_then(std::fs::symlink_metadata)
         .is_ok_and(|m| m.file_type().is_file());
     regular && dir.unlink(CONTEXT_FILE_NAME).is_ok()
 }
@@ -3118,9 +3211,8 @@ fn swept_whatever_its_age(name: &str) -> bool {
 /// one directory: an entry swapped for another file **of the same name, inside
 /// the held directory**, between the `fstatat` and the `unlinkat` is removed in
 /// its place. Doing that needs write access to that directory, from which
-/// [`ensure_context_dir_owner_writable_only`] removes group and other. Off Unix
-/// the sweep is path-based, as [`open_context_dir`]'s narrower guarantee
-/// states.
+/// [`ensure_context_dir_owner_writable_only`] removes group and other. On
+/// Windows the directory is listed by the path its handle keeps true.
 ///
 /// **Best-effort by construction.** Every failure is counted and none is
 /// returned: the caller has just published an orchestrator context successfully,
@@ -3299,7 +3391,7 @@ fn sweep_window(
     )
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn sweep_window(
     dir: &ContextDir,
     keep: std::time::Duration,
@@ -3308,7 +3400,7 @@ fn sweep_window(
     offset: usize,
 ) -> (SweepReport, usize) {
     let mut report = SweepReport::default();
-    let Ok(entries) = std::fs::read_dir(dir.path()) else {
+    let Ok(entries) = std::fs::read_dir(dir.guard.path()) else {
         return (report, 0);
     };
     let mut examined = 0usize;
@@ -3389,6 +3481,18 @@ pub enum GitExcludeOutcome {
     Added,
 }
 
+/// Whether `path`, as a `.git` file spells it, names no other computer and no
+/// device.
+#[cfg(not(unix))]
+fn is_on_this_computer(path: &str) -> bool {
+    match std::path::Path::new(path).components().next() {
+        Some(std::path::Component::Prefix(prefix)) => {
+            crate::config_write_guard::names_a_local_volume(prefix.kind())
+        }
+        _ => true,
+    }
+}
+
 /// The git directory whose `info/exclude` governs `project_dir`, when there is
 /// one.
 ///
@@ -3438,15 +3542,14 @@ pub enum GitExcludeOutcome {
 /// This is the **non-Unix** arm, and it works by pathname: the walk is over
 /// the path's lexical ancestors. On Unix [`git_common_dir_at`] makes the same
 /// decisions relative to a held project descriptor (issue #1395 item 4).
+///
+/// A `gitdir:` or `commondir` that names a folder on the network is refused:
+/// the text can come with an unpacked archive, and opening such a path makes
+/// Windows sign in to the server it names.
 #[cfg(not(unix))]
 pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let absolute = |raw: &str, base: &std::path::Path| -> std::path::PathBuf {
-        let candidate = std::path::Path::new(raw);
-        if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            base.join(candidate)
-        }
+    let absolute = |raw: &str, base: &std::path::Path| -> Option<std::path::PathBuf> {
+        is_on_this_computer(raw).then(|| base.join(raw))
     };
     // Whether `git_dir` (with `common` as its common directory) has the
     // entries git looks for first: see the Unix arm's `is_git_directory_at`.
@@ -3498,7 +3601,7 @@ pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path:
             if target.is_empty() {
                 return None;
             }
-            absolute(target, dir)
+            absolute(target, dir)?
         } else {
             return None;
         };
@@ -3511,7 +3614,7 @@ pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path:
                 if common.is_empty() {
                     return None;
                 }
-                absolute(common, &git_dir)
+                absolute(common, &git_dir)?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
             // A `commondir` that is there but cannot be read: guessing that
@@ -3845,14 +3948,14 @@ pub fn ensure_git_excludes_context_dir(
 /// (`O_NOFOLLOW | O_DIRECTORY`), refuse one owned by another account (Unix),
 /// and clear group and other write on the held descriptor, refusing when
 /// that fails ([`ensure_context_dir_owner_writable_only`]). Every create and
-/// removal below is relative to that descriptor; off Unix they are path
-/// operations, the narrower guarantee [`open_context_dir`] states, and the
-/// project directory's owner and mode are not judged.
+/// removal below is relative to that descriptor. On Windows the project
+/// directory's owner and permissions are not judged, and the rest holds as
+/// [`open_context_dir`] says.
 pub(crate) struct HeldContextDir {
     dir: ContextDir,
     /// The project directory's path as [`resolve_trusted_dir_path`]
     /// resolved it: absolute, through no symlink, and naming the held
-    /// project directory when checked (off Unix, the path as given).
+    /// project directory when checked (on Windows, the path as given).
     project: std::path::PathBuf,
 }
 
@@ -4212,11 +4315,12 @@ impl HeldContextDir {
 
     /// Whether the entry `name` of the held directory is a regular file
     /// (a symlink reported as itself, not followed); `None` when there is
-    /// no such entry. Off Unix only: on Unix [`Self::entry_stat`] answers
+    /// no such entry. Windows only: on Unix [`Self::entry_stat`] answers
     /// this along with the owner and mode.
     #[cfg(not(unix))]
     pub(crate) fn is_regular_file(&self, name: &str) -> std::io::Result<Option<bool>> {
-        let found = std::fs::symlink_metadata(self.dir.path().join(name))
+        let found = entry_path(&self.dir.guard, name)
+            .and_then(std::fs::symlink_metadata)
             .map(|meta| meta.file_type().is_file());
         match found {
             Ok(regular) => Ok(Some(regular)),
@@ -4263,7 +4367,7 @@ impl HeldContextDir {
     }
 
     /// `fsync` the held directory, so the entries just created or renamed in
-    /// it survive a crash (a no-op off Unix).
+    /// it survive a crash (a no-op on Windows).
     pub(crate) fn sync(&self) -> std::io::Result<()> {
         self.dir.sync()
     }
@@ -4398,15 +4502,21 @@ fn ensure_git_excludes_in(project: &ProjectDirGuard) -> std::io::Result<GitExclu
     Ok(GitExcludeOutcome::Added)
 }
 
-/// The non-Unix arm of [`ensure_git_excludes_in`]: the pre-#1395 pathname
-/// implementation, unchanged.
+/// The non-Unix arm of [`ensure_git_excludes_in`], by path. It refuses a link
+/// at `info` and at `exclude`, as the Unix arm does.
 #[cfg(not(unix))]
 fn ensure_git_excludes_in(project: &ProjectDirGuard) -> std::io::Result<GitExcludeOutcome> {
-    let Some(common) = git_common_dir(&project.0) else {
+    let Some(common) = git_common_dir(project.path()) else {
         return Ok(GitExcludeOutcome::NotAGitRepo);
     };
     let info = common.join("info");
     let exclude = info.join("exclude");
+    if std::fs::symlink_metadata(&info).is_ok_and(|found| found.file_type().is_symlink()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is a link; refusing to append", info.display()),
+        ));
+    }
 
     let existing = match std::fs::symlink_metadata(&exclude) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -6104,7 +6214,6 @@ mod ended_context_removal_tests {
 
     /// A directory or symlink under a valid name is refused, never removed or
     /// followed.
-    #[cfg(unix)]
     #[test]
     fn removal_refuses_an_entry_that_is_not_a_regular_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6113,7 +6222,7 @@ mod ended_context_removal_tests {
         let target = tmp.path().join("precious.txt");
         std::fs::write(&target, "keep").unwrap();
         let link = dir.join(UNIQUE);
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        crate::project_resolve::folder_links::link_file(&target, &link);
         assert!(matches!(
             remove_ended_orchestration_context(&link),
             Err(ContextRemovalError::NotARegularFile)
@@ -6377,13 +6486,8 @@ mod hygiene_tests {
     /// …and the quoting is wired into the sentence, proven by handing the
     /// command to a real shell rather than by reading it.
     ///
-    /// Unix-only, and not merely because a `\`-separated path would need a
-    /// different expected string. The remedy is a POSIX command, and off Unix
-    /// the check that produces this variant is a no-op —
-    /// [`ensure_context_dir_owner_writable_only`] has no mode model to inspect
-    /// there, and `PrepareOrchestration` is refused outright with
-    /// `unsupported-platform` — so there is no Windows path on which this
-    /// sentence is generated at all.
+    /// Unix-only: the remedy is a POSIX command, and Windows, which has no mode
+    /// to inspect, refuses with a sentence of its own.
     #[cfg(unix)]
     #[test]
     fn the_remedy_command_survives_being_handed_to_a_shell() {
@@ -6429,7 +6533,6 @@ mod hygiene_tests {
     /// the owner-only re-assert — chmodded to `0600`, with the delegation
     /// reporting success. Refusing is safe here because both callers inline the
     /// task body when the write fails.
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_coordination_file_or_directory_is_refused_and_never_written_through() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6437,8 +6540,10 @@ mod hygiene_tests {
         std::fs::create_dir_all(context_dir_of(&cwd)).unwrap();
         let victim = cwd.join("Cargo.toml");
         std::fs::write(&victim, "[package]\n").unwrap();
-        std::os::unix::fs::symlink(&victim, context_dir_of(&cwd).join("worker-task-coder.md"))
-            .unwrap();
+        crate::project_resolve::folder_links::link_file(
+            &victim,
+            &context_dir_of(&cwd).join("worker-task-coder.md"),
+        );
 
         write_coordination_file(&cwd, "worker-task-coder.md", "do the thing")
             .expect_err("a symlinked coordination file must be refused");
@@ -6453,7 +6558,7 @@ mod hygiene_tests {
         std::fs::create_dir(&linked).unwrap();
         let elsewhere = tmp.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, context_dir_of(&linked)).unwrap();
+        crate::project_resolve::folder_links::link_folder(&elsewhere, &context_dir_of(&linked));
 
         write_coordination_file(&linked, "work-done-coder.md", "report")
             .expect_err("a symlinked context directory must be refused");
@@ -6702,7 +6807,9 @@ mod hygiene_tests {
     /// A sweep of a directory that is no longer there is a no-op, not a panic —
     /// the publish that calls it has just succeeded and must not be undone by
     /// housekeeping. Since #1395 the sweep lists the held directory rather than
-    /// a path, so "not there" is a directory removed after it was opened.
+    /// a path, so "not there" is a directory removed after it was opened. Unix
+    /// only: on Windows a held directory cannot be removed.
+    #[cfg(unix)]
     #[test]
     fn a_sweep_of_a_missing_directory_reports_nothing() {
         let tmp = tempfile::tempdir().unwrap();
@@ -7025,6 +7132,130 @@ mod hygiene_tests {
         assert!(!tmp.path().join(".git/info").exists());
     }
 
+    /// PRD #2828: a link at `info` is not followed, so an unpacked archive
+    /// cannot have the rule added to a file elsewhere. On Unix the open refuses
+    /// it.
+    #[cfg(windows)]
+    #[test]
+    fn a_git_info_folder_that_is_a_link_is_refused_on_windows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        fake_git_dir(&project.join(".git"));
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        crate::project_resolve::folder_links::link_folder(
+            &elsewhere,
+            &project.join(".git").join("info"),
+        );
+
+        ensure_git_excludes_context_dir(&project).expect_err("`info` leads elsewhere");
+        assert!(!elsewhere.join("exclude").exists());
+    }
+
+    /// PRD #2828: what to do comes first, since the TUI shows the sentence in
+    /// one row, and it names the folder and why.
+    #[test]
+    fn the_refusals_of_a_folder_say_what_to_do_first() {
+        let fat = super::no_team_without_permissions(r"E:\proj");
+        assert!(
+            fat.starts_with("move the project to an NTFS disk: "),
+            "{fat}"
+        );
+        assert!(fat.contains(r"the disk of E:\proj keeps no file permissions"));
+        let share = super::no_team_on_the_network(r"\\server\share\proj");
+        assert!(
+            share.starts_with("move or clone the project to a disk of this computer: "),
+            "{share}"
+        );
+        assert!(share.contains(r"\\server\share\proj is on the network"));
+    }
+
+    /// PRD #2828: every way to start a team publishes through
+    /// `prepare_orchestrator_context`, so a team in a folder on the network,
+    /// which only the desktop used to refuse, is refused by all of them. The
+    /// path here leads back to a folder of this computer.
+    #[cfg(windows)]
+    #[test]
+    fn no_team_starts_in_a_folder_on_the_network() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let local = root.display().to_string();
+        let (drive, rest) = local
+            .trim_start_matches(r"\\?\")
+            .split_once(':')
+            .expect("a path with a drive");
+        assert!(super::unsuitable_for_team(&root).is_none(), "{local}");
+        assert!(super::team_folder_refusal(&root).is_none(), "{local}");
+        for share in [
+            format!(r"\\localhost\{drive}${rest}"),
+            format!(r"\\?\UNC\localhost\{drive}${rest}"),
+        ] {
+            let dir = std::path::Path::new(&share);
+            let why = super::team_folder_refusal(dir).expect("a share is refused");
+            assert!(why.contains("is on the network"), "{why}");
+            let config: crate::project_config::ProjectConfig = toml::from_str(
+                "[[orchestrations]]\nname = \"team\"\n\
+                 [[orchestrations.roles]]\nname = \"lead\"\ncommand = \"claude\"\nstart = true\n",
+            )
+            .unwrap();
+            let published = super::prepare_orchestrator_context(
+                &config.orchestrations[0],
+                dir,
+                None,
+                super::Attendance::Attended,
+            );
+            assert!(
+                matches!(
+                    published,
+                    Err(super::ContextPublishError::FolderUnsuitable(_))
+                ),
+                "{share}"
+            );
+        }
+        assert!(
+            !root.join(".dot-agent-deck").exists(),
+            "nothing was written"
+        );
+    }
+
+    /// PRD #2828: a repository named by a path on the network is not opened,
+    /// because Windows would sign in to the server an archive names. The paths
+    /// here lead back to this computer, to a repository that would be taken.
+    #[cfg(windows)]
+    #[test]
+    fn a_git_file_that_names_the_network_is_refused_on_windows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let real = root.join("real.git");
+        fake_git_dir(&real);
+        let shown = real.display().to_string();
+        let local = shown.trim_start_matches(r"\\?\").to_string();
+        let (drive, rest) = local.split_once(':').expect("a path with a drive");
+        let project = root.join("project");
+        std::fs::create_dir(&project).unwrap();
+
+        for network in [
+            format!(r"\\localhost\{drive}${rest}"),
+            format!("//localhost/{drive}${}", rest.replace('\\', "/")),
+            format!(r"\\?\UNC\localhost\{drive}${rest}"),
+            format!(r"\\.\{local}"),
+        ] {
+            std::fs::write(project.join(".git"), format!("gitdir: {network}\n")).unwrap();
+            assert_eq!(git_common_dir(&project), None, "{network}");
+            assert_eq!(
+                ensure_git_excludes_context_dir(&project).unwrap(),
+                GitExcludeOutcome::NotAGitRepo,
+                "the team starts without the rule"
+            );
+        }
+
+        std::fs::write(project.join(".git"), format!("gitdir: {local}\n")).unwrap();
+        assert!(git_common_dir(&project).is_some(), "{local}");
+        let common = format!(r"\\localhost\{drive}${rest}");
+        std::fs::write(real.join("commondir"), common).unwrap();
+        assert_eq!(git_common_dir(&project), None, "commondir");
+    }
+
     /// PRD #164 (PR #2908 review, Qodo item 4), off Unix: a `.git` directory
     /// this account is denied reading, inside a repository, stops discovery
     /// rather than being walked past, so nothing is written into the outer
@@ -7202,6 +7433,18 @@ mod hygiene_tests {
                 0o600,
                 "a file an older deck left at 0664 is tightened on the next write"
             );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "second delegation");
+        }
+        #[cfg(windows)]
+        {
+            use crate::project_resolve::folder_links::windows_folders;
+            windows_folders::assert_owner_only(&path);
+            windows_folders::assert_owner_only(&context_dir_of(tmp.path()));
+
+            windows_folders::open_to_everyone(&path);
+            write_coordination_file(tmp.path(), "worker-task-coder.md", "second delegation")
+                .expect("rewrite the task file");
+            windows_folders::assert_owner_only(&path);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "second delegation");
         }
     }
@@ -7412,7 +7655,6 @@ mod hygiene_tests {
 
     /// The anchored open still refuses a symlinked `.dot-agent-deck` in the
     /// held project, and creates nothing at the link's target.
-    #[cfg(unix)]
     #[test]
     fn the_anchored_context_dir_open_refuses_a_symlink() {
         let tmp = tempfile::tempdir().unwrap();
@@ -7420,7 +7662,7 @@ mod hygiene_tests {
         std::fs::create_dir(&project).unwrap();
         let elsewhere = tmp.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, context_dir_of(&project)).unwrap();
+        crate::project_resolve::folder_links::link_folder(&elsewhere, &context_dir_of(&project));
 
         let guard = open_project_dir(&project).unwrap();
         assert!(matches!(

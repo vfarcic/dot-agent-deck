@@ -604,7 +604,6 @@ pub fn restart_facts(
 /// Issue #2951: what a restored orchestrator is told of the `left` on-demand
 /// instances of its own the restart did not bring back because they were
 /// idle; empty for none.
-#[cfg(unix)]
 pub(crate) fn idle_left_sentence(left: usize) -> String {
     let workers = match left {
         0 => return String::new(),
@@ -732,7 +731,6 @@ fn dispatched_unit<'a>(
 /// started under a dispatched unit that has not closed (issue #2863: one
 /// that reported among them), or under the orchestration it opened (its
 /// terminal agent among them).
-#[cfg(unix)]
 fn relink_needs(lines: &[Line]) -> HashSet<AttemptId> {
     let owed = owed_tasks(lines);
     let mut needs: HashSet<AttemptId> = owed.iter().map(|task| task.worker.clone()).collect();
@@ -809,17 +807,14 @@ fn relink_needs(lines: &[Line]) -> HashSet<AttemptId> {
 }
 
 /// The agent number of `attempt`.
-#[cfg(unix)]
 fn agent_of(attempt: &AttemptId) -> Option<&str> {
     attempt.as_str().rsplit_once('/').map(|(_, agent)| agent)
 }
 
 #[cfg(all(unix, test))]
 pub(crate) use relinking::listing_omits_for_test;
-#[cfg(unix)]
 pub(crate) use relinking::relink;
 
-#[cfg(unix)]
 mod relinking {
     use super::*;
     use crate::agent_restore::Daemon;
@@ -866,7 +861,7 @@ mod relinking {
 
     /// Unit tests: make every relink listing of `state_dir`'s launch
     /// records leave out `attempt`'s.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn listing_omits_for_test(state_dir: &std::path::Path, attempt: AttemptId) {
         LISTING_OMITS
             .lock()
@@ -902,7 +897,7 @@ mod relinking {
             let read = journal.read().ok()?;
             let dir = journal.state_dir()?;
             #[allow(unused_mut)]
-            let mut launches = crate::launch_records::read_all_with_stats(dir).ok()?;
+            let mut launches = crate::launch_records::read_to_restore(dir).ok()?;
             // e2e only: one record of the listing whose read fails, as a
             // transient I/O error on that file does.
             #[cfg(feature = "e2e")]

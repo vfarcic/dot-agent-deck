@@ -138,7 +138,7 @@ On the machine that hosts the deck, run `dot-agent-deck daemon serve`, with an a
 | `host_key_unverified` | The key is unknown or has changed. The remedy names the endpoint the tunnel uses, bastion and port included. |
 | `auth_failed` | The host answered and refused the login. |
 | `transport_failed` | `ssh` logged in and something else failed, such as a forward that would not bind. |
-| `deck_not_answering` | `ssh` works, and nothing listens on the socket path. |
+| `deck_not_answering` | `ssh` works, and nothing listens on the socket path. A daemon that takes the connection and never answers is reported in this state too, with a sentence of its own (`remote_test::unanswered_message`), because "nothing is listening" would send the user to start a daemon that is there and stuck. |
 | `handshake_refused` | A daemon answered and refused the `Hello`. |
 | `protocol_refused` | The protocol versions differ. No override reaches this. |
 | `contract_differs` | The declared contract breaks differ. The user can override it on the Dashboard, and this test does not pass it. |
