@@ -168,6 +168,127 @@ fn branches_008_a_refused_claim_is_the_orchestrators_failed_start() {
     assert_eq!(left["branches"].as_array().unwrap().len(), 2, "{left}");
 }
 
+/// The deck's one role whose agent did not start, once it lists it.
+fn did_not_start(socket: &Path) -> Value {
+    let ended = || request(socket, json!({"op":"list-agents"}))["ended_roles"].clone();
+    assert!(wait(|| ended()[0]["placement"]["start_error"].is_string()));
+    ended()[0].clone()
+}
+
+fn listed(socket: &Path) -> Vec<String> {
+    let reply = request(socket, json!({"op":"list-agents"}));
+    let live = reply["agent_records"].as_array().unwrap().iter();
+    let ended = reply["ended_roles"].as_array().into_iter().flatten();
+    let ids = live.map(|a| &a["id"]).chain(ended.map(|a| &a["agent_id"]));
+    ids.map(|id| id.as_str().unwrap().to_string()).collect()
+}
+
+/// Scenario: A team's coder runs and its orchestrator did not start, as a branch of the repository is in the way. The deck is killed and started again, and still offers to start the team again: a person is given what they had typed, an agent is refused. The person removes the branch, and the repository has a newer commit that asks again: a start that is only reviewed closes nothing, and the approved one closes the whole failed team and starts at the newer commit.
+#[spec("substrate/start/022")]
+#[test]
+fn start_022_a_team_that_did_not_start_is_started_again() {
+    let mut deck = deck();
+    let socket = deck.socket.clone();
+    let socket = socket.as_path();
+    commit(&deck, &project_file("Write it.", ""));
+    let repo = deck.root.join("fixture");
+    let git = |args: &[&str]| {
+        let out = common::fixture_git(&repo, &deck.root).args(args).output();
+        assert!(out.unwrap().status.success(), "git {args:?}");
+    };
+    git(&["branch", "deck"]);
+    let team = approved(socket);
+    let coder = id(&start(socket, &from(), &team, "coder"));
+    let lead = id(&start(socket, &from(), &team, "lead"));
+    assert_eq!(did_not_start(socket)["agent_id"], lead.as_str());
+
+    git(&["branch", "-D", "deck"]);
+    deck.replace(libc::SIGKILL, false);
+    let failed = did_not_start(socket);
+    assert_eq!(failed["placement"]["start_again"], true, "{failed}");
+    let ask = json!({"op":"read-start","agent_id":lead});
+    let was = request(socket, ask.clone())["start_again"].clone();
+    assert_eq!(was["repository"], from(), "{was}");
+    assert_eq!(was["orchestration"], "feature");
+    assert_eq!(was["task"], "Fix the build.");
+    let mut by_agent = ask;
+    by_agent["from_agent_pane"] = json!(true);
+    let refused = request(socket, by_agent);
+    assert_eq!(refused["ok"], false, "{refused}");
+    let not_failed = request(socket, json!({"op":"read-start","agent_id":coder}));
+    assert_eq!(not_failed["ok"], false, "{not_failed}");
+
+    let role = "[[orchestrations.roles]]\nname = 'tester'\ncommand = 'pi'\n";
+    let newest = commit(&deck, &project_file("Write it.", role));
+    let shown = found(socket, &from());
+    let prepare = |approve: bool| {
+        let one = &shown["starts"][0];
+        let approve = approve.then_some(&one["revision"]);
+        reading(
+            socket,
+            json!({"op":"prepare-repository-orchestration","repository":from(),
+                "commit":shown["commit"],"digest":one["digest"],"orchestration":"feature",
+                "task":was["task"],"approve":approve,"replaces":lead}),
+        )
+    };
+    assert!(prepare(false)["resolved_repository"].is_object());
+    let mut both = listed(socket);
+    both.sort();
+    let mut old = vec![coder.clone(), lead.clone()];
+    old.sort();
+    assert_eq!(both, old, "a review closes nothing");
+    let prepared = prepare(true);
+    assert!(prepared["prepared_repository"].is_object(), "{prepared}");
+    assert_eq!(listed(socket), Vec::<String>::new());
+    let lead = id(&start(
+        socket,
+        &from(),
+        &prepared["prepared_repository"],
+        "lead",
+    ));
+    Pane::of(socket, &lead).shows(&format!("AT:{newest}"), LIMIT);
+    let again = prepare(true);
+    assert_eq!(again["ok"], false, "it is gone: {again}");
+    assert_eq!(listed(socket), [lead]);
+}
+
+/// Scenario: A team's orchestrator runs, and its coder does not start, as the repository went away meanwhile. The orchestrator gets one message that the coder did not start, with why. Its deck is killed and started again, and it gets no second one: its card names the one it had not confirmed.
+#[spec("substrate/start/023")]
+#[test]
+fn start_023_the_orchestrator_is_told_of_a_worker_that_did_not_start() {
+    let mut deck = deck();
+    let socket = deck.socket.clone();
+    commit(&deck, &project_file("Write it.", ""));
+    let team = approved(&socket);
+    let lead = id(&start(&socket, &from(), &team, "lead"));
+    Pane::of(&socket, &lead).shows("AT:", LIMIT);
+    std::fs::rename(deck.root.join("fixture"), deck.root.join("away")).unwrap();
+    let coder = id(&start(&socket, &from(), &team, "coder"));
+    let failed = did_not_start(&socket);
+    assert_eq!(failed["agent_id"], coder.as_str());
+    assert!(failed["placement"]["start_again"].is_null(), "{failed}");
+    let why = failed["placement"]["start_error"].as_str().unwrap();
+    let told = || {
+        let mail = messages(&socket, "lead").into_iter();
+        mail.filter(|m| m["text"].to_string().contains("did not start"))
+            .collect::<Vec<_>>()
+    };
+    assert!(wait(|| !told().is_empty()), "the orchestrator was not told");
+    let first = told();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let said = first[0]["text"].as_str().unwrap();
+    assert!(said.contains("coder"), "{said}");
+    assert!(said.contains(why.trim_end_matches('.')), "{why}: {said}");
+
+    deck.replace(libc::SIGKILL, false);
+    assert_eq!(did_not_start(&socket)["agent_id"], coder.as_str());
+    let run = "\"$DOT_AGENT_DECK_EXE\" inbox list";
+    Pane::of(&socket, &lead).runs(run, "LISTED");
+    assert!(told().is_empty(), "{:?}", told());
+    let restarted = repository::reported_restart(&socket, &lead).expect("the lead was taken back");
+    assert_eq!(restarted.unconfirmed, [first[0]["id"].as_str().unwrap()]);
+}
+
 /// Scenario: The lead of a team from a repository delegates a task to its coder, who confirms it. The deck's daemon is killed and started again. The coder, still running, reports the task and the lead gets the report once; the deck is killed again before the lead read it, and the lead gets the same report again under its own id. Then the lead gives the coder a second task, as before the restarts.
 #[spec("substrate/restart/073")]
 #[test]

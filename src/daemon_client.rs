@@ -5433,9 +5433,11 @@ impl DaemonClient {
     /// be reviewed again. A
     /// single agent is named by the command that was resolved, as it was typed
     /// (the one in `start` is written for a person to read), and its type. A
-    /// team has none.
+    /// team has none. `replaces` is the agent whose failed start is made
+    /// again, which the deck closes first.
     /// **Withheld unless the daemon advertises
     /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
+    #[allow(clippy::too_many_arguments)]
     pub async fn prepare_repository_start(
         &self,
         repository: crate::substrate::repository::RepositorySource,
@@ -5444,6 +5446,7 @@ impl DaemonClient {
         agent: Option<(String, Option<AgentType>)>,
         task: Option<String>,
         approve: bool,
+        replaces: Option<String>,
     ) -> Result<GatedQuery<crate::substrate::repository::RepositoryAnswer>, ClientError> {
         use crate::substrate::repository::RepositoryAnswer;
         let (command, agent_type) = agent.unzip();
@@ -5458,6 +5461,7 @@ impl DaemonClient {
             branches: start.branches.clone(),
             size: start.size.clone(),
             approve: approve.then_some(start.revision),
+            replaces,
             from_agent_pane: self.from_agent_pane,
         };
         self.repository_request(&req, |resp| {
@@ -5486,6 +5490,21 @@ impl DaemonClient {
         };
         self.repository_request(&req, |resp| resp.resolved_repository)
             .await
+    }
+
+    /// PRD #2662 M9h: what the failed start of agent `agent_id` was given, to
+    /// start it again. A person's act: an agent caller is refused by the deck.
+    /// **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
+    pub async fn read_start(
+        &self,
+        agent_id: String,
+    ) -> Result<GatedQuery<crate::substrate::repository::StartAgain>, ClientError> {
+        let req = AttachRequest::ReadStart {
+            agent_id,
+            from_agent_pane: self.from_agent_pane,
+        };
+        self.repository_request(&req, |resp| resp.start_again).await
     }
 
     /// PRD #2662 M9f: take back the trust in the repository at `url`, and say

@@ -302,7 +302,15 @@ async fn reviewed(
     let agent = command.map(|command| (command, None));
     let answer = daemon
         .client
-        .prepare_repository_start(from, found.commit, &found.starts[0], agent, None, true)
+        .prepare_repository_start(
+            from,
+            found.commit,
+            &found.starts[0],
+            agent,
+            None,
+            true,
+            None,
+        )
         .await
         .map_err(|e| format!("the approval: {e}"))?;
     let GatedQuery::Answered(RepositoryAnswer::Prepared(prepared)) = answer else {

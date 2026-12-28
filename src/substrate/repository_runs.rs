@@ -23,10 +23,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::bootstrap::{self, For, Known};
+use super::cluster_state::SavedAgent;
 use super::repository::{
     ANSWERED, ApprovedStart, Launch, PreparedRepositoryStart, RepositoryAnswer, RepositoryRole,
-    RepositorySource, RepositoryStart, RepositoryTrust, ResolvedRepository, Started, guarded,
-    holds_credential,
+    RepositorySource, RepositoryStart, RepositoryTrust, ResolvedRepository, StartAgain, Started,
+    guarded, holds_credential,
 };
 use super::repository_trust::{
     self as trust, Permissions, TeamSetup, Verdict, WaitingStart, shown,
@@ -52,6 +53,9 @@ const FILE: &str = ".run.json";
 /// The workers that joined a team after its start, each with the branch it
 /// has, beside it.
 const JOINED: &str = ".joined.json";
+/// Beside it once one of its workers was given a task: its sandboxes may hold
+/// work ([`can_start_again`]).
+const TASKED: &str = ".tasked";
 /// How long a run nothing was started from is kept.
 const UNUSED_FOR: Duration = Duration::from_secs(60 * 60);
 
@@ -114,6 +118,12 @@ struct Run {
     /// The size it was given, for each of its agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     given: Option<Given>,
+    /// The team's task, as it was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<String>,
+    /// Whether an agent asked for it, and not a person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_agent: bool,
 }
 
 /// What a client asks [`prepare`] for.
@@ -402,6 +412,8 @@ fn prepare_blocking(
         context: context.transpose()?,
         branches,
         given,
+        task: ask.task.filter(|task| !task.trim().is_empty()),
+        by_agent: ask.agent.is_some(),
     };
     keep(&dir, &project, &run, known.contents.config.as_deref()).map_err(|e| {
         format!("the deck could not keep the start on its volume: {e}. Nothing was started.")
@@ -885,15 +897,22 @@ fn branches_in(
     Some((run, team, patterns, run_key(id)))
 }
 
-/// The branches of `worker`'s tasks in the team whose run's folder is
-/// `project`; `None` for a team that has none of the deck's. Blocking.
+/// The branches of the task `worker` is given, or reports, in the team whose
+/// run's folder is `project`; `None` for a team that has none of the deck's.
+/// From then on the team is not started again ([`TASKED`]). Blocking.
 pub(crate) fn worker_branches(
     registry: &AgentPtyRegistry,
     project: &Path,
     worker: &str,
 ) -> Option<WorkerBranches> {
     let (_, team, patterns, key) = branches_in(registry, project)?;
-    let joined = joined(project.parent()?).ok()?;
+    let own = project.parent()?;
+    if !own.join(TASKED).exists()
+        && let Err(e) = super::cluster_state::write_owner_only(own, &own.join(TASKED), b"")
+    {
+        tracing::warn!(error = %e, "that a team was given a task could not be kept");
+    }
+    let joined = joined(own).ok()?;
     team_branches::of_worker(&(&team).into(), &patterns, joined, worker, &key).ok()
 }
 
@@ -1138,22 +1157,92 @@ pub(crate) fn may_run_again(
     ))
 }
 
+/// The run `saved` was started from.
+fn run_id(saved: &SavedAgent) -> Option<String> {
+    match &saved.tab_membership {
+        Some(TabMembership::Orchestration {
+            orchestration_cwd, ..
+        }) => run_of(Path::new(orchestration_cwd.as_ref()?)).map(str::to_string),
+        _ => saved.run.clone(),
+    }
+}
+
+/// The run of `saved`, whose start failed, when a person may start it again:
+/// a person started it, it is no worker, and none of its team was given a
+/// task. Blocking.
+fn again(dir: &Path, saved: &SavedAgent) -> Option<Run> {
+    let id = run_id(saved)?;
+    let run = load(dir, &id).ok()?;
+    let team = saved.tab_membership.is_some();
+    let leads = !team || is_start(saved.tab_membership.as_ref());
+    let tasked = dir.join(FOLDER).join(&id).join(TASKED).exists();
+    (leads && !run.by_agent && !tasked).then_some(run)
+}
+
+/// Whether the clients offer to start `saved`, whose start failed, again.
+/// Blocking.
+pub(crate) fn can_start_again(dir: &Path, saved: &SavedAgent) -> bool {
+    again(dir, saved).is_some()
+}
+
+const NOT_AGAIN: &str = "that agent cannot be started again: close it, and start it from the New \
+     agent form. Nothing was started.";
+
+/// What the failed start of agent `id` was given. Blocking.
+pub(crate) fn start_of(registry: &AgentPtyRegistry, id: &str) -> Result<StartAgain, String> {
+    let dir = state_dir(registry)?;
+    let failed = registry
+        .placement_view_of(id)
+        .is_some_and(|view| view.start_again);
+    let agents = registry.cluster_state().map(|state| state.agents());
+    let mut agents = agents.unwrap_or_default().into_iter();
+    let saved = agents.find(|agent| agent.agent_id == id && failed);
+    let saved = saved.ok_or(NOT_AGAIN)?;
+    let run = again(&dir, &saved).ok_or(NOT_AGAIN)?;
+    let team = match &run.started.launch {
+        Launch::Team(name) => Some(name.clone()),
+        Launch::Agent(_) => None,
+    };
+    let project = match &saved.tab_membership {
+        Some(TabMembership::Orchestration {
+            orchestration_cwd, ..
+        }) => orchestration_cwd.clone(),
+        _ => None,
+    };
+    let own = team
+        .as_deref()
+        .zip(project)
+        .and_then(|(name, project)| team_in(Path::new(&project), name))
+        .map(|team| team.branches);
+    let name = match &saved.tab_membership {
+        Some(TabMembership::Orchestration { display_title, .. }) => display_title.clone(),
+        _ => saved.display_name.clone(),
+    };
+    Ok(StartAgain {
+        repository: RepositorySource {
+            prepared: None,
+            ..run.source
+        },
+        command: team.is_none().then(|| saved.command.clone()).flatten(),
+        orchestration: team,
+        dispatcher: saved.authoring_kind == Some(crate::authoring_seeds::AuthoringKind::Dispatcher),
+        name,
+        task: run.task,
+        branches: run.branches.filter(|named| Some(named) != own.as_ref()),
+        size: run
+            .given
+            .filter(|given| given.by == GivenBy::Person)
+            .map(|given| given.size),
+    })
+}
+
 /// Delete the runs nothing on the deck needs: one is kept while an agent
 /// started from it is, and any for [`UNUSED_FOR`] after it was prepared.
 pub(crate) fn prune(registry: &AgentPtyRegistry) {
     let Some(state) = registry.cluster_state() else {
         return;
     };
-    let used: BTreeSet<String> = state
-        .agents()
-        .into_iter()
-        .filter_map(|agent| match agent.tab_membership {
-            Some(TabMembership::Orchestration {
-                orchestration_cwd, ..
-            }) => run_of(Path::new(&orchestration_cwd?)).map(str::to_string),
-            _ => agent.run,
-        })
-        .collect();
+    let used: BTreeSet<String> = state.agents().iter().filter_map(run_id).collect();
     let old = |path: &Path| {
         let made = std::fs::symlink_metadata(path).and_then(|m| m.modified());
         made.is_ok_and(|made| made.elapsed().is_ok_and(|age| age >= UNUSED_FOR))
@@ -1675,6 +1764,99 @@ mod tests {
         let shown = view(&deck, &known, &feature());
         let news = vec!["role coder's size changed".to_string()];
         assert_eq!(shown.trust, RepositoryTrust::Trusted { news });
+    }
+
+    /// An agent of `run`, in `seat`, whose start failed.
+    fn failed(id: &str, run: &PreparedRepositoryStart, seat: Option<TabMembership>) -> SavedAgent {
+        let run_of_agent = seat.is_none().then(|| run.prepared.clone());
+        serde_json::from_value(serde_json::json!({
+            "agent_id": id, "capability": "cap", "rows": 24, "cols": 80, "env": [],
+            "command": "claude", "tab_membership": seat, "run": run_of_agent,
+            "host": {"kind": "actor", "name": format!("d1-p{id}-c")},
+            "session_key": id.repeat(64), "generation": 1, "started": false,
+            "failed": {"why": "no room"},
+        }))
+        .unwrap()
+    }
+
+    /// Scenario: A person starts a team and one agent, and an agent starts the team too; none of them starts. The person's two can be started again, and the agent's, and the person's team's coder, cannot. Once a worker of the person's team was given a task, that team cannot either.
+    #[spec("substrate/start/024")]
+    #[test]
+    fn start_024_only_a_persons_start_that_was_given_no_work_is_made_again() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let dir = tmp.path().join("state");
+        let deck = crate::agent_pty::cluster_registry_for_test(tmp.path());
+        deck.set_cluster_state(ClusterState::open(&dir).unwrap());
+        let known = read("again", 'a', &feature(), TEAM, &[]);
+        let shown = view(&deck, &known, &feature());
+        let team = prepared(&deck, ask("again", &known, &feature(), &shown, true));
+        let mut by_agent = ask("again", &known, &feature(), &shown, false);
+        by_agent.agent = planner();
+        let by_agent = prepared(&deck, by_agent);
+        let one = What::Agent("claude".into(), None);
+        let known = read("again", 'a', &one, "", &[]);
+        let shown = view(&deck, &known, &one);
+        let one = prepared(&deck, ask("again", &known, &one, &shown, true));
+
+        let lead = |run| failed("1", run, Some(seat_of(run, 0, "lead")));
+        assert!(can_start_again(&dir, &lead(&team)));
+        assert!(can_start_again(&dir, &failed("2", &one, None)));
+        assert!(!can_start_again(&dir, &lead(&by_agent)));
+        let coder = failed("3", &team, Some(seat_of(&team, 1, "coder")));
+        assert!(!can_start_again(&dir, &coder));
+
+        worker_branches(&deck, Path::new(&team.project_dir), "coder").unwrap();
+        assert!(!can_start_again(&dir, &lead(&team)));
+    }
+
+    /// Scenario: A team did not start, and a person starts it again. The deck stops after the new start was prepared, again after the old team's coder was closed, and once more after its orchestrator was. Until the orchestrator is closed the team can still be started again, its run kept however old it is; then the old run goes, and the new one is there to start from.
+    #[spec("substrate/start/025")]
+    #[test]
+    fn start_025_a_deck_that_stops_while_a_team_is_replaced_still_offers_it() {
+        let (tmp, deck) = deck();
+        let dir = tmp.path().join("state");
+        let known = read("stops", 'a', &feature(), TEAM, &[]);
+        let shown = view(&deck, &known, &feature());
+        let old = prepared(&deck, ask("stops", &known, &feature(), &shown, true));
+        let lead = failed("1", &old, Some(seat_of(&old, 0, "lead")));
+        let coder = failed("2", &old, Some(seat_of(&old, 1, "coder")));
+        let state = deck.cluster_state().unwrap();
+        state.save(lead.clone()).unwrap();
+        state.save(coder.clone()).unwrap();
+        let runs = dir.join(FOLDER);
+        let old_run = std::fs::File::open(runs.join(&old.prepared)).unwrap();
+        let long_ago = std::time::SystemTime::now() - 2 * UNUSED_FOR;
+        old_run.set_modified(long_ago).unwrap();
+        drop(state);
+        drop(deck);
+        let restarted = || {
+            let deck = Arc::new(AgentPtyRegistry::new());
+            deck.set_cluster_state(ClusterState::open(&dir).unwrap());
+            prune(&deck);
+            deck
+        };
+        let offered = |deck: &AgentPtyRegistry| {
+            let agents = deck.cluster_state().unwrap().agents();
+            let offered = agents.iter().filter(|saved| can_start_again(&dir, saved));
+            offered.map(|a| a.agent_id.clone()).collect::<Vec<_>>()
+        };
+
+        let deck = restarted();
+        assert_eq!(offered(&deck), ["1"]);
+        let trusted = view(&deck, &known, &feature());
+        let new = prepared(&deck, ask("stops", &known, &feature(), &trusted, false));
+        drop(deck);
+        for closed in [&coder, &lead] {
+            let deck = restarted();
+            assert_eq!(offered(&deck), ["1"], "before {} goes", closed.agent_id);
+            let state = deck.cluster_state().unwrap();
+            state.forget(&closed.session_key).unwrap();
+        }
+        let deck = restarted();
+        assert_eq!(offered(&deck), Vec::<String>::new());
+        assert!(!runs.join(&old.prepared).exists());
+        let lead = start(&deck, "claude", Some(seat_of(&new, 0, "lead")), None);
+        assert!(lead.unwrap().is_some());
     }
 
     /// Scenario: The size a trusted team asks for its coder changes, and an agent starts the team: the agent is told. A person who reviews the team afterwards is still shown the change, and once they start it themselves the next review shows none.

@@ -324,6 +324,9 @@ pub struct RemoteLaunch {
     /// PRD #2662 M9h: why its agent did not start under an earlier daemon
     /// process ([`Self::never_started`]).
     never_started: Option<Reason>,
+    /// PRD #2662 M9h: whether a person may start again what did not start
+    /// ([`Self::on_start_failed`]).
+    start_again: Arc<AtomicBool>,
 }
 
 /// PRD #2662 M9b: what decides whether an agent's host, which holds its work,
@@ -573,6 +576,7 @@ impl RemoteLaunch {
             fate: Arc::default(),
             run: None,
             never_started: None,
+            start_again: Arc::default(),
         }
     }
 
@@ -587,6 +591,18 @@ impl RemoteLaunch {
             never_started: Some(why),
             ..Self::new_checked(transport, false, None, cleanup)
         }
+    }
+
+    /// PRD #2662 M9h: what says that a person may start it again, should its
+    /// start fail.
+    pub fn start_again(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.start_again)
+    }
+
+    /// PRD #2662 M9h: whether it only lists an agent that did not start under
+    /// an earlier daemon process.
+    pub fn never_started_before(&self) -> bool {
+        self.never_started.is_some()
     }
 
     /// PRD #2662 M9h: told why the agent never started, once that is known.
@@ -1396,6 +1412,7 @@ impl RemoteLaunch {
             (None, link) => link,
         };
         crate::agent_pty::PlacementView {
+            start_again: link == LinkView::StartFailed && self.start_again.load(Ordering::SeqCst),
             link,
             wake_error: self.wake_error(),
             start_error: self.start_error(),

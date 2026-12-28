@@ -23012,6 +23012,34 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the desktop.
 - **Platform coverage:** linux.
 
+##### substrate/start/022 — A team that did not start is started again.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** after a restart of the deck the failed orchestrator is still offered, with what its start was given, and a running worker or an agent's request is refused; a start that is only reviewed closes nothing; the approved one closes the whole failed team and starts at the repository's newest commit; the same request once more is refused.
+- **Does not assert:** either client (`start/026`, `start/027`).
+- **Platform coverage:** linux.
+
+##### substrate/start/023 — The orchestrator is told of a worker that did not start.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** one message to the orchestrator names the worker and why it did not start; a restart of the deck sends no second one and names the unconfirmed one on the orchestrator's card; the worker is not offered to be started again.
+- **Does not assert:** that an agent acts on the message.
+- **Platform coverage:** linux.
+
+##### substrate/start/024 — Only a person's start that was given no work is made again.
+- **Layer:** L0 unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** a person's failed team and failed agent are offered; a team an agent started, a worker, and a team one of whose workers was given a task are not.
+- **Does not assert:** the closing of what failed (`start/022`).
+- **Platform coverage:** Unix.
+
+##### substrate/start/025 — A deck that stops while a team is replaced still offers it.
+- **Layer:** L0 unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** with the deck's state as it is after the new start was prepared and after each of the old team's agents was closed, the old team is offered until its orchestrator is gone, its run kept however old it is, and the new start can be made.
+- **Does not assert:** a killed daemon (`start/022` replaces one).
+- **Platform coverage:** Unix.
+
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
 - **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.
 - **Agent:** none.

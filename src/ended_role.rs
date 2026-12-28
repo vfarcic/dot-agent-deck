@@ -86,6 +86,7 @@ pub fn placement_at_end(
         start_error: view
             .start_error
             .filter(|_| view.link == LinkView::StartFailed),
+        start_again: view.start_again,
         kept: None,
         wake_error: None,
         blocked: None,
@@ -325,6 +326,7 @@ mod tests {
             link,
             wake_error: None,
             start_error: None,
+            start_again: false,
             blocked: None,
             network_note: None,
             restarted: None,

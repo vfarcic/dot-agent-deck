@@ -503,7 +503,9 @@ impl RepositoryForm {
                     let approves = !is_trusted(&start);
                     let agent = command.map(|command| (command, None));
                     client
-                        .prepare_repository_start(source, commit, &start, agent, task, approves)
+                        .prepare_repository_start(
+                            source, commit, &start, agent, task, approves, None,
+                        )
                         .await
                 })
             }),

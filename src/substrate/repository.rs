@@ -191,6 +191,31 @@ pub struct PreparedRepositoryStart {
     pub news: Vec<String>,
 }
 
+/// PRD #2662 M9h: what a start that failed was given, for a person to start it
+/// again from the form ([`crate::daemon_protocol::AttachRequest::ReadStart`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartAgain {
+    pub repository: RepositorySource,
+    /// The team's name; absent for a single agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration: Option<String>,
+    /// The single agent's, as it was typed; absent for a team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dispatcher: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// How its branches were named, when not as its project file says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branches: Option<BranchPatterns>,
+    /// The size a person gave each of its agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<SizeSettings>,
+}
+
 /// PRD #2662 M9f: the branches a team's run has in its repository, which stay
 /// when it is closed. They are known by name alone: one that was deleted, or
 /// that a failed start may not have created, is among them.

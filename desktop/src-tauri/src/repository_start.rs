@@ -169,7 +169,7 @@ pub(crate) async fn desktop_start_from_repository(
     let answer = asked(deck(&state, &deck_id).await?, within, async move |client| {
         let agent = command.map(|command| (command, None));
         client
-            .prepare_repository_start(repository, commit, &start, agent, task, approves)
+            .prepare_repository_start(repository, commit, &start, agent, task, approves, None)
             .await
     });
     Ok(match answer.await? {

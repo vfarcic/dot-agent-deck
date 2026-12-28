@@ -3989,6 +3989,13 @@ pub enum AttachRequest {
         size: Option<crate::substrate::settings::SizeSettings>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approve: Option<u64>,
+        /// PRD #2662 M9h: the agent whose start failed and that this one is
+        /// started in place of ([`AttachRequest::ReadStart`]). Once the start
+        /// is prepared, and before the answer, it is closed, and with a
+        /// team's orchestrator its whole team. A start that is not prepared
+        /// closes nothing. A person's act.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<String>,
         /// The caller says it runs in an agent's pane of another deck: it may
         /// not approve.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -4008,6 +4015,17 @@ pub enum AttachRequest {
         digest: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approve: Option<u64>,
+        /// As in [`AttachRequest::RevokeRepositoryTrust`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
+    /// PRD #2662 M9h: what the failed start of agent `agent_id` was given, on
+    /// [`AttachResponse::start_again`], for one whose
+    /// [`crate::agent_pty::PlacementView::start_again`] is set. A person's
+    /// act. **Withheld unless the daemon advertises
+    /// [`CAP_REPOSITORY_ORCHESTRATION`].**
+    ReadStart {
+        agent_id: String,
         /// As in [`AttachRequest::RevokeRepositoryTrust`].
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_agent_pane: bool,
@@ -5361,6 +5379,10 @@ pub struct AttachResponse {
     /// optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_repository: Option<crate::substrate::repository::PreparedRepositoryStart>,
+    /// PRD #2662 M9h: the answer to [`AttachRequest::ReadStart`]. Additive and
+    /// optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_again: Option<crate::substrate::repository::StartAgain>,
     /// PRD #2662 M9f: the answer to [`AttachRequest::RevokeRepositoryTrust`]:
     /// whether there was any trust to take back. Additive and optional; the
     /// request is capability-gated.
@@ -7229,6 +7251,7 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         AttachRequest::ResolveRepository { .. }
         | AttachRequest::PrepareRepositoryOrchestration { .. }
         | AttachRequest::ReviewWaitingStart { .. }
+        | AttachRequest::ReadStart { .. }
         | AttachRequest::RevokeRepositoryTrust { .. }
         | AttachRequest::DenyTrustRequest { .. }
         | AttachRequest::GetSubstrateSettings { .. }
@@ -7295,6 +7318,7 @@ fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
         | AttachRequest::ResolveRepository { .. }
         | AttachRequest::PrepareRepositoryOrchestration { .. }
         | AttachRequest::ReviewWaitingStart { .. }
+        | AttachRequest::ReadStart { .. }
         | AttachRequest::RevokeRepositoryTrust { .. } => true,
         AttachRequest::ListAgents
         | AttachRequest::StartAgent { .. }
@@ -7399,9 +7423,17 @@ async fn repository_request(
             branches,
             size,
             approve,
+            replaces,
             from_agent_pane,
         } => {
             let by_agent = caller.is_agent() || from_agent_pane;
+            if let Some(failed) = replaces {
+                if by_agent {
+                    return Err(crate::control_plane::OTHER_DECKS_AGENT_REFUSED.into());
+                }
+                // Before anything is approved.
+                runs::start_of(registry, &failed)?;
+            }
             if approve.is_some() && by_agent {
                 return Err(APPROVAL_IS_A_PERSONS.into());
             }
@@ -7448,12 +7480,80 @@ async fn repository_request(
             });
             resp.resolved_repository = Some(reviewed.await.map_err(|e| e.to_string())??);
         }
+        AttachRequest::ReadStart { agent_id, .. } => {
+            let registry = Arc::clone(registry);
+            let read = tokio::task::spawn_blocking(move || runs::start_of(&registry, &agent_id));
+            resp.start_again = Some(read.await.map_err(|e| e.to_string())??);
+        }
         AttachRequest::RevokeRepositoryTrust { url, .. } => {
             resp.trust_revoked = Some(runs::revoke(registry, &url)?);
         }
         _ => return Err("not a request about a repository".to_string()),
     }
     Ok(resp)
+}
+
+/// PRD #2662 M9h: close `failed`, whose start a person made again, and with a
+/// team's orchestrator the team's workers first: a deck that stops meanwhile
+/// still lists what did not start. Waits a while for their sandboxes to go,
+/// since the new start may need their room.
+#[cfg(unix)]
+async fn close_failed_start(
+    failed: &str,
+    registry: &Arc<AgentPtyRegistry>,
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    worktree_registry: &crate::worktree::WorktreeRegistry,
+) -> Result<(), String> {
+    use crate::agent_pty::TabMembership;
+    const GONE_WITHIN: Duration = Duration::from_secs(10);
+    let team = |membership: &Option<TabMembership>| match membership {
+        Some(TabMembership::Orchestration {
+            orchestration_id, ..
+        }) => orchestration_id.clone(),
+        _ => None,
+    };
+    let records = registry.agent_records_including_exited();
+    let of = records
+        .iter()
+        .find(|(record, ..)| record.id == failed)
+        .and_then(|(record, ..)| team(&record.tab_membership));
+    let mut close: Vec<String> = records
+        .into_iter()
+        .map(|(record, ..)| record)
+        .filter(|record| record.id != failed && of.is_some() && team(&record.tab_membership) == of)
+        .map(|record| record.id)
+        .collect();
+    close.push(failed.to_string());
+    for id in &close {
+        let (closed, hold) =
+            stop_agent_request(id, false, registry, state, event_tx, worktree_registry).await;
+        drop(hold);
+        closed.map_err(|why| {
+            format!("what did not start could not be closed: {why}. Nothing was started.")
+        })?;
+    }
+    let deadline = tokio::time::Instant::now() + GONE_WITHIN;
+    while registry.cluster_state().is_some_and(|kept| {
+        let agents = kept.agents();
+        let mut agents = agents.iter();
+        agents.any(|agent| agent.not_deleted.is_none() && close.contains(&agent.agent_id))
+    }) && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn close_failed_start(
+    _failed: &str,
+    _registry: &Arc<AgentPtyRegistry>,
+    _state: &SharedState,
+    _event_tx: &broadcast::Sender<BroadcastMsg>,
+    _worktree_registry: &crate::worktree::WorktreeRegistry,
+) -> Result<(), String> {
+    Err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER.to_string())
 }
 
 /// No Windows deck runs in a cluster, so none gets here.
@@ -11193,10 +11293,22 @@ async fn handle_connection(
         request @ (AttachRequest::ResolveRepository { .. }
         | AttachRequest::PrepareRepositoryOrchestration { .. }
         | AttachRequest::ReviewWaitingStart { .. }
+        | AttachRequest::ReadStart { .. }
         | AttachRequest::RevokeRepositoryTrust { .. }) => {
-            let resp = repository_request(&registry, request, &conn.caller)
+            let replaces = match &request {
+                AttachRequest::PrepareRepositoryOrchestration { replaces, .. } => replaces.clone(),
+                _ => None,
+            };
+            let mut resp = repository_request(&registry, request, &conn.caller)
                 .await
                 .unwrap_or_else(AttachResponse::err);
+            if let Some(failed) = replaces.filter(|_| resp.prepared_repository.is_some())
+                && let Err(why) =
+                    close_failed_start(&failed, &registry, &state, &event_tx, &worktree_registry)
+                        .await
+            {
+                resp = AttachResponse::err(why);
+            }
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::TestSubstrateConnection { .. } => {

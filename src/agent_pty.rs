@@ -2411,10 +2411,23 @@ fn settle_in_map(
     }));
     let failed = Arc::clone(state);
     let failed_key = key.to_string();
+    let again = launch.start_again();
+    let may = move || {
+        let agents = failed.agents();
+        let saved = agents.iter().find(|saved| saved.session_key == failed_key);
+        saved.is_some_and(|saved| {
+            crate::substrate::repository_runs::can_start_again(failed.dir(), saved)
+        })
+    };
+    if launch.never_started_before() {
+        again.store(may(), Ordering::SeqCst);
+    }
+    let (failed, failed_key) = (Arc::clone(state), key.to_string());
     launch.on_start_failed(Box::new(move |why| {
         if let Err(e) = failed.start_failed(&failed_key, why) {
             tracing::warn!(error = %e, "cluster state: why an agent did not start could not be kept");
         }
+        again.store(may(), Ordering::SeqCst);
     }));
     let kept = Arc::clone(state);
     let kept_key = key.to_string();
@@ -4924,6 +4937,8 @@ fn pump_reader(
     {
         registry.record_pane_ending(&agent_id, Some(termination.wire()));
         registry.announce_ended_role(&agent_id);
+        #[cfg(unix)]
+        registry.tell_of_a_worker_that_did_not_start(&agent_id);
     }
     // PRD #1889: the attempt this generation was ends, as the deck observed
     // it. Best effort at a shutdown: this thread is detached, and the next
@@ -5775,6 +5790,12 @@ pub struct PlacementView {
     /// without the frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_error: Option<String>,
+    /// PRD #2662 M9h: a person may start it again
+    /// ([`crate::daemon_protocol::AttachRequest::ReadStart`]), while
+    /// [`LinkView::StartFailed`]. Additive: a client that does not know it
+    /// offers nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_again: bool,
     /// PRD #2662 M9b: why the agent ended without being closed, while its
     /// sandbox is kept for a close to delete; with [`LinkView::Failed`] when
     /// the deck lost it, [`LinkView::Ended`] when it ended by itself. Like
@@ -22770,6 +22791,10 @@ impl AgentPtyRegistry {
             // PRD #2662 M9a: taken back after the deck restarted.
             let restarted = launch.as_ref().and_then(|launch| launch.restarted());
             let size = launch.as_ref().map(|launch| launch.size().clone());
+            // PRD #2662 M9h.
+            let start_again = launch
+                .as_ref()
+                .is_some_and(|launch| launch.view().start_again);
             let _ = tx.send(crate::event::BroadcastMsg::Placement(PlacementNotice {
                 agent_id: agent_id.clone(),
                 pane_id: pane_id.clone(),
@@ -22777,6 +22802,7 @@ impl AgentPtyRegistry {
                     link,
                     wake_error,
                     start_error,
+                    start_again,
                     kept,
                     blocked,
                     network_note,
@@ -22795,6 +22821,60 @@ impl AgentPtyRegistry {
         tx: tokio::sync::broadcast::Sender<crate::event::BroadcastMsg>,
     ) {
         *self.ended_role_broadcast.lock().unwrap() = Some(tx);
+    }
+
+    /// PRD #2662 M9h: tell the orchestrator of the worker `id`, which did not
+    /// start, that it did not and why, once. One that was given a task is told
+    /// of as that task's worker ([`crate::inbox_hub::InboxHub::agent_exited_as`]).
+    #[cfg(unix)]
+    fn tell_of_a_worker_that_did_not_start(&self, id: &str) {
+        let leads = |membership: &Option<TabMembership>, of: &Option<String>| {
+            matches!(membership, Some(TabMembership::Orchestration {
+                is_start_role: true, orchestration_id, ..
+            }) if orchestration_id == of)
+        };
+        let Some(role) = self.ended_roles().into_iter().find(|r| r.agent_id == id) else {
+            return;
+        };
+        let Some(why) = role.placement.and_then(|view| view.start_error) else {
+            return;
+        };
+        let told_before = self
+            .remote_launch_of(id)
+            .is_none_or(|launch| launch.never_started_before());
+        let tasks = self.inbox().tasks_awaiting_report(&role.pane_id, id);
+        if told_before || !tasks.is_empty() {
+            return;
+        }
+        let mut agents = self.agent_records().into_iter();
+        let Some((pane, agent)) = agents
+            .find(|record| leads(&record.tab_membership, &role.orchestration_id))
+            .and_then(|record| Some((record.pane_id_env?, record.id)))
+        else {
+            return;
+        };
+        let body = format!(
+            "The worker in role {} did not start: {}. It was given no task. Do not delegate to it \
+             as it is: go on without it, or tell the user, who sees why on its card.",
+            crate::state::quote_untrusted_role(&role.role_name),
+            why.trim_end_matches('.')
+        );
+        if let Err(error) = crate::inbox_hub::post_notice_to_live(
+            self,
+            crate::inbox::Recipient::bound(&pane, &agent),
+            "worker did not start",
+            body,
+        ) {
+            tracing::warn!(%error, "a worker that did not start could not be reported");
+        }
+    }
+
+    /// PRD #2662 M9h: how agent `id`'s placement stands, whether it runs or
+    /// ended.
+    #[cfg(unix)]
+    pub(crate) fn placement_view_of(&self, id: &str) -> Option<PlacementView> {
+        let inner = self.inner.lock();
+        Some(inner.agents.get(id)?.placement.as_ref()?.view())
     }
 
     /// Issue #1965: tell every attached client that `agent_id`'s role exited,

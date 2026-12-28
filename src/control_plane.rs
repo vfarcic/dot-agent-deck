@@ -329,6 +329,9 @@ pub fn other_decks_agent_refusal(request: &AttachRequest) -> Option<&'static str
         | AttachRequest::ReviewWaitingStart {
             from_agent_pane, ..
         }
+        | AttachRequest::ReadStart {
+            from_agent_pane, ..
+        }
         | AttachRequest::RevokeRepositoryTrust {
             from_agent_pane, ..
         } => *from_agent_pane,
@@ -359,10 +362,11 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         // approval that comes from an agent, and what waits for one.
         AttachRequest::ResolveRepository { .. }
         | AttachRequest::PrepareRepositoryOrchestration { .. } => OwnRefusal,
-        // Taking trust back is the person's, as giving it is.
-        AttachRequest::ReviewWaitingStart { .. } | AttachRequest::RevokeRepositoryTrust { .. } => {
-            Refused
-        }
+        // Taking trust back is the person's, as giving it is, and so is
+        // starting again what a person started.
+        AttachRequest::ReviewWaitingStart { .. }
+        | AttachRequest::ReadStart { .. }
+        | AttachRequest::RevokeRepositoryTrust { .. } => Refused,
         AttachRequest::StopDaemon { .. } => Consent,
         AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }

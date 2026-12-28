@@ -458,6 +458,7 @@ mod tests {
             link: crate::agent_pty::LinkView::Connected,
             wake_error: None,
             start_error: None,
+            start_again: false,
             blocked: Some(
                 hosts
                     .iter()
