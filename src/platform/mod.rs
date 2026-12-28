@@ -20,14 +20,21 @@
 //! them so the Unix build is byte-for-byte unchanged and the Windows
 //! named-pipe build compiles.
 
+#[cfg(windows)]
+pub(crate) mod boot;
 /// PRD #164 item 6: the console calls `dot-agent-deck wrap` makes on Windows.
 #[cfg(windows)]
 pub mod console;
 pub mod detach;
 pub mod exe_lookup;
 pub mod fsperm;
+#[cfg(windows)]
+pub(crate) mod held_dir;
+pub(crate) mod helper;
 pub mod ipc;
 pub mod lock;
+#[cfg(windows)]
+pub(crate) mod pane_console;
 pub mod paths;
 pub mod peercred;
 pub mod proc;
@@ -35,6 +42,8 @@ pub mod proc;
 #[cfg(all(test, windows))]
 pub(crate) mod second_account;
 pub mod shell;
+/// PRD #2828: the standard streams of a process that hands a message over.
+pub mod stdio;
 /// PRD #164: reading a Task Scheduler task's owner and permissions.
 #[cfg(windows)]
 pub(crate) mod task_scheduler;
@@ -44,3 +53,4 @@ pub mod transport;
 /// PRD #1666 part 3, round 5: verified directory handles, shared by the receipt
 /// spool and the retained-report store.
 pub mod trusted_dir;
+pub(crate) mod tty_state;

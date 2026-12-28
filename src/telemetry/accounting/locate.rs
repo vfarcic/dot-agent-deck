@@ -10,8 +10,8 @@
 //! run id — or, for Codex, admitted here from the path Codex's hook reported:
 //! under the agent's own sessions directory, named as the agent names it. A
 //! reader opens it relative to the kept directory, refusing a symlink in any
-//! component of it (on Unix), and refuses anything but a regular file of this
-//! user's ([`super::JsonlReader`]).
+//! component of it, and refuses anything but a regular file of this user's
+//! ([`super::JsonlReader`]).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -21,6 +21,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use super::Ident;
+#[cfg(windows)]
+use super::windows_files;
 
 /// The most project directories [`claude_transcript`] looks through for a
 /// session it cannot find where its directory name says.
@@ -39,9 +41,10 @@ const MAX_PLAIN_PROJECT_NAME: usize = 200;
 /// ([`crate::telemetry::collector::disk::fd::open_beneath_at`]: `openat2`
 /// with `RESOLVE_BENEATH` and `RESOLVE_NO_SYMLINKS` on Linux, one
 /// `O_NOFOLLOW` component at a time elsewhere), so a directory inside it
-/// replaced by a symlink later is refused rather than followed. Elsewhere
-/// it keeps the resolved path and opens through it, which a directory
-/// swapped in between two opens would redirect.
+/// replaced by a symlink later is refused rather than followed. Windows keeps
+/// the resolved path and opens through it, and refuses what it opened when a
+/// symbolic link or junction led there ([`windows_files`]); it holds nothing
+/// open, so the user can still rename or remove the directory.
 #[derive(Clone)]
 pub struct TrustedDir {
     #[cfg(unix)]
@@ -77,12 +80,16 @@ impl TrustedDir {
             };
             dir.owned_directory().then_some(dir)
         }
-        #[cfg(not(unix))]
-        {
-            std::fs::symlink_metadata(&path)
-                .is_ok_and(|m| m.is_dir())
-                .then_some(TrustedDir { path })
-        }
+        #[cfg(windows)]
+        TrustedDir::own_folder(path)
+    }
+
+    /// The folder at the resolved `path`, when it is this user's
+    /// ([`windows_files::owned_by_this_user`]).
+    #[cfg(windows)]
+    fn own_folder(path: PathBuf) -> Option<TrustedDir> {
+        let dir = windows_files::open_dir(&path).ok()?;
+        windows_files::owned_by_this_user(&dir).then_some(TrustedDir { path })
     }
 
     /// The resolved path it was opened at.
@@ -101,26 +108,28 @@ impl TrustedDir {
             };
             dir.owned_directory().then_some(dir)
         }
-        #[cfg(not(unix))]
-        {
-            let path = self.path.join(rel);
-            std::fs::symlink_metadata(&path)
-                .is_ok_and(|m| m.is_dir())
-                .then_some(TrustedDir { path })
-        }
+        #[cfg(windows)]
+        TrustedDir::own_folder(self.beneath(rel).ok()?)
+    }
+
+    /// The path of `rel` beneath this one. Windows takes a resolved path
+    /// as it is written, `/` included, so the names are joined one by one.
+    #[cfg(windows)]
+    fn beneath(&self, rel: &Path) -> io::Result<PathBuf> {
+        let mut path = self.path.clone();
+        path.extend(plain(rel)?.components());
+        Ok(path)
     }
 
     /// The file `rel` beneath this one, opened for reading without blocking
-    /// on a FIFO and, on Unix, with no symlink followed in any component.
+    /// on a FIFO and with no symlink followed in any component.
     pub fn open_file(&self, rel: &Path) -> io::Result<File> {
         #[cfg(unix)]
         {
             self.open_raw(rel, OPEN_FILE, 0).map(File::from)
         }
-        #[cfg(not(unix))]
-        {
-            File::open(self.path.join(plain(rel)?))
-        }
+        #[cfg(windows)]
+        windows_files::open_file(&self.beneath(rel)?)
     }
 
     /// Whether `rel` beneath this one opens as a regular file.
@@ -128,6 +137,72 @@ impl TrustedDir {
         self.open_file(rel)
             .and_then(|f| f.metadata())
             .is_ok_and(|m| m.is_file())
+    }
+
+    /// Make the file `name` in this directory, open for writing, that only
+    /// this user can read or write. A name that is there already, a symlink
+    /// included, is refused rather than reused.
+    pub(crate) fn create_new(&self, name: &OsStr) -> io::Result<File> {
+        #[cfg(unix)]
+        {
+            let flags =
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            self.open_raw(Path::new(name), flags, 0o600).map(File::from)
+        }
+        #[cfg(windows)]
+        {
+            use crate::platform::fsperm;
+            let path = self.beneath(Path::new(name))?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            fsperm::set_create_mode_owner_only(&mut options);
+            let file = options.open(&path)?;
+            // Nothing has been written to it yet.
+            if let Err(e) = fsperm::set_file_owner_only(&file) {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+            Ok(file)
+        }
+    }
+
+    /// The directory `name` in this one, made if it is not there, when it is
+    /// a directory of this user's, not a symlink, that no other user can
+    /// enter: one open to others is narrowed to the owner first.
+    pub(crate) fn private_subdir(&self, name: &OsStr) -> Option<TrustedDir> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            self.make_dir(name, 0o700).ok()?;
+            let dir = self.subdir(Path::new(name))?;
+            if dir.metadata().ok()?.permissions().mode() & 0o077 != 0 {
+                dir.set_mode(0o700).ok()?;
+                if dir.metadata().ok()?.permissions().mode() & 0o077 != 0 {
+                    return None;
+                }
+            }
+            Some(dir)
+        }
+        #[cfg(windows)]
+        {
+            use crate::platform::fsperm;
+            use std::os::windows::io::AsRawHandle as _;
+            let path = self.beneath(Path::new(name)).ok()?;
+            fsperm::create_dir_owner_only(&path).ok()?;
+            let dir = self.subdir(Path::new(name))?;
+            let private = || {
+                windows_files::open_dir(&path)
+                    .is_ok_and(|d| fsperm::verify_dacl_owner_only(d.as_raw_handle()).is_ok())
+            };
+            if !private() {
+                fsperm::ensure_owner_only_dir(&path).ok()?;
+                if !private() {
+                    return None;
+                }
+            }
+            Some(dir)
+        }
     }
 
     /// The names of the entries of this directory, at most `limit`; empty
@@ -145,7 +220,7 @@ impl TrustedDir {
                 .map(|name| OsString::from_vec(name.into_bytes()))
                 .collect()
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
             std::fs::read_dir(&self.path)
                 .map(|entries| {
@@ -172,7 +247,7 @@ impl TrustedDir {
                 unsafe { libc::unlinkat(self.fd.as_raw_fd(), name.as_ptr(), 0) };
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
             let _ = std::fs::remove_file(self.path.join(name));
         }
@@ -183,7 +258,33 @@ impl TrustedDir {
     /// `AlreadyExists`, and replaces nothing. On Linux by `renameat2` with
     /// `RENAME_NOREPLACE`; where the file system does not support that, and
     /// elsewhere, by `linkat`, which does not replace a name either, then
-    /// removing `from`. Entries are renamed, never what a symlink points at.
+    /// removing `from`; on Windows by `MoveFileExW` without
+    /// `MOVEFILE_REPLACE_EXISTING`. Entries are renamed, never what a symlink
+    /// points at.
+    #[cfg(windows)]
+    pub(crate) fn rename_new(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt as _;
+        let wide = |name: &OsStr| -> io::Result<Vec<u16>> {
+            let path = self.beneath(Path::new(name))?;
+            Ok(path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect())
+        };
+        let (from, to) = (wide(from)?, wide(to)?);
+        // SAFETY: two NUL-terminated wide paths that outlive the call.
+        let moved = unsafe {
+            windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0)
+        };
+        if moved == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// See the Windows variant for the contract.
     #[cfg(unix)]
     pub(crate) fn rename_new(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         use std::os::fd::AsRawFd as _;
@@ -305,7 +406,8 @@ fn absolute(value: Option<&OsStr>) -> Option<PathBuf> {
 }
 
 /// Claude Code's configuration directory: `CLAUDE_CONFIG_DIR`, else
-/// `.claude` in `HOME`, each only when absolute.
+/// `.claude` in `home`, the folder it takes `~` to be
+/// ([`crate::platform::paths::node_agent_home`]), each only when absolute.
 pub fn claude_config_dir(
     claude_config_dir: Option<&OsStr>,
     home: Option<&OsStr>,
@@ -313,7 +415,8 @@ pub fn claude_config_dir(
     absolute(claude_config_dir).or_else(|| absolute(home).map(|h| h.join(".claude")))
 }
 
-/// Codex's home: `CODEX_HOME`, else `.codex` in `HOME`, each only when
+/// Codex's home: `CODEX_HOME`, else `.codex` in `home`, the folder it takes
+/// `~` to be ([`crate::platform::paths::codex_agent_home`]), each only when
 /// absolute.
 pub fn codex_home(codex_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     absolute(codex_home).or_else(|| absolute(home).map(|h| h.join(".codex")))
@@ -478,6 +581,7 @@ pub fn lease_being_made(name: &[u8]) -> Option<&[u8]> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::link_dir;
     use super::*;
     use std::fs::File;
 
@@ -577,7 +681,6 @@ mod tests {
     /// A project directory that is a symlink is not followed, neither where
     /// the working directory names it nor in the search, even when what it
     /// points at holds the session's transcript.
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_project_directory_is_not_followed() {
         let dir = crate::test_temp::tempdir().unwrap();
@@ -587,14 +690,13 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let id = "s-linked-project";
         File::create(outside.join(format!("{id}.jsonl"))).unwrap();
-        std::os::unix::fs::symlink(&outside, config.join("projects/-work-repo")).unwrap();
+        link_dir(&outside, &config.join("projects").join("-work-repo"));
         let root = trusted(&config);
         assert_eq!(claude_transcript(&root, Some("/work/repo"), id, true), None);
     }
 
     /// A configuration root the user symlinked elsewhere is followed once,
     /// where the deck resolves it, and read beneath what it resolved to.
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_configuration_root_is_resolved_and_kept() {
         let dir = crate::test_temp::tempdir().unwrap();
@@ -603,7 +705,7 @@ mod tests {
         std::fs::create_dir_all(&here).unwrap();
         File::create(here.join("s-1.jsonl")).unwrap();
         let link = dir.path().join(".claude");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
+        link_dir(&real, &link);
         let root = trusted(&link);
         assert_eq!(root.path(), std::fs::canonicalize(&real).unwrap());
         assert!(claude_transcript(&root, Some("/w"), "s-1", false).is_some());
@@ -656,12 +758,11 @@ mod tests {
     /// Once admitted, a rollout is opened beneath the kept sessions
     /// directory each time: an ancestor replaced by a symlink to a directory
     /// outside it is refused, not followed to a file of the same name.
-    #[cfg(unix)]
     #[test]
     fn an_ancestor_swapped_after_admission_is_refused() {
         let dir = crate::test_temp::tempdir().unwrap();
         let sessions_path = dir.path().join(".codex/sessions");
-        let day = sessions_path.join("2026/10/26");
+        let day = sessions_path.join("2026").join("10").join("26");
         std::fs::create_dir_all(&day).unwrap();
         let name = "rollout-swap.jsonl";
         File::create(day.join(name)).unwrap();
@@ -673,7 +774,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         File::create(outside.join(name)).unwrap();
         std::fs::rename(&day, dir.path().join("moved")).unwrap();
-        std::os::unix::fs::symlink(&outside, &day).unwrap();
+        link_dir(&outside, &day);
         assert!(sessions.open_file(&rel).is_err());
         assert!(!sessions.has_file(&rel));
     }

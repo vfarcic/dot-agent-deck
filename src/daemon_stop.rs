@@ -168,6 +168,10 @@ pub enum StopError {
     /// daemon was busy. `pid` is the process that accepted the connection,
     /// when known, for the person's own signal ([`STOP_FORCE_UNCHECKED`]).
     ForceUnchecked { pid: Option<u32> },
+    /// PRD #2828, Windows only: the process that accepted the connection is
+    /// not one this user's deck runs ([`crate::platform::proc::not_a_deck`]),
+    /// so it was not ended; what it is.
+    NotADeck { found: String },
 }
 
 /// Does `capabilities`, as advertised on a `Hello` reply, include the wire stop?
@@ -222,7 +226,7 @@ impl std::fmt::Display for StopError {
                 WIRE_STOP_REQUEST_TIMEOUT.as_secs()
             ),
             // The reason is logged where the query failed.
-            Self::Unchecked(_) => write!(f, "{STOP_UNCHECKED} {STOP_ANYWAY_HINT}"),
+            Self::Unchecked(_) => write!(f, "{STOP_UNCHECKED} {STOP_UNCHECKED_HINT}"),
             Self::ForceUnchecked { pid } => {
                 write!(f, "{STOP_FORCE_UNCHECKED} ")?;
                 match pid {
@@ -237,6 +241,10 @@ impl std::fmt::Display for StopError {
                     None => write!(f, "Try again once the deck answers."),
                 }
             }
+            Self::NotADeck { found } => write!(
+                f,
+                "What answers on the deck's connection is not a deck of yours, so nothing was stopped: {found}. If you do not know that program, end it in Task Manager; then start the deck again"
+            ),
         }
     }
 }
@@ -311,6 +319,10 @@ pub async fn run_daemon_stop(
                     reason = %failed.error,
                     "forced stop not sent: the daemon did not classify this caller"
                 );
+                // The refusal names the process to end, so it must be a deck's.
+                if let Some(found) = failed.pid.and_then(crate::platform::proc::not_a_deck) {
+                    return Err(StopError::NotADeck { found });
+                }
                 return Err(StopError::ForceUnchecked { pid: failed.pid });
             }
         }
@@ -368,6 +380,11 @@ pub async fn run_daemon_stop(
     };
 
     if force {
+        // PRD #2828: the escalation ends whatever process the connection
+        // names, with this caller's rights, so it has to be a deck.
+        if let Some(found) = crate::platform::proc::not_a_deck(pid) {
+            return Err(StopError::NotADeck { found });
+        }
         // Nothing to decide: reached only after a successful `Hello` (audit
         // A2), which `STOP_UNCHECKED`'s hint leads to.
         drop(stream);
@@ -437,8 +454,18 @@ async fn connect_daemon(path: &std::path::Path) -> Result<Option<IpcStream>, Sto
             );
             Ok(None)
         }
-        Err(e) => Err(StopError::ConnectFailed(e)),
+        // PRD #2828: on Windows the pipe of a deck that runs as administrator
+        // refuses an ordinary program, with "Access is denied" and no more.
+        Err(e) => Err(StopError::ConnectFailed(
+            crate::platform::ipc::explain_refusal(e, path),
+        )),
     }
+}
+
+/// The pid of the daemon serving `endpoint`, or `None` when none answers.
+pub(crate) async fn serving_pid(endpoint: &LocalEndpoint) -> Option<u32> {
+    let stream = connect_daemon(endpoint.path()).await.ok()??;
+    peer_pid(&stream).ok()
 }
 
 /// What an unforced stop learned from the daemon before it decides how to stop
@@ -1201,9 +1228,15 @@ pub const STOP_REFUSED_TITLE: &str = "Stop refused";
 pub const STOP_ANYWAY_HINT: &str = "To stop anyway, run: dot-agent-deck daemon stop --force";
 
 /// PRD #1790 reviews N5 and F3: what a stop says when the daemon did not answer
-/// whether stopping is safe; [`STOP_ANYWAY_HINT`] follows it.
+/// whether stopping is safe; [`STOP_UNCHECKED_HINT`] follows it.
 pub const STOP_UNCHECKED: &str =
     "The deck could not check whether a stop is safe, so it stopped nothing.";
+
+/// What to do about [`STOP_UNCHECKED`]. A deck that does not answer is not
+/// stopped by `--force` either ([`StopError::ForceUnchecked`]), which prints the
+/// command that ends its process, which only works on the computer that process
+/// runs on: a remote daemon's, from the desktop (review E, PRD #2828).
+pub const STOP_UNCHECKED_HINT: &str = "Try again. If the deck still does not answer, dot-agent-deck daemon stop --force prints the command that ends it; run that command on the daemon's computer.";
 
 /// PRD #1886 audit A2: what `daemon stop --force` says when the daemon did not
 /// answer whether this caller may stop it. Followed by the process's own
@@ -1222,9 +1255,22 @@ pub struct StopRefusalView {
     /// One forecast line per agent that holds the stop up, by its name where
     /// the client knows it.
     pub agents: Vec<String>,
+    /// What to do about it: [`STOP_ANYWAY_HINT`], or [`STOP_UNCHECKED_HINT`]
+    /// in [`Self::unchecked`].
+    pub hint: &'static str,
 }
 
 impl StopRefusalView {
+    /// The view of a stop that was not sent, because the daemon did not say
+    /// whether it is safe ([`StopError::Unchecked`]).
+    pub fn unchecked() -> Self {
+        Self {
+            summary: STOP_UNCHECKED.to_string(),
+            agents: Vec::new(),
+            hint: STOP_UNCHECKED_HINT,
+        }
+    }
+
     /// The view of `refusal`, naming each agent from the client's `forecast`
     /// (this build's words for whether it comes back, with the reason where it
     /// has one), else from the daemon's `names` by agent id, else by its id.
@@ -1264,6 +1310,7 @@ impl StopRefusalView {
         Self {
             summary: crate::untrusted_text::escape_control_and_bidi(&refusal.summary),
             agents,
+            hint: STOP_ANYWAY_HINT,
         }
     }
 
@@ -1768,6 +1815,25 @@ async fn probe_daemon(address: &std::path::Path) -> Probe {
     }
 }
 
+/// Why this process must not stop the daemon `pid` in order to start the next
+/// one itself, or `None` where it may (PRD #2828).
+///
+/// On Windows every process in a pane ends with the daemon
+/// ([`crate::platform::proc::AgentProcessGroup`]), so a TUI or a desktop app
+/// started in one would be gone before it started a daemon, and the deck left
+/// without one. A restart the daemon carries out itself is not affected: there
+/// the old daemon starts the new one. `None` on Unix, and where the process
+/// tree cannot be read.
+pub(crate) fn would_end_with_daemon(pid: u32) -> Option<&'static str> {
+    let inside = cfg!(windows)
+        && crate::platform::proc::descends_from(std::process::id(), pid) == Some(true);
+    inside.then_some(
+        "Nothing was stopped: this program runs in a pane of the deck it would restart, and \
+         would end with it before it could start the new daemon. Run it from a terminal outside \
+         the deck instead.",
+    )
+}
+
 /// `daemon restart`: PRD #103 M3.3 — same logic as `daemon stop`. The
 /// next TUI invocation lazy-spawns a fresh daemon (PRD #93). This is
 /// intentionally a thin wrapper rather than a stop-then-spawn flow,
@@ -1785,6 +1851,30 @@ pub async fn run_daemon_restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2828: `daemon stop` against a pipe Windows does not let it open,
+    /// as an administrator's deck's is to an ordinary program, says who can
+    /// stop it rather than the bare error code. Forced or not.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_deck_that_refuses_this_user_is_explained() {
+        let pipe = std::path::PathBuf::from(format!(
+            r"\\.\pipe\dot-agent-deck-stop-refused-{}",
+            std::process::id()
+        ));
+        let _server = crate::platform::ipc::pipe_nobody_may_open(&pipe).expect("the pipe");
+        let endpoint = LocalEndpoint::at(pipe);
+        for force in [false, true] {
+            let refused = run_daemon_stop(&endpoint, force).await.unwrap_err();
+            let message = refused.to_string();
+            assert!(
+                message.contains("Windows refused access to the deck")
+                    && message.contains("another user"),
+                "{message}"
+            );
+            assert!(!message.contains("os error"), "{message}");
+        }
+    }
 
     #[test]
     fn live_agents_error_message_mentions_force_flag() {
@@ -2607,7 +2697,7 @@ mod local_stop_tests {
             };
             assert_eq!(
                 error.to_string(),
-                format!("{STOP_UNCHECKED} {STOP_ANYWAY_HINT}")
+                format!("{STOP_UNCHECKED} {STOP_UNCHECKED_HINT}")
             );
             assert_eq!(*silent.asked.lock().unwrap(), ["hello"], "nothing was sent");
         }

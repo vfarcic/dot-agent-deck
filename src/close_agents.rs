@@ -29,7 +29,7 @@
 //! raw `StopAgent`, or read another agent's token (`docs/develop/hook-provenance.md`).
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1826,7 +1826,7 @@ async fn close_one(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .contains_key(worktree);
-                recorded && !registry.dir_in_use(worktree)
+                recorded && !dir_in_use(registry, worktree).await
             }
             (_, None) => false,
         };
@@ -1856,6 +1856,28 @@ async fn close_one(
     }
     drop(gates);
     Attempt::Done(out)
+}
+
+/// [`AgentPtyRegistry::dir_in_use`] off the runtime, since it resolves `dir`.
+/// A check that did not run answers yes, which keeps the tree.
+async fn dir_in_use(registry: &Arc<AgentPtyRegistry>, dir: &Path) -> bool {
+    let (registry, dir) = (Arc::clone(registry), dir.to_path_buf());
+    tokio::task::spawn_blocking(move || registry.dir_in_use(&dir))
+        .await
+        .unwrap_or(true)
+}
+
+/// [`AgentPtyRegistry::hold_dir_for_removal`] off the runtime, since it
+/// resolves `dir`. A check that did not run gets no hold.
+pub(crate) async fn hold_for_removal(
+    registry: &Arc<AgentPtyRegistry>,
+    dir: &Path,
+) -> Option<crate::agent_pty::DirRemovalHold> {
+    let (registry, dir) = (Arc::clone(registry), dir.to_path_buf());
+    tokio::task::spawn_blocking(move || registry.hold_dir_for_removal(&dir))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// The worktree a target owns: its unit's, else the one its first member was
@@ -1909,7 +1931,7 @@ pub async fn cleanup_worktree(
         // is rooted in the tree, and a keep latches before its agent's record
         // goes, so a cleanup that gets the hold finds the entry already taken
         // by any keep admitted for an agent still running there.
-        let Some(_removal_hold) = registry.hold_dir_for_removal(&worktree) else {
+        let Some(_removal_hold) = hold_for_removal(&registry, &worktree).await else {
             // Something still runs in it; the entry stays for the close that
             // stops it.
             return (WorktreeVerdictKind::StillInUse, Vec::new());
@@ -3898,6 +3920,45 @@ mod tests {
             next_worktree_kept(&mut events).await,
             crate::worktree::KeptWorktree::on_request(&wt)
         );
+        deck.shutdown().await;
+    }
+
+    /// Scenario: close the last agent of a dispatched unit the ordinary way,
+    /// and start another in its worktree while the cleanup is between its check
+    /// and the removal. The start is refused, or the worktree stays: no agent
+    /// runs in a deleted folder. The folder can be started in again afterwards
+    /// when it was kept.
+    #[tokio::test]
+    async fn a_stops_cleanup_never_removes_the_tree_under_an_agent_started_meanwhile() {
+        let deck = Deck::new().await;
+        let (agent, _id, wt) = single_in_worktree(&deck, "solo").await;
+        let (checked, go_on) = deck.registry.pause_at_for_test("stop-worktree-checked");
+        let (done, _done_release) = deck
+            .registry
+            .pause_at_for_test("stop-worktree-cleanup-done");
+
+        deck.client.stop_agent(&agent).await.expect("stop");
+        checked.await.expect("the cleanup has checked the tree");
+        let started = deck.registry.reserve_spawn_in_for_test(&wt);
+        let _ = go_on.send(());
+        done.await.expect("the cleanup finishes");
+
+        assert!(
+            started.is_err() || wt.exists(),
+            "the worktree was removed under an agent started in it"
+        );
+        assert!(
+            matches!(
+                started,
+                Err(crate::agent_pty::AgentPtyError::DirBeingRemoved(_))
+            ),
+            "{started:?}"
+        );
+        assert!(!wt.exists(), "nobody runs there, so it is removed");
+        std::fs::create_dir(&wt).unwrap();
+        let again = deck.registry.reserve_spawn_in_for_test(&wt);
+        assert!(again.is_ok(), "the hold ends with the cleanup: {again:?}");
+        deck.registry.release_spawn_for_test(&again.unwrap());
         deck.shutdown().await;
     }
 

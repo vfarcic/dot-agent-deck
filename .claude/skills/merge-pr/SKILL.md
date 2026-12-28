@@ -147,14 +147,16 @@ A worker in an orchestration never notifies. It does steps 1 and 2 and reports t
 
 **When the maintainer later tells you to merge a PR that stopped, in any words ("merge", "go ahead"), that is the instruction to run this whole procedure on it**: conflicts, bot findings, agent review, merge. Do not ask them to spell it out. The go-ahead settles the class, so a feature PR then merges too.
 
+**A compatibility break found after the go-ahead stops the merge** (the maintainer's decision of 2026-12-28, issue #3059). That is a `.breaking.md` fragment, a `PROTOCOL_VERSION` bump, or a break nobody has marked yet ([`cross-version`](../cross-version/SKILL.md)), when neither the PR body nor your report named it before the go-ahead. Say in the PR body and to the maintainer what breaks, and merge only on a go-ahead given after that.
+
 ### What counts as not a feature
 
 - **Not a feature:** a change that restores behaviour the code, its docs or its tests already intend; making a flaky or quarantined test reliable; correcting stale or wrong docs; fixing tooling, CI, repository configuration or a skill; and maintenance that keeps an existing feature working, such as replacing a retiring dependency with its direct successor.
 - **A feature:** a new feature or user-visible surface, a change to how an existing feature works that is a product decision, or a PRD. Choosing what replaces a retiring hosted model is a product decision whenever the candidates differ in what users pay, wait for, hear or have recognised: measure the candidates, argue for one in the PR, and stop there.
 - **In doubt**, whoever writes the task gives the unit the stop instruction.
-- **Check the class again yourself before you merge**, because the work can turn into something else. If it needs a new user-visible behaviour, a `.breaking.md` fragment or a `PROTOCOL_VERSION` bump (CLAUDE.md rule 12), stop at the PR and say why.
+- **Check the class again yourself before you merge**, because the work can turn into something else. If it needs a new user-visible behaviour, a `.breaking.md` fragment or a `PROTOCOL_VERSION` bump (CLAUDE.md rule 12), stop at the PR and say why. After a go-ahead, only the break stops you, as above.
 
-**Sensitive files do not stop a non-feature PR** (the maintainer's decision of 2026-12-13, issue #2793). A change to a path in `DENY_PATHS`, or to one of the skills that run review and merge (`issue-queue`, `issue-claim`, `merge-pr`, `pr-create`, `land-prs`, `verify-pr`, `pr-review-queue`, `prd-queue`, `code-cleanup`, `dispatch-base`, `dispatch-shape`), merges once the PR is `APPROVED` and its required checks are green, with or without the `needs-human-eye` label. The report names every such file, because that is how the maintainer gets to read them.
+**Sensitive files do not stop a non-feature PR** (the maintainer's decision of 2026-12-13, issue #2793). A change to a path in `DENY_PATHS`, or to one of the skills that run review and merge (`issue-queue`, `issue-claim`, `merge-pr`, `pr-create`, `land-prs`, `verify-pr`, `pr-review-queue`, `prd-queue`, `code-cleanup`, `dispatch-base`, `dispatch-shape`, `unit-task`, `cross-version`), merges once the PR is `APPROVED` and its required checks are green, with or without the `needs-human-eye` label. The report names every such file, because that is how the maintainer gets to read them.
 
 ### Step 1: Request the agent review
 

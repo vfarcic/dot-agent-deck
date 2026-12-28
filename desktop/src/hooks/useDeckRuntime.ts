@@ -15,6 +15,9 @@ import type { WorktreeKeptEntry } from "../lib/worktreeClose";
 import type { UpgradeChoice, UpgradeEvent } from "../lib/upgrade";
 import type { UpgradeAllEvent } from "../lib/upgradeAll";
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
+import { startRefusalWords } from "../lib/startRefusal";
+import { useInterruptedWork } from "./useInterruptedWork";
+import { type FleetControlRequest, type FleetDispatcher, type AgentTarget, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
 
 /** PRD #3014 — the reads of one agent's Brief, as the daemon process `incarnation` listed it. */
 interface BriefRead {
@@ -25,8 +28,6 @@ interface BriefRead {
   running?: Promise<FleetDispatcher>;
   next?: Promise<FleetDispatcher>;
 }
-import { useInterruptedWork } from "./useInterruptedWork";
-import { type FleetControlRequest, type FleetDispatcher, type AgentTarget, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
 
 /**
  * The snapshot a runtime starts with, before any deck has answered. Lifted out
@@ -344,7 +345,9 @@ export function useDeckRuntime(): DeckRuntimeState {
       const message = cause instanceof Error ? cause.message : String(cause);
       // PRD #1790 review R10: a refused Stop daemon is shown by the dialog that
       // asked, in full, so the toast does not say it a second time.
-      if (!(cause instanceof StopRefusedError)) setError(message);
+      // A refused start reads here as it does in the New Agent dialog.
+      const starts = action.type === "start_agent" || action.type === "start_orchestration";
+      if (!(cause instanceof StopRefusedError)) setError(starts ? startRefusalWords(message) : message);
       // Issue #1234: the roles as data (audit V7), in a queue of their own, so
       // a later rejection replacing the sentence above cannot take them too.
       if (cause instanceof LaunchCleanupError) {

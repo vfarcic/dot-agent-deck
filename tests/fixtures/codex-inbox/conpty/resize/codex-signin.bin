@@ -1,0 +1,802 @@
+[?9001h[?1004h[?1004h[?25l[2J[m[H]0;C:\Windows\system32\cmd.exe[?25h[2J[?25l[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[H]0;C:\Windows\system32\cmd.exe [?25h[?2004h[?2026h[?25l[?1049h[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?1003;1006h[H[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h
+[K[110C[H[K
+  >_ [1mOpenAI Codex[22m[2m (v0.179.0)[22m[K
+     [2mloading[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[1m
+›[22m [2mAsk Codex to do anything[22m[K
+[K
+[K[110C[?2026l[?2026l[?2026h[?2026l[?2026h[?2026l[?2026h[?2026l[?2026h[?2026l[?2026h[?2026l[?2026h[?2026l[?2026h[?2026l[?2026h[?2026l[?2026h[?2026l[?2026h[?2026l[2m[3;6H~\proj[22m[K[30;1H  [1m?[22m for shortcuts[K[28;3H[?25h[?2026h[?2026l[?2026h[?2026l[?2026h[?2026l[?2026h[?2026l[?1003;1006l[?2026h[?2026l[?25l[1;3HWelcome[1Cto[1m[1CCodex[22m,[1COpenAI's[1Ccommand-line[1Ccoding[1Cagent[2;2H[K[3;3HChoose how[1Cyou[1Cwant[1Cto[1Cuse[1CCodex.[38;5;6m[2m[5;1H> 1. [22mSign in with ChatGPT[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[8;3H2.[1CSign[1Cin[1Cwith[1CDevice[1CCode[2m
+     Sign in from another device with a one-time code[22m[11;3H3.[1CSign[1Cin[1Canother[1Cway[2m
+     Use an API key or another provider[14;1H  Press [22m[1menter[22m[2m to continue[22m[28;1H[K[30;2H[K[109C[8;30;120t[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[120C[?2026h[?2026l[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[120C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[120C[?2026h[?2026l[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h[?2026l
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h[?2026l[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[109C[?2026h[?2026l[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h[?2026l
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h[?2026l[?2026h[?2026l[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h[?2026l
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h[?2026l[38;5;6m[2m[H     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h[?2026l
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h[?2026l[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[109C[?2026h[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[109C[?2026l[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[109C[?2026h[?2026l[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h[?2026l
+[K[110C[H  Welcome to [1mCodex[22m, OpenAI's command-line coding agent[K
+[K
+  Choose how you want to use Codex.[K
+[K[38;5;6m[2m
+> 1. [22mSign in with ChatGPT[K[2m
+     Usage included with Plus, Pro, Business, and Enterprise plans[m[K
+[K
+  2. Sign in with Device Code[K[2m
+     Sign in from another device with a one-time code[22m[K
+[K
+  3. Sign in another way[K[2m
+     Use an API key or another provider[22m[K
+[K[2m
+  Press [22m[1menter[22m[2m to continue[22m[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[110C[?2026h[?2026l

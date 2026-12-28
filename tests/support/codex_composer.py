@@ -35,9 +35,19 @@ Files beside `base` (argv[1]) steer it, each read on every loop:
                   hook reports it
   .keep           an Enter keeps the draft (Codex's paste-burst Enter)
   .swallow        an Enter empties the composer and submits nothing
+  .starting       its session does not exist yet: it draws no model row, and
+                  keeps an Enter, saying so in the footer, until the file is
+                  gone, then submits; an edit before that drops the Enter
+                  (Codex 0.179.0's `startup_draft_input.rs`, PRD #2828)
   .extra          a transcript row to draw above the composer (dim `›`)
   .hidden         draw no composer (a screen that is not Codex's composer)
   .redraw         redraw once now (removed when done)
+  .late           seconds: what it reads is acted on and drawn only that
+                  much later, as on a fully loaded machine; an Enter is not
+                  late unless .late_enter is there too
+  .stall_on_head  seconds: stop part-way through the redraw that would show
+                  a token head, that long, reading nothing meanwhile, as a
+                  Codex on a fully loaded machine does (used once)
   .noheader       draw no start-up header box, as a resumed session's
                   screen does not show the one the deck reads
   .nohook         a submitted line runs no hook, as for a Codex whose deck
@@ -287,6 +297,7 @@ class HooksBrowser:
 
 
 browser = None
+keeps_enter = False  # an Enter pressed under `.starting`
 turn = None  # when the turn `.turn_on_head` starts began
 transcript = []
 MARKER = b'\x1b[?2026h\x1b[1;1H\x1b[J'
@@ -473,8 +484,11 @@ def redraw():
     else:
         out += b'\x1b[2mAsk Codex to do anything\x1b[0m'
     below = len(lines) - 1
-    out += at(prompt_row + below + 2, 2) + status_line(cols).encode()
-    if not composer:
+    if not flag('.starting'):
+        out += at(prompt_row + below + 2, 2) + status_line(cols).encode()
+    if keeps_enter:
+        out += at(prompt_row + below + 3, 2) + 'Waiting for startup · esc cancel'.encode()
+    elif not composer:
         out += at(prompt_row + 3, 2) + b'? for shortcuts'
     shown = len(lines[-1])
     out += at(prompt_row + below, 2 + shown)
@@ -520,11 +534,11 @@ if not external_edit:
     os.write(1, b'\x1b[?2004h')
 redraw()
 geometry = os.get_terminal_size(0)
-seen = (dialog_now(), text_of('.extra'), flag('.hidden'))
+seen = (dialog_now(), text_of('.extra'), flag('.hidden'), flag('.starting'))
 while True:
     bash_tool()
     current = os.get_terminal_size(0)
-    state = (dialog_now(), text_of('.extra'), flag('.hidden'))
+    state = (dialog_now(), text_of('.extra'), flag('.hidden'), flag('.starting'))
     if current != geometry or state != seen:
         geometry, seen = current, state
         redraw()
@@ -533,6 +547,9 @@ while True:
         redraw()
     if not select.select([0], [], [], 0.025)[0]:
         read = typed.idle()
+        if keeps_enter and not flag('.starting'):
+            # Started: it submits by itself.
+            read = [('keys', b'\r')]
         if not read:
             if turn is not None:
                 redraw()
@@ -544,6 +561,9 @@ while True:
         capture.write(chunk)
         inputs.write(json.dumps({'t': time.clock_gettime_ns(time.CLOCK_MONOTONIC),
                                  'bytes': chunk.decode('latin-1')}) + '\n')
+        late = text_of('.late')
+        if late and (b'\r' not in chunk or flag('.late_enter')):
+            time.sleep(float(late))
         read = typed.feed(chunk)
         if dialog_now():
             # Every byte counts, a paste's too, though a dialog ignores one.
@@ -576,6 +596,10 @@ while True:
                 if dropped:
                     break
                 continue
+            if value == 13 and composer and flag('.starting'):
+                keeps_enter = True
+                continue
+            keeps_enter = False
             if value == 13:
                 if flag('.keep'):
                     continue
@@ -596,7 +620,12 @@ while True:
         os.remove(base + '.dialog_on_head')
         with open(base + '.dialog', 'w') as f:
             f.write('trust')
-        seen = (dialog_now(), text_of('.extra'), flag('.hidden'))
+        seen = (dialog_now(), text_of('.extra'), flag('.hidden'), flag('.starting'))
+    stall = text_of('.stall_on_head')
+    if stall and is_head(bytes(composer)):
+        os.remove(base + '.stall_on_head')
+        os.write(1, MARKER + b'\x1b[?2026l')
+        time.sleep(float(stall))
     if is_head(bytes(composer)):
         hook_once('.hook_on_head')
         if flag('.turn_on_head') and turn is None:

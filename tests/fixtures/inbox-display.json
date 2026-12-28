@@ -43,7 +43,9 @@
     "none": "Terminal input unavailable: this agent has no live terminal"
   },
   "cannotTypeDetails": {
-    "key_binding": "waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex."
+    "key_binding": "waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.",
+    "paste_as_keys": "waiting: this console hands the deck's notice to Codex as separate keys. Send it a prompt, or restart Codex. If that does not help, update Codex and Windows.",
+    "bindings_unreadable": "waiting: the deck can't read this Codex's key bindings. Send it a prompt."
   },
   "cannotCheckDetail": "waiting: the deck can't check this agent's input box: {cause}. {remedy}",
   "holdCauses": {

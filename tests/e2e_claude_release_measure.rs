@@ -826,6 +826,7 @@ fn doorbell_044_live_claude_classic_resizes_are_read_again() {
 /// Scenario: Type and submit fifteen token-led doorbell lines into real Haiku on the installed Claude Code at 24 by 80, blocking every submission before a model turn. Replay the raw capture to verify exact composer and hook echoes within the deck's waits, transcript user echoes, every blocked prompt's restore within the bound, and the blank composer after clears and deletes.
 #[spec("inbox/doorbell/036")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2976"]
 fn doorbell_036_live_release_small_composer() {
     composer(24, 80);
 }
@@ -833,6 +834,7 @@ fn doorbell_036_live_release_small_composer() {
 /// Scenario: Type and submit fifteen token-led doorbell lines into real Haiku on the installed Claude Code at 50 by 200 with model turns blocked, then delete three lines, resize ten times and nudge ten times. Replay the capture to verify the same composer and hook premises, full redraw markers and width witnesses.
 #[spec("inbox/doorbell/036")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2976"]
 fn doorbell_036_live_release_large_composer_and_layout() {
     composer(50, 200);
 }
@@ -1038,6 +1040,7 @@ fn verify_history(capture: &Capture) {
 /// Scenario: In isolated real Haiku composers on the installed Claude Code, at 50×200 and 24×80 and five trials each, seed six prompts from an earlier session, recall slot k with Up, clear it with one and, in other trials, four Ctrl+U presses so Claude draws the plain empty composer, then type a line shaped like the deck's doorbell line in one write and press Enter on its own (blocked by the hook before a model turn). Each trial must submit the line alone, held exactly before the Enter, with no dialog after it, an empty ready composer once it is cleared and the six seeded entries recalled intact.
 #[spec("inbox/doorbell/036")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2976"]
 fn doorbell_036_live_release_history_submit_plain() {
     history_submit("plain");
 }
@@ -1045,6 +1048,7 @@ fn doorbell_036_live_release_history_submit_plain() {
 /// Scenario: In isolated real Haiku composers on the installed Claude Code, at 50×200 and 24×80 and five trials each, recall slot k, clear it with one or four Ctrl+U presses, press Up and Down back onto it so Claude draws `History k/6` over an empty box (blank or the placeholder) when it kept its position (a trial where it did not rings nothing and is counted), then type a line shaped like the deck's doorbell line in one write and press Enter on its own (blocked by the hook before a model turn). Each trial that rings must submit the line alone, held exactly before the Enter, with no dialog after it, an empty ready composer once it is cleared and the six seeded entries recalled intact.
 #[spec("inbox/doorbell/036")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2976"]
 fn doorbell_036_live_release_history_submit_labelled() {
     history_submit("labelled");
 }

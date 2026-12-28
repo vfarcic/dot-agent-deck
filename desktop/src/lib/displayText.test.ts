@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { clampText, CLOCK_SKEW_TOLERANCE_MS, deckName, DISPLAY_LIMITS, displayActivity, displayBackgroundWork, displayIdentity, displayPath, displayText, displayUptime, domIdentity, escapeControlAndBidi, homeRelative, quotedText, rendersBlank, sanitizeText } from "./displayText";
+import { clampText, CLOCK_SKEW_TOLERANCE_MS, deckName, DISPLAY_LIMITS, displayActivity, displayBackgroundWork, displayIdentity, displayPath, displayText, displayUptime, domIdentity, escapeControlAndBidi, homeRelative, plainPath, quotedText, rendersBlank, sanitizeText } from "./displayText";
+import { displayValue } from "./interruptedWork";
 
 /**
  * Every bidi formatting and override codepoint the Rust policy names
@@ -138,6 +139,22 @@ describe("homeRelative", () => {
 });
 
 describe("displayPath and displayText", () => {
+  /** Scenario: a Windows deck reports an agent's folder in the form its paths take once resolved. The app shows the drive or the share as the person knows it, and leaves every other path alone. */
+  it("shows a Windows folder in its ordinary spelling", () => {
+    for (const [reported, shown] of [
+      ["\\\\?\\C:\\work\\proj", "C:\\work\\proj"],
+      ["\\\\?\\UNC\\server\\share\\proj", "\\\\server\\share\\proj"],
+      ["\\\\?\\Volume{1-2}\\proj", "\\\\?\\Volume{1-2}\\proj"],
+      ["C:\\work", "C:\\work"],
+      ["/srv/work", "/srv/work"],
+    ]) {
+      expect(plainPath(reported)).toBe(shown);
+      expect(displayPath(reported)).toBe(shown);
+      expect(displayValue(reported)).toBe(shown);
+    }
+    expect(displayPath("\\\\?\\C:\\Users\\dev\\proj")).toBe("~\\proj");
+  });
+
   it("sanitises before abbreviating, so a planted escape cannot hide the prefix", () => {
     expect(displayPath("/ho\u202eme/dev/code/deck")).toBe("~/code/deck");
   });

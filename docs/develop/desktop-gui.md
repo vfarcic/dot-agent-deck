@@ -75,7 +75,7 @@ Open `http://localhost:1420/`. A plain browser gets fixture data, and `?fixture=
 |---|---|
 | `state=<name>` | The scenario. `FIXTURE_STATES` in `desktop/src/lib/bridge.ts` lists the accepted names, and an unknown one plays `connected`. The ones for the Dashboard's states are in [desktop-gui-fleet.md](desktop-gui-fleet.md#the-connection-states). |
 | `older=1`, or `older=<deck id>,…` | Plays each deck, or the named ones, as a daemon too old for the New agent dialog. |
-| `nonunix=1`, or `nonunix=<deck id>,…` | Plays each deck, or the named ones, as a daemon on a non-Unix platform, which refuses an orchestration launch. |
+| `nonunix=1`, or `nonunix=<deck id>,…` | Plays each deck, or the named ones, as a Windows daemon from before PRD #2828, which refuses an orchestration launch. |
 | `experimental=1` | Nothing today, because the app has no surface behind the `experimental` flag. The live app reads the flag from its own environment ([experimental-flag.md](experimental-flag.md#the-desktop-app)). |
 
 For example, `http://localhost:1420/?fixture=1&state=fleet&older=dev%40build-box` plays a fleet whose remote deck is old.

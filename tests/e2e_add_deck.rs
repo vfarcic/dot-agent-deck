@@ -474,3 +474,49 @@ fn newagent_installed_001_reports_detected_agents_and_omits_an_empty_list() {
         }
     }
 }
+
+/// Scenario: Run `remote add` against a port that accepts the connection and never speaks ssh, with the real ssh client. The command gives up by itself within seconds, reports that the connection timed out, exits 1 and writes no deck list.
+#[spec("remote/setup/010")]
+#[test]
+fn remote_setup_010_a_host_that_never_speaks_ssh_is_given_up_on() {
+    use std::os::unix::process::CommandExt;
+    let root = common::harness_tempdir().unwrap();
+    // Connections wait in the backlog, accepted by the kernel and read by no
+    // one.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port().to_string();
+    let remotes = root.path().join("remotes.toml");
+    let stderr = root.path().join("stderr");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["remote", "add", "silent", "deck@127.0.0.1", "--port", &port])
+        .env("HOME", root.path())
+        .env("DOT_AGENT_DECK_REMOTES", &remotes)
+        .env("DOT_AGENT_DECK_STATE_DIR", root.path().join("state"))
+        .envs(common::config_containment_env())
+        .current_dir(root.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&stderr).unwrap())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let status = std::cell::RefCell::new(None);
+    {
+        let child = std::cell::RefCell::new(&mut child);
+        common::wait_until(std::time::Duration::from_secs(45), || {
+            *status.borrow_mut() = child.borrow_mut().try_wait().unwrap();
+            status.borrow().is_some()
+        });
+    }
+    let status = status.into_inner();
+    if status.is_none() {
+        // SAFETY: the child leads a process group of its own, its ssh in it.
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        let _ = child.wait();
+    }
+    let text = std::fs::read_to_string(&stderr).unwrap();
+    let status = status.unwrap_or_else(|| panic!("remote add never gave up\n{text}"));
+    assert_eq!(status.code(), Some(1), "{text}");
+    assert!(text.to_lowercase().contains("timed out"), "{text}");
+    assert!(!remotes.exists(), "a deck list was written\n{text}");
+}

@@ -343,6 +343,11 @@ fn shown(value: &str) -> String {
     crate::config_validation::escape_field_for_log(value, MAX_SHOWN_CHARS)
 }
 
+/// [`shown`], of a folder: a Windows path in its ordinary spelling.
+fn shown_path(path: &str) -> String {
+    shown(&crate::platform::paths::without_verbatim_prefix(path))
+}
+
 fn target_label(t: &CloseTarget) -> String {
     let name = t.name.as_deref().unwrap_or(&t.selector);
     match &t.unit_id {
@@ -468,13 +473,13 @@ fn unit_detail_lines(out: &mut String, t: &CloseTarget) {
         ));
     }
     if let Some(worktree) = &t.worktree {
-        out.push_str(&format!("    worktree: {}\n", shown(worktree)));
+        out.push_str(&format!("    worktree: {}\n", shown_path(worktree)));
     }
     if let Some(branch) = &t.branch {
         out.push_str(&format!("    branch: {}\n", shown(branch)));
     }
     if let Some(clone) = &t.clone {
-        out.push_str(&format!("    clone: {}\n", shown(clone)));
+        out.push_str(&format!("    clone: {}\n", shown_path(clone)));
     }
     if let Some(dispatcher) = &t.dispatcher {
         out.push_str(&format!(
@@ -488,7 +493,7 @@ fn unit_detail_lines(out: &mut String, t: &CloseTarget) {
             "    left open (dispatched by it): {} ({}) in {}\n",
             shown(&d.name),
             d.unit_id,
-            shown(&d.clone)
+            shown_path(&d.clone)
         ));
     }
 }
@@ -598,7 +603,7 @@ pub fn render_human(report: &CloseReport, preview: Option<&CloseReport>) -> Stri
                     "    left open (dispatched by it): {} ({}) in {}\n",
                     shown(&d.name),
                     d.unit_id,
-                    shown(&d.clone)
+                    shown_path(&d.clone)
                 ));
             }
             truncated_line(&mut out, t);
@@ -621,7 +626,7 @@ pub fn render_human(report: &CloseReport, preview: Option<&CloseReport>) -> Stri
                 out.push_str(&format!(
                     "    candidate {} — worktree {} panes {}\n",
                     c.unit_id,
-                    shown(&c.worktree),
+                    shown_path(&c.worktree),
                     c.panes
                         .iter()
                         .map(|p| shown(p))
@@ -650,7 +655,10 @@ pub fn render_human(report: &CloseReport, preview: Option<&CloseReport>) -> Stri
                 WorktreeVerdictKind::KeptOnRequest if report.dry_run => "would be kept on request",
                 kind => verdict_text(kind),
             };
-            out.push_str(&format!("  {}: {text}{branch}\n", shown(&verdict.path)));
+            out.push_str(&format!(
+                "  {}: {text}{branch}\n",
+                shown_path(&verdict.path)
+            ));
             if verdict.verdict == WorktreeVerdictKind::KeptOnRequest {
                 out.push_str(KEPT_ON_REQUEST_HINT);
             }
@@ -659,7 +667,7 @@ pub fn render_human(report: &CloseReport, preview: Option<&CloseReport>) -> Stri
                     out.push_str(KEPT_HOLDS_WORKTREES_UNNAMED);
                 }
                 for nested in &verdict.nested_worktrees {
-                    out.push_str(&format!("    holds worktree {}\n", shown(nested)));
+                    out.push_str(&format!("    holds worktree {}\n", shown_path(nested)));
                 }
                 out.push_str(KEPT_HOLDS_WORKTREES_HINT);
             }
@@ -926,6 +934,15 @@ mod tests {
             "/wt/unit/.worktrees/feat-1"
         );
         assert_eq!(json["exit_code"], 0);
+
+        // PRD #2828: a Windows folder reads as the user knows it.
+        let mut windows = report.clone();
+        let verdict = windows.targets[0].worktree_verdict.as_mut().unwrap();
+        verdict.path = r"\\?\C:\wt\unit".into();
+        verdict.nested_worktrees = vec![r"\\?\UNC\server\wt".into()];
+        let human = render_human(&windows, None);
+        assert!(!human.contains("?"), "{human}");
+        assert!(human.contains(r"C:\wt\unit: kept"), "{human}");
 
         // A report too long for its bound sheds the names; the verdict and
         // the reason survive, and the report says the names were cut.

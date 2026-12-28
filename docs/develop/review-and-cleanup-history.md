@@ -37,6 +37,7 @@
 
 - **No agreed report file.** It was considered and rejected: a file adds a path to agree on, cleanup nobody owns, and a second copy that can disagree with the pane.
 - **`worktree reclaim` keeps the worktree of a unit that only verified**, because its branch has no PR. Dispatch branches that did open one are collected once it merges.
+- **Finished units are closed without asking** by the maintainer's decision of 2026-12-28 (issue #3059), as issue and cleanup units already were. One still waiting for say-so stays open, because that say-so counts only when typed in its pane.
 - **Batch size.** Concurrent e2e suites produce failures of their own: issue #415 measured 6 to 7 of 40 files failing in parallel and none at `-j 1`.
 
 ## Code cleanup
@@ -46,6 +47,7 @@
 - **The tests mode stops at the PR** because the maintainer did not yet trust its judgement of coverage (2026-10-04). To change that, edit the mode table and "Finishing" in the skill.
 - **The instructions mode merges a `CLAUDE.md` change.** Until the maintainer's decision of 2026-12-13 (issue #2793) a sensitive file stopped it.
 - **The instructions mode shortens before it moves** since issue #3041. Before that it only moved evidence out of `CLAUDE.md` (issue #905), while the skills and role prompts grew to about 100,000 and 4,800 words. The same issue added `.dot-agent-deck.toml` to its files and a size limit to each instruction file.
+- **The instructions draw favours the files agents load** (the maintainer's decision of 2026-12-28, issue #3059). By size alone about nine draws in ten landed in `docs/develop/`. Counting the other files eight times made it about half; the factor is `LOADED_WEIGHT` in `pick-area.sh`.
 - **The frequency guard** exists because a day of several short dispatch runs sent three units after each, over code the last ones had just read.
 - **Manifests belong to the code mode** since issue #1819, because that is where a dependency finding is fixed.
 - **The `dot-ai-*` skills belong to the instructions mode** because syncing from `dot-ai` has stopped (PRD #1666).

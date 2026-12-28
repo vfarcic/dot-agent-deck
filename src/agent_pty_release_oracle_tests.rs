@@ -784,6 +784,31 @@ impl Rig {
         self.settle_within(expected, Duration::from_secs(3)).await;
     }
 
+    /// Nothing is left in flight, once the writer has counted what it wrote:
+    /// it does so after the PTY took the bytes, so [`Self::settle`] can return
+    /// first on a busy machine.
+    async fn nothing_in_flight(&self, what: &str) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let left = self
+                .writer
+                .lock()
+                .await
+                .pty
+                .in_flight
+                .count
+                .load(Ordering::SeqCst);
+            if left == 0 {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what}: nothing left in flight, not {left}"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
     /// [`Self::settle`], waiting at most `patience` for the bytes.
     async fn settle_within(&self, expected: &[u8], patience: Duration) {
         let deadline = Instant::now() + patience;
@@ -2747,17 +2772,7 @@ async fn probe_010_a_signal_key_behind_a_checks_unarmed_editor_is_refused() {
             !rig.ledger.any_outstanding(),
             "{what}: every ticket settled"
         );
-        assert_eq!(
-            rig.writer
-                .lock()
-                .await
-                .pty
-                .in_flight
-                .count
-                .load(Ordering::SeqCst),
-            0,
-            "{what}: nothing left in flight"
-        );
+        rig.nothing_in_flight(&what).await;
     }
 }
 
@@ -4266,17 +4281,7 @@ async fn probe_087_a_later_ctrl_g_behind_an_editor_segment_is_refused_and_typing
                 TickProbe::NotDue,
                 "{what}: no check outstanding, so the doorbell's tick goes on"
             );
-            assert_eq!(
-                rig.writer
-                    .lock()
-                    .await
-                    .pty
-                    .in_flight
-                    .count
-                    .load(Ordering::SeqCst),
-                0,
-                "{what}: nothing left in flight"
-            );
+            rig.nothing_in_flight(&what).await;
         }
     }
 }

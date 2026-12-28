@@ -1740,6 +1740,10 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 /* PRD #1790 PR C: the cell wraps for the warning alone, which takes a line of its own under the name, so the name keeps its width and the sentence is read whole. */
 .overview-agent-name:has(.overview-restore-warning) { flex-wrap: wrap; }
 .overview-restore-warning { order: 1; flex: 1 0 100%; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
+/* PRD #2828: what a press of Send saved task came to takes a line of its own too, because a refusal can hold a path and a command; the button stays where it is. */
+.overview-saved-task { display: contents; }
+.overview-agent-name:has(.overview-saved-task [role="status"]) { flex-wrap: wrap; }
+.overview-saved-task [role="status"] { order: 1; flex: 1 0 100%; min-width: 0; color: var(--muted); font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
 .more-menu { position: relative; flex: 0 0 auto; }
 .more-menu-opener { width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 4px; color: var(--faint); background: transparent; cursor: pointer; }
 .more-menu-opener:hover, .more-menu-opener:focus-visible, .more-menu-opener[aria-expanded="true"] { color: var(--teal); border-color: var(--teal-focus); background: var(--teal-soft); }

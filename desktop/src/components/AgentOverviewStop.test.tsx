@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "../data/fixture";
 import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState } from "../types";
-import { StopRefusedError } from "../lib/actionError";
+import { actionErrorFrom, StopRefusedError } from "../lib/actionError";
 import { STOP_ANYWAY_HINT, STOP_REFUSED_TITLE } from "../lib/stopDaemon";
 import { AgentOverview, agentKey } from "./AgentOverview";
 
@@ -440,6 +442,29 @@ describe("stopping a whole daemon from its card (issue #1073)", () => {
     expect(refused).toHaveTextContent(STOP_ANYWAY_HINT);
     expect(within(refused).queryByRole("button", { name: "Stop daemon" })).toBeNull();
     expect(screen.queryByTestId("overview-daemon-notice")).not.toBeInTheDocument();
+    fireEvent.click(within(refused).getByRole("button", { name: "OK" }));
+    expect(confirmation()).toBeNull();
+    expect(runAction).toHaveBeenCalledTimes(1);
+  });
+
+  /** Scenario: Stop daemon on the local daemon's card finds the daemon stuck: it does not answer whether a stop is safe, so nothing is sent to it. The dialog shows the crate's sentence for that and, in full, the command that ends such a daemon, as the TUI's Stop dialog shows it, and not the stop-anyway line of a refusal. */
+  it("says in the dialog how to end a daemon that does not answer (PRD #2828)", async () => {
+    const rust = readFileSync(resolve("../src/daemon_stop.rs"), "utf8");
+    const words = (name: string) => rust.match(new RegExp(`pub const ${name}: &str =\\s*"([^"]*)";`))![1];
+    const [summary, hint] = [words("STOP_UNCHECKED"), words("STOP_UNCHECKED_HINT")];
+    expect(hint).toContain("dot-agent-deck daemon stop --force prints the command that ends it");
+    const runAction = vi.fn(async (): Promise<DeckActionResult> => {
+      throw actionErrorFrom({ message: `${summary} ${hint}`, summary, stopHeldBy: [], hint });
+    });
+    render(<AgentOverview runtime={live(runAction)} onNavigate={vi.fn()} />);
+
+    fireEvent.click(within(card(FIXTURE_DAEMON_ID)).getByTestId("daemon-stop"));
+    fireEvent.click(within(confirmation()!).getByRole("button", { name: "Stop daemon" }));
+
+    const refused = await screen.findByTestId("confirm-refusal");
+    expect(within(refused).getByText(summary)).toBeVisible();
+    expect(within(refused).getByText(hint)).toBeVisible();
+    expect(refused).not.toHaveTextContent(STOP_ANYWAY_HINT);
     fireEvent.click(within(refused).getByRole("button", { name: "OK" }));
     expect(confirmation()).toBeNull();
     expect(runAction).toHaveBeenCalledTimes(1);

@@ -20,6 +20,7 @@ import {
   gitFactsLine,
   interruptedFooter,
   reportRangeSentence,
+  restoreReasonSentence,
   type DismissOutcome,
   type InterruptedItem,
   type InterruptedList,
@@ -1231,7 +1232,8 @@ describe("journal/restore/009 — the desktop restore question", () => {
         args: mode ? [AGENT_ID, [RESTORE_ATTEMPT], mode, false] : [AGENT_ID, RESTORE_ATTEMPT, false],
       }]);
       await act(async () => { recorded.release(); });
-      expect(await within(dialog).findByTestId("interrupted-message")).toHaveTextContent(DESKTOP_RESTORE_STILL_RUNNING);
+      expect(await within(dialog).findByTestId("interrupted-message")).toHaveTextContent(mode ? `restore-second: ${DESKTOP_RESTORE_STILL_RUNNING}` : DESKTOP_RESTORE_STILL_RUNNING);
+      expect(within(dialog).getByTestId("interrupted-message")).not.toHaveTextContent(RESTORE_ATTEMPT);
       mounted.unmount();
     }
   });
@@ -1272,7 +1274,7 @@ describe("journal/restore/009 — the desktop restore question", () => {
     await restoreKey(dialog, "s");
     const question = within(dialog).getByTestId("interrupted-restore-question");
     expect(question).toHaveTextContent("Start restore-second over in this worktree, without its conversation?");
-    expect(question).toHaveTextContent("An older version of the deck started this agent, so the deck cannot tell whether its old process is gone.");
+    expect(question).toHaveTextContent("The deck cannot tell whether this agent's old process is gone, for example because an older version of the deck started it.");
     expect(within(question).getByTestId("interrupted-start-over")).toHaveTextContent("Start over in this worktree");
     expect(within(question).queryByTestId("interrupted-restore-continue")).toBeNull();
     expect(within(question).queryByTestId("interrupted-restore-only")).toBeNull();
@@ -1298,6 +1300,39 @@ describe("journal/restore/009 — the desktop restore question", () => {
     expect(within(dialog).queryByTestId("interrupted-restore-only")).toBeNull();
     expect(within(dialog).queryByTestId("interrupted-start-over")).toBeNull();
     expect(recorded.actions()).toEqual([]);
+  });
+});
+
+describe("journal/restore/301 — an agent nobody can bring back in its folder offers no restore", () => {
+  const listedAs = (reason: string, others: InterruptedItem["agents"] = []) => {
+    const item = desktopRestoreItem("none");
+    return { list: { items: [{ ...item, agents: [{ ...item.agents![0], restore: { kind: "none", reason } }, ...others] }] } };
+  };
+
+  /** Scenario: open Interrupted work on an agent that ran on a FAT disk in a team, or on the network, where nobody can bring it back. In the list and in its details there is no Restore button and s opens no question, and the details say why and never that it can be restored. */
+  it.each(["team-folder", "folder-on-network"])("journal/restore/301 hides Restore and says why: %s", async (reason) => {
+    const { bridge, calls } = recordingBridge(listedAs(reason));
+    render(<RestoreOverview bridge={bridge} />);
+    const dialog = await openDialog();
+    for (const details of [false, true]) {
+      if (details) await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-details")); });
+      expect(within(dialog).queryByTestId("interrupted-restore")).toBeNull();
+      await restoreKey(dialog, "s");
+      expect(within(dialog).queryByTestId("interrupted-restore-question")).toBeNull();
+    }
+    expect(within(dialog).getByTestId("interrupted-agent")).toHaveTextContent(restoreReasonSentence(reason));
+    expect(dialog).not.toHaveTextContent("Can be restored");
+    expect(calls.filter((call) => call.verb === "restore" || call.verb === "start-over")).toEqual([]);
+  });
+
+  /** Scenario: the same item with a second agent that can come back. Restore is offered, and its question names the second agent. */
+  it("journal/restore/301 asks about the other agent, which can come back", async () => {
+    const worker = { ...desktopRestoreItem("resume").agents![0], attempt: RESTORE_OTHER, name: "worker" };
+    const { bridge } = recordingBridge(listedAs("team-folder", [worker]));
+    render(<RestoreOverview bridge={bridge} />);
+    const dialog = await openDialog();
+    await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-restore")); });
+    expect(within(dialog).getByTestId("interrupted-restore-question")).toHaveTextContent("worker");
   });
 });
 

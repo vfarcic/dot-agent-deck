@@ -410,6 +410,29 @@ fn probe_016_the_key_binding_cause_crosses_the_wire() {
     );
 }
 
+/// Scenario: A daemon on Windows holds a Codex pane with `cannot_type` because the console would hand it a paste as keys, or because its key bindings can't be read. This build reads each cause as one it knows and writes it back the same; a v0.49.0 reader still decodes the summary.
+#[spec("inbox/probe/016")]
+#[test]
+fn probe_016_the_windows_codex_causes_cross_the_wire() {
+    for (cause, spelling) in [
+        (HoldCause::PasteAsKeys, "paste_as_keys"),
+        (HoldCause::BindingsUnreadable, "bindings_unreadable"),
+    ] {
+        let mut wire = summary_json();
+        wire["wake_hold"] = json!("cannot_type");
+        wire["hold_detail"] = json!({"cause": spelling});
+        let old: v049::InboxSummary = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(old.queued, 1);
+        let summary: InboxSummary = serde_json::from_value(wire).unwrap();
+        let detail = summary.hold_detail.as_ref().expect("the detail");
+        assert_eq!(detail.cause, cause);
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap()["hold_detail"],
+            json!({"cause": spelling})
+        );
+    }
+}
+
 /// Scenario: Every new outcome, cause, decision, read and hold reason keeps its wire spelling and reads back as itself; one a newer deck adds reads as unknown, inside a whole snapshot, notice or reply as well as alone; a client built before this commit reads the two new hold reasons as unknown; and a card carries each new hold reason through its journal.
 #[spec("inbox/probe/016")]
 #[test]

@@ -35,6 +35,11 @@
 //!   full, so a deadline applied only *after* connecting bounds every step of
 //!   the exchange except the one that can hang.
 //!
+//! - [`Duplex`] — one connection read on one thread while another writes it,
+//!   for the inbox's receivers (PRD #2828): `UnixStream` itself on Unix, a type
+//!   with the same methods over a named pipe on Windows. What an [`IpcClient`]
+//!   becomes by `into_duplex`.
+//!
 //! Endpoint resolution lives in [`crate::platform::paths`] (a socket path on
 //! Unix, a `\\.\pipe\dot-agent-deck-{user}-{hook|attach}` name on Windows);
 //! callers pass the resolved [`std::path::Path`] in and this layer consumes it
@@ -58,7 +63,7 @@ use crate::platform::transport::{AttachTransport, TransportReadHalf, TransportWr
 #[cfg(all(unix, test))]
 pub(crate) use unix::tests::{QueueFull, SaturatedListener};
 #[cfg(unix)]
-pub use unix::{IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, peer_closed};
+pub use unix::{Duplex, IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, peer_closed};
 /// The longest path a daemon endpoint can have on this platform, in bytes
 /// (PRD #1886 review, Qodo 3): `sun_path` less its terminating NUL.
 #[cfg(unix)]
@@ -68,8 +73,19 @@ pub fn max_endpoint_path_len() -> usize {
 // The fsperm seam binds Linux sockets itself, to `fchmod` them first (#2734).
 #[cfg(target_os = "linux")]
 pub(crate) use unix::sockaddr_un;
+#[cfg(all(windows, test))]
+pub(crate) use windows::pipe_nobody_may_open;
 #[cfg(windows)]
-pub use windows::{IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, peer_closed};
+pub use windows::{
+    Duplex, IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, explain_refusal,
+    peer_closed,
+};
+/// `err`, from connecting to `endpoint`, in words for the user. A Unix socket's
+/// error is returned as it is: its file says whose it is.
+#[cfg(unix)]
+pub fn explain_refusal(err: std::io::Error, _endpoint: &std::path::Path) -> std::io::Error {
+    err
+}
 
 /// PRD #741 M3: the attach protocol runs over an [`IpcStream`] on both
 /// backends, and each backend's `into_split` is what carries the drop semantics
@@ -584,3 +600,6 @@ mod tests {
         .expect("a pipe name must never be unlinked");
     }
 }
+
+#[cfg(test)]
+mod duplex_tests;

@@ -1096,3 +1096,9 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 [[profile.default.overrides]]
 filter = 'test(/second_account$/)'
 success-output = "final"
+
+# PRD #2828: it prints whether this Windows hands Codex a paste as one, which
+# decides whether Codex gets the deck's notices there.
+[[profile.default.overrides]]
+filter = 'test(windows_doorbell_017_the_deck_goes_by_what_this_windows_says_of_pastes)'
+success-output = "final"

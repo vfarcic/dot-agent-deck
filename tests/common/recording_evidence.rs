@@ -405,18 +405,29 @@ struct Transcript {
     modified: std::time::SystemTime,
 }
 
-#[cfg(unix)]
+/// The volume or device a file is on, and its number there.
 type FileIdentity = (u64, u64);
-#[cfg(not(unix))]
-type FileIdentity = ();
 
 #[cfg(unix)]
-fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
+fn file_identity(file: &File) -> io::Result<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
-    (metadata.dev(), metadata.ino())
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
 }
-#[cfg(not(unix))]
-fn file_identity(_metadata: &std::fs::Metadata) -> FileIdentity {}
+#[cfg(windows)]
+fn file_identity(file: &File) -> io::Result<FileIdentity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns the handle, and info is writable for the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let number = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((u64::from(info.dwVolumeSerialNumber), number))
+}
 
 fn reopen_transcript(root: &File, transcript: &Transcript) -> io::Result<File> {
     let names: Vec<_> = transcript.relative.iter().collect();
@@ -426,7 +437,7 @@ fn reopen_transcript(root: &File, transcript: &Transcript) -> io::Result<File> {
         parent = Some(open_child(dir, Path::new(name), i + 1 < names.len())?);
     }
     let file = parent.ok_or_else(|| io::Error::other("empty transcript path"))?;
-    if file_identity(&file.metadata()?) != transcript.identity {
+    if file_identity(&file)? != transcript.identity {
         return Err(io::Error::other("transcript replaced after enumeration"));
     }
     Ok(file)
@@ -462,6 +473,7 @@ fn session_files(
         } else if relative.extension().is_some_and(|e| e == "jsonl")
             && let Ok(file) = open_child(dir, relative, false)
             && let Ok(metadata) = file.metadata()
+            && let Ok(identity) = file_identity(&file)
         {
             drop(file);
             let path = path.join(&name);
@@ -472,7 +484,7 @@ fn session_files(
             files.push(Transcript {
                 path,
                 relative,
-                identity: file_identity(&metadata),
+                identity,
                 length: metadata.len(),
                 modified: metadata.modified().unwrap_or(std::time::UNIX_EPOCH),
             });
@@ -701,5 +713,35 @@ fn require_directory(path: &Path) -> std::io::Result<()> {
             "{} is not a regular recording directory",
             path.display()
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transcript_replaced_after_it_was_chosen_is_not_read() {
+        let dir = crate::harness_tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        std::fs::write(&path, "first").unwrap();
+        let root = open_root(dir.path()).unwrap();
+        let chosen = open_child(&root, Path::new("session.jsonl"), false).unwrap();
+        let transcript = Transcript {
+            path: "session.jsonl".into(),
+            relative: "session.jsonl".into(),
+            identity: file_identity(&chosen).unwrap(),
+            length: 5,
+            modified: std::time::UNIX_EPOCH,
+        };
+        drop(chosen);
+        assert!(reopen_transcript(&root, &transcript).is_ok());
+
+        // Written while the first still exists, so the two can't share a number.
+        let other = dir.path().join("other");
+        std::fs::write(&other, "other").unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        let replaced = reopen_transcript(&root, &transcript).unwrap_err();
+        assert!(replaced.to_string().contains("replaced"), "{replaced}");
     }
 }

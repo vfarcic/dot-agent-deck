@@ -5,13 +5,13 @@ import type { DeckFleet, TrustRequest } from "../types";
 import { deckName } from "./displayText";
 import {
   requestAnsweredElsewhereNotice,
-  requestApprovedNotice,
   requestDeniedNotice,
   REVIEW_APPROVING,
   reviewDeckChangedNotice,
   useProjectTrustReview,
   type ProjectTrustRuntime,
 } from "./projectTrust";
+import { startRefusalWords } from "./startRefusal";
 
 /**
  * Issue #2330 — the desktop half of the deck asking for an approval.
@@ -26,7 +26,7 @@ import {
  *
  * - **Approve** records the approval exactly as the New agent form does, and
  *   starts nothing here — the attempt that was refused starts when whoever
- *   made it tries again, which the notice says.
+ *   made it tries again. It leaves no notice (issue #3052).
  * - **Deny** (and `Esc`) tells that deck the user
  *   declined it.
  * - A request answered anywhere else — the TUI, another app window, the CLI,
@@ -100,13 +100,14 @@ type OpenRequest = { key: string; deckId: string; request: TrustRequest };
  * The flow, for the app shell. `free` is whether a review may open now (no
  * other dialog or overlay is up). `summoned` is whether the user asked for
  * the review over whatever is open (issue #2511): it may then open with
- * overlays up. `report` is given each sentence the flow leaves behind.
+ * overlays up. `report` is given each sentence the flow leaves behind, and
+ * `undefined` when an approval puts the last one out of date.
  * Answers the review on screen and its two answers, for the dialog: `approve`
  * takes the token the dialog rendered, and `deny` answers the sentence saying
  * why it cannot decline now, if it cannot. `waiting` is how many requests of
  * the observed decks have not been shown yet, for the marker.
  */
-export function useTrustRequests(runtime: TrustRequestRuntime, fleet: DeckFleet, free: boolean, report: (notice: TrustRequestNotice) => void, summoned = false) {
+export function useTrustRequests(runtime: TrustRequestRuntime, fleet: DeckFleet, free: boolean, report: (notice: TrustRequestNotice | undefined) => void, summoned = false) {
   const review = useProjectTrustReview(runtime);
   const { shown, check, cancel } = review;
   /* Every request this app has shown, or decided not to (the deck answered
@@ -141,8 +142,10 @@ export function useTrustRequests(runtime: TrustRequestRuntime, fleet: DeckFleet,
     const { request, deckId } = next;
     open.current = { key: next.key, deckId, request };
     setOpening(true);
-    /* Approving starts nothing: the refused attempt starts when it is retried. */
-    const approved = (view: { orchestration: string }) => report({ message: requestApprovedNotice(view.orchestration, request.askedBy) });
+    /* Approving starts nothing: the refused attempt starts when it is retried.
+       It says nothing either, and clears an earlier notice, such as a review
+       that could not be read, now out of date. */
+    const approved = () => report(undefined);
     void check({ deckId, path: request.configDir, orchestration: request.orchestration }, approved, { deckName: next.deckName, request: { id: request.id, askedBy: request.askedBy } })
       .then((answer) => {
         if (answer.kind !== "review" && open.current?.key === next.key) open.current = undefined;
@@ -204,7 +207,7 @@ export function useTrustRequests(runtime: TrustRequestRuntime, fleet: DeckFleet,
       (cause: unknown) => {
         /* Not declined, so it may open again once nothing is open. */
         handled.current.delete(asked.key);
-        report({ message: cause instanceof Error ? cause.message : String(cause) });
+        report({ message: startRefusalWords(cause instanceof Error ? cause.message : String(cause)) });
       },
     );
   }, [cancel, report, runtime.denyTrustRequest, shown]);

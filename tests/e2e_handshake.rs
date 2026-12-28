@@ -464,6 +464,61 @@ fn handshake_009_protocol_skew_decline_refuses_and_keeps_daemon() {
     );
 }
 
+/// Paste `text` as a terminal does: marked when the program on it asked for
+/// marked pastes, and as plain input otherwise.
+fn paste(deck: &TuiDeck, text: &str) {
+    let marked = deck.capture_screen_when("the paste mode", |s| Some(s.bracketed_paste()));
+    if marked {
+        deck.send_bytes(format!("\x1b[200~{text}\x1b[201~").as_bytes());
+    } else {
+        deck.send_bytes(text.as_bytes());
+    }
+}
+
+/// Scenario: Start a daemon on another attach protocol with one live agent and
+/// launch the TUI in a TTY. At the restart prompt the user pastes `s`, the key
+/// that restarts the daemon, and then `start` with an Enter arrives at once
+/// and unmarked, as from a terminal that marks no paste. Neither answers: the
+/// prompt is still up and the daemon alive. `Esc` then declines, the TUI exits
+/// and leaves the terminal with paste marking off.
+#[spec("lifecycle/handshake/015")]
+#[test]
+fn handshake_015_a_paste_does_not_answer_the_restart_prompt() {
+    let newer = dot_agent_deck::daemon_protocol::PROTOCOL_VERSION + 1;
+    let mut daemon = spawn_daemon_at_build_and_protocol(OLD_BUILD, newer);
+    start_live_agent(&daemon);
+    let mut deck = launch_tui_against(&daemon, NEW_BUILD);
+    deck.wait_for_string("[S] restart daemon and continue");
+
+    for pasted in ["marked", "unmarked"] {
+        if pasted == "marked" {
+            paste(&deck, "s");
+        } else {
+            deck.send_bytes(b"start\r");
+        }
+        let exited = deck.wait_for_exit_within(Duration::from_secs(2));
+        assert_eq!(exited, None, "the {pasted} paste answered the prompt");
+        assert!(
+            daemon.is_alive_public(),
+            "the {pasted} paste restarted the daemon"
+        );
+        let grid = deck.snapshot_grid();
+        assert!(grid.contains("[S] restart"), "{pasted}.\nGrid:\n{grid}");
+    }
+
+    deck.send_keys(b"\x1b");
+    let exited = deck.wait_for_exit_within(Duration::from_secs(15));
+    assert_eq!(
+        exited,
+        Some(false),
+        "declining refuses the daemon and exits"
+    );
+    deck.capture_screen_when("paste marking off again", |s| {
+        (!s.bracketed_paste()).then_some(())
+    });
+    assert!(daemon.is_alive_public());
+}
+
 /// Scenario: Start a daemon with the SAME build id as the TUI but a different
 /// attach protocol and no agents, then launch the TUI in a TTY. A matching build
 /// id must not wave the skew through: with nothing to lose the old daemon is
