@@ -21585,7 +21585,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/commands/004 — An actor's `schedule list` is refused, and its `run-now` and `reload` are bounded.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** none (the stand-in agent on a direct host).
-- **Asserts:** `schedule list` from an agent in Substrate exits nonzero naming schedules and the actor instead of printing the actor's own empty list; with its link cut, and again with the deck's daemon paused, `schedule run-now` and `schedule reload` each exit nonzero within thirty seconds and claim neither a run nor a reload.
+- **Asserts:** `schedule list` from an agent in Substrate exits nonzero saying the deck runs in a cluster and has no scheduled tasks, instead of printing the actor's own empty list; with its link cut, and again with the deck's daemon paused, `schedule run-now` and `schedule reload` each exit nonzero within thirty seconds and claim neither a run nor a reload.
 - **Does not assert:** a daemon's answer to an agent's `run-now` (client-only, `control-plane/refuse/001`), or the exact wording of the unconfirmed message.
 - **Platform coverage:** mac+linux.
 
@@ -23727,6 +23727,29 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** on a deck in a cluster Ctrl+C's dialog offers Detach, which leaves the deck running in its cluster, and Cancel, with their buttons above a whole key hint, and no Stop; its keys stop at two choices and Enter on Cancel returns to the dashboard; a deck on this machine still has Stop.
 - **Does not assert:** the desktop, which withholds Stop daemon for the same deck (`desktop/src/lib/clusterDecks.test.ts`).
 - **Platform coverage:** mac+linux.
+
+#### cluster/schedules
+
+##### cluster/schedules/001 — A deck in a cluster refuses the schedule requests.
+- **Layer:** L1/fast unit (`src/daemon_protocol.rs`), against a daemon serving as a deck in a cluster and one on a machine.
+- **Agent:** none.
+- **Asserts:** a schedules reload and a run-now are each answered that the deck runs in a cluster and has no scheduled tasks, and that nothing was changed or started; a deck on a machine still reloads.
+- **Does not assert:** the clients (`cluster/schedules/003`) or an agent's own `schedule` command (`substrate/commands/004`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/schedules/002 — A deck in a cluster starts with no scheduled tasks.
+- **Layer:** L1/fast unit (`src/daemon.rs`).
+- **Agent:** none.
+- **Asserts:** a schedules file with one task registers it on a deck on a machine and nothing on a deck in a cluster.
+- **Does not assert:** a task firing.
+- **Platform coverage:** mac+linux.
+
+##### cluster/schedules/003 — The TUI on a deck in a cluster offers no schedules and says why.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_tui.rs`), on the e2e stand-in for a cluster deck.
+- **Agent:** none.
+- **Asserts:** the button bar has no Schedules button and the help does not list the manager; `s`, `S` and `Ctrl+s` open nothing and the status line says the deck runs in a cluster and has no scheduled tasks; `schedule reload` from the deck's own shell fails with the same sentence.
+- **Does not assert:** the desktop, which has no schedules manager.
+- **Platform coverage:** linux.
 
 ### Adding a deck in a cluster (PRD #2662 M9d)
 

@@ -679,6 +679,32 @@ mod removed_delivery_settings_tests {
     }
 }
 
+/// Register the tasks `load` reads from the schedules file with `scheduler`,
+/// on a deck that has schedules: PRD #2662 M9h, one in a cluster has none.
+fn register_schedules(
+    load: impl FnOnce() -> crate::config::LoadedSchedules,
+    scheduler: &crate::scheduler::Scheduler,
+    registry: &Arc<AgentPtyRegistry>,
+    reuse_registry: &crate::spawn::ReuseRegistry,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    state: &SharedState,
+) {
+    if registry.deck_kind().is_cluster() {
+        return;
+    }
+    let loaded = load();
+    scheduler.report_config_errors(&loaded.errors);
+    scheduler.reload_apply(
+        &loaded.tasks,
+        schedule_callback_factory(
+            registry.clone(),
+            reuse_registry.clone(),
+            event_tx.clone(),
+            state.clone(),
+        ),
+    );
+}
+
 /// Same as `run_daemon` but lets callers (and tests) inject a pre-built
 /// `Daemon` so they can hold a clone of the PTY registry alongside it.
 /// If `daemon.attach_socket_path` is set, the M1.2 streaming attach server
@@ -1017,19 +1043,14 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // Config-load errors are surfaced via the scheduler's notifier; a malformed
     // entry never blocks the daemon or the other entries. Each fire runs the
     // spawn-or-reuse path (PRD #127 M2.2).
-    {
-        let loaded = crate::config::LoadedSchedules::load();
-        scheduler.report_config_errors(&loaded.errors);
-        scheduler.reload_apply(
-            &loaded.tasks,
-            schedule_callback_factory(
-                pty_registry.clone(),
-                reuse_registry.clone(),
-                event_tx.clone(),
-                state.clone(),
-            ),
-        );
-    }
+    register_schedules(
+        crate::config::LoadedSchedules::load,
+        &scheduler,
+        &pty_registry,
+        &reuse_registry,
+        &event_tx,
+        &state,
+    );
     // Start the per-second cron firing loop. Held as a JoinHandle and aborted
     // on exit so it doesn't outlive the daemon.
     let scheduler_handle = {
@@ -11873,6 +11894,32 @@ mod hook_ingestion_tests {
     use std::os::unix::fs::PermissionsExt;
     use tokio::io::AsyncWriteExt;
     use tokio::net::{UnixListener, UnixStream};
+
+    /// Scenario: A schedules file holds one task. A daemon on a machine registers it as it starts; one of a deck in a cluster does not read the file and registers nothing.
+    #[spec("cluster/schedules/002")]
+    #[tokio::test]
+    async fn schedules_002_a_cluster_deck_starts_with_no_schedules() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("schedules.toml");
+        let task = "[[scheduled_tasks]]\nname = \"morning\"\ncron = \"0 9 * * *\"\n\
+                    working_dir = \"/tmp\"\ncommand = \"cat\"\nprompt = \"go\"\nenabled = true\n";
+        std::fs::write(&file, task).unwrap();
+        let registered = |registry: Arc<AgentPtyRegistry>| {
+            let daemon = Daemon::new(SharedState::default());
+            register_schedules(
+                || crate::config::LoadedSchedules::load_from(&file),
+                &daemon.scheduler,
+                &registry,
+                &daemon.reuse_registry,
+                &broadcast::channel(4).0,
+                &daemon.state,
+            );
+            daemon.scheduler.registered_names()
+        };
+        assert_eq!(registered(Arc::new(AgentPtyRegistry::new())), ["morning"]);
+        let cluster = crate::agent_pty::cluster_registry_for_test(dir.path());
+        assert_eq!(registered(cluster), [""; 0], "none on a cluster deck");
+    }
 
     /// Scenario: PRD #1666 part 3 (Q35-21; 059's prompt-report cases, moved to 002). Type into a live Claude Code pane's agent, so its box is touched, then ingest hook events for that pane through the daemon: the agent's thinking report, a tool starting, its prompt hook's report of a prompt it took, the deck's own line it recognised and the turn ending, a prompt report from the pane's previous generation, and a subagent's prompt report. None of them moves the box's input epoch, so the box stays touched and only a check can read it empty.
     #[spec("inbox/probe/002")]

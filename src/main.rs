@@ -7557,6 +7557,7 @@ async fn run_daemon_serve_cli(
 async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
     use dot_agent_deck::config::{LoadedSchedules, schedules_path};
     use dot_agent_deck::schedule_cli;
+    use dot_agent_deck::substrate::cluster_deck::NO_SCHEDULES;
 
     // Subcommands that purely talk to the daemon (no file write).
     match &action {
@@ -7624,14 +7625,8 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             };
         }
         ScheduleAction::List => {
-            // Review S3: the actor's own schedules file is not the deck's;
-            // listing it would answer "No schedules." about the wrong machine.
             if dot_agent_deck::agent_link::in_agent_host() {
-                eprintln!(
-                    "Error: this agent runs in a Substrate actor, and schedules are kept on the \
-                     deck's machine: they cannot be listed from here. Ask the person running the \
-                     deck, or run `dot-agent-deck schedule list` there."
-                );
+                eprintln!("Error: {NO_SCHEDULES}");
                 return ExitCode::FAILURE;
             }
             let loaded = LoadedSchedules::load();
@@ -7651,15 +7646,11 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
         _ => {}
     }
 
-    // PRD #2662 M3: a schedule is the deck's, kept on the deck's machine; an
-    // agent in a Substrate actor would only write a file in its own actor,
-    // which no deck reads. Refused before anything is read or written.
+    // PRD #2662 M3, M9h: an agent in a Substrate actor would only write a
+    // file in its own actor, which no deck reads. Refused before anything is
+    // read or written.
     if dot_agent_deck::agent_link::in_agent_host() {
-        eprintln!(
-            "Error: this agent runs in a Substrate actor, and schedules are kept on the deck's \
-             machine: a schedule cannot be added, changed or removed from here. Ask the person \
-             running the deck to do it."
-        );
+        eprintln!("Error: {NO_SCHEDULES} Nothing was changed.");
         return ExitCode::FAILURE;
     }
 

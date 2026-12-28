@@ -254,3 +254,33 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
             .any(|line| line.contains("Substrate") && line.contains(','))
     });
 }
+
+/// Scenario: Start the TUI on a deck whose agents run in Substrate, with a schedules file on the computer. The button bar has no Schedules button and the help does not list it; pressing `s`, `S` or `Ctrl+s` opens nothing and the status line says the deck runs in a cluster and has no scheduled tasks. `schedule reload` from the deck's own shell is refused with the same sentence.
+#[cfg(target_os = "linux")]
+#[spec("cluster/schedules/003")]
+#[test]
+fn schedules_003_a_cluster_deck_offers_no_schedules() {
+    let none = dot_agent_deck::substrate::cluster_deck::NO_SCHEDULES;
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(160, 45)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    deck.wait_for_string("[Filter /]");
+    assert!(!deck.snapshot_grid().contains("Schedules"));
+    for key in [&b"s"[..], b"S", b"\x13"] {
+        deck.send_keys(key);
+        deck.wait_for_string(none);
+        assert!(!deck.snapshot_grid().contains("Schedules"));
+        // Any other key clears the line, so the next one is seen to say it.
+        deck.send_keys(b"/\x1b");
+        deck.wait_for_absence(none);
+    }
+    deck.send_keys(b"?");
+    deck.wait_for_string("Filter agents");
+    assert!(!deck.snapshot_grid().contains("Schedules manager"));
+    let out = deck.run_deck_cli(deck.workdir(), &["schedule", "reload"]);
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains(none), "{said}");
+}

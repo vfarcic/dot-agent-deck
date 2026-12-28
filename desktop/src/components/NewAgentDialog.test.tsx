@@ -1674,8 +1674,9 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
    * Scenario (issue #2895, PRD #2662): reach the form in a git repository on
    * this computer's deck, where dispatcher is preselected, then choose a deck
    * in a cluster, whose daemon lists the dispatcher too. Its form asks for a
-   * git repository and has no Mode, so Review and then Start send a single
-   * agent in that repository and no dispatcher.
+   * git repository and has no Mode, so no schedule is offered either, and
+   * Review and then Start send a single agent in that repository and no
+   * dispatcher.
    */
   it("leaves the dispatcher default behind on a deck in a cluster", async () => {
     const runtime = gitRuntime(["/home/dev/beta/leaf"], {
@@ -1691,6 +1692,7 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
     fireEvent.click(deckList().querySelector(`[data-deck-id="${REMOTE}"]`)!);
     fireEvent.change(await screen.findByRole("textbox", { name: /^Repository$/i }), { target: { value: "https://github.com/acme/widgets" } });
     expect(screen.queryByTestId("new-agent-modes")).toBeNull();
+    expect(screen.getByTestId("new-agent-dialog")).not.toHaveTextContent(/schedule/i);
     fireEvent.change(screen.getByTestId("new-agent-command"), { target: { value: "claude" } });
     fireEvent.click(screen.getByRole("button", { name: /^Review$/i }));
     await screen.findByTestId("repository-review-body");

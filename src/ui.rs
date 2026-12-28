@@ -3234,6 +3234,12 @@ struct TextSelection {
 }
 
 impl UiState {
+    /// PRD #2662 M9h: whether the deck has scheduled tasks. One in a cluster
+    /// has none.
+    fn has_schedules(&self) -> bool {
+        self.deck_in_cluster != Some(true)
+    }
+
     #[cfg(test)]
     fn has_orchestration_tab_state(&self, id: TabId) -> bool {
         self.orchestration_tabs.contains_key(&id)
@@ -16029,6 +16035,10 @@ fn dispatch_action(
                 apply_upgrade_effect(ui, effect);
             }
         }
+        Action::OpenScheduledTasks if !ui.has_schedules() => {
+            let said = crate::substrate::cluster_deck::NO_SCHEDULES;
+            ui.status_message = Some((said.to_string(), std::time::Instant::now()));
+        }
         Action::OpenScheduledTasks => {
             let tasks = config::LoadedSchedules::load().tasks;
             ui.scheduled_tasks = tasks;
@@ -20859,9 +20869,6 @@ fn handle_key_event(
     frame_area: Rect,
 ) -> Flow {
     observe_command_mode_edge(ui, std::time::Instant::now());
-    if ui.deck_in_cluster.is_none() {
-        ui.deck_in_cluster = Some(pane.deck_in_cluster());
-    }
     observe_key_press(ui, &key, std::time::Instant::now());
     // PRD #611 M2 (Decision "the notice must not swallow the keystroke"):
     // dismissal happens HERE, at the top of the funnel, before the key has been
@@ -21366,6 +21373,8 @@ pub fn run_tui(
 
     let mut tick: u64 = 0;
     let mut ui = UiState::new(config, keybindings);
+    // Asked before the first frame: a cluster deck's has other buttons.
+    ui.deck_in_cluster = Some(pane.deck_in_cluster());
     ui.forecasts_live = true;
     // PRD #385: where a pane selection is copied to. Created here so the
     // native clipboard, once opened at the first copy, lives as long as the
@@ -25892,6 +25901,7 @@ fn render_frame(
             &ui.keybindings,
             !filtered.is_empty(),
             config_action_label(state, ui, filtered),
+            ui.has_schedules(),
         );
         render_bottom_bar(frame, ui, hints_area, has_pane_control, &ctx_buttons);
 
@@ -25963,6 +25973,7 @@ fn render_frame(
             &ui.keybindings,
             !filtered.is_empty(),
             config_action_label(state, ui, filtered),
+            ui.has_schedules(),
         );
         render_bottom_bar(frame, ui, hints_area, has_pane_control, &ctx_buttons);
         // Still render live terminal panes even when filter matches zero sessions.
@@ -26010,6 +26021,7 @@ fn render_frame(
         &ui.keybindings,
         !filtered.is_empty(),
         config_action_label(state, ui, filtered),
+        ui.has_schedules(),
     );
     render_bottom_bar(frame, ui, hints_area, has_pane_control, &ctx_buttons);
 
@@ -26199,7 +26211,8 @@ fn follow_quit_forecast(ui: &mut UiState) {
 fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     follow_quit_forecast(ui);
     if ui.mode == UiMode::Help {
-        ui.modal_button_rects = render_help_overlay(frame, area, &ui.keybindings);
+        ui.modal_button_rects =
+            render_help_overlay(frame, area, &ui.keybindings, ui.has_schedules());
     }
     if ui.mode == UiMode::HostMetrics {
         ui.modal_button_rects = render_host_metrics_overlay(frame, area, &ui.host_metrics);
@@ -27793,6 +27806,7 @@ fn dashboard_context_buttons(
     keybindings: &KeybindingConfig,
     has_cards: bool,
     config_label: &'static str,
+    has_schedules: bool,
 ) -> Vec<Button> {
     let mut buttons = vec![
         Button::new(
@@ -27815,7 +27829,8 @@ fn dashboard_context_buttons(
         ),
     ];
     // PRD #80 / PRD #127 finding #4 / PRD #144: the `[Schedules s]` open
-    // button is always shown — it opens the manager, which is itself how you
+    // button is shown on every deck that has schedules (PRD #2662 M9h: one in
+    // a cluster has none) — it opens the manager, which is itself how you
     // CREATE the first schedule (its `[Add a]` action works on an empty list),
     // so gating it on a non-empty schedule list would hide the only entry
     // point. The notation is folded into `label` with an EMPTY shortcut field;
@@ -27823,15 +27838,17 @@ fn dashboard_context_buttons(
     // any overflow onto a fresh row (no shortcut-only chips), so this renders
     // `[Schedules s]` in full like every other button. The notation is
     // config-derived so a remap of `open_scheduled_tasks` is reflected.
-    buttons.push(Button::new(
-        format!(
-            "Schedules {}",
-            display_notation(keybindings, KbAction::OpenScheduledTasks)
-        ),
-        "",
-        Action::OpenScheduledTasks,
-        true,
-    ));
+    if has_schedules {
+        buttons.push(Button::new(
+            format!(
+                "Schedules {}",
+                display_notation(keybindings, KbAction::OpenScheduledTasks)
+            ),
+            "",
+            Action::OpenScheduledTasks,
+            true,
+        ));
+    }
     buttons
 }
 
@@ -28128,6 +28145,7 @@ fn bottom_bar_rows(ui: &UiState, width: u16, frame_height: u16) -> u16 {
                 &ui.keybindings,
                 true,
                 CONFIG_ACTION_GENERATE,
+                ui.has_schedules(),
             ));
             let widths: Vec<u16> = buttons
                 .iter()
@@ -30106,7 +30124,7 @@ pub fn render_help_overlay_with_bindings_to_buffer(
             // The live overlay returns its clickable button rects; the
             // snapshot path doesn't need them.
             let frame_area = frame.area();
-            let _ = render_help_overlay(frame, frame_area, keybindings);
+            let _ = render_help_overlay(frame, frame_area, keybindings, true);
         })
         .expect("TestBackend draw should succeed");
     terminal.backend().buffer().clone()
@@ -30164,6 +30182,7 @@ fn render_help_overlay(
     frame: &mut Frame,
     area: Rect,
     keybindings: &KeybindingConfig,
+    has_schedules: bool,
 ) -> Vec<(Action, Rect)> {
     let cyan = Style::default()
         .fg(Color::Cyan)
@@ -30192,7 +30211,7 @@ fn render_help_overlay(
 
     // Each column fits a 40-row terminal, headings without a blank row
     // below them; `dashboard/help/004` holds that.
-    let left: Vec<Line> = vec![
+    let mut left: Vec<Line> = vec![
         Line::styled("  Global (chords work from any pane)", cyan),
         // PRD #241 M4: the old "Command mode (dashboard)" named only the
         // outbound trip, so a user already in command mode read it as dead
@@ -30269,7 +30288,14 @@ fn render_help_overlay(
             ),
             "Approve / deny permission",
         ),
-        help_key_line(&lettered(KbAction::OpenScheduledTasks), "Schedules manager"),
+    ];
+    if has_schedules {
+        left.push(help_key_line(
+            &lettered(KbAction::OpenScheduledTasks),
+            "Schedules manager",
+        ));
+    }
+    left.extend([
         help_key_line(&lettered(KbAction::HostMetrics), "Host of this deck"),
         help_key_line(
             &n(KbAction::InboxAttention),
@@ -30318,7 +30344,7 @@ fn render_help_overlay(
         // PRD #385 M5/M7: from the binding table, so a remapped key shows.
         help_key_line(&n(KbAction::CopyMode), "Copy mode (select & copy)"),
         help_key_line(&n(KbAction::Help), "Toggle this help"),
-    ];
+    ]);
 
     let right: Vec<Line> = vec![
         // These lines describe every pane.
@@ -35470,7 +35496,7 @@ pub fn render_button_bar_with_bindings_to_buffer(
     let mut terminal = Terminal::new(backend).expect("TestBackend should construct");
     // Seam renders the full global+context bar (including the always-on
     // Schedules button) so every remappable label is exercised.
-    let ctx_buttons = dashboard_context_buttons(keybindings, true, CONFIG_ACTION_GENERATE);
+    let ctx_buttons = dashboard_context_buttons(keybindings, true, CONFIG_ACTION_GENERATE, true);
     let mut ui = UiState::new(DashboardConfig::default(), keybindings.clone());
     terminal
         .draw(|frame| {
@@ -35514,7 +35540,7 @@ pub fn render_button_bar_for_mode_to_buffer(
 
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("TestBackend should construct");
-    let ctx_buttons = dashboard_context_buttons(keybindings, true, CONFIG_ACTION_GENERATE);
+    let ctx_buttons = dashboard_context_buttons(keybindings, true, CONFIG_ACTION_GENERATE, true);
     let mut ui = UiState::new(DashboardConfig::default(), keybindings.clone());
     ui.mode = mode;
     terminal
@@ -38519,7 +38545,7 @@ pub fn render_help_overlay_to_buffer(width: u16, height: u16) -> ratatui::buffer
     let keybindings = KeybindingConfig::default();
     render_overlay_to_buffer(width, height, |frame| {
         let frame_area = frame.area();
-        let _ = render_help_overlay(frame, frame_area, &keybindings);
+        let _ = render_help_overlay(frame, frame_area, &keybindings, true);
     })
 }
 

@@ -9238,6 +9238,19 @@ async fn handle_connection(
         return Ok(());
     }
 
+    // PRD #2662 M9h: it has no scheduled tasks.
+    if registry.deck_kind().is_cluster()
+        && let Some(nothing) = match &req {
+            AttachRequest::ReloadSchedules => Some("Nothing was changed."),
+            AttachRequest::RunNow { .. } => Some("Nothing was started."),
+            _ => None,
+        }
+    {
+        let refused = format!("{} {nothing}", crate::substrate::cluster_deck::NO_SCHEDULES);
+        write_resp(&mut stream, &AttachResponse::err(refused)).await?;
+        return Ok(());
+    }
+
     // PRD #819 audit follow-up: `StartPreparedAgent` is `StartAgent` plus a
     // REQUIRED token, so it is normalised into the base shape and an explicit
     // token here. Everything downstream is then ONE spawn arm — the prepared and
@@ -14414,6 +14427,50 @@ mod tests {
             );
         }
         server.abort();
+    }
+
+    /// Scenario: a deck in a cluster is asked, as raw frames, to reload its schedules and to run one now. Both are refused with the sentence that it has no scheduled tasks, saying nothing was changed or started; a deck on a machine still reloads.
+    #[spec("cluster/schedules/001")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn schedules_001_a_cluster_deck_refuses_the_schedule_requests() {
+        let none = crate::substrate::cluster_deck::NO_SCHEDULES;
+        for cluster in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("attach.sock");
+            let registry = match cluster {
+                true => crate::agent_pty::cluster_registry_for_test(dir.path()),
+                false => Arc::new(AgentPtyRegistry::new()),
+            };
+            let (event_tx, _rx) = broadcast::channel(16);
+            let state: SharedState =
+                Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+            let server = tokio::spawn({
+                let sock = sock.clone();
+                async move {
+                    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                    let _ =
+                        run_attach_server_with_counter(&sock, registry, event_tx, counter, state)
+                            .await;
+                }
+            });
+            eventually("the attach socket is up", || sock.exists()).await;
+            let ask = |request: serde_json::Value| {
+                let sock = sock.clone();
+                async move { raw_attach_request(&sock, &request).await }
+            };
+            let reload = ask(serde_json::json!({"op": "reload-schedules"})).await;
+            let run = ask(serde_json::json!({"op": "run-now", "name": "morning"})).await;
+            assert_eq!(run["ok"], false, "{run}");
+            if cluster {
+                assert_eq!(reload["error"], format!("{none} Nothing was changed."));
+                assert_eq!(run["error"], format!("{none} Nothing was started."));
+            } else {
+                assert_eq!(reload["ok"], true, "{reload}");
+                assert!(!run["error"].as_str().unwrap().contains(none), "{run}");
+            }
+            server.abort();
+        }
     }
 
     /// Scenario: A deck in a cluster starts, and its background check of its certificate permissions cannot read the Kubernetes token it was mounted with. Without anyone running the connection check, a client that reads the Substrate settings over the attach socket gets, among the problems both clients show, the warning that the certificate requests could not be checked and why.

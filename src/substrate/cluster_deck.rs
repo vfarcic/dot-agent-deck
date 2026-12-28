@@ -50,6 +50,10 @@ pub const KUBERNETES_TOKEN_FILE: &str = "kubernetes-token";
 pub const ONLY_IN_A_CLUSTER: &str =
     "Agents run in Substrate only on a deck installed in the cluster";
 
+/// PRD #2662 M9h: what a person or an agent is told who asks a deck in a
+/// cluster for a scheduled task.
+pub const NO_SCHEDULES: &str = "This deck runs in a cluster and has no scheduled tasks.";
+
 /// Why a cluster deck starts no mode but the dispatcher: the others work on
 /// files of the deck's own machine.
 pub const NOT_FOR_MODES: &str = "this deck runs its agents in sandboxes in Substrate, and of the \

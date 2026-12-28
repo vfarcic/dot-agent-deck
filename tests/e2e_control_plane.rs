@@ -2320,12 +2320,12 @@ fn control_plane_refuse_001_actor_paths_and_schedule_authoring_are_refused() {
         let reply = plane.cli("actor-sender", &args, false, false);
         let explanation = format!("{} {}", reply["stdout"], reply["stderr"]).to_lowercase();
         if !reply["code"].as_i64().is_some_and(|c| c != 0)
-            || !(explanation.contains("substrate") || explanation.contains("actor"))
-            || !explanation.contains(if args[0] == "schedule" {
-                "schedule"
+            || !if args[0] == "schedule" {
+                explanation.contains("has no scheduled tasks. nothing was changed.")
             } else {
-                "--dir"
-            })
+                explanation.contains("--dir")
+                    && (explanation.contains("substrate") || explanation.contains("actor"))
+            }
         {
             failures.push(format!("{args:?}: {reply}"));
         }
@@ -2351,7 +2351,7 @@ fn control_plane_refuse_001_actor_paths_and_schedule_authoring_are_refused() {
     );
 }
 
-/// Scenario: An agent in a Substrate actor runs `schedule list`, which must fail saying schedules are kept on the deck's machine instead of printing the actor's own empty list. With its link to the deck cut, or the deck's daemon paused, its `schedule run-now` and `schedule reload` must each fail within thirty seconds rather than wait for an answer that does not come.
+/// Scenario: An agent in a Substrate actor runs `schedule list`, which must fail saying the deck runs in a cluster and has no scheduled tasks instead of printing the actor's own empty list. With its link to the deck cut, or the deck's daemon paused, its `schedule run-now` and `schedule reload` must each fail within thirty seconds rather than wait for an answer that does not come.
 #[spec("substrate/commands/004")]
 #[test]
 fn commands_004_actor_schedule_reads_are_refused_or_bounded() {
@@ -2361,9 +2361,8 @@ fn commands_004_actor_schedule_reads_are_refused_or_bounded() {
     let explanation = format!("{} {}", listed["stdout"], listed["stderr"]).to_lowercase();
     assert!(
         listed["code"].as_i64().is_some_and(|c| c != 0)
-            && explanation.contains("schedule")
-            && (explanation.contains("substrate") || explanation.contains("actor")),
-        "an actor's schedule list must be refused with an actor explanation: {listed}"
+            && explanation.contains("in a cluster and has no scheduled tasks"),
+        "an actor's schedule list must be refused with the deck's words: {listed}"
     );
     drop(plane);
     let mut failures = Vec::new();
