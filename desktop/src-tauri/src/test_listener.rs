@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dot_agent_deck::platform::ipc::IpcListener;
+use dot_agent_deck::platform::ipc::{IpcListener, IpcStream};
 
 /// An attach listener at `socket`, owner-only, bound without the umask flip.
 ///
@@ -35,6 +35,56 @@ pub(crate) fn bind_owner_only(socket: &Path) -> std::io::Result<IpcListener> {
     #[cfg(windows)]
     {
         IpcListener::bind(socket)
+    }
+}
+
+/// The next client that has something to say.
+///
+/// On Windows `verify_endpoint_trusted` asks who owns a pipe by connecting to it
+/// and closing the connection again, where on Unix it looks at the socket's
+/// inode. A scripted daemon that answers its connections in order would take
+/// that one for the first request, and one that counts them would count it.
+pub(crate) async fn accept_client(listener: &IpcListener) -> std::io::Result<IpcStream> {
+    let stream = listener.accept().await?;
+    #[cfg(windows)]
+    let stream = {
+        let mut stream = stream;
+        while !sends_something(&stream).await? {
+            stream = listener.accept().await?;
+        }
+        stream
+    };
+    Ok(stream)
+}
+
+/// Whether the client at the other end of `stream` has sent something, which
+/// stays there to be read, rather than closed the connection without.
+#[cfg(windows)]
+async fn sends_something(stream: &IpcStream) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    loop {
+        let mut waiting = 0;
+        // SAFETY: the stream keeps its handle open for the whole call, the
+        // buffer is absent as its length of 0 says, and the count is an
+        // out-parameter.
+        let open = unsafe {
+            PeekNamedPipe(
+                stream.as_raw_handle(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut waiting,
+                std::ptr::null_mut(),
+            )
+        };
+        if open == 0 {
+            return Ok(false);
+        }
+        if waiting > 0 {
+            return Ok(true);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
 }
 

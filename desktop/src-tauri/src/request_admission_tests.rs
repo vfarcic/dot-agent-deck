@@ -207,7 +207,7 @@ impl ReplacedDeck {
                 let mut swapped = false;
                 // Held so a subscription stays open while the test reads.
                 let mut open = Vec::new();
-                while let Ok(stream) = listener.accept().await {
+                while let Ok(stream) = crate::test_listener::accept_client(&listener).await {
                     let (mut reader, mut writer) = stream.into_split();
                     let mut follow_on = true;
                     let mut checked = false;

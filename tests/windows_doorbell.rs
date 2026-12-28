@@ -848,6 +848,26 @@ fn windows_doorbell_017_the_deck_goes_by_what_this_windows_says_of_pastes() {
     }
 }
 
+/// A read of the console takes 512 characters at most, so a long paste handed
+/// over as key records is cut anywhere, also right after a record's Escape.
+#[test]
+fn the_stand_in_reads_a_record_cut_at_any_character() {
+    let sent = "\x1b[67;46;99;1;0;1_\x1b[67;46;99;0;0;1_x\x1b[200~";
+    for cut in 0..=sent.len() {
+        let mut records = pane_stand_in::Records::default();
+        let read = [&sent[..cut], &sent[cut..]]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .map(|part| records.plain(part))
+            .collect::<String>();
+        assert_eq!(read, "cx\x1b[200~", "cut after {cut}");
+    }
+
+    let mut records = pane_stand_in::Records::default();
+    assert_eq!(records.plain("\x1b"), "");
+    assert_eq!(records.plain(""), "\x1b", "an Escape nothing followed");
+}
+
 /// The processes `parent` started that run the deck's program.
 fn decks_started_by(parent: Process) -> Vec<Process> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};

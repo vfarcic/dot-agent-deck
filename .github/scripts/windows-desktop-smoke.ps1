@@ -33,6 +33,9 @@ $shortcuts = @(
 )
 $system32 = [Environment]::SystemDirectory
 $port = 9333
+# The runner's account is elevated, and WebView2 ignores the environment
+# variable for its browser's arguments in an elevated app. It reads this key.
+$webviewArguments = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
 
 function Step([string] $text) { Write-Host "`n== $text" }
 
@@ -106,17 +109,21 @@ function CheckInstalled {
 # Returns the app and the daemon.
 function StartDaemonFromApp {
     $set = @{
-        PATH                                  = $system32
+        PATH                              = $system32
         # The runner's checkout has no part in finding the CLI.
-        DOT_AGENT_DECK_BINARY                 = $null
-        DAD_VERSION                           = $null
+        DOT_AGENT_DECK_BINARY             = $null
+        DAD_VERSION                       = $null
         # A daemon without agents ends itself after a while otherwise.
-        DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS     = '0'
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
+        DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS = '0'
     }
     $process = Start-Process -FilePath $app -WorkingDirectory $env:USERPROFILE -Environment $set -PassThru
     & node (Join-Path $PSScriptRoot 'windows-desktop-start-daemon.mjs') $port | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw 'FAILED: the app did not start its daemon' }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "   the app $(if (Alive $process) { 'is still running' } else { "ended with $($process.ExitCode)" })"
+        Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe' OR Name LIKE 'dot-agent-deck%'" |
+            ForEach-Object { Write-Host "   $($_.ProcessId) $($_.CommandLine)" }
+        throw 'FAILED: the app did not start its daemon'
+    }
     Check (Alive $process) 'the app is running'
     $found = @(Get-CimInstance Win32_Process -Filter "Name = 'dot-agent-deck.exe'")
     Check ($found.Count -eq 1) "one dot-agent-deck.exe is running (found $($found.Count))"
@@ -142,6 +149,8 @@ RunSetup $Installer '/S'
 CheckInstalled
 
 Step 'Start the daemon from the installed app'
+New-Item -Path $webviewArguments -Force | Out-Null
+Set-ItemProperty -LiteralPath $webviewArguments -Name (Split-Path -Leaf $app) -Value "--remote-debugging-port=$port"
 $running, $daemon = StartDaemonFromApp
 
 Step 'Install over the copy the daemon runs from'

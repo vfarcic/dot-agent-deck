@@ -172,3 +172,7 @@ libc = "0.2"
 # and `MockRuntime` with it fail identically. See `src/appearance.rs`.
 [target.'cfg(not(windows))'.dev-dependencies]
 tauri = { version = "2.13", features = ["test"] }
+
+# `test_listener` asks a pipe whether its client has sent something.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Pipes"] }

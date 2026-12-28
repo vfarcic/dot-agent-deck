@@ -3678,7 +3678,9 @@ mod tests {
     /// with the answer.
     async fn scripted_daemon(listener: IpcListener, response: AttachResponse) -> Vec<u8> {
         use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, read_frame, write_frame};
-        let stream = listener.accept().await.expect("accept one client");
+        let stream = crate::test_listener::accept_client(&listener)
+            .await
+            .expect("accept one client");
         let (mut reader, mut writer) = stream.into_split();
         let (kind, payload) = read_frame(&mut reader)
             .await
@@ -3844,7 +3846,9 @@ mod tests {
         let mut accepted = 0usize;
         let mut last_hello: Option<AttachResponse> = None;
         for reply in replies {
-            let stream = listener.accept().await.expect("accept one client");
+            let stream = crate::test_listener::accept_client(&listener)
+                .await
+                .expect("accept one client");
             accepted += 1;
             let (mut reader, mut writer) = stream.into_split();
             let (kind, payload) = read_frame(&mut reader)
@@ -4149,7 +4153,9 @@ mod tests {
         let daemon = tokio::spawn(async move {
             use dot_agent_deck::daemon_protocol::{KIND_RESP, read_frame, write_frame};
             // The handshake, held until the fleet has moved…
-            let stream = listener.accept().await.expect("accept the handshake");
+            let stream = crate::test_listener::accept_client(&listener)
+                .await
+                .expect("accept the handshake");
             let (mut reader, mut writer) = stream.into_split();
             let _ = read_frame(&mut reader).await;
             let _ = accepted_tx.send(());
@@ -4206,7 +4212,9 @@ mod tests {
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let daemon = tokio::spawn(async move {
             use dot_agent_deck::daemon_protocol::{KIND_RESP, read_frame, write_frame};
-            let stream = listener.accept().await.expect("accept the handshake");
+            let stream = crate::test_listener::accept_client(&listener)
+                .await
+                .expect("accept the handshake");
             let (mut reader, mut writer) = stream.into_split();
             let _ = read_frame(&mut reader).await;
             let _ = accepted_tx.send(());
@@ -4295,7 +4303,9 @@ mod tests {
             let (arrived_tx, arrived) = tokio::sync::oneshot::channel::<()>();
             let (release, release_rx) = tokio::sync::oneshot::channel::<()>();
             let daemon = tokio::spawn(async move {
-                let stream = listener.accept().await.expect("accept the handshake");
+                let stream = crate::test_listener::accept_client(&listener)
+                    .await
+                    .expect("accept the handshake");
                 let (reader, writer) = stream.into_split();
                 let mut reader =
                     dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
@@ -4710,7 +4720,7 @@ mod tests {
             loop {
                 tokio::select! {
                     _ = &mut stop_rx => return (hellos, listings),
-                    accepted = listener.accept() => {
+                    accepted = crate::test_listener::accept_client(&listener) => {
                         let stream = accepted.expect("accept one client");
                         let (mut rd, mut wr) = stream.into_split();
                         let reply = |request| match request {
@@ -4781,7 +4791,7 @@ mod tests {
         loop {
             tokio::select! {
                 _ = &mut stop => return (hellos, listings),
-                accepted = listener.accept() => {
+                accepted = crate::test_listener::accept_client(&listener) => {
                     let stream = accepted.expect("accept one client");
                     let (mut rd, mut wr) = stream.into_split();
                     let reply = |request| match request {
@@ -5406,7 +5416,9 @@ mod tests {
         release: tokio::sync::oneshot::Receiver<()>,
     ) {
         use dot_agent_deck::daemon_protocol::read_frame;
-        let stream = listener.accept().await.expect("accept one client");
+        let stream = crate::test_listener::accept_client(&listener)
+            .await
+            .expect("accept one client");
         let (mut reader, _writer) = stream.into_split();
         let _ = read_frame(&mut reader).await;
         let _ = accepted.send(());
@@ -5428,7 +5440,9 @@ mod tests {
         release: tokio::sync::oneshot::Receiver<()>,
     ) {
         use dot_agent_deck::daemon_protocol::{KIND_RESP, read_frame, write_frame};
-        let stream = listener.accept().await.expect("accept one client");
+        let stream = crate::test_listener::accept_client(&listener)
+            .await
+            .expect("accept one client");
         let (mut reader, mut writer) = stream.into_split();
         let _ = read_frame(&mut reader).await;
         let _ = accepted.send(());
@@ -6241,7 +6255,9 @@ mod tests {
         let (accepted, accepted_rx) = tokio::sync::oneshot::channel::<()>();
         let (release, release_rx) = tokio::sync::oneshot::channel::<()>();
         let stalled_server = tokio::spawn(async move {
-            let stream = stalled_listener.accept().await.expect("accept one client");
+            let stream = crate::test_listener::accept_client(&stalled_listener)
+                .await
+                .expect("accept one client");
             // The write half is kept bound: dropping it half-closes the socket
             // and the client would see EOF instead of a stall.
             let (mut reader, _writer) = stream.into_split();
@@ -6652,7 +6668,7 @@ mod tests {
         let server = {
             let sent = Arc::clone(&sent);
             tokio::spawn(async move {
-                while let Ok(mut stream) = listener.accept().await {
+                while let Ok(mut stream) = crate::test_listener::accept_client(&listener).await {
                     let Ok(Some((kind, payload))) = read_frame(&mut stream).await else {
                         continue;
                     };
@@ -7248,7 +7264,7 @@ mod tests {
             let server = {
                 let refused = Arc::clone(&refused);
                 tokio::spawn(async move {
-                    while let Ok(stream) = listener.accept().await {
+                    while let Ok(stream) = crate::test_listener::accept_client(&listener).await {
                         let (mut reader, mut writer) = stream.into_split();
                         let Ok(Some((KIND_REQ, payload))) = read_frame(&mut reader).await else {
                             continue;
@@ -7723,7 +7739,7 @@ mod tests {
                 let requests = Arc::clone(&requests);
                 tokio::spawn(async move {
                     let mut minted = 0u32;
-                    while let Ok(stream) = listener.accept().await {
+                    while let Ok(stream) = crate::test_listener::accept_client(&listener).await {
                         let (mut reader, mut writer) = stream.into_split();
                         // A gate's `Hello { follow_on: true }` is followed by
                         // one more request on this connection (PRD #1666 part 2).
@@ -9969,7 +9985,7 @@ start = true
         // Accepts every connection and hangs up without a reply.
         let daemon = tokio::spawn(async move {
             loop {
-                let Ok(stream) = listener.accept().await else {
+                let Ok(stream) = crate::test_listener::accept_client(&listener).await else {
                     break;
                 };
                 drop(stream);
@@ -10344,7 +10360,7 @@ start = true
                     // Held so a subscription or an attach stays open while the
                     // test reads what was sent.
                     let mut open = Vec::new();
-                    while let Ok(stream) = listener.accept().await {
+                    while let Ok(stream) = crate::test_listener::accept_client(&listener).await {
                         let (mut reader, mut writer) = stream.into_split();
                         let mut follow_on = true;
                         let mut checked = false;

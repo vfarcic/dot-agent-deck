@@ -7994,7 +7994,7 @@ command = "configured-planner"
         let deck = tokio::spawn(async move {
             let mut answered_starts = 0usize;
             loop {
-                let Ok(stream) = listener.accept().await else {
+                let Ok(stream) = crate::test_listener::accept_client(&listener).await else {
                     return;
                 };
                 let (mut reader, mut writer) = stream.into_split();

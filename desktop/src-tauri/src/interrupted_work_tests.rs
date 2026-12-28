@@ -35,7 +35,9 @@ async fn daemon(
     instance: &'static str,
     answer: impl FnOnce(&AttachRequest) -> AttachResponse,
 ) -> Vec<AttachRequest> {
-    let stream = listener.accept().await.expect("accept the client");
+    let stream = crate::test_listener::accept_client(&listener)
+        .await
+        .expect("accept the client");
     let (mut rd, mut wr) = stream.into_split();
     let mut seen = Vec::new();
     let mut answer = Some(answer);
@@ -230,8 +232,11 @@ async fn daemon_per_request(
 ) -> Vec<AttachRequest> {
     let mut seen = Vec::new();
     let mut n = 0usize;
-    while let Ok(Ok(stream)) =
-        tokio::time::timeout(std::time::Duration::from_millis(500), listener.accept()).await
+    while let Ok(Ok(stream)) = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        crate::test_listener::accept_client(&listener),
+    )
+    .await
     {
         let process = processes[n.min(processes.len() - 1)];
         let (mut rd, mut wr) = stream.into_split();

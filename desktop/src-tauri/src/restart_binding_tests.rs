@@ -145,7 +145,7 @@ impl RestartingDeck {
             let recorded = Arc::clone(&recorded);
             let script = Arc::clone(&script);
             tokio::spawn(async move {
-                while let Ok(stream) = listener.accept().await {
+                while let Ok(stream) = crate::test_listener::accept_client(&listener).await {
                     let process = script.lock().unwrap().current;
                     let recorded = Arc::clone(&recorded);
                     let script = Arc::clone(&script);

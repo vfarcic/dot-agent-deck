@@ -2625,7 +2625,7 @@ mod tests {
         let count = Arc::clone(&admissions);
         let replacement = tokio::spawn(async move {
             let mut streams = Vec::new();
-            while let Ok(stream) = listener.accept().await {
+            while let Ok(stream) = crate::test_listener::accept_client(&listener).await {
                 let (reader, writer) = stream.into_split();
                 let mut reader =
                     dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
@@ -2744,7 +2744,7 @@ mod tests {
             let unchecked_count = Arc::clone(&unchecked);
             let replacement = tokio::spawn(async move {
                 let mut streams = Vec::new();
-                while let Ok(stream) = listener.accept().await {
+                while let Ok(stream) = crate::test_listener::accept_client(&listener).await {
                     let (reader, writer) = stream.into_split();
                     let mut reader =
                         dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
@@ -2903,7 +2903,7 @@ mod tests {
             let hello_count = Arc::clone(&hellos);
             let replacement = tokio::spawn(async move {
                 let mut streams = Vec::new();
-                while let Ok(stream) = listener.accept().await {
+                while let Ok(stream) = crate::test_listener::accept_client(&listener).await {
                     let (reader, writer) = stream.into_split();
                     let mut reader =
                         dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
@@ -3031,7 +3031,9 @@ mod tests {
         dot_agent_deck::platform::transport::TransportWriteHalf,
     ) {
         use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP};
-        let stream = listener.accept().await.expect("accept one client");
+        let stream = crate::test_listener::accept_client(listener)
+            .await
+            .expect("accept one client");
         let (reader, writer) = stream.into_split();
         let mut reader = dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
         let mut writer = TransportWriteHalf::new(writer);
@@ -3503,7 +3505,7 @@ mod tests {
                 let hellos = Arc::clone(&hellos);
                 let mut gate = hello_gate.subscribe();
                 tokio::spawn(async move {
-                    while let Ok(stream) = listener.accept().await {
+                    while let Ok(stream) = crate::test_listener::accept_client(&listener).await {
                         let (reader, writer) = stream.into_split();
                         let mut reader =
                             dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
